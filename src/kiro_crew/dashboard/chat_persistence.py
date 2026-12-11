@@ -154,6 +154,7 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls  # n
 from kiro_crew.security.redaction_switch import bypassed_in
 from kiro_crew.sel import sel  # noqa: F401
 from kiro_crew.session_agent_selection import session_agent_selection_name  # noqa: F401
+from kiro_crew.session_directive import default_row_cls  # noqa: F401
 from kiro_crew.validation import ARTIFACT_SLUG_RE  # noqa: F401
 
 logger = logging.getLogger(__name__)
@@ -853,12 +854,16 @@ from kiro_crew.dashboard.slot_persistence.metadata_values import (  # noqa: E402
     _rehydrate_title_low_signal,
     _rehydrate_title_origin,
     _rehydrate_title_refresh_mark,
+    _restore_app_agent_owner,
     _restore_dismissed_source_links,
+    _restore_executor,
     _restore_fork_lineage,
     _restore_model_fields,
     _restored_mode,
     _validate_autocompact_pct,
     _validate_turn_timeout_secs,
+    first_row_created_at,
+    first_row_time,
     fork_direction,
     fork_point_text,
 )
@@ -877,6 +882,7 @@ from kiro_crew.dashboard.slot_persistence.restore_inputs import (  # noqa: E402,
     _restored_agent_name,
     _sanitize_open_slot_key,
     _seed_session_tree,
+    is_cron_link,
 )
 from kiro_crew.dashboard.slot_persistence.takeover_ordering import (  # noqa: E402,F401
     _slot_closed_before,

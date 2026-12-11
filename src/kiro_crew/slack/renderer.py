@@ -46,7 +46,7 @@ from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT, strip_control_comme
 from kiro_crew.dashboard.turn_dispatch import tool_approval_timeout_secs
 from kiro_crew.messaging.approval import adoptable_reservation
 from kiro_crew.messaging.display_safety import redact_for_display
-from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
+from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE, is_after_text_notice
 from kiro_crew.messaging.outbound_files import (
     OutboundFile,
     Rejection,
@@ -1674,9 +1674,11 @@ class SlackRenderer(
         self._cancel_tool_timer()
         self._narration_pending = None
         await self._flush_outcomes()
-        if self._last_segment.strip() and self._accumulated.strip() in ("", UNFINISHED_TURN_NOTICE):
+        if self._last_segment.strip() and (
+            not self._accumulated.strip() or is_after_text_notice(self._accumulated)
+        ):
             # The turn ended on a tool call, so no text followed the last step
-            # (or only the driver's cut-off notice did). Its last text is then
+            # (or only a driver's cut-off notice did). Its last text is then
             # the reply, as the dashboard shows it, with the notice after it.
             notice = self._accumulated.strip()
             self._accumulated = self._last_segment.lstrip("\n") + (

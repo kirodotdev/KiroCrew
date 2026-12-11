@@ -484,7 +484,9 @@ test the path in its command. The sandbox stays the boundary.
 An agent that keeps making a mistake a rule can catch (a command, a path, a flag)
 proposes a `PreToolUse` hook with `propose_hook`. A card appears in that chat with
 a **Does** line first (one plain sentence the agent wrote about what the hook stops,
-shown above the warning and not saved with the hook), then the hook's matcher, its
+shown above the warning and not saved with the hook), the line the agent reads when
+the hook stops a step (the first line the command prints to stderr; the command must
+hold it word for word, and it is not saved with the hook either), then the hook's matcher, its
 whole command, a **Why** line (the agent's own account of its mistake, in the first
 person), and tick boxes for where it runs: the bot
 and its tasks when the chat is a bot's, the folder of the chat's project when it has
@@ -695,6 +697,12 @@ Agents still read the files. You edit them as before, outside a chat. A hook
 script runs in the sandbox too, so one that writes a file of its own (a log,
 a state file) must write it somewhere else.
 
+On the Kiro Agent backend, a project's own `.kiro/hooks/*.json` files (the
+format `kiro-cli chat --agent-engine v3` runs) run in a folder you trusted in
+kiro-cli, or once you press **Turn on** on the project hooks notice in a chat in
+that folder. After a Turn on, editing, adding or renaming a file turns off all
+of that folder's project hooks, its agent file's included, until you press it again.
+
 ## `register_hook` is a different thing
 
 The `register_hook` MCP tool is **not** a lifecycle hook, despite the name. It
@@ -742,8 +750,14 @@ full. Three other routes reach the same prompt:
 - The search palette's **Prompts** tab matches names as you type and puts
   `@<name>` in the open chat's composer, or starts a new session with it when
   no chat is open. `Cmd+K` / `Ctrl+K` opens that palette only when
-  `dashboard.command_bar_enabled` is `false` (Settings → Display → View); by
+  `dashboard.command_bar_enabled` is `false` (Settings → General → Controls); by
   default the same keys open the Command Bar, which does not list prompts.
+
+A saved prompt must be UTF-8 text; a UTF-8 byte-order mark is accepted. A prompt
+saved as UTF-16 or UTF-32 (Windows PowerShell 5.1's `>` writes UTF-16) is not
+loaded: `@<name>` and `/prompts get <name>` answer which of the two it is saved
+as and to re-save it as UTF-8, and its row on the Prompts tab says the same
+where the description goes.
 
 A global prompt can also be a slash command. Add `slash_command: true` to its
 frontmatter and `~/.kiro/prompts/review-cr.md` answers to `/review-cr`, with a row
@@ -767,6 +781,15 @@ The file name starts with a letter and holds only lowercase letters, digits and
 hyphens. A name some surface already uses as a command (`/help`, `/new`,
 `/review`, a channel's own commands) is not turned into one, so the command
 means the same thing everywhere.
+
+Save the file as UTF-8, with or without a byte-order mark. A file saved as
+UTF-16 (what Windows PowerShell 5.1's `>` and `Out-File` and Notepad's
+"Unicode" option write), or as UTF-32 with a byte-order mark, is not read as a
+command. When the file sets `slash_command: true` and Kiro Crew would open it
+for its command (its name in lowercase letters, digits and hyphens is not a
+built-in command, and the file is the one `/<name>` reads), `kirocrew doctor`
+names it under **Saved prompts**, and the log names it once, and again after it
+is saved wide again. Re-save it as UTF-8 to get the command.
 
 Built-in names win, including ones added after you saved the prompt. When an
 update makes a built-in command of a name you already use, such as `/fork`, the

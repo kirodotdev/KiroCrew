@@ -63,6 +63,13 @@ export default [
       // the module may contain ONLY paint data, so the filename IS the
       // boundary and its consumer (FolderGlyph.tsx) stays fully covered.
       'src/components/folderColorPaint.ts',
+      // The memory graph's topic-name glow: one CSS `text-shadow` template of
+      // lengths, `rgba()` and `var(--bg-elevated)`, never read as words. Same
+      // named-boundary idiom as `folderColorPaint.ts` above. Stated as a
+      // false-negative class: copy added here would not be reported. Verified
+      // copy-free -- no imports, no render path; its consumer `graphColors.ts`
+      // stays fully covered.
+      'src/utils/graphLabelGlowPaint.ts',
       // The MCP App (SEP-1865) host theme token map: every string is a CSS custom
       // property name (`--bg`), a protocol variable key (`--color-text-primary`), a
       // CSS value (`400`, `9999px`) or the `color-mix()` wash template that derives
@@ -136,6 +143,13 @@ export default [
       // Stated as a false-negative class, per this file's convention: any copy
       // added to this module will not be reported. Keep it effect-only.
       'src/components/ui/liquid-glass.tsx',
+      // The opaque-origin stand-ins of a relayed remote pane: every string is a
+      // Web API name it installs (`'Worker'`, `'BroadcastChannel'`), a worker
+      // loader's JavaScript source, or a DOMException message a caller's own
+      // error path handles, never copy put on screen. Stated as a false-negative
+      // class, per this file's convention: copy added here will not be reported,
+      // so keep the module effect-only.
+      'src/lib/opaqueOriginShim.ts',
       // Synthesizes the `diff --git` / `---` / `+++` headers Pierre needs to
       // identify a file in a bare patch body: git wire format handed to Pierre's
       // parser, never read as words. Extracted from `PullRequestPanel.tsx` so that

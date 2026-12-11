@@ -68,16 +68,21 @@ function Row({ label, children, testId }: { label: string; children: React.React
  *
  * Reads the shared setup document once; the dialog it opens does the polling.
  * The macOS grant rows read `permissions`, the config payload's out-of-process
- * probe, which the panel's config query re-polls while a grant is missing.
+ * probe, which the panel's config query re-polls on macOS until both grants
+ * settle or its bound runs out.
  */
 export function ComputerUseSetupStatus({
   onOpenSetup,
+  onOpenSystemSettings,
   permissions,
   locked = false,
   part = 'all',
   handoff = false,
 }: {
   onOpenSetup: () => void
+  /** Called after an Open … Settings click, so the panel can restart its grant
+   *  poll's bound while the user is in System Settings. */
+  onOpenSystemSettings?: () => void
   permissions: ComputerUsePermissions
   /** The page is locked by policy: no setup step can help, so no primary button. */
   locked?: boolean
@@ -132,6 +137,8 @@ export function ComputerUseSetupStatus({
         ? 'pages.settings.computerUseSetup.continue_setup'
         : null
   const canRestart = doc.driver.installed && doc.driver.kind === 'upstream' && doc.state !== 'disabled'
+  // Run check exercises the upstream driver; the native driver has no such check.
+  const canVerify = (readiness === 'ready' || doc.problem?.code === 'verify_failed') && doc.driver.kind === 'upstream'
   // The rows are the last ones read. The More card (`details`) shows no notice: the
   // summary beside it carries it. Hand-off follows `handoff`, as for every notice here.
   const rereadFailed = setupQ.isError && summary ? (
@@ -202,7 +209,14 @@ export function ComputerUseSetupStatus({
                       {(['accessibility', 'screen_recording'] as SetupPane[])
                         .filter(p => permissions[p] === 'missing')
                         .map(p => (
-                          <Btn key={p} onClick={() => openSystemSettings(p)} data-testid={`cu-status-open-${p}`}>
+                          <Btn
+                            key={p}
+                            onClick={() => {
+                              openSystemSettings(p)
+                              onOpenSystemSettings?.()
+                            }}
+                            data-testid={`cu-status-open-${p}`}
+                          >
                             {i18nT(p === 'accessibility' ? 'pages.settings.computerUseSetup.open_accessibility' : 'pages.settings.computerUseSetup.open_screen_recording')}
                             <ExternalLink size={13} aria-hidden="true" />
                           </Btn>
@@ -232,18 +246,21 @@ export function ComputerUseSetupStatus({
           )}
               <div className="flex flex-wrap items-center gap-2 pt-2">
             {canRestart && (
-              <Btn onClick={() => actionMut.mutate('restart_driver')} disabled={actionMut.isPending} busy={actionMut.isPending && actionMut.variables === 'restart_driver'}>
-                {i18nT('pages.settings.computerUseSetup.restart_action')}
-              </Btn>
+              <span className="inline-flex items-center gap-1.5">
+                <Btn onClick={() => actionMut.mutate('restart_driver')} disabled={actionMut.isPending} busy={actionMut.isPending && actionMut.variables === 'restart_driver'}>
+                  {i18nT('pages.settings.computerUseSetup.restart_action')}
+                </Btn>
+                {/* A row holds at most two controls: beside Run check, the hint is a line under the row. */}
+                {!canVerify && <span data-testid="cu-restart-hint" className="inline-flex"><InfoTip text={i18nT('pages.settings.computerUseSetup.restart_hint')} /></span>}
+              </span>
             )}
-            {/* Run check exercises the upstream driver; the native driver has no such check. */}
-            {(readiness === 'ready' || doc.problem?.code === 'verify_failed') && doc.driver.kind === 'upstream' && (
+            {canVerify && (
               <Btn onClick={() => actionMut.mutate('verify')} disabled={actionMut.isPending} busy={actionMut.isPending && actionMut.variables === 'verify'}>
                 {i18nT('pages.settings.computerUseSetup.verify_action')}
               </Btn>
             )}
               </div>
-              {canRestart && (
+              {canRestart && canVerify && (
                 <p className="m-0 pt-1 text-[12px] text-muted" data-testid="cu-restart-hint">{i18nT('pages.settings.computerUseSetup.restart_hint')}</p>
               )}
               {/* Restart driver and Run check are this instance's mutation, so its failure shows here. */}

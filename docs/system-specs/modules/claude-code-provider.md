@@ -78,7 +78,7 @@ plain public build:
   `test/test_claude_node_missing.py`.
 - `_resolve_claude_code_executable()` finds the `claude` CLI and the adapter's
   `apply_spawn_env` exports it as `CLAUDE_CODE_EXECUTABLE` when the caller has not
-  set one. The adapter
+  set one. A required run's launch names the adapter's own build (`required_run_claude_code`), whatever value the operator set. The adapter
   forwards it to `@anthropic-ai/claude-agent-sdk` as
   `pathToClaudeCodeExecutable`; without it the SDK fails `session/new` with
   "Claude native binary not found", because it does not search `PATH` for
@@ -381,7 +381,8 @@ settled `auto` it reaches anyway stops it, below) are never moved. Nor is a sess
 `settings.local.json` Crew could not leave out (a project file that sets `hooks` or
 `sandbox` or cannot be examined, or an adapter below the floor): that file loads, so
 Crew does not govern the session's permissions (`_permission_surface_governed`) and
-withholds its MCP tools. One that starts or resumes in `default` keeps it with one
+withholds its MCP tools, naming each server on the session's MCP report as withheld
+(`settings_ungoverned`). One that starts or resumes in `default` keeps it with one
 warning and the same chat notice (`claude_mode_pinned_notice`), and no record; one in
 another mode, or that reports none, keeps it under the rules above (Crew's tools are
 withheld, so the pin does not move it), with no notice. Crew never moves such a session
@@ -795,7 +796,9 @@ and effort selection, the full `session/request_permission` flow) works. So
   `settings.local.json` on disk, read only as Crew's own seed, never through a link): when the spec the array reads asks for a rule
   they lack (the crewmate file was narrowed in between, or a re-seed was
   declined), the whole array is withheld
-  (`session_mcp_crewmate.worker_array_outruns_seed`). One asymmetry
+  (`session_mcp_crewmate.worker_array_outruns_seed`), and each of its servers is
+  recorded on the session's MCP report as failed, with a reason that says a new
+  session helps: the next start writes the settings again. One asymmetry
   remains open: a
   `@server/tool` reference grants ONE
   tool on kiro-cli while the array mounts the whole server here, and the set to
@@ -1108,7 +1111,8 @@ hand remains their own action on their own machine — the same disclosed bounda
 the owner path has always had.
 
 Two supporting invariants keep every interleaving honest. Every durable provenance
-mutation reports whether the sidecar agrees, and the client changes its mirrored
+mutation reports whether the sidecar agrees (a sidecar that is there but cannot be
+read fails the mutation, never merged as empty), and the client changes its mirrored
 session flag only after that result succeeds — with one deliberate asymmetry: when
 a user has replaced Crew's seed, authorship (the half `_permission_surface_governed`
 reads) drops the moment the bytes are observed foreign, whether or not the durable
@@ -1949,11 +1953,14 @@ A `spawn_run` sub-agent (session key `subagent:<id>`) is started with
 `strictMcpConfig` too (`_claude_session_meta`). Its wire array already carries the
 servers its spec's `tools` allowlist grants; without the option the harness also
 added the user's, the project's and plugins' servers, including ones the spec leaves
-out. A Bot's own chat (its conductor agent, `kirocrew-mate-conductor`, with a session
-key) is started with `strictMcpConfig` as well: it runs only Crew's servers, which
-the wire array carries. So is a chat on a conductor whose spec Crew rebuilds to its
-own servers (`template_mcp_additions.INSTALLER_MERGED_TEMPLATES`: the conductor, the
-pipeline and security conductors and the ledger alias). Ordinary chats, the team
+out. A warm-pool child starts with no session key, so a kept sub-agent run on the
+Claude default backend never takes one (pool decision `bypass_subagent_mcp`). A Bot's
+own chat (its conductor agent, `kirocrew-mate-conductor`) is started with
+`strictMcpConfig` as well: it runs only Crew's servers, which the wire array carries.
+So is a chat on a conductor whose spec Crew rebuilds to its own servers
+(`template_mcp_additions.INSTALLER_MERGED_TEMPLATES`: the conductor, the pipeline and
+security conductors and the ledger alias). Both key on the agent alone, so a
+warm-pool child of such an agent is strict from its start. Ordinary chats, the team
 lead's, and member chats on another agent keep the adapter's default.
 
 ### An incognito or temporary chat

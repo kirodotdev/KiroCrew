@@ -273,11 +273,9 @@ describe('Settings > Kiro account sign-in deep link, through the real tab', () =
       vi.mocked(api.kasLoginSources).mockResolvedValue({
         active: 'kiro_cli',
         kiro_crew: { stored: false },
-        kiro_cli: { stored: true, usable: true, email: 'cli-user@example.com', account_type: 'SocialGoogle' },
+        kiro_cli: { stored: true, email: 'cli-user@example.com', account_type: 'SocialGoogle' },
         name_pending: false,
         name_unreadable: false,
-        same_account: null,
-        can_use_kiro_cli: false,
       })
       vi.mocked(api.sessionsUsage).mockResolvedValue(reading as never)
       try {

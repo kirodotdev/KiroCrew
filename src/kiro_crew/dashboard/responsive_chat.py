@@ -7,6 +7,7 @@ keep their turn; neither this module nor a failed cancel rejects or kills them.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import uuid
@@ -48,6 +49,9 @@ STEER_GRACE_SECONDS = 3.0
 _grace_sleep = asyncio.sleep
 RECOVERY_CHARS = 16000
 RESPONSIVE_KEY = "_responsive_human"
+# When the person sent a waiting send or a steer: a merged run joins in that order.
+SENT_KEY = "_responsive_sent"
+_SEND_ORDER = itertools.count()
 # Row meta naming the queue entry whose send wrote the row. It survives a
 # restart with the transcript, so a drained restored entry reuses that row
 # instead of writing the same message twice. It grants nothing: priority and
@@ -156,6 +160,8 @@ def steer_message(slot: Any, message: str) -> str:
         **slot._steer_admissions.get(message, {}),
         **slot._steer_attachment_meta.get(message, {}),
         "steer_delivery_id": slot._steer_delivery_ids[message],
+        # Taken as it registers; the requeue moves it onto the entry (``steer_queue``).
+        SENT_KEY: next(_SEND_ORDER),
     }
     if message in slot._steer_send_ids:
         meta["sendId"] = slot._steer_send_ids[message]
@@ -396,6 +402,11 @@ def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
     if len(run) < 2:
         return None
     del slot._queue[: len(run)]
+    # Joined in the order the person sent them. Neither the queue nor the rows keep
+    # it: a steer the turn never took goes back to the head of the queue, and its row
+    # is written only once its request returns.
+    if all(isinstance(item.get(SENT_KEY), int) for item in run):
+        run.sort(key=lambda item: item[SENT_KEY])
     merged = "\n\n".join(item["content"] for item in run)
     return f"[{len(run)} queued messages merged]\n\n{merged}", run
 
@@ -470,20 +481,30 @@ def _recovery_rows(slot: Any) -> list[dict[str, str]]:
             (i for i, row in enumerate(rows) if (row.get("meta") or {}).get("mid") == mid),
             start,
         )
-    result = []
-    remaining = RECOVERY_CHARS
-    for row in rows[start:]:
-        if row.get("role") not in ("user", "assistant", "subagent", "inject", "nudge", "tool"):
-            continue
-        if row["role"] == "tool":
-            entry = _tool_reference(row, remaining)
-        else:
-            entry = {"role": row["role"], "content": str(row.get("content") or "")[:remaining]}
-        result.append(entry)
-        remaining -= sum(len(value) for value in entry.values())
-        if remaining <= 0 or len(result) >= 32:
+    kept = [
+        row
+        for row in rows[start:]
+        if row.get("role") in ("user", "assistant", "subagent", "inject", "nudge", "tool")
+    ]
+    if not kept:
+        return []
+    # Opener first, then the rest of the bound filled from the newest row back.
+    opener_entry = _reference_entry(kept[0], RECOVERY_CHARS)
+    remaining = RECOVERY_CHARS - sum(len(value) for value in opener_entry.values())
+    newest_first: list[dict[str, str]] = []
+    for row in reversed(kept[1:]):
+        if remaining <= 0 or len(newest_first) >= 31:
             break
-    return result
+        entry = _reference_entry(row, remaining)
+        newest_first.append(entry)
+        remaining -= sum(len(value) for value in entry.values())
+    return [opener_entry, *reversed(newest_first)]
+
+
+def _reference_entry(row: dict, remaining: int) -> dict[str, str]:
+    if row["role"] == "tool":
+        return _tool_reference(row, remaining)
+    return {"role": row["role"], "content": str(row.get("content") or "")[:remaining]}
 
 
 TOOL_INPUT_CHARS = 600
@@ -550,14 +571,34 @@ def notify_user_input(
         autonudge = get_instance()
         if autonudge is not None:
             autonudge.notify_user_input(
-                slot.key,
-                human=person
-                and not card_origin
-                and request.get("is_dashboard_user") is True
-                and request.get("internal_auth") is not True,
+                slot.key, human=_person_is_back(request, person=person, card_origin=card_origin)
             )
     except Exception:
         logger.warning("autonudge.notify_user_input failed", exc_info=True)
+
+
+def _person_is_back(request: web.Request, *, person: bool, card_origin: bool = False) -> bool:
+    """Whether this send proves the session's person is back: a dashboard user's own."""
+    return (
+        person
+        and not card_origin
+        and request.get("is_dashboard_user") is True
+        and request.get("internal_auth") is not True
+    )
+
+
+def note_person_steer(request: web.Request, slot: Any, *, person: bool = True) -> None:
+    """A person's steer reached the running turn: end the loop's approval hold.
+
+    Unlike :func:`notify_user_input`, this leaves the loop's timer alone. The running
+    turn's end arms the loop, and a timer that end has already armed must stay: the
+    slot reads as running until the end's queue hand-off clears ``slot.task``, and the
+    end of an agent-started turn arms nothing.
+    """
+    if _person_is_back(request, person=person):
+        from kiro_crew.autonudge import release_approval_hold_for
+
+        release_approval_hold_for(slot.key, why="a person steered into the turn", arm=False)
 
 
 def _owner_sent(request: web.Request) -> bool:
@@ -648,6 +689,7 @@ async def accept(
     )
     entry = next(item for item in slot._queue if item["id"] == qid)
     entry[RESPONSIVE_KEY] = True
+    entry[SENT_KEY] = next(_SEND_ORDER)
     entry["_responsive_protected"] = slot.turn_running or slot._turn_admission_reserved
     notify_user_input(request, slot)
     observe_user_message(request, message)
@@ -852,7 +894,7 @@ async def _steer_first(
     )
     if outcome not in (STEER_STEERED, STEER_REQUEUED):
         return None
-    notify_user_input(request, slot)
+    note_person_steer(request, slot)
     observe_user_message(request, message)
     if outcome == STEER_REQUEUED:
         # The turn's teardown already owns it as a priority queue entry.

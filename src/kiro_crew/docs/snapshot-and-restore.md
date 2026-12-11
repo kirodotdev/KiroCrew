@@ -335,7 +335,10 @@ In `replace` mode the state being overwritten is saved first. Named stores go
 into `memory_stores/.member-backups/pre-restore-<timestamp>/` inside the data home,
 where agents cannot read them. Other components go into `pre-restore-<timestamp>/`
 at the data-home root. The saved paths are printed, so a wrong-snapshot restore
-is recoverable. If rollback cannot finish, the failure report names both locations.
+is recoverable. A core database such as `memory.db` moves aside together with its
+`-wal`, `-shm` and `-journal` files, so the installed copy is never replayed over by
+the old database's log; rollback removes any such file the failed run left and puts
+the saved ones back. If rollback cannot finish, the failure report names both locations.
 A replace refused while the state is still being saved changes nothing and removes
 its partial saved copy; if that copy cannot be removed, its path is printed.
 Rollback restores only paths whose mutation actually began. A phase-one copy of a
@@ -386,7 +389,7 @@ So a merge never destroys anything on the receiving machine. If you want the
 snapshot to win, use `--mode replace`.
 
 **The dashboard's import follows the same rule for settings.** The import on
-Settings > Import / Export (a `.zip` from the dashboard's export) defaults to
+Settings > General > Back up & restore configuration (a `.zip` from the dashboard's export) defaults to
 Merge too, and its Merge never overwrites a settings document: `config.json`,
 `ui-prefs.json` (the browser-held settings) and `notification_settings.json` are
 installed only where this install has none, and one this install already has is

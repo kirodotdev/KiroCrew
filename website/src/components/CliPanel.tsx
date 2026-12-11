@@ -22,9 +22,11 @@ import { copyToClipboard } from '../utils/clipboard'
 import { attachOsc52Copy, type Osc52CopyHandle } from '../lib/terminalOsc52'
 
 import { i18nT } from '../i18n/t'
+import { isRelayedPane } from '../lib/basePath'
 import { searchOpeners, outputCopiers, registerDestroyTerm } from './terminalSessions'
 import { useStandInKeys } from '../utils/terminalStandInKeys'
 import { apiTransport } from '../api/apiTransport'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 /* ── Per-session xterm instance cache ──
  * Keyed by PTY session id. Instances persist across tab switches / chat
  * switches (so scrollback + cursor survive), and are only torn down when the
@@ -164,6 +166,7 @@ export function __resetTerminalThemeSyncForTests(): void {
   _themeObserver?.disconnect()
   _themeObserver = null
 }
+registerModuleStateReset(__resetTerminalThemeSyncForTests)
 
 /* ── Terminal font sync ──
  * Push the app-wide terminal font preference (useTerminalFont) onto every
@@ -984,7 +987,16 @@ export default function CliPanel({ sessionId, cwd, remoteSlot, chatSlot, visible
       className="flex flex-col w-full h-full overflow-hidden px-3 pt-2"
       style={{ background: 'var(--term-bg, var(--bg))' }}
     >
-      <TerminalView sessionId={sessionId} cwd={cwd} remoteSlot={remoteSlot} chatSlot={chatSlot} visible={visible} onSendToChat={onSendToChat} deferOpen={deferOpen} onToggleFullscreen={onToggleFullscreen} focusBeforeLoad={focusBeforeLoad} />
+      {/* A crew pane opened through the relay has no terminal (the relay refuses
+          its socket, since a shell could mint an owner credential), so it says
+          so instead of dialling a connection that can never open. */}
+      {isRelayedPane() ? (
+        <div role="status" data-testid="cli-panel-relayed-pane" className="text-[12px] text-muted" style={{ display: visible ? undefined : 'none' }}>
+          {i18nT('components.cliPanel.unavailable_in_relayed_pane')}
+        </div>
+      ) : (
+        <TerminalView sessionId={sessionId} cwd={cwd} remoteSlot={remoteSlot} chatSlot={chatSlot} visible={visible} onSendToChat={onSendToChat} deferOpen={deferOpen} onToggleFullscreen={onToggleFullscreen} focusBeforeLoad={focusBeforeLoad} />
+      )}
     </div>
   )
 }

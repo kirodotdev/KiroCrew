@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { apiTransport } from '../api/apiTransport'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * What a chip-candidate string actually is on disk.
@@ -209,3 +210,4 @@ export function __resetPathKindCache(): void {
   pending = new Map()
   flushQueued = false
 }
+registerModuleStateReset(__resetPathKindCache)

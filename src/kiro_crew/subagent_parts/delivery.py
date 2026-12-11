@@ -66,6 +66,78 @@ def _injection_notice_outcome(info: "SubagentInfo") -> str:
     return "The agent finished, but its result could not be delivered."
 
 
+def completion_notes(info: "SubagentInfo", *, completed: bool) -> str:
+    """The warning and note lines a run's completion ends with, ``""`` for none.
+
+    The same lines, on the same outcomes, as the ``[Subagent completion event]``
+    (``_compose_subagent_completion``), for the injection-failure notice that stands
+    in for it, because ``result.txt`` holds none of them. The
+    no-tool-calls, leaked-call and unverified-model lines are for a *completed* run
+    only (a stop's or failure's own text already says the output is not a finished
+    result); the watchdog, worktree and withheld-tools lines ride on any outcome.
+    A wave's flush-only stand-in record never ran, so it carries none of them.
+    """
+    from kiro_crew.constants import (
+        LEAKED_TOOL_CALL_NOTE,
+        NO_TOOL_CALLS_NOTE,
+        UNVERIFIED_MODEL_NOTE,
+    )
+
+    if getattr(info, "_digest_flush_only", False) is True:
+        return ""
+    lines: list[str] = []
+    if completed and info.made_no_tool_calls:
+        lines.append(f"Warning: Agent `{info.id}` {NO_TOOL_CALLS_NOTE}")
+    if completed and info.leaked_tool_call:
+        lines.append(f"Warning: Agent `{info.id}` {LEAKED_TOOL_CALL_NOTE}")
+    if info.stale_turn_end_note:
+        lines.append(f"Warning: Agent `{info.id}` {info.stale_turn_end_note}")
+    if completed and info.served_model_unverified:
+        lines.append(f"Warning: Agent `{info.id}` {UNVERIFIED_MODEL_NOTE}")
+    # An isolated run (``spawn_run`` ``isolate``) names its worktree and commits,
+    # whatever its outcome: a failed run may have committed too.
+    worktree_note = str(getattr(info, "worktree_note", "") or "")
+    if worktree_note:
+        lines.append(worktree_note)
+    # A run whose session got none of Crew's tools, because a settings file in its
+    # folder withheld them, says so and why on any outcome.
+    withheld = getattr(info, "crew_tools_withheld_note", "")
+    if isinstance(withheld, str) and withheld:
+        lines.append(f"Warning: Agent `{info.id}` {withheld}")
+    return "\n".join(lines)
+
+
+async def read_worktree_note(info: "SubagentInfo") -> None:
+    """Read an isolated run's worktree line onto its record, if it has none yet.
+
+    The run's own ``finally`` reads it before it spawns its report, but a Stop, a
+    parent end or a reap publishes the report from ``_force_reap``, which does not
+    wait for that ``finally``, so the report reads it too. Off the loop and
+    bounded; a read that fails or is cancelled leaves the path-only line, and a
+    cancellation is raised again.
+    """
+    import asyncio
+    import logging
+
+    worktree = info.worktree
+    if worktree is None or info.worktree_note or info._recovering:
+        return
+    from kiro_crew.subagent_worktree import completion_note
+
+    try:
+        info.worktree_note = await asyncio.wait_for(
+            asyncio.to_thread(completion_note, info.id, worktree), 30
+        )
+    except (asyncio.CancelledError, Exception) as exc:
+        logging.getLogger(__name__).debug("worktree note for %s not read", info.id, exc_info=True)
+        info.worktree_note = (
+            info.worktree_note
+            or f"Note: Agent `{info.id}` worked in its own git worktree {worktree.path}."
+        )
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+
+
 # Event callback: (event_type, info, extra_data) -> None
 SubagentEventCallback = Callable[[str, "SubagentInfo", dict], Awaitable[None]]
 
@@ -179,6 +251,9 @@ DELIVERY_ROUTING_FIELDS: "dict[str, str]" = {
     # Run bookkeeping these modules also write. None of them says where an outcome is.
     "_deadline_ending": NOT_DELIVERY_STATE,
     "_finalized": NOT_DELIVERY_STATE,
+    # A reap's kill could not confirm the process ended. It holds the conversation
+    # against a continuation; the outcome's delivery is decided by the states above.
+    "_kill_unconfirmed": NOT_DELIVERY_STATE,
     "_reap_reason": NOT_DELIVERY_STATE,
     "_reap_started": NOT_DELIVERY_STATE,
     "_recovering": NOT_DELIVERY_STATE,

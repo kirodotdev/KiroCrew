@@ -81,7 +81,6 @@ import io
 import logging
 import os
 import socket
-import ssl
 import stat
 import time
 import urllib.error
@@ -92,7 +91,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from kiro_crew import pinned_fs, platform_compat
-from kiro_crew._ssl_compat import _ssl_context_has_ca_trust
+from kiro_crew._ssl_compat import _ssl_context_has_ca_trust, ssl
 from kiro_crew.atomic_write import atomic_write, atomic_write_at, replace_with_retry
 
 logger = logging.getLogger(__name__)
@@ -926,6 +925,7 @@ def download_to(
     out: "io.BufferedWriter | None" = None
     offset = 0
     digest = hashlib.sha256()
+    installing = False
     try:
         if resume:
             resumed = _resume_partial(where, staging_name, size=size)
@@ -1011,6 +1011,7 @@ def download_to(
         if min_bytes and downloaded < min_bytes:
             where.unlink(staging_name)
             return False, f"downloaded file too small ({downloaded} bytes)"
+        installing = True
         install_verified(
             where, staging_name, path.name, verified=verified, restrict_to_owner=restrict_to_owner
         )
@@ -1056,6 +1057,18 @@ def download_to(
         cause = network_failure_cause(exc)
         if cause:
             return False, f"{_ERROR_PREFIX} from {redact_url(url)}: {cause}"
+        if installing:
+            # A local rename refusal (a Windows hold outlasting the retry, a directory
+            # at the name) would otherwise read as the host's fault and log nothing.
+            # The errno and winerror are numbers, so the record still carries no
+            # exception text.
+            logger.warning(
+                "%s install rename failed (errno=%s winerror=%s) for %s",
+                label,
+                getattr(exc, "errno", None),
+                getattr(exc, "winerror", None),
+                redact_url(url),
+            )
         return False, f"{_ERROR_PREFIX}: {type(exc).__name__} from {redact_url(url)}"
     except Exception as exc:
         # A resumable partial is KEPT on a transport failure — that is the whole

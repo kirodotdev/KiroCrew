@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { useState } from 'react'
-import { screen, fireEvent } from '@testing-library/react'
+import { act, screen, fireEvent, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import ChatInput from '../components/ChatInput'
 import { clickOptimize } from './optimizeRow'
@@ -180,7 +180,7 @@ describe('ChatInput optimize: forwards paste content', () => {
     // The optimize request must carry the full paste content keyed by seq, so
     // the backend can forward it to the model without expanding the token.
     // Find the optimizer call specifically — other app fetches may fire too.
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const call = fetchMock.mock.calls.find(
         (c) => typeof c[0] === 'string' && (c[0] as string).includes('/api/optimizer/optimize'),
       )
@@ -243,7 +243,7 @@ describe('ChatInput optimize: promptOptimizer capability gates the keyboard shor
   it('still calls the optimizer on Cmd+Shift+Enter when promptOptimizer is on (default)', async () => {
     const fetchMock = setup(true)
     pressOptimizeCombo()
-    await vi.waitFor(() => expect(optimizerCalls(fetchMock).length).toBeGreaterThan(0))
+    await waitFor(() => expect(optimizerCalls(fetchMock).length).toBeGreaterThan(0))
   })
 })
 
@@ -474,12 +474,12 @@ describe('ChatInput paste: strip trailing blank lines', () => {
     ;(document as unknown as { execCommand: (...a: unknown[]) => boolean }).execCommand = vi.fn(() => true)
     renderWithProviders(<Host />)
     const ta = screen.getByRole('textbox') as HTMLTextAreaElement
-    ta.focus() // the rAF is gated on document.activeElement === ta
+    act(() => ta.focus()) // the rAF is gated on document.activeElement === ta
     ta.setSelectionRange(0, 0)
     pasteText(ta, 'x\n\n')
-    await vi.waitFor(() => expect(ta.value).toBe('xAB'))
+    await waitFor(() => expect(ta.value).toBe('xAB'))
     // Caret sits after the inserted text, not at the end of the field.
-    await vi.waitFor(() => expect(ta.selectionStart).toBe(1))
+    await waitFor(() => expect(ta.selectionStart).toBe(1))
     expect(ta.selectionEnd).toBe(1)
   })
 
@@ -525,7 +525,7 @@ describe('ChatInput paste: value-change seam over a staged @mention (#18263)', (
   const selStart = value.indexOf('main.ts')
   const selEnd = selStart + 'main.ts'.length
   const selectFragment = (ta: HTMLTextAreaElement) => {
-    ta.focus()
+    act(() => ta.focus())
     ta.setSelectionRange(selStart, selEnd)
   }
   const big = `${'x'.repeat(250)}\nsecond\nthird\nfourth`
@@ -570,7 +570,7 @@ describe('ChatInput paste: value-change seam over a staged @mention (#18263)', (
       <ChatInput value={value} onChange={onChange} onSend={vi.fn()} onPasteBlocksChange={vi.fn()} mentionEditRange={mentionEditRange} />,
     )
     const ta = screen.getByRole('textbox') as HTMLTextAreaElement
-    ta.focus()
+    act(() => ta.focus())
     // Select the trailing "now" — outside the mention, so the range is unchanged.
     const s = value.indexOf('now')
     ta.setSelectionRange(s, s + 'now'.length)
@@ -588,7 +588,7 @@ describe('ChatInput paste: value-change seam over a staged @mention (#18263)', (
       <ChatInput value={value} onChange={onChange} onSend={vi.fn()} onPasteBlocksChange={vi.fn()} mentionEditRange={mentionEditRange} />,
     )
     const ta = screen.getByRole('textbox') as HTMLTextAreaElement
-    ta.focus()
+    act(() => ta.focus())
     // Caret collapsed strictly inside the mention, right before `main.ts`.
     const caret = value.indexOf('main.ts')
     ta.setSelectionRange(caret, caret)
@@ -627,7 +627,7 @@ describe('ChatInput paste: value-change seam over a staged @mention (#18263)', (
       />,
     )
     const ta = screen.getByRole('textbox') as HTMLTextAreaElement
-    ta.focus()
+    act(() => ta.focus())
     // Select from the token's start into the middle of the mention (`main.ts`).
     const selFrom = 0
     const selTo = cutValue.indexOf('main.ts')
@@ -843,7 +843,7 @@ describe('ChatInput copy: a chip copies as the text it sends', () => {
   const copyAll = (value: string, blocks: PasteBlock[]) => {
     renderWithProviders(<ChatInput value={value} onChange={vi.fn()} onSend={vi.fn()} pasteBlocks={blocks} onPasteBlocksChange={vi.fn()} />)
     const ta = screen.getByRole('textbox') as HTMLTextAreaElement
-    ta.focus()
+    act(() => ta.focus())
     ta.setSelectionRange(0, value.length)
     const setData = vi.fn()
     fireEvent.copy(ta, { clipboardData: { setData, getData: () => '' } })
@@ -892,7 +892,7 @@ describe('ChatInput.paste chip context', () => {
   it('keeps code plain after an open-fence chip and a line break', () => {
     renderWithProviders(<Harness />)
     const textarea = screen.getByRole('textbox') as HTMLTextAreaElement
-    textarea.focus()
+    act(() => textarea.focus())
     fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: true })
     fireEvent.change(textarea, { target: { value: `${formatToken(openBlock)}\n` } })
     textarea.setSelectionRange(textarea.value.length, textarea.value.length)

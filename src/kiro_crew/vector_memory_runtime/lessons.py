@@ -35,6 +35,7 @@ from kiro_crew.config.memory_sections import (
 )
 from kiro_crew.embeddings import PRIORITY_INTERACTIVE
 from kiro_crew.lesson_validation import (
+    _NON_WORD_TO_SPACE,
     LESSON_APPLIES_ON_TOPIC,
     LESSON_APPLIES_UNSTATED,
     LESSON_APPLIES_VALUES,
@@ -463,6 +464,9 @@ def resolve_exact_rule(
             stored_scope = _lesson_scope(decoded)
             if stored_scope:
                 enriched["repo_scope"] = stored_scope
+            # A trigger changes only through ``update_lesson_trigger``.
+            if "trigger" in decoded:
+                enriched["trigger"] = decoded["trigger"]
             # Tier is write-once too, so enrichment never demotes a standing rule
             # to a past finding. Re-tiering is its own call
             # (``update_lesson_applies``); re-scoping and recategorizing are a
@@ -529,7 +533,13 @@ def tier_permissions(existing: dict, applies: str | None) -> tuple[bool, bool]:
 
 
 def lesson_keywords(text: str) -> set[str]:
-    """Extract significant words from a lesson rule, ignoring stop words."""
+    """Extract significant words from a lesson rule, ignoring stop words.
+
+    A word is a run of letters, digits, underscores and combining marks, so a word whose
+    vowel signs or virama are combining marks (Devanagari, Tamil) is one keyword, and the
+    "longer than 2" rule counts its code points, marks included. Text with no combining
+    mark splits exactly as ``\\W+`` splits it.
+    """
     stop = {
         "always",
         "never",
@@ -562,7 +572,12 @@ def lesson_keywords(text: str) -> set[str]:
         "no",
         "yes",
     }
-    return {w for w in re.split(r"\W+", text) if len(w) > 2 and w not in stop}
+    if text.isascii():
+        words = re.split(r"\W+", text)
+    else:
+        # The shared table spaces an underscore, which ``\w`` keeps inside a word.
+        words = "_".join(part.translate(_NON_WORD_TO_SPACE) for part in text.split("_")).split()
+    return {w for w in words if len(w) > 2 and w not in stop}
 
 
 def _lesson_words(text: str) -> set[str]:
@@ -573,9 +588,37 @@ def _lesson_words(text: str) -> set[str]:
     return set(re.findall(r"\w+", text)) | cjk_parts(text)
 
 
-def _lesson_row_tokens(tokens: frozenset[str], parts: set[str]) -> frozenset[str]:
+#: Entries in the row ``cjk_parts`` memo: one per lesson text, at the width of the
+#: row token memo it is paired with (``_cjk_parts_reader``).
+_ROW_CJK_PARTS_CACHE_SIZE = 4_096
+
+
+@functools.lru_cache(maxsize=_ROW_CJK_PARTS_CACHE_SIZE)
+def _row_cjk_parts(text: str) -> frozenset[str]:
+    """Memoised ``cjk_parts`` of one lowercased lesson text.
+
+    A lesson that carries a negative clause holds the non-ASCII separator, so the
+    ASCII shortcut in ``cjk_parts`` never fires for it and every ranking would
+    otherwise rescan each such row word by word. Keyed on the text itself, like
+    the row token memo, so a row whose value changes hashes to a different entry.
+    """
+    return frozenset(cjk_parts(text))
+
+
+def _cjk_parts_reader(
+    row_tokens: Callable[[str], frozenset[str]],
+) -> Callable[[str], set[str] | frozenset[str]]:
+    """The ``cjk_parts`` reader that pairs with *row_tokens*: memoised only when it is.
+
+    ``_row_stem_tokens_for_scan`` returns the memo only for a pass that fits the
+    cache; a wider pass cannot hit either memo, so both stay uncached together.
+    """
+    return _row_cjk_parts if row_tokens is _text_scoring._row_stem_tokens else cjk_parts
+
+
+def _lesson_row_tokens(tokens: frozenset[str], parts: set[str] | frozenset[str]) -> frozenset[str]:
     """A lesson's memoised row *tokens*, plus its stemmed ``cjk_parts`` *parts*."""
-    return tokens | _text_scoring._stem_words(parts) if parts else tokens
+    return tokens | _text_scoring._stem_words(set(parts)) if parts else tokens
 
 
 def find_contradiction_candidates(
@@ -1111,8 +1154,14 @@ def get_lessons_context(
         authored: list[tuple[dict, str]] = []
         untagged: list[tuple[dict, str]] = []
         experiences: list[tuple[dict, str]] = []
+        # Same width guard as the render memo: a pass wider than the memo cannot hit it.
+        tier_of = (
+            _stored_lesson_applies
+            if len(ranked) <= _LESSON_RENDER_CACHE_SIZE
+            else _stored_lesson_applies.__wrapped__
+        )
         for entry in ranked:
-            applies = _lesson_applies(json.loads(entry[0]["value_json"]))
+            applies = tier_of(entry[0]["value_json"])
             if applies == LESSON_APPLIES_ON_TOPIC:
                 experiences.append(entry)
             elif applies == LESSON_APPLIES_UNSTATED:
@@ -1371,6 +1420,18 @@ def _lesson_render_fields(key: str, value_json: object) -> tuple[str, str | None
     if not text:
         return ("", None)
     return (text, _lesson_scope(decoded))
+
+
+@functools.lru_cache(maxsize=_LESSON_RENDER_CACHE_SIZE)
+def _stored_lesson_applies(value_json: str) -> str:
+    """The authored tier of one stored lesson value, memoised per stored text.
+
+    Only rows that already decoded for the render memo reach the tier split, and
+    the tier is a pure function of the stored text, so the text itself is the key:
+    a row whose value changes hashes to a different entry. An entry keeps the tier
+    string alone, never the decoded value a caller could change.
+    """
+    return _lesson_applies(json.loads(value_json))
 
 
 #: Request words in ``lesson_keywords``' stop list and words of two letters or
@@ -1706,9 +1767,10 @@ def _shared_lesson_stems(
     shared_by_row: list[frozenset[str]] = []
     sizes: list[int] = []
     document_frequency: dict[str, int] = {}
+    row_parts = _cjk_parts_reader(row_tokens)
     for _, text in entries:
         normalized_text = text.lower()
-        parts = cjk_parts(normalized_text)
+        parts = row_parts(normalized_text)
         tokens = _lesson_row_tokens(row_tokens(normalized_text), parts)
         shared = tokens & query_words
         shared_by_row.append(shared)
@@ -1718,7 +1780,8 @@ def _shared_lesson_stems(
             # CJK-heavy stores show up in the ranking profile.
             sizes.append(len(set(re.findall(r"\w+", normalized_text)) | parts))
         else:
-            # No parts: ``tokens`` is the memo's own entry, which carries the count.
+            # No parts: ``tokens`` is the row tokenizer's own result, which carries
+            # the count whether or not the scan fits the memo.
             sizes.append(_text_scoring._row_distinct_words(tokens, normalized_text))
         for token in shared:
             document_frequency[token] = document_frequency.get(token, 0) + 1
@@ -1808,7 +1871,8 @@ def any_lesson_overlap(
     if not query_words:
         return False
     row_tokens = _text_scoring._row_stem_tokens_for_scan(len(entries))
+    row_parts = _cjk_parts_reader(row_tokens)
     return any(
-        query_words & _lesson_row_tokens(row_tokens(row_text), cjk_parts(row_text))
+        query_words & _lesson_row_tokens(row_tokens(row_text), row_parts(row_text))
         for row_text in (text.lower() for _, text in entries)
     )

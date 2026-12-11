@@ -304,3 +304,54 @@ async def test_other_refusals_are_faults_not_a_wait_on_the_crew(
             assert again.value.cannot_host_yet is False
         finally:
             await source.aclose()
+
+
+_ASKS_PROFILE = {
+    "__type": "ValidationException",
+    "message": "profileArn is required for this operation when signed in as a person.",
+}
+
+
+@pytest.mark.asyncio
+async def test_an_untyped_stored_credential_asked_for_a_profile_names_the_token_type(
+    tmp_path: Path,
+) -> None:
+    async with FakeLeaseService() as lease:
+        lease.queue(400, _ASKS_PROFILE)
+        source = make_source(lease, tmp_path, StepClock())
+        try:
+            with pytest.raises(HostTokenUnavailable):
+                await source.current()
+            reason = source.stopped_reason
+        finally:
+            await source.aclose()
+    assert "tunnel.relay_lease_token_type must be API_KEY" in reason
+    assert "restart Kiro Crew" in reason
+    assert "ValidationException" not in reason
+    assert "upgrade" not in reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("token_type", "body"),
+    [
+        ("API_KEY", _ASKS_PROFILE),
+        (None, {"__type": "ValidationException", "message": "Invalid input."}),
+    ],
+    ids=["typed", "other-validation"],
+)
+async def test_any_other_validation_refusal_keeps_the_upgrade_text(
+    tmp_path: Path, token_type: Optional[str], body: dict
+) -> None:
+    async with FakeLeaseService() as lease:
+        lease.queue(400, body)
+        source = make_source(lease, tmp_path, StepClock(), token_type=token_type)
+        try:
+            with pytest.raises(HostTokenUnavailable):
+                await source.current()
+            reason = source.stopped_reason
+        finally:
+            await source.aclose()
+    assert "(ValidationException" in reason
+    assert "upgrade Crew" in reason
+    assert "relay_lease_token_type" not in reason

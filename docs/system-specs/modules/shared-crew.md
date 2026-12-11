@@ -487,16 +487,18 @@ never falls back to personal mode, and the browser treats an unreadable mode rou
 as an error, not as personal.
 
 The mode body: `mode`, `crew_id` (the gateway id; it keys the browser's remembered
-list filter), `viewer`, `viewer_ids` (every principal id that names the viewer:
-the owner's are `owner.owner_principal_ids`, anyone else's is their own), `team_config` (`state` `not_configured` | `invalid`, with
+list filter), `viewer`, `viewer_ids` (every principal id the viewer writes as, `owner.viewer_ids`:
+the owner's are `owner.owner_principal_ids`, anyone else's is their own, an Unknown
+viewer's only Unknown), `team_config` (`state` `not_configured` | `invalid`, with
 `reason`, `capability`, `cause`), `console` (always `not_offered`), `adapters` (the
 setup paths), `sources` (above) and `workload_identity_ref` (always `unavailable`). It also carries
 `viewer_via` (the viewer's path, `crew_mode.viewer_via`: `kiro_login`,
 `tailscale`, `ssm`, `local` or `unknown`), `owner_label` (`owner.owner_name`) and
 `owner_label_is_machine` (`owner.owner_named_by_machine`: true when that label is
 only step 4, this machine's name) with `owner_ids` (the owner's principal ids, empty
-otherwise). Display only: none of them grants or refuses
-anything.
+otherwise) and `edit_rule` (`{preview, is_owner, relay_teammate}`, `edit_rule.edit_rule_view`: the
+viewer's side of the edit rule below, read whatever the preview is). Display only: none of them
+grants or refuses anything.
 The Tailscale link
 is a fixed public documentation page.
 Identity is never inferred from the OS user or a typed label, and loopback alone
@@ -722,7 +724,13 @@ the same reason); and `PATCH
 key segment starting `allow` or equal to `dm_policy`, so a new allow-list is covered
 by its name; `dashboard.entry_port` has no rule on that route, so the route refuses
 the owner too, 400 `field not editable`). Reading the Remote Control
-state stays open. The teammate's screens follow the same line: an owner-only control
+state stays open. Outside `is_owner_only_for_teammates`, which Kiro account the Crew
+runs as is the machine owner's too, since it decides the credit pool and Region every
+session uses: in their own handlers the Kiro sign-in starts and the sign-out (`POST
+/api/kas-login/device`, `/loopback`, `/logout`, `kas_login._require_machine_owner`)
+and the profile change refuse a teammate 403 `owner_only`, and the sign-in status
+read, poll and cancel stay open ([kas-auth](kas-auth.md)). The teammate's screens
+follow the same line: an owner-only control
 is hidden or replaced by an "Only the Crew's owner can …" notice
 (`useViewerIsNotOwner`), never offered and then refused: Secrets, Remote Control's
 Turn off, remote crew management, Channels' connection forms and `/terminal` show
@@ -732,7 +740,18 @@ team" and names an owner known only by machine name "Crew owner". The Kiro accou
 the Crew runs on is the same for every viewer, so wherever Settings > Kiro account or
 the account popup names it (the sign-in header and `AccountIdentity`), a teammate
 reads that the Crew runs on this account for everyone who uses it
-(`CrewAccountNote`); it does not say whose, since a teammate may sign the Crew in too.
+(`CrewAccountNote`); it does not say whose. Signing the Crew in to Kiro, switching its
+account and signing it out are the Crew's owner's, so there a teammate reads "Only the
+Crew's owner can sign this Crew in to Kiro or out of it." in place of the sign-in
+choices, Sign in again, Switch account and Sign out, and so do the lapsed sign-in notice,
+a failed turn's sign-in strip, the composer's sign-in prompt and the kiro-cli row. The
+lapsed notice and the lapsed card read `components.kasLogin.crew_ask_owner` ("Ask the
+Crew's owner to sign this Crew in again.") in place of their "Sign in again" line, and
+the kiro-cli relay row reads `components.kasLogin.crew_signed_out` in place of the
+turn's text and shows them no terminal commands. They
+read the same `chat_needs_sign_in` as the owner, since it is the Crew's state, but the
+first-run sign-in never holds them, the top bar and phone drawer offer them no Sign in
+to Kiro, and `sign_in_moves_to_engine` is the machine owner's.
 Once `/api/auth/me` says the tab is not the owner's, the nav's account circle
 (`AccountAvatar`) draws the teammate's own initials from its principal, or an empty
 person circle while it names no one. When that owner check fails, those places say
@@ -1090,8 +1109,10 @@ The slot payload (`slot_projection`) and every session catalog row
 `attribution`.
 
 A message's author rides in the message `meta` under `MESSAGE_AUTHOR_META_KEY`
-(`author`), in the public principal shape, stamped by the server when it accepts
-the message (`attribution.stamp_message_author`). A client-supplied `author` key is
+(`author`), in the public principal shape plus the principal's `provider`
+(`attribution.author_stamp`; no issuer or subject), stamped by the server when it accepts
+the message (`attribution.stamp_message_author`). Rows stamped before the provider
+was recorded have none. A client-supplied `author` key is
 discarded at ingress and overwritten at the stamp. Every other live user row an
 authorized request's handler appends (regenerate, rewind, task-runner hand-offs, the
 OpenAI shim) names that request's actor (`attribution.with_request_author`, bound by
@@ -1099,6 +1120,25 @@ OpenAI shim) names that request's actor (`attribution.with_request_author`, boun
 inherits it). Channel rows name the bounded Unknown principal and automation rows the
 automation principal (`stamp_principal_author`). A message written before authors
 reads as Unknown (`attribution.message_author`).
+
+Who may edit a message. Edit & Resend (`POST /api/chat/slots/{slot}/edit-resend`)
+and rewind (`/rewind`) rewrite the session for everyone in it, so only the message's
+author may do either (`edit_rule.may_edit`, called by both handlers under the slot
+lock after the app 404s and before any mutation; a refusal is 403 `{error, code:
+not_message_author}`). The editor writes as `owner.viewer_ids`. A row by a person
+(`human` or `machine`) is that person's. A row with no author, an Unknown or damaged
+author (a channel row, a merged queue row) or an automation author is the owner's,
+and an app may also edit a row its own principal wrote. With the preview off only a
+pair where the editor or the author is a relay teammate (`routes_identity._relay_teammate`;
+an author stamp whose `provider` is `kiro`) is judged, so the owner's own paths are never
+refused there, and a row stamped before the provider was recorded never reads as a
+teammate's. This is the one decision that reads a stored author, and it reads it ONLY
+to refuse: every outcome is one this build allowed before the rule, so a forged stamp
+can at most give the edit back to someone it was already allowed to. The dashboard
+hides the pencil, double-click and Cmd/Ctrl+Up on a row the viewer may not edit by the
+same rule (`website/src/api/editRule.ts`, fed by the mode route's `viewer_ids` and
+`edit_rule`; until that read answers every row stays offered). One table,
+`test/fixtures/shared_crew_edit_rule.json`, drives both sides' tests.
 
 Sender in the prompt. The agent is told who sent a message with one line before
 its text, `[from: <display name> (<login>)]` (`attribution.sender_line`, added in
@@ -2207,7 +2247,9 @@ that never learned a revision sends none and is not compared.
 | `GET /api/shared-crew/tailscale/avatars/{avatar_id}` | any dashboard user: the image |
 | `PUT /api/shared-crew/people/{user_id}/display` `{alias, avatar_data_base64?, clear_avatar?}` | a person the direct listener admitted, or the owner (no app token, no restricted session, no non-owner dashboard link session): `{user_id, alias, avatar_id, audited}`; `404 unknown_person` for a user id this Crew has no login for; avatar refusals as for invites (`avatar_type`, `avatar_too_large`, `avatar_limit`) |
 
-Browser-bound principals use `to_public_dict` (no issuer or subject); browser-bound
+Browser-bound principals use `to_public_dict` (no issuer or subject), except a
+message's author stamp, which adds the principal's `provider` (`attribution.author_stamp`,
+see Who may edit a message); browser-bound
 work uses `AcceptedWork.to_public_dict` (no idempotency scope, lease or fencing ids).
 
 ### Session list filter
@@ -2319,7 +2361,9 @@ The sidebar's interrupted-session count is unchanged.
 | a takeover fails (preview only) | inline `ErrorNotice` with the agent hand-off under the banner; still locked | kept, read-only |
 
 A memory change in a shared Crew shows in its session as one info notice row
-("Bob changed a Crew preference: Always reply in English"). The frame is kept in
+("Bob changed a Crew preference: Always reply in English"). The row lands
+mid-turn and stays in view after the turn ends: a collapsed turn never folds it
+with the steps (`TurnBlock`'s `isAlwaysVisible`). The frame is kept in
 the client cache, newest first, at most 20 (`sharedCrewKeys.memoryChanges`).
 
 People names everyone by the identity their source verified, each row with that
@@ -2352,7 +2396,9 @@ window that relays none shows the host alone. Each relay row's second line reads
 "<type> · <status>": a `TEAM` Crew is "Shared" with a group icon (lucide `Users`),
 a `PERSONAL` Crew is "Private" with a lock icon (lucide `Lock`), and any other type
 shows its raw value with no icon. The "Shared with me" section on Remote Crew reads the
-same two type strings. The relay rows leave out the personal Crew this gateway
+same two type strings; it lists every entry but `PERSONAL` ones, which are rows of
+the page's "My Crews" section, or, where the page has none, of a "My Crews" section
+`SharedCrewsCards` draws above it, only when there is one. The relay rows leave out the personal Crew this gateway
 itself hosts: `GET /api/relay-viewer/crews` drops the `PERSONAL` entry whose
 endpoint ID is the one this Crew's lease named
 (`RelayTunnelProvider.own_endpoint_id`, kept while the host connection is down,
@@ -2655,7 +2701,8 @@ every admission and runtime start until it is fixed.
 Migration. Nothing is rewritten. Sessions created before Shared Crew read as
 `legacy_missing` (shown as the owner's, storage unchanged); their messages have no author. New sessions
 and messages carry `attribution` and `author` stamps. No creator is backfilled and no
-access is inferred from an author.
+access is granted from an author: the one decision that reads an author is the edit
+rule, which can only refuse (see Who may edit a message).
 
 Rollback. Drain first: list `GET /api/shared-crew/work`, cancel what should not run
 (`POST /api/shared-crew/work/{id}/cancel`), and wait until `capacity` shows nothing

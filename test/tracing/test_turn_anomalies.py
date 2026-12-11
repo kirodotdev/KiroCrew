@@ -233,6 +233,9 @@ def test_the_rate_limit_drops_extra_lines_then_counts_them(log):
     lines = _lines(path)
     assert len(lines) == turn_anomalies.RATE_LIMIT_LINES + 2
     assert lines[-1]["suppressed"] == 3
+    # The count is reported once: the next line in the window carries none.
+    turn_anomalies.write(dict(record))
+    assert "suppressed" not in _lines(path)[-1]
 
 
 def _run_breaking_on_complete(source, clock, steps, after_complete):

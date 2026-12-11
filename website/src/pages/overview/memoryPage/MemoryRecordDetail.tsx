@@ -14,8 +14,12 @@ import { SCOPE_UNUSABLE, facetLabel, lessonFacts, recordTags, sourceGroup } from
 import { FilterChip, fmtScore, type ChipFilter } from './MemoryListParts'
 import { StrengthDetail } from './MemoryStrength'
 
-export function MemoryRecordDetail({ store, row, phone, chip, fadeLine, onSaveAsLesson, onClose, onEdit, onForget, onRestore, onKeepCurrent, onProposal }: {
+export function MemoryRecordDetail({ store, row, phone, topic, related, chip, fadeLine, onSaveAsLesson, onClose, onEdit, onForget, onRestore, onKeepCurrent, onProposal }: {
   store: string; row: MemoryRecord; phone: boolean
+  /** Opened from the graph: the topic it is drawn in, with that topic's count. */
+  topic?: string | null
+  /** Opened from the graph: the memories it has a line to (ConnectedMemories), under its fields. */
+  related?: ReactNode
   /** The store's fade line (`memory_decay.FADE_LINE`); a store that does not fade has none. */
   fadeLine?: number
   onSaveAsLesson?: () => void
@@ -29,6 +33,7 @@ export function MemoryRecordDetail({ store, row, phone, chip, fadeLine, onSaveAs
   const score = typeof row.importance === 'number' ? row.importance : null
   const title = lesson ? t('memoryPage.lesson_category', { kind: t(MEMORY_RECORD_LABELS.directive), category: facetLabel('category', lesson.category) }) : t(MEMORY_RECORD_LABELS[row.kind])
   const fields: [string, ReactNode][] = []
+  if (topic) fields.push([t('memoryPage.field_topic'), topic])
   if (row.key) fields.push([t('memoryV2.memory_key'), <code className="break-all text-[12px]">{row.key}</code>])
   if (lesson) {
     fields.push([t('memoryPage.facet_applies'), facetLabel('applies', lesson.applies)])
@@ -47,6 +52,7 @@ export function MemoryRecordDetail({ store, row, phone, chip, fadeLine, onSaveAs
     <dl className="m-0 grid gap-x-3 gap-y-2.5 text-[13px] leading-5" style={{ gridTemplateColumns: '96px minmax(0,1fr)' }}>
       {fields.map(([label, value]) => [<dt key={`${label}:k`} className="text-muted">{label}</dt>, <dd key={label} className="m-0 min-w-0 text-text">{value}</dd>])}
     </dl>
+    {related && <div className="pt-3">{related}</div>}
     {row.decay && fadeLine !== undefined && <StrengthDetail decay={row.decay} fadeLine={fadeLine} written={row.created_at} onSaveAsLesson={onSaveAsLesson} />}
     <RecordProvenance row={row} source={false} />
     <RecordHistory store={store} row={row} onRestore={onRestore} onKeepCurrent={onKeepCurrent} onProposal={onProposal} />

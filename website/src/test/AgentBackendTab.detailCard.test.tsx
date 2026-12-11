@@ -55,7 +55,8 @@ vi.mock('../pages/developer/KasBundleCard', async importOriginal => ({
 
 // Same for the Strands provider card: its behaviour is pinned in
 // StrandsSetupCard.test.tsx, and the real card would need the secrets API.
-vi.mock('../pages/developer/StrandsSetupCard', () => ({
+vi.mock('../pages/developer/StrandsSetupCard', async importOriginal => ({
+  ...(await importOriginal<typeof import('../pages/developer/StrandsSetupCard')>()),
   StrandsSetupCard: () => <div data-testid="strands-setup-card" />,
 }))
 // And for the DeepSeek key card, pinned in DeepSeekKeyCard.test.tsx.
@@ -64,6 +65,7 @@ vi.mock('../pages/developer/DeepSeekKeyCard', () => ({
 }))
 
 import { AgentBackendTab } from '../pages/developer/AgentBackendTab'
+import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
 import {
   schemaWith,
   card,
@@ -1125,6 +1127,27 @@ describe('AgentBackendTab Strands setup', () => {
     expect(detail().contains(screen.getByTestId('strands-setup-card'))).toBe(true)
     highlight('Claude Code')
     expect(screen.queryByTestId('strands-setup-card')).toBeNull()
+  })
+
+  it('opens the Strands detail when a link asks for its provider or model', async () => {
+    // Settings search links a field by its config key, All settings by its search
+    // id; both fields live in the Strands detail, so it must open while Kiro CLI
+    // is the saved harness.
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'kas', 'strands', 'claude']))
+    const fields = SETTINGS_REGISTRY.filter(e => e.configKey?.startsWith('agent.strands_'))
+    expect(fields.map(e => e.configKey).sort()).toEqual(['agent.strands_model', 'agent.strands_provider'])
+    for (const target of fields.flatMap(e => [e.id, `key:${e.configKey}`])) {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const { unmount } = render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={[`/settings/agent?highlight=${encodeURIComponent(target)}`]}>
+            <AgentBackendTab />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      expect(await screen.findByTestId('strands-setup-card')).toBeInTheDocument()
+      unmount()
+    }
   })
 })
 

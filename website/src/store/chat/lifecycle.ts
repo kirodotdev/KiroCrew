@@ -3,8 +3,9 @@
  *  notices a failed attempt leaves), and creating or forking a slot. `deleteSlot`
  *  stays in chatSlice.ts, where its fallback navigation dispatches `switchSlot`. */
 import type { PrivateForkMemoryMode } from '../../utils/forkMemoryModes'
-import { createAsyncThunk, type ActionReducerMapBuilder } from '@reduxjs/toolkit'
+import { createAsyncThunk, current, isDraft, type ActionReducerMapBuilder } from '@reduxjs/toolkit'
 import type { RootState } from '../index'
+import { jsonEqual } from '../../utils/structuralEqual'
 import type { ChatSlot, SessionInfo } from '../../types'
 import { api } from '../../api/client'
 import { isPermissionRefusal } from '../../api/apiError'
@@ -25,7 +26,7 @@ import { stripDashboardSessionPrefixes } from '../../monitoring/automation'
 import { entryActivityOpen, type ChatState } from './state'
 import { filterMessages, normalizeQueueEntries, safeKey, type SlotQueueItem } from './wire'
 import { hydrateQueuedBubbles } from './queue'
-import { enterActiveSlot, pushHistory } from './runState'
+import { enterActiveSlot, pushHistory, withoutKey } from './runState'
 import { parkActiveTranscript, setPagingCursor } from './slotCache'
 import { abortActiveOlderFetch } from './paging'
 
@@ -110,7 +111,7 @@ async function startNewChatInCrewMode(slot: ChatSlot, config: NewChatConfig | un
 
 export const createSlot = createAsyncThunk<
   ChatSlot,
-  { agent?: string; agent_kind?: 'member' | 'template'; appAgentOwner?: string; model?: string; mode?: string; memory_mode?: string; folder_id?: string | null; title?: string; color_index?: number | null; color_hex?: string | null; project?: string | null; projectAtCreate?: boolean; activate?: boolean; sessionFolder?: boolean; defaultFolder?: boolean; crewModeDefault?: boolean; startModeDefault?: boolean; previousProject?: boolean; conductor?: boolean; prefill?: string; automatic?: boolean; projectFromSlot?: string } | string | undefined,
+  { agent?: string; agent_kind?: 'member' | 'template'; appAgentOwner?: string; model?: string; mode?: string; memory_mode?: string; folder_id?: string | null; title?: string; color_index?: number | null; color_hex?: string | null; project?: string | null; projectAtCreate?: boolean; activate?: boolean; sessionFolder?: boolean; defaultFolder?: boolean; crewModeDefault?: boolean; startModeDefault?: boolean; previousProject?: boolean; conductor?: boolean; prefill?: string; automatic?: boolean; projectFromSlot?: string; sessionCreateItem?: { app: string; id: string } } | string | undefined,
   { fulfilledMeta: Required<OriginMeta> & { activate: boolean; prefillStaged?: boolean; automatic?: boolean; conductorFailed?: boolean } }
 >(
   'chat/createSlot',
@@ -190,7 +191,11 @@ export const createSlot = createAsyncThunk<
       ? lendingSlot
       : undefined
     const projectArgs: [string?, string?] = previousSlot ? [projectAtCreate ? project as string : undefined, previousSlot] : projectAtCreate ? [project as string] : []
-    const slot = await api.createChatSlot(undefined, agent, model, mode, memory_mode, title, undefined, folderId || undefined, agentKind, skipSessionFolder, appAgentOwner, useDefaultFolder, typeof opts === 'string' ? undefined : opts?.projectFromSlot, startModeDefault, ...projectArgs)
+    // The Sessions New row this create was dispatched from (`createAppSessionMutation`),
+    // sent only when there is one; the server checks it and may ignore it.
+    const sessionCreateItem = typeof opts === 'object' ? opts.sessionCreateItem : undefined
+    const tailArgs: [string?, string?, { app: string; id: string }?] = sessionCreateItem ? [projectArgs[0], projectArgs[1], sessionCreateItem] : projectArgs
+    const slot = await api.createChatSlot(undefined, agent, model, mode, memory_mode, title, undefined, folderId || undefined, agentKind, skipSessionFolder, appAgentOwner, useDefaultFolder, typeof opts === 'string' ? undefined : opts?.projectFromSlot, startModeDefault, ...tailArgs)
     // `crewModeDefault` is OPT-IN like `defaultFolder`: only the person's own New
     // chat entry points pass it, so an app's launch or a hand-off never lands on
     // the conductor.
@@ -634,7 +639,11 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
   builder
     .addCase(fetchHistory.fulfilled, (state, action) => {
       const { sessions, hasMore, offset, append } = action.payload
-      state.history = append ? [...state.history, ...sessions] : sessions
+      // A refetch that returns the rows already held keeps the array, so the
+      // pages selecting `history` are not re-rendered by a no-op refresh.
+      const held = state.history
+      if (append) state.history = [...held, ...sessions]
+      else if (!held || !jsonEqual(isDraft(held) ? current(held) : held, sessions)) state.history = sessions
       state.historyHasMore = hasMore
       state.historyOffset = offset + sessions.length
     })
@@ -830,7 +839,7 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
         if (!latest || !forkMayOpen({ chat: state }, origin)) return
         noteRequestActivation(state, origin)
         state.lastResumeActivation = { requestId: action.meta.requestId, replaced: state.activeSlot, ...(action.meta.arg.leaveSplit ? { leaveSplit: true } : {}) }
-        state.slotHistory = state.slotHistory.filter(k => k !== action.payload.key)
+        state.slotHistory = withoutKey(state.slotHistory, action.payload.key)
         if (state.activeSlot) {
           state.slotActivity[state.activeSlot] = { toolLog: state.toolLog, subagents: state.subagents, activityTab: state.activityTab, activityOpen: state.activityOpen }
           if (state.activeSlot !== action.payload.key) {

@@ -1106,6 +1106,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 # the teardown's requeue moves onto the entry (or the turn's read
                 # records, or a Stop drops); the RPC can return before either ran.
                 crew_steer_discarded(slot, message)
+            if outcome in (STEER_STEERED, STEER_REQUEUED):
+                # A person's text reached the session: end the loop's approval hold.
+                responsive_chat.note_person_steer(request, slot, person=_person_send)
             if outcome == STEER_STEERED:
                 _send_race.commit_request(request, message_id=_send_id_of(user_meta))
                 return web.json_response({"ok": True, "steered": True})

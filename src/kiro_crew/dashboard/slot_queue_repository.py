@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.channel_prompt import PROMPT_ON_CHANNEL_META_KEY
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
+from kiro_crew.slack.sender_label import SENDER_META_KEY
 from kiro_crew.tracing import steps as trace_steps
 
 if TYPE_CHECKING:
@@ -1106,6 +1107,7 @@ class SlotQueueRepository:
             from kiro_crew.dashboard.chat_utils_injected_rows import (
                 AUTOMATION_STEER_META,
                 GATEWAY_PROMPT_INJECT_KINDS,
+                MENTION_TYPED_WORDS_META_KEY,
                 RESOURCE_WAKE_KIND,
                 TEXT_INJECTED_META_KEY,
             )
@@ -1161,6 +1163,7 @@ class SlotQueueRepository:
                 # A code channel's Slack sender names whose words these are;
                 # replacement text is the editor's, so the name goes.
                 item["meta"].pop("slack_sender", None)
+                item["meta"].pop(SENDER_META_KEY, None)
                 # Nor are the editor's words in the linked thread, so they echo.
                 item["meta"].pop(PROMPT_ON_CHANNEL_META_KEY, None)
                 # Nor did any prompt hook see them: the edited entry is a new prompt.
@@ -1169,6 +1172,7 @@ class SlotQueueRepository:
                 item["meta"].pop(EXPANSIONS_OFF_META_KEY, None)
                 # And they are the editor's own, so a picture they name attaches.
                 item["meta"].pop(TEXT_INJECTED_META_KEY, None)
+                item["meta"].pop(MENTION_TYPED_WORDS_META_KEY, None)
             item["edit_rev"] = int(item.get("edit_rev") or 0) + 1
             if directive_user_origin:
                 item["_directive_user_origin"] = True

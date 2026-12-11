@@ -17,6 +17,7 @@ from kiro_crew.dashboard.deny_override import (
     deny_override_enabled,
     override_decision,
 )
+from kiro_crew.dashboard.grant_answers import held_for_a_person
 from kiro_crew.dashboard.slack_reconnect_wait import (
     APPROVAL_NOTICE,
     slack_reply_client,
@@ -36,6 +37,7 @@ from kiro_crew.dashboard.turn_dispatch import (
     format_approval_no_budget_card,
     format_approval_timeout_card,
 )
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input
 from kiro_crew.safety_override import yolo_policy_permits
 from kiro_crew.security.readonly_bash import (
@@ -709,14 +711,14 @@ async def _on_permission_prompt(
     # YOLO is already active, since the prompt still reached a person (the grant
     # does not reach this chat, or skipped this call); not when policy does not
     # permit YOLO, which then cannot be turned on; not for a deny-rules
-    # override card, which only the owner's own click approves (deny_override);
+    # override card whose rule is held for a person (grant_answers);
     # not when no auto-approve answers this request (a card's turn, a held Bot
     # limit or an organisation's web ``ask``: ``_no_auto_approve``); not for a child
     # call the YOLO rung never takes (``child_unconditional_grant_eligible``).
     _yolo_covers = not (
         state.is_yolo_active()
         or not yolo_policy_permits()
-        or _override_offer is not None
+        or (_override_offer is not None and held_for_a_person(_override_offer.key))
         or turn._no_auto_approve
         or not event.child_unconditional_grant_eligible
     )
@@ -1106,6 +1108,7 @@ async def _on_permission_prompt(
                 refusal_reasons=_refusal_reasons,
                 refusal_notices=_refusal_notices,
                 metadata={"reason": "interactive"},
+                refusal_causes=turn._refusal_causes,
             )
         else:
             # BEFORE approve_tool, not after: the approval response
@@ -1241,6 +1244,14 @@ async def _on_permission_prompt(
         # arms render are already the human's explanation, so the
         # display row the policy paths add would paint the same
         # event twice.
+        # A host auto-decline sends Crew's own reason (KAS only): the tool
+        # result then says "not the user" itself, and the notice says so. It
+        # never becomes _sent_reason below, so nothing treats it as someone's words.
+        _host_reason = (
+            host_reject_kwargs(event, _host_deny_reason, cause=_host_deny_cause).get("reason", "")
+            if _host_deny_cause
+            else ""
+        )
         if _host_deny_cause:
             await _steer_policy_notice(
                 client,
@@ -1248,6 +1259,7 @@ async def _on_permission_prompt(
                 _host_deny_reason,
                 [],
                 cause=_host_deny_cause,
+                reason_sent=bool(_host_reason),
             )
         # Interactive user denial. The person
         # clicked Reject (or "reject once"), so kiro-cli's "User
@@ -1275,7 +1287,7 @@ async def _on_permission_prompt(
             client,
             event.request_id,
             attribution="exempt: interactive user denial",
-            reason=_sent_reason,
+            reason=_sent_reason or _host_reason,
         )
         if _safety_reason:
             _reject_label = tool_row(

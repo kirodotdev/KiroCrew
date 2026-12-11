@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { safeGetItem, safeGetSessionItem, safeRemoveItem, safeSetItem, safeSetSessionItem } from '../utils/safeStorage'
 import { secureRandomId } from '../utils/secureId'
 import { createTerminalHydrateRuling } from '../utils/terminalHydrateRuling'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /* ── App-wide bottom terminal panel ───────────────────────────────────────
  * A single docked terminal panel shared by the ENTIRE app (every route), as
@@ -665,6 +666,7 @@ export function __resetBottomTerminal(): void {
     cleanOrphanNames()
   }
 }
+registerModuleStateReset(__resetBottomTerminal)
 
 /* ── Close-failure notice ──
  * A rejected PTY DELETE for a tab that is already gone locally. A boolean flag,

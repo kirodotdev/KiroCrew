@@ -172,7 +172,7 @@ READ_BUFFER_LIMIT_BYTES: int = (
 # limit) get their text content spilled to file and truncated inline.
 # Config-driven via ``mcp_gateway.response_spill_threshold_bytes`` / env var
 # ``KIROCREW_MCP_SPILL_THRESHOLD``.
-_DEFAULT_SPILL_THRESHOLD = 256 * 1024  # 256 KiB
+_DEFAULT_SPILL_THRESHOLD = 256 * 1024
 
 
 def _resolve_spill_threshold(*, read_config: bool = True) -> int:

@@ -549,6 +549,9 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     # The hidden-models listener: each boot binds one to its own dashboard state's
     # ``models_changed`` broadcast (``dashboard.server``), replacing the last.
     ("kiro_crew.agent_sdk.kas_model_catalog", "_hidden_models_changed"): "rebuilt by each boot",
+    # The advertised-models listener: each boot binds one to its own dashboard
+    # state's ``models_changed`` broadcast (``dashboard.server``), replacing the last.
+    ("kiro_crew.model_registry", "_advertised_models_changed"): "rebuilt by each boot",
     ("kiro_crew.platform.governance_profiles", "_PROFILE_GENERATION"): "counter",
     # Host facts re-probed on their own TTL or backoff: the user login session
     # behind cgroup scopes and the machine's own host names. A boot that

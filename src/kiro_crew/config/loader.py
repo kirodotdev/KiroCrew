@@ -82,12 +82,6 @@ from kiro_crew.config.fields import _coerce_bool, _safe_str  # noqa: F401
 # Historical loader names no builder reads any more (a section's defaults are its
 # DTO fields'), kept bound from their owners for the facade.
 from kiro_crew.config.integration_sections import (  # noqa: F401
-    _CU_DEFAULT_ATTACH_SCREENSHOT,
-    _CU_DEFAULT_MAX_TREE_DEPTH,
-    _CU_DEFAULT_MAX_TREE_NODES,
-    _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
-    _CU_DEFAULT_SCREENSHOT_MAX_PX,
-    _CU_DEFAULT_TEXT_LIMIT,
     _DEFAULT_BACKOFF_MAX,
     _DEFAULT_MAX_RECOVERY,
     _DEFAULT_PROBE_FAILS,
@@ -177,6 +171,7 @@ from kiro_crew.config.section_builders import (  # noqa: F401
     _STT_MIN_TIMEOUT_SECS,
     _build_code_channel_defaults,
     _build_computer_use_config,
+    _build_cron_config,
     _build_cron_history_config,
     _build_discord_config,
     _build_feishu_config,
@@ -398,6 +393,17 @@ from kiro_crew.config.sections import (  # noqa: F401
     resolve_memory_store_config,
     resolve_selected_backend,
     yolo_duration_to_secs,
+)
+
+# Historical loader names no builder reads any more, kept bound from the owner of
+# the ``computer_use`` section for the facade.
+from kiro_crew.config.sections_computer_use import (  # noqa: F401
+    _CU_DEFAULT_ATTACH_SCREENSHOT,
+    _CU_DEFAULT_MAX_TREE_DEPTH,
+    _CU_DEFAULT_MAX_TREE_NODES,
+    _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
+    _CU_DEFAULT_SCREENSHOT_MAX_PX,
+    _CU_DEFAULT_TEXT_LIMIT,
 )
 
 # Superseded-default registry. Leaf module: stdlib only, so importing it

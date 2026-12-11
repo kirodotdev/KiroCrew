@@ -6,6 +6,7 @@
  */
 import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { MemoryJumpContext, type MemoryJump } from './memoryJump'
+import { GraphTabShown } from './graphTabShown'
 import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Copy, ListChecks, MoreHorizontal, Plus, Settings, Sparkles, X } from 'lucide-react'
@@ -145,19 +146,19 @@ export default function MemoryPageShell({ id, label, botName, switcher, switcher
       <div className="relative mb-4">
       <TabsList ref={tabRowRef} aria-label={t('memoryV2.title', { member: label })} className={phone ? 'overflow-x-auto overflow-y-hidden scrollbar-none' : undefined}>
         {TABS.filter(([key]) => !hidden(key)).map(([key, text]) => {
-          // A phone shows the text tabs and a gear for Settings at the end of the rule.
-          const gear = phone && key === 'settings'
           if (key === 'audit') return <TabsTrigger key={key} value={key} className={phone ? 'shrink-0' : undefined}><span {...uiLocation('memory.audit-tab')}>{t('memoryPage.tab_audit')}</span></TabsTrigger>
-          return <TabsTrigger key={key} value={key} aria-label={gear ? t(text) : undefined} className={gear ? 'ml-auto w-11 shrink-0' : phone ? 'shrink-0' : undefined}>
-            {gear ? <Settings className="lucide-inline" aria-hidden="true" /> : t(text)}
+          // A phone shows the text tabs and a gear for Settings at the end of the rule.
+          if (key === 'settings') return <TabsTrigger key={key} value={key} aria-label={phone ? t('memoryPage.tab_settings') : undefined} className={phone ? 'ml-auto w-11 shrink-0' : undefined}>
+            <span {...uiLocation('memory.settings-tab')}>{phone ? <Settings className="lucide-inline" aria-hidden="true" /> : t('memoryPage.tab_settings')}</span>
           </TabsTrigger>
+          return <TabsTrigger key={key} value={key} className={phone ? 'shrink-0' : undefined}>{t(text)}</TabsTrigger>
         })}
       </TabsList>
       {phone && tabEdges.left && <div aria-hidden="true" className="pointer-events-none absolute bottom-px left-0 top-0 w-8 bg-gradient-to-r from-bg to-transparent" />}
       {phone && tabEdges.right && <div aria-hidden="true" className="pointer-events-none absolute bottom-px right-0 top-0 w-8 bg-gradient-to-l from-bg to-transparent" />}
       </div>
       {panel('memories', memories({ selecting, setSelecting, openTab: open, jump, newLesson: canCreate ? rule => setCreating({ rule }) : undefined }))}
-      {panel('graph', panels.graph)}
+      {panel('graph', <GraphTabShown.Provider value={shown === 'graph'}>{panels.graph}</GraphTabShown.Provider>)}
       {!hidden('profile') && panel('profile', panels.profile)}
       {panel('recovery', panels.recovery)}
       {panel('failures', panels.failures)}

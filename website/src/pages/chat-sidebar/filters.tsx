@@ -17,6 +17,7 @@ import { slotActivityTs } from '../chat/sessionOrder'
 import { decideUnreadDrain } from '../unreadDrain'
 import { selectUnread, useRowStatusSelect } from './rowStatus'
 import type { ChatFolder } from '../../types'
+import { RECENT_FILTER_EVENT, type RecentFilterRequest } from '../../lib/panelToggleShortcuts'
 
 interface SessionFilterDef {
   key: SessionFilterKey
@@ -461,6 +462,20 @@ export function useSessionStatusFilters({ activeFilters, pausedFilters, enableFi
     setRecentAmountDraft(String(value))
     setRecentUnitDraft(unit)
   }, [chooseRecentWindow])
+  // The Recent filter shortcuts (Settings > Shortcuts, #49980) ask through a
+  // window event; answering it is the same as picking the preset in the filter
+  // menu, or turning the chip off. `preventDefault` tells the keydown handler a
+  // list took it, so the chord is claimed only while a session list is mounted.
+  useEffect(() => {
+    const onRequest = (e: Event) => {
+      const { windowMs } = (e as CustomEvent<RecentFilterRequest>).detail
+      e.preventDefault()
+      if (windowMs === null) disableFilter('recent')
+      else selectRecentPreset(windowMs)
+    }
+    window.addEventListener(RECENT_FILTER_EVENT, onRequest)
+    return () => window.removeEventListener(RECENT_FILTER_EVENT, onRequest)
+  }, [disableFilter, selectRecentPreset])
   const commitRecentAmount = useCallback(() => {
     const clamped = clampRecentAmount(recentAmountDraft)
     setRecentAmountDraft(String(clamped))

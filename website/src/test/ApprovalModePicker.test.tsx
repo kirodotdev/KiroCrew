@@ -10,7 +10,7 @@ vi.mock('../api/client', () => ({
   },
 }))
 
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, cleanup, createEvent, waitFor, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import ApprovalModePicker from '../components/ApprovalModePicker'
@@ -33,6 +33,11 @@ function renderPicker(mode = 'normal', compact = false) {
     </Provider>,
   )
   return store
+}
+
+/** A row's description: off the row, in the element the row is described by. */
+function describedBy(row: HTMLElement): string {
+  return document.getElementById(row.getAttribute('aria-describedby') ?? '')?.textContent ?? ''
 }
 
 // Every case starts from the mock defaults above, empty storage and an empty
@@ -78,7 +83,7 @@ describe('ApprovalModePicker', () => {
   it('says Reads and Trust also cover the sessions this chat starts', () => {
     renderPicker('normal')
     fireEvent.click(screen.getByLabelText('Approval mode: Normal'))
-    const [, reads, trust] = screen.getAllByRole('menuitem').map(i => i.textContent || '')
+    const [, reads, trust] = screen.getAllByRole('menuitem').map(describedBy)
     expect(reads).toContain('the sessions it starts')
     expect(trust).toContain('the sessions it starts')
   })
@@ -88,10 +93,100 @@ describe('ApprovalModePicker', () => {
   it('says Normal runs read-only shell commands on its own', () => {
     renderPicker('normal')
     fireEvent.click(screen.getByLabelText('Approval mode: Normal'))
-    const [normal, reads] = screen.getAllByRole('menuitem').map(i => i.textContent || '')
-    expect(normal).toContain('running read-only shell commands')
+    const [normal, reads] = screen.getAllByRole('menuitem').map(describedBy)
+    expect(normal).toContain('read-only shell commands')
     expect(normal).not.toContain('before doing anything')
     expect(reads).not.toContain('read-only shell commands')
+  })
+
+  it('shows a row as icon, name and info mark, with its description off the row', () => {
+    renderPicker('trust')
+    fireEvent.click(screen.getByLabelText('Approval mode: Trust'))
+    const rows = screen.getAllByRole('menuitem')
+    expect(rows.length).toBeGreaterThan(0)
+    for (const row of rows) {
+      expect(within(row).getByTestId('approval-mode-info')).toBeInTheDocument()
+      // Described while no bubble shows: the text is in the DOM, hidden, and
+      // none of it is the row's own text.
+      expect(describedBy(row)).not.toBe('')
+      expect(document.getElementById(row.getAttribute('aria-describedby') as string)).not.toBeVisible()
+      expect(row.textContent).not.toContain(describedBy(row))
+      expect(row).toHaveTextContent(/^[^.]*$/)
+    }
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('shows the description of the row that has keyboard focus', () => {
+    renderPicker('normal')
+    fireEvent.click(screen.getByLabelText('Approval mode: Normal'))
+    const [normal, reads] = screen.getAllByRole('menuitem')
+    // The stub's rows are plain elements; Radix's take focus.
+    normal.tabIndex = -1
+    reads.tabIndex = -1
+    // A press focuses a row too: no bubble for that focus.
+    fireEvent.pointerDown(screen.getByRole('menu'))
+    act(() => { normal.focus() })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    act(() => { normal.blur() })
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'ArrowDown' })
+    // The menu focuses the row a mouse moves onto, even after a key: no bubble
+    // follows the mouse down the rows.
+    fireEvent.pointerMove(normal, { pointerType: 'mouse' })
+    act(() => { normal.focus() })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    act(() => { normal.blur() })
+    act(() => { normal.focus() })
+    expect(screen.getByRole('tooltip')).toHaveTextContent(describedBy(normal))
+    expect(normal).toHaveAccessibleDescription(describedBy(normal))
+    act(() => { reads.focus() })
+    expect(screen.getByRole('tooltip')).toHaveTextContent(describedBy(reads))
+    act(() => { reads.blur() })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('a mouse resting on the info mark shows the description, and a click there picks nothing', async () => {
+    renderPicker('normal')
+    fireEvent.click(screen.getByLabelText('Approval mode: Normal'))
+    const trust = screen.getAllByRole('menuitem')[2]
+    const mark = within(trust).getByTestId('approval-mode-info')
+    fireEvent.pointerEnter(mark, { pointerType: 'mouse' })
+    fireEvent.mouseEnter(mark)
+    // The bubble opens after InstantTip's short intent delay.
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(describedBy(trust))
+    fireEvent.click(mark)
+    expect(api.chatMode).not.toHaveBeenCalled()
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    fireEvent.mouseLeave(mark)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('a tap on the info mark shows the description and does not change the mode', () => {
+    renderPicker('normal')
+    fireEvent.click(screen.getByLabelText('Approval mode: Normal'))
+    const yolo = screen.getAllByRole('menuitem')[3]
+    const mark = within(yolo).getByTestId('approval-mode-info')
+    fireEvent.pointerDown(mark, { pointerType: 'touch' })
+    fireEvent.pointerUp(mark, { pointerType: 'touch' })
+    fireEvent.click(mark)
+    expect(screen.getByRole('tooltip')).toHaveTextContent(describedBy(yolo))
+    expect(api.chatMode).not.toHaveBeenCalled()
+    expect(screen.queryByText('YOLO mode is an app-wide setting')).not.toBeInTheDocument()
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    // A press on the bubble stays in the bubble: it keeps focus where it is,
+    // and the bubble stays up, so the release cannot land on a row under it.
+    const layer = screen.getByRole('tooltip').firstElementChild as HTMLElement
+    fireEvent.pointerDown(layer, { pointerType: 'touch' })
+    const press = createEvent.mouseDown(layer)
+    fireEvent(layer, press)
+    fireEvent.mouseUp(layer)
+    fireEvent.click(layer)
+    expect(press.defaultPrevented).toBe(true)
+    expect(screen.getByRole('tooltip')).toHaveTextContent(describedBy(yolo))
+    expect(api.chatMode).not.toHaveBeenCalled()
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    // A press anywhere else closes the bubble.
+    fireEvent.pointerDown(screen.getByRole('menu'), { pointerType: 'touch' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('selecting a non-yolo mode dispatches changeApprovalMode with the slot', () => {
@@ -236,6 +331,13 @@ describe('ApprovalModePicker — policy-disabled modes are hidden, not greyed', 
     expect(texts.some(t => t.includes('YOLO'))).toBe(false)
     // The reason is on the row, and the row cannot be chosen.
     expect(screen.getByText(/Disabled by your organization/i)).toBeInTheDocument()
+    // It is the row's own visible text. A blocked row takes no pointer, so it
+    // has no info mark to hold it; the rows that can be picked have one.
+    const blockedRow = items.find(i => (i.textContent || '').includes('Trust'))!
+    expect(blockedRow).toHaveTextContent(/^Trust\s*Disabled by your organization's security policy$/)
+    expect(within(blockedRow).queryByTestId('approval-mode-info')).toBeNull()
+    expect(within(items[0]).getByTestId('approval-mode-info')).toBeInTheDocument()
+    expect(items[0]).toHaveTextContent(/^Normal$/)
     // And it cannot be chosen. Asserted behaviorally rather than on Radix's
     // `data-disabled`, because this suite stubs @radix-ui/react-dropdown-menu —
     // the stub forwards `disabled` without Radix's pointer-events handling, so

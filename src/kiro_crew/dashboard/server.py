@@ -165,6 +165,7 @@ from kiro_crew.dashboard.listener_guard import (  # noqa: F401
 from kiro_crew.dashboard.loop_watchdog import LoopStallWatchdog  # noqa: F401
 from kiro_crew.dashboard.loop_watchdog import (  # noqa: F401
     PAGING_GRACE_MAX_SECS_MACOS,
+    host_memory_stalled,
     read_loop_pageins_under_pressure,
 )
 from kiro_crew.dashboard.origin import (  # noqa: F401
@@ -452,6 +453,8 @@ from kiro_crew.dashboard.token_auth import (  # noqa: F401
     _is_spa_shell_request,
     internal_path_matches,
     is_csrf_exempt,
+    is_pane_relay_bypass,
+    redact_capability_in_path,
     register_app_window_paths,
     token_auth_middleware,
     token_embed_parent_port,
@@ -500,6 +503,7 @@ from kiro_crew.skills import (  # noqa: F401
 )
 from kiro_crew.stall_attribution import attribute_dump, describe  # noqa: F401
 from kiro_crew.tunnel.setup import setup_tunnel  # noqa: F401
+from kiro_crew.update_boot_apply import hosted_by_desktop  # noqa: F401
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard._types import (  # noqa: F401
@@ -1184,6 +1188,13 @@ async def start_dashboard(
         # with, for handlers the middleware bypasses (POST /api/auth/refresh must
         # re-bind a rotated access token to the same verified peer identity).
         app["tailnet_trust"] = _tailnet_trust
+        # The pane-relay capability store's slot (RFC rfc-remote-crew-pane-relay),
+        # reserved while the app is built so its typed AppKey is never written
+        # after aiohttp freezes the application. The store is created on first
+        # use, so a gateway with the relay off imports and builds none of it.
+        from kiro_crew.dashboard.instance_pane_store_slot import PANE_STORE_SLOT_KEY, PaneStoreSlot
+
+        app[PANE_STORE_SLOT_KEY] = PaneStoreSlot()
         # The relay client's door into this app (dashboard/kiro_relay). Built off
         # unless tunnel.relay_enabled is set, and always off in an LTS build,
         # which ignores that local switch with the rest of the tunnel control. Either
@@ -1648,7 +1659,6 @@ async def start_dashboard(
     _reaper.add_done_callback(lambda t: t.result() if not t.cancelled() else None)
     state._terminal_reaper = _reaper  # prevent GC
 
-    # Start terminal title poller (pushes live foreground-command / cwd titles)
     _title_poller = asyncio.create_task(handlers.poll_terminal_titles(app))
     _title_poller.add_done_callback(lambda t: t.result() if not t.cancelled() else None)
     state._terminal_title_poller = _title_poller  # prevent GC
@@ -1710,6 +1720,12 @@ async def start_dashboard(
     from kiro_crew.dashboard.handlers.models_cold_probe import MODELS_CHANGED_EVENT
 
     kas_model_catalog.on_hidden_models_changed(
+        functools.partial(state.broadcast_ws, MODELS_CHANGED_EVENT, {})
+    )
+    # A per-chat session's capture filled or changed a harness's list.
+    from kiro_crew import model_registry
+
+    model_registry.on_advertised_models_changed(
         functools.partial(state.broadcast_ws, MODELS_CHANGED_EVENT, {})
     )
 

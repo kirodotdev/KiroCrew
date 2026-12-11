@@ -105,7 +105,7 @@ _SCHEMA_DIGESTS: dict[str, str] = {
     "background/completed": "c2baf07274afb461f17f4254c09cf3a6",
     "ledger/recorded": "ce8a9e0246ca5f62f01fe4d9edaad4b9",
     "object/observed": "3aa509be5a56048bafed2769c376e08f",
-    "work/recorded": "98466f08d8e338fd3976904efa6d25e8",
+    "work/recorded": "4eaf4493be15613572ea5c23573938f2",
     "work/charged": "dfafeefd53bcb426be1351ea831bb481",
     "panel/published": "3bed4520ab9f3b183255124dfa140c1e",
     "dashboard/instance_changed": "e89026634b8f99bc617fc02e0839cecc",

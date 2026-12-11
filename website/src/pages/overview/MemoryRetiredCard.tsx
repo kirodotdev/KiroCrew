@@ -3,6 +3,7 @@ import { Undo2, Archive } from 'lucide-react'
 import { api } from '../../api/client'
 import { sliceCodePoints } from '../../utils/codePoints'
 import { Card, CardTitle, Btn, EmptyState } from '../../components/ui'
+import InfoTip from '../../components/InfoTip'
 import { fmtNumber, fmtDateTimeNumeric, fmtDate } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { MEMORY_QUERY_PREFIXES, MemoryScopeNotice, memoryQueryRetry } from './MemoryStoreCard'
@@ -57,11 +58,8 @@ export default function MemoryRetiredCard({ store }: { store: string; privateMem
 
   return (
     <Card>
-      <CardTitle>{i18nT('memoryV2.replaced_experiences')}</CardTitle>
-      <p className="text-[12px] leading-relaxed text-muted mb-2">
-        {i18nT('memoryV2.replaced_experiences_hint')}
-      </p>
-      {/* Under the title and hint, so a grouped Settings frame still lifts both out of the box. */}
+      <CardTitle>{i18nT('memoryV2.replaced_experiences')} <InfoTip text={i18nT('memoryV2.replaced_experiences_hint')} /></CardTitle>
+      {/* Under the title, so a grouped Settings frame still lifts it out of the box. */}
       <div ref={measure}>
       <MemoryScopeNotice error={retired.error} />
       {queryReadFailed(retired) && store && <Btn className="mb-3 min-h-11 aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={retired.isFetching || undefined} onClick={() => { if (!retired.isFetching) void retired.refetch() }}>{i18nT('memoryV2.retry_read')}</Btn>}

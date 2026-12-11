@@ -6,6 +6,7 @@
  * mode comes back as it was.
  */
 import { useSyncExternalStore } from 'react'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type ThemeModeOverride = 'dark' | 'light' | null
 
@@ -17,6 +18,7 @@ export function setThemeModeOverride(mode: ThemeModeOverride): void {
   current = mode
   for (const cb of listeners) cb()
 }
+registerModuleStateReset(() => setThemeModeOverride(null))
 
 function subscribe(cb: () => void): () => void {
   listeners.add(cb)

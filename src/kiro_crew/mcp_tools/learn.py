@@ -165,8 +165,43 @@ def learn_add(name: str, args: dict[str, Any]) -> str:
     applies = args.get("applies", "")
     if applies:
         payload["applies"] = applies
+    raw_trigger = args.get("trigger")
+    trigger_value: dict[str, str] | None = None
+    if raw_trigger is not None:
+        from kiro_crew.lesson_triggers import TriggerError, parse_trigger
+
+        try:
+            parsed = parse_trigger(raw_trigger)
+        except TriggerError as exc:
+            return f"Error: lesson NOT saved: {exc}"
+        trigger_value = parsed.to_value()
     d = mcp_core._post("/api/lessons", payload)
-    return _with_pin_note(d, _learn_add_reply(d, rule, repo_scope))
+    reply = _with_pin_note(d, _learn_add_reply(d, rule, repo_scope))
+    if trigger_value is None or not (
+        isinstance(d, dict) and d.get("ok", True) and not d.get("error")
+    ):
+        return reply
+    # An empty scope selects only the unscoped row, never a scoped copy of the rule.
+    body: dict[str, Any] = {"rule": rule, "trigger": trigger_value, "repo_scope": repo_scope}
+    t = mcp_core._put("/api/lessons/trigger", body)
+    if isinstance(t, dict) and t.get("ok"):
+        return f"{reply}\n{_trigger_set_note(repo_scope)}"
+    reason = (t.get("error") or t.get("outcome")) if isinstance(t, dict) else t
+    return f"{reply}\nThe lesson was saved but its trigger was not: {reason}"
+
+
+def _trigger_set_note(repo_scope: str) -> str:
+    """What the agent is told after its trigger is saved: when it is actually checked."""
+    from kiro_crew import lesson_triggers_runtime as _ltr
+
+    if repo_scope:
+        return "Trigger saved. A repository-scoped lesson's trigger is not checked yet."
+    if _ltr.configured_mode() == _ltr.MODE_OFF:
+        return (
+            "Trigger saved. memory.lesson_triggers is off, so it is not checked until "
+            "a person turns it on."
+        )
+    return "Trigger set: it is checked at matching tool calls."
 
 
 _AUTO_PIN_NOTES = {
@@ -459,8 +494,13 @@ def learn_list(name: str, args: dict[str, Any]) -> str:
     err_val = d.get("error")
     if err_val:
         return f"Error: {err_val}"
-    if d.get("lessons_withheld") == "memory_reads_disabled":
+    withheld = d.get("lessons_withheld")
+    if withheld == "memory_reads_disabled":
         return "Memory reads are disabled for this session."
+    if isinstance(withheld, str) and withheld:
+        # Withheld for another cause (a memory provider that could not answer): the
+        # lessons are still stored, so an empty page must not read as "none saved".
+        return f"Error: the lessons could not be read ({withheld}). Try again later."
     swept = _swept_warning(d)
     lessons = d.get("lessons", [])
     lines = _window_header(d, len(lessons))
@@ -472,9 +512,12 @@ def learn_list(name: str, args: dict[str, Any]) -> str:
             if le.get("withheld_reason") == "volatile_session_fact"
             else ""
         )
+        key = le.get("key")
         lines.append(
             f"[{le.get('category', '?')}] {le['rule']}{withheld}"
             f"{_applies_suffix(le)}{_scope_suffix(le)}{_source_suffix(le)}"
+            # The id a memory.send card names this lesson by.
+            + (f" (id {key})" if isinstance(key, str) and key else "")
         )
     text = "\n".join(lines) + swept
     if len(text) > _LIST_RENDER_BUDGET:
@@ -675,6 +718,11 @@ def learn_remove(name: str, args: dict[str, Any]) -> str:
     # removal would tell a remove-then-re-add consolidation its old lesson is
     # gone while it is still injected. A reply without the key reads as removed.
     if d.get("ok") is False:
+        reason = d.get("reason")
+        if isinstance(reason, str) and reason:
+            # The store could not run the match (a memory provider that did not answer,
+            # or more lessons than one scan reads), so whether anything matches is unknown.
+            return f"No lessons were removed: the lesson store could not do it ({reason})."
         if keep_one:
             return f"No lessons were removed: no extra copies match: {query}"
         return f"No lessons were removed: nothing matches: {query}"
@@ -725,6 +773,11 @@ def learn_update(name: str, args: dict[str, Any]) -> str:
                 + mcp_core.strict_identity_diagnosis()
             )
         return f"No lesson was changed: {err_val}"
+    reason = d.get("reason")
+    if d.get("outcome") == "unsupported" and reason in ("provider_unavailable", "too_many_lessons"):
+        # The route names why it could not run the change: say that, not the in-place
+        # tier text, which is true only of a store that cannot re-tier.
+        return f"No lesson was changed: the lesson store could not do it ({reason})."
     reply = _UPDATE_REPLIES.get(str(d.get("outcome")), "No lesson was changed.")
     return reply.format(**payload)
 
@@ -898,6 +951,15 @@ def _remember_lesson_and_pin(sk: str, content: str) -> str:
     d = mcp_core._post(
         "/api/pinned-memory", {"op": "pin", "kind": "directive", "id": key}, session_key=sk
     )
+    if saved.get("outcome") == "unchanged":
+        # The store already held this exact rule and the key is that row's: nothing was
+        # written, so the pin's own answer (already pinned, no room) is told as it is,
+        # never as a fresh save to remove.
+        if isinstance(d, dict) and d.get("ok") is True:
+            return _pin_answer("pin", {**d, "existing": True}) + lost
+        return f"Already saved as directive {key}, so nothing new was saved. " + (
+            _pin_answer("pin", d) + lost
+        )
     if not isinstance(d, dict) or d.get("ok") is not True:
         # The lesson is saved whatever this answer is, so its key is never lost to an
         # error from the pin request.

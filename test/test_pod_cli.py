@@ -103,7 +103,8 @@ class TestCliVerbs:
         self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch, capsys
     ) -> None:
         """With no user manager, `is-active` fails and would read as "down"; the
-        verb must refuse through the backend gate instead of reporting a state."""
+        text verb must refuse through the backend gate instead of reporting a state.
+        The JSON form names the absence instead (test_pod_read_json.py)."""
 
         def _absent() -> None:
             raise rt.PodBackendAbsent("no systemd user session on this host")
@@ -115,7 +116,7 @@ class TestCliVerbs:
         monkeypatch.setattr(rt, "health", lambda cfg, name, p: 0)
 
         with pytest.raises(rt.PodError, match="no systemd user session"):
-            pod_cli._status(cfg, argparse.Namespace(name="alpha", json=True))
+            pod_cli._status(cfg, argparse.Namespace(name="alpha", json=False))
         assert "down" not in capsys.readouterr().out
 
     def test_url(self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch, capsys) -> None:

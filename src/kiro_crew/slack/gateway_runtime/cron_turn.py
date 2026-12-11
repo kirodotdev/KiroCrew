@@ -156,6 +156,12 @@ async def _cron_run_single(
     # on_complete, as on the sequence's path (``cron_turn_sequence.py``).
     _needs_reinjection = False
     _turn_landed = False
+    # Whether this run's stream returned. Once it has, a re-run's later error (its
+    # delivery) is its own, and the frame that re-ran it charges it as such.
+    _turn_returned = False
+    # Whether this run delivered its result. Its success is recorded only once the
+    # finally's session reset, the last step that can still fail it, has returned.
+    _result_delivered = False
     _turn_stop: dict[str, str | None] = {"reason": None}
     # Whether the backend reported a completed compaction during the
     # turn's stream, which drops the session-start context.
@@ -399,19 +405,16 @@ async def _cron_run_single(
             # Unattended: hold the first prompt (bounded) for the agent spec's
             # MCP servers, which nobody can reconnect by hand in this run.
             await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS)
-        # Skill triggers read the job's own prompt: the acknowledged-items list
-        # below is Kiro Crew's text, so its words must not load or veto a skill.
-        trigger_text = msg
-        if job.acked_items:
-            msg += (
-                "\n\n[User has seen and acknowledged ALL of the following — "
-                "do NOT repeat the same content]\n" + "\n".join(f"- {a}" for a in job.acked_items)
-            )
         _provider = self._cfg.agent.provider if hasattr(self, "_cfg") else "acp"
         # A compaction drops session-start context. Read-and-clear the
         # one-shot flag so this turn re-injects it exactly once; the
         # finally re-arms it if the turn never lands.
         _needs_reinjection = consume_reinjection(self.sessions, session_key)
+        from kiro_crew.cron_service.identity import cron_acked_items_context
+
+        # The previous run's result and the results the user acknowledged,
+        # both framed as data, ahead of the request (as on the sequence site).
+        _prefix = cap.prior_result + cron_acked_items_context(job)
         # Off-loop: build_message embeds the episodic query.
         full_message, _ = await run_in_embed_pool(
             self.ctx_builder.build_message,
@@ -428,9 +431,8 @@ async def _cron_run_single(
             needs_reinjection=_needs_reinjection,
             provider_type=_provider,
             minimal_context=job.minimal_context,
-            # The previous run's result, framed as data, ahead of the request.
-            request_prefix_context=cap.prior_result or None,
-            skill_trigger_text=trigger_text,
+            request_prefix_context=_prefix or None,
+            skill_trigger_text=msg,
         )
         # The agent spec's own hooks on a backend that never runs them (KAS), as
         # on the sequence site: AgentSpawn and UserPromptSubmit on the job's own
@@ -443,7 +445,7 @@ async def _cron_run_single(
             client,
             _dispatch_agent or "",
             session_key,
-            trigger_text,
+            msg,
             fresh_session=is_new and not _resumed,
         )
         full_message = await with_hook_context(full_message, await _hook_turn.prompt_context())
@@ -507,6 +509,7 @@ async def _cron_run_single(
             fallback_models=configured_fallback_chain(),
             spec_hooks=_hook_turn,
         )
+        _turn_returned = True
 
         # The prompt reached the model and the turn completed, so the
         # finally must NOT restore the re-injection flag -- only for a
@@ -640,7 +643,7 @@ async def _cron_run_single(
         stored_result = await self._deliver_cron_agent_result(
             job, session_key, client, result_text, rh, _ctx_reading, _turn_stats
         )
-        _record_delivered_success(job, _gate, _stopped_early)
+        _result_delivered = True
         return stored_result
     except Exception as exc:
         # The retry and deferral rules are the ones the sequence's steps ask too.
@@ -657,6 +660,8 @@ async def _cron_run_single(
         # must not run again. A failed reset leaves it unset.
         _acp_retry_attempted = False
         _rerun_exc: Exception | None = None  # set when the retry ran and failed
+        # Set instead when the retry's turn returned and a later step of it failed.
+        _rerun_returned_exc: Exception | None = None
         if (
             # A live backend that lost the session under the mapped id keeps
             # its session-map entry through the reset below, so the retry's
@@ -675,6 +680,14 @@ async def _cron_run_single(
                 ),
             )
             job._acp_retried = True  # type: ignore[attr-defined]
+            # Hold the key from the release below until the retry is done. A sub-agent
+            # completion waiting on it would otherwise claim it after the reset, find
+            # no session, start one with none of the job's agent, folder, model or
+            # env, and leave its result to the bell. The retry runs in this task, so
+            # its own claims pass the gap; every other claim waits for it.
+            _open_gap = getattr(self.sessions, "open_replay_gap", None)
+            if callable(_open_gap):
+                _open_gap(session_key)
             try:
                 if _acquired:
                     self.sessions.release(session_key)
@@ -695,18 +708,31 @@ async def _cron_run_single(
                 # On this run's own key: ``_cron_capture`` would mint a stateless
                 # job a fresh one, and leave this key registered.
                 job._cron_retry_session_key = session_key  # type: ignore[attr-defined]
+                job._cron_rerun_returned = None  # type: ignore[attr-defined]
                 return await retry(job)
             except Exception as _retry_exc:
-                # Keep the retry's exception for the auth-expiry decision
-                # (``_cron_auth_expiry`` below) and for the alert's opening
-                # sentence. The outer raise stays bare so the original
-                # process-death exception is reported and stored, and the
-                # transient-retry ladder can still read it.
-                if _acp_retry_attempted:
+                _returned = getattr(job, "_cron_rerun_returned", None)
+                if _returned is not None:
+                    # The re-run's turn returned on its fresh runtime, so its later
+                    # error is its own, as a sequence step's is after its re-run:
+                    # reported as itself, charged to the runtime that ran it, and
+                    # not counted again when its verdict already counted the run.
+                    _rerun_returned_exc = _retry_exc
+                    _run_provider, _gate_counted = _returned
+                elif _acp_retry_attempted:
+                    # Keep the retry's exception for the auth-expiry decision
+                    # (``_cron_auth_expiry`` below) and for the alert's opening
+                    # sentence. The outer raise stays bare so the original
+                    # process-death exception is reported and stored, and the
+                    # transient-retry ladder can still read it.
                     _rerun_exc = _retry_exc
             finally:
                 job._acp_retried = False  # type: ignore[attr-defined]
                 job._cron_retry_session_key = None  # type: ignore[attr-defined]
+                job._cron_rerun_returned = None  # type: ignore[attr-defined]
+                _close_gap = getattr(self.sessions, "close_replay_gap", None)
+                if callable(_close_gap):
+                    _close_gap(session_key)
         # ── Transient backend errors: retry the whole callback with ──
         # backoff instead of counting a failure. stream_and_collect's
         # in-stream retry only covers errors raised INSIDE the prompt
@@ -799,16 +825,22 @@ async def _cron_run_single(
         # inner call emits its own dashboard notify + Slack alert
         # and advances dedup state, duplicating the outer handler.
         if getattr(job, "_acp_retried", False):
+            if _turn_returned:
+                # The runtime this re-run's turn ran on, and whether its verdict
+                # already counted the run, for the outer invocation's charge.
+                job._cron_rerun_returned = (_run_provider, _gate_counted)  # type: ignore[attr-defined]
             raise
+        # The error that ended the run: a returned re-run's own, else the original one.
+        _reported_exc = _rerun_returned_exc if _rerun_returned_exc is not None else exc
         # Classify from the retry's exception when the ACP retry ran and failed,
-        # since that is what ended the turn; else from the original one.
-        _exc_for_auth = _rerun_exc if _rerun_exc is not None else exc
+        # since that is what ended the turn; else from the reported one.
+        _exc_for_auth = _rerun_exc if _rerun_exc is not None else _reported_exc
         # From typed data only (``acp_error_needs_sign_in``), never the error's text.
         _auth_expiry = _cron_auth_expiry(job, _exc_for_auth)
         _job_owns_failure, _hand_over_streak = _cron_failure_attribution(job, _run_provider)
         await self._cron_single_failure(
             job,
-            exc,
+            _reported_exc,
             session_key,
             _gate_counted,
             _job_owns_failure,
@@ -816,6 +848,8 @@ async def _cron_run_single(
             _auth_expiry=_auth_expiry,
             _rerun_exc=_rerun_exc,
         )
+        if _rerun_returned_exc is not None:
+            raise _rerun_returned_exc
         raise
     finally:
         running_bot_turns.end(_bot_turn)  # first, so nothing below can skip it; never raises
@@ -844,7 +878,30 @@ async def _cron_run_single(
                 from kiro_crew.agent_sdk.spec_hooks import close_reprojection_gap
 
                 close_reprojection_gap(self.sessions, session_key)
-            await _cron_end_run_session(self, job, session_key)
+            try:
+                await _cron_end_run_session(self, job, session_key)
+            except Exception as _end_exc:
+                # A failed run already went through the failure handler, which
+                # charged it. A delivered one is failed by its reset as a sequence's
+                # run is by a step's, so it is reported and charged here, once.
+                if not _result_delivered:
+                    raise
+                if getattr(job, "_acp_retried", False):
+                    # A re-run's turn: the frame that re-ran it charges it.
+                    job._cron_rerun_returned = (_run_provider, _gate_counted)  # type: ignore[attr-defined]
+                    raise
+                logger.exception("Cron job '%s' failed", job.name)
+                _job_owns_failure, _hand_over_streak = _cron_failure_attribution(job, _run_provider)
+                await self._cron_single_failure(
+                    job,
+                    _end_exc,
+                    session_key,
+                    _gate_counted,
+                    _job_owns_failure,
+                    _hand_over_streak,
+                    _auth_expiry=_cron_auth_expiry(job, _end_exc),
+                )
+                raise
         else:
             if _reprojected:
                 # A retry arm released early; the gap ends with this run too.
@@ -860,6 +917,8 @@ async def _cron_run_single(
             # under it the reaper has nothing to end, so the key is retired.
             elif self.cron_svc is not None and not self.sessions.has_session(session_key):
                 self.cron_svc.clear_active_session_key(job.id, session_key)
+        if _result_delivered:
+            _record_delivered_success(job, _gate, _stopped_early)
         # A reset that took the lease away (a cancel, a reap) absorbs the release
         # above, and the release observer never sees an absorbed one.
         if self.dashboard_state is not None:

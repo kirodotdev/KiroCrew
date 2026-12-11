@@ -204,7 +204,8 @@ def test_the_copy_check_sees_a_reworded_copy() -> None:
     planted = (
         "Pass no interval_secs, no max_cycles and no max_runtime_secs: a work-ledger loop "
         "runs every 300 seconds with no cycle cap, and its one bound is the gateway's "
-        "7-day runaway backstop, so it runs until you stop it."
+        "runaway backstop, which ends it only after 7 days with no ledger activity, so it "
+        "runs until you stop it."
     )
     assert _copies({"planted": planted})
 
@@ -703,7 +704,7 @@ SKILL_POINTERS: dict[str, str] = {
     "dependent_calls": "your prompt's rule on dependent calls",
     "goal_plan": "the five parts your prompt's goal-plan rule names",
     "own_files": "your prompt's rules on one owner per shared artifact",
-    "split_items": "split only as your prompt's split rule says",
+    "split_items": "split as your prompt's split rule says",
     "item_budget": "your prompt's item-budget rule",
     "bind_before_seed": "bind before you seed, as your prompt's rule says",
     "send_files": "as your prompt's send-files rule says",

@@ -28,6 +28,7 @@ from kiro_crew.config import live
 from kiro_crew.dashboard.chat_delivery_turn_probes import (
     _engine_has_no_prompt,
     _native_turn_running,
+    hold_until_prompt_in_flight,
 )
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
 from kiro_crew.dashboard.chat_utils import (
@@ -56,7 +57,7 @@ from kiro_crew.history_schema import (  # noqa: F401 -- the steer lifecycle's im
     is_retracted_steer_row,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.shared_crew.attribution import message_author
+from kiro_crew.shared_crew.attribution import author_stamp, message_author
 from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
 from kiro_crew.slack.turn_requester import forget_turn_requester
 
@@ -602,6 +603,10 @@ async def steer_into_running_turn(
     # one's teardown finishes before this resumes. A steer written then reaches no
     # turn, so it goes back to the caller's queue path instead.
     aimed_turn = _steer_target(slot)
+    # A turn still starting has no prompt yet: a person's steer waits for it rather
+    # than queueing. A peer or automation steer keeps its own hold or queue path.
+    if user_origin:
+        await hold_until_prompt_in_flight(slot)
     await steer_retract.wait_for_clear(slot)
     if _steer_target(slot) != aimed_turn:
         return STEER_UNAVAILABLE
@@ -1858,12 +1863,13 @@ def queue_author_meta(meta: Any) -> dict[str, Any]:
     A surface that draws a waiting send as a message bubble (a crewmate's chat)
     reads it to tell a teammate's send from the reader's own. Never a client
     claim: the entry's author is stamped by the server when the send is accepted.
-    Read through ``message_author`` as the drain's ``queue_pop`` reads it, so the
-    waiting card and the drained row name the same public, bounded principal.
+    Read through ``message_author`` as the drain's ``queue_pop`` reads it and
+    written in the row's stamp shape (``author_stamp``), so the waiting card and
+    the drained row name the same public, bounded principal.
     """
     if not isinstance(meta, dict) or not isinstance(meta.get(MESSAGE_AUTHOR_META_KEY), dict):
         return {}
-    return {MESSAGE_AUTHOR_META_KEY: message_author(meta).to_public_dict()}
+    return {MESSAGE_AUTHOR_META_KEY: author_stamp(message_author(meta))}
 
 
 def queue_entry_view(item: dict[str, Any]) -> dict[str, Any]:

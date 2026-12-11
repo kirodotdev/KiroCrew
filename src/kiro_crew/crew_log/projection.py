@@ -205,6 +205,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _panel_step,
         _panel_text,
         custom_max_age_ok,
+        custom_record_bytes,
         custom_record_depth,
         custom_record_fits,
         custom_type_name_ok,
@@ -429,6 +430,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PRIMING_POLL_SECONDS,
         _UNCUT,
         _UNPROVEN,
+        OLDER_SAVEPOINT_PROBES,
         OVERSIZE_SLOT_CELL_LIMIT,
         SAVE_DURING_FOLD_ENTRIES,
         SlotFoldNotReady,
@@ -496,6 +498,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         fold_slot_warm_revised,
         forget_slot_folds,
         seal_slot_fold,
+        slot_fold_held,
         slot_fold_over_ceiling,
     )
     from kiro_crew.crew_log.projection_slot_share import (  # noqa: F401
@@ -688,6 +691,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _labelled_task,
         _last_line,
         _let_go,
+        _open_line,
         _row,
         _turn_end_state,
         _worker_bind_slot,
@@ -733,6 +737,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _workstreams_event,
         _workstreams_hour,
         _workstreams_item_state,
+        _workstreams_let_go_task,
         _workstreams_merge,
         _workstreams_new_board,
         _workstreams_new_item,
@@ -753,6 +758,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         WORKTREE_BOARD_LIMIT,
         WORKTREE_GOAL_CHARS,
         WORKTREE_OWNER_LIMIT,
+        WORKTREE_RECENT_LIMIT,
         _worktree_bind_slot,
         _worktree_copy,
         _worktree_new_board,
@@ -906,4 +912,5 @@ if TYPE_CHECKING:  # names it serves from outside the fold family, from their ho
         coerce_ask,
         coerce_discussion,
         coerce_retired_bindings,
+        verdict_after_report,
     )

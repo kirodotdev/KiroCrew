@@ -568,6 +568,14 @@ _INIT_GUARD_JS: Final[str] = f"""
 }})();
 """
 
+#: The hook a subscriber's throw is handed to, when one is installed. The bootstrap catches
+#: each callback's throw so that one failing callback leaves the others running, and the
+#: catch then leaves nothing for an observer of the browser to see. The tab installs no
+#: hook, so there the catch stays silent; the save's offline page check installs one
+#: before the page runs, so a callback that throws on first paint fails there rather than
+#: passing (a thrown ``Error`` with the line it was thrown on).
+CALLBACK_THREW_HOOK: Final[str] = "__kirocrewCallbackThrew"
+
 #: The flag the beacon reports as ``refill``: did the PAGE register a listener that
 #: a refill reaches? Set by the probe below, and by ``subscribe`` in the bootstrap.
 _REFILL_FLAG: Final[str] = "__kirocrewPageRefills"
@@ -671,6 +679,9 @@ _BOOTSTRAP_JS: Final[str] = f"""
   // and keeps drawing across every push: a registry living on the published object
   // would be discarded with it and every callback would silently stop.
   var subscribers = [];
+  // Read once, before any page script runs: a hook the page defines later is not
+  // one a host installed, and is never called.
+  var threw = window[{CALLBACK_THREW_HOOK!r}];
   function own(object, key) {{
     return !!object && typeof object === 'object' &&
       Object.prototype.hasOwnProperty.call(object, key);
@@ -771,7 +782,11 @@ _BOOTSTRAP_JS: Final[str] = f"""
       // ONE SUBSCRIBER'S THROW COSTS ONLY ITSELF. Two blocks on one page redraw
       // from one push, and letting the first one's error abort the loop leaves the
       // second showing the value from before it -- a page of fields at two
-      // different ages with nothing on it saying so.
+      // different ages with nothing on it saying so. Handed on when a host
+      // installed a hook for it (see CALLBACK_THREW_HOOK); the tab installs none.
+      if (typeof threw === 'function') {{
+        try {{ threw(err); }} catch (ignored) {{}}
+      }}
     }}
   }}
   function notify(source, whole) {{
@@ -1445,6 +1460,29 @@ def _as_text(value: Any) -> str:
     return str(value)
 
 
+#: The mark the bootstrap's fill sets on a filled cell of a field the Bot wrote.
+_AGENTIC: Final[str] = "data-dashboard-agentic"
+
+
+#: One run of a start tag after its name, read as :data:`_SIMPLE_BINDING_CELL` reads it:
+#: white space or ``/``, or one attribute with its value.
+_TAG_PART = re.compile(
+    rf"[{_WS}/]++|(?P<name>[^{_WS}/<>=]++)(?:[{_WS}]*+=[{_WS}]*+(?:{_CELL_VALUE}))?+"
+)
+
+
+def _with_agentic_mark(opening: str, tag: str, marked: bool) -> str:
+    """A filled cell's start tag as the bootstrap's ``setAttribute`` / ``removeAttribute``
+    leave it: the page's own ``data-dashboard-agentic`` dropped, the host's added when
+    *marked*. Text between parts is kept as it is."""
+    head, attributes = opening[: len(tag) + 1], opening[len(tag) + 1 : -1]
+    attributes = _TAG_PART.sub(
+        lambda p: "" if (p["name"] or "").translate(_ASCII_LOWER) == _AGENTIC else p.group(0),
+        attributes,
+    )
+    return head + attributes + (f' {_AGENTIC}="true"' if marked else "") + ">"
+
+
 def fill_bindings_as_text(html: str, read: Mapping[str, Any]) -> str:
     """Fill each text binding in *html* with its value, HTML-ESCAPED.
 
@@ -1464,11 +1502,17 @@ def fill_bindings_as_text(html: str, read: Mapping[str, Any]) -> str:
     the way the bootstrap marks it (``data-dashboard-missing`` and the "not current"
     label in the reader's language), so the host CSS dims it here too. As in the
     bootstrap, ``missing`` wins over a value ``fields`` still carries.
+
+    A filled cell of a field the read names in ``agentic`` carries
+    ``data-dashboard-agentic``, as the bootstrap's fill sets it, so the host CSS marks a
+    value the Bot asserted here too.
     """
     fields = read.get("fields") if isinstance(read, Mapping) else None
     values = fields if isinstance(fields, Mapping) else {}
     listed = read.get("missing") if isinstance(read, Mapping) else None
     missing = {n for n in listed if isinstance(n, str)} if isinstance(listed, list) else set()
+    named = read.get("agentic") if isinstance(read, Mapping) else None
+    agentic = {n for n in named if isinstance(n, str)} if isinstance(named, list) else set()
     locale = read.get("locale") if isinstance(read, Mapping) else None
     label = _MISSING_LABELS.get(locale if isinstance(locale, str) else "", _MISSING_LABELS["en"])
     marker = (
@@ -1499,6 +1543,9 @@ def fill_bindings_as_text(html: str, read: Mapping[str, Any]) -> str:
         opening = m.group(1)
         if name in out_of_date:
             opening = opening[:-1] + mark + ">"
+        # The bootstrap's agentic mark, which the host CSS underlines: a value the Bot
+        # asserted reads differently from one the log recorded on this path too.
+        opening = _with_agentic_mark(opening, m.group("tag"), name in agentic)
         return opening + _escape_html_text(_as_text(values[name])) + m.group("close")
 
     return _SIMPLE_BINDING_CELL.sub(_fill, html)

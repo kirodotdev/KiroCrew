@@ -10,6 +10,7 @@ import { useAppDispatch, useAppSelector } from '../../store'
 import { isActiveSubagent, openActivityToTab, selectSubagent } from '../../store/chatSlice'
 import type { SubagentActivity } from '../../types'
 import { CARD_CHIP, CompletionCardFrame } from './SubagentCompletionCard'
+import { sameSubagentsApartFrom } from '../../lib/subagentListEquality'
 import type { ParsedBatchCompletion, ParsedSubagentCompletion } from '../../lib/subagentCompletion'
 
 /** How one engine sub-agent ended, as the engine reported it, or `not_reported` when
@@ -268,22 +269,7 @@ export default EngineSubagentRecord
 
 const EMPTY_SUBAGENTS: Record<string, SubagentActivity> = {}
 /** The fields `sseSubagentBatchChunks` writes on every streamed frame. The card draws none. */
-const CHUNK_FIELDS = new Set<string>(['streaming', 'thinking', 'retrying'])
-/** Whether two lists name the same sub-agents in the same order with the same fields,
- *  apart from the fields a streamed chunk writes. Every streamed chunk replaces the
- *  slot's map and the streaming agent's entry, so comparing by reference alone
- *  re-renders the card on every frame while nothing it draws has moved. */
-function sameApartFromChunkFields(a: SubagentActivity[], b: SubagentActivity[]): boolean {
-  return a.length === b.length && a.every((x, i) => {
-    const y = b[i]
-    if (x === y) return true
-    const keys = new Set([...Object.keys(x), ...Object.keys(y)])
-    for (const k of keys) {
-      if (!CHUNK_FIELDS.has(k) && x[k as keyof SubagentActivity] !== y[k as keyof SubagentActivity]) return false
-    }
-    return true
-  })
-}
+const sameApartFromChunkFields = sameSubagentsApartFrom(new Set(['streaming', 'thinking', 'retrying']))
 function liveEnd(a: SubagentActivity): RowEnd {
   if (isActiveSubagent(a)) return 'running'
   if (a.status === 'done') return 'completed'

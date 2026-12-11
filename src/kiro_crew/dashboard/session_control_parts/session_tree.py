@@ -429,6 +429,7 @@ async def fork_session(
             getattr(live_caller, "_trust_reads", False)
         )
         child._trust = posture["trust"]
+        child._trust_owner_set = False
         child._trust_reads = posture["trust_reads"]
         # Marked inherited, so a later mode change on the caller reaches the fork
         # (``approval_inheritance``; that walk passes over a Bot's workers). A fork

@@ -18,6 +18,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from stt_stream_helpers import transcribe_consented_fixture  # noqa: F401
 from stt_stream_helpers import _cfg, _make_app, _recv_json
 
+from kiro_crew import http_proxy
 from kiro_crew.config.loader import SttConfig
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET, synth
 
@@ -62,6 +63,7 @@ def recorder(monkeypatch):
     # Use the environment readers on every OS, independent of system settings.
     monkeypatch.setattr(urllib.request, "getproxies", urllib.request.getproxies_environment)
     monkeypatch.setattr(urllib.request, "proxy_bypass", urllib.request.proxy_bypass_environment)
+    monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {})
 
     rec = _Recorder()
     # Both seams: the SDK's own class attribute, so a client that adds no proxy is
@@ -130,6 +132,18 @@ def _basic(user: str, password: str) -> dict:
             {"host": "proxy.test", "port": 3128, "tls": False, **_basic("kc@probe", "p@ss")},
             id="userinfo-basic",
         ),
+        # awscrt reads a schemeless value with userinfo as an HTTP proxy, as on main;
+        # only the aiohttp route refuses it.
+        pytest.param(
+            {"HTTPS_PROXY": "kc:pw@proxy.test:3128"},
+            {"host": "proxy.test", "port": 3128, "tls": False, **_basic("kc", "pw")},
+            id="bare-userinfo",
+        ),
+        pytest.param(
+            {"ALL_PROXY": "kc:pw@proxy.test:3128"},
+            {"host": "proxy.test", "port": 3128, "tls": False, **_basic("kc", "pw")},
+            id="bare-userinfo-all-proxy",
+        ),
         pytest.param(
             {"HTTPS_PROXY": "https://proxy.test:8443"},
             {"host": "proxy.test", "port": 8443, "tls": True, "auth": "Nothing"},
@@ -140,7 +154,6 @@ def _basic(user: str, password: str) -> dict:
             None,
             id="no-proxy-host",
         ),
-        pytest.param({"HTTPS_PROXY": "socks5://proxy.test:1080"}, None, id="socks"),
         pytest.param({}, None, id="no-proxy"),
     ],
 )
@@ -175,6 +188,14 @@ async def test_the_stream_connection_carries_the_configured_proxy(
         assert options.tls_connection_options is not call.get("tls_connection_options")
     else:
         assert options.tls_connection_options is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("transcribe_consented")
+async def test_an_unsupported_proxy_never_falls_back_to_direct(tmp_path, monkeypatch, recorder):
+    monkeypatch.setenv("HTTPS_PROXY", "socks5://proxy.test:1080")
+    assert await _voice_note(tmp_path, monkeypatch) is None
+    assert recorder.calls == []
 
 
 @pytest.mark.asyncio

@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.agent_files import member_label
 from kiro_crew.agent_switch_command import switch_channel_agent
+from kiro_crew.llm_helpers import provider_model_pin_refused
 
 if TYPE_CHECKING:
     from kiro_crew.agent_discovery import AgentInfo
@@ -309,25 +310,31 @@ async def _apply_model(
             f"conversation keeps its current model; the switch applies to "
             f"your next one (/new)."
         )
+    # A native-route preference still stands after a failed switch; a resumed
+    # session has no deferred Telegram preference to apply later.
+    suffix = (
+        "it applies to your next conversation (/new)."
+        if store_route_preference
+        else "the resumed session was not changed."
+    )
     try:
         provider = self.sessions.get_provider(target_key)
         set_model = getattr(getattr(provider, "client", None), "set_model", None)
-        if set_model is None:
+        if provider is None or set_model is None:
             return next_new if store_route_preference else not_changed
         await set_model(model_id)
+        # The shared-runtime handle records an adapter's refusal instead of
+        # raising and keeps serving its old model; the dashboard's live switch
+        # reads the same record back.
+        if provider_model_pin_refused(provider):
+            logger.warning("telegram /model: live set_model refused for %s", target_key)
+            return f"⚠️ Couldn't switch this conversation to {label} — {suffix}"
     except Exception as exc:
         logger.warning(
             "telegram /model: live set_model failed for %s: %s",
             target_key,
             type(exc).__name__,
             exc_info=True,
-        )
-        # A native-route preference still stands; a resumed session has no
-        # deferred Telegram preference to apply later.
-        suffix = (
-            "it applies to your next conversation (/new)."
-            if store_route_preference
-            else "the resumed session was not changed."
         )
         return (
             f"⚠️ Couldn't switch this conversation to {label} " f"({type(exc).__name__}) — {suffix}"

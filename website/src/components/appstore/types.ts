@@ -89,6 +89,12 @@ export type RegistryApp = {
    * (``_apply_trust_fields``) and built-ins never carry it.
    */
   stargazersCount?: number
+  /**
+   * When the app's repository was last updated: ISO 8601 UTC (`2026-10-27T21:33:03Z`),
+   * baked into git-type catalog rows by the publisher. Absent means unknown (built-ins
+   * and release entries); the Discover "Recently updated" sort lists those last.
+   */
+  updatedAt?: string
   _registry?: string
   /**
    * Server-computed trust fields — the API trust boundary of
@@ -119,7 +125,7 @@ export type RegistryApp = {
     // global shortcuts, tray). A UX gate only — the marker is client-side.
     requiresDesktopApp?: boolean }
   manifest?: {
-    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; hostData?: string[] }
+    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; pods?: boolean; hostData?: string[] }
     mcpServers?: Record<string, McpServerView>
     platform?: { requiresDesktopApp?: boolean }
     /** The manifest `agentTools` block, as written: the install card lists its tools. */
@@ -172,6 +178,8 @@ export type StagedGrantRows = {
   unattendedGrant?: { approved: boolean; staged: boolean }
   /** Whether the owner approved `permissions.slack`; absent when undeclared. */
   slackGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.pods`; absent when undeclared. */
+  podsGrant?: { approved: boolean; staged: boolean }
   /** `permissions.reachableByUserSessions` verbs the owner approved, and the ones an update holds back; absent when undeclared. */
   userSessionReachGrant?: { approved: string[]; staged: string[] }
   /** `permissions.desktopCapabilities` the owner approved, and the ones an update holds back; absent when undeclared. */
@@ -329,6 +337,8 @@ export type InstalledApp = StagedGrantRows & {
       unattended?: boolean
       /** Its own messages in the Slack channels the owner set up (apps/slack_sdk.py). */
       slack?: boolean
+      /** A pinned pod's API, and its sign-in link for the owner (apps/pods_sdk.py). */
+      pods?: boolean
       /** The gateway's own records it reads or edits (apps/host_data_grants.py). */
       hostData?: string[]
       /** Bot scopes, `"read"` and `"wake"` (apps/bot_grants.py). */

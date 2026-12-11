@@ -1493,6 +1493,8 @@ async def test_failed_binding_publication_blocks_an_already_scheduled_run(member
     info = SubagentInfo(id="run1", task="task", memory_store=writer)
     with patch("kiro_crew.subagent.create_agent_folder", side_effect=OSError("disk full")):
         manager._log_spawned(info)
+    # The folder write runs off the loop; its outcome is recorded once it lands.
+    await manager._await_spawn_record(info)
     assert info.error.startswith("memory_unavailable:")
     with pytest.raises(RuntimeError, match="could not persist"):
         await await_until(asyncio.ensure_future(manager._run_inner(info, "subagent:run1")))

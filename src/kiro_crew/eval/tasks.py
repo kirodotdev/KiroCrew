@@ -1331,10 +1331,19 @@ def _task_branch_state(
     tip = _origin_git(dirs, "rev-parse", ref)
     commit_done_s = None
     if tip and base_sha and tip != base_sha and arm_started is not None:
-        stamp = _origin_git(dirs, "log", "-1", "--format=%ct", ref)
+        stamp = _origin_git(dirs, "log", "--no-show-signature", "-1", "--format=%ct", ref)
         if stamp and stamp.isdigit():
             commit_done_s = round(max(0.0, int(stamp) - arm_started), 1)
-    stat = _origin_git(dirs, "show", "--stat", "--no-color", "--no-ext-diff", "--no-textconv", ref)
+    stat = _origin_git(
+        dirs,
+        "show",
+        "--no-show-signature",
+        "--stat",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        ref,
+    )
     diff_stat = None
     if tip and base_sha:
         # Every commit the run made, not only the tip's (a fix commit can hide the first).
@@ -1640,7 +1649,7 @@ def run_batch(
             for arm in arms:
                 record = run_one(case, arm, index, eval_root, out_dir, suite_dir, model, source_env)
                 records.append(record)
-                if suite_digest(suite_dir) != expected:
+                if _suite_changed(suite_dir, expected):
                     record.update(
                         verdict="VOID", reason="audit: the case suite changed during this run"
                     )
@@ -1648,6 +1657,14 @@ def run_batch(
                     print("Stopped: the case suite changed during a run.", file=sys.stderr)
                     return records
     return records
+
+
+def _suite_changed(suite_dir: Path, expected: str) -> bool:
+    """Whether the suite fingerprints differently from *expected*; a file it cannot read counts."""
+    try:
+        return suite_digest(suite_dir) != expected
+    except OSError:
+        return True
 
 
 def requested_runs(cases: list[Case], repeat: int | None) -> dict[str, int]:

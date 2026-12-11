@@ -1272,10 +1272,12 @@ def test_a_moved_declaration_the_refresh_did_not_write_still_restarts(
     assert orch.marked == []
 
 
-def test_an_edited_launch_is_told_from_one_that_only_moved_between_files():
+def test_an_edited_launch_is_told_from_one_that_only_moved_between_files(tmp_path, monkeypatch):
     from kiro_crew.mcp_gateway.auto_share import changed_launch_names, edited_launch_names
     from kiro_crew.mcp_gateway.folder_use import _launch_digest
 
+    # ``srv`` resolves nowhere, so the digest keeps its spelling whatever the host has.
+    monkeypatch.setenv("PATH", str(tmp_path))
     plain = {"command": "srv", "args": []}
     edited = {"command": "srv", "args": ["--fast"]}
     one = frozenset({_launch_digest("/a.json", "ns:srv", plain)})
@@ -1295,6 +1297,136 @@ def test_an_edited_launch_is_told_from_one_that_only_moved_between_files():
     }
     # A read that was not complete proves nothing.
     assert edited_launch_names(None, one) == edited_launch_names(one, None) == frozenset()
+
+
+_PROBE = "kc-launch-digest-probe"
+
+
+def _probe_exe(folder: Path) -> Path:
+    """An executable named :data:`_PROBE` in *folder*, the way ``shutil.which`` finds it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    exe = folder / (f"{_PROBE}.exe" if os.name == "nt" else _PROBE)
+    exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    exe.chmod(0o755)
+    return exe
+
+
+def _launches(*declared: tuple[str, dict]) -> frozenset[str]:
+    from kiro_crew.mcp_gateway.folder_use import _launch_digest
+
+    return frozenset(_launch_digest(source, _PROBE, entry) for source, entry in declared)
+
+
+def test_a_bare_command_and_the_path_it_resolves_to_are_one_launch(tmp_path, monkeypatch):
+    """A tool that rewrites an absolute command to its bare name restarts nothing."""
+    from kiro_crew.mcp_gateway.auto_share import edited_launch_names
+    from kiro_crew.mcp_gateway.rewriter_launch import _resolve_target_command
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    env = {"PATH": str(_probe_exe(tmp_path / "bin").parent)}
+    absolute = _resolve_target_command(_PROBE, env, None)
+    assert absolute and os.path.isabs(absolute)
+    pinned = {"command": absolute, "env": env}
+    both = _launches(("/a.json", pinned), ("/b.json", pinned))
+
+    # One spec now spells the same file by its bare name: the daemon runs the same launch.
+    bare = {"command": _PROBE, "env": env}
+    assert edited_launch_names(both, _launches(("/a.json", bare), ("/b.json", pinned))) == set()
+    # No args and an empty list are one argv; no env and an empty one are one env.
+    plain = {"command": absolute}
+    assert (
+        edited_launch_names(
+            _launches(("/a.json", plain)),
+            _launches(("/a.json", {**plain, "args": []}), ("/b.json", {**plain, "env": {}})),
+        )
+        == set()
+    )
+
+
+def test_a_bare_command_that_resolves_to_another_file_is_an_edited_launch(tmp_path, monkeypatch):
+    """The host PATH moves the bare name to another file: a new launch, so a restart."""
+    from kiro_crew.mcp_gateway.auto_share import edited_launch_names
+    from kiro_crew.mcp_gateway.rewriter_launch import _resolve_target_command
+
+    first, second = _probe_exe(tmp_path / "first").parent, _probe_exe(tmp_path / "second").parent
+    bare = {"command": _PROBE}
+    monkeypatch.setenv("PATH", str(first))
+    assert _resolve_target_command(_PROBE, {}, None).startswith(str(first))
+    before = _launches(("/a.json", bare))
+    monkeypatch.setenv("PATH", str(second))
+    assert _resolve_target_command(_PROBE, {}, None).startswith(str(second))
+
+    assert edited_launch_names(before, _launches(("/a.json", bare))) == {_PROBE}
+
+
+def test_a_bare_command_that_resolves_nowhere_keeps_its_spelling(tmp_path, monkeypatch):
+    """With its file gone, a bare name differs from the path it resolved to before."""
+    from kiro_crew.mcp_gateway.auto_share import edited_launch_names
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    exe = _probe_exe(tmp_path / "bin")
+    env = {"PATH": str(exe.parent)}
+    bare = {"command": _PROBE, "env": env}
+    before = _launches(("/a.json", {"command": str(exe), "env": env}))
+    assert edited_launch_names(before, _launches(("/a.json", bare))) == set()
+    exe.unlink()
+
+    assert edited_launch_names(before, _launches(("/a.json", bare))) == {_PROBE}
+
+
+def test_a_reserved_server_declared_with_its_own_command_is_not_an_edited_launch(
+    tmp_path, monkeypatch
+):
+    from kiro_crew.mcp_gateway import rewriter_launch
+    from kiro_crew.mcp_gateway.auto_share import edited_launch_names
+    from kiro_crew.mcp_gateway.folder_use import _launch_digest
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    managed = {"command": "/opt/kirocrew/bin/kirocrew", "args": ["mcp-server"]}
+    monkeypatch.setattr(rewriter_launch, "_managed_invocation", lambda name: dict(managed))
+    # The entry Kiro Crew writes under a ``KIROCREW_HOME`` override carries an env.
+    written = {**managed, "env": {"KIROCREW_HOME": "/srv/crew"}}
+    one = frozenset({_launch_digest("/a.json", "kirocrew-core", written)})
+    hand = {"command": "/home/u/.toolbox/bin/kirocrew", "args": ["mcp", "--other"]}
+    two = one | {_launch_digest("/probe.json", "kirocrew-core", hand)}
+
+    # The rewriter launches the managed invocation and drops KIROCREW_* whatever the spec says.
+    assert edited_launch_names(one, two) == frozenset()
+    # What the launch still takes from the spec counts.
+    edited_env = {**hand, "env": {"A": "b"}}
+    three = one | {_launch_digest("/probe.json", "kirocrew-core", edited_env)}
+    assert edited_launch_names(one, three) == {"kirocrew-core"}
+    # A non-reserved name with another command is still a new launch.
+    plain = frozenset({_launch_digest("/a.json", "srv", managed)})
+    assert edited_launch_names(plain, plain | {_launch_digest("/b.json", "srv", hand)}) == {"srv"}
+    # With no managed invocation the declared command is what runs.
+    monkeypatch.setattr(rewriter_launch, "_managed_invocation", lambda name: None)
+    four = frozenset({_launch_digest("/a.json", "kirocrew-core", managed)})
+    four_hand = four | {_launch_digest("/probe.json", "kirocrew-core", hand)}
+    assert edited_launch_names(four, four_hand) == {"kirocrew-core"}
+
+
+def test_the_reserved_digest_env_is_the_one_the_rewriter_launches(monkeypatch):
+    """The digest's quiet env filter keeps exactly what the rewriter's ownership rule keeps."""
+    from kiro_crew.mcp_gateway import rewriter_launch
+    from kiro_crew.mcp_gateway.folder_use import _owned_env_quietly
+
+    declared = {
+        "KIROCREW_HOME": "/srv/crew",
+        "kirocrew_approval_mode": "auto",
+        "PYTHONPATH": "/x",
+        "LD_PRELOAD": "/y.so",
+        "HOME": "/h",
+        "Path": "/bin",
+        "NODE_OPTIONS": "--require=/z",
+        "PORT": 3000,
+        "LOG_LEVEL": "debug",
+    }
+    owned = rewriter_launch._owned_control_plane_env(
+        dict(declared), name="kirocrew-core", agent_name="a"
+    )
+    assert _owned_env_quietly(declared) == owned == {"LOG_LEVEL": "debug"}
+    assert _owned_env_quietly(None) == _owned_env_quietly("x") == {}
 
 
 def test_a_failed_watch_pass_is_retried_on_the_next_poll(tmp_path, toggle_home):

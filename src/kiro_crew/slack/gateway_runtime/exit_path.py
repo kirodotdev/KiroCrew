@@ -107,6 +107,16 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         from kiro_crew.dashboard.chat_runner import stop_eager_spawns
 
         eager_spawns = stop_eager_spawns(self.dashboard_state)
+    if self.dashboard_state and self._dashboard_runner:
+        # Before the first slow step: the page marks itself offline when its
+        # socket closes, so it says so within about a second of the stop instead
+        # of reading "online" while the teardown below runs and its reads start
+        # failing. Nothing a person needs rides those sockets from here: a cut
+        # turn saves its text as it unwinds and a notification is persisted
+        # before it is pushed, so the page reads both back on reconnect. New
+        # sockets are refused from now on (``ws.api_ws``); the late
+        # ``close_all_ws()`` below still stops the flush loop and turn heartbeat.
+        await self.dashboard_state.close_ws_for_shutdown()
     # The chats this stop cuts go to the last-stop record. `kirocrew resume`
     # resumes them, and the next boot does only when an update ran in between,
     # so a stop and start on one version never re-runs a turn on its own.
@@ -114,7 +124,9 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
     # rewritten by every stop (removed when no chat runs).
     from kiro_crew.dashboard import restart_resume
 
-    await restart_resume.record_running_slots(self.dashboard_state, stop=True)
+    # A stop the desktop app sent before its relaunch is a planned restart.
+    restarting = getattr(self.dashboard_state, "_shutdown_is_restart", False) is True
+    await restart_resume.record_running_slots(self.dashboard_state, stop=not restarting)
     self._memory_repair_stop.set()
     if self._memory_repair_task is not None:
         self._memory_repair_task.cancel()

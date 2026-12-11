@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.queue_drain import (
         _arm_parked_queue_drain,
         _mark_turn_end,
+        _next_queued_is_recovery_continuation,
         _start_next_queued_turn,
         idle_slot_admits_drain,
     )
@@ -53,7 +54,10 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
-    from kiro_crew.dashboard.chat_turn.turn_reply_seams import _turn_full_reply_text
+    from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
+        _turn_full_reply_text,
+        _turn_reply_segments,
+    )
     from kiro_crew.dashboard.chat_turn.turn_stats import _merge_cards_reached_the_model
 
 
@@ -404,9 +408,14 @@ async def _finish_queue_cycle(
     # the next turn, so flushing after that turn started would let the note shape
     # a turn its visible line appears below. Synthesis is withheld from, since a
     # note is owed to the next USER turn; the cycle after synthesis flushes it.
-    if not will_synthesize:
+    # A marker is exempt from that withhold: a note is a MESSAGE owed to the next
+    # user turn, but a marker is a BOUNDARY that must not move.
+    # A queued recovery (one held behind an auth-required failure) CONTINUES this
+    # turn, so a marker waits for its end; the notes still go now, as on base.
+    recovery_next = _next_queued_is_recovery_continuation(slot)
+    if not (will_synthesize and recovery_next):
         try:
-            slot.flush_deferred_notes()
+            slot.flush_deferred_notes(markers_only=will_synthesize, hold_markers=recovery_next)
         except Exception:
             # Below this are the two ways a cycle ends: the synthesis dispatch and
             # the terminal append("done") / slot.task = None / chat_done. A raise
@@ -718,6 +727,20 @@ class _TurnOutcome(NamedTuple):
     nudge_facts: dict[str, Any]
     # An applied ``nothing_to_do`` ended a turn that wrote no reply text.
     quiet_end: bool
+    # The turn's newest reply row that holds text once steering acks and control
+    # tags are stripped: what a crewmate's worker reports when a tool call after
+    # its text left the segment since the last tool call empty.
+    last_answer: str = ""
+
+
+def _mate_report_text(outcome: "_TurnOutcome | None") -> str | None:
+    """The reply a crewmate's worker turn reports; ``None`` for a turn that never ran."""
+    if outcome is None:
+        return None
+    reply = outcome.nudge_facts["reply_text"]
+    if strip_steering_markers(reply or "").strip():
+        return reply
+    return outcome.last_answer or reply
 
 
 class _TurnExit:
@@ -898,7 +921,7 @@ async def _end_turn_tail(
         _note_mate_wakes(
             state,
             slot,
-            outcome.nudge_facts["reply_text"] if outcome else None,
+            _mate_report_text(outcome),
             quiet_end=outcome.quiet_end if outcome else False,
         )
         # A crewmate session owed a reload onto an updated spec while it was busy.
@@ -1131,6 +1154,7 @@ async def _turn_record_outcome(turn: _ChatTurn) -> None:
         },
         quiet_end=turn._terminal_directive_applied
         and not strip_steering_markers(_turn_full_reply_text(turn)[0]).strip(),
+        last_answer=next((s for s in reversed(_turn_reply_segments(turn)) if s.strip()), ""),
     )
     # Every turn end rewrites this, so it describes the newest turn: one that
     # took the arming result and ended successfully on reply text written

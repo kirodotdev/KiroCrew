@@ -1,4 +1,5 @@
 import monitorContract from './contract.json'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export const STRUCTURED_MONITOR_LIMITS = monitorContract.limits
 
@@ -69,6 +70,7 @@ export function setRuntimeMonitorContract(contract: RuntimeMonitorContract): boo
 export function resetRuntimeMonitorContract(): void {
   runtimeMonitorKinds = null
 }
+registerModuleStateReset(resetRuntimeMonitorContract)
 
 /** The kind vocabulary in force: the runtime list when one was installed, else
  * the bundled list. */

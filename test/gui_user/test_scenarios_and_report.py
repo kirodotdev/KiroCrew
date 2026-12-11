@@ -506,7 +506,7 @@ class TestShippedScenarios:
         A quoted label the dashboard does not draw fails the scenario on every
         nightly, at a model-call cost, so the quote is read from the same en
         catalog the page renders and the retired readings are refused. The
-        memory scenario starts on Overview, so that page's subtitle must not
+        memory scenario starts on About, so that page's subtitle must not
         promise memory there either.
         """
         locales = Path(__file__).resolve().parents[2] / "website/src/i18n/locales"
@@ -548,7 +548,7 @@ class TestShippedScenarios:
         assert f'"{memory_tab["memory_settings"]}"' in memory
         for retired in ("View details", "Memory store", "Consolidation idle"):
             assert retired not in memory, retired
-        assert "memory" not in manual["settings"]["tabs"]["overview"]["description"].lower()
+        assert "memory" not in manual["settings"]["tabs"]["about"]["description"].lower()
 
     def test_shortcuts_scenario_judges_everything_on_the_frame_it_lands_on(self) -> None:
         """The harness judges every expectation on the last screenshot.

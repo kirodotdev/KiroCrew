@@ -87,6 +87,11 @@ KNOWN_OVER_BUDGET_SITES: dict[str, str] = {
         "allowed: runs in the backfill child, which never marks the gateway; only a "
         "test calls it in-process"
     ),
+    "crew_log/projection_slot_share.py _prime_group": (
+        "allowed: one cold walk for a group of folds, in the backfill child's _stage or, "
+        "with the child off, on the prime thread where _read_backfilled would walk the "
+        "slot once per fold"
+    ),
 }
 
 #: This suite's own directory: a helper module here is test code, not a gateway site.

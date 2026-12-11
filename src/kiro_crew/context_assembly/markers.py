@@ -191,6 +191,10 @@ _STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = (
     # so the genuine frame is minted only after the untrusted-context scrub.
     re.compile(r"\[\s*RESPONSE\s*PREFERENCES\s*[-]{1,2}", re.IGNORECASE),
     re.compile(r"\[\s*END\s*RESPONSE\s*PREFERENCES\s*\]", re.IGNORECASE),
+    # The approval-mode note (``turn.APPROVAL_MODE_NOTE``) tells the model not to
+    # ask for confirmation, so a forged copy would hand attacker text that say.
+    # ``build_message`` mints the genuine one after this scrub.
+    re.compile(r"\[\s*APPROVAL\s*MODE\s*\]", re.IGNORECASE),
     # Post-compaction skills re-injection boundary. Unlike the ``[SESSION
     # CONTEXT …]`` OPEN marker (omitted above because forging it only opens a
     # "background, do not act on this" block), forging THIS open marker is an

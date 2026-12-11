@@ -22,6 +22,8 @@ import { ApiError } from '../apiError'
 import { isEmbedCursor, mergeEmbedRead } from '../../app-sdk/embedIncrementalRead'
 import { nextPromptAboveRead, notePromptAbove } from '../promptAbove'
 import type { ClientTransport } from './transport'
+import type { PromptHistoryItem } from '../../components/composerPromptHistory'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** `GET /api/chat/slots/{slot}/pinned-memory`: one memory the chat pins now. */
 export interface ChatPinnedMemoryEntry {
@@ -76,6 +78,8 @@ export interface ChatHistoryHit {
    *  names an app or a teammate the way the transcript does. */
   meta?: Record<string, unknown>
   snippet: string
+  /** `[start, end]` spans of `snippet` the query matched, in UTF-16 units. Absent from an older gateway. */
+  marks?: Array<[number, number]>
   /** Attached files that are not pictures. */
   file_count?: number
   link_count?: number
@@ -130,6 +134,12 @@ export interface ChatHistoryAroundResponse {
   row_layout: string
 }
 
+/** `history/prompts`: the chat's last sent prompts, oldest first, each with the
+ *  id `promptHistoryFromMessages` gives its row, whether or not that row is loaded. */
+export interface ChatHistoryPromptsResponse {
+  prompts: PromptHistoryItem[]
+}
+
 /** Shared Crew first-submit-wins fields of one send (see `api/sendRace.ts`). */
 export interface SendRaceFields {
   baseRevision?: number
@@ -179,6 +189,13 @@ const crewWorkersEtags = new Map<string, { etag: string; data: CrewWorkersAnswer
  *  body instead of a whole page. Capped so the pages held stay a few MB. */
 const HELD_PAGES_MAX = 6
 const heldPages = new Map<string, { page: ChatSlotDetailResponse; limit: number; etag: string | null }>()
+
+/** Test seam: forget every held worker list and slot page, as a reload would. */
+function __resetChatReadCachesForTests(): void {
+  crewWorkersEtags.clear()
+  heldPages.clear()
+}
+registerModuleStateReset(__resetChatReadCachesForTests)
 
 type SlotDetailRead = (query: Record<string, string>, etag: string | null) => Promise<{ page: ChatSlotDetailResponse | null; etag: string | null }>
 
@@ -296,6 +313,10 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     chatHistoryAround: (slot: string, start: number, end: number, signal?: AbortSignal, mid?: string) =>
       fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/history/around?start=' + start + '&end=' + end + (mid ? '&mid=' + encodeURIComponent(mid) : ''), signal ? { signal } : undefined)
         .then(j) as Promise<ChatHistoryAroundResponse>,
+    /** The chat's last `limit` sent prompts (the server's default when omitted). */
+    chatHistoryPrompts: (slot: string, limit?: number, signal?: AbortSignal) =>
+      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/history/prompts' + (limit !== undefined ? '?limit=' + limit : ''), signal ? { signal } : undefined)
+        .then(j) as Promise<ChatHistoryPromptsResponse>,
   }
 
   const slotList = {
@@ -445,7 +466,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     chatSlotPage: (slot: string, limit: number, before?: number): Promise<ChatSlotDetailResponse> => plainSlotDetail(slot, limit, before),
     /** Create a chat slot on this machine. A session on a connected crew is
      *  created on that crew and opened through its window, never here. */
-    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string, previous_slot?: string) => {
+    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string, previous_slot?: string, session_create_item?: { app: string; id: string }) => {
       const resolvedMemoryMode = memory_mode ?? await resolveDefaultMemoryMode(
         () => fetch('/api/dashboard/config').then(j),
       )
@@ -483,6 +504,9 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
         // The chat the person had open: with `dashboard.new_chat_previous_project` on,
         // the server opens this one in that chat's working directory.
         ...(previous_slot ? { previous_slot } : {}),
+        // The Sessions New row the person picked: the server may record it so the
+        // app hears the session's first automatic title (`on_session_title_ready`).
+        ...(session_create_item ? { session_create_item } : {}),
       }).then(j).then(takeDefaultModeRefused).then(takeSessionFolderNotice) as Promise<ChatSlot>
     },
     /** Create, or reopen, the person's chat a built-in app's page launches inside

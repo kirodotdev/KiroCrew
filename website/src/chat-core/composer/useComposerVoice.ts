@@ -33,6 +33,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { i18nT } from '../../i18n/t'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
+import { isRelayedPane } from '../../lib/basePath'
 import { providerLabel } from '../../lib/sttProviders'
 import { parseSpeechProviders, speechProviderNotice } from '../../lib/speechProviders'
 import {
@@ -60,6 +61,7 @@ import type { StopIntent } from '../../lib/pttSession'
 import { deliveringHeld, redeliverPending } from '../../hooks/voiceTranscriptInbox'
 import { haptic } from '../../lib/haptic'
 import { clearDictated, isDictated, markDictated } from './dictationProvenance'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** How long the "dictation added" cue stays after a held transcript lands. */
 const HELD_LANDED_MS = 4000
@@ -88,6 +90,7 @@ export const readMicOwner = () => micOwner
 const readMicOwnerSession = () => micOwnerSession
 /** Test seam. */
 export function _resetMicOwner(): void { setMicOwner(null) }
+registerModuleStateReset(_resetMicOwner)
 
 export interface ComposerVoiceHost {
   /** Slot whose composer this instance drives; snapshotted by the engine at record-start. */
@@ -721,6 +724,10 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     // A typing-locked composer takes no dictation: the transcript would edit a
     // read-only draft. The mic button and the push-to-talk key both come here.
     if (startBlockedRef.current) return
+    // A relayed pane is an opaque frame, which no permission lets capture audio:
+    // the recording could only fail, so it is never started (ChatInput hides the
+    // mic there too).
+    if (isRelayedPane()) return
     // Starting a recording while server-side STT is disabled would capture
     // audio that never gets transcribed. Point the user at the enable setting
     // instead — unless this came from the keyboard (see `silent`).

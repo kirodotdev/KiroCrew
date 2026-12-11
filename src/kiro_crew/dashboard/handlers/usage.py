@@ -86,6 +86,23 @@ def read_context_tokens(source: object) -> tuple[int, int]:
         return (0, 0)
 
 
+def read_tool_calls(source: object) -> int | None:
+    """The tool calls the provider's last turn ran, or ``None`` when it reports none.
+
+    Read off the per-turn ``last_prompt_stats.tool_calls`` (``AcpPromptStats``,
+    started afresh with each prompt) of the first node in the wrapper chain that
+    holds one. Never raises.
+    """
+    try:
+        for node in wrapper_chain(source):
+            calls = getattr(getattr(node, "last_prompt_stats", None), "tool_calls", None)
+            if isinstance(calls, list):
+                return len(calls)
+    except Exception:
+        pass
+    return None
+
+
 def read_effective_agent(source: object) -> str:
     """Return the agent id that actually served the turn, or ``""``.
 
@@ -224,6 +241,8 @@ def _build_token_record(
     transcript: str = "",
     harness: str = "",
     acp_session_id: str = "",
+    tool_calls: int | None = None,
+    reasoning_effort: str = "",
 ) -> dict[str, Any]:
     """Build the JSONL token-usage record dict (no I/O).
 
@@ -273,6 +292,15 @@ def _build_token_record(
     (:func:`kiro_crew.crew_log.emit_state.session_id_of` on the live provider):
     one per conversation, where a cron job, a heartbeat or a channel thread
     reuses one ``slot`` for every run. ``""`` leaves the key off the row.
+
+    ``tool_calls`` is how many tool calls the turn ran (:func:`read_tool_calls`),
+    so Session Activity counts them without the harness's own record. ``None``
+    leaves the key off the row.
+
+    ``reasoning_effort`` is the level the turn's caller asked its session for,
+    under the name the chat slot and the sub-agent run record keep it: what was
+    picked, which a model that offers no such level does not run. A caller
+    that does not know it passes ``""``, which leaves the key off the row.
     """
     # Usage lives on event.usage (TurnUsage). Fall back to the event itself when
     # it isn't a real TurnUsage (legacy / non-AcpEvent producers, test doubles).
@@ -330,6 +358,10 @@ def _build_token_record(
         record["harness"] = harness
     if acp_session_id:
         record["acp_session_id"] = acp_session_id
+    if tool_calls is not None:
+        record["tool_calls"] = tool_calls
+    if isinstance(reasoning_effort, str) and reasoning_effort:
+        record["reasoning_effort"] = reasoning_effort
     return record
 
 
@@ -511,6 +543,7 @@ def persist_token_record(
                 app=app,
                 harness=harness_of(model_source),
                 acp_session_id=session_id_of(model_source),
+                tool_calls=read_tool_calls(model_source),
             ),
             now,
         )
@@ -536,6 +569,7 @@ async def persist_token_record_async(
     origin: str | None = None,
     delivered: bool | None = None,
     transcript: str = "",
+    reasoning_effort: str = "",
 ) -> None:
     """Async variant: builds the record on-loop, offloads the file write.
 
@@ -552,7 +586,8 @@ async def persist_token_record_async(
     (no fsync, exceptions swallowed), so off-loop write loses no durability.
     See :func:`persist_token_record` for the ``surface`` / ``agent`` /
     ``context_used`` / ``context_window`` / ``elapsed_ms`` / ``model_source``
-    fields, and :func:`_build_token_record` for ``delivered`` and ``transcript``.
+    fields, and :func:`_build_token_record` for ``delivered``, ``transcript``
+    and ``reasoning_effort``.
 
     ALSO emits the per-turn OTEL family — ``kirocrew.turn.duration`` plus the
     turn's usage (``kirocrew.turn.tokens`` and whichever of
@@ -608,6 +643,8 @@ async def persist_token_record_async(
             harness=harness,
             # The conversation the turn belongs to, off the same provider.
             acp_session_id=session_id_of(model_source),
+            tool_calls=read_tool_calls(model_source),
+            reasoning_effort=reasoning_effort,
         )
         # Before the offloaded write: a file-write failure must not cost the
         # latency sample, which needs nothing from disk.
@@ -875,6 +912,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _LEGACY_TELEMETRY_SURFACES,
         _MIN_ROLLING_DAYS,
         _NON_SESSION_CHANNELS,
+        _RECORD_KEEPING_HARNESSES,
         _SESSIONS_DIR,
         _SESSIONS_HISTORY_DAYS,
         _SHARD_COUNTED_HARNESSES,
@@ -900,7 +938,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import model_registry, platform_compat  # noqa: F401
-    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_KNOWN  # noqa: F401
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKENDS_KNOWN  # noqa: F401
     from kiro_crew.agent_sdk.capabilities import capabilities_for  # noqa: F401
     from kiro_crew.agent_sdk.provider_identity import PROVIDER_CLAUDE_CODE  # noqa: F401
     from kiro_crew.config.paths import data_home, kiro_sessions_dir  # noqa: F401

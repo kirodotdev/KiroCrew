@@ -98,7 +98,7 @@ function assertGrant(label, text, { manifestKey }) {
   for (const mode of MODES) {
     if (!text.includes(mode)) throw new Error(`${label}: mode badge "${mode}" missing: ${text}`)
   }
-  if (!/works without asking you first/.test(text)) {
+  if (!/This chat and the sessions it starts/.test(text)) {
     throw new Error(`${label}: mode glosses missing: ${text}`)
   }
 }

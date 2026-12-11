@@ -19,7 +19,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { act, screen, waitFor } from '@testing-library/react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { renderWithProviders, createTestStore } from './helpers'
-import NotificationsPage, { NOTE_DEEP_LINK_PARAM } from '../pages/NotificationsPage'
+import NotificationsPage, { NOTE_DEEP_LINK_PARAM, NOTE_KEY_DEEP_LINK_PARAM } from '../pages/NotificationsPage'
+import { CONFIG_UNREADABLE_URL } from '../api/apiError'
 import { addNotification } from '../store/notificationsSlice'
 import type { RootState } from '../store'
 import type { Notification } from '../types'
@@ -62,6 +63,11 @@ const mkN = (ts: string, title: string, acked = false): Notification => ({
 
 function stateWith(notifs: Notification[]): Partial<RootState> {
   return { notifications: { items: notifs } as RootState['notifications'] }
+}
+
+/** A feed whose fetch has landed: `loaded` is what lets the page say a note is absent. */
+function loadedWith(notifs: Notification[]): Partial<RootState> {
+  return { notifications: { items: notifs, loaded: true } as RootState['notifications'] }
 }
 
 /** Renders the live router search string plus a back-navigation probe so
@@ -221,5 +227,61 @@ describe('NotificationsPage deep link (?note=<ts>)', () => {
     expect(screen.getByText('Select a notification')).toBeInTheDocument()
     expect(store.getState().notifications.items.find(n => n.ts === bystander.ts)?.acked).toBe(false)
     expect(scrollSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe('NotificationsPage deep link (?note_key=<key>)', () => {
+  const syntaxNote = (ts: string): Notification => ({
+    kind: 'system', ts, title: 'config.json does not parse', body: 'Line 3, column 1', acked: false,
+    source: 'system', key: 'config-syntax-error',
+  })
+
+  it('opens the note that carries the key, the one a refused save links to', async () => {
+    const store = createTestStore(stateWith([
+      mkN('2026-05-29T10:00:00Z', 'Cron Result', true),
+      syntaxNote('2026-05-29T10:01:00Z'),
+    ]))
+    renderWithProviders(<><NotificationsPage /><LocationProbe /></>, { store, route: CONFIG_UNREADABLE_URL })
+
+    await waitFor(() => {
+      expect(screen.queryByText('Select a notification')).not.toBeInTheDocument()
+      expect(screen.getAllByText('config.json does not parse').length).toBeGreaterThan(1)
+      expect(screen.getByTestId('location-search').textContent).toBe('')
+    })
+    expect(store.getState().notifications.items.find(n => n.key === 'config-syntax-error')?.acked).toBe(true)
+  })
+
+  it('says so in one line when the loaded feed has no note with that key', async () => {
+    const store = createTestStore(loadedWith([mkN('2026-05-29T10:00:00Z', 'Cron Result', true)]))
+    renderWithProviders(<><NotificationsPage /><LocationProbe /></>, { store, route: CONFIG_UNREADABLE_URL })
+
+    const line = await screen.findByTestId('note-key-missing')
+    expect(line).toHaveTextContent("That note isn't in Notifications now.")
+    expect(line).toHaveAttribute('role', 'status')
+    await waitFor(() => expect(screen.getByTestId('location-search').textContent).toBe(''))
+    expect(screen.getByText('Select a notification')).toBeInTheDocument()
+  })
+
+  it('opens a keyed note that arrives after the page opened, and the line goes', async () => {
+    const store = createTestStore(loadedWith([]))
+    renderWithProviders(<NotificationsPage />, {
+      store,
+      route: `/notifications?${NOTE_KEY_DEEP_LINK_PARAM}=config-syntax-error`,
+    })
+    expect(await screen.findByTestId('note-key-missing')).toBeInTheDocument()
+
+    act(() => { store.dispatch(addNotification(syntaxNote('2026-05-29T10:02:00Z'))) })
+    await waitFor(() => {
+      expect(screen.queryByText('Select a notification')).not.toBeInTheDocument()
+      expect(screen.getAllByText('config.json does not parse').length).toBeGreaterThan(1)
+      expect(screen.queryByTestId('note-key-missing')).not.toBeInTheDocument()
+    })
+  })
+
+  it('shows no line before the feed has loaded', async () => {
+    const store = createTestStore(stateWith([]))
+    renderWithProviders(<NotificationsPage />, { store, route: CONFIG_UNREADABLE_URL })
+    expect(await screen.findByText('Select a notification')).toBeInTheDocument()
+    expect(screen.queryByTestId('note-key-missing')).not.toBeInTheDocument()
   })
 })

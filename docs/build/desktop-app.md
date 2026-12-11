@@ -1086,7 +1086,7 @@ Settings > WakaTime's **Connect with WakaTime** rides the same gate.
 `window.wakatimeConnectAPI.openInBrowser()` takes no argument and invokes
 `wakatime:open-in-browser`, which runs the three checks above (a refusal rejects
 and opens nothing) and then hands one fixed URL to `shell.openExternal`: the
-window's own dashboard origin plus `/settings/overview?view=wakatime`, built in
+window's own dashboard origin plus `/settings/usage?view=wakatime`, built in
 the main process. It answers `true` when the OS took the URL and `false`, with
 one log line, when it did not. The sign-in then finishes in the system browser,
 because the WakaTime callback needs the state cookie of the browser that
@@ -1388,7 +1388,11 @@ call the gateway's `POST /api/restart`: that replaces the process in place with
 `os.execv`, so on macOS and Linux the port is down while the pid stays, and the
 liveness monitor reads a rebind slower than its six missed probes as a wedge
 and kills it; on Windows the exec starts a new process and exits the old one,
-so the app loses its child and no longer stops the gateway on quit. A restart
+so the app loses its child and no longer stops the gateway on quit. Before it
+stops anything the page reads `GET /api/restart`, which restarts nothing: while
+work is running it shows the same "Work is still running" dialog, with the work
+named, as every other restart control, and the app restarts only on "Restart
+anyway" (a "no" is a quiet cancel; a read that fails asks nothing). A restart
 through the app ends turns that are mid-reply the way quitting does; they keep
 their Resume button.
 
@@ -2133,7 +2137,7 @@ carries **no** network rules, so the sandbox does not block sockets — but whet
 TCC's responsible-process attribution still lands on the app bundle across that
 `exec` has to be confirmed on a real macOS 15 host rather than reasoned about.
 
-## Updates: two updaters, two switches
+## Updates: two updaters, one switch
 
 The desktop app's updater replaces the whole bundle, embedded gateway included.
 A gateway the app spawns carries a desktop distribution stamp and defers its
@@ -2143,20 +2147,24 @@ before the deferral (on Windows those commands never run; see
 [governance.md → Update pins](../system-specs/modules/governance.md#update-pins-updates--policy-only)). A gateway the app reuses defers the same
 way when it runs the app's own bundled backend. A separately installed one (from
 the CLI, as a service, or reached over an SSH tunnel) follows its own
-`auto_update` ([where to set it](../../src/kiro_crew/docs/configuration.md#turning-it-off-and-updating-by-hand)). A
+`overnight_update` ([Update overnight](../../src/kiro_crew/docs/configuration.md#update-overnight)). A
 container defers to its image.
 
-Settings → About renders the app's update section in the desktop app's own
-window and the gateway's in a browser. A desktop window also draws the gateway's
-**Update the gateway automatically** switch when that gateway installs updates itself
-(`update_auto_effect` is `install` or `mandatory`): a gateway the app attaches to
-rather than bundles follows its own switch. The What's-new modal and the
-settings searches offer the same switches under the same rule,
-`website/src/utils/updateSwitches.ts`. Where `config.local.json` sets
-`auto_update`, the switch says so (the note appears once a save, a refusal or a
-check reports the pin) and stays usable, since a click is how a removed
-override is noticed. The app's switch, its default
-and install-on-quit are owned by
+Settings → About shows one automatic-update switch, **Update overnight**
+(`overnight_update`), in the desktop app's window and in a browser. Where the
+app's own updater owns the install, the app reads the same key (and downloads
+nothing by itself until it has read it from the gateway it runs, or for two
+minutes after start when that gateway does not answer:
+`overnight.createPreferenceGate`), so the row is
+drawn in the app's update section and is never held by the gateway's
+`update_auto_effect`; a gateway the app attaches to rather than bundles shows the
+gateway's row, under the same rule, `website/src/utils/updateSwitches.ts`. A
+local gateway the app did not start is never read back, so the value set in the
+window is the app's own (`overnight.savePreference`); a remote crew's switch
+never reaches the app. Where
+`config.local.json` sets `overnight_update`, the switch says so (the note appears
+once a save, a refusal or a check reports the pin) and stays usable, since a
+click is how a removed override is noticed. The app's install-on-quit is owned by
 [release.md → Client auto-update](release.md#client-auto-update); the policy
 floor by [governance.md → Update pins](../system-specs/modules/governance.md#update-pins-updates--policy-only). The user-facing summary is
 [configuration.md → Updates](../../src/kiro_crew/docs/configuration.md#updates).

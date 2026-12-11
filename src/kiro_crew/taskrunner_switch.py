@@ -24,7 +24,7 @@ TASK_RUNNER_FORMER_APP = "projects"
 
 #: The answer every start path gives while the setting is off.
 TASK_RUNNER_OFF_MESSAGE = (
-    "Task Runner is turned off. Turn it on in Settings > Display > View to start tasks."
+    "Task Runner is turned off. Turn it on in Settings > Display > Sidebar to start tasks."
 )
 
 

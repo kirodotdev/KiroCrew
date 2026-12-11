@@ -50,9 +50,20 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.browser_harness import HARNESS_VERSION, budgets, credentials, discover
+from kiro_crew.browser_harness import (
+    HARNESS_VERSION,
+    budgets,
+    chromium_stderr,
+    credentials,
+    discover,
+)
 from kiro_crew.browser_harness import governance as browse_governance
-from kiro_crew.browser_harness import install, sign_in_guard
+from kiro_crew.browser_harness import (
+    install,
+    local_network,
+    sign_in_guard,
+    user_agent,
+)
 from kiro_crew.browser_harness.earlier_chromium import held_profile_detail, prepare_profile
 from kiro_crew.browser_harness.env import daemon_env
 from kiro_crew.browser_harness.helper_table import HELPERS
@@ -119,12 +130,6 @@ _TAB_CLOSE_SECS = 3.0
 #: (``helper_worker.REPLY_CAP_BYTES``), so a legitimate reply never reaches it.
 WORKER_LINE_LIMIT = 8 * 1024 * 1024
 
-#: How much of Kiro's Chromium's stderr is kept, newest bytes only, and how many of
-#: its lines a start failure quotes: room for the dynamic loader's report of a
-#: missing shared library (one line from ld.so, three from dyld).
-_CHROMIUM_STDERR_TAIL_BYTES = 4096
-_CHROMIUM_STDERR_TAIL_LINES = 3
-
 #: How long the re-pull before a navigation waits for a start in flight before it
 #: skips (a start can hold the lock without deadline on the person's Allow sheet),
 #: and the most the re-pull itself may take. With the ``fingerprint()`` bound they
@@ -184,6 +189,12 @@ _SESSION_RESTORE_FILES: tuple[str, ...] = (
     "Last Tabs",
 )
 _HEADLESS_ARG = "--headless=new"
+#: Headless only. With no screen, Chromium composites a headless tab through
+#: SwiftShader WebGL in its GPU process, and a tab that never stops animating (a
+#: carousel, a live-chat widget) grows that process by about 50 MB a minute, to
+#: gigabytes over hours, and keeps it past the tab. Without GPU compositing the
+#: frames are drawn in software, which screenshots and the live view read the same.
+_DISABLE_GPU_ARG = "--disable-gpu"
 #: Only as root: Chromium refuses to start sandboxed as uid 0 (a container), and a
 #: sandbox-less Chromium for anyone else would be a widening for no reason.
 _NO_SANDBOX_ARG = "--no-sandbox"
@@ -279,8 +290,11 @@ class HarnessSupervisor:
         self._ensure_lock = LoopBoundLock()
         self._call_lock = LoopBoundLock()
         self._ensure_task: asyncio.Task[HarnessHandle] | None = None
-        #: The newest stderr bytes of the Kiro's Chromium launched last (POSIX).
+        #: The newest stderr bytes of the Kiro's Chromium launched last (POSIX),
+        #: and its oldest, which hold the cause when the browser dies after a dump
+        #: longer than the tail buffer (:func:`chromium_stderr.keep_ends`).
         self._chromium_stderr = bytearray()
+        self._chromium_stderr_head = bytearray()
         #: The stop a ``capabilities.browse`` deny started (:meth:`stop_soon`).
         self._stop_task: asyncio.Task[None] | None = None
         #: Set while a Redownload replaces Kiro's Chromium (:meth:`stop_for_chromium_replace`):
@@ -707,6 +721,7 @@ class HarnessSupervisor:
             if await browse_governance.browse_denied_async(browse_governance.HOST_KEY):
                 raise browse_governance.BrowsingDenied()
             # Before the daemon: no agent op can reach the browser until this returns.
+            await local_network.grant_if_on(relay, choice.kind, self._config_reader, "")
             await self._apply_credentials(relay, choice, "start")
             daemon = await self._start_daemon(state.python, relay_url, browser_proc)
             handle = HarnessHandle(choice, relay, daemon, None, browser_proc)
@@ -803,6 +818,7 @@ class HarnessSupervisor:
             )
             return
         choice = handle.choice
+        await local_network.grant_if_on(relay, choice.kind, self._config_reader, browser_context_id)
         target = credentials.Target(kind=choice.kind, headless=choice.headless, reason="context")
         provider = self._provider()
         try:
@@ -1008,9 +1024,20 @@ class HarnessSupervisor:
             raise BrowserUnavailable("Kiro's Chromium is not downloaded: install it in Settings")
         profile = self.profile_dir
         await prepare_profile(profile)
-        argv = [str(exe), *_CHROMIUM_ARGS, f"--user-data-dir={profile}"]
+        argv = [
+            str(exe),
+            *_CHROMIUM_ARGS,
+            *local_network.METADATA_LAUNCH_ARGS,
+            f"--user-data-dir={profile}",
+        ]
         if choice.headless:
-            argv.append(_HEADLESS_ARG)
+            argv.extend(
+                [
+                    _HEADLESS_ARG,
+                    _DISABLE_GPU_ARG,
+                    *user_agent.headless_launch_args(state.chromium),
+                ]
+            )
         if platform_compat.effective_uid() == _ROOT_UID:
             argv.append(_NO_SANDBOX_ARG)
         if platform_compat.IS_WINDOWS:
@@ -1023,7 +1050,7 @@ class HarnessSupervisor:
         """POSIX: ``--remote-debugging-pipe`` over two pipes; no port is ever opened.
 
         Its stderr goes to a third pipe the gateway drains for the browser's whole
-        life (:func:`_keep_stderr_tail`). The pipe is the gateway's own, not
+        life (:func:`chromium_stderr.keep_ends`). The pipe is the gateway's own, not
         asyncio's: an asyncio pipe would make reaping the browser wait for every
         descendant that inherited it.
         """
@@ -1066,7 +1093,7 @@ class HarnessSupervisor:
             os.close(stderr_r)
             await _stop_unowned(proc)
             raise
-        self._chromium_stderr = _keep_stderr_tail(stderr_r)
+        self._chromium_stderr_head, self._chromium_stderr = chromium_stderr.keep_ends(stderr_r)
         return proc, upstream
 
     async def _launch_chromium_port(
@@ -1151,25 +1178,9 @@ class HarnessSupervisor:
             raise
 
     def _chromium_exit_detail(self, code: int) -> str:
-        """Kiro's Chromium's exit code and its last stderr lines.
-
-        Every kept line is judged first (:func:`agent_sdk.published_stderr_tail`),
-        so a credential anywhere in them, wrapped across lines or not, withholds
-        the whole tail instead of being published in pieces.
-        """
-        from kiro_crew.agent_sdk import published_stderr_tail
-        from kiro_crew.platform.context import redact_via_context
-
-        text = self._chromium_stderr.decode("utf-8", "replace")
-        if len(self._chromium_stderr) >= _CHROMIUM_STDERR_TAIL_BYTES:
-            # The byte cap cut the oldest line, maybe mid-secret: drop that piece.
-            text = text.partition("\n")[2]
-        lines = [line.strip() for line in text.splitlines() if line.strip()]
-        tail = published_stderr_tail(
-            lines, " | ", _CHROMIUM_STDERR_TAIL_LINES, redact=redact_via_context
-        )
-        detail = f"Kiro's Chromium exited with code {code}"
-        return f"{detail}: {tail}" if tail else detail
+        """Kiro's Chromium's exit code and the redacted excerpt of its stderr
+        (:func:`chromium_stderr.exit_detail`)."""
+        return chromium_stderr.exit_detail(code, self._chromium_stderr_head, self._chromium_stderr)
 
     async def _start_worker(self, handle: HarnessHandle) -> asyncio.subprocess.Process:
         state = await asyncio.to_thread(install.install_state, self.home)
@@ -1349,14 +1360,16 @@ def _default_config_reader() -> Mapping[str, Any]:
     """The ``browser`` config section, tolerant of a build that has not shipped it."""
     from kiro_crew.config import KiroCrewConfig
 
-    section = getattr(KiroCrewConfig.load(), "browser", None)
-    if section is None:
-        return {}
+    cfg = KiroCrewConfig.load()
+    section = getattr(cfg, "browser", None)
+    out: dict[str, Any] = {}
     if dataclasses.is_dataclass(section) and not isinstance(section, type):
-        return dataclasses.asdict(section)
-    if isinstance(section, Mapping):
-        return dict(section)
-    return {}
+        out = dataclasses.asdict(section)
+    elif isinstance(section, Mapping):
+        out = dict(section)
+    if getattr(cfg, "_base_unreadable", False) or getattr(cfg, "_overlay_unreadable", False):
+        out[local_network.CONFIG_UNREADABLE] = True
+    return out
 
 
 async def _devtools_ws_url(profile: Path) -> str | None:
@@ -1403,35 +1416,6 @@ def _fd_at_or_above(fd: int, floor: int) -> int:
     os.close(fd)
     os.set_inheritable(higher, True)
     return higher
-
-
-def _keep_stderr_tail(fd: int) -> bytearray:
-    """Drain *fd* on the running loop until EOF; return the buffer of its newest bytes.
-
-    Read for as long as anything holds the write end, so a chatty browser never
-    blocks on a full pipe, and bounded to :data:`_CHROMIUM_STDERR_TAIL_BYTES`. One
-    read takes a whole pipe buffer, so what the browser wrote before it exited is
-    in the buffer by the time its exit is seen. *fd* is closed at EOF. POSIX only;
-    the pipe launcher is its one caller.
-    """
-    loop = asyncio.get_running_loop()
-    tail = bytearray()
-    os.set_blocking(fd, False)
-
-    def _read() -> None:
-        try:
-            chunk = os.read(fd, 65536)
-        except BlockingIOError:
-            return
-        if not chunk:
-            loop.remove_reader(fd)
-            os.close(fd)
-            return
-        tail.extend(chunk)
-        del tail[:-_CHROMIUM_STDERR_TAIL_BYTES]
-
-    loop.add_reader(fd, _read)
-    return tail
 
 
 def _clear_restored_session(profile: Path) -> None:

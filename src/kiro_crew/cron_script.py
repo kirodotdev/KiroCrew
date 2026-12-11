@@ -269,6 +269,12 @@ def run_script_sandboxed(
     # JSON summary, say ``{"status": "done"}`` -- is never read as the status,
     # even when the body ends the process before the launcher reports.
     envelope_tag = _new_envelope_tag()
+    # The cc/strict sandbox scrubs policy markers after the parent builds the
+    # environment. Restore only the gateway-derived cache settings in the
+    # launcher, before platform boot; never pass the policy source or headers.
+    from kiro_crew.agent import policy_cache_only_env
+
+    policy_env = policy_cache_only_env()
     if stdin_payload is not None:
         assert pinned_dir is not None
         _launcher_dirs = (pinned_dir, os.path.realpath(pinned_dir))
@@ -304,6 +310,7 @@ def run_script_sandboxed(
         f"_payload = json.loads(sys.stdin.readline()) if {bool(stdin_payload)!r} else None\n"
         "if _payload:\n"
         "    os.environ.update(_payload['secrets'])\n"
+        f"os.environ.update({policy_env!r})\n"
         "from kiro_crew.config.loader import KiroCrewConfig\n"
         "from kiro_crew.platform.bootstrap import boot_platform\n"
         # Seconds after ``_kc_started`` at each step, sent with the status (see
@@ -756,6 +763,20 @@ def run_script_sandboxed(
 
 _MAX_COMMAND_OUTPUT = 65536  # 64KB cap
 
+# How much of a failed command's stderr its run keeps, taken from the END. Room
+# for a long traceback in full, inside the history trace's 50KB cap.
+_MAX_COMMAND_STDERR = 32 * 1024
+
+# How much of a failed command's stdout its run keeps, taken from the START.
+# The trace keeps its head and stdout comes first, so with the stderr above
+# this fits the 50KB cap and the stderr end is not cut away behind stdout.
+_MAX_FAILED_COMMAND_STDOUT = 16 * 1024
+
+# A failed run's stdout cut moves back to a line break only when that loses at
+# most this many chars; past it the cut lands mid-line, so one over-long line
+# does not empty the kept text.
+_LINE_CUT_SLACK = 1024
+
 # Leads a cron failure caused by the fail-closed sandbox rather than by the job
 # itself. The distinction matters to the reader: the job is fine, the host cannot
 # isolate it, and the remedy is a config opt-in — which the wrapped message
@@ -847,6 +868,38 @@ _BRACE_OFF_FLAG = "+B"
 # for two children's timeouts and ENOENT backoffs, which concurrent command
 # crons wait out.
 _SHELL_PROBE_LOCK = threading.Lock()
+# The failure stamps (``_POSIX_STRICT_CACHE`` values) the calling thread's last
+# shell resolution was refused on, one per refused candidate. Thread-local because
+# each command cron resolves its shell on its own pool thread;
+# ``run_command_sandboxed`` resets it before resolving and reads it after.
+_SHELL_PROBE_STATE = threading.local()
+# Per job id, the failure stamps that job was last charged a failure for. A probe
+# failure is shared by every command cron, so each job counts it once, on its
+# first refusal from it, whichever job's run happened to probe: a job firing
+# faster than the retry interval reaches the re-probe unpaused, and one that only
+# ever meets another job's fresh failure still counts each one. A refusal that
+# shares any stamp with the charged ones is the same round: with both candidate
+# shells failing, a run can re-probe one while the other's stamp is still
+# believed, and that is not a second failure for the job. Under
+# ``_SHELL_PROBE_LOCK``.
+_SHELL_REFUSAL_CHARGED: dict[str, tuple[float, ...]] = {}
+
+
+def _reset_shell_probe_state() -> None:
+    _SHELL_PROBE_STATE.refused_at = ()
+
+
+def _shell_refusal_already_charged(job_id: str | None) -> bool:
+    """Whether *job_id* was already charged for the failure the last refusal came from."""
+
+    stamps = getattr(_SHELL_PROBE_STATE, "refused_at", ())
+    if not stamps or job_id is None:
+        return False
+    with _SHELL_PROBE_LOCK:
+        if set(stamps) & set(_SHELL_REFUSAL_CHARGED.get(job_id, ())):
+            return True
+        _SHELL_REFUSAL_CHARGED[job_id] = stamps
+        return False
 
 
 def _argv_for_form(shell: str, command: str, brace_off: bool) -> list[str]:
@@ -914,6 +967,7 @@ def _shell_is_posix_strict(shell: str) -> bool:
         if cached is True:
             return True
         if cached is not None and _now() - cached < _POSIX_STRICT_RETRY_SECS:
+            _note_refusal(cached)
             return False
         for brace_off in (False, True):
             if _probe_one_form(shell, brace_off):
@@ -926,8 +980,14 @@ def _shell_is_posix_strict(shell: str) -> bool:
         # No form worked: leave no brace-off record behind for a shell this resolver
         # refuses, so a later caller cannot inherit the last form tried.
         _BRACE_OFF_SHELLS.pop(shell, None)
-        _POSIX_STRICT_CACHE[shell] = _now()
+        failed_at = _now()
+        _POSIX_STRICT_CACHE[shell] = failed_at
+        _note_refusal(failed_at)
         return False
+
+
+def _note_refusal(failed_at: float) -> None:
+    _SHELL_PROBE_STATE.refused_at = getattr(_SHELL_PROBE_STATE, "refused_at", ()) + (failed_at,)
 
 
 def _probe_one_form(shell: str, brace_off: bool) -> bool:
@@ -967,9 +1027,30 @@ def _probe_one_form(shell: str, brace_off: bool) -> bool:
 def _trim_blank_edges(text: str) -> str:
     """*text* without its leading and trailing blank lines; inner lines are kept."""
     lines = text.rstrip().splitlines()
-    while lines and not lines[0].strip():
-        lines.pop(0)
-    return "\n".join(lines)
+    start = 0
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    return "\n".join(lines[start:])
+
+
+def _command_stderr_tail(text: str) -> str:
+    """The end of a failed command's redacted stderr, at most ``_MAX_COMMAND_STDERR`` chars.
+
+    A cut lands on a line break and a note leads the kept end, naming how many
+    lines it left out. A last line longer than the whole limit keeps its end,
+    under a note that says the start was cut.
+    """
+    text = _trim_blank_edges(text)
+    if len(text) <= _MAX_COMMAND_STDERR:
+        return text
+    tail = text[-_MAX_COMMAND_STDERR:]
+    if text[-len(tail) - 1] != "\n" and "\n" in tail:
+        tail = tail[tail.find("\n") + 1 :]
+    dropped = text[: len(text) - len(tail)]
+    if not dropped.endswith("\n"):
+        return f"[start cut: the error output exceeded {_MAX_COMMAND_STDERR // 1024}KB]\n{tail}"
+    count = dropped.count("\n")
+    return f"[first {count} line{'' if count == 1 else 's'} omitted]\n{tail}"
 
 
 # A one-line failure reason leads with "Error: ". A result an older build
@@ -1096,9 +1177,17 @@ def run_command_sandboxed(
         # Inside the claim (see above) AND inside the try: the probe can raise on
         # a host with no OS sandbox backend, and that has to reach the handlers
         # below as a job the scheduler can mark failed.
+        _reset_shell_probe_state()
         shell = _resolve_command_shell()
         if shell is None:
-            return {"status": "error", "output": _no_command_shell_message(), "exit_code": -1}
+            refused = {"status": "error", "output": _no_command_shell_message(), "exit_code": -1}
+            if _shell_refusal_already_charged(job_id):
+                # This job already counted the probe failure this refusal came
+                # from: the gateway leaves it out of the auto-pause count, so a
+                # job firing more often than the retry interval reaches the
+                # re-probe instead of pausing before it.
+                refused["shell_refusal_cached"] = True
+            return refused
         argv = _command_argv(shell, command)
         cron_scratch = _allocate_cron_scratch(job_id)
         sandboxed_argv, sandbox_cleanup = wrap_argv(
@@ -1195,16 +1284,22 @@ def run_command_sandboxed(
         if len(output) > _MAX_COMMAND_OUTPUT:
             output = output[:_MAX_COMMAND_OUTPUT] + "\n\n[truncated — output exceeded 64KB]"
         if proc.returncode != 0:
-            stdout_text = _trim_blank_edges(output)
+            # Redacted before the cut below, for the reason given for stderr.
+            stdout_text = _trim_blank_edges(redact(output))
+            if len(stdout_text) > _MAX_FAILED_COMMAND_STDOUT:
+                head = stdout_text[:_MAX_FAILED_COMMAND_STDOUT]
+                if head.rfind("\n") >= len(head) - _LINE_CUT_SLACK:
+                    head = head[: head.rfind("\n")]
+                stdout_text = (
+                    head + f"\n[truncated — output exceeded {_MAX_FAILED_COMMAND_STDOUT // 1024}KB]"
+                )
             # A command that dies hard leaves its diagnosis last: report the
             # stderr tail, not the head, so a chatty startup warning can't
             # displace the terminal error. Redact the complete stderr BEFORE
             # truncating: slicing first could cut off a credential's
             # detectable prefix (e.g. the scheme of a token-bearing URL),
             # letting the raw secret tail through redaction.
-            stderr_text = (
-                _trim_blank_edges(redact(stderr_out.rstrip())[-1000:]) if stderr_out else ""
-            )
+            stderr_text = _command_stderr_tail(redact(stderr_out.rstrip())) if stderr_out else ""
             # An empty stream is left out, so a stderr-only failure does not
             # read as a run of empty lines.
             sections = [f"Warning: Exit code {proc.returncode}", stdout_text]
@@ -1349,7 +1444,9 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _remote_headers,
         _RemoteMcpServer,
         _resolve_mcp_server,
+        _ScriptToolCall,
         _switched_off_tools,
+        _tool_gate_refusal,
         _tool_is_switched_off,
     )
     from kiro_crew.cron_script_paths import (  # noqa: F401
