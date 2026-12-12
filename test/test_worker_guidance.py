@@ -385,6 +385,127 @@ def test_the_conductor_note_lists_only_allowed_files(on: None, _home: Path) -> N
     assert "runs with `test-writer`" in note
 
 
+def _omitted(slot: str = CONDUCTOR, workspace: Path | None = None) -> str:
+    """What a kirocrew-worker item that omits guidance gets: a name, ``none`` or a code."""
+    try:
+        chosen = wg.resolve_for_dispatch(
+            slot, workspace, requested=None, agent="kirocrew-worker", agent_kind="template"
+        )
+    except wg.GuidanceRefused as refused:
+        return refused.code
+    return "none" if chosen is None else chosen.name
+
+
+def _note(slot: str = CONDUCTOR, workspace: Path | None = None) -> str:
+    return wg.conductor_note("kirocrew-conductor", slot, str(workspace) if workspace else None)
+
+
+def test_the_note_says_a_usable_default_or_none_as_before(on: None, _home: Path) -> None:
+    _write(_home / "workers", "test-writer", _guidance("test-writer"))
+    _board({"allowed": ["test-writer"], "default": "test-writer"})
+    assert _omitted() == "test-writer"
+    assert _note().endswith("\nAn item that omits guidance runs with `test-writer`.)")
+    wl.set_worker_guidance(CONDUCTOR, {"allowed": ["test-writer"], "default": ""})
+    assert _omitted() == "none"
+    assert _note().endswith("\nAn item that omits guidance runs with none.)")
+
+
+@pytest.mark.parametrize(
+    ("broken", "why"),
+    [
+        ("deleted", "no file has that name"),
+        ("no_description", "no_description"),
+        ("project_shadows_global", "no_description"),
+    ],
+)
+def test_the_note_says_an_unusable_default_is_refused(
+    on: None, _home: Path, tmp_path: Path, broken: str, why: str
+) -> None:
+    repo = tmp_path / "repo"
+    _write(_home / "workers", "test-writer", _guidance("test-writer"))
+    if broken == "no_description":
+        _write(_home / "workers", "ui-fixer", _guidance("ui-fixer", ""))
+    if broken == "project_shadows_global":
+        _write(_home / "workers", "ui-fixer", _guidance("ui-fixer", "Fixes UI."))
+        _write(repo / ".kiro" / "crew" / "workers", "ui-fixer", _guidance("ui-fixer", ""))
+    _board({"allowed": ["test-writer", "ui-fixer"], "default": "ui-fixer"})
+
+    assert _omitted(workspace=repo) == wg.CODE_UNRESOLVED
+    note = _note(workspace=repo)
+    assert "- test-writer (global, " in note
+    assert "runs with" not in note
+    assert note.endswith(
+        f"\nThe chat's default `ui-fixer` cannot be used ({why}), so a kirocrew-worker item "
+        "that omits guidance is refused: pass guidance=<name> from this list, and tell the "
+        "person, who fixes the file or the chat's guidance chip.)"
+    )
+
+
+def test_the_note_is_given_when_the_broken_default_is_the_only_name(on: None) -> None:
+    _board({"allowed": ["gone"], "default": "gone"})
+    assert _omitted() == wg.CODE_UNRESOLVED
+    assert _note() == (
+        "\n\n(Worker guidance this chat allows: no allowed name has a usable file.\n"
+        "The chat's default `gone` cannot be used (no file has that name), so a "
+        "kirocrew-worker item that omits guidance is refused: tell the person, who fixes "
+        "the file or the chat's guidance chip.)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("default_file", "dispatch"),
+    [
+        # The default was usable at the note's read and broken at the dispatch's.
+        ("usable", wg.GuidanceRefused(wg.CODE_UNRESOLVED, "x")),
+        # The default was broken at the note's read and fixed at the dispatch's.
+        ("broken", "ui-fixer"),
+        # A refusal other than an unusable default.
+        ("broken", wg.GuidanceRefused(wg.CODE_NOT_ALLOWED, "x")),
+    ],
+)
+def test_the_note_is_left_out_when_its_read_and_the_dispatch_disagree(
+    on: None,
+    _home: Path,
+    _floor_monkeypatch: pytest.MonkeyPatch,
+    default_file: str,
+    dispatch: Any,
+) -> None:
+    _write(_home / "workers", "test-writer", _guidance("test-writer"))
+    _write(
+        _home / "workers",
+        "ui-fixer",
+        _guidance("ui-fixer", "Fixes UI." if default_file == "usable" else ""),
+    )
+    _board({"allowed": ["test-writer", "ui-fixer"], "default": "ui-fixer"})
+
+    def _resolve(*_args: Any, **_kwargs: Any) -> wg.GuidanceFile:
+        if isinstance(dispatch, wg.GuidanceRefused):
+            raise dispatch
+        return SimpleNamespace(name=dispatch)  # type: ignore[return-value]
+
+    _floor_monkeypatch.setattr(wg, "resolve_for_dispatch", _resolve)
+    assert _note() == ""
+
+
+def test_the_note_of_a_child_whose_list_drops_the_parent_default_says_none(
+    on: None, _home: Path
+) -> None:
+    _write(_home / "workers", "b", _guidance("b"))
+    _board({"allowed": ["a", "b"], "default": "a"})
+    parent = wl.apply_conductor_action(CONDUCTOR, "create", title="t", acceptance=_ACCEPT)
+    child = "chat-g-child"
+    wl.apply_conductor_action(
+        CONDUCTOR, "bind", item_id=parent["item"].item_id, worker_session_key=child
+    )
+    wl.ensure_conductor(child, depth=1, parent_item=parent["item"].item_id)
+    # The child's own list leaves out the parent's default `a` (and its own `c`
+    # is not on the parent's list), so effective_settings clears the default.
+    wl.set_worker_guidance(child, {"allowed": ["b", "c"], "default": "c"})
+    assert wg.effective_settings(child).default == ""
+    assert _omitted(child) == "none"
+    assert _note(child).endswith("\nAn item that omits guidance runs with none.)")
+
+
 # ── the record route ─────────────────────────────────────────────────────
 
 
