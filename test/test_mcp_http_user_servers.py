@@ -373,7 +373,7 @@ async def _served_on(sock: socket.socket) -> bytes:
             "Content-Length: 0\r\nConnection: close\r\n\r\n".encode()
         )
         await writer.drain()
-        return await asyncio.wait_for(reader.readline(), _WAIT)  # flake-ok: one reply
+        return await finished(reader.readline(), "the front's status line")
     finally:
         writer.close()
         await http_front.stop()

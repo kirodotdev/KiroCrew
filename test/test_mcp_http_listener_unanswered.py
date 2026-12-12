@@ -18,12 +18,11 @@ import pytest
 from mcp_http_front_helpers import release
 
 from kiro_crew.mcp_gateway import http_front, http_listener
+from kiro_crew.testing.wait import finished
 
 pytestmark = pytest.mark.skipif(
     not http_listener.SUPPORTED, reason="the listener handoff is Linux/macOS only"
 )
-
-_WAIT = 10.0
 
 
 class _Unanswered(socket.socket):
@@ -82,7 +81,7 @@ async def test_a_listening_loopback_socket_is_adopted_and_serves_a_connection_qu
             "Content-Length: 0\r\nConnection: close\r\n\r\n".encode()
         )
         await writer.drain()
-        status = await asyncio.wait_for(reader.readline(), _WAIT)  # flake-ok: one reply
+        status = await finished(reader.readline(), "the front's status line")
         assert status.startswith(b"HTTP/1.1 401"), status
     finally:
         writer.close()
@@ -115,7 +114,11 @@ async def test_a_bound_socket_that_is_not_listening_is_adopted_and_the_front_lis
 @pytest.mark.asyncio
 async def test_a_connected_socket_is_adopted_but_no_front_serves_on_it() -> None:
     server = socket.create_server(("127.0.0.1", 0))
-    client = socket.create_connection(server.getsockname(), timeout=_WAIT)
+    client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    client.setblocking(False)
+    await finished(
+        asyncio.get_running_loop().sock_connect(client, server.getsockname()), "the connect"
+    )
     peer, _ = server.accept()
     taken = http_listener.adopt_handed(os.dup(client.fileno()))
     try:
