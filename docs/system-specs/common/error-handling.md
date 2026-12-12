@@ -454,7 +454,11 @@ seam's `API Error:` prefix, so Anthropic's overload answer (`API Error: 529
 `overloaded error` token covers Claude Code's summary once its own retries are
 spent (`API Error: Repeated 529 Overloaded errors`). A bare `529` without a prefix
 stays prose, and the adapter's `API Error: NNN Input is too long` size verdict is
-checked ahead of the 5xx family, so it stays terminal. The kiro-cli mid-stream envelope ("Encountered an error in the
+checked ahead of the 5xx family, so it stays terminal. `_RE_THROTTLE_GENERIC` likewise
+reads a 429 a harness relays in plain words: "too many requests", Bedrock's "too many
+tokens" (except a few known wordings that go on to name a size, "in the prompt",
+": size limit" or ": total number of tokens", or a quota of a day or longer, "per day")
+and "rate-limited" / "rate limits". The kiro-cli mid-stream envelope ("Encountered an error in the
 response stream: …") is deliberately NOT a hint — matching it would make the
 branch a catch-all that discards the real cause.
 

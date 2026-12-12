@@ -72,7 +72,21 @@ from kiro_crew.credential_errors import is_credential_propagation_delay
 _RE_THROTTLE_NAMED = re.compile(
     r"\b(ThrottlingException|TooManyRequestsException|ServiceQuotaExceededException)\b"
 )
-_RE_THROTTLE_GENERIC = re.compile(r"\b(rate.?limit|throttl(?:e|ed|ing))\b", re.IGNORECASE)
+# A harness that relays the provider's 429 in plain words carries no other
+# throttle token: HTTP 429's reason phrase "Too many requests", Bedrock's token-rate
+# "Too many tokens" (Claude Code: "API Error: 429 Too many tokens, please wait
+# before trying again."), and "rate-limited" / "rate limits" (GitHub Copilot).
+# A few known "too many ..." wordings name a size ("too many tokens in the prompt",
+# "too many tokens: size limit exceeded") or a long quota window ("too many tokens
+# per day"): those are refusals a retry cannot fix, not throttles, and
+# classify_provider_error has no size branch ahead of this pattern. "per minute"
+# or "in the last minute" is still a throttle.
+_RE_THROTTLE_GENERIC = re.compile(
+    r"\b(rate.?limit(?:s|ed|ing)?|throttl(?:e|ed|ing)|too\s+many\s+(?:requests|tokens)"
+    r"(?!\s*:\s*(?:size|total\s+number)\b|\s+per\s+(?:day|week|month)\b"
+    r"|\s+in\s+(?:the|this|your)\s+(?:prompt|request|batch|input)\b))\b",
+    re.IGNORECASE,
+)
 
 
 _RE_AUTH = re.compile(
@@ -90,7 +104,7 @@ _RE_5XX_NAMED = re.compile(
 # "API Error:" is the claude-agent-acp seam's status prefix: Anthropic's overload
 # answer arrives as "API Error: 529 {...overloaded_error...}", and once Claude
 # Code's own retries are spent as "API Error: Repeated 529 Overloaded errors",
-# which the named "overloaded error" token above catches.
+# which the named "overloaded error" token above catches. 
 _RE_5XX_STATUS = re.compile(
     r"(?:HTTP|status|API\s+Error:)\s*(?:code\s*)?(?:50[0234]|529)\b", re.IGNORECASE
 )
