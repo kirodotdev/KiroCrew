@@ -79,6 +79,10 @@ _LOCK_FILE = ".lock"
 #: Bound on waiting for another vouch writer. Each holder does one small file write.
 _LOCK_TIMEOUT_SECS = 5.0
 _LOCK_POLL_SECS = 0.01
+#: Bound on waiting for a save in another process to finish, when a load sees a store
+#: record whose MAC that save marked pending. The save holds the mark only between
+#: its store write and its prune, so a mark that outlasts this is a stopped save.
+_PENDING_WAIT_SECS = 2.0
 
 #: Set by a host load that could not read the vouch file. While set, no job fires
 #: with auto approval or a Bot owner grant; the stored fields are left as they are,
@@ -104,7 +108,7 @@ STRIPPED_NOTE = (
 
 #: The note an auto job carries while the host cannot read its approval record.
 WITHHELD_NOTE = (
-    "Auto approval is paused: Kiro Crew cannot read its approval record "
+    "Auto approval is paused: Kiro Crew cannot read or update its approval record "
     "(cron-history/auto-approval/auto.json in the data home). Make that file readable by the user "
     "Kiro Crew runs as, then restart. A job that runs or is changed while it is "
     "paused needs auto approval turned on again afterwards."
@@ -136,6 +140,10 @@ class _CannotJudge(Exception):
     """This process cannot read the vouch file, so it may neither strip nor vouch."""
 
 
+class _LockUnavailable(_CannotJudge):
+    """The vouch lock cannot be opened, so the record must not be written."""
+
+
 def _inside_sandbox() -> bool:
     from kiro_crew import sandbox_launch_mark
     from kiro_crew.sandbox_unavailable import agent_confinement_evidence
@@ -165,7 +173,29 @@ def _granted(record: Any) -> bool:
     )
 
 
-def _mac(key: bytes, record: dict[str, Any]) -> str:
+#: How a store's metadata tells the loader to read a record's empty zone: whether
+#: the store predates the local-zone default (its unzoned jobs fired in UTC) and
+#: whether the job is listed as following the default. Signed with each unzoned
+#: record, so a writer that edits only that metadata cannot move when it fires.
+_Context = tuple[bool, frozenset[str]]
+
+
+def _context_of(document: Any) -> _Context:
+    from kiro_crew.cron_service.zone_default_migration import (
+        follows_default_ids,
+        predates_local_default,
+    )
+
+    if not isinstance(document, dict):
+        return True, frozenset()
+    return predates_local_default(document.get("version")), follows_default_ids(document)
+
+
+def _mac(key: bytes, record: dict[str, Any], context: _Context) -> str:
+    zone = record.get("timezone")
+    if not (isinstance(zone, str) and zone.strip()):
+        predates, follows = context
+        record = {**record, "\u0000zone_context": [predates, str(record.get("id")) in follows]}
     text = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hmac.new(key, text, hashlib.sha256).hexdigest()
 
@@ -192,7 +222,9 @@ def _vouch_lock(store_dir: Path, *, wait: bool = True) -> Iterator[bool]:
 
     Always the innermost lock: nothing takes the store lock while holding it, so it
     cannot deadlock with :func:`~kiro_crew.cron_service.store.cron_store_lock`. With
-    ``wait=False`` it tries once and yields False when busy.
+    ``wait=False`` it tries once and yields False when busy. Raises
+    :class:`_LockUnavailable` when the lock cannot be opened (one a root-run command
+    left behind): the record is never written without the lock.
     """
     from kiro_crew import platform_compat
     from kiro_crew.owner_only_files import mkdirs_owner_only
@@ -200,18 +232,11 @@ def _vouch_lock(store_dir: Path, *, wait: bool = True) -> Iterator[bool]:
     stack = ExitStack()
     try:
         mkdirs_owner_only(vouch_dir(store_dir))
-        fd = stack.enter_context(
-            platform_compat.open_lock_file(vouch_dir(store_dir) / _LOCK_FILE)
-        )
+        fd = stack.enter_context(platform_compat.open_lock_file(vouch_dir(store_dir) / _LOCK_FILE))
     except OSError as exc:
         stack.close()
-        # A lock this process may not open (one a root-run command left behind) does
-        # not stop a host that can read the record: go on unlocked, once warned. A
-        # record it cannot read either is one it cannot judge (raised by the read).
-        _read_vouched(store_dir)
-        logger.warning("cron auto vouch: cannot open %s (%s); writing unlocked", _LOCK_FILE, exc)
-        yield True
-        return
+        logger.warning("cron auto vouch: cannot open %s (%s)", _LOCK_FILE, exc)
+        raise _LockUnavailable(f"cannot open the vouch lock: {exc}") from exc
     deadline = time.monotonic() + _LOCK_TIMEOUT_SECS
     with stack:
         while not platform_compat.try_acquire_lock(fd, exclusive=True):
@@ -227,10 +252,33 @@ def _vouch_lock(store_dir: Path, *, wait: bool = True) -> Iterator[bool]:
             platform_compat.release_lock(fd)
 
 
+def vouch_digest(store_dir: Path) -> bytes:
+    """A digest of the vouch file's bytes, for the store's change check. Never raises."""
+    try:
+        raw = _vouch_path(store_dir).read_bytes()
+    except FileNotFoundError:
+        return b"missing"
+    except OSError:
+        return b"unreadable"
+    return hashlib.blake2b(raw, digest_size=16).digest()
+
+
 def _read_vouched(store_dir: Path) -> set[str] | None:
     """The vouched MACs; None when no vouch file exists yet.
 
     Raises :class:`_CannotJudge` when the file exists but cannot be read.
+    """
+    record = _read_record(store_dir)
+    return None if record is None else record[0]
+
+
+def _read_record(store_dir: Path) -> tuple[set[str], set[str]] | None:
+    """The vouched MACs and the pending ones; None when no vouch file exists yet.
+
+    A pending MAC belongs to a record a save replaced but has not yet dropped (the
+    save stopped between writing the store and pruning). A store record with a
+    pending MAC cannot be judged: it is either the store a failed save kept, or an
+    older record put back. Raises :class:`_CannotJudge` when the file is unreadable.
     """
     path = _vouch_path(store_dir)
     try:
@@ -241,22 +289,36 @@ def _read_vouched(store_dir: Path) -> set[str] | None:
         raise _CannotJudge(f"{path} is unreadable: {exc}") from exc
     try:
         data = json.loads(raw)
-        macs = data.get("macs") if isinstance(data, dict) else None
-        return {m for m in macs if isinstance(m, str)} if isinstance(macs, list) else set()
     except ValueError:
-        return set()
+        return set(), set()
+    if not isinstance(data, dict):
+        return set(), set()
+
+    def strings(key: str) -> set[str]:
+        value = data.get(key)
+        return {m for m in value if isinstance(m, str)} if isinstance(value, list) else set()
+
+    return strings("macs"), strings("pending")
 
 
-def _write_vouched(store_dir: Path, macs: Iterable[str]) -> None:
-    from kiro_crew.atomic_write import atomic_write
+def _write_vouched(store_dir: Path, macs: Iterable[str], pending: Iterable[str] = ()) -> None:
+    from kiro_crew.atomic_write import atomic_write, fsync_dir
     from kiro_crew.owner_only_files import mkdirs_owner_only
 
     mkdirs_owner_only(vouch_dir(store_dir))
-    body = json.dumps({"version": 1, "macs": sorted(set(macs))})
+    record: dict[str, Any] = {"version": 1, "macs": sorted(set(macs))}
+    if pending:
+        record["pending"] = sorted(set(pending))
+    body = json.dumps(record)
     atomic_write(_vouch_path(store_dir), body, fsync=True, mode=0o600)
     baseline = vouch_dir(store_dir) / _BASELINE_FILE
     if not baseline.exists():
         atomic_write(baseline, "1\n", fsync=True, mode=0o600)
+    # The renames and any new directory entries must be durable before the store is
+    # written: a crash that kept the store but lost this record would drop the owner's
+    # auto. Best effort, like the store's own directory sync.
+    for directory in (vouch_dir(store_dir), vouch_dir(store_dir).parent):
+        fsync_dir(directory, best_effort=True)
 
 
 def ensure_baseline(store_dir: Path) -> None:
@@ -276,20 +338,55 @@ def ensure_baseline(store_dir: Path) -> None:
         logger.warning("cron auto vouch: could not record the empty baseline", exc_info=True)
 
 
-def _records_of(document: str | bytes) -> list[Any]:
+def _document_of(document: str | bytes) -> Any:
     try:
-        data = json.loads(document)
+        return json.loads(document)
     except ValueError:
-        return []
+        return None
+
+
+def _jobs_of(data: Any) -> list[Any]:
     records = data.get("jobs") if isinstance(data, dict) else None
     return records if isinstance(records, list) else []
 
 
-def _granted_macs(key: bytes, records: Iterable[Any]) -> set[str]:
-    return {_mac(key, r) for r in records if _granted(r)}
+def _records_of(document: str | bytes) -> list[Any]:
+    return _jobs_of(_document_of(document))
 
 
-def unvouched_ids(store_dir: Path, records: list[Any]) -> set[str]:
+def _granted_macs(key: bytes, records: Iterable[Any], context: _Context) -> set[str]:
+    return {_mac(key, r, context) for r in records if _granted(r)}
+
+
+def _pending_hit(
+    key: bytes, records: Iterable[Any], context: _Context, record: tuple[set[str], set[str]]
+) -> bool:
+    return any(_granted(r) and _mac(key, r, context) in record[1] for r in records)
+
+
+def _await_pending(
+    store_dir: Path, key: bytes, records: list[Any], context: _Context
+) -> tuple[set[str], set[str]] | None:
+    """The record once no MAC of *records* is pending; raises :class:`_CannotJudge` if
+    the mark outlasts :data:`_PENDING_WAIT_SECS` (a save that stopped half way).
+
+    A load without the store lock can read the store while another process saves it,
+    so a pending hit is first taken as that save in flight. Once it is pruned, a
+    record the save replaced reads as unvouched and is dropped in memory only: the
+    store and the record both changed, so the next sync reloads before any save.
+    Waits at most once per process: after a withhold it answers at once.
+    """
+    deadline = time.monotonic() + (0.0 if _auto_withheld else _PENDING_WAIT_SECS)
+    while True:
+        record = _read_record(store_dir)
+        if record is None or not _pending_hit(key, records, context, record):
+            return record
+        if time.monotonic() >= deadline:
+            raise _CannotJudge("a save stopped before it dropped a replaced record")
+        time.sleep(_LOCK_POLL_SECS)
+
+
+def unvouched_ids(store_dir: Path, records: list[Any], document: Any) -> set[str]:
     """Ids of granted *records* no trusted writer vouched for. Never raises.
 
     With no vouch file and no baseline (the one-time upgrade of a store that existed
@@ -301,18 +398,27 @@ def unvouched_ids(store_dir: Path, records: list[Any]) -> set[str]:
     if _inside_sandbox():
         return set()
     granted = {str(r.get("id")) for r in records if _granted(r)}
+    context = _context_of(document)
     try:
         key = _mac_key()
-        vouched = _read_vouched(store_dir)
+        record = _read_record(store_dir)
+        vouched = None if record is None else record[0]
+        if record is not None and _pending_hit(key, records, context, record):
+            record = _await_pending(store_dir, key, records, context)
+            vouched = None if record is None else record[0]
         if vouched is None:
             with _vouch_lock(store_dir):
                 vouched = _read_vouched(store_dir)
                 if vouched is None:
                     if (vouch_dir(store_dir) / _BASELINE_FILE).exists():
                         return granted
-                    _write_vouched(store_dir, _granted_macs(key, records))
+                    _write_vouched(store_dir, _granted_macs(key, records, context))
                     return set()
-        return {str(r.get("id")) for r in records if _granted(r) and _mac(key, r) not in vouched}
+        return {
+            str(r.get("id"))
+            for r in records
+            if _granted(r) and _mac(key, r, context) not in vouched
+        }
     except (_CannotJudge, OSError):
         _withhold()
         return set()
@@ -347,7 +453,8 @@ def _log_stripped(ids: Iterable[str]) -> None:
 
 def strip_unvouched_jobs(store_dir: Path, raw: bytes, jobs: list[Any]) -> list[str]:
     """Drop the grant of each loaded job whose record in *raw* is unvouched."""
-    ids = unvouched_ids(store_dir, _records_of(raw))
+    data = _document_of(raw)
+    ids = unvouched_ids(store_dir, _jobs_of(data), data)
     if _auto_withheld:
         # Add, never replace or narrow: another service's cached snapshot may hold a
         # grant this load does not see. The set empties only when the process restarts.
@@ -390,34 +497,51 @@ def vouch_loaded_jobs(
         from kiro_crew.cron_service.store import encode_store
 
         key = _mac_key()
-        raw_macs = {str(r.get("id")): _mac(key, r) for r in _records_of(raw) if _granted(r)}
+        data = _document_of(raw)
+        context = _context_of(data)
+        raw_macs = {str(r.get("id")): _mac(key, r, context) for r in _jobs_of(data) if _granted(r)}
+        # The context a save of these jobs carries: the current version, nothing
+        # listed as following the default. A save that writes another (an upgrade
+        # still waiting) is vouched by its own publish_store.
+        saved_data = _document_of(encode_store(kept, unknown_fields=unknown_fields))
+        saved_context = _context_of(saved_data)
         saved = {
-            str(r.get("id")): _mac(key, r)
-            for r in _records_of(encode_store(kept, unknown_fields=unknown_fields))
+            str(r.get("id")): _mac(key, r, saved_context)
+            for r in _jobs_of(saved_data)
             if _granted(r)
         }
         with _vouch_lock(store_dir, wait=False) as held:
             if not held:
                 return
-            vouched = _read_vouched(store_dir)
-            if vouched is None:
+            record = _read_record(store_dir)
+            if record is None:
                 return
+            vouched, pending = record
+            # A pending MAC is not trusted, so neither is the saved form derived from it.
+            trusted = vouched - pending
             new = {
                 mac
                 for jid, mac in saved.items()
-                if raw_macs.get(jid) in vouched and mac not in vouched
+                if raw_macs.get(jid) in trusted and mac not in vouched
             }
             if new:
-                _write_vouched(store_dir, vouched | new)
+                _write_vouched(store_dir, vouched | new, pending)
     except (_CannotJudge, OSError):
         logger.info("cron auto vouch: cannot record the loaded form here")
     except Exception:  # noqa: BLE001 - a missing vouch only costs a re-enable
         logger.warning("cron auto vouch: could not record the loaded form", exc_info=True)
 
 
-def strip_unvouched_records(store_dir: Path, records: list[Any]) -> list[str]:
-    """:func:`strip_unvouched_jobs` for a writer that edits the raw records."""
-    ids = unvouched_ids(store_dir, records)
+def strip_unvouched_records(store_dir: Path, document: Any) -> list[str]:
+    """:func:`strip_unvouched_jobs` for a writer that edits the raw *document*."""
+    records = _jobs_of(document)
+    ids = unvouched_ids(store_dir, records, document)
+    if _auto_withheld:
+        # As in strip_unvouched_jobs: a grant this load could not check is never
+        # signed by the save that follows (a start-time migration's publish_store).
+        _unchecked.setdefault(str(store_dir), set()).update(
+            str(r.get("id")) for r in records if _granted(r)
+        )
     stripped = []
     for record in records:
         if isinstance(record, dict) and str(record.get("id")) in ids:
@@ -432,15 +556,19 @@ def strip_unvouched_records(store_dir: Path, records: list[Any]) -> list[str]:
 def publish_store(store_dir: Path, path: Path, document: str) -> None:
     """Write *document* to the store at *path*, vouching its granted records.
 
-    Caller holds the store lock. The complete next record (exactly the grants
-    *document* holds) is written BEFORE the store, so every revocation, of a record
-    and of any saved form recorded for it (:func:`vouch_loaded_jobs`), is durable
-    before the save returns. If the store write then fails, the old record is put
-    back. A failed record write raises :class:`VouchWriteFailed` (a retryable
-    ``CronStoreBusy``) and nothing changed. Inside a sandbox, or where the vouch
-    cannot be read, only the store is written. A grant loaded while the record could
-    not be checked is signed only when its record was already vouched, until the
-    process restarts.
+    Caller holds the store lock. A save that only revokes writes the smaller record
+    BEFORE the store (put back if the store write fails), so the revocation is durable
+    before the save returns. A save that adds or replaces a grant first writes the old
+    and new MACs together, with the replaced ones marked pending, and drops them AFTER
+    the store is written. Until they are dropped, a load that finds a store record
+    with a pending MAC withholds auto rather than trusting or stripping it, so neither
+    a concurrent load nor a save that stopped half way (a crash, a failed prune) can
+    turn on a grant the store does not hold, or turn off one that it does. A
+    failed record write before the store raises :class:`VouchWriteFailed` (a
+    retryable ``CronStoreBusy``) and nothing changed. Inside a sandbox, or where the
+    vouch cannot be read, only the store is written. A grant loaded while the record
+    could not be checked is signed only when its record was already vouched and not
+    pending, until the process restarts.
     """
     from kiro_crew.atomic_write import atomic_write
 
@@ -448,22 +576,32 @@ def publish_store(store_dir: Path, path: Path, document: str) -> None:
         atomic_write(path, document, fsync=True)
         return
     unchecked = _unchecked.get(str(store_dir), set())
-    records = _records_of(document)
+    data = _document_of(document)
+    records = _jobs_of(data)
+    context = _context_of(data)
     try:
         key = _mac_key()
-        macs = {str(r.get("id")): _mac(key, r) for r in records if _granted(r)}
+        macs = {str(r.get("id")): _mac(key, r, context) for r in records if _granted(r)}
         with _vouch_lock(store_dir):
-            old = _read_vouched(store_dir)
+            record = _read_record(store_dir)
+            old, pending = (None, set()) if record is None else record
             new = {
                 mac
                 for jid, mac in macs.items()
-                if jid not in unchecked or (old is not None and mac in old)
+                if jid not in unchecked or (old is not None and mac in old and mac not in pending)
             }
+            revoke_only = old is not None and new <= old
             # Most saves change no grant, so they write nothing here.
-            if old is None or new != old:
+            if old is None or revoke_only and (new != old or pending):
                 _write_vouched(store_dir, new)
-    except _CannotJudge:
+            elif not revoke_only:
+                _write_vouched(store_dir, old | new, old - new)
+    except _CannotJudge as exc:
         logger.info("cron auto vouch: cannot read the vouch here; store saved unvouched")
+        if isinstance(exc, _LockUnavailable):
+            # Grants this save holds go unvouched, so none fires with auto until a
+            # restart with a usable lock, where an unvouched grant is turned off.
+            _withhold()
         atomic_write(path, document, fsync=True)
         return
     except Exception as exc:  # noqa: BLE001 - nothing was written yet
@@ -471,13 +609,25 @@ def publish_store(store_dir: Path, path: Path, document: str) -> None:
     try:
         atomic_write(path, document, fsync=True)
     except BaseException:
-        if old is not None and new != old:
+        if old is not None and (new != old or pending):
             try:  # the store kept its old records: put their record back
                 with _vouch_lock(store_dir):
-                    _write_vouched(store_dir, old)
+                    _write_vouched(store_dir, old, pending)
             except Exception:  # noqa: BLE001 - the store error is the one to raise
                 logger.warning("cron auto vouch: could not restore the record", exc_info=True)
         raise
+    if old is not None and not revoke_only:
+        try:  # the store holds only `new` now: drop the MACs this save replaced
+            with _vouch_lock(store_dir):
+                current = _read_record(store_dir)
+                if current is not None:
+                    dropped = old - new
+                    _write_vouched(store_dir, current[0] - dropped, current[1] - dropped)
+        except Exception:  # noqa: BLE001 - the store is saved; the pending mark holds
+            # The replaced MACs stay marked pending in the record, so a load that
+            # finds one withholds auto, here and after a restart, until a save prunes.
+            logger.warning("cron auto vouch: could not drop replaced records", exc_info=True)
+            _withhold()
 
 
 class VouchWriteFailed(CronStoreBusy):

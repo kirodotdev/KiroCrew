@@ -433,6 +433,9 @@ class TestCronService:
             real_atomic_write(path, content, **kwargs)
 
         def recording_fsync_dir(path: Path | str, *, best_effort: bool = False) -> None:
+            if Path(path).name != "cron-store":  # the grant vouch syncs its own directories
+                real_fsync_dir(path, best_effort=best_effort)
+                return
             calls.append("fsync_dir")
             observed["fsync_dir"] = Path(path)
             observed["best_effort"] = best_effort

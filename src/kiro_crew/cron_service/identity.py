@@ -633,7 +633,7 @@ def migrate_legacy_member_schedules(store_dir: Path) -> list[str]:
             if not isinstance(records, list):
                 return []
             # Never re-publish a grant a sandboxed writer planted (``auto_vouch``).
-            strip_unvouched_records(store_dir, records)
+            strip_unvouched_records(store_dir, data)
             migrated: list[str] = []
             for record in records:
                 # The old build wrote no execution_context key at all.
@@ -902,7 +902,7 @@ def migrate_member_named_template_schedules(store_dir: Path) -> list[str]:
             if not isinstance(records, list):
                 return []
             # Never re-publish a grant a sandboxed writer planted (``auto_vouch``).
-            strip_unvouched_records(store_dir, records)
+            strip_unvouched_records(store_dir, data)
             moved: list[str] = []
             for record in records:
                 if (

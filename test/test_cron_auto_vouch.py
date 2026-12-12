@@ -19,6 +19,7 @@ from kiro_crew.cron import CronService
 from kiro_crew.cron_service import auto_vouch
 from kiro_crew.cron_service.owner_grant import migrate_owner_grants
 from kiro_crew.cron_service.store import _CRONS_FILE
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +31,8 @@ def _outside_sandbox(_floor_monkeypatch):
         "kiro_crew.sandbox_unavailable.agent_confinement_evidence", lambda *a, **k: None
     )
     _floor_monkeypatch.setattr(auto_vouch, "_auto_withheld", False, raising=False)
+    _floor_monkeypatch.setattr(auto_vouch, "_unchecked", {}, raising=False)
+    _floor_monkeypatch.setattr(auto_vouch, "_PENDING_WAIT_SECS", 0, raising=False)
 
 
 def _store(tmp_path: Path) -> dict:
@@ -434,11 +437,11 @@ def test_a_revocation_covers_a_recorded_saved_form_in_one_write(tmp_path, _floor
     real = auto_vouch._write_vouched
     calls = []
 
-    def flaky(store_dir, macs):
+    def flaky(store_dir, macs, pending=()):
         calls.append(1)
         if len(calls) >= 2:  # any write after the first one
             raise OSError("disk full")
-        real(store_dir, macs)
+        real(store_dir, macs, pending)
 
     _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", flaky)
     assert svc.update_job(job_id, approval_mode="") is not None
@@ -456,7 +459,7 @@ def test_a_failed_first_record_write_saves_nothing(tmp_path, _floor_monkeypatch)
     before = (tmp_path / _CRONS_FILE).read_bytes()
     svc = CronService(base_dir=tmp_path)
 
-    def broken(store_dir, macs):
+    def broken(store_dir, macs, pending=()):
         raise OSError("disk full")
 
     _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", broken)
@@ -470,22 +473,28 @@ def _needs_chmod():
         pytest.skip("needs a refusing chmod")
 
 
-def test_a_lock_the_host_cannot_open_still_keeps_owner_auto(tmp_path):
-    """A lock left by a root-run command does not stop the owner's edits from sticking."""
+def test_a_lock_the_host_cannot_open_never_writes_the_record(tmp_path, _floor_monkeypatch):
+    """A lock left by a root-run command: the record is not written unlocked, auto is
+    withheld, and the owner's re-enable sticks once the lock is usable again."""
     _needs_chmod()
     job_id = _owner_auto_job(tmp_path)
+    record = auto_vouch._vouch_path(tmp_path).read_bytes()
     lock = auto_vouch.vouch_dir(tmp_path) / ".lock"
     lock.touch()
     lock.chmod(0)
     try:
         svc = CronService(base_dir=tmp_path)
         svc.update_job(job_id, message="edited")  # an edit through Kiro Crew
-        assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == "auto"
-        svc.update_job(job_id, approval_mode="")
-        svc.update_job(job_id, approval_mode="auto")  # the re-enable sticks
-        assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == "auto"
+        assert auto_vouch._vouch_path(tmp_path).read_bytes() == record
+        assert auto_vouch.auto_withheld()
     finally:
         lock.chmod(0o600)
+    _floor_monkeypatch.setattr(auto_vouch, "_auto_withheld", False)  # a restart
+    _floor_monkeypatch.setattr(auto_vouch, "_unchecked", {})
+    svc = CronService(base_dir=tmp_path)
+    assert _job(svc, job_id).approval_mode == ""  # the unvouched edit lost auto
+    svc.update_job(job_id, approval_mode="auto")  # the re-enable sticks
+    assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == "auto"
 
 
 def test_another_services_load_and_save_keep_a_cached_grant_unchecked(tmp_path, _floor_monkeypatch):
@@ -675,3 +684,151 @@ def test_the_record_sits_under_a_leaf_hidden_with_the_signing_key():
     assert leaf in _EARLIER_BUILD_HIDDEN
     assert {leaf, "token_signing.key"} <= set(_CREW_HIDDEN_LEAVES)
     assert leaf in _CREW_SECRET_LEAVES
+
+
+def test_the_vouch_directories_are_synced_before_the_store_is_committed(tmp_path, monkeypatch):
+    """A crash must not keep the new store but lose the record that vouches it."""
+    events: list[str] = []
+    monkeypatch.setattr(
+        "kiro_crew.atomic_write.fsync_dir",
+        lambda path, **kw: events.append(Path(path).name),
+    )
+    svc = CronService(base_dir=tmp_path)
+    events.clear()
+    svc.add_job(name="owner", message="hello", every_secs=3600, approval_mode="auto")
+    assert events.index("auto-approval") < events.index("cron-history") < events.index("cron-store")
+
+
+def test_a_failed_store_write_keeps_the_old_grant_vouched_while_it_is_replaced(
+    tmp_path, _floor_monkeypatch
+):
+    """A load between the record write and a failed store write must not strip the grant."""
+    job_id = _owner_auto_job(tmp_path)
+    svc = CronService(base_dir=tmp_path)
+    seen: list[bool] = []
+    from kiro_crew import atomic_write as atomic_write_mod
+
+    real_write = atomic_write_mod.atomic_write
+
+    def failing_write(path, document, **kw):
+        if Path(path).name != Path(_CRONS_FILE).name:
+            return real_write(path, document, **kw)
+        # The store still holds the old record: a concurrent load must keep its grant.
+        seen.append(_job(CronService(base_dir=tmp_path), job_id).approval_mode == "auto")
+        raise OSError("disk full")
+
+    _floor_monkeypatch.setattr("kiro_crew.atomic_write.atomic_write", failing_write)
+    with pytest.raises(OSError):
+        svc.update_job(job_id, message="edited")
+    _floor_monkeypatch.setattr("kiro_crew.atomic_write.atomic_write", real_write)
+    assert seen == [True]
+    assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == "auto"
+
+
+def test_a_cached_job_loses_auto_when_its_record_is_revoked_elsewhere(tmp_path):
+    """Restoring the old store bytes after a revocation must not keep a cached grant."""
+    job_id = _owner_auto_job(tmp_path)
+    old_raw = (tmp_path / _CRONS_FILE).read_bytes()
+    gateway = CronService(base_dir=tmp_path)
+    assert _job(gateway, job_id).approval_mode == "auto"
+    CronService(base_dir=tmp_path).update_job(job_id, approval_mode="")
+    (tmp_path / _CRONS_FILE).write_bytes(old_raw)  # the old record put back
+    gateway._sync()
+    assert _job(gateway, job_id).approval_mode == ""
+
+
+def test_a_failed_prune_withholds_auto_across_a_restart(tmp_path, _floor_monkeypatch):
+    """A replaced record left vouched could be put back, so auto stops firing, and a
+    restart does not trust it again."""
+    job_id = _owner_auto_job(tmp_path)
+    old_raw = (tmp_path / _CRONS_FILE).read_bytes()
+    svc = CronService(base_dir=tmp_path)
+    real = auto_vouch._write_vouched
+    calls: list[int] = []
+
+    def fail_second(store_dir, macs, pending=()):
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        real(store_dir, macs, pending)
+
+    _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", fail_second)
+    svc.update_job(job_id, message="edited")
+    _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", real)
+    assert len(calls) == 2
+    assert auto_vouch.auto_withheld()
+
+    _floor_monkeypatch.setattr(auto_vouch, "_auto_withheld", False)  # a restart
+    _floor_monkeypatch.setattr(auto_vouch, "_unchecked", {})
+    (tmp_path / _CRONS_FILE).write_bytes(old_raw)  # the replaced record put back
+    restarted = CronService(base_dir=tmp_path)
+    assert auto_vouch.auto_withheld()  # it neither fires with auto nor is signed again
+    restarted.update_job(job_id, message="next save")  # prunes the pending mark
+
+    _floor_monkeypatch.setattr(auto_vouch, "_auto_withheld", False)  # another restart
+    _floor_monkeypatch.setattr(auto_vouch, "_unchecked", {})
+    assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == ""
+    assert not auto_vouch.auto_withheld()
+
+
+def test_a_pending_record_does_not_vouch_its_loaded_form(tmp_path, _floor_monkeypatch):
+    """A load that pins an unzoned job to UTC must not trust the pinned form of a
+    record whose MAC is pending."""
+    job_id = _older_store_with_unzoned_auto_job(tmp_path)
+    raw = next(r for r in _store(tmp_path)["jobs"] if r["id"] == job_id)
+    raw_mac = auto_vouch._mac(auto_vouch._mac_key(), raw, auto_vouch._context_of(_store(tmp_path)))
+    auto_vouch._write_vouched(tmp_path, {raw_mac}, {raw_mac})
+    CronService(base_dir=tmp_path)  # host load: pins the job to UTC in memory
+    assert auto_vouch.auto_withheld()
+    assert auto_vouch._read_record(tmp_path) == ({raw_mac}, {raw_mac})
+
+
+def test_a_withheld_raw_migration_does_not_sign_a_planted_grant(tmp_path):
+    """A raw-record writer whose check was withheld must not vouch the grants it saw."""
+    job_id = _owner_auto_job(tmp_path)
+    raw = next(r for r in _store(tmp_path)["jobs"] if r["id"] == job_id)
+    raw_mac = auto_vouch._mac(auto_vouch._mac_key(), raw, auto_vouch._context_of(_store(tmp_path)))
+    auto_vouch._write_vouched(tmp_path, {raw_mac}, {raw_mac})  # an interrupted save
+    data = _store(tmp_path)
+    planted = dict(raw, id="planted", name="planted")
+    data["jobs"].append(planted)
+    assert auto_vouch.strip_unvouched_records(tmp_path, data) == []
+    assert auto_vouch.auto_withheld()
+    path = tmp_path / _CRONS_FILE
+    auto_vouch.publish_store(tmp_path, path, json.dumps(data))
+    macs, _pending = auto_vouch._read_record(tmp_path)
+    assert auto_vouch._mac(auto_vouch._mac_key(), planted, auto_vouch._context_of(data)) not in macs
+
+
+def test_a_load_during_another_save_waits_for_its_pending_mark(tmp_path, _floor_monkeypatch):
+    """A lock-free load that reads the store mid-save does not withhold auto."""
+    _floor_monkeypatch.setattr(auto_vouch, "_PENDING_WAIT_SECS", FALLBACK_TIMEOUT_SECS)
+    job_id = _owner_auto_job(tmp_path)
+    raw = next(r for r in _store(tmp_path)["jobs"] if r["id"] == job_id)
+    raw_mac = auto_vouch._mac(auto_vouch._mac_key(), raw, auto_vouch._context_of(_store(tmp_path)))
+    auto_vouch._write_vouched(tmp_path, {raw_mac, "f" * 64}, {raw_mac})  # mid-save
+    real_read = auto_vouch._read_record
+    reads: list[int] = []
+
+    def read_then_finish(store_dir):
+        reads.append(1)
+        if len(reads) == 2:  # the other save rolls back while this load waits
+            auto_vouch._write_vouched(tmp_path, {raw_mac})
+        return real_read(store_dir)
+
+    _floor_monkeypatch.setattr(auto_vouch, "_read_record", read_then_finish)
+    svc = CronService(base_dir=tmp_path)
+    assert len(reads) >= 2
+    assert not auto_vouch.auto_withheld()
+    assert _job(svc, job_id).approval_mode == "auto"
+
+
+def test_lowering_the_store_version_drops_an_unzoned_auto_job(tmp_path):
+    """Store metadata that moves when an unzoned job fires is part of what is signed."""
+    svc = CronService(base_dir=tmp_path)
+    job = svc.add_job(name="daily", message="hi", cron_expr="0 9 * * *", approval_mode="auto")
+    data = _store(tmp_path)
+    assert not data["jobs"][0].get("timezone")
+    data["version"] = 2  # an older store: its unzoned jobs are pinned to UTC on load
+    _write_store(tmp_path, data)
+    assert _job(CronService(base_dir=tmp_path), job.id).approval_mode == ""

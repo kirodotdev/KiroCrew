@@ -33,6 +33,7 @@ from kiro_crew.cron_service.auto_vouch import (
     ensure_baseline,
     publish_store,
     strip_unvouched_jobs,
+    vouch_digest,
     vouch_loaded_jobs,
 )
 from kiro_crew.cron_service.model import CronJob
@@ -59,6 +60,8 @@ from kiro_crew.cron_service.zone_default_migration import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from kiro_crew.cron import CronService
 
 #: The cron service's logger: operators filter, and tests ``caplog``, on ``kiro_crew.cron``.
@@ -252,6 +255,15 @@ def _refresh_read_path(self: CronService) -> None:
         self._reset_fingerprint()
 
 
+def _fingerprint(store_dir: Path, store_digest: bytes) -> bytes:
+    """What :meth:`_sync` compares: the store's digest and the approval record's.
+
+    A change to the record alone (an owner revoking auto in another process) must
+    reload, so a cached job never keeps a grant whose record was dropped.
+    """
+    return store_digest + vouch_digest(store_dir)
+
+
 def _record_fingerprint(self: CronService) -> None:
     """Snapshot the store file's fingerprint as the last-loaded state.
 
@@ -271,7 +283,7 @@ def _record_fingerprint(self: CronService) -> None:
     self._last_mtime = st.st_mtime
     self._last_mtime_ns = st.st_mtime_ns
     self._last_size = st.st_size
-    self._last_digest = seams.store_digest(raw)
+    self._last_digest = _fingerprint(self._dir, seams.store_digest(raw))
 
 
 def _keep_store_document(self: CronService, document: StoreDocument) -> None:
@@ -350,7 +362,7 @@ def _sync(self: CronService) -> None:
         self._reset_fingerprint()
         self._load_failed = True
         return
-    if seams.store_digest(raw) != self._last_digest:
+    if _fingerprint(self._dir, seams.store_digest(raw)) != self._last_digest:
         logger.info("Cron file changed externally, reloading")
         self._load(_preread=raw)
 
@@ -441,7 +453,7 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
         self._last_mtime = st.st_mtime
         self._last_mtime_ns = st.st_mtime_ns
         self._last_size = st.st_size
-        self._last_digest = seams.store_digest(raw)
+        self._last_digest = _fingerprint(self._dir, seams.store_digest(raw))
         # The disk copies never received a run whose merge the lock refused.
         # They become the job list only once they carry it: a reader of the
         # list while this reload runs (the timer's due check on the loop,
