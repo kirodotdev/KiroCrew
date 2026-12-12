@@ -11,6 +11,7 @@ ledger and the session's own crew log already hold:
   decision, ``last_report_at``;
 - the session's ``timeline`` fold for its newest ``turn/completed`` when no report
   stamps a time;
+- when no report exists, ``task``: an excerpt of the newest message the Bot sent it;
 - its ``approvals`` fold for the pending requests, and its ``tools`` fold for the
   ``ask_question`` calls still open (a count: the log holds no question text).
 
@@ -30,6 +31,8 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.dashboard.handlers import crew_workers
+from kiro_crew.dashboard.slot_projection import summary_rows
+from kiro_crew.preview_text import strip_markdown_preview
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +46,10 @@ RECAP_ARTIFACT_KEY_MAX = 64
 RECAP_ARTIFACT_VALUE_MAX = 512
 #: The longest approval tool name the recap names.
 RECAP_TOOL_MAX = 200
+#: The task excerpt a session with no report shows: a few lines, each read before the
+#: cut, and the whole excerpt's length.
+RECAP_TASK_LINES = 4
+RECAP_TASK_MAX = 400
 #: The tool a question card is opened with, under any server prefix.
 ASK_QUESTION_TOOL = "ask_question"
 
@@ -242,6 +249,60 @@ def _is_ask_question(name: Any) -> bool:
     return tail == ASK_QUESTION_TOOL or tail.endswith("_" + ASK_QUESTION_TOOL)
 
 
+def _saved_parent(worker: str) -> str:
+    """*worker*'s direct dispatcher in the session tree's fold, ``""`` when unknown.
+
+    The fold ``crew_workers._closed_workers`` walks to admit a closed session, read
+    only once it is seeded for the store in use, as there.
+    """
+    try:
+        from kiro_crew.crew_log.session_tree_projection import projection
+
+        tree = projection()
+        if not tree.seeded_for_current_store:
+            return ""
+        node = tree.nodes().get(worker)
+    except Exception:
+        logger.debug("crew recap: no session tree for this session", exc_info=True)
+        return ""
+    parent = getattr(node, "parent_slot", None) if node is not None else None
+    return parent if isinstance(parent, str) else ""
+
+
+def _last_task(rows: Iterable[Any], senders: set[str]) -> tuple[str, str]:
+    """(excerpt, time) of the newest message a session in *senders* sent, else ``("", "")``.
+
+    The excerpt is the message after its envelope: its first few non-empty lines,
+    markdown stripped, then redacted, then cut, so a cut never splits a secret.
+    """
+    # The envelope the server prepends, read as the timeline reads a hand-off seed: a
+    # row the person typed carries the human-turn marker, so typing it by hand is not
+    # the Bot's task.
+    from kiro_crew.crew_timeline import _SEED_RE
+    from kiro_crew.history_schema import HUMAN_TURN_META_KEY
+
+    for row in reversed(list(rows)):
+        if not isinstance(row, Mapping) or row.get("role") != "user":
+            continue
+        meta = row.get("meta")
+        if isinstance(meta, Mapping) and meta.get(HUMAN_TURN_META_KEY):
+            continue
+        content = row.get("content")
+        if not isinstance(content, str):
+            continue
+        sent = _SEED_RE.match(content)
+        if sent is None or sent.group("sender") not in senders:
+            continue
+        lines = [strip_markdown_preview(x) for x in content[sent.end() :].splitlines()]
+        lines = [x.strip() for x in lines if x.strip("*_`#> \t")]
+        if not lines:
+            continue
+        task = _cut(_redacted({"t": "\n".join(lines[:RECAP_TASK_LINES])}).get("t"), RECAP_TASK_MAX)
+        ts = row.get("ts")
+        return task, ts if isinstance(ts, str) else ""
+    return "", ""
+
+
 def build_recap(
     state: Any, root: str, worker: str, row: Mapping[str, Any] | None, members: list[str]
 ) -> dict[str, Any]:
@@ -264,6 +325,15 @@ def build_recap(
         }
     )
     pr = getattr(item, "pr", None) if item is not None else None
+    task, task_at = "", ""
+    if not (getattr(item, "summary", "") or getattr(item, "status", "")):
+        # No report to show: the task the Bot last gave this session stands in for it.
+        rows = summary_rows(slot) if slot is not None else crew_workers._closed_rows(state, worker)
+        # The Bot is the root, or for a grandchild the sub-conductor that dispatched it;
+        # a sibling's message is not the task. A closed session has no row, so its
+        # dispatcher comes from the saved session tree the route's own check reads.
+        dispatcher = crew_workers._dispatcher_of(row) if row is not None else _saved_parent(worker)
+        task, task_at = _last_task(rows or [], {root, dispatcher} - {"", worker})
     return {
         "key": worker,
         "root": root,
@@ -291,6 +361,8 @@ def build_recap(
             if isinstance(a, Mapping)
         ],
         "open_questions": folds["questions"],
+        "task": task,
+        "task_at": task_at,
         "live": row is not None,
     }
 

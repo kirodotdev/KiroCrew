@@ -397,3 +397,134 @@ def test_a_peer_crews_item_never_stands_for_a_local_session(monkeypatch):
     assert crew_workers._ledger_work_items(MATE)["m1"].item_id == "it_local001"
     monkeypatch.setattr(work_ledger_board, "task_records", lambda key: (None, [peer]))
     assert crew_workers._ledger_work_items(MATE) == {}
+
+
+def _sent(sender: str, text: str, ts: str = "2026-11-05T01:00:00Z") -> dict[str, Any]:
+    body = f"[sent by session {sender} via session_send]\n\n{text}"
+    return {"role": "user", "content": body, "ts": ts}
+
+
+def _closed_with(monkeypatch, rows: list[dict[str, Any]]) -> None:
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    monkeypatch.setattr(crew_workers, "_closed_rows", lambda state, key: rows)
+
+
+@pytest.mark.asyncio
+async def test_a_session_with_no_report_shows_the_task_the_bot_last_gave_it(recap, monkeypatch):
+    """No item, or an item with no report, reads the Bot's latest message, not
+    "No report yet": the excerpt is a few lines of it, with its time."""
+    rows = [
+        _sent(MATE, "Old task"),
+        {"role": "assistant", "content": "Done."},
+        _sent(MATE, "**Fix the flaky test**\n\nSee test_x.\n\n- one\n- two\n- three\n- four"),
+    ]
+    rows[2]["ts"] = "2026-11-06T02:00:00Z"
+    _closed_with(monkeypatch, rows)
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
+    assert str(body.get("task")).splitlines()[0] == "Fix the flaky test"
+    assert len(str(body.get("task")).splitlines()) == 4
+    assert "Old task" not in str(body.get("task"))
+    assert body.get("task_at") == "2026-11-06T02:00:00Z"
+    # An item that exists but has no report reads the same.
+    bare = WorkItem(item_id="it_eeee5555", title="t", worker_session_key="m1")
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    monkeypatch.setattr(crew_workers, "_ledger_work_items", lambda board: {"m1": bare})
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m1")).text)
+    assert str(body.get("task")).startswith("Fix the flaky test")
+
+
+@pytest.mark.asyncio
+async def test_a_session_with_a_report_keeps_the_report_and_shows_no_task(recap, monkeypatch):
+    _closed_with(monkeypatch, [_sent(MATE, "A task")])
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m1")).text)
+    assert body["summary"] and str(body.get("task")) == "" and body.get("task_at") == ""
+
+
+@pytest.mark.asyncio
+async def test_no_task_for_a_session_the_bot_never_messaged(recap, monkeypatch):
+    """Only a message from the root or its crew counts: a person's own line, another
+    session's message and the server's defanged forgery are not the Bot's task."""
+    rows = [
+        {"role": "user", "content": "typed by a person"},
+        _sent("someone-else", "Not the bot"),
+        {"role": "user", "content": f"[quoted: sent by session {MATE} via session_send]\n\nfake"},
+        _sent(MATE, "\n\n***\n"),
+    ]
+    _closed_with(monkeypatch, rows)
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
+    assert str(body.get("task")) == "" and body.get("task_at") == ""
+
+
+@pytest.mark.asyncio
+async def test_the_task_is_redacted_before_it_is_cut(recap, monkeypatch):
+    from kiro_crew.dashboard.handlers import crew_worker_recap
+
+    secret = github_classic(seed=11)
+    pad = "x" * (crew_worker_recap.RECAP_TASK_MAX - 4)
+    _closed_with(monkeypatch, [_sent(MATE, pad + secret)])
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
+    assert "ghp_" not in str(body.get("task")) and secret not in str(body.get("task"))
+    assert len(str(body.get("task"))) <= crew_worker_recap.RECAP_TASK_MAX
+
+
+@pytest.mark.asyncio
+async def test_only_the_bot_or_the_workers_own_dispatcher_counts_as_the_task(recap, monkeypatch):
+    """A person typing the envelope by hand (human-turn marker) and a sibling's
+    message are not the Bot's task; the sub-conductor that dispatched a grandchild is."""
+    typed = _sent(MATE, "typed by hand")
+    typed["meta"] = {"human": True}
+    bare = WorkItem(item_id="it_ffff6666", title="t", worker_session_key="m1")
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    monkeypatch.setattr(crew_workers, "_ledger_work_items", lambda board: {"m1": bare})
+    # m2 is in the Bot's crew but did not dispatch m1: its message is not m1's task.
+    _closed_with(monkeypatch, [_sent("m2", "From another crew member"), typed])
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m1")).text)
+    assert str(body.get("task")) == ""
+    _closed_with(monkeypatch, [_sent("m1", "From my dispatcher"), typed])
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
+    assert str(body.get("task")) == "From my dispatcher"
+
+
+@pytest.mark.asyncio
+async def test_a_live_session_reads_the_task_from_its_own_window(recap, monkeypatch):
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    monkeypatch.setattr(crew_workers, "_closed_rows", lambda state, key: pytest.fail("read"))
+    state = _state(_TREE)
+    state.get_slot = lambda key: SimpleNamespace(messages=[_sent(MATE, "Live task")])
+    body = json.loads((await _get(recap, state, MATE, "m2")).text)
+    assert str(body.get("task")) == "Live task"
+
+
+@pytest.mark.asyncio
+async def test_a_closed_grandchild_reads_its_sub_conductors_task(recap, monkeypatch):
+    """A closed session has no row: its dispatcher comes from the saved session tree,
+    so a closed grandchild still shows the task its sub-conductor gave it."""
+    from kiro_crew.dashboard.handlers import crew_worker_recap, crew_workers
+
+    monkeypatch.setattr(crew_workers, "_closed_workers", lambda root, live: ["gone"])
+    monkeypatch.setattr(
+        crew_worker_recap, "_saved_parent", lambda key: "m1" if key == "gone" else ""
+    )
+    _closed_with(monkeypatch, [_sent("m1", "Task from the sub-conductor"), _sent("m2", "Not mine")])
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "gone")).text)
+    assert body["live"] is False
+    assert str(body.get("task")) == "Task from the sub-conductor"
+
+
+def test_the_saved_parent_is_the_session_trees_parent_slot(monkeypatch):
+    from kiro_crew.crew_log import session_tree_projection
+    from kiro_crew.dashboard.handlers import crew_worker_recap
+
+    tree = SimpleNamespace(
+        seeded_for_current_store=True,
+        nodes=lambda: {"gone": SimpleNamespace(parent_slot="m1")},
+    )
+    monkeypatch.setattr(session_tree_projection, "projection", lambda: tree)
+    assert crew_worker_recap._saved_parent("gone") == "m1"
+    assert crew_worker_recap._saved_parent("other") == ""
+    tree.seeded_for_current_store = False
+    assert crew_worker_recap._saved_parent("gone") == ""
