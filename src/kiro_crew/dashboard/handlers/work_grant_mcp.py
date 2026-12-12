@@ -346,9 +346,9 @@ async def drop_grants(state: Any, worker_key: str) -> None:
             # Archived before its item closed: its record keeps the grant for a revive
             # to restore, so it is cleared all the same; there is no slot to tell.
             from kiro_crew import session_ledger
-            from kiro_crew.dashboard.chat_utils import _history_key_for
+            from kiro_crew.dashboard.chat_utils import slot_transcript_key
 
-            session_key = _history_key_for(session_ledger.ledger_key(worker_key))
+            session_key = slot_transcript_key(session_ledger.ledger_key(worker_key))
         cleared = await asyncio.to_thread(_clear, session_key, slot)
         if cleared is not None and slot is not None:
             await deliver(state, slot, session_key, cleared, "", reload_row=WITHDRAWN_ROW)
