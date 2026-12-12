@@ -164,7 +164,7 @@ their 39-field page before it merges.
 
 ## 5. Open questions / 待定问题
 
-The author proposes an answer to each. A maintainer may still change either one.
+The author proposes an answer to each. A maintainer may still change any of them.
 作者对每个问题都给了提议，维护者仍可改。
 
 1. **Which roots? / 允许哪些目录？** Proposal: the session's working directory
@@ -178,3 +178,44 @@ The author proposes an answer to each. A maintainer may still change either one.
    answer every time it loads, and no new refusal is added at write time.
    提议：按 manifest 顺序保留前 64 个字段，列出其余的（见 §2.2）。同一份 manifest
    每次加载结果相同，也不需要在写入时新增拒绝。
+3. **Both limits at 128? / 两个上限都到 128？** The reporter of #49739 asked
+   whether the field cap of a page (the template cap this RFC sets to
+   `MAX_MODEL_FIELDS`) can go to 128 as well, not only `DASHBOARD_VALUE_LIMIT`.
+   What each one guards, read at `11fe076d531`:
+   - `MAX_MODEL_FIELDS` sizes one drawn document. The one-document cap is 8 MiB
+     (`_MAX_BYTES` in `dashboard/handlers/sandbox_doc.py`): a page at
+     `MAX_PAGE_BYTES` (3 MiB), about 20 KB the host adds, and a data island of
+     64 fields at one crew-log entry (`MAX_ENTRY_BYTES`, 64 KiB) each, which is
+     4 MiB. `test_a_dashboard_page_at_the_frames_ceiling_fits_one_document` pins
+     it. At 128 fields the island alone can be 8 MiB, so a full page with full
+     fields is refused at the mint (413). Making 128 safe means a larger
+     one-document cap, which also raises `_MAX_TOTAL_BYTES` (four documents) and
+     is shared by every MCP App, or a new bound on what one field may carry.
+   - `DASHBOARD_VALUE_LIMIT` is how many field names one slot's fold keeps a value
+     for. It is meant to be wider than the field cap, so a renamed field keeps
+     its old value. It is cheap: the slot fold cache charges about 8,400 bytes per
+     value (`"agentic"` in `crew_log/projection_budget.py`), so 128 is about
+     1.1 MiB per slot against a 256 MiB shared ceiling
+     (`DEFAULT_SLOT_FOLD_CACHE_BYTES`). With a field cap of 128 it would need 256
+     to stay wider.
+
+   Proposal: this RFC keeps 64 fields per page and 128 kept values. 128 fields per
+   page is a follow-up that first re-measures the document budget and changes it
+   in its own pull request, and that change takes `DASHBOARD_VALUE_LIMIT` to 256.
+   The page in #49739 needs 39 fields, which 64 holds.
+   提议：本 RFC 仍是每页 64 个字段、保留 128 个值。每页 128 个字段放到后续改动：先重新
+   测量单个文档的预算（8 MiB 上限，所有 MCP App 共用），在单独的 PR 里改，同时把
+   `DASHBOARD_VALUE_LIMIT` 提到 256。#49739 的页面需要 39 个字段，64 够用。
+4. **The field filter / 字段过滤** The reporter asked why the `dashboard_fields`
+   filter (`names=[...]`, ask 4 in #49739) is left out. It stands alone: it is a
+   new argument on `dashboard_fields` (`DASHBOARD_FIELDS_SCHEMA`,
+   `api_dashboard_fields` in `dashboard/handlers/agent_panel_dashboard.py`),
+   which today returns every field's current value. It shares no code with
+   `view_file` or the field cap, and it needs no new gate: the same caller reads
+   the same rows, only fewer. It grows more useful as pages hold more fields
+   (64 values at 8 KiB is up to 512 KiB in one read), but it does not depend on
+   this change.
+
+   Proposal: its own issue and pull request, which can land before or after this
+   one.
+   提议：单独开 issue 和 PR，先于或晚于本 RFC 合并都可以。
