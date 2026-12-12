@@ -389,7 +389,8 @@ describe('a search lit on the memory graph', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
     await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenCalledWith('member-a', 'needle', { kinds: undefined, mode: 'meaning' }), { timeout: 3000 })
     expect((await screen.findByTestId('memory-graph-lit')).textContent).toBe('2 found')
-    await waitFor(() => expect(alphaOf(g, 'cc')).toBeLessThan(alphaOf(g, 'bb')))
+    // Lit by score: the weaker match glows less.
+    await waitFor(() => expect(g.imageSizes[indexOf('cc')]).toBeLessThan(g.imageSizes[indexOf('bb')]))
     // Back to words searches the same box again by words.
     fireEvent.click(screen.getByRole('radio', { name: /Words/ }))
     await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenLastCalledWith('member-a', 'needle', { kinds: undefined, mode: 'words' }))

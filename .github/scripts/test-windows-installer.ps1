@@ -874,6 +874,45 @@ if (Test-Path -LiteralPath $probeRoot) {
   Remove-Item -LiteralPath $probeRoot -Recurse -Force
 }
 
+# A bytecode cache whose installed path itself passes 259 characters while its
+# move target does not, as in an install folder nested a few levels deep: the
+# uninstaller moves a file by its installed path, so only measuring that path
+# finds it, and only the extended-length form deletes it. A short TEMP for this
+# one re-install keeps the move target under the limit. Its directory stays
+# short enough to list by a plain path, as the uninstaller lists it.
+$shortTemp = "C:\kc-tmp"
+$deepTemplate = "resources\kc-move-probe\{0}\__pycache__\deep.cpython-312.pyc"
+$deepFiller = 262 - $installLocationFull.Length - 1 - ($deepTemplate.Length - 3)
+$deepCacheProbe = Join-Path $installLocationFull ($deepTemplate -f ("d" * [Math]::Max($deepFiller, 1)))
+$deepMoveTarget = $shortTemp.Length + "\nsa0000.tmp\old-install".Length + $deepCacheProbe.Length - $installLocationFull.Length
+if ($deepCacheProbe.Length -ne 262 -or $deepMoveTarget -gt 259 -or (Split-Path -Parent $deepCacheProbe).Length -gt 255) {
+  throw "Cannot size the installed-path probe under '$installLocationFull'."
+}
+[void][IO.Directory]::CreateDirectory("\\?\$(Split-Path -Parent $deepCacheProbe)")
+[IO.File]::WriteAllText("\\?\$deepCacheProbe", "probe")
+if (-not [IO.File]::Exists("\\?\$deepCacheProbe")) {
+  throw "The installed-path probe was not written: $deepCacheProbe"
+}
+Write-Host "Move probe: $($deepCacheProbe.Length)-character installed path, $deepMoveTarget-character move target, for a bytecode cache"
+New-Item -ItemType Directory -Force -Path $shortTemp | Out-Null
+$savedTemp = $env:TEMP
+$savedTmp = $env:TMP
+try {
+  $env:TEMP = $shortTemp
+  $env:TMP = $shortTemp
+  Invoke-SilentReinstall "Re-install over a bytecode cache installed past MAX_PATH" @()
+} finally {
+  $env:TEMP = $savedTemp
+  $env:TMP = $savedTmp
+}
+if ([IO.File]::Exists("\\?\$deepCacheProbe")) {
+  throw "Re-install over a bytecode cache installed past MAX_PATH left that cache in place."
+}
+if (Test-Path -LiteralPath $probeRoot) {
+  Remove-Item -LiteralPath $probeRoot -Recurse -Force
+}
+Remove-Item -LiteralPath $shortTemp -Recurse -Force -ErrorAction SilentlyContinue
+
 $sourceProbe = New-UnmovableProbe "pkg" "deep_module.py"
 $filesBefore = @(Get-ChildItem -LiteralPath $installLocationFull -Recurse -File -Force).Count
 # Run visibly, so the refusal dialog can be captured as review evidence, then

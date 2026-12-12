@@ -350,7 +350,14 @@ class WaveDigestCoordinator(ManagerComponent):
                 continue  # live members will re-evaluate the wave on completion
             if any(p.get("batch_id") == batch_id for p in self._unstarted_entries()):
                 continue  # queued members still pending — not stuck
-            out.append((batch_id, members[0].parent_session_key if members else ""))
+            if members:
+                parent = members[0].parent_session_key
+            else:
+                # Every counted member was refused at spawn, or its finished card
+                # was dismissed or evicted: the gate recorded the wave's parent.
+                owner = self._manager._batch_owner.get(batch_id)
+                parent = owner[1] if owner else ""
+            out.append((batch_id, parent))
         return out
 
     def _reconcile_stuck_wave(self, batch_id: str, parent: str, now: float) -> None:
@@ -615,6 +622,9 @@ class WaveDigestCoordinator(ManagerComponent):
         mark, so the next start replays it. Either way it has no run folder, so it is left out of
         the tombstones; the rest are returned for them.
         """
+        # A held stopped or failed member rides only for the give-up notice and
+        # keeps its own tombstone.
+        deliveries = [delivery for delivery in deliveries if not delivery.notice_only]
         owed = [delivery.agent_id for delivery in deliveries if delivery.report_owed]
         if not owed:
             return deliveries
@@ -712,7 +722,10 @@ class WaveDigestCoordinator(ManagerComponent):
         # are cleared only on the carrier's positive acknowledgement
         # (``_report_delivered``) and otherwise stay owed for the replay.
         deliveries = self._settle_owed_reports(deliveries, delivered=info._report_delivered)
-        if not deliveries:
+        if not deliveries or info._report_undelivered:
+            # A give-up reached the parent at most as the failure notice, which
+            # names these members; its drain settles them, and until then their
+            # folders stay visible to restart reconciliation.
             return
         try:
             # Off the loop: the write reads the existing file to keep a recorded

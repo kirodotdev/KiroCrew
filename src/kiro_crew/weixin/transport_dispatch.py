@@ -44,10 +44,12 @@ from kiro_crew.messaging.attachments import cleanup as cleanup_attachments
 from kiro_crew.messaging.commands import (
     COMPACT_ACCOUNT_CHANGED_REPLY_ZH,
     COMPACT_TIMED_OUT_REPLY_ZH,
+    DEFAULT_DASHBOARD_TTL_SECS,
     arm_cancelled_turn,
     compact_unsupported_backend,
     compact_unsupported_reply_zh,
     context_recycle_warning_zh,
+    format_ttl,
     note_user_stop,
     recycle_backend,
     recycle_warning_should_send,
@@ -74,6 +76,7 @@ from kiro_crew.messaging.queue_drain import entries_queued_by, owner_token
 from kiro_crew.messaging.transport import InboundMessage
 from kiro_crew.messaging.upload_gate import uploads_restricted
 from kiro_crew.safety_override import safety_override
+from kiro_crew.sel import sel
 from kiro_crew.session_lifecycle import (
     STOP_DECLINED_COMPACTING_TEXT,
     compaction_in_flight,
@@ -125,6 +128,12 @@ _COMPACT_NOTHING = "ℹ️ 当前没有可压缩的对话。"
 _COMPACT_ACCOUNT_CHANGED = COMPACT_ACCOUNT_CHANGED_REPLY_ZH
 _COMPACT_DONE = "🗜️ 已压缩上下文。"
 _COMPACT_FAILED = "⚠️ 压缩失败，请重试。"
+_DASHBOARD_LINK = "🔗 仪表板登录链接（请在 {link} 内打开，登录后保持 {session}）：\n{url}"
+# A listed sender who is not ``weixin.owner_user_id`` gets a session under their
+# own id, which the owner's pages refuse; say so instead of letting it look broken.
+_DASHBOARD_NOT_OWNER = "ℹ️ 此链接以你自己的身份登录，打不开主人的会话和设置（主人的 ID 由 weixin.owner_user_id 指定）。"
+_DASHBOARD_GUEST = "🔒 只有允许列表中的用户可以获取仪表板链接。"
+_DASHBOARD_FAILED = "⚠️ 无法生成仪表板链接，请重试。"
 
 
 class WeixinDispatcher:
@@ -264,6 +273,9 @@ class WeixinDispatcher:
                 # Before any turn dispatch: /stop is the one message that must not
                 # be folded into the running turn it exists to abort.
                 await self._handle_stop(user_id)
+                return
+            if cmd == "dashboard":
+                await self._handle_dashboard(user_id)
                 return
             self._conv.clear_awaiting(user_id)
             await self._handle_compact(user_id)
@@ -496,17 +508,17 @@ class WeixinDispatcher:
         """True when this session must not ship local file bytes to Weixin.
 
         The shared ceiling (:func:`kiro_crew.messaging.upload_gate.uploads_restricted`):
-        an incognito or temporary conversation never uploads. No dashboard state is
-        wired into this dispatcher, so the durable privacy flags are restored here
-        first. The persisted-transcript probe is passed in because ``messaging`` may
-        not import ``dashboard``.
+        an incognito or temporary conversation never uploads. The ceiling is handed no
+        dashboard state here, so the durable privacy flags are restored first. The
+        persisted-transcript probe is passed in because ``messaging`` may not import
+        ``dashboard``.
         """
         # circular import: the dashboard gateway imports the channel transports.
         from kiro_crew.dashboard.handlers._shared import _probe_persisted_session
 
-        # This dispatcher has no dashboard state, so restore the durable flags (a
-        # mode saved before a restart, e.g. under a unified dm_scope) from its own
-        # session manager before the ceiling reads them.
+        # The ceiling reads no dashboard state here, so restore the durable flags (a
+        # mode saved before a restart, e.g. under a unified dm_scope) from this
+        # dispatcher's own session manager before the ceiling reads them.
         await privacy_mode.hydrate_inbound(self.sessions, session_key)
         return await uploads_restricted(
             None,
@@ -625,14 +637,106 @@ class WeixinDispatcher:
                         ack = _STOPPING
                         arm_cancelled_turn(self.sessions, session_key, outcome)
                     elif outcome == "no_turn":
-                        # The provider disagrees with is_busy: the turn finished in
-                        # between. Nothing is running, and saying so is accurate.
-                        ack = _NOTHING_RUNNING
+                        # No provider turn. A session still held is most often a turn
+                        # still building its prompt, which the Stop recorded above
+                        # ends unprompted; a released one finished in between.
+                        ack = _STOPPING if self.sessions.is_busy(session_key) else _NOTHING_RUNNING
                     else:
                         logger.warning(
                             "weixin /stop: cancel returned %r for %s", outcome, session_key
                         )
         await self._say(user_id, ack)
+
+    async def _handle_dashboard(self, user_id: str) -> None:
+        """Send a presigned login link, opened within the link window, for a one-hour session.
+
+        Only a sender on ``weixin.allowed_user_ids`` gets one; a guest admitted by
+        ``dm_policy="open"`` is refused before any token exists. The owner's own
+        link carries the owner's dashboard session, as on Telegram: the sender must
+        be the id the owner named as theirs (``weixin.owner_user_id``), read live
+        so a removed owner stops at once. Being the only allow-listed id is NOT
+        that proof: an operator may allow-list one other person. The subject is the
+        one the dashboard's owner gate admits (its owner id, else ``local-app``), so
+        that link needs the dashboard attached. Every other link stays under the
+        sender's own id, which the owner's chat refuses. iLink is DM-only, so there
+        is no group to refuse.
+        """
+        caller = f"weixin:{user_id}"
+        # No transport means no roster to check the sender against: no link.
+        if self.transport is None or self.transport.is_guest(user_id):
+            # A refused credential request is a permission decision, audited
+            # (backend-security-controls); no token exists on this path.
+            sel().log_api_access(
+                caller=caller,
+                operation="weixin.dashboard_token",
+                outcome="denied",
+                source="weixin",
+                error="no_transport" if self.transport is None else "not_allow_listed",
+            )
+            await self._say(user_id, _DASHBOARD_GUEST)
+            return
+        # Imported here, not at module scope: `messaging` must not import
+        # `dashboard`, and this keeps the token module off the channel's import
+        # path until someone asks for a link.
+        from kiro_crew.dashboard.token_auth import (
+            LINK_WINDOW_SECS,
+            generate_token,
+            owner_mint_extra,
+        )
+        from kiro_crew.dashboard.urls import dashboard_origin, parse_dashboard_url
+
+        ttl_secs = DEFAULT_DASHBOARD_TTL_SECS
+        try:
+            owner_id = self._live_cfg().weixin.owner_user_id
+            state = getattr(self, "dashboard_state", None)
+            is_owner = state is not None and bool(owner_id) and user_id == owner_id
+            if is_owner:
+                from kiro_crew.shared_crew.owner import DEFAULT_OWNER_SUBJECT
+
+                subject = str(getattr(state, "owner_id", "") or "") or DEFAULT_OWNER_SUBJECT
+                token = generate_token(subject, ttl_seconds=ttl_secs, extra=owner_mint_extra())
+            else:
+                token = generate_token(user_id, ttl_seconds=ttl_secs)
+            origin = dashboard_origin(self.cfg.dashboard.url)
+            if not origin:
+                # No configured dashboard.url: fall back to the local port
+                # (parse_dashboard_url applies the KIROCREW_PORT override).
+                _, port = parse_dashboard_url(self.cfg.dashboard.url)
+                origin = f"http://localhost:{port}"
+            # Credential issuance MUST be audited (backend-security-controls),
+            # like every other channel's dashboard_token row.
+            sel().log_api_access(
+                caller=caller,
+                operation="weixin.dashboard_token",
+                outcome="ok",
+                source="weixin",
+                resources=f"ttl={ttl_secs}",
+            )
+        except Exception:
+            logger.warning("weixin /dashboard: token generation failed", exc_info=True)
+            try:
+                sel().log_api_access(
+                    caller=caller,
+                    operation="weixin.dashboard_token",
+                    outcome="error",
+                    source="weixin",
+                    resources=f"ttl={ttl_secs}",
+                )
+            except Exception:
+                # The audit trail must never turn a user-facing failure reply
+                # into a crash; the warning above already captured the error.
+                pass
+            await self._say(user_id, _DASHBOARD_FAILED)
+            return
+        reply = _DASHBOARD_LINK.format(
+            # The mint's own clamp: the link must be opened within this window.
+            link=format_ttl(min(LINK_WINDOW_SECS, ttl_secs)),
+            session=format_ttl(ttl_secs),
+            url=f"{origin}/?token={token}",
+        )
+        if not is_owner:
+            reply += "\n" + _DASHBOARD_NOT_OWNER
+        await self._say(user_id, reply)
 
     async def _say(self, user_id: str, text: str) -> bool:
         """One-shot out-of-band message (command ack / notice); did it land?

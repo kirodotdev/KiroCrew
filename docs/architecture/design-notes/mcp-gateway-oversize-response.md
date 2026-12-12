@@ -148,6 +148,7 @@ no brokered path renders resource blobs to the model today.
 - **Filename:** `<server>-<request_id>-<timestamp>.txt`
 - **Content:** The full text of the result's text items, plain UTF-8
 - **Cleanup:** Files older than 24h are deleted on gatewayd startup
+- **Copies from a server's temp folder:** a gateway-spawned server gets `TMPDIR` under `<data home>/run/t/<token>`, which the chat's file tools refuse. When a `tools/call` result names a file inside that backend's own temp folder, the gateway copies it here as `<server>-copy-<token>-<name>` and rewrites the path in the result, before the image budget and the spill step (`mcp_gateway/temp_result_copy.py`, on its own 2-worker `executors.temp_copy_executor` pool). Only a regular file with one link, reached without following a link, is copied; a named folder gets its plain files copied one level. One file copies up to 256 MiB, one folder reads up to 500 entries, and a copy keeps 1 GiB of the disk free; a copy that would cross a limit keeps the original path and adds one `[Kiro Crew: ...]` line saying why. Copied files go with the 24h file cleanup, and copied folders older than 24h are removed on gatewayd startup too.
 
 ### Inline marker format
 

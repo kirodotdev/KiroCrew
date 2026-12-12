@@ -402,6 +402,41 @@ def test_a_warm_read_of_a_log_with_no_counter_still_hashes_its_folded_records(mo
     assert asked, "a log with no counter was continued on no evidence at all"
 
 
+def test_an_append_gives_a_log_with_no_counter_a_fresh_one(monkeypatch):
+    """A busy log is never cut, so it cannot wait for a cut to get its counter.
+
+    The next handle that appends adopts one, at a value no earlier reading can hold, and
+    from then on a warm read takes the cheap path instead of hashing the folded prefix.
+    """
+    _unit(UNIT)
+    _ledger(UNIT, goal="g", event="one", event_kind="progress")
+    (_dir(UNIT) / crew_log_store._CUTS_FILE).unlink()
+    crew_log_emit.reset_caches()
+    _ledger(UNIT, event="two", event_kind="progress")
+
+    adopted = crew_log_store.read_cuts(_dir(UNIT))
+    assert isinstance(adopted, int) and adopted % 2 == 0 and adopted != 0, adopted
+    units = (UNIT,)
+    crew_log.fold_slot_warm("ledger", units, slot=SLOT)
+    asked = _digest_calls(monkeypatch)
+    for step in range(3, 6):
+        _ledger(UNIT, event=f"e{step}", event_kind="progress")
+        crew_log.fold_slot_warm("ledger", units, slot=SLOT)
+
+    assert asked == [], f"the adopted counter did not take the cheap path: {asked}"
+    assert _warm(units) == _cold(units)
+
+
+def test_an_append_leaves_an_odd_counter_for_its_cut_to_close():
+    """An odd counter is a cut whose close is owed, not a missing counter."""
+    _unit(UNIT)
+    (_dir(UNIT) / crew_log_store._CUTS_FILE).write_text("3\n")
+    crew_log_emit.reset_caches()
+    _ledger(UNIT, goal="g", event="one", event_kind="progress")
+
+    assert crew_log_store._read_cuts_raw(_dir(UNIT)) == 3
+
+
 def test_a_counter_that_moved_folds_cold_rather_than_continuing():
     """A cut landed, so the records the cell folded may be gone. Refold, do not resume.
 

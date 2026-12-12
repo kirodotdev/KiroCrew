@@ -110,6 +110,7 @@ def post_compaction_parts(
     query_text: str = "",
     steering_off: frozenset[str] = frozenset(),
     soul_voice: bool = False,
+    auto_language: str = "",
 ) -> list[str]:
     """What a turn re-injects after a confirmed compaction dropped session start.
 
@@ -184,6 +185,7 @@ def post_compaction_parts(
         _sections._build_response_preferences_section(
             load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
             soul_voice=soul_voice,
+            auto_language=auto_language,
         )
         if _sections._response_preferences_apply(session_key or "", runtime_source)
         else ""
@@ -878,15 +880,6 @@ def project_line(
     remote = remote_workspace_for(session_key)
     if not _inclusion._group_included(context_groups, _inclusion.CONTEXT_GROUP_PROJECT):
         return ""
-    if remote is not None and not remote[1]:
-        # No directory: the agent itself runs in a Kiro cloud sandbox, which Kiro
-        # Crew never reaches, so name the sandbox and nothing on the gateway.
-        return (
-            f"[PROJECT] This session runs in a Kiro Cloud Sessions sandbox ({remote[0]}). "
-            "Its files, commands and tools all live in that sandbox. Kiro Crew's own "
-            "tools, MCP servers and the gateway machine's files are not available "
-            "there.\n\n"
-        )
     if remote is not None:
         env_name, env_workdir = remote
         return (
@@ -1106,6 +1099,7 @@ def interactive_guidance(
     minimal_context: bool,
     producer_is_user_facing: bool = False,
     conductor_thread: bool = False,
+    project: str | None = None,
 ) -> list[str]:
     """The ``[OPTIONS:]`` and dashboard-tool guidance paragraphs of a turn.
 
@@ -1121,6 +1115,9 @@ def interactive_guidance(
     *conductor_thread* says the session conducts a Slack Conductor thread: the
     guidance then carries that surface's patrol-reply rule
     (``spec_prompts._CONDUCTOR_THREAD_REPLY``), so it survives a compaction.
+
+    *project* is the session's workspace root, where a conductor's project worker
+    guidance files are read from (``worker_guidance.conductor_note``).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -1178,6 +1175,14 @@ def interactive_guidance(
                 _grill = guidance_for(agent, current_config)
                 if _grill:
                     _interactive_guidance.append(_grill)
+                # The worker guidance this chat allows, for a conductor to pick from:
+                # only while the ``conductor_worker_guidance`` preview is on and the
+                # person allowed at least one file. Off, nothing is read or added.
+                from kiro_crew.worker_guidance import conductor_note
+
+                _worker_guidance = conductor_note(agent, session_key, project)
+                if _worker_guidance:
+                    _interactive_guidance.append(_worker_guidance)
             _interactive_guidance.append(
                 "\n\n(The ask_question tool shows a dashboard card and BLOCKS until the "
                 "user responds; the answers are its tool result. "

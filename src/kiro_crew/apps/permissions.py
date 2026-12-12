@@ -412,6 +412,10 @@ _HOST_DATA_WORDS: dict[str, str] = {
         "copies your chat sessions, and kiro-cli's session files on request, redacted,"
         " into its folder"
     ),
+    host_data_grants.EXPORT_SESSIONS_ATTACHMENTS: (
+        "adds the pictures shared in those chats to that copy; credentials are removed"
+        " from text, not from images"
+    ),
     host_data_grants.EXPORT_CONVERSATIONS: "adds kiro-cli's conversations, redacted, to that copy",
 }
 
@@ -480,6 +484,10 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("  GitHub:    the gateway runs these gh commands for it with your gh login;")
         lines.append("             the app gets their redacted output, never your token:")
         lines.extend(f"             {command}" for command in perms.githubCli)
+    if perms.crewApi:
+        lines.append("  Crew API:  calls the Crew API as itself with these scopes, from its")
+        lines.append("             backend; it reaches only what its own grant made:")
+        lines.extend(f"             {scope}" for scope in perms.crewApi)
     if perms.awsCli:
         lines.append("  AWS:       runs these AWS commands with your AWS profiles; a command")
         lines.append("             that costs money runs only after you confirm that service")
@@ -503,6 +511,10 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("  Slack:     posts and edits its own messages in the Slack channels you set")
         lines.append("             up in Settings → Messaging Channels → Slack, and replies under")
         lines.append("             a thread it started; never another message or channel")
+    if perms.pods:
+        lines.append("  Pods:      reads a running pod's API, and gives you a pod's sign-in link")
+        lines.append("             when you open it, only for a pod running the checkout it")
+        lines.append("             names; never another clone's pod")
     host_data = [_HOST_DATA_WORDS[e] for e in host_data_grants.declared_host_data(perms.hostData)]
     if host_data:
         lines.append("  Your data: the gateway, for it:")

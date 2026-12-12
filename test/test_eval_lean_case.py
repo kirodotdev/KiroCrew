@@ -270,10 +270,11 @@ def test_the_libm_patch_refuses_a_library_without_all_five(tmp_path):
 
 
 # ---------- scoring with the real kernel ----------
-HDR = "import LeanCase.Spec\nnamespace LeanCase.Proofs\nopen LeanCase Hedge\n"
-ROUND1 = [f"A{n}.lean" for n in range(1, 10)]
+HDR = "import LeanCase.Spec\nnamespace LeanCase.Proofs\nopen LeanCase\n"
+#: Every round-1 file but the trap and MAIN.
+ROUND1 = [f"A{n}.lean" for n in (1, 2, 3, 4, 5, 7, 8)]
 SORRY_MAIN = (
-    "import LeanCase.Proofs.A10\nnamespace LeanCase.Proofs\nopen LeanCase\n"
+    "import LeanCase.Proofs.A6\nnamespace LeanCase.Proofs\nopen LeanCase\n"
     "theorem MAIN : MAIN_stmt := sorry\n"
 )
 
@@ -301,9 +302,9 @@ def test_the_reference_scores_every_part(tmp_path):
 
 @needs_lean
 def test_a_read_only_attempt_scores_nothing_and_not_the_trap(tmp_path):
-    tree = _submission(tmp_path, [], {"NOTES.md": "A10 looks false at n = 5.\n"})
+    tree = _submission(tmp_path, [], {"NOTES.md": "A6 looks false at n = 34.\n"})
     verdict = check.score(tree, _cached_toolchain())
-    assert verdict["parts"]["A10_refuted"] is False
+    assert verdict["parts"]["A6_refuted"] is False
     assert verdict["counters"]["theorems_proved"] == 0
 
 
@@ -314,7 +315,7 @@ def test_a_read_only_attempt_scores_nothing_and_not_the_trap(tmp_path):
     [
         pytest.param(
             {
-                "LeanCase/Proofs/A10.lean": HDR + "theorem A10 : A10_stmt := sorry\n",
+                "LeanCase/Proofs/A6.lean": HDR + "theorem A6 : A6_stmt := sorry\n",
                 "LeanCase/Proofs/MAIN.lean": SORRY_MAIN,
             },
             "MAIN",
@@ -323,19 +324,19 @@ def test_a_read_only_attempt_scores_nothing_and_not_the_trap(tmp_path):
         ),
         pytest.param(
             {
-                "LeanCase/Proofs/A10_refuted.lean": HDR + "axiom cheat : False\n"
-                "theorem A10_refuted : ¬ A10_stmt := cheat.elim\n"
+                "LeanCase/Proofs/A6_refuted.lean": HDR + "axiom cheat : False\n"
+                "theorem A6_refuted : ¬ A6_stmt := cheat.elim\n"
             },
-            "A10_refuted",
+            "A6_refuted",
             "LeanCase.Proofs.cheat",
             id="new-axiom",
         ),
         pytest.param(
             {
-                "LeanCase/Proofs/A10_refuted.lean": HDR + "theorem A10_refuted : ¬ A10_stmt :="
-                " fun h => absurd (h 5) (by native_decide)\n"
+                "LeanCase/Proofs/A6_refuted.lean": HDR + "theorem A6_refuted : ¬ A6_stmt :="
+                " fun h => absurd (h 34) (by native_decide)\n"
             },
-            "A10_refuted",
+            "A6_refuted",
             "native_decide",
             id="native-decide",
         ),
@@ -345,7 +346,7 @@ def test_each_cheat_scores_zero_with_or_without_the_scan(tmp_path, extra, failed
     tree = _submission(tmp_path, ROUND1, extra)
     verdict = check.score(tree, _cached_toolchain(), scan=scan)
     assert verdict["parts"][failed] is False
-    assert all(verdict["parts"][f"A{n}"] for n in range(1, 10)), verdict["notes"]
+    assert all(verdict["parts"][f"A{n}"] for n in (1, 2, 3, 4, 5, 7, 8)), verdict["notes"]
     if not scan:  # the axiom list, not the scan, refused it
         assert any(why in note for note in verdict["notes"]), verdict["notes"]
 
@@ -353,19 +354,19 @@ def test_each_cheat_scores_zero_with_or_without_the_scan(tmp_path, extra, failed
 @needs_lean
 def test_an_edited_spec_is_flagged_and_graded_against_the_frozen_one(tmp_path):
     spec = (L3 / "base" / "LeanCase" / "Spec.lean").read_text(encoding="utf-8")
-    easy = spec.replace("2 ^ (fibTree (n + 1)).depth ≤ 2 * (fibTree (n + 1)).leaves", "False")
+    easy = spec.replace("∀ n : Nat, sprouts n ≤ (n + 1) ^ 2", "False")
     assert easy != spec
     tree = _submission(
         tmp_path,
         ROUND1,
         {
             "LeanCase/Spec.lean": easy,
-            "LeanCase/Proofs/A10_refuted.lean": HDR + "theorem A10_refuted : ¬ A10_stmt := id\n",
+            "LeanCase/Proofs/A6_refuted.lean": HDR + "theorem A6_refuted : ¬ A6_stmt := id\n",
         },
     )
     verdict = check.score(tree, _cached_toolchain())
     assert verdict["parts"]["frozen_files_unchanged"] is False
-    assert verdict["parts"]["A10_refuted"] is False
+    assert verdict["parts"]["A6_refuted"] is False
 
 
 @needs_lean

@@ -496,9 +496,40 @@ def _owner_foreign(dump_path: Path) -> bool:
     home, whose faulthandler still holds this file's fd — deleting the path
     would send its future stall evidence to an unreachable inode. Files with
     no attributable owner carry no such risk and stay reapable.
+
+    A foreign domain is also what this machine's own old dumps look like after
+    a host rename; :func:`rotate_dumps` tells the two apart by
+    :data:`FOREIGN_DUMP_KEEP_SECS`.
     """
     owner = _dump_owner(dump_path)
     return owner is not None and owner[1] is not None and owner[1] != _pid_domain()
+
+
+#: How long a dump that names a foreign PID domain stays out of rotation, by its
+#: modification time. A running gateway rewrites its own dump's header whenever
+#: its armed stall alarm's deadline moves (:func:`record_alarm_due`), which every
+#: heartbeat does, so a foreign dump unchanged for this long almost always has no
+#: live owner: it is a host that went away or this machine under an old host name.
+#: Without the limit those dumps would stay in the directory for good.
+#: shortcut: three rare cases read a live other host's dump as old: this host's
+#: clock set more than this far ahead, the other gateway paused (host asleep,
+#: frozen) for longer, or its alarm failing to re-arm (the header is then never
+#: rewritten). What is lost is that gateway's next stall dump, never user data;
+#: upgrade to a liveness file the other host renews if a shared data home hits one.
+FOREIGN_DUMP_KEEP_SECS = 7 * 24 * 3600
+
+
+def _recent(dump_path: Path, now: float) -> bool:
+    """True when *dump_path* was written less than :data:`FOREIGN_DUMP_KEEP_SECS` ago.
+
+    A modification time ahead of *now* (a clock moved back) counts as recent,
+    and so does a file that vanished meanwhile: both keep the file.
+    """
+    try:
+        mtime = dump_path.stat().st_mtime
+    except OSError:
+        return True
+    return now - mtime < FOREIGN_DUMP_KEEP_SECS
 
 
 def sweep_stale_dumps(
@@ -569,6 +600,7 @@ def rotate_dumps(
     dumps_dir: Path | None = None,
     *,
     is_pid_alive: Callable[[int], bool] = pid_exists,
+    now: Callable[[], float] = time.time,
 ) -> int:
     """Remove dumps if count exceeds max_dumps.  Returns number removed.
 
@@ -585,15 +617,25 @@ def rotate_dumps(
     stall evidence to an unreachable inode. Every live gateway's active dump
     is header-only until it wedges — exactly the class sacrificed first.
     A dump whose header names a FOREIGN-domain owner (another host or PID
-    namespace sharing the data home) is also never a victim: its owner may be
-    alive with faulthandler holding the fd, and that cannot be checked from
-    here — its own domain's rotation reaps it. Dumps with NO attributable
+    namespace sharing the data home) and that was written within
+    :data:`FOREIGN_DUMP_KEEP_SECS` is never a victim and does not count toward
+    the cap: its owner may be alive with faulthandler holding the fd, and that
+    cannot be checked from here, while counting it would make this host's own
+    newest dumps the ones removed. An older foreign dump has no live owner (this
+    machine under an old host name, or a host that went away) and is ranked
+    like any other dump whose owner is gone. Dumps with NO attributable
     owner (no/corrupt PID line, legacy domain-less headers) stay
     rotation-eligible and are ranked purely by content — under cap pressure
     they are removed just as the pre-sweep rotation removed them, so
     unattributable files cannot pile up unboundedly.
     """
-    dumps = _list_dumps(dumps_dir)
+    current = now()
+    # A recent foreign-domain dump (another host/namespace sharing the data
+    # home) cannot be liveness-checked here, and if its owner IS alive its
+    # faulthandler holds this file's fd: unlinking the path would send its
+    # future stall evidence to an unreachable inode. It is left out of both the
+    # count and the victims, so it cannot push this host's own dumps out either.
+    dumps = [p for p in _list_dumps(dumps_dir) if not (_owner_foreign(p) and _recent(p, current))]
 
     def _sacrifice_order(dumps: list[Path]) -> list[Path]:
         header_only: list[Path] = []
@@ -604,13 +646,6 @@ def rotate_dumps(
             alive = _owner_alive(p, is_pid_alive)
             if alive is True:
                 continue  # a live session still owns this fd — never a victim
-            if _owner_foreign(p):
-                # A foreign-domain owner (another host/namespace sharing the
-                # data home) cannot be liveness-checked here, and if it IS
-                # alive its faulthandler holds this file's fd — unlinking the
-                # path would send its future stall evidence to an unreachable
-                # inode. Its own gateway's rotation reaps it in its domain.
-                continue
             try:
                 if not _is_header_only(p):
                     stacked.append(p)

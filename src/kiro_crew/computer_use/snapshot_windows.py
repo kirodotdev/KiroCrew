@@ -32,6 +32,7 @@ from __future__ import annotations
 import logging
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any, Iterator
 
 from kiro_crew.computer_use import windows_ffi
@@ -432,6 +433,12 @@ class _IndexFinder:
         self.role = ""
         self.name = ""
         self.secure = False
+        #: Per walked element, at its position in the walk: the index
+        #: :func:`build_snapshot` gives it (None for an elided wrapper), its role and
+        #: its live secure verdict. Read by :func:`_chain`.
+        self.walked: "list[tuple[int | None, str, bool]]" = []
+        #: The position of ``element`` in the walk, once found.
+        self.at: "int | None" = None
 
     def __call__(self, element: Any) -> bool:
         role = _role_for(windows_ffi.cached_prop(element, windows_ffi.UIA_ControlTypePropertyId))
@@ -453,12 +460,44 @@ class _IndexFinder:
         # so ``rec.index`` would resolve to a DIFFERENT control, and the role+name
         # check in :func:`addressed` is the only thing that would notice.
         if _is_elidable(role, name, value, secure=secure):
+            self.walked.append((None, role, secure))
             return False
+        self.walked.append((self._next, role, secure))
         if self._next != self._index:
             self._next += 1
             return False
         self.element, self.role, self.name, self.secure = element, role, name, secure
+        self.at = len(self.walked) - 1
         return True
+
+
+@dataclass(frozen=True)
+class ChainElement:
+    """One element on the path from an addressed element up to its window.
+
+    Read off the lookup's own walk by :func:`addressed_chain`, so ``element`` is a
+    reference the walk holds: live inside that block, never released by the caller.
+    ``index`` is the number :func:`build_snapshot` gives the element, or None for a
+    structural wrapper it elides. Such a wrapper has no name or value (that is why it
+    is elided), so its ``role`` is all there is to name it by. ``secure`` is the
+    verdict the lookup read live.
+    """
+
+    element: Any
+    index: "int | None"
+    role: str
+    secure: bool
+
+
+def _chain(walk: "windows_ffi.WalkResult", finder: _IndexFinder) -> "tuple[ChainElement, ...]":
+    """The element *finder* stopped on, then each container up to the window, nearest first."""
+    links: list[ChainElement] = []
+    at = finder.at
+    while at is not None:
+        index, role, secure = finder.walked[at]
+        links.append(ChainElement(walk.elements[at], index, role, secure))
+        at = walk.parents[at]
+    return tuple(links)
 
 
 @contextmanager
@@ -512,6 +551,34 @@ def addressed(
     and the action presses it. The name is what separates them, and the walk already
     reads it for the elision test.
     """
+    with _lookup(app, rec, req, for_write=for_write, chain=False) as (found, _links):
+        yield found
+
+
+@contextmanager
+def addressed_chain(
+    app: AppRef, rec: ElementRec, req: SnapshotRequest
+) -> "Iterator[tuple[ChainElement, ...]]":
+    """:func:`addressed` for a scroll: the element, then each container up to the window.
+
+    Nearest first, from the same walk, so a container's index is the one the model was
+    shown and reading the path costs no call. Empty when :func:`addressed` would yield
+    ``None``. Every reference stays the walk's, released when the block exits. There
+    is no ``for_write``: a scroll writes no value.
+    """
+    with _lookup(app, rec, req, for_write=False, chain=True) as (_found, links):
+        yield links
+
+
+@contextmanager
+def _lookup(
+    app: AppRef, rec: ElementRec, req: SnapshotRequest, *, for_write: bool, chain: bool
+) -> "Iterator[tuple[Any | None, tuple[ChainElement, ...]]]":
+    """The walk behind :func:`addressed` and :func:`addressed_chain` (see :func:`addressed`).
+
+    Yields the AddRef'd element, or None, and the path :func:`_chain` reads when *chain*
+    is asked for (empty otherwise, or when the element is not found).
+    """
     with windows_ffi.dpi_awareness_scope():
         if not windows_ffi.window_is_live(app.window_id):
             raise ComputerUseError(_ERR_WINDOW_GONE.format(app=app.bundle_id or app.name))
@@ -529,6 +596,7 @@ def addressed(
                     stop=finder,
                 )
                 found: Any = None
+                links: "tuple[ChainElement, ...]" = ()
                 try:
                     # Role AND name: a toolbar that swapped Save for Delete leaves both
                     # as ``Button`` at this index, so a role-only check would accept
@@ -555,8 +623,10 @@ def addressed(
                         # so the pointer itself is what we keep.
                         windows_ffi.add_ref(finder.element)
                         found = finder.element
+                        if chain:
+                            links = _chain(walk, finder)
                     try:
-                        yield found
+                        yield found, links
                     finally:
                         windows_ffi.release(found)
                 finally:
@@ -697,10 +767,12 @@ def refresh_fingerprints(app: AppRef, req: SnapshotRequest) -> Snapshot:
 
 __all__ = [
     "CONTROL_TYPE_ROLES",
+    "ChainElement",
     "SecureTargetError",
     "MAX_CHILDREN_PER_NODE",
     "ELIDABLE_WINDOWS_ROLES",
     "addressed",
+    "addressed_chain",
     "build_snapshot",
     "refresh_fingerprints",
 ]

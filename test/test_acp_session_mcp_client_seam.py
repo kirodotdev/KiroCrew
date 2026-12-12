@@ -49,7 +49,7 @@ _SCHEDULER_ASKS = ("CronCreate", "CronDelete", "ScheduleWakeup")
 #: The options of an ordinary claude session envelope: the scheduler ask rules alone.
 _SCHEDULER_ONLY_OPTIONS = {
     "settingsDelivery": "argv",
-    "settings": {"permissions": {"ask": list(_SCHEDULER_ASKS)}},
+    "settings": {"permissions": {"ask": list(_SCHEDULER_ASKS)}, "idleCompaction": False},
 }
 
 

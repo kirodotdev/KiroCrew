@@ -294,6 +294,26 @@ def build_cron_session_context(job: CronJob) -> tuple[str, str]:
     return f"cron:{job.id}:{run_id}", job.message
 
 
+#: Starts the creator a chat records when an app's job opened it. Still a ``cron:``
+#: creator, so a restart keeps it as written (``metadata_codec._read_created_by``).
+APP_CRON_CREATOR_PREFIX = "cron:app:"
+
+
+def app_cron_creator(created_by: object, name: object) -> str:
+    """The creator a chat opened by an app's job records, or ``""`` for any other job.
+
+    Built from the app (*created_by* ``app:<name>``) and the job's *name*, not from its
+    id, which another host's app install mints anew. So the same job on a restored host
+    still reaches the chats it opened there. An app name holds no ``/``
+    (``manifest_names.is_app_dir_name``), so the first one ends it.
+    """
+    owner = created_by if isinstance(created_by, str) else ""
+    app = owner.removeprefix("app:") if owner.startswith("app:") else ""
+    if not app or not isinstance(name, str) or not name:
+        return ""
+    return f"{APP_CRON_CREATOR_PREFIX}{app}/{name}"
+
+
 def cron_sequence_step_keys(job: CronJob, agents: list[str]) -> list[str]:
     """The session key each step of *job*'s agent sequence runs on, parallel to *agents*.
 
@@ -413,8 +433,11 @@ def cron_session_key_is_stable(job: CronJob) -> bool:
     key only for a persistent job. The key's shape cannot answer it, because a
     persistent sequence step's ``cron:<job_id>:<agent>`` and a stateless run's
     ``cron:<job_id>:<run_id>`` both have three segments.
+
+    A script job is stable whatever its ``persistent_session``: its launcher
+    (``cron_script.run_script_sandboxed``) always presents ``cron:<job_id>``.
     """
-    return job.persistent_session
+    return job.persistent_session or bool(job.script)
 
 
 def resolve_cron_memory(job: CronJob, *, validate_memory_files: bool = True) -> tuple[str, str]:
@@ -594,8 +617,8 @@ def migrate_legacy_member_schedules(store_dir: Path) -> list[str]:
     """
     from dataclasses import replace
 
-    from kiro_crew.atomic_write import atomic_write
     from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.cron_service.auto_vouch import publish_store, strip_unvouched_records
     from kiro_crew.cron_service.store import cron_store_lock
     from kiro_crew.cron_service.store_location import writable_store_path
 
@@ -609,6 +632,8 @@ def migrate_legacy_member_schedules(store_dir: Path) -> list[str]:
             records = data.get("jobs") if isinstance(data, dict) else None
             if not isinstance(records, list):
                 return []
+            # Never re-publish a grant a sandboxed writer planted (``auto_vouch``).
+            strip_unvouched_records(store_dir, data)
             migrated: list[str] = []
             for record in records:
                 # The old build wrote no execution_context key at all.
@@ -640,7 +665,7 @@ def migrate_legacy_member_schedules(store_dir: Path) -> list[str]:
                 record["member_id"] = execution.member_id or ""
                 migrated.append(job.id)
             if migrated:
-                atomic_write(path, json.dumps(data, indent=2))
+                publish_store(store_dir, path, json.dumps(data, indent=2))
         return migrated
     except Exception:
         logger.warning("pre-identity member schedules were not upgraded", exc_info=True)
@@ -860,8 +885,8 @@ def migrate_member_named_template_schedules(store_dir: Path) -> list[str]:
     stays as it is for the next start, and the others proceed. Under the store
     lock. Returns the moved ids.
     """
-    from kiro_crew.atomic_write import atomic_write
     from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.cron_service.auto_vouch import publish_store, strip_unvouched_records
     from kiro_crew.cron_service.store import cron_store_lock
     from kiro_crew.cron_service.store_location import writable_store_path
     from kiro_crew.execution_context import derive_execution, execution_from_record
@@ -876,6 +901,8 @@ def migrate_member_named_template_schedules(store_dir: Path) -> list[str]:
             records = data.get("jobs") if isinstance(data, dict) else None
             if not isinstance(records, list):
                 return []
+            # Never re-publish a grant a sandboxed writer planted (``auto_vouch``).
+            strip_unvouched_records(store_dir, data)
             moved: list[str] = []
             for record in records:
                 if (
@@ -916,7 +943,7 @@ def migrate_member_named_template_schedules(store_dir: Path) -> list[str]:
                 record["memory_store"] = new.store.legacy_name
                 moved.append(job.id)
             if moved:
-                atomic_write(path, json.dumps(data, indent=2))
+                publish_store(store_dir, path, json.dumps(data, indent=2))
         return moved
     except Exception:
         logger.warning("schedules naming a crew member as a template were not moved", exc_info=True)

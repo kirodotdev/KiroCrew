@@ -15,7 +15,6 @@ const { createUpdateArm } = require("../runtime/update/update-arm");
 const { createGatewayArm } = require("../runtime/update/gateway-arm");
 const { runStartupApply } = require("../runtime/update/startup-apply");
 const { createStartupGatewayProbe } = require("../runtime/update/gateway-probe");
-const { gatewayStillRunningNotificationBody } = require("../runtime/update/feed-lane");
 const { readPolicyGovernance } = require("../runtime/update/policy-source");
 
 // The policy file is read from the data home, so a test names the verdict
@@ -489,6 +488,10 @@ function feedFixture({ autoDownload = false, osPlatform = null, linuxInstall = n
   }
   const notifications = [];
   deps.Notification = function Notification(options) { notifications.push(options); return { show: () => {} }; };
+  const shownDialogs = [];
+  deps.dialog = { showMessageBox: async (options) => { shownDialogs.push(options); return { response: 0 }; } };
+  const logs = [];
+  deps.log = { info: (m) => logs.push(String(m)), warn: () => {}, error: () => {} };
   const quitHandlers = [];
   const events = [];
   deps.app.once = (ev, fn) => { if (ev === "before-quit") quitHandlers.push(fn); };
@@ -509,7 +512,7 @@ function feedFixture({ autoDownload = false, osPlatform = null, linuxInstall = n
     fn({ preventDefault: () => { prevented = true; } });
     return { prevented };
   };
-  return { u, deps, calls, emit, states, events, fireQuit, notifications, settle: drainTurns };
+  return { u, deps, calls, emit, states, events, fireQuit, notifications, shownDialogs, logs, settle: drainTurns };
 }
 
 test("public lane: a click never stops the gateway or calls quitAndInstall; it arms", async () => {
@@ -571,15 +574,12 @@ test("public lane: a plain quit whose install fails does not relaunch", async ()
   assert.strictEqual(f.events[f.events.length - 1], "quit");
 });
 
+// A .deb or .rpm whose pkexec could not elevate: no dialog and no notification;
+// the log names the command that installs the staged package by hand, and the
+// quit finishes.
 for (const [format, command] of [["deb", "sudo dpkg -i"], ["rpm", "sudo rpm -U"]]) {
-  test(`public lane: a ${format} install that fails on quit names the manual command before the quit`, async () => {
+  test(`public lane: a ${format} install that fails on quit logs the manual command and quits silently`, async () => {
     const f = feedFixture({ osPlatform: "linux", linuxInstall: { kind: "package", format, appImagePath: "" } });
-    const shown = [];
-    let close = null;
-    f.deps.dialog.showMessageBox = (options) => {
-      shown.push(options);
-      return new Promise((resolve) => { close = resolve; });
-    };
     const file = `/home/u/.cache/kirocrew-desktop-updater/pending/KiroCrew-x86_64.${format}`;
     f.emit("update-downloaded", { version: "9.9.9", downloadedFile: file });
     await f.settle();
@@ -588,20 +588,15 @@ for (const [format, command] of [["deb", "sudo dpkg -i"], ["rpm", "sudo rpm -U"]
     await f.settle();
     f.emit("error", new Error("Command pkexec exited with code 127"));
     await f.settle();
-    assert.strictEqual(shown.length, 1, "the failure was not shown in a dialog");
-    assert.ok(shown[0].detail.includes(`${command} '${file}'`), shown[0].detail);
-    assert.strictEqual(f.notifications.length, 0, "the dialog replaces the quit-time notice");
-    assert.notStrictEqual(f.events.at(-1), "quit", "quit before the dialog was closed");
-    close({ response: 0 });
-    await f.settle();
+    assert.deepStrictEqual(f.shownDialogs, [], "updates are silent: no dialog");
+    assert.strictEqual(f.notifications.length, 0, "updates are silent: no OS notification");
+    assert.ok(f.logs.some((m) => m.includes(`${command} '${file}'`)), f.logs.join("\n"));
     assert.strictEqual(f.events.at(-1), "quit");
   });
 }
 
-test("public lane: the manual command quotes a package path that has an apostrophe", async () => {
+test("public lane: the logged manual command quotes a package path that has an apostrophe", async () => {
   const f = feedFixture({ osPlatform: "linux", linuxInstall: { kind: "package", format: "deb", appImagePath: "" } });
-  const shown = [];
-  f.deps.dialog.showMessageBox = async (options) => { shown.push(options); return { response: 0 }; };
   const file = "/home/o'brien/.cache/kirocrew-desktop-updater/pending/KiroCrew-x86_64.deb";
   f.emit("update-downloaded", { version: "9.9.9", downloadedFile: file });
   await f.settle();
@@ -610,9 +605,8 @@ test("public lane: the manual command quotes a package path that has an apostrop
   await f.settle();
   f.emit("error", new Error("Command pkexec exited with code 127"));
   await f.settle();
-  assert.strictEqual(shown.length, 1, "the failure was not shown in a dialog");
   const expected = "sudo dpkg -i '/home/o'\\''brien/.cache/kirocrew-desktop-updater/pending/KiroCrew-x86_64.deb'";
-  assert.ok(shown[0].detail.includes(`\n\n${expected}\n\n`), shown[0].detail);
+  assert.ok(f.logs.some((m) => m.endsWith(expected)), f.logs.join("\n"));
 });
 
 // ---------------------------------------------------------------------------
@@ -1129,7 +1123,6 @@ test("D-c: an unidentified port holder is named as unidentified, with no stop co
   const f = startFixture();
   t.after(f.sp.restore);
   const lines = [];
-  const notices = [];
   const r = await startupApply({
     app: f.app, store: f.store, managed: MANAGED, managedPath: () => "/usr/bin",
     log: { info: (m) => lines.push(m), error: () => {} },
@@ -1138,21 +1131,16 @@ test("D-c: an unidentified port holder is named as unidentified, with no stop co
       probePortBinding: async () => "bound",
       stopCommand: "kirocrew stop --port 18800",
     }),
-    notifyGatewayRunning: (cmd) => notices.push(gatewayStillRunningNotificationBody(cmd)),
   });
   assert.strictEqual(r.outcome, "gateway-running");
   const deferral = lines.find((m) => m.includes("not applied at start"));
   assert.match(deferral, /could not identify/);
   assert.doesNotMatch(deferral, /this app's bundle/);
-  assert.strictEqual(notices.length, 1);
-  assert.match(notices[0], /could not identify/);
-  assert.doesNotMatch(notices[0], /kirocrew stop/);
 
   // This bundle's own gateway still gets the command that stops it.
   const own = startFixture();
   t.after(own.sp.restore);
   const ownLines = [];
-  const ownNotices = [];
   const ownResult = await startupApply({
     app: own.app, store: own.store, managed: MANAGED, managedPath: () => "/usr/bin",
     log: { info: (m) => ownLines.push(m), error: () => {} },
@@ -1161,14 +1149,12 @@ test("D-c: an unidentified port holder is named as unidentified, with no stop co
       probePortBinding: async () => "bound",
       stopCommand: "kirocrew stop --port 18800",
     }),
-    notifyGatewayRunning: (cmd) => ownNotices.push(gatewayStillRunningNotificationBody(cmd)),
   });
   assert.strictEqual(ownResult.stopCommand, "kirocrew stop --port 18800");
   assert.match(ownLines.find((m) => m.includes("not applied at start")), /this app's bundle/);
-  assert.deepStrictEqual(ownNotices.map((n) => n.includes("“kirocrew stop --port 18800”")), [true]);
 });
 
-test("public lane: on Windows, Restart now says the app reopens itself and a plain quit names the Start menu", async () => {
+test("public lane: on Windows, Restart now and a plain quit both install without a notification", async () => {
   for (const restart of [true, false]) {
     const f = feedFixture({ osPlatform: "win32" });
     f.emit("update-downloaded", { version: "9.9.9" });
@@ -1176,12 +1162,6 @@ test("public lane: on Windows, Restart now says the app reopens itself and a pla
     if (restart) f.u.relaunch();
     f.fireQuit();
     await f.settle();
-    assert.strictEqual(f.notifications.length, 1);
-    if (restart) {
-      assert.match(f.notifications[0].body, /will reopen after installing/i);
-      assert.doesNotMatch(f.notifications[0].body, /Start menu/i);
-    } else {
-      assert.match(f.notifications[0].body, /Start menu/i);
-    }
+    assert.strictEqual(f.notifications.length, 0, `restart=${restart}: updates are silent`);
   }
 });

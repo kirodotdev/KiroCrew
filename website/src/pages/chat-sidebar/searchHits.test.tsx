@@ -5,9 +5,9 @@
 import type { ReactNode } from 'react'
 import { describe, it, expect } from 'vitest'
 import { render } from '@testing-library/react'
-import { sidebarSearchHits } from './search'
+import { sessionSemanticCoverage, sidebarSearchHits } from './search'
 import { renderedLane } from './lanes'
-import { makeSidebarSearchView, SearchHitTail, SidebarSearchContext } from './searchHits'
+import { makeSidebarSearchView, SearchHitTail, SearchResultsHeader, SidebarSearchContext } from './searchHits'
 import type { Slot } from './types'
 
 const local = (key: string): Slot => ({ key, title: key, running: false }) as Slot
@@ -34,10 +34,41 @@ describe('sidebarSearchHits', () => {
     expect([...hits.marks]).toEqual([['a', [[4, 10]]]])
   })
 
+  it('marks the local keys the search found by meaning, and keeps the coverage', () => {
+    const semantic = { complete: false } as const
+    const hits = sidebarSearchHits([
+      { key: 'dashboard_a', snippet: 'a passage', match: 'meaning' },
+      { key: 'b', snippet: 'the query', match: 'text' },
+      { key: 'c' },
+      { key: 'd', match: 'meaning', instance_id: 'inst-a' },
+    ], null, semantic)
+    expect([...hits.related]).toEqual(['a'])
+    expect(hits.semantic).toBe(semantic)
+    expect(sidebarSearchHits([], null).semantic).toBeNull()
+  })
+
   it('drops a remote row, whose key names a session on another gateway', () => {
     const hits = sidebarSearchHits([{ key: 'a', snippet: 'peer text', instance_id: 'inst-a' }], null)
     expect(hits.ranks.size).toBe(0)
     expect(hits.snippets.size).toBe(0)
+  })
+})
+
+describe('sessionSemanticCoverage', () => {
+  it.each([
+    [{ semantic: { complete: true } }],
+    [{ semantic: { complete: 'false' } }],
+    [{ semantic: { indexed: 3, eligible: 4 } }],
+    [{ semantic: {} }],
+    [{ semantic: null }],
+    [null],
+  ])('rejects %j', (d) => {
+    expect(sessionSemanticCoverage(d)).toBeNull()
+  })
+
+  it('reads an incomplete index, local or not, and keeps no other field', () => {
+    expect(sessionSemanticCoverage({ semantic: { complete: false } })).toEqual({ complete: false })
+    expect(sessionSemanticCoverage({ semantic: { complete: false, scope: 'local', indexed: 3 } })).toEqual({ complete: false })
   })
 })
 
@@ -95,6 +126,16 @@ describe('SearchHitTail', () => {
     expect([...container.querySelectorAll('[data-session-search-snippet] strong')].map(n => n.textContent)).toEqual(['retry', 'budget'])
   })
 
+  it('labels a meaning row Related and draws its passage with no highlight', () => {
+    // The passage holds the query here, so only the meaning rule keeps it unmarked.
+    const related = makeSidebarSearchView('deploy', new Map([['k', 'the deploy went through the pipeline']]), {}, new Map(), undefined, new Set(['k']))
+    const { container, getByTestId } = tail(local('k'), preview, related)
+    expect(getByTestId('session-search-related')).toHaveTextContent('Related')
+    expect(container.querySelector('[data-session-search-snippet]')?.textContent).toBe('the deploy went through the pipeline')
+    expect(container.querySelector('[data-session-search-snippet] strong')).toBeNull()
+    expect(tail(peer('k'), preview, related).container.querySelector('[data-testid="session-search-related"]')).toBeNull()
+  })
+
   it('keeps a state line as the one tail line, drawing no snippet beside it', () => {
     const { queryByTestId, container } = tail(local('k'), state)
     expect(queryByTestId('state')).not.toBeNull()
@@ -108,5 +149,21 @@ describe('SearchHitTail', () => {
     const outside = render(<SearchHitTail slot={local('k')} tail={preview} preview={preview} dot={dot} />)
     expect(outside.container.querySelector('[data-testid="preview"]')).not.toBeNull()
     expect(outside.container.querySelector('[data-session-search-snippet]')).toBeNull()
+  })
+})
+
+describe('SearchResultsHeader', () => {
+  const header = (semantic: { complete: false } | null, failed = false) => render(
+    <SearchResultsHeader count={2} filtersOn={false} onClearFilters={() => {}} failed={failed} scan={null} semantic={semantic} />,
+  )
+
+  it('says the meaning index is still being built', () => {
+    expect(header({ complete: false }).getByTestId('sidebar-search-semantic-note'))
+      .toHaveTextContent('Meaning search is still indexing some sessions.')
+  })
+
+  it('says nothing about it once complete, or after a failed search', () => {
+    expect(header(null).queryByTestId('sidebar-search-semantic-note')).toBeNull()
+    expect(header({ complete: false }, true).queryByTestId('sidebar-search-semantic-note')).toBeNull()
   })
 })

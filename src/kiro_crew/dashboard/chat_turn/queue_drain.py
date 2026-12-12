@@ -816,7 +816,13 @@ async def _start_next_queued_turn(
         return False
 
     try:
-        merge = KiroCrewConfig.load().dashboard.merge_queued_messages
+        from kiro_crew.config import load_memo
+
+        merge = load_memo.memoized(
+            "dashboard.merge_queued_messages",
+            KiroCrewConfig.load,
+            lambda cfg: cfg.dashboard.merge_queued_messages,
+        )
     except Exception:
         logger.warning(
             "Failed to load config; falling back to sequential dequeue",

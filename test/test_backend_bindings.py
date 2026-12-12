@@ -49,7 +49,7 @@ SHARED_BINDINGS_CHECKS = ("the_class_only_scan_can_fail",)
 #: A dataclass field is "data" when it has a plain default (a class attribute) and
 #: "annotation" when it has none or a ``default_factory``.
 _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
-    "__init__": ("function", False, "d2c78f883fff", "backend"),
+    "__init__": ("function", False, "3931c60b07ed", "backend"),
     "__post_init__": ("function", False, "b60c5fea256e", "backend"),
     "_apply_inflight_report": ("function", False, "44c5cabfd721", "backend_routing"),
     "_apps_declared_uris": ("annotation", False, "", ""),
@@ -173,6 +173,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "stdout": ("annotation", False, "", ""),
     "storage_digest": ("property", False, "bb418bb7ece8", "backend"),
     "supports_caller_identity": ("data", False, "", ""),
+    "temp_dir": ("data", False, "", ""),
     "touch": ("function", False, "ffb9b3a10afb", "backend"),
     "unshareable_reason": ("data", False, "", ""),
 }

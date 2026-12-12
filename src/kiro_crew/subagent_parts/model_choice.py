@@ -92,9 +92,14 @@ def _subagent_default_model(cfg: Any = None) -> str:
     caller holding one does not load it again here.
     """
     try:
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig, normalize_agent_model
 
-        cfg = cfg if cfg is not None else KiroCrewConfig.load()
+        cfg = (
+            cfg
+            if cfg is not None
+            else load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
+        )
         model = normalize_agent_model(cfg.agent.role_models.get("subagent", ""))
         return model if isinstance(model, str) else ""
     except Exception:
@@ -109,9 +114,14 @@ def _subagent_default_effort(cfg: Any = None) -> str:
     Never raises. *cfg* as for :func:`_subagent_default_model`.
     """
     try:
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
-        cfg = cfg if cfg is not None else KiroCrewConfig.load()
+        cfg = (
+            cfg
+            if cfg is not None
+            else load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
+        )
         val = cfg.agent.role_efforts.get("subagent", "")
         return val if isinstance(val, str) else ""
     except Exception:

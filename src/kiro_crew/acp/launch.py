@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import functools
+import importlib
 import json
 import logging
 import os
@@ -47,13 +48,18 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Awaitable, Callable, Iterator, Mapping, Protocol, Sequence
 
-from kiro_crew import acp_tool_gate, platform_compat
+from kiro_crew import _facade_mirror, acp_tool_gate, platform_compat
 from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, is_windows_spawn_blocked
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import _STDOUT_BUFFER_LIMIT
 from kiro_crew.agent_sdk.backends import launch_for
-from kiro_crew.constants import KIROCREW_SPAWNED_ENV, KIROCREW_SPAWNED_VALUE
+from kiro_crew.constants import (
+    KIROCREW_SPAWN_INSTANCE_ENV,
+    KIROCREW_SPAWNED_ENV,
+    KIROCREW_SPAWNED_VALUE,
+)
 from kiro_crew.env import (
+    _node_version_key,
     _validated_bin_dir,
     append_mcp_path_dirs,
     describe_search_path,
@@ -323,7 +329,8 @@ def _resolve_node_adapter_argv(
          required, and no ESM import crash after the spawn. A copy that is
          skipped is logged, so the fall-through to a global copy is never silent.
       3. ``mise which <bin_name>`` (respects all mise config).
-      4. Direct glob under mise installs (fallback if mise exec fails).
+      4. Direct glob under mise installs (fallback if mise exec fails), the
+         highest numbered Node version first.
       5. Augmented PATH (includes mise shims, nvm, fnm, volta, npm -g).
     """
     # Read through the client at call time: its unit tests rebind
@@ -353,9 +360,15 @@ def _resolve_node_adapter_argv(
 
     # Fallback: search mise installs directory directly (handles case where
     # `mise which` fails due to missing global config in daemon context).
+    # Highest numbered version first (``env._node_version_key``), an alias
+    # folder such as ``lts-iron`` below every numbered one.
     mise_installs = _mise_node_installs_dir()
     if mise_installs.is_dir():
-        for bin_path in sorted(mise_installs.glob("*/bin/" + bin_name), reverse=True):
+        for bin_path in sorted(
+            mise_installs.glob("*/bin/" + bin_name),
+            key=lambda p: _node_version_key(p.parent.parent.name),
+            reverse=True,
+        ):
             if bin_path.is_file():
                 candidates.append(str(bin_path))
                 break
@@ -1409,6 +1422,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     scratch_hop = (
         host._to_thread_guarding_sandbox if request.guard_scratch_hops else asyncio.to_thread
     )
+    respawn = _child_stop()._is_a_respawn(host)
     if host._shared_scratch is None and host._scratch_dir is not None:
         # A respawn: the directory the previous process exposed IS this
         # session's tree -- the children it spawned mounted it, and the work it
@@ -1439,6 +1453,9 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         host._shared_scratch = await scratch_hop(
             tools.agent_scratch.shared_scratch_window, host._shared_scratch
         )
+    await _child_stop()._drop_a_refused_shared_scratch(
+        host, request, respawn, scratch_hop, tools.logger
+    )
     if host._shared_scratch is not None:
         scratch_window = (*scratch_window, str(host._shared_scratch))
     scratch_window = (*scratch_window, *request.extra_private_dirs)
@@ -1688,9 +1705,38 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         await host._discard_bound_workspace()
         host._discard_sandbox_cleanup()
         raise
+    token = env.get(KIROCREW_SPAWN_INSTANCE_ENV, "")
+    await _child_stop()._stop_a_child_that_mounted_a_refused_tree(
+        host, request, process, respawn, scratch_hop, tools.logger, token
+    )
     # The live-agent confinement check trusts a namespace launcher only from this
     # record: the launcher stays in the host namespaces by design, so its command
     # line cannot be what proves Crew started it. The recorder checks the wrap's
     # own argv against the launcher script the wrap generated.
     tools.remember_namespace_launcher(process.pid, sandbox_wrapped_argv, host._sandbox_cleanup)
+    host._launched_before = True  # type: ignore[attr-defined]
     return LaunchedProcess(process=process, scope_unit=scope_unit)
+
+
+#: The child-stop names ``launch_child_stop`` owns, served by NAME through the mirror
+#: (:mod:`kiro_crew._facade_mirror`); ``test/test_launch_child_stop_mirror.py`` pins it.
+_CHILD_STOP_OWNER = "kiro_crew.acp.launch_child_stop"
+_NAMES = ("_drop_a_refused_shared_scratch", "_leave_a_refused_scratch_cwd", "_stop_child")
+_EXPORTS = dict.fromkeys((*_NAMES, "_stop_a_child_that_mounted_a_refused_tree"), _CHILD_STOP_OWNER)
+
+
+def _child_stop() -> ModuleType:
+    """The child-stop owner, from :data:`sys.modules` on each use."""
+    return importlib.import_module(_CHILD_STOP_OWNER)
+
+
+_child_stop()
+_MIRROR = _facade_mirror.install(
+    sys.modules[__name__],
+    (_CHILD_STOP_OWNER,),
+    excluded=(),
+    forwards=_EXPORTS,
+    forward_reads="import_module",
+    surface=frozenset(globals()),
+)
+sys.modules[__name__].__class__ = _facade_mirror.MirroredModule

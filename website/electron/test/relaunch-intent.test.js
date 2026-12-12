@@ -41,11 +41,11 @@ test("Restart now on an armed update notes a relaunch although it only quits", a
   intent.resetForTests();
 });
 
-test("the Quit handler sends userStop only when the quit is not a relaunch", () => {
+test("the Quit handler sends userStop only when the quit is not a relaunch, and restart on one", () => {
   const main = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
   assert.match(main, /watchRelaunch\(app\);/);
   assert.match(
     main,
-    /gateway\.stopOnQuit\(\{ userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching\(\) \}\);/,
+    /gateway\.stopOnQuit\(\{\s*userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching\(\),\s*restart: isRelaunching\(\),\s*\}\);/,
   );
 });

@@ -42,7 +42,7 @@
 
 import { useSyncExternalStore } from 'react'
 
-import { i18next } from './index'
+import { i18next, STRINGS_ADDED_EVENT } from './index'
 
 let generation = 0
 
@@ -51,10 +51,13 @@ const listeners = new Set<() => void>()
 // `languageChanged` fires strictly AFTER the catalog swap (the same ordering
 // LanguageProvider relies on), so a re-render triggered here always reads the
 // NEW strings.
-i18next.on('languageChanged', () => {
+function bump(): void {
   generation++
   listeners.forEach(l => l())
-})
+}
+i18next.on('languageChanged', bump)
+// Late strings for the current language (./enRest) repaint the same way.
+i18next.on(STRINGS_ADDED_EVENT, bump)
 
 function subscribe(cb: () => void): () => void {
   listeners.add(cb)

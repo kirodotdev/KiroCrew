@@ -304,6 +304,9 @@ _REVIEWED_EDITABLE = frozenset(
         # A threshold for one local bell notice about the user's own credit use. It
         # sends nothing out and reads no credential.
         "telemetry.day_spike_factor",
+        # Whether a scheduled run held for the host's own sign-in tells anyone. It
+        # changes no sign-in, credential or hold, only whether a notice is sent.
+        "cron.sign_in_notice",
     }
 )
 

@@ -32,6 +32,7 @@ import { resolveSelectionActions, type ResolvedSelectionAction } from './selecti
 import { SelectionInvocation, type InvocationOptions, type InvocationView } from './selectionInvocation'
 import { selectedTextFor, type SelectionSourceKind } from './selectionSources'
 import { itemIcon } from './useAppSelectionActions'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 const MARGIN = 8
 const GAP = 8
@@ -43,6 +44,7 @@ let mintForItems: InvocationOptions['mint'] = mintAppFrame
 export function setSelectionActionMintForTest(mint?: InvocationOptions['mint']): void {
   mintForItems = mint ?? mintAppFrame
 }
+registerModuleStateReset(setSelectionActionMintForTest)
 
 /** A floating surface's size, never wider or taller than the viewport allows. */
 export function fitViewport(width: number, height: number): { width: number; height: number } {

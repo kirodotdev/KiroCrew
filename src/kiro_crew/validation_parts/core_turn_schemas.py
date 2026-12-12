@@ -200,6 +200,7 @@ PROPOSE_HOOK_SCHEMA = ToolSchema(
         FieldSpec("does", str, required=True, max_len=200),
         FieldSpec("matcher", str, max_len=500),
         FieldSpec("command", str, required=True, max_len=2000),
+        FieldSpec("block_message", str, required=True, max_len=2000),
         FieldSpec("reason", str, required=True, max_len=500),
     ],
 )

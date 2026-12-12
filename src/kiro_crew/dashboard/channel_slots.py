@@ -75,6 +75,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.slack_session_list import auto_folder_id as slack_auto_folder_id
 from kiro_crew.dashboard.slot_persistence.message_entries import remember_unknown_row_fields
 from kiro_crew.dashboard.state import (
+    _TRANSIENT_ROLES,
     _normalize_slot_key,
     durable_row_count,
     note_crew_log_class,
@@ -191,8 +192,8 @@ def project_channel_turn_live(
 
     This is loop-side by contract: user then assistant append without an await between
     them, so the live window observes one ordered pair. ``broadcast_user`` is explicit
-    because Telegram has no optimistic dashboard copy for its channel-originated row,
-    while Discord's established projection path does not broadcast that row.
+    because a row typed in a channel has no optimistic dashboard copy: Discord and
+    Telegram pass ``True`` so the open tab draws the question before its reply.
     """
     slot = live_dashboard_slot(dashboard_state, session_key)
     if slot is None:
@@ -756,14 +757,15 @@ def _rebuild_window(slot: "_ChatSlot", messages: list[dict[str, Any]]) -> None:
     slot.drain()
     slot._resumed_count = len(slot.messages)
     slot._disk_window_len = len(slot.messages)
-    # Every line came from the file a save would write back.
+    # From the file a save writes back: nothing to write, and no cached foreign copy to re-emit.
     slot._dirty = False
+    slot._frozen_prefix_cache = None
 
 
 def _window_matches_disk(slot: "_ChatSlot", messages: list[dict[str, Any]]) -> bool:
     """True when *slot*'s window is still the transcript slice it claims to be.
 
-    The counters say the window is ``messages[_disk_older_count:][:len(window)]``.
+    The counters say the window's durable rows are ``messages[_disk_older_count:][:len(window)]``.
     Rotation breaks that without necessarily changing the file's LENGTH — it
     archives the head, and new turns can bring the count back to where it was —
     so the offsets shift while the arithmetic still adds up. Comparing content is
@@ -775,11 +777,10 @@ def _window_matches_disk(slot: "_ChatSlot", messages: list[dict[str, Any]]) -> b
     it reached disk.
     """
     older = slot._disk_older_count
-    window = slot.messages
+    window = [m for m in slot.messages if m.get("role") not in _TRANSIENT_ROLES]
     if older + len(window) > len(messages):
         return False
-    expected = messages[older : older + len(window)]
-    for mem, disk in zip(window, expected):
+    for mem, disk in zip(window, messages[older : older + len(window)]):
         if (
             mem.get("role") != disk.get("role")
             or mem.get("ts", "") != disk.get("ts", "")
@@ -798,7 +799,7 @@ def refresh_channel_window(slot: "_ChatSlot", messages: list[dict[str, Any]], mt
     that has moved on without it.
 
     Returns the number of messages appended. The slot represents exactly
-    ``_disk_older_count + len(slot.messages)`` lines of the file, so anything
+    ``_disk_older_count + durable_row_count(slot.messages)`` lines of the file, so anything
     beyond that is new; the messages come from the very file a save would write
     back, which is why the window counters advance rather than the slot being
     marked dirty.
@@ -806,7 +807,7 @@ def refresh_channel_window(slot: "_ChatSlot", messages: list[dict[str, Any]], mt
     Callers MUST NOT call this for a slot with a turn in flight or unflushed
     edits — see :func:`_window_refresh_is_safe`.
     """
-    represented = slot._disk_older_count + len(slot.messages)
+    represented = slot._disk_older_count + durable_row_count(slot.messages)
     if not _window_matches_disk(slot, messages):
         # The transcript rotated: ``ConversationLog`` caps file size and archives
         # the head, so the lines the slot's counters point at are no longer the
@@ -859,9 +860,8 @@ def refresh_channel_window(slot: "_ChatSlot", messages: list[dict[str, Any]], mt
     slot.drain()
     slot._resumed_count = len(slot.messages)
     slot._disk_window_len = len(slot.messages)
-    # Everything appended came from the file itself, so there is nothing to
-    # write back.
     slot._dirty = False
+    slot._frozen_prefix_cache = None
     slot._channel_window_mtime = mtime
     return len(fresh)
 

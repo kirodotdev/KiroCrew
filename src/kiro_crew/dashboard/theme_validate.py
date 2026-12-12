@@ -270,7 +270,6 @@ def _safe_theme_slug(slug: str) -> str | None:
 # containment check so nothing resolves outside the theme directory.
 
 _THEME_MANIFEST_NAME = "theme.json"
-# variables.json may live at the top level or under styles/ (relative POSIX).
 _THEME_VARIABLES_REL = ("variables.json", "styles/variables.json")
 # VCS/meta files tolerated (not counted, not rejected, not copied into the store)
 # so a cloned repo or a folder carrying LICENSE validates cleanly.

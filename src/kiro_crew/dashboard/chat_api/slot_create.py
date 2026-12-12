@@ -52,6 +52,7 @@ if TYPE_CHECKING:
         audit_app_slot_denial,
         create_session_folder,
         cron_creator_admission,
+        cron_creator_stamp,
         cron_slot_creator,
         default_template,
         deny_app_slot_session_access,
@@ -883,7 +884,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         if cron_creator and is_new_slot:
             # Same attribution as the send auto-create: a cron-opened slot
             # carries its creator and never reads as a person's own tab.
-            slot._created_by = cron_creator
+            slot._created_by = cron_creator_stamp(state, cron_creator)
         if is_new_slot:
             # Shared Crew creator: the actor the auth middleware published,
             # write-once. Function-local: this module runs on the facade globals.
@@ -1017,6 +1018,23 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             else:
                 folder_applied = True
                 if is_new_slot:
+                    # The folder's color, creation-only like its tags below. It is
+                    # the chat's own custom color, so the person can recolor the
+                    # chat, and recoloring the folder later repaints nothing. A
+                    # create that names a chat it replaces (`project_from_slot`, as
+                    # a memory mode switch sends) or reopens a closed cron session
+                    # skips it, so that chat's own color, or none, carries over. Its
+                    # tags below still apply.
+                    if not source_key and not reopening_persisted_cron:
+                        folder_color = await state.read_folders(
+                            lambda folders: next(
+                                (f.get("color", "") for f in folders if f["id"] == folder_id),
+                                "",
+                            )
+                        )
+                        if folder_color:
+                            slot.color_hex = folder_color
+
                     # Folder-tag inheritance, creation-only. A brand-new
                     # chat filed into a folder copies that folder's tags by value onto
                     # its own tag list — the folder's tags are an organizational

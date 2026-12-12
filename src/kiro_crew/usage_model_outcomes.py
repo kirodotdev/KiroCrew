@@ -1,0 +1,184 @@
+"""What each model delivered per credit on sub-agent runs: ``kirocrew usage models``.
+
+:func:`model_outcomes` is pure: it folds per-turn usage rows (the dicts of
+``<data home>/usage/tokens/YYYY-MM-DD.jsonl``) whose ``surface`` is ``subagent``, the
+row ``subagent_manager.usage_row.persist_usage_row`` writes for each prompt a
+sub-agent's child answers, into one row per model. :func:`read_rows` reads a window's
+rows for it, and :func:`print_view` prints the result. Nothing here writes.
+
+A **run** is one sub-agent conversation on one model: its rows grouped by ``slot``
+(``subagent:<id>``, or the key a continuation shares) and canonical model id; a row
+with no slot is a run of its own. The run ends as its newest row's ``stop_reason``
+says, through ``classify_stop_reason``: **clean** is class
+``succeeded`` (``end_turn``); **partial** is ``stalled``, ``recovering`` or
+``cancelled`` (cut before it finished); **error** is ``failed`` (a refusal, a limit
+stop, an ``error:`` reason, an unknown reason). A newest row whose ``stop_reason`` is
+missing, blank or not a string counts in ``runs`` only.
+
+``credits`` sums the runs' credits, ``None`` when it is zero beside a positive cost
+(dollar billing reports no credits); ``credits_per_clean`` is that sum divided by the
+clean runs (``None`` with no clean run or no credits figure). ``median_duration_ms`` is the median of the
+runs' summed ``duration_ms`` over the runs that report one (``None`` with none).
+Rows come sorted by model id, the blank model (no model attributed) last.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import statistics
+from collections.abc import Iterable, Mapping
+from datetime import date, timedelta
+from typing import Any
+
+from kiro_crew import model_registry
+from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    STOP_CLASS_CANCELLED,
+    STOP_CLASS_RECOVERING,
+    STOP_CLASS_STALLED,
+    STOP_CLASS_SUCCEEDED,
+    classify_stop_reason,
+)
+from kiro_crew.cli_commands_usage import _MONEY_DECIMALS, _UNATTRIBUTED_LABEL, _figure
+from kiro_crew.dashboard.handlers.usage import (
+    _parse_row_day,
+    _parse_row_ts,
+    _shards_in_window,
+    _usage_number,
+)
+from kiro_crew.jsonl_util import bounded_records
+
+#: The ``surface`` a sub-agent's usage row carries.
+SUBAGENT_SURFACE = "subagent"
+#: Stop classes of a run cut before it finished.
+_PARTIAL_CLASSES = frozenset({STOP_CLASS_STALLED, STOP_CLASS_RECOVERING, STOP_CLASS_CANCELLED})
+#: Decimals a credits figure keeps in the result.
+_CREDIT_DECIMALS = 6
+
+
+def _text(row: Mapping[str, Any], key: str) -> str:
+    value = row.get(key)
+    return value if isinstance(value, str) else ""
+
+
+def _amount(row: Mapping[str, Any], key: str) -> float:
+    """The row's numeric *key* when it is a positive usable number, else 0."""
+    value = _usage_number(row.get(key))
+    return float(value) if value is not None and value > 0 else 0.0
+
+
+def _ending(row: Mapping[str, Any]) -> str | None:
+    """``clean``, ``partial`` or ``error`` from the row's stop reason; ``None`` with none."""
+    reason = row.get("stop_reason")
+    if not isinstance(reason, str) or not reason:
+        return None
+    name = classify_stop_reason(reason).name
+    if name == STOP_CLASS_SUCCEEDED:
+        return "clean"
+    return "partial" if name in _PARTIAL_CLASSES else "error"
+
+
+def model_outcomes(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """One row per model of the sub-agent runs in *rows* (see the module doc)."""
+    runs: dict[tuple[str, str | int], dict[str, Any]] = {}
+    for index, row in enumerate(rows):
+        if row.get("surface") != SUBAGENT_SURFACE:
+            continue
+        model = model_registry.canonicalize_for_provider(
+            _text(row, "model"), _text(row, "provider")
+        )
+        run = runs.setdefault(
+            (model, _text(row, "slot") or index),
+            {"credits": [], "cost": 0.0, "duration": 0.0, "order": None, "ending": None},
+        )
+        run["credits"].append(_amount(row, "credits"))
+        run["cost"] += _amount(row, "cost")
+        run["duration"] += _amount(row, "duration_ms")
+        ts = _parse_row_ts(_text(row, "ts"))
+        order = (-math.inf if ts is None else ts, index)
+        if run["order"] is None or order > run["order"]:
+            run["order"], run["ending"] = order, _ending(row)
+    cells: dict[str, dict[str, Any]] = {}
+    for (model, _key), run in runs.items():
+        cell = cells.setdefault(
+            model, {"runs": 0, "clean": 0, "partial": 0, "error": 0, "credits": [], "ms": []}
+        )
+        cell["runs"] += 1
+        if run["ending"] is not None:
+            cell[run["ending"]] += 1
+        cell["credits"].append(math.fsum(run["credits"]))
+        cell["cost"] = cell.get("cost", 0.0) + run["cost"]
+        if run["duration"] > 0:
+            cell["ms"].append(run["duration"])
+    result = []
+    for model in sorted(cells, key=lambda name: (name == "", name)):
+        cell = cells[model]
+        credits = math.fsum(cell["credits"])
+        shown = round(credits, _CREDIT_DECIMALS) if credits or not cell["cost"] else None
+        per_clean = round(credits / cell["clean"], _CREDIT_DECIMALS) if cell["clean"] else None
+        result.append(
+            {"model": model, **{k: cell[k] for k in ("runs", "clean", "partial", "error")}}
+            | {"credits": shown, "credits_per_clean": None if shown is None else per_clean}
+            | {"median_duration_ms": statistics.median(cell["ms"]) if cell["ms"] else None}
+        )
+    return result
+
+
+def first_day(days: int, today: date) -> str:
+    """The oldest local day of a window of *days* days that ends *today*."""
+    return (today - timedelta(days=days - 1)).isoformat()
+
+
+def read_rows(days: int, today: date) -> list[dict[str, Any]]:
+    """The sub-agent ``tokens`` rows of the last *days* local days, *today* included.
+
+    FILE I/O. An unreadable shard, a line that is not a JSON object and a row whose
+    ``ts`` names no local day are skipped, as the usage series reader skips them.
+    """
+    oldest, last_day = first_day(days, today), today.isoformat()
+    rows: list[dict[str, Any]] = []
+    for path in sorted(p for p in _shards_in_window(days) if p.stem >= oldest):
+        try:
+            with path.open("rb") as fh:
+                for line in bounded_records(fh, path, label="usage"):
+                    try:
+                        obj = json.loads(line)
+                    except (ValueError, RecursionError):
+                        continue
+                    if (
+                        isinstance(obj, dict)
+                        and obj.get("_type") == "tokens"
+                        and obj.get("surface") == SUBAGENT_SURFACE
+                        and oldest <= (_parse_row_day(obj.get("ts")) or "") <= last_day
+                    ):
+                        rows.append(obj)
+        except (OSError, UnicodeDecodeError):
+            continue
+    return rows
+
+
+def print_view(days: int, today: date, *, as_json: bool) -> None:
+    """``kirocrew usage models``: the window's rows as a table, or one JSON document."""
+    rows = model_outcomes(read_rows(days, today))
+    oldest, last_day = first_day(days, today), today.isoformat()
+    if as_json:
+        print(json.dumps({"from": oldest, "to": last_day, "days": days, "rows": rows}))
+        return
+    print(f"Sub-agent runs by model {oldest} .. {last_day} ({days} day{'s' if days != 1 else ''})")
+    if not rows:
+        print("No sub-agent runs recorded in this window.")
+        return
+    header = ["Model", "Runs", "Clean", "Partial", "Error", "Credits", "Per clean", "Median"]
+    table = [header] + [
+        [row["model"] or _UNATTRIBUTED_LABEL]
+        + [str(row[f]) for f in ("runs", "clean", "partial", "error")]
+        + [_figure(row[f], _MONEY_DECIMALS) for f in ("credits", "credits_per_clean")]
+        + ["-" if (ms := row["median_duration_ms"]) is None else f"{ms / 1000:.1f}s"]
+        for row in rows
+    ]
+    # The layout ``cli_commands_usage._print_table`` prints: name left, figures right.
+    widths = [max(len(line[i]) for line in table) for i in range(len(header))]
+    for name, *figures in table:
+        print(
+            "  ".join([name.ljust(widths[0])] + [v.rjust(w) for v, w in zip(figures, widths[1:])])
+        )

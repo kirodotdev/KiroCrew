@@ -108,6 +108,28 @@ def _reset_mcp_sources_read_snapshot():
 
 
 @per_test_guard
+def _reset_light_wait_resumed():
+    """Start each test with no light wait to resume from.
+
+    ``mcp_light_wait.resumed`` is set once per process, by the wait a relayed server ran
+    before its package imported anything, and ``relay_before_boot`` resumes from it. One
+    test's value would hand a later test on the same worker stale frames and framing
+    instead of its own relay attempt.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.mcp_light_wait")
+        if module is not None:
+            module.resumed = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_live_broker_manager():
     """Start each test with no broker manager published in ``live_manager._LIVE_MANAGER``.
 
@@ -280,7 +302,7 @@ def _cold_registry_loopback():
         site = sys.modules.get("kiro_crew.dashboard.registry_loopback_site")
         if site is not None:
             site._BRIDGES.clear()
-            site._RUNNER = site._SWEEPER = site._WEB_RUNNER = None
+            site._RUNNER = site._SWEEPER = site._WEB_RUNNER = site._REBIND = None
             site._WEB_PORT = 0
 
     clear()

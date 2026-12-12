@@ -476,6 +476,10 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
                 "queued": _tab_queued_depth(info.parent_session_key, slot_name, extra),
             }
         if etype == "subagent_injection_failed":
+            # The held wave members ride the event for the ledger below only:
+            # delivery records are not part of the UI frame.
+            held_deliveries = list(extra.get("held_deliveries") or ())
+            extra = {key: value for key, value in extra.items() if key != "held_deliveries"}
             # Show error in UI + queue for LLM context on next turn.
             slot = self.dashboard_state.get_slot(slot_name)
             if slot is not None and getattr(slot, "window_pending", False) is True:
@@ -515,7 +519,13 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
                     f"Task: {task_preview}\n\n"
                     f"Usage: {usage}\n\n"
                     f"Error: {error_text}\n"
-                    f"Warning: Result delivery failed — {outcome_line}",
+                    f"Warning: Result delivery failed — {outcome_line}"
+                    + (
+                        "\nAlso not delivered, held in the same wave digest: "
+                        + ", ".join(f"`{d.agent_id}`" for d in held_deliveries)
+                        if held_deliveries
+                        else ""
+                    ),
                     "msg msg-a",
                     meta={
                         SUBAGENT_COMPLETION_META_KEY: single_completion_meta(
@@ -536,22 +546,22 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
                     slot._pending_subagent_failures.append(failure_msg)
                     # A completed run keeps no delivered tombstone while its
                     # report is undelivered, and the drain that hands this
-                    # notice to the parent writes it, keyed on the text.
+                    # notice to the parent writes it, keyed on the text. So do
+                    # the wave digest members the notice names.
+                    owed = held_deliveries
                     if info.outcome == "completed":
+                        owed.insert(
+                            0,
+                            SubagentDelivery(
+                                info.id,
+                                info.elapsed,
+                                info.credits,
+                                leaked_process=(getattr(info, "_leaked_process", False) is True),
+                            ),
+                        )
+                    if owed:
                         try:
-                            slot.note_pending_subagent_delivery(
-                                failure_msg,
-                                [
-                                    SubagentDelivery(
-                                        info.id,
-                                        info.elapsed,
-                                        info.credits,
-                                        leaked_process=(
-                                            getattr(info, "_leaked_process", False) is True
-                                        ),
-                                    )
-                                ],
-                            )
+                            slot.note_pending_subagent_delivery(failure_msg, owed)
                         except Exception:
                             logger.debug(
                                 "Subagent %s: could not record the notice's delivery",

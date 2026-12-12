@@ -185,6 +185,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _steer_host_deny,
         approval_expiry_watch,
         note_approval_expired,
+        tool_input_screen,
     )
     from kiro_crew.llm_helpers_parts.tool_input_denials import (  # noqa: F401
         _DIFF_TRUNCATION_MARK,
@@ -288,6 +289,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         is_credential_propagation_delay,
     )
     from kiro_crew.deny_notice import (  # noqa: F401
+        host_reject_kwargs,
         steer_refusal_notice,
         unreadable_identity_clause,
     )
@@ -297,6 +299,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.hooks import (  # noqa: F401
         _EDIT_TOOL_KIND,
         _normalize_tool_name,
+        effective_denied_regexes_from_config,
         fire_tool_hooks,
         get_global_hook_store,
         hook_gate_kwargs,
@@ -338,6 +341,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.security import (  # noqa: F401
         MAX_SCANNABLE_COMMAND_CHARS,
         MAX_SCANNABLE_SOURCE_BODY_CHARS,
+        enabled_rule_ids,
         is_denied,
         is_denied_synthesized_target,
         is_sensitive_bash_command,

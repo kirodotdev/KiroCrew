@@ -1038,11 +1038,16 @@ def configured_fallback_chain() -> tuple[str, ...]:
     routing; a concrete id yields ``(id, "auto")``, the pin first and
     ``"auto"`` as the final fallthrough.
 
-    ``KiroCrewConfig.load()`` is fingerprint-cached, so the steady-state cost
-    is two stats, safe to run on the event loop every turn.
+    The field is read through ``load_memo``, so with the config files unchanged
+    the steady-state cost is the files' stat fingerprint and no section
+    dataclass is rebuilt: safe to run on the event loop every turn.
     """
     try:
-        fm = KiroCrewConfig.load().agent.fallback_model
+        from kiro_crew.config import load_memo
+
+        fm = load_memo.memoized(
+            "agent.fallback_model", KiroCrewConfig.load, lambda c: c.agent.fallback_model
+        )
     except Exception:
         return ()
     if not fm:

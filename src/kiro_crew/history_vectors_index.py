@@ -275,6 +275,7 @@ def backfill_chunks(
     runs: an owed WAL truncate is retried, and private sessions, sessions whose
     first line cannot be read and sessions that left the window lose their rows,
     so the store keeps the keyword index's privacy contract whatever the flag.
+    A folder that could not be listed drops nothing as departed.
     With no store file nothing runs, so a host that never turned the flag on
     never gets one. Returns the same counts as ``backfill_index`` so the worker
     paces on them.
@@ -285,7 +286,7 @@ def backfill_chunks(
     if tokenizer is None and not store.store_exists():
         return {"indexed": 0, "dropped": 0, "remaining": 0, "deferred": 0}
     store.settle()
-    window = search_window(log)
+    window, listed = log._catalog_projection._index_pass_window()
     held = store.indexed_keys()
     # A private session is dropped here, before the quiet window: making a session
     # private rewrites its file, and deferring it would keep its rows meanwhile.
@@ -293,7 +294,7 @@ def backfill_chunks(
     private_dropped = len(private & held) if store.drop(private & held) else 0
     window = [meta for meta in window if meta["key"] not in private]
     window_keys = {meta["key"] for meta in window}
-    departed = held - window_keys - private
+    departed = held - window_keys - private if listed else set()
     departed_dropped = len(departed) if store.drop(departed) else 0
     # The listing reads an unreadable first line as persistent, so neither set
     # above holds such a session. Its privacy is unknown, so its rows go, as

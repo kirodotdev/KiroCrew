@@ -152,7 +152,7 @@ def _path_in_home_dirs(
 
         scratch_override = scratch_root_override_path_hint()
         if scratch_override is not None:
-            from kiro_crew.agent_scratch_trees import TREE_INDEX_FILENAME
+            from kiro_crew.agent_scratch_trees import OWNERS_FILENAME, TREE_INDEX_FILENAME
 
             scratch_targets = (
                 {os.path.realpath(os.path.expanduser(scratch_override))}
@@ -163,7 +163,8 @@ def _path_in_home_dirs(
             for cand in candidates:
                 cand_cf = cand.casefold()
                 if (
-                    os.path.basename(cand_cf) == TREE_INDEX_FILENAME or cand_cf.endswith(".tmp")
+                    os.path.basename(cand_cf) in (TREE_INDEX_FILENAME, OWNERS_FILENAME)
+                    or cand_cf.endswith(".tmp")
                 ) and os.path.dirname(cand_cf) in scratch_parents:
                     return True
     except PathResolutionStalled:
@@ -378,7 +379,7 @@ def is_sensitive_path(path_str: str, base_dir: str | None = None) -> bool:
     return sensitive_path_refusal(path_str, base_dir) is not None
 
 
-def is_sensitive_resolved_path(resolved: str) -> bool:
+def is_sensitive_resolved_path(resolved: str, *, follow_expansions: bool = True) -> bool:
     """:func:`is_sensitive_path` for a path the caller has ALREADY canonicalised.
 
     Same decision and same targets, with NO ``mc-pathres`` submission on either
@@ -391,7 +392,10 @@ def is_sensitive_resolved_path(resolved: str) -> bool:
     such an input is the same string back, since a canonical path has no link
     left to follow. Handing this an unresolved spelling is a link bypass, and
     calling it from the event loop forfeits the bound the pool exists to give
-    that loop. Its callers are bulk WALKs that pass only paths they resolved, readers that
+    that loop. A ``~`` or variable the gate would expand in *resolved* names another path,
+    so that spelling is resolved inline on the calling thread unless *follow_expansions*
+    is false, which a caller that must follow no link passes (the match stays lexical).
+    Its callers are bulk WALKs that pass only paths they resolved, readers that
     just canonicalised, and two callers that must not resolve (they follow no link and expand
     no 8.3 name, and a miss cannot admit); every shape: ``docs/system-specs/modules/security.md``.
 
@@ -411,7 +415,11 @@ def is_sensitive_resolved_path(resolved: str) -> bool:
     calling thread inside ``realpath``, exactly as that thread's own walk of the
     same mount would. Nothing is admitted while it blocks.
     """
-    return _matches_gate_rows(resolved, _SENSITIVE_HOME_DIRS, pre_resolved=True)
+    token = _resolve_expanded_inline.set(follow_expansions)
+    try:
+        return _matches_gate_rows(resolved, _SENSITIVE_HOME_DIRS, pre_resolved=True)
+    finally:
+        _resolve_expanded_inline.reset(token)
 
 
 def is_sensitive_canonical_path(resolved: str) -> bool:
@@ -1018,6 +1026,7 @@ from .paths_targets import (  # noqa: E402
     _has_target_ancestor,
     _home_dir_targets,
     _machine_token_targets,
+    _resolve_expanded_inline,
     _resolve_root_anchors,
     _ResolvedRoots,
     _target_ancestors,

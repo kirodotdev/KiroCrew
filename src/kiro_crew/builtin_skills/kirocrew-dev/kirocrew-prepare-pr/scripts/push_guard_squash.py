@@ -23,8 +23,10 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from push_guard import (
         _HOOK_RUN_GIT,
+        _HOOK_SHELL,
         _MESSAGE_PREFIX,
         HOOK_TIMEOUT_S,
+        ChildResult,
         Refused,
         _ask,
         _changed,
@@ -147,21 +149,51 @@ def _run_hook_file(path, hook_args, env, top):
     slash (``core.hooksPath=.``) is looked up on PATH first, as git's own launcher looks it
     up, so a file with no ``#!`` line goes to the shell by the name found. An empty PATH
     entry finds it in the top directory and leaves ``$0`` the bare name, as git does.
+    A name git finds nowhere on PATH is not started (127), as git refuses it.
     """
     argv0 = executable = path
     if not os.path.dirname(path):
         found = _locate_in_path(path, env.get("PATH", ""), top)
-        if found:
-            # git execs the name it found, so a bare name is the hook's $0.
-            argv0 = executable = found
+        if not found:
+            return ChildResult(127, b"", "{}: not found on PATH".format(path).encode(), False)
+        # git execs the name it found, so a bare name is the hook's $0.
+        argv0 = executable = found
+    argv = [argv0, *hook_args]
+    if not os.path.dirname(executable):
+        argv, executable = _exec_bare_name_argv(argv), None
     return run_child(
-        [argv0, *hook_args],
+        argv,
         child_env(probe=False, extra=env),
         HOOK_TIMEOUT_S,
         cwd=top,
         hook=True,
         executable=executable,
     )
+
+
+def _exec_bare_name_argv(argv):
+    """A command that execs ``argv[0]``, a name with no slash, as that very name.
+
+    Popen looks such a name up on PATH again and, when exec fails at one entry (a file
+    with no ``#!`` line), tries the next, so a file of the same name further along PATH
+    could run in the hook's place. git execs the name it found and nothing else, and
+    gives the shell a file the kernel will not execute. The interpreter execs in place,
+    so the hook keeps its pid, with SIGPIPE and SIGXFSZ at their defaults as Popen leaves them.
+    """
+    code = (
+        "import errno, os, signal, sys\n"
+        "shell, argv = sys.argv[1], sys.argv[2:]\n"
+        "for sig in (signal.SIGPIPE, signal.SIGXFSZ):\n"
+        "    signal.signal(sig, signal.SIG_DFL)\n"
+        "try:\n"
+        "    os.execv(argv[0], argv)\n"
+        "except OSError as exc:\n"
+        "    if exc.errno != errno.ENOEXEC:\n"
+        "        sys.stderr.write('{}: {}\\n'.format(argv[0], exc.strerror))\n"
+        "        sys.exit(127)\n"
+        "os.execv(shell, [shell, *argv])\n"
+    )
+    return [sys.executable, "-I", "-S", "-c", code, _HOOK_SHELL, *argv]
 
 
 def _locate_in_path(name, path, top):

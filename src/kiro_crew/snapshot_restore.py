@@ -46,6 +46,7 @@ from kiro_crew.snapshot_archive import (
 )
 from kiro_crew.snapshot_components import (
     _BOM_TOLERANT_JSON_OBJECTS,
+    _BYTES_PARSED_JSON_OBJECTS,
     _CORE_FILE_COMPONENTS,
     _DERIVED_INDEXES,
     _FLAT_DOCUMENT_VALIDATORS,
@@ -758,11 +759,11 @@ def _refuse_unless_json_object(src: Path, label: str, *, installed: bool) -> Non
     Only structure is checked, not schema: field-level checks would duplicate each
     consumer's validation and refuse bundles those consumers accept. For the same reason
     a leading byte-order mark is accepted where the file's readers accept one, and
-    `hooks.json` is parsed from its bytes as the hook store parses it, so UTF-16 and
-    UTF-32 pass there too.
+    `hooks.json` and `crons.json` are parsed from their bytes as the hook store and the
+    scheduler parse them, so UTF-16 and UTF-32 pass there too.
     """
     try:
-        if src.name == "hooks.json":
+        if src.name in _BYTES_PARSED_JSON_OBJECTS:
             parsed = json.loads(src.read_bytes())
         else:
             text = src.read_text(encoding="utf-8")
@@ -1075,6 +1076,8 @@ def _do_replace(
                 # Saved only when phase two will REPLACE it (the archive carries the tree);
                 # otherwise a rollback could overwrite a dashboard write to an unopened tree.
                 if d.is_dir() and (snap / dirname).is_dir():
+                    # `app-data` trees are NESTED (`apps/<name>/data`).
+                    (backup / dirname).parent.mkdir(parents=True, exist_ok=True)
                     _backup_tree_or_refuse(d, backup / dirname, allow_unpinned=allow_unpinned)
         phase_one_done = True
 
@@ -1329,6 +1332,9 @@ def _do_replace_mutations(
                 installed.add(dirname)
                 if d.is_dir():
                     _rmtree_or_raise(d)
+                # An app the target has not installed yet keeps its data folder there
+                # until it is: its install keeps a `data/` it finds.
+                d.parent.mkdir(parents=True, exist_ok=True)
                 # Skips are fatal: the live tree is gone. `must_create` refuses a root
                 # recreated between the rmtree and the copy.
                 facade._copytree_safe(

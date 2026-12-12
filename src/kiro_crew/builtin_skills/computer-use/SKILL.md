@@ -12,7 +12,7 @@ work lives in a desktop app (a spreadsheet, a PDF viewer, a native internal tool
 a dialog box); use the `browser` MCP tool (the `web-browse` skill) for web pages
 and the file tools for a file's contents.
 
-Two things to internalise before your first call:
+Internalise these before your first call:
 
 - **Address elements by index, from a snapshot you were just shown.** That is the
   path to prefer for everything: it activates the control directly, it is checked
@@ -35,27 +35,28 @@ Two things to internalise before your first call:
 - **Relay what a result says about the user's pointer and focus.** On every driver,
   when an action moved the user's real pointer or took their keyboard focus, the
   result says so, a refusal included. Nothing moves either back, so tell the user.
+  On Windows an app can also take the front and keyboard focus after an element
+  action, which no result reports: when the next state shows it, tell the user.
 
 ### Which driver runs
 
 Kiro Crew drives the desktop with one of two drivers, chosen in Settings: its
-built-in macOS/Windows driver, or the open-source driver it downloads and checks
+built-in driver, or the open-source driver it downloads and checks
 when the owner installs it (the default on Linux; on Windows only when the owner
 chose it).
 The tools, element indexes and refusals are the same with either. What
 differs:
 
 - **Windows, own driver**: no per-process input, so a keystroke takes the user's
-  keyboard focus and a coordinate click moves their real cursor; relay it.
+  keyboard focus; relay it. An `auto` left click at a point presses a control by
+  element, as `click_method` describes, or is refused; check the control the result
+  names. Only `global` moves their real cursor.
 - **Open-source driver** (Linux, Windows; not offered on macOS yet): `sky_click`
   and `app_post` do not exist here; coordinate clicks and drags run in the
   background, and `global` is refused for both, because it would send the input to
   whatever window is on top at that point. A field whose password status cannot be proven
   is treated as a password field (`<secure>`): you cannot type into it.
-- **Linux**: X11, or apps running under XWayland on a Wayland desktop. Native
-  Wayland windows are not visible. Without a virtual input device, background key
-  presses, scrolls and coordinate gestures are refused (element clicks, typing and
-  value changes still work), and there is no foreground route to fall back on.
+- **Linux**: read `references/linux.md` before acting.
 
 ## The loop
 
@@ -79,9 +80,8 @@ computer_launch_app(app="Paint")
 
 Give the app's NAME as the OS knows it — the name in the Start menu or the
 Applications folder. **A filesystem path, a command line and a document are all
-refused**, because this opens an application and nothing else; if you find yourself
-wanting to pass a path, the answer is to launch the app and then use the tools below
-to open the file from inside it.
+refused**, because this opens an application and nothing else: launch the app, then
+open the file from inside it with the tools below.
 
 It returns the new window's element tree, so you can act immediately without a
 separate `computer_get_state`. Two things to remember:
@@ -186,8 +186,7 @@ a step that visibly changes the screen — a window opened, a dialog appeared, a
 saved, a page navigated — call `computer_get_state(app=…, screenshot=True)` once to
 push a fresh frame. Use judgement rather than doing it after every keystroke: typing
 five fields is ONE visible change, not five, and each screenshot costs time and
-tokens. The test is "would the user see something different now?", not "did I just
-call a tool?".
+tokens.
 
 ### Coordinates and dragging: the fallback, not the default
 
@@ -235,8 +234,7 @@ single/double/triple), and `click_method`:
   `middle` is refused, and the refusal names `app_post` as the route for those,
   since that reaches the same application through a public API.
 
-`computer_drag` is coordinate-only — no accessibility action expresses a sweep
-between two points — and it takes the same `mouse_button` / `click_method` options.
+`computer_drag` takes the same `mouse_button` / `click_method` options.
 **On Windows a drag always moves the operator's real cursor**, so it must be asked
 for by name: pass `click_method: "global"`, because the default is the macOS
 app-scoped route and is refused rather than quietly substituted.
@@ -347,8 +345,8 @@ became disabled.
 - Do not go looking for evidence that cannot exist: the Cursor Motion overlay is
   invisible to screenshots, so its absence proves nothing.
 
-The most common failure in desktop automation is reporting success on a silently
-dropped action. The second most common is retrying an action that already worked.
+The two most common failures in desktop automation: reporting success on a silently
+dropped action, and retrying an action that already worked.
 
 ## Prefer the outline; read the screenshot only if you must
 
@@ -419,8 +417,8 @@ this is what stops you clicking the same wrong index four times:
   changes what you get back. The overlay is deliberately **invisible to
   screenshots**, including yours — so if a user says "I can see the cursor moving"
   and your screenshot shows no cursor, both are correct and nothing is wrong. Do
-  not go looking for a cursor in a screenshot, and do not describe the overlay as
-  proof an action landed; the refreshed tree is the evidence.
+  not describe the overlay as proof an action landed; the refreshed tree is the
+  evidence.
 
 ## Worked example
 

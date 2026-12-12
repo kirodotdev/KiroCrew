@@ -25,7 +25,7 @@ import os
 import re
 import subprocess
 import time
-from typing import Callable, Iterator
+from typing import Any, Callable, Iterator
 
 from kiro_crew import platform_compat
 from kiro_crew.git_worktree_scope import worktree_probe_failure_is_empty_scope
@@ -120,6 +120,13 @@ _PROBE_TIMEOUTS: contextvars.ContextVar[list[str] | None] = contextvars.ContextV
 )
 
 
+#: Set only by :func:`nested_repo_exec_driver_reason`: its *run*, which every probe git uses.
+_ProbeRun = Callable[..., subprocess.CompletedProcess[bytes]] | None
+_PROBE_RUN: contextvars.ContextVar[_ProbeRun] = contextvars.ContextVar(
+    "update_governance_probe_run", default=None
+)
+
+
 #: Global/system driver keys that an in-tree ``.gitattributes`` can bind by name.
 _USER_DRIVER_KEY_RE = re.compile(
     r"^(?P<a>filter|diff)\.(?P<n>.*)\.(?:process|smudge|clean|textconv|command)$",
@@ -146,23 +153,11 @@ def _bound_driver_names(proj: str) -> set[tuple[str, str]] | None:
     names = [n for n in listing.split("\0") if n]
     if not names:
         return set()
-    git = _PROBE_GIT.get() or platform_compat.trusted_git_bin()
-    if git is None:
+    stdin = b"\0".join(os.fsencode(n) for n in names) + b"\0"
+    attrs = _git_probe(proj, "check-attr", "-z", "--stdin", "filter", "diff", stdin=stdin)
+    if attrs is None:
         return None
-    try:
-        done = subprocess.run(
-            [git, "check-attr", "-z", "--stdin", "filter", "diff"],
-            cwd=proj,
-            input=b"\0".join(os.fsencode(n) for n in names) + b"\0",
-            capture_output=True,
-            timeout=_GIT_TIMEOUT_SECS,
-            env=_PROBE_ENV.get() or git_command_env(),
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if done.returncode != 0:
-        return None
-    fields = utf8_stdout(done.stdout).split("\0")
+    fields = attrs.split("\0")
     bound: set[tuple[str, str]] = set()
     # `-z` output: `<path>\0<attr>\0<value>\0` per path and attribute.
     # Every reported value counts, `set` and the empty value included: git runs
@@ -204,11 +199,12 @@ def _git_probe(
     *args: str,
     decoder: Callable[[bytes | str | None], str] = utf8_stdout,
     env: dict[str, str] | None = None,
+    stdin: bytes | None = None,
 ) -> str | None:
     """As :func:`_git`, but ``None`` when git could not answer at all.
 
     *env* replaces :func:`git_command_env` for a read that must see exactly what
-    a given fetch will see (see :func:`resolve_remote_url`).
+    a given fetch will see (see :func:`resolve_remote_url`). *stdin* is git's input.
 
     Every git invocation in this module carries
     :func:`git_neutralizer_env`, so a repo-planted ``core.fsmonitor`` (or any
@@ -230,19 +226,21 @@ def _git_probe(
         # already treats as the unsafe direction — never fall back to a bare
         # `"git"`, which is the hazard itself.
         return None
+    run = _PROBE_RUN.get()
+    done: subprocess.CompletedProcess[Any]
     try:
         # Bytes mode, decoded by utf8_stdout: text mode's universal-newline
         # translation rewrites every ``\r`` in git's stdout, and the RAW-stdout
         # contract at the `--worktree` classification site below requires a
         # ``\r`` inside a ``rev-parse --absolute-git-dir`` answer to survive as
         # path content (see kiro_crew.git_worktree_scope).
-        done = subprocess.run(
-            [git, *args],
-            cwd=proj,
-            capture_output=True,
-            timeout=_GIT_TIMEOUT_SECS,
-            env=(_PROBE_ENV.get() or git_command_env()) if env is None else env,
-        )
+        options: dict[str, Any] = {} if stdin is None else {"input": stdin}
+        options.update(cwd=proj, capture_output=True, timeout=_GIT_TIMEOUT_SECS)
+        options["env"] = (_PROBE_ENV.get() or git_command_env()) if env is None else env
+        if run is None:
+            done = subprocess.run([git, *args], **options)
+        else:
+            done = run([git, *args], **options)
     except subprocess.TimeoutExpired:
         timeouts = _PROBE_TIMEOUTS.get()
         if timeouts is not None:
@@ -1009,14 +1007,13 @@ def _repo_exec_driver_reason(proj: str) -> str:
     return _driver_reason_of(keys, unreadable=_EXEC_CONFIG_UNREADABLE)
 
 
-def nested_repo_exec_driver_reason(proj: str, *, git: str = "") -> str:
+def nested_repo_exec_driver_reason(proj: str, *, git: str = "", run: _ProbeRun = None) -> str:
     """As :func:`repo_exec_driver_reason`, for the NESTED repositories under *proj* only.
 
-    For a caller that already vets *proj*'s own config another way (the
-    auto-improvement clone's unsafe-key probe and its ``.git/info/attributes``
-    pin) and needs only what that cannot reach: the config of an initialized
-    nested repo the index records as a gitlink, whose drivers the child git that
-    ``add``/``status``/``diff`` start there will run.
+    For a caller that pins its own repository's attributes and vets that
+    repository's config itself, and needs only what that cannot reach: the config
+    of an initialized nested repo the index records as a gitlink, whose drivers
+    the child git that ``add``/``status``/``diff`` start there will run.
 
     *git* is the binary the CALLER runs (default: the trusted git). The probe runs
     that same binary, which is what makes the next rule sound: a TOP-LEVEL index
@@ -1026,10 +1023,14 @@ def nested_repo_exec_driver_reason(proj: str, *, git: str = "") -> str:
     refuses (an unreadable or deleted nested config does not stop the child git,
     which still runs a global driver the nested attributes bind), as do a probe
     that timed out and a walk past its bounds.
+
+    *run* (``subprocess.run``-shaped) runs every probe git elsewhere, such as in
+    an OS sandbox. That breaks the premise above, so a top index refuses too.
     """
     # Read under the view the CALLER's git has: git_safety's host calls do not
     # isolate global config, so an include conditioned on it must be visible here.
     scopes_token = _PROBE_ALL_SCOPES.set(True)
+    run_token = _PROBE_RUN.set(run)
     timeouts: list[str] = []
     timeouts_token = _PROBE_TIMEOUTS.set(timeouts)
     try:
@@ -1049,13 +1050,14 @@ def nested_repo_exec_driver_reason(proj: str, *, git: str = "") -> str:
             except _NestedProbeIncomplete:
                 return _NESTED_REPO_INCOMPLETE
     finally:
+        _PROBE_RUN.reset(run_token)
         _PROBE_TIMEOUTS.reset(timeouts_token)
         _PROBE_ALL_SCOPES.reset(scopes_token)
     # A probe that timed out is not git failing to read the repo, which is the
     # only failure the caller's own git is sure to share; refuse rather than skip.
     if timeouts:
         return _NESTED_REPO_INCOMPLETE
-    return _driver_reason_of(keys, unreadable="")
+    return _driver_reason_of(keys, unreadable="" if run is None else _NESTED_REPO_INCOMPLETE)
 
 
 def _driver_reason_of(keys: list[str] | None, *, unreadable: str) -> str:
@@ -1228,11 +1230,14 @@ def _nested_repo_config_keys(
     # redirect puts the nested repos git will descend into somewhere else, and a
     # read-only caller does not refuse the redirect itself. `--full-name` makes
     # the listed paths relative to that root. utf8_path_stdout: the names are
-    # joined onto a path and lstat'ed, so raw bytes must survive.
+    # joined onto a path and lstat'ed, so raw bytes must survive. A *run* root this
+    # process cannot see would make every `lexists` below miss: that is unreadable.
     toplevel = _git_probe(proj, "rev-parse", "--show-toplevel", decoder=utf8_path_stdout)
     if toplevel is None or not toplevel.rstrip("\n"):
         return None
     root = toplevel[:-1] if toplevel.endswith("\n") else toplevel
+    if _PROBE_RUN.get() is not None and not os.path.isdir(root):
+        return None
     listing = _git_probe(proj, "ls-files", "-s", "-z", "--full-name", decoder=utf8_path_stdout)
     if listing is None:
         return None

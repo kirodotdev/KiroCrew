@@ -32,7 +32,9 @@ gate a :class:`StartableRequiredPick` that it returns as is, exactly as it does 
 
 At session start the KAS harness runs the last three checks on the session itself
 (:func:`check_session_engine`, :func:`check_session_spec`, :func:`check_sent_entry`),
-and tells ``native_batch`` to mount nothing on the session agent's entry.
+and tells ``native_batch`` to mount nothing on the session agent's entry. The claude
+client runs their Claude Code form (:func:`check_claude_session`) on the envelope it
+is about to send.
 """
 
 from __future__ import annotations
@@ -187,8 +189,9 @@ def app_agent_spec(app: str, agent: str) -> dict[str, Any] | None:
     return None
 
 
-def check_app_spec(app: str, agent: str) -> None:
-    """Step 3 on *app*'s materialized *agent*; an unreadable spec is not bounded. Blocking."""
+def check_app_spec(app: str, agent: str) -> dict[str, Any]:
+    """Step 3 on *app*'s materialized *agent*, which it returns; an unreadable spec is
+    not bounded. Blocking."""
     try:
         spec = app_agent_spec(app, agent)
     except Exception:  # noqa: BLE001 - a spec that cannot be read is not bounded
@@ -199,6 +202,7 @@ def check_app_spec(app: str, agent: str) -> None:
             SPEC_NOT_BOUNDED, f"the spec of agent {agent!r} could not be read", {"spec": "unread"}
         )
     check_session_spec(spec)
+    return spec
 
 
 # ── step 4 ──────────────────────────────────────────────────────────────
@@ -219,31 +223,72 @@ def route_for(backend: str) -> str:
     return ""
 
 
-def pre_spawn_version(route: str) -> str:
-    """The engine version *route* will run, when Crew knows it before spawn.
+def pre_spawn_version(route: str, backend: str = "") -> str:
+    """The engine version *backend* on *route* will run, when Crew knows it before spawn.
 
-    Only the bundle route: ``pinned_version()``, a ``KIROCREW_KAS_VERSION`` override
-    included. ``""`` (unknown) for every other route.
+    The KAS bundle route: ``pinned_version()``, a ``KIROCREW_KAS_VERSION`` override
+    included. Claude Code: the claude-agent-acp version its npm manifest names
+    (``claude_adapter_disk_version``, a file read, never a run of the adapter), ``""``
+    for a wrapper script or an override naming another file. ``""`` (unknown) for
+    every other route. Blocking.
     """
     from kiro_crew.agent_sdk import kas_bundle
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
     from kiro_crew.agent_sdk.harness_guarantees import ROUTE_BUNDLE
 
+    if backend == ACP_BACKEND_CLAUDE:
+        from kiro_crew.agent_sdk.drivers import acp as acp_driver
+
+        return acp_driver.claude_adapter_disk_version()
     if route != ROUTE_BUNDLE:
         return ""
     return kas_bundle.pinned_version()
 
 
-def version_qualifies(version: str, floor: tuple[int, int, int]) -> bool:
-    """Whether *version* reads at or above *floor*; unknown or unparsable does not."""
+def pre_spawn_engine_missing(backend: str) -> str:
+    """Why *backend*'s claimed engine build is missing before spawn, or ``""``.
+
+    Claude Code: a required run runs the Claude Code build the claude-agent-acp
+    adapter ships (``claude_required_run_build``), never the owner's ``claude``, so an
+    adapter installed without it (``npm i --omit=optional``, a wrapper script) does
+    not qualify. ``""`` for every other backend. Blocking (small file reads).
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+
+    if backend == ACP_BACKEND_CLAUDE:
+        from kiro_crew.agent_sdk.drivers import acp as acp_driver
+
+        if not acp_driver.claude_required_run_build():
+            return "the adapter ships no Claude Code build of its pinned SDK version"
+    return ""
+
+
+def version_qualifies(
+    version: str, floor: tuple[int, int, int], ceiling: tuple[int, int, int] | None = None
+) -> bool:
+    """Whether *version* reads at or above *floor* and below *ceiling* (when there is
+    one); unknown or unparsable does not."""
     from kiro_crew.mcp_hot_reload import parse_kiro_cli_version
 
     parsed = parse_kiro_cli_version(version) if isinstance(version, str) else None
-    return parsed is not None and parsed >= floor
+    if parsed is None or parsed < floor:
+        return False
+    return ceiling is None or parsed < ceiling
 
 
-def _claims_fail(backend: str, route: str, names: Iterable[str], version: str) -> str:
-    """Why (*backend*, *route*) does not hold every name at *version*, or ``""``."""
-    from kiro_crew.agent_sdk.harness_guarantees import HarnessGuarantee, guarantee_claim
+def _claims_fail(
+    backend: str, route: str, names: Iterable[str], version: str, spec: Any = None
+) -> str:
+    """Why (*backend*, *route*) does not hold every name at *version* for *spec*, or ``""``.
+
+    *spec* is read only for a claim's ``refuses_rows``; ``None`` skips that check
+    (the caller has no spec at hand). A spec it cannot read shows every limit.
+    """
+    from kiro_crew.agent_sdk.harness_guarantees import (
+        HarnessGuarantee,
+        claim_row_limits,
+        guarantee_claim,
+    )
 
     for name in names:
         claim = guarantee_claim(backend, route, HarnessGuarantee(name))
@@ -252,15 +297,24 @@ def _claims_fail(backend: str, route: str, names: Iterable[str], version: str) -
         if not version_qualifies(version, claim.min_version):
             floor = ".".join(str(p) for p in claim.min_version)
             return f"engine version {version or 'unknown'!r} is below the {name} floor {floor}"
+        if not version_qualifies(version, claim.min_version, claim.max_version):
+            ceiling = ".".join(str(p) for p in claim.max_version or ())
+            return f"engine version {version!r} is at or above the {name} ceiling {ceiling}"
+        if spec is not None:
+            shown = claim_row_limits(spec, claim.refuses_rows)
+            if shown:
+                return f"the spec shows {', '.join(shown)}, which this harness does not bound"
     return ""
 
 
 def qualifying(
-    names: tuple[str, ...], backends: Iterable[str]
+    names: tuple[str, ...], backends: Iterable[str], spec: Any = None
 ) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
     """Step 4 over *backends*: ``({backend: (route, version)}, {backend: why not})``.
 
-    Blocking: reads the 30-second ``probe_backend`` cache and ``kas_route``.
+    *spec* is the app agent's materialized spec, for a claim's ``refuses_rows``.
+    Blocking: reads the 30-second ``probe_backend`` cache, ``kas_route`` and the
+    claude adapter's manifest.
     """
     from kiro_crew.agent_sdk.backend_install import probe_backend, startable_now
 
@@ -276,8 +330,10 @@ def qualifying(
             )
             continue
         route = route_for(backend)
-        version = pre_spawn_version(route)
-        why = _claims_fail(backend, route, names, version)
+        version = pre_spawn_version(route, backend)
+        why = _claims_fail(backend, route, names, version, spec) or pre_spawn_engine_missing(
+            backend
+        )
         if why:
             reasons[backend] = why
             continue
@@ -301,7 +357,7 @@ def _crew_pin_backend(config: Any, session_key: str) -> str | None:
 
 
 def _candidates(
-    names: tuple[str, ...], backends: Iterable[str], config: Any, session_key: str
+    names: tuple[str, ...], backends: Iterable[str], config: Any, session_key: str, spec: Any
 ) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
     """Steps 4-5 over *backends*; raises :data:`NO_ENFORCING_HARNESS` when none is left."""
     backends = list(backends)
@@ -312,7 +368,7 @@ def _candidates(
             {b: f"the Bot's harness pin names {pinned!r}" for b in backends if b != pinned}
         )
         backends = [pinned]
-    ok, why = qualifying(names, backends)
+    ok, why = qualifying(names, backends, spec)
     reasons.update(why)
     if not ok:
         raise RequiredHarnessUnavailable(
@@ -369,9 +425,9 @@ def plan_required_run(
 
     names = requirement_names(require)
     check_granted(app, names)
-    check_app_spec(app, agent)
+    spec = check_app_spec(app, agent)
     cfg = _load_config(config)
-    ok, reasons = _candidates(names, sorted(selectable_backends()), cfg, session_key)
+    ok, reasons = _candidates(names, sorted(selectable_backends()), cfg, session_key, spec)
     preferred = str(getattr(getattr(cfg, "agent", None), "acp_backend", "") or "")
     backend = pick_required_backend(frozenset(ok), preferred)
     if backend is None:  # unreachable: ``ok`` is not empty
@@ -401,7 +457,7 @@ def required_backend_pick(
 
     names = requirement_names(require)
     check_granted(app, names)
-    check_app_spec(app, agent)
+    spec = check_app_spec(app, agent)
     if backend not in selectable_backends():
         raise RequiredHarnessUnavailable(
             NO_ENFORCING_HARNESS,
@@ -409,7 +465,7 @@ def required_backend_pick(
             {backend: "not selectable"},
         )
     cfg = _load_config(config)
-    ok, reasons = _candidates(names, [backend], cfg, session_key)
+    ok, reasons = _candidates(names, [backend], cfg, session_key, spec)
     _refuse_lts(backend, reasons)
     route, version = ok[backend]
     return StartableRequiredPick(backend, route, names, version, reasons, app, agent, session_key)
@@ -534,6 +590,90 @@ def check_sent_entry(batch: Any, agent: str, projected: Any) -> None:
             SPEC_NOT_BOUNDED,
             "the session agent's entry holds tools outside its projected list",
             {str(t): "outside the projected set" for t in extra},
+        )
+
+
+def _claude_granted_servers(spec: Any) -> set[str]:
+    """The MCP servers *spec*'s ``tools`` rows grant (``@server``, ``@server/<tool>``)."""
+    from kiro_crew.agent_sdk.harness_guarantees import ENGINE_TAG_NAMES
+
+    rows = spec.get("tools") if isinstance(spec, Mapping) else None
+    granted: set[str] = set()
+    for row in rows if isinstance(rows, list) else ():
+        if isinstance(row, str) and row.startswith("@"):
+            name = row[1:].partition("/")[0]
+            if name and name not in ENGINE_TAG_NAMES:
+                granted.add(name)
+    return granted
+
+
+def check_claude_session(
+    pick: StartableRequiredPick,
+    *,
+    agent_version: str,
+    options: Mapping[str, Any],
+    mcp_server_names: Iterable[str],
+    spec: Any,
+    claude_code: str = "",
+) -> None:
+    """The session-start checks on Claude Code, before ``session/new`` or ``session/load``.
+
+    *agent_version* is the claude-agent-acp version the handshake reported (the
+    launch's read before one); *options* the ``_meta.claudeCode.options`` the
+    envelope carries; *mcp_server_names* the names on its ``mcpServers`` array; *spec*
+    the spec the client projected the session from; *claude_code* the Claude Code
+    build the launch named for the adapter process (the adapter's own build, which
+    ``ClaudeLaunch`` pins for a required run). Raises
+    :class:`RequiredHarnessUnavailable`:
+
+    * :data:`NO_ENFORCING_HARNESS` when the version is outside the claim's range or
+      unknown, the spec shows a shape the claim refuses (``refuses_rows``), or no
+      launch pinned the adapter's own Claude Code build for the process (the
+      ``tools`` and ``strictMcpConfig`` limits are Claude Code's, and only that build
+      was captured);
+    * :data:`SPEC_NOT_BOUNDED` when the spec breaks a ``spec_not_bounded`` rule or
+      cannot be read, or the envelope is wider than the spec: ``strictMcpConfig`` is
+      not ``True`` (Claude Code would add the user's, the project's and plugins'
+      servers), ``tools`` is not a list of the built-ins the spec keeps
+      (``claude_agent_builtin_tools``; a narrower list passes), or the array names a
+      server no ``tools`` row grants.
+    """
+    from kiro_crew.agent_sdk.claude_worker_tools import claude_agent_builtin_tools
+    from kiro_crew.agent_sdk.harness_guarantees import ROUTE_DEFAULT
+
+    if not isinstance(spec, Mapping):
+        raise RequiredHarnessUnavailable(
+            SPEC_NOT_BOUNDED, "the session's spec could not be read", {"spec": "unread"}
+        )
+    why = _claims_fail(pick.backend, ROUTE_DEFAULT, pick.require, agent_version, spec)
+    if why:
+        raise RequiredHarnessUnavailable(
+            NO_ENFORCING_HARNESS, "the session's adapter holds no required claim", {"default": why}
+        )
+    if not claude_code:
+        raise RequiredHarnessUnavailable(
+            NO_ENFORCING_HARNESS,
+            "the session's Claude Code is not the adapter's own build",
+            {"default": "no pinned Claude Code build"},
+        )
+    check_session_spec(spec)
+    outside: dict[str, str] = {}
+    if options.get("strictMcpConfig") is not True:
+        outside["strictMcpConfig"] = "not set: the harness's own MCP config would load"
+    tools = spec.get("tools")
+    kept = () if tools == [] else claude_agent_builtin_tools(tools)
+    sent = options.get("tools")
+    if not isinstance(sent, list) or kept is None:
+        outside["tools"] = "the envelope does not limit the built-ins"
+    else:
+        outside.update({f"tools:{t}": "outside the projected set" for t in sent if t not in kept})
+    granted = _claude_granted_servers(spec)
+    outside.update(
+        {f"server:{n}": "not granted by a tools row" for n in mcp_server_names if n not in granted}
+    )
+    if outside:
+        raise RequiredHarnessUnavailable(
+            SPEC_NOT_BOUNDED, "the session's envelope is wider than its spec", outside
         )
 
 
@@ -672,6 +812,7 @@ __all__ = [
     "audit_started",
     "can_require",
     "check_app_spec",
+    "check_claude_session",
     "check_granted",
     "check_sent_entry",
     "check_session_engine",
@@ -680,6 +821,7 @@ __all__ = [
     "forget_session_pick",
     "note_session_pick",
     "plan_required_run",
+    "pre_spawn_engine_missing",
     "pre_spawn_version",
     "qualifying",
     "recheck_replayed_pick",

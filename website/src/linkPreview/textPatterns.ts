@@ -30,6 +30,7 @@
 import textPatternWorkerUrl from './textPatternWorker.ts?worker&url'
 import { workerUrlWithBuildKey } from '../utils/workerCacheKey'
 import { MAX_SCAN_SUBJECT, type FromWorker, type ScanHit, type ScanPattern, type ToWorker } from './textPatternScan'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Mirrors `MAX_LINK_PREVIEW_TEXT_PATTERNS` / `_LEN` in `apps/manifest_contributes.py`. */
 export const MAX_TEXT_PATTERNS = 16
@@ -334,9 +335,11 @@ export function setTextPatternWorkerFactoryForTest(factory?: WorkerFactory): voi
   makeWorker = factory ?? defaultWorker
 }
 
-/** Test-only. */
-export function resetTextPatternsForTest(): void {
+/** Test seam: the state at load. Storage is kept, so an app's saved off list is
+ *  read again; the generation and batch numbers only move forward, as on every change. */
+export function __resetTextPatternsForTests(): void {
   stopWorker()
+  makeWorker = defaultWorker
   declared = []
   active = []
   appliedKey = ''
@@ -348,6 +351,13 @@ export function resetTextPatternsForTest(): void {
   overrunLogged = false
   workerUnavailable = false
   reportedOff.clear()
+  generation += 1
+}
+registerModuleStateReset(__resetTextPatternsForTests)
+
+/** Test-only: the state at load, with every app's saved off list removed from storage. */
+export function resetTextPatternsForTest(): void {
+  __resetTextPatternsForTests()
   try {
     for (let i = window.localStorage.length - 1; i >= 0; i--) {
       const k = window.localStorage.key(i)
@@ -356,5 +366,4 @@ export function resetTextPatternsForTest(): void {
   } catch {
     // no storage in this environment
   }
-  generation += 1
 }

@@ -9,14 +9,15 @@ Each function here whose first parameter is ``self`` is an ``AcpProvider`` metho
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_client``, ``_cloud_governance_scope``,
+Instance fields written: ``_client``,
 ``_defer_replay_sid_promotion``, ``_history_replay_needed``, ``_resume_refused_sid``,
-``_shared_scratch``, ``kas_memory_mode``, ``kas_memory_new_mode``, ``startup_notice``.
+``_shared_scratch``, ``kas_memory_mode``.
 
 Instance fields read: ``_accepts_elicitation``, ``_child_fidelity_aware``, ``_crew_agent``,
 ``background_qos``,
 ``_harness_pin``, ``_keepalive_routed``, ``_on_gate_acquired``, ``_on_gate_queued``,
-``_tool_search``, ``focus_resume``, ``member_context``, ``memory_mode``, ``owning_app``,
+``_tool_search``, ``focus_resume``, ``kas_memory_new_mode``, ``member_context``, ``memory_mode``,
+``owning_app``,
 ``start_priority``.
 """
 
@@ -243,30 +244,6 @@ def _launch_agent(provider: AcpProvider) -> str:
     """
     launch = getattr(provider, "app_launch_agent", "")
     return launch if isinstance(launch, str) and launch and provider.is_kiro_backend else ""
-
-
-#: Strong references to the end-watchers of cloud runtimes: asyncio keeps weak ones.
-_CLOUD_END_WATCHERS: set[asyncio.Future[Any]] = set()
-
-
-def _forget_cloud_placement_when_ended(session_key: str, runtime: Any) -> None:
-    """Forget a cloud runtime's placement entry once it ends.
-
-    A Coder runtime's entry goes with its workspace relay
-    (``close_relay_when_ended``); a cloud session has no relay, so this is the
-    same end-watch without one, keeping the bounded table to live runtimes.
-    """
-    from kiro_crew.coder.remote_worker import _RUNTIME_END_POLL_SECONDS
-    from kiro_crew.session_environment import forget_remote_workspace
-
-    async def watch() -> None:
-        while runtime.is_alive():
-            await asyncio.sleep(_RUNTIME_END_POLL_SECONDS)
-        forget_remote_workspace(session_key, owner=runtime)
-
-    task = asyncio.ensure_future(watch())
-    _CLOUD_END_WATCHERS.add(task)
-    task.add_done_callback(_CLOUD_END_WATCHERS.discard)
 
 
 def _choices_file_may_exist(session_key: str | None = None) -> bool:
@@ -844,7 +821,7 @@ async def _start_kiro_runtime_impl(
     # layer for this start (rule: ``kiro_crew.start_priority``).
     start_priority = self.start_priority
     # Persisted choices, including inherited subagent choices, outlive configuration.
-    from kiro_crew.coder.session_launch import PreparedCloudSession, prepare_for_session
+    from kiro_crew.coder.session_launch import prepare_for_session
     from kiro_crew.config import live
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.session_environment import report_start_stage, session_environments_enabled
@@ -859,8 +836,6 @@ async def _start_kiro_runtime_impl(
     remote = (
         await prepare_for_session(
             session_key,
-            agent=governed_agent,
-            app=getattr(self, "owning_app", "") or "",
             before_compute=runtime.check_remote_workspace_supported,
         )
         if session_environments_enabled()
@@ -870,32 +845,16 @@ async def _start_kiro_runtime_impl(
                 or section.profiles
                 or getattr(section, "sprites_profiles", None)
                 or getattr(section, "boxd_profiles", None)
-                or getattr(section, "kiro_cloud_profiles", None)
             )
             or await asyncio.to_thread(_choices_file_may_exist, session_key)
         )
         else None
     )
-    if isinstance(remote, PreparedCloudSession):
-        # The cloud relay does not carry native memory policy; this preview is local.
-        self.kas_memory_mode = ""
-        self.kas_memory_new_mode = ""
-    if isinstance(remote, PreparedCloudSession) and self.memory_mode != "persistent":
-        # Before any sandbox exists: a private chat never reopens its session, so
-        # each start would mint a new sandbox and strand the last one's files.
-        from kiro_crew.coder.session_launch import PRIVATE_CHAT_CLOUD_REFUSAL
-        from kiro_crew.session_environment import SessionEnvironmentUnavailable
-
-        raise SessionEnvironmentUnavailable(PRIVATE_CHAT_CLOUD_REFUSAL)
 
     async def attach_remote_workspace(target: AcpRuntime) -> None:
         from kiro_crew.connected_computers.launch import ConnectedComputerLaunch
 
-        if (
-            remote is not None
-            and not isinstance(remote, PreparedCloudSession)
-            and isinstance(remote.launch, ConnectedComputerLaunch)
-        ):
+        if remote is not None and isinstance(remote.launch, ConnectedComputerLaunch):
             try:
                 await attach_workspace(target)
             except BaseException:
@@ -907,12 +866,6 @@ async def _start_kiro_runtime_impl(
             await attach_workspace(target)
 
     async def attach_workspace(target: AcpRuntime) -> None:
-        if isinstance(remote, PreparedCloudSession):
-            # Kiro Cloud Sessions: KAS places the session in a cloud sandbox at
-            # session/new. No workspace server and no git proxy.
-            target.set_cloud_sandbox(remote.repositories)
-            report_start_stage(session_key, "starting_agent")
-            return
         # A fresh guest worker per runtime: the bridge spends its one-use secret.
         assert remote is not None
         target.check_remote_workspace_supported()
@@ -960,18 +913,8 @@ async def _start_kiro_runtime_impl(
     if remote is not None:
         await attach_remote_workspace(runtime)
         # Per-message context names the guest directory, not the gateway project.
-        remember_remote_workspace(
-            session_key,
-            remote.profile_name,
-            # Empty for a cloud sandbox: Kiro Crew never sees its directory.
-            "" if isinstance(remote, PreparedCloudSession) else remote.workdir,
-            owner=runtime,
-        )
-        if (
-            not isinstance(remote, PreparedCloudSession)
-            and remote.created
-            and getattr(self._client, "_resume_session_id", None)
-        ):
+        remember_remote_workspace(session_key, remote.profile_name, remote.workdir, owner=runtime)
+        if remote.created and getattr(self._client, "_resume_session_id", None):
             # A conversation that already ran got a new, empty workspace.
             from kiro_crew.session_environment import mark_workspace_recreated
 
@@ -1117,16 +1060,13 @@ async def _start_kiro_runtime_impl(
         # subprocess launch + ACP `initialize` handshake
         phases["spawn_init"] = (time.monotonic() - _t_spawn) * 1000.0
         turn_timing.phase("spawn_init", phases["spawn_init"])
-        if remote is not None and not isinstance(remote, PreparedCloudSession):
+        if remote is not None:
             # Closed once this runtime ends (at once if the spawn failed); its
             # placement entry goes with it, so the bounded table holds live ones.
-            # A cloud session has no workspace relay.
             remote.launch.close_relay_when_ended(
                 runtime.is_alive,
                 functools.partial(forget_remote_workspace, session_key, owner=runtime),
             )
-        elif isinstance(remote, PreparedCloudSession) and session_key:
-            _forget_cloud_placement_when_ended(session_key, runtime)
 
     # Until the AcpSessionProvider is assigned to self._client, NOTHING owns the
     # spawned process, so every failure below kills the runtime before re-raising
@@ -1174,14 +1114,6 @@ async def _start_kiro_runtime_impl(
                 # crash, OOM, drain timeout) — it never depends on the dead
                 # holder cooperating.
                 _t_load = time.monotonic()
-                # A cloud reopen holds the approvals KAS replays during the load
-                # until the handle is registered. Only the cloud start takes this
-                # step; every other resume calls the unchanged load (H13).
-                cloud_hold = (
-                    runtime.hold_cloud_resume(resume_sid)
-                    if isinstance(remote, PreparedCloudSession)
-                    else None
-                )
                 try:
                     # Off the loop where a key can exist; every other host stops at the
                     # membership read, as on create (H13).
@@ -1207,8 +1139,6 @@ async def _start_kiro_runtime_impl(
                         phases=phases,
                     )
                 finally:
-                    if cloud_hold is not None:
-                        cloud_hold.settle(handle)
                     phases["session_load"] = (time.monotonic() - _t_load) * 1000.0
                     turn_timing.phase("session_load", phases["session_load"])
                 resumed = handle is not None
@@ -1282,10 +1212,7 @@ async def _start_kiro_runtime_impl(
                 if remote is not None:
                     await attach_remote_workspace(runtime)
                     remember_remote_workspace(
-                        session_key,
-                        remote.profile_name,
-                        "" if isinstance(remote, PreparedCloudSession) else remote.workdir,
-                        owner=runtime,
+                        session_key, remote.profile_name, remote.workdir, owner=runtime
                     )
                 try:
                     await runtime.spawn(
@@ -1321,13 +1248,11 @@ async def _start_kiro_runtime_impl(
                         _name_credential_mask(runtime, exc)
                     raise
                 finally:
-                    if remote is not None and not isinstance(remote, PreparedCloudSession):
+                    if remote is not None:
                         remote.launch.close_relay_when_ended(
                             runtime.is_alive,
                             functools.partial(forget_remote_workspace, session_key, owner=runtime),
                         )
-                    elif isinstance(remote, PreparedCloudSession) and session_key:
-                        _forget_cloud_placement_when_ended(session_key, runtime)
             try:
                 # Read off the loop only on a backend that can mount session control (a
                 # Bot worker's answer reads its Bot's record); every other host reaches
@@ -1402,48 +1327,6 @@ async def _start_kiro_runtime_impl(
                 # that would understate the phase's real distribution.
                 phases["session_new"] = (time.monotonic() - _t_sess) * 1000.0
                 turn_timing.phase("session_new", phases["session_new"])
-        # The cloud session id this chat's row held before this start, when this
-        # start replaced it with a new one (a new sandbox, without its files).
-        replaced_cloud_session = ""
-        if isinstance(remote, PreparedCloudSession) and session_key:
-            # Kiro's cloud now holds this session, so its environment is
-            # fixed from here on (the dashboard's choice lock reads this).
-            from kiro_crew.coder.session_launch import record_cloud_session
-
-            try:
-                previous = await record_cloud_session(
-                    session_key, handle.session_id, profile_id=remote.profile_id
-                )
-                if previous and previous != handle.session_id:
-                    # Edit & Resend, a reset and compaction drop the resume id,
-                    # and a failed reopen falls back: each starts a new sandbox.
-                    replaced_cloud_session = previous
-            except BaseException:
-                if _early_pin.task is not None:
-                    _early_pin.task.cancel()
-                try:
-                    if not resumed:
-                        # A sandbox this start created and could not record would be
-                        # left in Kiro's cloud with nothing pointing at it. It holds
-                        # no conversation yet, so it is deleted (bounded, best
-                        # effort) before the start fails. A reopened session is kept.
-                        # Shielded so a second cancel cannot skip the delete, and
-                        # waited for, so the failed start does not stop the runtime
-                        # under it.
-                        cleanup = asyncio.ensure_future(
-                            runtime.terminate_session(handle.session_id, delete_cloud_session=True)
-                        )
-                        try:
-                            await asyncio.shield(cleanup)
-                        except asyncio.CancelledError:
-                            await asyncio.wait({cleanup})
-                            raise
-                finally:
-                    await drop_early_pin(_early_pin)
-                raise
-
-        # Record a cloud session before this wait so a cancellation cannot leave
-        # its sandbox both unrecorded and undeleted.
         _sent_early, _early_pin_ms = await finish_early_pin(_early_pin)
 
         # kiro-cli starts an unpinned chat on its cli.json chat.defaultModel,
@@ -1530,35 +1413,6 @@ async def _start_kiro_runtime_impl(
         if getattr(self, "_keepalive_routed", False) is True:
             provider.mark_keepalive_routed()
         self._client = provider  # type: ignore[assignment]
-        # What each later turn re-checks Kiro Cloud governance against (acp_turns.
-        # _readmit_cloud_session): the same session, agent and app as this start.
-        self._cloud_governance_scope = (
-            (session_key, governed_agent, getattr(self, "owning_app", "") or "")
-            if isinstance(remote, PreparedCloudSession) and session_key
-            else None
-        )
-        if (
-            isinstance(remote, PreparedCloudSession)
-            and meta.get("resume_outcome") == "fallback_replay"
-        ):
-            self.startup_notice = (
-                "cloud_session_replayed",
-                "Couldn't reopen the cloud session, so a new cloud session started "
-                "with this conversation carried over. Files and changes from the "
-                "earlier session aren't in it. The earlier session wasn't deleted "
-                "and is still listed in Kiro Web (app.kiro.dev).",
-            )
-            logger.warning(self.startup_notice[1])
-        elif replaced_cloud_session:
-            # No reopen was attempted (the resume id was dropped), but the chat
-            # still had a sandbox: say it moved, and that nothing was deleted.
-            self.startup_notice = (
-                "cloud_session_replaced",
-                "This chat now runs on a new Kiro Cloud Sessions sandbox. Files and changes "
-                "from the earlier sandbox aren't in it. The earlier sandbox wasn't "
-                "deleted and is still listed in Kiro Web (app.kiro.dev).",
-            )
-            logger.warning(self.startup_notice[1])
         # The tree this session ACTUALLY has, read off the live process:
         # the runtime drops an inherited window that was swept and falls
         # back to its own directory, so the value handed in at

@@ -38,6 +38,7 @@
 import { isEmbeddedPane } from './embedded'
 import { parseLoopbackOriginPort } from './tunnelOrigin'
 import { isRelayParentOrigin } from './hostRelay'
+import { registerModuleStateReset } from './moduleStateReset'
 
 export const PANE_CLIPBOARD_IMAGE_TYPE = 'mc-clipboard-image'
 export const PANE_CLIPBOARD_RESULT_TYPE = 'mc-clipboard-image-result'
@@ -85,6 +86,12 @@ export function clipboardWriteBlockedByPolicy(): boolean {
 
 let relayHostOrigin: string | null = null
 let requestSeq = 0
+
+/** Test seam: no relay host noted, as at load. `requestSeq` only moves forward, so a late reply never matches a new request. */
+export function __resetPaneClipboardRelayForTests(): void {
+  relayHostOrigin = null
+}
+registerModuleStateReset(__resetPaneClipboardRelayForTests)
 
 /**
  * Record whether the host that just sent this pane its model performs image

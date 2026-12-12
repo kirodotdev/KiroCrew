@@ -20,6 +20,13 @@ and capture work, and all audit happen here. That split is not stylistic:
 
 1. the keystone primary enable (a refusal that can only deny, and the cheapest —
    a disabled feature must not even enumerate the operator's windows);
+1b. the backend's desktop-session refusal (``ComputerUseBackend.session_refusal``):
+   the native Windows driver, in a session with no desktop (Session 0, or a session
+   id it cannot read), refuses every tool but ``computer_end_turn`` here, before
+   step 2 lists a single window. A backend that keeps the default ``None`` (the
+   native Linux driver, the upstream driver) refuses a session it cannot drive inside
+   its own calls, before it lists a window. After step 1, so the disabled refusal
+   still wins;
 2. OS identity resolution — the on-screen window list ONLY. The audit record's
    ``app_bundle_id`` / ``app_display_name`` MUST be what the driver resolved, never
    the agent's ``app`` argument, so this precedes step 5. No accessibility tree is
@@ -49,6 +56,10 @@ and capture work, and all audit happen here. That split is not stylistic:
    un-launch anything, and calling only the floor exempted the operator's own
    ``extra_denied_apps`` / ``allowed_apps`` from the only verb that starts programs;
 6. the deferred snapshot-freshness refusal (TTL / missing state);
+6b. a coordinate ``auto`` click resolved, on a backend that names
+   ``point_click_roles``, to the control its live hit test finds on top at the point,
+   confirmed against the cached snapshot by role, title and frame (:mod:`point_click`),
+   or refused;
 7. fingerprint drift verification against a fresh walk;
 8. the input-target policy (secure-field refusal + the sensitive-text scan);
 9. the driver call;
@@ -101,9 +112,21 @@ import time
 from dataclasses import replace
 from typing import Any, Mapping, Sequence
 
-from kiro_crew.computer_use import enable_state, gate, keymap, overlay, policy, render, service
+from kiro_crew.computer_use import (
+    app_identity,
+    display_awake,
+    enable_state,
+    gate,
+    keymap,
+    overlay,
+    point_click,
+    policy,
+    render,
+    service,
+)
 from kiro_crew.computer_use.dispatch_pool import run_dispatch
 from kiro_crew.computer_use.types import (
+    ANCHOR_LAUNCH_TARGET,
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
     CLICK_METHOD_AUTO,
@@ -455,6 +478,23 @@ def _dispatch(
             REFUSAL_DISABLED, session_key=session_key, agent=agent, tool_name=tool_name
         )
     cfg = enable_state.load_policy_config(state)
+    # One identity check for every ``check_app`` this call makes, so a program file is
+    # judged once per call and never from an earlier call's answer.
+    verify_anchor = svc.anchor_verifier()
+    keep_screen_awake = enable_state.keep_screen_awake(
+        state, audit_tool="computer_use_keep_screen_awake"
+    )
+
+    # (1b) DESKTOP SESSION: the backend's own answer to "is there a desktop here at
+    #      all" (Windows Session 0, or a session id it cannot read), asked of every
+    #      backend before step (2) lists a single window. The answer is final prose
+    #      the backend wrote. ``computer_end_turn`` reaches no desktop, so it runs.
+    if tool_name != TOOL_END_TURN:
+        session_refusal = svc.session_refusal()
+        if session_refusal is not None:
+            return _static_refusal(
+                session_refusal, session_key=session_key, agent=agent, tool_name=tool_name
+            )
 
     # (2) OS IDENTITY RESOLUTION — window list only, no tree walk, no pixels.
     target: "AppRef | None" = None
@@ -553,7 +593,7 @@ def _dispatch(
     #     reported as such, and independently of it so the floor holds on an
     #     ungoverned host (where ``resolve(None, None, ...)`` permits everything).
     if target is not None:
-        refusal = policy.check_app(target, cfg)
+        refusal = policy.check_app(target, cfg, verify_anchor=verify_anchor)
         if refusal:
             # Through ``_refusal``, not raw: this sentence names the RESOLVED
             # bundle id / display name, which is desktop-derived text like any
@@ -579,7 +619,20 @@ def _dispatch(
             agent=agent,
             app_label="" if target is None else target.label,
         )
-    return _run(tool_name, clean, svc, target, rec, cfg, session_key, agent, app, request)
+    return _run(
+        tool_name,
+        clean,
+        svc,
+        target,
+        rec,
+        cfg,
+        session_key,
+        agent,
+        app,
+        request,
+        verify_anchor,
+        keep_screen_awake=keep_screen_awake,
+    )
 
 
 def _run(
@@ -593,13 +646,21 @@ def _run(
     agent: str,
     app: str,
     request: "ClickRequest | DragRequest | None" = None,
+    verify_anchor: "app_identity.AnchorVerifier | None" = None,
+    *,
+    keep_screen_awake: bool = False,
 ) -> str:
     """Execute an authorized tool. Never reached before the gate has said yes."""
     if tool_name == TOOL_END_TURN:
         # Scoped to the calling session: a model ending ITS turn must not drop
         # another surface's live element indices.
         svc.end_turn(session_key=session_key)
+        display_awake.get_shared().release(session_key)
         return END_TURN_TEXT.format(tool=TOOL_GET_STATE)
+
+    if keep_screen_awake:
+        # The owner asked for the screen to stay on while the agent drives it.
+        display_awake.get_shared().hold(session_key)
 
     if tool_name == TOOL_LAUNCH_APP:
         # (5) THE FULL TARGET POLICY, before the process is created — ``policy.check_app``
@@ -630,15 +691,15 @@ def _run(
         # ``backend.run_launch``. This early check is kept as well: it refuses the
         # obvious case without touching the catalog at all.
         requested = str(clean.get(ARG_APP) or "")
-        refusal = policy.check_app(_launch_probe(requested), cfg)
+        refusal = policy.check_app(_launch_probe(requested), cfg, verify_anchor=verify_anchor)
         if refusal:
             return _refusal(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
         text, launched = svc.launch_app(
             requested,
-            permit=lambda who: _launch_refusal(who, cfg),
-            refuse_launched=lambda ref: policy.check_app(ref, cfg),
+            permit=lambda who: _launch_refusal(who, cfg, verify_anchor=verify_anchor),
+            refuse_launched=lambda ref: policy.check_app(ref, cfg, verify_anchor=verify_anchor),
         )
         if launched is None:
             # The process started but has no window yet, so there is nothing to
@@ -682,7 +743,7 @@ def _run(
         visible = tuple(
             ref
             for ref in svc.list_apps()
-            if policy.check_app(ref, cfg) is None
+            if policy.check_app(ref, cfg, verify_anchor=verify_anchor) is None
             and gate.app_is_disclosable(
                 bundle_id=ref.bundle_id,
                 display_name=ref.name,
@@ -731,6 +792,15 @@ def _run(
     # frame a policy might forbid — then discarding it — would be both slower and
     # a needless brush with the ceiling. A model that needs to see the result
     # calls ``computer_get_state``.
+    if tool_name == TOOL_CLICK and isinstance(request, ClickRequest):
+        # A coordinate ``auto`` click on a backend that names point-click roles presses
+        # the control its hit test finds on top at the point, once the cached snapshot
+        # confirms it, or refuses (``point_click``). Before the drift check, so it
+        # verifies the matched element, and before the budget read below, which drops an
+        # expired snapshot unreported.
+        picked = point_click.resolve(svc, target, request, session_key=session_key)
+        if picked is not None:
+            rec, request = picked
     # Inherit the TREE BUDGET the cached snapshot was walked at, because a mutating
     # tool takes no budget arguments of its own and the config default would silently
     # shrink the tree: a model shown element 1400 under ``max_tree_nodes=2001`` would
@@ -1045,20 +1115,28 @@ def _launch_probe(name: str) -> AppRef:
     string and again for each RESOLVED identity, and those have to describe the target
     identically. If they diverged, a rule could fire on one and not the other, which is
     exactly the prefix-alias bypass the second check exists to close.
+
+    Anchored as a launch target, so an allowed-apps match on the name also asks the
+    driver, exactly as :meth:`LaunchIdentity.as_app_ref` does for the resolved names.
     """
-    return AppRef(name=name, pid=0, bundle_id=name, window_title=name)
+    return AppRef(name=name, pid=0, bundle_id=name, window_title=name, anchor=ANCHOR_LAUNCH_TARGET)
 
 
-def _launch_refusal(who: LaunchIdentity, cfg: PolicyConfig) -> str | None:
+def _launch_refusal(
+    who: LaunchIdentity,
+    cfg: PolicyConfig,
+    *,
+    verify_anchor: "app_identity.AnchorVerifier | None",
+) -> str | None:
     """Refuse a RESOLVED launch target, or ``None`` to allow it.
 
     Handed to the driver as ``permit`` so it runs where the resolved identity is known
     and before any process exists. The reason it takes a :class:`LaunchIdentity` rather
     than a name is that the resolution produces two spellings and the policy must see
     both — see :meth:`LaunchIdentity.as_app_ref`, which puts each in the field
-    ``check_app`` reads it from.
+    ``check_app`` reads it from. *verify_anchor* is the dispatch's identity check.
     """
-    return policy.check_app(who.as_app_ref(), cfg)
+    return policy.check_app(who.as_app_ref(), cfg, verify_anchor=verify_anchor)
 
 
 def _refusal(
@@ -1396,7 +1474,9 @@ def _static_refusal(detail: str, *, session_key: str, agent: str, tool_name: str
     sentences about the CALLER'S OWN request — an unregistered tool name, the feature
     being disabled, a missing ``element_index``, a coordinate form under a targets
     ceiling, a malformed pointer request, a governance denial — so shaping them would
-    be pointless work on a string that contains nothing to shape.
+    be pointless work on a string that contains nothing to shape. The backend's
+    desktop-session refusal is the one about the host rather than the request, and it
+    carries no desktop text either: it is final prose the backend wrote.
 
     What they DID share with ``_refusal`` and were missing is the audit: six sites
     returned ``f"{ERROR_PREFIX}{…}"`` inline, so

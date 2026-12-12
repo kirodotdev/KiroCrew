@@ -750,6 +750,9 @@ class TestShadowMode:
 
         assert KiroCrewConfig.load().memory.inject_lessons_per_turn == mode
 
+    # The two modes' builds compare byte for byte, so the [RESOURCES] advisory
+    # must read one host reading for all of them.
+    @pytest.mark.usefixtures("ample_host_resources")
     def test_the_message_is_byte_identical_to_off(self, store, tmp_path, home) -> None:
         messages = (
             "flywheel telemetry canary",

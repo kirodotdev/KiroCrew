@@ -155,7 +155,7 @@ def test_flag_the_picker_offers_no_computer_and_reads_nothing_while_off(switch, 
     assert _connected_computer_choices(SimpleNamespace()) == []
 
 
-@pytest.mark.parametrize("provider", ["coder", "sprites", "boxd", "kiro_cloud"])
+@pytest.mark.parametrize("provider", ["coder", "sprites", "boxd"])
 def test_flag_the_picker_offers_active_untaken_computers_once_on(switch, monkeypatch, provider):
     from kiro_crew.dashboard.handlers.session_environments import _connected_computer_choices
 

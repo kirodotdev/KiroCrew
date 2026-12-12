@@ -6,7 +6,7 @@ import { AllTabsMenu } from '../../components/AllTabsMenu'
 import { useSidePanelTabNav } from './SidePanelTabNav'
 import { iconForKind } from './SidePanelTabIcons'
 import { Reorder } from 'framer-motion'
-import { Plus, MoreHorizontal, Globe, PanelRight, PanelBottom } from 'lucide-react'
+import { Plus, MoreHorizontal, Globe, Layers, PanelRight, PanelBottom } from 'lucide-react'
 import { SidePanelDockHost, SidePanelGlyph } from '../../components/SidePanelGlyph'
 import ActivityViewer from './ActivityViewer'
 // Loaded with its tab, not the shell: the panel (attention cards, tile lists,
@@ -73,6 +73,7 @@ import type { ArtifactPanelHandle } from '../../components/ArtifactPanel'
 import { AppPanelTabBody, AppPanelTabsErrorNotice, McpAppTabBody, TabBody } from './SidePanelTabBodies'
 import { useSidePanelSize } from './useSidePanelSize'
 import { slotHasWorkflowRun } from './workflowRunsPoll'
+import { slotRowByKey } from '../../store/slotIndex'
 import { crewModeRoot, crewRootOf } from '../../lib/crewMode'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { pathBasename, stripTrailingSeparators } from '../../utils/pathBasename'
@@ -134,6 +135,13 @@ function SlotActivityViewer(props: Omit<ComponentProps<typeof ActivityViewer>, '
   )
   const toolLog = useAppSelector(s => selectSlotToolLog(s, props.slot))
   return <ActivityViewer {...props} subagents={subagents} toolLog={toolLog} />
+}
+
+/** One closed-panel side-terminal press: a new object per press, so a panel
+ *  tells this press from an earlier one in the same chat. */
+export interface SideTerminalAsk {
+  /** The chat it was pressed in. */
+  readonly slot: string
 }
 
 export interface SidePanelLeadingTab {
@@ -330,6 +338,11 @@ interface SidePanelProps {
    *  document-level keys need it: the SELECTED tab is still selected while the
    *  panel is hidden, so tab selection alone does not mean the user can see it. */
   panelHidden?: boolean
+  /** The chat page's side-terminal press on a closed panel with no terminal.
+   *  Answered or dropped once, at the panel's first ready moment, through
+   *  `onSideTerminalAskDone`. */
+  sideTerminalAsk?: SideTerminalAsk | null
+  onSideTerminalAskDone?: () => void
   /** Preview "focus" mode: when true the panel takes its maximum width (chat
    *  shrinks to its minimum), driven by the Web Preview tab's expand toggle. */
   expanded?: boolean
@@ -366,7 +379,7 @@ export default function SidePanel({
   slotTitle, chatMode,
   expanded, fillWidth, canDockBottom = true,
   leadingTabs, segments, extraReserveW = 0, defaultWidth = 460, hiddenViews: hostHiddenViews, onActiveTabChange, pinSummary = false,
-  viewTitles, onOpenHistorySearch, browserFollowKeys, browserFollowTitles,
+  viewTitles, onOpenHistorySearch, browserFollowKeys, browserFollowTitles, sideTerminalAsk, onSideTerminalAskDone,
 }: SidePanelProps) {
   const { tabs, activeId: storedActiveId, openView, openPanelTab, openTerminal, openFolder, setActive, closeTab, patchTab, setOrder } = tabsCtl
   // Whether this build offers conductor mode, subscribed so the edition lock redraws
@@ -443,10 +456,11 @@ export default function SidePanel({
   const { data: workflowRunList, isSuccess: workflowRunsRead } = useQuery({
     queryKey: ['command-center', 'workflows'], queryFn: api.workflowRuns, enabled: !!slot,
   })
+  const linkedSessionKey = useAppSelector(st => slotRowByKey(st.dashboard.slots, slot)?.linked_session_key || '')
   const hasLiveWorkflowRun = useAppSelector(st => slotHasWorkflowRun(
-    Object.values(st.chat.workflowRuns ?? {}).map(r => r.sessionKey), slot))
+    Object.values(st.chat.workflowRuns ?? {}).map(r => r.sessionKey), slot, linkedSessionKey))
   const hasWorkflowRuns = !slot || !workflowRunsRead || hasLiveWorkflowRun
-    || slotHasWorkflowRun((workflowRunList?.runs ?? []).map(r => r.session_key), slot)
+    || slotHasWorkflowRun((workflowRunList?.runs ?? []).map(r => r.session_key), slot, linkedSessionKey)
 
   // The + menu / empty-state launcher hide Terminal when the feature is
   // disabled server-side, and never list the pinned views (Changes / Files /
@@ -645,6 +659,21 @@ export default function SidePanel({
     window.addEventListener(TOGGLE_SIDE_TERMINAL_EVENT, onChord)
     return () => window.removeEventListener(TOGGLE_SIDE_TERMINAL_EVENT, onChord)
   }, [panelHidden, remoteEnvironment, terminalEnabled, isWithheld, terminalsPending, showSideTerminal, isHereTerminal, visibleTabs, activeId, closePanel])
+  // A press asked for another chat, or a placement read that failed, is dropped.
+  // Otherwise the ask waits only for placement and restored terminals, and is
+  // then answered or dropped: it never waits for the terminal to be offered.
+  // The ref holds the ask already settled, so an effect that runs twice for one
+  // mount (StrictMode's double invoke) starts one shell. State cannot carry
+  // this: both runs happen in the same commit, before the drop re-renders.
+  const settledAskRef = useRef<SideTerminalAsk | null>(null)
+  useEffect(() => {
+    if (!sideTerminalAsk || panelHidden || settledAskRef.current === sideTerminalAsk) return
+    const here = sideTerminalAsk.slot === slot && !environmentError
+    if (here && (remoteEnvironment === undefined || terminalsPending)) return
+    settledAskRef.current = sideTerminalAsk
+    onSideTerminalAskDone?.()
+    if (here && terminalEnabled && !isWithheld('terminal')) showSideTerminal()
+  }, [sideTerminalAsk, panelHidden, slot, environmentError, remoteEnvironment, terminalsPending, terminalEnabled, isWithheld, showSideTerminal, onSideTerminalAskDone])
   const requestPanelTab = useCallback((d: PanelTabDescriptor) => {
     const ask = leavingHook()
     if (!ask) { openPanelTab(d); return }
@@ -964,10 +993,12 @@ export default function SidePanel({
               // the group, detaching the row mid-click.
               <Fragment key={section.id}>
                 {i > 0 && <DropdownMenuSeparator />}
-                {/* Browser is its own render site so find_ui can name it (the
-                    `chat.side-panel.browser` location): a marker spread on the
+                {/* Browser and Context breakdown are their own render sites so
+                    find_ui can name them (the `chat.side-panel.browser` and
+                    `chat.side-panel.context` locations): a marker spread on the
                     shared row would land on every row, under a label read from
-                    data. Same element, classes and label key as the others. */}
+                    data. Same element, classes, icon and label key as the others;
+                    the icon is spelled out because a site's text must be static. */}
                 {section.items.map(item => item.kind === 'browser' ? (
                   <AddMenuItem
                     key={item.kind}
@@ -976,6 +1007,15 @@ export default function SidePanel({
                   >
                     <span className="text-muted shrink-0"><Globe size={15} /></span>
                     <span className="flex-1">{i18nT('pages.chat.sidePanel.menu_browser')}</span>
+                  </AddMenuItem>
+                ) : item.kind === 'context' ? (
+                  <AddMenuItem
+                    key={item.kind}
+                    onSelect={() => openMenuItem(item.kind)}
+                    {...uiLocation('chat.side-panel.context')}
+                  >
+                    <span className="text-muted shrink-0"><Layers size={15} /></span>
+                    <span className="flex-1">{i18nT('pages.chat.sidePanel.menu_context')}</span>
                   </AddMenuItem>
                 ) : (
                   <AddMenuItem

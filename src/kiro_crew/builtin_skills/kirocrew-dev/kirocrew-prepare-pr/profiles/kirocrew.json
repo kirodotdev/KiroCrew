@@ -54,6 +54,8 @@
     "BASE=\"$(git merge-base HEAD refs/remotes/origin/main)\" && FOCUS_CUE_BASE_REF=\"$BASE\" python3 scripts/check_focus_cue.py",
     "python3 scripts/check_emoji_icons.py --test",
     "BASE=\"$(git merge-base HEAD refs/remotes/origin/main)\" && EMOJI_ICON_BASE_REF=\"$BASE\" python3 scripts/check_emoji_icons.py",
+    "python3 scripts/check_min_text_size.py --test",
+    "BASE=\"$(git merge-base HEAD refs/remotes/origin/main)\" && MIN_TEXT_SIZE_BASE_REF=\"$BASE\" python3 scripts/check_min_text_size.py",
     "python3 scripts/docs_lint.py --test",
     "./scripts/docs-lint.sh",
     "python3 scripts/check_per_file_coverage.py --test",

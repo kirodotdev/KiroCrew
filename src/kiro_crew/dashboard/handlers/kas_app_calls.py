@@ -54,7 +54,6 @@ logger = logging.getLogger(__name__)
 #: Bound on one view's call, inside the frame's own HTTP budget.
 KAS_CALL_TIMEOUT_SECS = 40.0
 
-#: What the app is told when its chat's agent is not running.
 AGENT_NOT_RUNNING_MESSAGE = (
     "This chat's agent isn't running. Send a message in the chat to resume it, then try again."
 )

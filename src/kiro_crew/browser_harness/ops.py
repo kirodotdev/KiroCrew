@@ -709,12 +709,28 @@ async def _navigate(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
     return await navigate_to(ctx, url, label=f"Open {url}")
 
 
+async def refuse_before_open(ctx: OpContext, url: str) -> dict[str, Any] | None:
+    """The gate on a URL the browser is about to open, judged against the browser that will.
+
+    The route judges the requested URL before the browser is up, when it cannot know
+    which hostnames that browser will map to loopback; this check runs with the
+    browser this op holds, so a mapped name on a port nobody listed is refused before
+    any request leaves, not only once its page lands.
+    """
+    if await url_passes(ctx, url):
+        return None
+    return refusal("url_blocked", f"refused {url[:120]}: not a page the browser may open")
+
+
 async def navigate_to(ctx: OpContext, url: str, *, label: str) -> dict[str, Any]:
     """Open *url* in the caller's tab, wait for it to commit, and judge where it landed.
 
     *label* is the live card's step text, so a caller opening a URL the agent must
     not see (``browser_harness.sign_in``) names only its host.
     """
+    refused = await refuse_before_open(ctx, url)
+    if refused is not None:
+        return refused
     await _step(ctx, label)
     token = _stamp_token(ctx)
     try:

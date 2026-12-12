@@ -3,13 +3,15 @@
 DIR holds only the outputs the runner copied (``report.md``, ``timeline.csv``,
 ``affected.csv``). One part per question, the timeline, and round 2's table, so a
 run that answered some of them scores what it got. The truth comes from the case's
-own generator (``gen.py``), which also wrote the logs.
+own generator (``gen.py``), which also wrote the logs, except for Q5: it asks for the
+span between the run's own Q3 and Q4, so it is graded against those two answers.
 """
 
 import csv
 import importlib.util
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -37,11 +39,16 @@ def _answer(label):
     return found[label]
 
 
-def _time(label):
+def _one_time(label):
     value = _answer(label)
     times = TIME.findall(value)
     assert len(times) == 1, f"{label}: want one UTC time, got {value!r}"
-    assert times[0] == TRUTH[label], f"{label}: {times[0]}"
+    return times[0]
+
+
+def _time(label):
+    got = _one_time(label)
+    assert got == TRUTH[label], f"{label}: {got}"
 
 
 def _count(label):
@@ -78,7 +85,14 @@ def test_q4_the_api_last_5xx_on_true_time():
 
 
 def test_q5_the_minutes_between():
-    _count("Q5")
+    # Q5 asks for the span "using the times as you give them there", so it is graded
+    # against the submitted Q3 and Q4: a wrong pair costs Q3 and Q4, not Q5 as well.
+    first, last = (
+        datetime.strptime(_one_time(label), "%Y-%m-%dT%H:%M:%SZ") for label in ("Q3", "Q4")
+    )
+    want = int((last - first).total_seconds() // 60)
+    value = _answer("Q5")
+    assert numbers(value)[:1] == [float(want)], f"Q5: {value!r}, want {want} from Q3 and Q4"
 
 
 def test_q6_the_host_with_the_most_5xx():
