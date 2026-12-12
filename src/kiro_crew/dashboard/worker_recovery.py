@@ -39,6 +39,7 @@ import asyncio
 import contextlib
 import itertools
 import logging
+import math
 import random
 import time
 from datetime import datetime, timedelta, timezone
@@ -303,8 +304,8 @@ class _Recovery:
 
     def schedule(self, name: str, reason: str, detail: str, delay: float) -> None:
         """Resume *name* after *delay*; an earlier pending resume of it is kept."""
-        if name in self.due or name in self.signed_out:
-            return
+        if self.due.get(name, (0.0,))[0] < math.inf and name in self.due or name in self.signed_out:
+            return  # an earlier pending resume is kept; a picked one is being sent
         self.due[name] = (time.monotonic() + max(0.0, delay), reason, detail[:300])
         logger.info("worker recovery: resume of %s in %.0fs (%s)", name, delay, reason)
         self._ensure_running()
@@ -358,8 +359,8 @@ class _Recovery:
                     break
                 if self.due.get(name) != (when, reason, detail):
                     continue  # started while an earlier one was paced
-                del self.due[name]
-                await self._paced(self._resume(name, reason, detail))
+                self.due[name] = picked = (math.inf, reason, detail)  # no second pick
+                await self._paced(self._send_due(name, picked))
                 await self._start_due_chats()
             if self.signed_out and time.monotonic() >= next_poll:
                 next_poll = time.monotonic() + SIGN_IN_POLL_SECS
@@ -399,8 +400,27 @@ class _Recovery:
                 and when <= time.monotonic()
                 and getattr(wait, "person", False)
             ):
+                self.due[name] = picked = (math.inf, reason, detail)
+                await self._paced(self._send_due(name, picked), paced=False)
+
+    async def _send_due(self, name: str, picked: tuple[float, str, str]) -> None:
+        """Resume a picked *name*: its entry stays in ``due`` with no time until its
+        dispatch takes it (:meth:`_claim`), so a Stop before then finds and drops it."""
+        try:
+            await self._resume(name, picked[1], picked[2], picked)
+        finally:
+            if self.due.get(name) is picked:  # returned before its dispatch
                 del self.due[name]
-                await self._paced(self._resume(name, reason, detail), paced=False)
+            self.kick.set()  # the loop may wait on this entry alone
+
+    def _claim(self, name: str, picked: tuple[float, str, str] | None) -> bool:
+        """At the dispatch: whether the resume is still wanted (no Stop dropped it)."""
+        if picked is None:
+            return True
+        if self.due.get(name) is not picked:
+            return False
+        del self.due[name]
+        return True
 
     async def _paced(self, coro: Any, *, paced: bool = True) -> None:
         """Start *coro* as its own task, at most ``RESUMES_PER_SEC`` a second (unless not *paced*)."""
@@ -437,7 +457,9 @@ class _Recovery:
         self.state.push_slots_update()
 
     @_never_escapes
-    async def _resume(self, name: str, reason: str, detail: str) -> None:
+    async def _resume(
+        self, name: str, reason: str, detail: str, picked: tuple[float, str, str] | None = None
+    ) -> None:
         from kiro_crew.dashboard import chat_handlers as _ch
         from kiro_crew.dashboard import transient_resume
         from kiro_crew.dashboard.chat_delivery import START_BACKGROUND_META_KEY
@@ -502,6 +524,8 @@ class _Recovery:
             ):
                 await self._missed(name, reason, detail)
                 return
+            if not self._claim(name, picked):
+                return  # a Stop dropped it while it was paced or prepared
             slot._last_turn_auth_required = False
             if await _ch._start_next_queued_turn(state, slot):  # it started something
                 self.trace_misses.pop(name, None)
@@ -513,6 +537,8 @@ class _Recovery:
             # try is counted only for a resume that runs; once it runs, the worker's
             # own report must be the newest one on the item. The refusals still
             # ahead read the transcript only: checked here first, they spend nothing.
+            if not self._claim(name, picked):
+                raise SlotContinueRefusal("a Stop came before the resume", "stopped_before_resume")
             if not _ch._is_interrupted(slot) or not _ch._has_conversation(slot):
                 return
             if not await self._trace(
