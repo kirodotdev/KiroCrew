@@ -3122,7 +3122,10 @@ archived instead of being permanently deleted:
 - **API**: `GET /api/session/archive` (list), `GET /api/session/archive/{name}` (read with path traversal protection)
 - **Rotated history stays pageable.** `read_messages_chained_full(key)` returns,
   per chain key, that key's `reason="rotate"` archive segments (filename-stamp
-  order, numeric `-N` collision suffixes sorted numerically) followed by the
+  order, numeric `-N` collision suffixes sorted numerically; looked up under the
+  stem rotation named them after, the live file's own, which for a Slack thread
+  still logging in its pre-migration bare `<ts>.jsonl` is `<ts>`, as
+  `ConversationLog._path` resolves it) followed by the
   surviving file — the pre-rotation timeline. This is the **pagination corpus**:
   the slot-detail handler's `before`/`next_before` cursors address its collapsed
   rows, and the fork path prepends the same rotated rows so a clicked index

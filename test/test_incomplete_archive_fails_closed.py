@@ -25,10 +25,13 @@ from kiro_crew.history_projection import TranscriptReadProjection
 
 
 class _Log:
-    """The one attribute `read_rotated_messages` reads off the log."""
+    """The two members `read_rotated_messages` reads off the log."""
 
     def __init__(self, d: Path) -> None:
         self._dir = Path(d)
+
+    def _path(self, key: str) -> Path:
+        return self._dir / f"{history_mod._safe_key(key)}.jsonl"
 
 
 def _segment(adir: Path, stem: str, stamp: str, rows: list[dict]) -> Path:
@@ -299,6 +302,9 @@ def test_the_mid_rotation_probe_raises_instead_of_answering_false(
             self._dir = Path(d)
             self._lock = __import__("threading").RLock()
             self._tab_id_index = {"tab-1": ["slot-a", "slot-b"]}
+
+        def _path(self, key: str) -> Path:
+            return self._dir / f"{history_mod._safe_key(key)}.jsonl"
 
         def get_metadata(self, key: str) -> dict:
             return {"tab_id": "tab-1"}

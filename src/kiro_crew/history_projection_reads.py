@@ -499,7 +499,7 @@ class TranscriptReadProjection:
         # indistinguishable from "this session never rotated", and an unreadable
         # archive hides an unknown number of rows, so every index above them would
         # move. The handlers answer that with the retryable 503 they already have.
-        segs = rotated_segment_paths(self._log._dir, key)
+        segs = rotated_segment_paths(self._log._dir, self._log._path(key).stem)
         if not segs:
             return []
         sig: list[tuple[str, int, int]] = []
@@ -692,7 +692,7 @@ class TranscriptReadProjection:
             if deduped is live and live and hit and hit[1] is rotated and hit[2]:
                 from kiro_crew.history_archive_text import record_full_read
 
-                record_full_read(self._log._dir, chained_key, hit[2], live[0])
+                record_full_read(self._log._dir, self._log._path(chained_key).stem, hit[2], live[0])
             messages.extend(rotated)
             messages.extend(deduped)
         return messages
@@ -741,7 +741,7 @@ class TranscriptReadProjection:
         adir = facade._archive_dir(self._log._dir)
         for chained_key in keys[1:]:
             try:
-                if facade.archive_segments_of(adir, facade._safe_key(chained_key)):
+                if facade.archive_segments_of(adir, self._log._path(chained_key).stem):
                     return True
             except OSError as exc:
                 # NOT `continue`. This predicate is consumed as a decision, not a
