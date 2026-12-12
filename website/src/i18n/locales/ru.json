@@ -4845,6 +4845,8 @@
     },
     "markdownToc": {
       "contents": "Содержание",
+      "current_section": "Текущий раздел",
+      "outline_unavailable": "Структура разделов недоступна.",
       "table_of_contents": "Содержание"
     },
     "matesDock": {

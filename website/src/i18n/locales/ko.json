@@ -4590,6 +4590,8 @@
     },
     "markdownToc": {
       "contents": "목차",
+      "current_section": "현재 섹션",
+      "outline_unavailable": "섹션 개요를 사용할 수 없습니다.",
       "table_of_contents": "목차"
     },
     "matesDock": {

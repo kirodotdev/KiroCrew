@@ -4675,6 +4675,8 @@
     },
     "markdownToc": {
       "contents": "विषय-सूची",
+      "current_section": "वर्तमान अनुभाग",
+      "outline_unavailable": "अनुभाग की रूपरेखा उपलब्ध नहीं है।",
       "table_of_contents": "विषय-सूची तालिका"
     },
     "matesDock": {

@@ -10,7 +10,7 @@
  */
 import React, { createContext, useSyncExternalStore, useContext, memo, useEffect, useLayoutEffect, useMemo, useCallback, useRef, useState } from 'react'
 import { capWhitespaceRuns, rehypeBoundRawDepth } from '../utils/markdownDepthBound'
-import { REMARK_BASE_PLUGINS } from './markdown/remarkBase'
+import { REMARK_PLUGINS } from './markdown/remarkPlugins'
 import { canonicalChatHref, chatHrefSid, namesASession, rosterKeyFrom } from '../utils/sessionKeys'
 import { propsEqualExceptRoster } from '../utils/sessionRoster'
 import ReactMarkdown from 'react-markdown'
@@ -18,8 +18,6 @@ import type { Components, ExtraProps } from 'react-markdown'
 import remarkAutolinkRules from '../utils/remarkAutolinkRules'
 import remarkLinkPreviewText from '../linkPreview/remarkLinkPreviewText'
 import { subscribeTextPatterns, textPatternGeneration } from '../linkPreview/textPatterns'
-import { remarkLatexDelimiters } from '../utils/remarkLatexDelimiters'
-import remarkMath from 'remark-math'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
 import rehypeRaw from 'rehype-raw'
@@ -111,13 +109,14 @@ import { PlantUmlBlock } from './markdown/PlantUmlBlock'
 import { APPROVAL_COMMAND_TAG } from '../lib/approvalNotificationBody'
 import { FormattedPayloadCard } from '../pages/chat/ToolDetails'
 import { isGenericLang, looksLikeMarkdown } from './markdown/markdownSniff'
-import { ALLOWED_TAGS, VERBATIM_CONTENT_TAGS, rehypeSanitize, remarkVerbatimUnknownTags } from './markdown/sanitize'
+import { rehypeSanitize } from './markdown/sanitize'
 import { rehypeMarkSvgWithoutWidth } from './markdown/markSvgWithoutWidth'
 import { holdsSessionRef, rehypeMarkFencedCode, rehypeSessionRefPunctuation, rehypeSourcepos, rehypeStableRootKeys, rehypeUnwrapBlocks, remarkSoftBreaks, SESSION_REF_TRAILING } from './markdown/treeTransforms'
 import { GLOW_TAIL_CHARS, REVEAL_IDLE_SETTLE_MS, rehypeStreamingCaret, rehypeStreamingGlow, rehypeStreamingReveal } from './markdown/streamingEffects'
 import { deferIncompleteStreamingTable, holdPartialTableRow } from './markdown/streamingTable'
 import { closeCjkAutolinkBoundaries, encodeRefusedLinkDestinations } from './markdown/linkBoundaryRepair'
 import { guideUntrusted } from '../guide/guideMarkers'
+import { fixCodeFences } from './markdown/fixCodeFences'
 
 export { artifactSlugFromHref, soleLinkInParagraph, unfurlableHref } from './markdown/linkTargets'
 export { isPathCandidate, splitLineRef } from './markdown/pathReferences'
@@ -128,6 +127,7 @@ export { COPIED_FLASH_MS, COPY_FAILED_FLASH_MS } from './markdown/copyFeedback'
 export { pendingImageBoxStyle, reservedImageClass, reservedImageStyle } from './markdown/ImgWithFallback'
 export { rehypeSanitize, remarkVerbatimUnknownTags } from './markdown/sanitize'
 export { rehypeStableRootKeys } from './markdown/treeTransforms'
+export { fixCodeFences } from './markdown/fixCodeFences'
 export { dispatchLightbox, Lightbox } from './markdown/Lightbox'
 
 /** A leading URL scheme (`https:`, `mailto:`, `vscode:`), RFC 3986 spelling. */
@@ -815,46 +815,6 @@ const MD_COMPONENTS = {
   },
 } as Components
 
-// Disable single-$ inline math so currency strings like `$9.99` don't
-// accidentally trigger KaTeX math parsing. With singleDollarTextMath=true (the
-// default in remark-math v6), chat messages containing multiple dollar amounts
-// get parsed as one giant math expression spanning the first $ to the last,
-// which KaTeX then fails to render -- producing HTML that React cannot commit
-// and crashing the whole dashboard with "DOMException: String contains an
-// invalid character" during completeWork. Only $$...$$ display-math blocks
-// are treated as math now; single $ is plain text.
-
-// CommonMark has a known emphasis defect (commonmark/commonmark-spec#650): a
-// closing `**` is only right-flanking when it is NOT preceded by punctuation, or
-// IS followed by whitespace/punctuation. `**中文（带括号）。**这句` fails both —
-// preceded by `。`, followed by the letter `这` — so it renders as literal
-// asterisks. English prose sidesteps this by putting a space after the `**`; CJK
-// cannot, because a space there is visibly wrong.
-//
-// `remark-cjk-friendly` implements the CJK-friendly flanking amendment. ORDER IS
-// LOAD-BEARING: it must run BEFORE remark-gfm (it changes how emphasis
-// delimiters are classified), and the strikethrough companion AFTER, because it
-// extends gfm's own `~~` construct.
-const REMARK_PLUGINS: PluggableList = [
-  // FIRST: depth bound, CJK-friendly emphasis, gfm and its strikethrough
-  // companion, in the order `remarkBase.ts` explains. Shared with the
-  // rich-text copy so both parse a reply the same way.
-  ...REMARK_BASE_PLUGINS,
-  [remarkMath, { singleDollarTextMath: false }],
-  // LaTeX-native `\( … \)` / `\[ … \]` → the same math nodes remark-math emits,
-  // from ELIGIBLE TEXT NODES only (code, html, link destinations and reference
-  // definitions are other node types and are never touched). After remark-math
-  // so `$$` math is already tokenized; before the verbatim pass -- and told
-  // which paired tags that pass will show as literal source, so text inside
-  // them is never converted (a `<customBlock>` shown verbatim must not carry
-  // a rendered KaTeX span in the middle of its source).
-  [remarkLatexDelimiters, { verbatimTag: (tag: string) => VERBATIM_CONTENT_TAGS.has(tag) || !ALLOWED_TAGS.has(tag) }],
-  // After gfm so an autolink literal is already a `link` node, but BEFORE the
-  // verbatim pass, which retypes an unknown tag to text and hides it.
-  remarkAutolinkRules,
-  remarkVerbatimUnknownTags,
-]
-
 // `rehypeBoundRawDepth` sits ahead of `rehypeRaw`: raw HTML that would nest
 // past the depth bound is downgraded to text before rehype-raw's recursive
 // hast conversion can overflow on it.
@@ -903,54 +863,6 @@ export function fixCjkAutolinkBoundaries(content: string): string {
  *  while `data-sourcepos` is in play, for the same reason. */
 export function fixUnencodedLinkDestinations(content: string): string {
   return encodeRefusedLinkDestinations(content, AUTOLINK_PARSER)
-}
-
-export function fixCodeFences(s: string): string {
-  // Escape bare "N." lines so markdown doesn't render them as ordered lists.
-  // CommonMark: 0-3 leading spaces = list item, 4+ = indented code block.
-  // Tracks backtick and tilde fences with length matching per CommonMark spec.
-  let inFence = false
-  let fenceMarker = ''
-  s = s.replace(/^( {0,3}(```+|~~~+)[\w+#-]*.*|( {0,3}\d+)\.([ \t\r]*))$/gm, (match, _, fence, num, trail) => {
-    if (fence) {
-      if (!inFence) { inFence = true; fenceMarker = fence }
-      else if (
-        fence[0] === fenceMarker[0] &&
-        fence.length >= fenceMarker.length &&
-        /^[ \t\r]*$/.test(match.slice(match.indexOf(fence) + fence.length))
-      ) { inFence = false }
-      return match
-    }
-    if (inFence || num === undefined) return match
-    return num + '\\.' + trail
-  })
-  // Ensure blank line before opening fences that are glued to preceding text.
-  // The info string may be a tag (FENCE_OPEN's tag rule in useBlockAssembler,
-  // after optional whitespace) plus an optional `{...}` attribute block, and
-  // nothing more: a ``` run followed by more words is a mid-sentence mention,
-  // and moving it onto its own line would open a fence over the prose after it.
-  // Indentation alone is not glued text: it is how a list item holds its fence,
-  // and moving that fence to column 0 would take it out of the item.
-  s = s.replace(/([^\n])(\n?)(```(?:[ \t]*[^`\s]+)?(?:[ \t]+\{[^`\n]*\})?[ \t\r]*\n)/g, (match, pre, nl, fence, at: number, src: string) =>
-    nl || /^[ \t]*$/.test(src.slice(src.lastIndexOf('\n', at) + 1, at + 1)) ? match : pre + '\n\n' + fence
-  )
-  // Split closing fences glued to trailing text: ```358KB → ```\n358KB
-  // Preserves valid opening fences (```diff, ``` python, ```c++, ```asp.net)
-  // via negative lookahead: optional info-string whitespace may precede a tag
-  // that starts with a letter and continues as a backtick-free info string,
-  // while a size like ```358KB still splits.
-  // An indented fence (inside a list item) splits too, with the split line at
-  // the fence's indentation so both stay in the item. An indented line whose
-  // rest holds another ``` run is inline code (```npm i``` then ...), left alone.
-  s = s.replace(/^([ \t]*)(```)(?!\s*[a-zA-Z][^`]*$)(.+)$/gm, (line, indent: string, fence: string, rest: string) =>
-    indent && rest.includes('```') ? line : indent + fence + '\n' + indent + rest
-  )
-  // Split opening fences glued to uppercase text. The split line keeps the
-  // fence's indentation, so a fence inside a list item stays in that item.
-  s = s.replace(/(^[ \t]*)?```([A-Z])/gm, (_, indent: string | undefined, c: string) =>
-    indent === undefined ? '```\n' + c : indent + '```\n' + indent + c
-  )
-  return s
 }
 
 /** An HTML element tag: `<div`, `<svg`, `</p>`, `<br/>`. Comments and `<` in text do not match. */

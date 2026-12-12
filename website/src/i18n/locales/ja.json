@@ -4590,6 +4590,8 @@
     },
     "markdownToc": {
       "contents": "目次",
+      "current_section": "現在のセクション",
+      "outline_unavailable": "セクションのアウトラインを利用できません。",
       "table_of_contents": "目次"
     },
     "matesDock": {

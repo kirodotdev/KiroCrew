@@ -4590,6 +4590,8 @@
     },
     "markdownToc": {
       "contents": "目录",
+      "current_section": "当前章节",
+      "outline_unavailable": "章节大纲不可用。",
       "table_of_contents": "目录"
     },
     "matesDock": {

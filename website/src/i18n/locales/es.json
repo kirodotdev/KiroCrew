@@ -4760,6 +4760,8 @@
     },
     "markdownToc": {
       "contents": "Contenido",
+      "current_section": "Sección actual",
+      "outline_unavailable": "El esquema de secciones no está disponible.",
       "table_of_contents": "Tabla de contenidos"
     },
     "matesDock": {

@@ -4760,6 +4760,8 @@
     },
     "markdownToc": {
       "contents": "Sommaire",
+      "current_section": "Section actuelle",
+      "outline_unavailable": "Le plan des sections n’est pas disponible.",
       "table_of_contents": "Table des matières"
     },
     "matesDock": {

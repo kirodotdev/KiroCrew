@@ -2195,6 +2195,8 @@
     },
     "markdownToc": {
       "contents": "Contents",
+      "current_section": "Current section",
+      "outline_unavailable": "Section outline unavailable.",
       "table_of_contents": "Table of contents"
     },
     "matesDock": {
