@@ -13,6 +13,7 @@ claude, codex and pi are covered by the reload seam's own contract here, not liv
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -381,6 +382,20 @@ async def test_closing_the_item_drops_the_grant(records, delivered):
     assert _granted(records) == ()
     assert sel.selection_of(records.by_key[WORKER_KEY]) == ()
     assert delivered == [(WORKER_KEY, "kas", "")]
+
+
+@pytest.mark.parametrize("key", [WORKER_KEY, f"dashboard_{WORKER_KEY}"])
+async def test_closing_the_item_of_an_archived_worker_drops_the_grant(key, records, delivered):
+    """The worker's tab was archived before its item closed: the record still carries the
+    grant and a revive would restore it, so it is cleared with no slot; nothing to tell."""
+    hist = f"dashboard:{WORKER_KEY}"
+    records.by_key[hist] = replace(records.by_key[WORKER_KEY], mcp_granted=("slack",))
+    no_slots = SimpleNamespace(get_slot=lambda name: None)
+
+    await grant.drop_grants(no_slots, key)
+
+    assert records.by_key[hist].mcp_granted == ()
+    assert delivered == []
 
 
 async def test_the_record_route_drops_the_grant_at_close(monkeypatch):
