@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { crewLaneSets, laneExtrasFor } from '../pages/chat-sidebar/board'
 import { inferLane } from '../pages/chat/sessionLane'
+import { openedSessionRunning } from '../pages/chat/command-center/model'
+import type { ChatSlot } from '../types'
 
 const NOW = 1_800_000_000_000
 const signals = (sets: ReturnType<typeof crewLaneSets>) => ({
@@ -47,6 +49,33 @@ describe('crewLaneSets — the board lane of a conductor', () => {
       { key: 'w', running: false, created_by: 'k' },
     ]
     expect(inferLane(slots[0], laneExtrasFor('k', signals(crewLaneSets(slots, NOW))))).toBe('waiting')
+  })
+
+  it('a worker whose sub-agent batch runs between its turns keeps its conductor in Working', () => {
+    const slots = [
+      { key: 'k', running: false,
+        crew_work: { open: 1, person: 0, items: [{ worker: 'w', stale_at_ms: NOW + 60_000 }] } },
+      { key: 'w', running: false, subagents_running: true, created_by: 'k' },
+    ]
+    const sets = crewLaneSets(slots, NOW)
+    expect(inferLane(slots[1], laneExtrasFor('w', signals(sets)))).toBe('working')
+    expect(inferLane(slots[0], laneExtrasFor('k', signals(sets)))).toBe('working')
+    // The sidebar row reads the same rule.
+    expect(openedSessionRunning(slots as unknown as ChatSlot[], 'k')).toBe(true)
+  })
+
+  it('a worker whose turn only waits in fair admission does not make its conductor busy, as on the row', () => {
+    const slots = [
+      { key: 'k', running: false },
+      { key: 'w', running: true, admission_queued: true, created_by: 'k' },
+    ]
+    expect(crewLaneSets(slots, NOW).busy.has('k')).toBe(false)
+    expect(openedSessionRunning(slots as unknown as ChatSlot[], 'k')).toBe(false)
+  })
+
+  it('a conductor whose own turn runs files under Working, though its ledger names the person', () => {
+    const slots = [{ key: 'k', running: true, crew_work: { open: 1, person: 1, items: [] } }]
+    expect(inferLane(slots[0], laneExtrasFor('k', signals(crewLaneSets(slots, NOW))))).toBe('working')
   })
 
   it('with no crew at all, an [OPTIONS:] line still files under Waiting on you', () => {
