@@ -3390,31 +3390,13 @@ bundle, while this download runs in the sandbox on every install method and the 
 only checks hashes and unpacks. The gateway's own `site-packages`, `pyvenv.cfg`, `bin` entry script and
 `~/.local/bin/kirocrew` are NOT sealed: Dev Fleet Pull + Build on a self-hosted checkout,
 the start-up repair of a missing console script, a registry app's Python build step and
-the `ensurepip` bootstrap keep writing them, as they do on main. The promote step also keeps each verified wheel file in
-`<data home>/gateway-site/<cache tag>.wheels/` (beside the prefix, never on `sys.path`).
-Start-up (`provisioned_prefix.add_gateway_site_to_path`) only puts the prefix on `sys.path`
-and reads no file. At the first import of a package the prefix holds
-(`provisioned_prefix._VerifiedPrefixFinder`; an import of anything else costs a few `stat`
-calls), the gateway re-checks each kept
-wheel's sha256 against the committed table and derives from the wheels' members what the
-prefix must hold; a changed, added or missing file, a kept wheel that is not pinned, or a
-prefix with files and no kept wheel, a prefix, leaf or kept-wheel folder that is a link, or a
-file with a second hard link, means the prefix serves no module, a warning is
-logged and a `gateway_site_tamper` row (outcome `denied`) goes to the security log, so the
-accelerator reads as unavailable and recall uses the exact scan. Because the expected
-contents come from the committed hashes and not from a file beside the prefix, a prefix and
-wheel planted together (for example before the leaf was sealed) are refused too. A file
-that is a link, a FIFO or another special file is recorded as such and never read. Imports
-from the prefix, its packages' submodules included, go through a path hook
-(`provisioned_prefix._SourceOnlyLoader`) that never reads or writes bytecode, from the
-prefix's `__pycache__` or from a `sys.pycache_prefix` elsewhere, so only the checked
-sources run. Promotes are serialized (`provisioning_wheels._PROMOTE_LOCK`) and unpack into
-a sibling of the prefix, so one install's scan never sees another's half-unpacked files.
-The check covers the accelerators' own files only: their imports (numpy, tqdm, packaging)
-still come from the writable `site-packages`, so the prefix is not a trust root for
-anything else. A later Enable promotes the
-pinned wheels again and clears the prefix first when it did not match, which is the
-repair. "Provisioning runs sandboxed" still holds: the download is the sandboxed step, and
+the `ensurepip` bootstrap keep writing them, as they do on main. Like `extras`, the prefix is trusted through the seal and the
+hash check at promote time; nothing re-hashes it at read time. A read-time check would
+not stop a sandboxed child, which can still write `site-packages`, where the accelerators'
+own imports (numpy, tqdm, packaging) come from. Promotes are serialized
+(`provisioning_wheels._PROMOTE_LOCK`) and unpack into a sibling of the prefix, so the
+prefix never holds a half-unpacked tree, and a promote replaces a prefix that is a link
+with a real directory without touching the link's target. "Provisioning runs sandboxed" still holds: the download is the sandboxed step, and
 when no sandbox backend exists it is skipped, not run unsandboxed. A registry install's
 Python build step keeps its existing verdict (refused on the desktop app's bundled
 interpreter, run by pip elsewhere); on a gateway venv it still writes `site-packages`

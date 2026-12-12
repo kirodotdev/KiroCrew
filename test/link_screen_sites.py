@@ -249,7 +249,6 @@ DECLARED_SITES = frozenset(
         ("portability.py", "_stage_workspace_dir_verdict"),
         ("portability.py", "apply_import_zip"),
         ("provisioning_wheels.py", "_read_regular_file_bounded"),
-        ("provisioning_wheels.py", "_reset_if_tampered"),
         ("provisioning_wheels.py", "promote_staged_wheels"),
         ("sandbox_aliases.py", "_establish_app_readonly_dirs"),
         ("sandbox_argv.py", "_live_plan_host._is_app_dir_pin"),

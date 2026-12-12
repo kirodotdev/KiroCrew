@@ -14,7 +14,7 @@ from conftest_guards import per_test_guard
 
 @per_test_guard
 def _forget_sandbox_exec_failure():
-    """Forget why the last ``sandbox-exec`` probe failed, and the accelerator prefix checks.
+    """Forget why the last ``sandbox-exec`` probe failed.
 
     ``sandbox_probe._probe_sandbox_exec`` keeps that reason in a module global for
     ``detect_backend`` to report, so a test that drives a failing probe would hand
@@ -25,11 +25,6 @@ def _forget_sandbox_exec_failure():
         module = sys.modules.get("kiro_crew.sandbox_probe")
         if module is not None:
             module._last_sandbox_exec_failure = None
-        # The accelerator prefix's check results, keyed by path: a test's verdict for
-        # its temp prefix must not answer a later test's prefix at the same path.
-        prefix = sys.modules.get("kiro_crew.provisioned_prefix")
-        if prefix is not None:
-            prefix._VERIFIED.clear()
 
     clear()
     try:

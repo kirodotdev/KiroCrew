@@ -1123,9 +1123,7 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
     faiss_warning = ""
     async with _faiss_install_lock:
         try:
-            # Off the event loop: the first import from the provisioned prefix checks
-            # it against its pinned wheels, which reads and hashes tens of MB.
-            await asyncio.to_thread(importlib.import_module, "faiss")
+            import faiss  # noqa: F401
         except ImportError:
             _embedding_setup_status = {"step": "installing_faiss", "error": ""}
             pip_ok, pip_err = await _ensure_pip_available()
