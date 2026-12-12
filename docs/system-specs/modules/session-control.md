@@ -1262,7 +1262,13 @@ stands and the notice was not delivered, never a 500. No `allowedTools` or
 binding a new item to the session, which covers a retire, a destroy, a revived slot
 and a failed clear (`drop_grants`, called from the record route); the session is
 brought back the same way, and on claude, codex and pi its reload row says servers
-were removed (`WITHDRAWN_ROW`), where a grant's says they were added (`GRANTED_ROW`). A child the worker opens (`mcp_selection_for_child`)
+were removed (`WITHDRAWN_ROW`), where a grant's says they were added (`GRANTED_ROW`).
+An item that closes while its worker has no slot is cleared under
+`slot_transcript_key` of the worker key. Known gap, with the switch on only: a worker
+tab linked to a channel after it started keeps its record under the link key, which
+that key cannot derive. If it is archived and its item closes while no slot exists,
+the grant stays on that record, and a revive brings it back until the next close or
+bind that finds the slot. A child the worker opens (`mcp_selection_for_child`)
 and a fork of it (`chat_fork._bind_fork_execution`) take its `mcp_selection`
 without the grants. So does a sub-agent run it spawns: `derive_execution` copies
 both, and the run's start selection (`automated_mcp_scope.child_selection`) drops
