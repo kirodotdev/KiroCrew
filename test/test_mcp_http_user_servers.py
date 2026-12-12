@@ -347,8 +347,42 @@ async def _const(answer):
     return answer[0], answer[1], None, []
 
 
+def _kernel_answers_listen_state() -> bool:
+    """Whether the kernel ``adopt_handed`` asks says if a socket listens (macOS refuses)."""
+    probe = http_listener.socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+    except OSError as exc:
+        if exc.errno != errno.ENOPROTOOPT:
+            raise
+        return False
+    finally:
+        probe.close()
+    return True
+
+
+async def _served_on(sock: socket.socket) -> bytes:
+    """The status line a client connecting to *sock*'s port gets once a front runs on it."""
+    port = sock.getsockname()[1]
+    assert await http_front.start(lambda *_a: None, sock) == port
+    http_front._STATE["regrant_done"] = True
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        writer.write(
+            f"POST /mcp/x HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            "Content-Length: 0\r\nConnection: close\r\n\r\n".encode()
+        )
+        await writer.drain()
+        return await asyncio.wait_for(reader.readline(), _WAIT)  # flake-ok: one reply
+    finally:
+        writer.close()
+        await http_front.stop()
+        http_front._GRANTS.clear()
+
+
 @pytest.mark.skipif(not http_listener.SUPPORTED, reason="the listener handoff is Linux/macOS only")
-def test_a_daemon_handed_nothing_or_not_a_loopback_listener_runs_no_front():
+@pytest.mark.asyncio
+async def test_a_daemon_handed_nothing_or_not_a_loopback_listener_runs_no_front():
     assert http_listener.adopt_handed(-1) is None
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     udp.bind(("127.0.0.1", 0))
@@ -356,8 +390,16 @@ def test_a_daemon_handed_nothing_or_not_a_loopback_listener_runs_no_front():
     udp.close()
     unlistened = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     unlistened.bind(("127.0.0.1", 0))
-    assert http_listener.adopt_handed(os.dup(unlistened.fileno())) is None
-    unlistened.close()
+    taken = http_listener.adopt_handed(os.dup(unlistened.fileno()))
+    try:
+        if _kernel_answers_listen_state():
+            assert taken is None
+        else:
+            # No answer to tell it from a listener: taken, and the front listens on it.
+            assert taken is not None and taken.getsockname() == unlistened.getsockname()
+            assert (await _served_on(taken)).startswith(b"HTTP/1.1 401")
+    finally:
+        unlistened.close()
     good = http_listener.bind_listener()
     taken = http_listener.adopt_handed(os.dup(good.fileno()))
     assert taken is not None and taken.getsockname() == good.getsockname()

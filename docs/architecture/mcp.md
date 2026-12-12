@@ -2748,7 +2748,13 @@ gateway's whole life, and handed to each gatewayd it spawns (`pass_fds`,
 `--http-listen-fd`). So the port is never free while the gateway lives, even with no
 gatewayd running (the kernel holds up to the backlog of handshakes until the next one
 accepts), and a token is only ever honoured on a listener that has been ours since it
-was minted. A gatewayd handed no socket runs no front, and the gateway grants nothing
+was minted. gatewayd adopts the handed socket only as an IPv4 TCP socket bound to
+`127.0.0.1` (`http_listener.adopt_handed`, the fence on every platform) and not
+inheritable once taken. Where the kernel answers, it must also report the socket
+listening, a check on the hand-over; macOS refuses that question (`SO_ACCEPTCONN` fails
+with ENOPROTOOPT), so there a bound socket is taken whether or not it listens and the
+front's own start puts it in the listening state, accepting nothing before. The one
+hand-over (`http_listener.spawn_args`, from `bind_listener`) always listens first. A gatewayd handed no socket runs no front, and the gateway grants nothing
 on a daemon that is not the one it spawned with its socket, or that answers on another
 port: those sessions keep their stubs. Linux and macOS only (`http_listener.SUPPORTED`,
 read where `_own_stub_session` chooses http or stub); on Windows every server keeps

@@ -24,6 +24,7 @@ here, so there the front is not used and every server keeps its stub, as on main
 
 from __future__ import annotations
 
+import errno
 import socket
 from typing import Optional
 
@@ -106,8 +107,8 @@ def serving_daemon(socket_path: str) -> int:
 def adopt_handed(fd: int) -> Optional[socket.socket]:
     """The listening socket gatewayd was handed as *fd*, or ``None`` when it is not one.
 
-    Only a TCP socket listening on ``127.0.0.1`` is taken; anything else is closed
-    and the daemon runs no front.
+    Only a TCP socket listening on ``127.0.0.1`` is taken (bound there, where the kernel
+    cannot say whether it listens: macOS); anything else is closed and no front runs.
     """
     if fd < 0:
         return None
@@ -116,7 +117,14 @@ def adopt_handed(fd: int) -> Optional[socket.socket]:
     except OSError:
         return None
     try:
-        listening = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+        try:
+            listening = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+        except OSError as exc:
+            # macOS refuses the option. The fence is the three checks below; the front's
+            # start listens on the socket, and nothing is accepted here.
+            if exc.errno != errno.ENOPROTOOPT:
+                raise
+            listening = 1
         ok = (
             sock.family == socket.AF_INET
             and sock.type == socket.SOCK_STREAM
