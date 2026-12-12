@@ -414,6 +414,27 @@ def _register_config_watch(
         if not change.touched("dashboard.browser_local_origins", "browser"):
             return
         state.push_refresh("config")
+        if change.touched("dashboard.browser_local_origins"):
+            _restart_browser_for_loopback_names(change)
+
+    def _restart_browser_for_loopback_names(change: ConfigChange) -> None:
+        # Kiro's Chromium maps the listed hostnames to loopback by launch flag, so a
+        # list with other names takes effect only in a new browser. Until it stops,
+        # the gate admits a mapped name only while it is still listed.
+        from kiro_crew.browser_harness import supervisor as harness_supervisor
+        from kiro_crew.config.paths import config_dir
+        from kiro_crew.config.sections import browser_local_hostnames
+
+        sup = harness_supervisor.get_supervisor(config_dir())
+        wanted = browser_local_hostnames(change.new.dashboard.browser_local_origins)
+        had = (
+            None
+            if change.old is None
+            else browser_local_hostnames(change.old.dashboard.browser_local_origins)
+        )
+        if (sup.runs_kiro_chromium or sup.kiro_chromium_starting) and had != wanted:
+            logger.info("browser: local preview hostnames changed; restarting Kiro's Chromium")
+            sup.stop_soon()
 
     async def _reconcile_bot_chat_app_tools(change: ConfigChange) -> None:
         # Switching the preview adds or takes away app servers on every Bot chat
