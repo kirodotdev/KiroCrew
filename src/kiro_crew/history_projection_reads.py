@@ -741,7 +741,7 @@ class TranscriptReadProjection:
         adir = facade._archive_dir(self._log._dir)
         for chained_key in keys[1:]:
             try:
-                if facade.archive_segments_of(adir, self._log._path(chained_key).stem):
+                if facade.archive_segments_listed(adir, self._log._path(chained_key).stem):
                     return True
             except OSError as exc:
                 # NOT `continue`. This predicate is consumed as a decision, not a

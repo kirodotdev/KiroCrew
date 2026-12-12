@@ -15,6 +15,7 @@ strictly better than a truncated transcript nobody can see is truncated.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -221,12 +222,26 @@ def test_an_unreadable_archive_directory_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`return []` on a failed enumeration is indistinguishable from "never rotated"."""
-    proj, _ = _fixture(tmp_path)
+    proj, segs = _fixture(tmp_path)
+    adir = segs[0].parent
+    real_scandir, real_listdir = os.scandir, os.listdir
 
-    def flaky(self: Path, pattern: str):  # type: ignore[no-untyped-def]
-        raise OSError("simulated directory read failure")
+    # At the OS calls, not ``Path.glob``: a real glob swallows the error of the
+    # ``scandir`` under it and yields nothing.
+    def _refuse(path: Any) -> None:
+        if not isinstance(path, int) and Path(path) == adir:
+            raise OSError("simulated directory read failure")
 
-    monkeypatch.setattr(Path, "glob", flaky, raising=True)
+    def flaky_scandir(path: Any = "."):  # type: ignore[no-untyped-def]
+        _refuse(path)
+        return real_scandir(path)
+
+    def flaky_listdir(path: Any = "."):  # type: ignore[no-untyped-def]
+        _refuse(path)
+        return real_listdir(path)
+
+    monkeypatch.setattr(os, "scandir", flaky_scandir)
+    monkeypatch.setattr(os, "listdir", flaky_listdir)
     with pytest.raises(OSError):
         _read(proj)
 
@@ -314,12 +329,19 @@ def test_the_mid_rotation_probe_raises_instead_of_answering_false(
 
     proj = TranscriptReadProjection.__new__(TranscriptReadProjection)
     proj._log = _ChainLog(tmp_path)  # type: ignore[attr-defined]
+    adir = tmp_path / "archive"
+    adir.mkdir()
+    real_listdir = os.listdir
 
-    def flaky(self: Path, pattern: str):  # type: ignore[no-untyped-def]
-        raise OSError("simulated enumeration failure")
+    # At the OS call, not ``Path.glob``: a real glob swallows the error of the
+    # ``scandir`` under it and yields nothing.
+    def flaky_listdir(path: Any = "."):  # type: ignore[no-untyped-def]
+        if not isinstance(path, int) and Path(path) == adir:
+            raise OSError("simulated enumeration failure")
+        return real_listdir(path)
 
-    monkeypatch.setattr(Path, "glob", flaky, raising=True)
-    with pytest.raises(OSError):
+    monkeypatch.setattr(os, "listdir", flaky_listdir)
+    with pytest.raises(OSError, match="mid-rotation probe"):
         TranscriptReadProjection.chain_mid_rotation(proj, "slot-a")
 
 
