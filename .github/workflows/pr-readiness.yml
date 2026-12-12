@@ -1485,6 +1485,10 @@ jobs:
           # test_pr_readiness_sweep.py fails a site that does not.
           VERDICT_UNPUBLISHED_TOKEN="[verdict-unpublished]"
           verdict_unpublished=false
+          # Marks a pending whose fork lane has no bound check-run, so the sweep
+          # can re-run that lane's run (rerun_stranded_fork_lanes.py).
+          FORK_LANE_UNBOUND_TOKEN="[fork-lane-unbound]"
+          fork_lane_unbound=false
           passed=()
           pending=()
           failed=()
@@ -1758,6 +1762,7 @@ jobs:
                 | select(.status == "completed"
                     and (.conclusion | IN("success","neutral")))] | length' <<<"$cruns")"
               if [ "$total" -eq 0 ] || [ "$incomplete" -gt 0 ]; then
+                fork_lane_unbound=true
                 pending+=("$label (not started)")
               elif [ "$label" = "Design Review" ] || [ "$label" = "UX Review" ] || [ "$label" = "First Principles Review" ]; then
                 # Design, UX and First Principles all BLOCK on a real BLOCK
@@ -2432,6 +2437,9 @@ jobs:
             fi
             if [ "$verdict_unpublished" = "true" ]; then
               prefix="$prefix$VERDICT_UNPUBLISHED_TOKEN "
+            fi
+            if [ "$fork_lane_unbound" = "true" ]; then
+              prefix="$prefix$FORK_LANE_UNBOUND_TOKEN "
             fi
             names_budget=$(( 70 - ${#prefix} ))
             names=""

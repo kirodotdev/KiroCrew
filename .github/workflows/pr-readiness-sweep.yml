@@ -205,8 +205,9 @@ jobs:
           SHIM
           } > "$dir/gh" && chmod 755 "$dir/gh" && echo "$dir" >> "$GITHUB_PATH" || true
 
-      # The scan script, the withheld-verdict republisher, and the
-      # disposition gate the republisher shells out to -- plus the modules
+      # The scan script, the withheld-verdict republisher, the stranded fork
+      # lane re-runner, and the disposition gate the republisher shells out
+      # to -- plus the modules
       # pr_status.py loads (green_age.py, _tool_argv.py, _bounded_run.py, and
       # pr_status.py's owners pr_status_issue_links.py and pr_status_verdict.py,
       # which loads _review_contract.py and its owners _review_pushes.py,
@@ -220,6 +221,7 @@ jobs:
           sparse-checkout: |
             .github/scripts/readiness_sweep_scan.py
             .github/scripts/republish_withheld_verdict.py
+            .github/scripts/rerun_stranded_fork_lanes.py
             src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/pr_status.py
             src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/_review_contract.py
             src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/_review_fences.py
@@ -314,6 +316,8 @@ jobs:
 
           now_epoch="$(date -u +%s)"
           stale_seconds=$(( STALE_MINUTES * 60 ))
+          # A fork lane run (at most 160 minutes) and its two re-runs.
+          stranded_window_seconds=$(( 8 * 3600 ))
 
           # How far BEFORE a readiness verdict's publication a check-run may have
           # completed and still be evidence the verdict did not see.
@@ -515,6 +519,15 @@ jobs:
           readiness_has_unpublished_verdict() {
             case "$1" in
               *"$VERDICT_UNPUBLISHED_TOKEN"*) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+          # pr-readiness.yml's token for a fork lane with no bound check-run;
+          # substring, for the reason above.
+          FORK_LANE_UNBOUND_TOKEN="[fork-lane-unbound]"
+          readiness_has_unbound_fork_lane() {
+            case "$1" in
+              *"$FORK_LANE_UNBOUND_TOKEN"*) return 0 ;;
               *) return 1 ;;
             esac
           }
@@ -743,11 +756,12 @@ jobs:
                 # evidence test therefore applies to a verdict derived from lane
                 # state, which is the shape a recompute cannot change.
                 #
-                # The lanes cannot be re-run by this sweep -- it dispatches the
-                # aggregator only, never a gate -- and the aggregator's own
-                # status now NAMES them, so the author reads which lane is
-                # missing from the status line and clears it with a push or a
-                # re-run of that lane. Residual, documented rather than solved:
+                # This sweep re-runs no gate, and the aggregator's own status
+                # NAMES a missing lane, so the author clears it with a push or a
+                # re-run of that lane. Two lane recoveries are the exceptions,
+                # both below: a withheld advisory verdict, and a fork lane run
+                # that ended without its check-run, which a fork's author cannot
+                # re-run. Residual, documented rather than solved:
                 # REMOVING a lane from the monitored list on the default branch
                 # changes a frozen verdict with no new check evidence behind it,
                 # and that case waits for a push or a manual dispatch of this
@@ -783,6 +797,14 @@ jobs:
                     rs_desc="$scan_description"
                   else
                     rs_desc="$(readiness_description "$sha")"
+                  fi
+                  # Re-run a fork lane run that ended without its check-run
+                  # (docs/ci/ci-and-reviews.md); not a `continue`, so the
+                  # withheld-verdict and read-failure recoveries below still run.
+                  if readiness_has_unbound_fork_lane "$rs_desc" \
+                    && [ "$age" -lt "$stranded_window_seconds" ]; then
+                    python3 .github/scripts/rerun_stranded_fork_lanes.py \
+                      --repo "$REPO" --pr "$number" --head "$sha" || true
                   fi
                   # A pending that an whole-design lane owes this head a
                   # verdict it withheld. A recompute of THIS aggregator cannot
