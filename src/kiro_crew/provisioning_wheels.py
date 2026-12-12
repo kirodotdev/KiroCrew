@@ -8,9 +8,9 @@ as the legitimate writer, then verifies each staged wheel's sha256 against the
 table below and unpacks the verified bytes into its own prefix
 (:func:`kiro_crew.provisioned_prefix.gateway_site_dir`). That prefix is under the
 ``gateway-site`` leaf, which is read-only to every sandboxed child, so the gateway is its
-only writer. The promote step also records the sha256 of every file it unpacked in a
-manifest, and the gateway checks the prefix against it at start-up
-(:func:`kiro_crew.provisioned_prefix.tampered_files`).
+only writer. The promote step also keeps the verified wheel files beside the prefix,
+and at start-up the gateway re-checks them against the table and the prefix against
+their contents (:func:`kiro_crew.provisioned_prefix.tampered_files`).
 
 Only the sha256 values **committed here** are trusted; pip's ``RECORD`` and every
 other file in the staging directory are not. Verification reads each wheel's bytes
@@ -223,6 +223,19 @@ def require_pinned_wheel_for_host(dist: str) -> None:
     )
 
 
+def wheel_dist_key(filename: str) -> str:
+    """The normalized distribution name of a wheel file name."""
+    return _dist_key(_wheel_dist_name(filename))
+
+
+def pinned_wheel_bytes(wheel: Path) -> bytes | None:
+    """The bytes of *wheel* when it is a regular file whose sha256 is pinned, else ``None``."""
+    try:
+        return _verified_wheel_bytes(wheel)
+    except PromoteError:
+        return None
+
+
 def _verified_wheel_bytes(wheel: Path) -> bytes:
     """Read a staged wheel once and return its bytes only if the sha256 is pinned.
 
@@ -347,7 +360,7 @@ def promote_staged_wheels(
             raise PromoteError(f"the download did not include {dist}")
 
     # One promote at a time: the memory-index and FAISS installers share the prefix
-    # and its manifest, so a second promote must not scan or clear the prefix while
+    # and its kept wheels, so a second promote must not scan or clear the prefix while
     # the first is moving files in.
     with _PROMOTE_LOCK:
         mkdirs_owner_only(dest_prefix)
@@ -364,12 +377,9 @@ def promote_staged_wheels(
             from kiro_crew.provisioned_prefix import (
                 add_gateway_site_to_path,
                 gateway_site_dir,
-                hash_tree,
-                record_manifest,
+                keep_wheels,
             )
 
-            unpacked = hash_tree(work)
-            replaced = {entry.name for entry in work.iterdir()}
             for entry in sorted(work.iterdir()):
                 target = dest_prefix / entry.name
                 if is_link_or_junction(target):
@@ -379,7 +389,7 @@ def promote_staged_wheels(
                 elif target.exists():
                     target.unlink()
                 replace_with_retry(entry, target)
-            record_manifest(dest_prefix, unpacked, replaced)
+            keep_wheels(dest_prefix, verified)
             if dest_prefix == gateway_site_dir():
                 add_gateway_site_to_path()
         finally:
@@ -387,13 +397,13 @@ def promote_staged_wheels(
 
 
 def _reset_if_tampered(dest_prefix: Path) -> None:
-    """Empty a prefix that does not match its manifest, so verified wheels rebuild it.
+    """Empty a prefix that does not match its kept wheels, so verified wheels rebuild it.
 
     Start-up already refused it (:func:`provisioned_prefix.add_gateway_site_to_path`);
     a fresh promote of pinned, hash-checked wheels is the repair, and another
     accelerator in the prefix is provisioned again by its own Enable.
     """
-    from kiro_crew.provisioned_prefix import manifest_path, tampered_files
+    from kiro_crew.provisioned_prefix import tampered_files, wheels_dir
 
     if not tampered_files(dest_prefix):
         return
@@ -404,7 +414,11 @@ def _reset_if_tampered(dest_prefix: Path) -> None:
             shutil.rmtree(entry, ignore_errors=True)
         else:
             entry.unlink(missing_ok=True)
-    manifest_path(dest_prefix).unlink(missing_ok=True)
+    kept = wheels_dir(dest_prefix)
+    if is_link_or_junction(kept):
+        unlink_link_or_junction(kept)
+    else:
+        shutil.rmtree(kept, ignore_errors=True)
 
 
 def _refuse_linked_staging(staging_dir: Path) -> None:

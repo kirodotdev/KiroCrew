@@ -2,7 +2,8 @@
 it, and how a later change to its files is caught at start-up.
 
 ``gateway-site`` is a crew-home READONLY leaf beside ``extras``. The promote step records
-a manifest of file hashes; start-up refuses a prefix that does not match it.
+the verified wheels beside the prefix; start-up re-checks them against the pinned table
+and refuses a prefix that does not match their contents.
 """
 
 from __future__ import annotations
@@ -53,13 +54,21 @@ def test_the_prefix_goes_before_site_packages_once_and_runs_no_pth(
     # Absent: nothing is added.
     provisioned_prefix.add_gateway_site_to_path(tmp_path)
     assert sys.path == ["stdlib", str(site), "other"]
-    prefix.mkdir(parents=True)
     # A plain insert does not process a path configuration file (site.addsitedir would).
-    (prefix / "extra.pth").write_text(
-        "import kiro_crew.provisioned_prefix as m; m._PTH_RAN = True\n", encoding="utf-8"
-    )
-    # Recorded as the promote step would, so the start-up check accepts the prefix.
-    provisioned_prefix.record_manifest(prefix, provisioned_prefix.hash_tree(prefix), set())
+    # The file comes from a pinned wheel, as a promote lays it down.
+    from kiro_crew import provisioning_wheels as pw
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    fn = "pthpkg-1.0-py3-none-any.whl"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("extra.pth", "import kiro_crew.provisioned_prefix as m; m._PTH_RAN = True\n")
+        zf.writestr("pthpkg-1.0.dist-info/METADATA", "Name: pthpkg\nVersion: 1.0\n")
+    (staging / fn).write_bytes(buf.getvalue())
+    monkeypatch.setitem(pw.PINNED_WHEEL_SHA256, fn, hashlib.sha256(buf.getvalue()).hexdigest())
+    pw.promote_staged_wheels(staging, prefix, expected_dist="pthpkg")
+    assert (prefix / "extra.pth").is_file()
     provisioned_prefix.add_gateway_site_to_path(tmp_path)
     provisioned_prefix.add_gateway_site_to_path(tmp_path)
     assert sys.path == ["stdlib", str(prefix), str(site), "other"]
@@ -124,13 +133,17 @@ def test_an_untouched_promoted_prefix_is_put_on_the_path(
 ) -> None:
     dest = _promote(_home, monkeypatch, "staging")
     assert provisioned_prefix.tampered_files(dest) == []
-    assert provisioned_prefix.manifest_path(dest).is_file()
+    assert [p.name for p in provisioned_prefix.wheels_dir(dest).iterdir()] == [
+        "fakepkg-1.0-py3-none-any.whl"
+    ]
     sys.path[:] = [p for p in sys.path if p != str(dest)]
     provisioned_prefix.add_gateway_site_to_path(_home)
     assert str(dest) in sys.path
 
 
-@pytest.mark.parametrize("change", ["edit", "add", "delete", "no-manifest"])
+@pytest.mark.parametrize(
+    "change", ["edit", "add", "delete", "no-kept-wheel", "unpinned-kept-wheel", "planted-pair"]
+)
 def test_a_changed_promoted_prefix_is_refused_and_logged_at_start(
     _home: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -150,8 +163,18 @@ def test_a_changed_promoted_prefix_is_refused_and_logged_at_start(
         (dest / "fakepkg" / "planted.py").write_text("x = 1\n", encoding="utf-8")
     elif change == "delete":
         (dest / "fakepkg" / "__init__.py").unlink()
+    elif change == "no-kept-wheel":
+        for kept in provisioned_prefix.wheels_dir(dest).iterdir():
+            kept.unlink()
+    elif change == "unpinned-kept-wheel":
+        kept = next(provisioned_prefix.wheels_dir(dest).iterdir())
+        kept.write_bytes(kept.read_bytes() + b"x")
     else:
-        provisioned_prefix.manifest_path(dest).unlink()
+        # Code and a wheel that matches it, both planted, with no pinned hash behind them.
+        (dest / "fakepkg" / "__init__.py").write_text("VALUE = 8\n", encoding="utf-8")
+        _wheel(provisioned_prefix.wheels_dir(dest) / "fakepkg-1.0-py3-none-any.whl")
+        planted = provisioned_prefix.wheels_dir(dest) / "evilpkg-1.0-py3-none-any.whl"
+        planted.write_bytes(b"PK")
     assert str(dest) in sys.path  # the promote put it there
     provisioned_prefix.add_gateway_site_to_path(_home)
     assert str(dest) not in sys.path
@@ -259,3 +282,20 @@ def test_a_new_verified_promote_repairs_a_tampered_prefix(
     assert (dest / "fakepkg" / "__init__.py").read_text(encoding="utf-8") == "VALUE = 7\n"
     assert not (dest / "planted").exists()
     assert provisioned_prefix.tampered_files(dest) == []
+
+
+def test_a_self_consistent_prefix_planted_before_upgrade_is_refused(_home: Path) -> None:
+    """Files and a matching wheel planted together, as a child could before the leaf was
+    sealed, are refused: the wheel's hash is not in the committed table."""
+    dest = provisioned_prefix.gateway_site_dir(_home)
+    (dest / "evilpkg").mkdir(parents=True)
+    (dest / "evilpkg" / "__init__.py").write_text("VALUE = 8\n", encoding="utf-8")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("evilpkg/__init__.py", "VALUE = 8\n")
+    kept = provisioned_prefix.wheels_dir(dest)
+    kept.mkdir()
+    (kept / "evilpkg-1.0-py3-none-any.whl").write_bytes(buf.getvalue())
+    assert provisioned_prefix.tampered_files(dest)
+    provisioned_prefix.add_gateway_site_to_path(_home)
+    assert str(dest) not in sys.path

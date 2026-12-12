@@ -11,9 +11,10 @@
   child downloads wheels here, so the network fetch stays confined. It is never on the
   gateway's ``sys.path``, so nothing in it is imported.
 
-The promote step records the sha256 of every file it unpacked in a manifest beside the
-prefix (:func:`record_manifest`). At start, :func:`add_gateway_site_to_path` checks the
-prefix against it (:func:`tampered_files`): a prefix that does not match is not put on
+The promote step keeps the verified wheel files beside the prefix (:func:`keep_wheels`).
+At start, :func:`add_gateway_site_to_path` checks the
+prefix against those wheels, each re-checked against the committed hash table
+(:func:`tampered_files`): a prefix that does not match is not put on
 ``sys.path`` and the mismatch goes to the security log.
 
 The gateway's own ``site-packages`` is not sealed and provisioning does not write it.
@@ -23,13 +24,14 @@ from __future__ import annotations
 
 import hashlib
 import importlib.machinery
-import json
+import io
 import logging
 import os
 import stat
 import sys
 import uuid
-from pathlib import Path, PurePosixPath
+import zipfile
+from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
@@ -41,9 +43,9 @@ logger = logging.getLogger(__name__)
 #: ``test_provisioned_prefix`` pins it there.
 GATEWAY_SITE_LEAF = "gateway-site"
 
-#: The manifest sits beside the prefix (``<tag>.manifest.json``), never on ``sys.path``,
-#: under the same sealed leaf.
-MANIFEST_SUFFIX = ".manifest.json"
+#: The verified wheels behind a prefix sit beside it (``<tag>.wheels``), never on
+#: ``sys.path``, under the same sealed leaf.
+WHEELS_SUFFIX = ".wheels"
 
 #: Where a sandboxed child downloads wheels. Never imported.
 PROVISIONING_STAGING_LEAF = "provisioning-staging"
@@ -74,10 +76,6 @@ def provisioning_staging_dir(dist: str = "") -> Path:
 
     root = data_home() / PROVISIONING_STAGING_LEAF
     return root / dist if dist else root
-
-
-def manifest_path(prefix: Path) -> Path:
-    return prefix.parent / (prefix.name + MANIFEST_SUFFIX)
 
 
 #: What :func:`hash_tree` records for an entry that is not a regular file or directory.
@@ -115,7 +113,7 @@ def _sha256_regular_file(path: Path) -> str:
 class _SourceOnlyLoader(importlib.machinery.SourceFileLoader):
     """Compile every module from its verified source; never read or write bytecode.
 
-    The manifest covers the sources, not bytecode, and the interpreter would run a
+    The start-up check covers the sources, not bytecode, and the interpreter would run a
     cached ``.pyc`` whose recorded source size and time still match, from the prefix's
     ``__pycache__`` or from a ``sys.pycache_prefix`` outside the sealed leaf. Raising
     for the ``.pyc`` read makes :meth:`get_code` compile the source it just hashed.
@@ -181,48 +179,78 @@ def hash_tree(root: Path) -> dict[str, str]:
     return found
 
 
-def record_manifest(prefix: Path, unpacked: dict[str, str], replaced_tops: set[str]) -> None:
-    """Merge the hashes of freshly promoted files into the manifest of *prefix*.
+def wheels_dir(prefix: Path) -> Path:
+    """Where the verified wheels behind *prefix* are kept: ``<tag>.wheels`` beside it,
+    under the same sealed leaf and never on ``sys.path``."""
+    return prefix.parent / (prefix.name + WHEELS_SUFFIX)
 
-    *unpacked* holds the files the gateway just unpacked from verified wheel bytes;
-    *replaced_tops* the top-level names it replaced, whose older entries are dropped.
-    Written by the gateway only, after the files are in place.
+
+def keep_wheels(prefix: Path, verified: list[tuple[bytes, str]]) -> None:
+    """Keep the verified wheel bytes just promoted into *prefix*.
+
+    A kept wheel of a distribution promoted again is replaced. Written by the gateway
+    only, after the files are in place. The start-up check derives what *prefix* must
+    hold from these wheels, so its trust comes from the committed hash table and not
+    from a file beside the prefix that anyone who can write the leaf could forge.
     """
-    path = manifest_path(prefix)
-    try:
-        current = json.loads(path.read_text(encoding="utf-8")).get("files", {})
-    except (OSError, ValueError, AttributeError):
-        current = {}
-    merged = {k: v for k, v in current.items() if PurePosixPath(k).parts[0] not in replaced_tops}
-    merged.update(unpacked)
-    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    tmp.write_text(json.dumps({"files": merged}, sort_keys=True), encoding="utf-8")
-    # Local import: this module loads at start-up, the writer only on a promote.
     from kiro_crew.atomic_write import replace_with_retry
+    from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
+    from kiro_crew.provisioning_wheels import wheel_dist_key
 
-    replace_with_retry(tmp, path)
+    kept = wheels_dir(prefix)
+    mkdirs_owner_only(kept)
+    promoted = {wheel_dist_key(name) for _, name in verified}
+    for old in kept.iterdir():
+        if wheel_dist_key(old.name) in promoted:
+            old.unlink(missing_ok=True)
+    for data, name in verified:
+        tmp = kept / f".{name}.{uuid.uuid4().hex[:8]}.tmp"
+        with open(tmp, "wb", opener=owner_only_opener) as fh:
+            fh.write(data)
+        replace_with_retry(tmp, kept / name)
+
+
+def _expected_files(prefix: Path) -> tuple[dict[str, str], list[str]]:
+    """What *prefix* must hold, from its kept wheels, and the kept entries that fail.
+
+    Each kept wheel must be a regular file whose sha256 is in the committed table;
+    its members are then the files, with their hashes, the promote step unpacked.
+    """
+    from kiro_crew.provisioning_wheels import pinned_wheel_bytes
+
+    expected: dict[str, str] = {}
+    bad: list[str] = []
+    kept = wheels_dir(prefix)
+    if not kept.is_dir() or kept.is_symlink():
+        return expected, ([] if not kept.exists() else [kept.name])
+    for entry in sorted(kept.iterdir()):
+        data = pinned_wheel_bytes(entry)
+        if data is None:
+            bad.append(f"{kept.name}/{entry.name}")
+            continue
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            for info in zf.infolist():
+                if not info.is_dir():
+                    expected[info.filename] = hashlib.sha256(zf.read(info)).hexdigest()
+    return expected, bad
 
 
 def tampered_files(prefix: Path) -> list[str]:
-    """Files under *prefix* that differ from, are missing from, or are absent in its manifest.
+    """Files under *prefix* that differ from, are missing from, or are not in the
+    pinned wheels kept for it, plus any kept wheel that is not pinned.
 
-    An empty prefix is fine. A prefix with files and no readable manifest reports all of
-    them. shortcut: hashes every provisioned file on each start (tens of MB for the
-    accelerators); keep a size+mtime fast path if start-up time becomes a concern.
+    An empty prefix with no kept wheels is fine. shortcut: re-reads the kept wheels and
+    hashes every provisioned file on each start (tens of MB for the accelerators); keep
+    a size+mtime fast path if start-up time becomes a concern.
     """
     try:
         if not prefix.is_dir():
             return []
         actual = hash_tree(prefix)
-    except OSError as exc:
+        expected, bad = _expected_files(prefix)
+    except (OSError, zipfile.BadZipFile) as exc:
         return [f"<unreadable: {exc.__class__.__name__}>"]
-    try:
-        expected = json.loads(manifest_path(prefix).read_text(encoding="utf-8")).get("files", {})
-        if not isinstance(expected, dict):
-            raise ValueError("files is not a mapping")
-    except (OSError, ValueError):
-        expected = {}
-    bad = [f for f in actual if expected.get(f) != actual[f]]
+    bad += [f for f in actual if expected.get(f) != actual[f]]
     bad += [f for f in expected if f not in actual]
     return sorted(set(bad))
 
@@ -230,8 +258,8 @@ def tampered_files(prefix: Path) -> list[str]:
 def _log_tamper(prefix: Path, bad: list[str]) -> None:
     shown = ", ".join(bad[:5]) + (f" and {len(bad) - 5} more" if len(bad) > 5 else "")
     logger.error(
-        "Provisioned package prefix %s does not match the hashes recorded when it was "
-        "verified (%s). It is not used; enable the accelerator again to rebuild it.",
+        "Provisioned package prefix %s does not match the pinned wheels it was "
+        "unpacked from (%s). It is not used; enable the accelerator again to rebuild it.",
         prefix,
         shown,
     )
@@ -261,7 +289,7 @@ def add_gateway_site_to_path(home: Path | None = None) -> None:
     """Put this interpreter's prefix on ``sys.path`` before the ``site-packages`` entries.
 
     Idempotent, and only when the prefix exists. A prefix whose files do not match its
-    manifest is refused: it is not added (or is removed), and the mismatch is logged and
+    kept pinned wheels is refused: it is not added (or is removed), and the mismatch is logged and
     written to the security log. A plain insert, never
     :func:`site.addsitedir`, so the prefix only adds an import location. It goes before
     ``site-packages``, which a sandboxed ``pip install`` can write, so a package of the
