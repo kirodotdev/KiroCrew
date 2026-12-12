@@ -292,6 +292,9 @@ def _theme_github_url_error(url: Any) -> str | None:
     if not isinstance(url, str) or not url.strip():
         return "github 'url' is required"
     try:
+        # A lone surrogate fails here (UnicodeEncodeError) rather than later in the
+        # clone's argv encoding.
+        url.encode("utf-8")
         parsed = urllib.parse.urlparse(url)
     except ValueError:  # an unclosed bracketed host, or a netloc unsafe under NFKC
         return "only https github.com URLs are allowed"

@@ -310,9 +310,10 @@ session, and Kiro Crew does not mint that token for an agent shell. It proposes 
 URL goes through `theme_validate._theme_github_url_error`, the same check `_clone_github`
 runs, and a folder or archive path goes through the same screens as the dashboard's
 field (`_screen_local_path`, then `is_sensitive_canonical_path`). A URL `urlparse` itself
-rejects (an unclosed bracketed host, a netloc unsafe under NFKC) is refused by that check
-as `only https github.com URLs are allowed`: the proposal answers `400 invalid_param` and
-the install route `400`.
+rejects (an unclosed bracketed host, a netloc unsafe under NFKC), or one that is not valid
+UTF-8 (a lone surrogate the clone could not pass on), is refused by that check as `only
+https github.com URLs are allowed`: the proposal answers `400 invalid_param` and the install
+route `400`.
 
 - **Admission first**: before any source is read, the card build runs the install route's
   own `capabilities.theme_install` admission (`_theme_install_admission`, fail closed,

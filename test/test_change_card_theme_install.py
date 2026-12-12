@@ -681,6 +681,7 @@ def test_a_failed_install_records_the_routes_own_error(tmp_path, monkeypatch):
 _UNPARSEABLE_GITHUB_URLS = [
     "https://[github.com/o/r",
     "https://github.com\uff03@evil.example/o/r",
+    "https://github.com/o/r\ud800",
 ]
 
 
