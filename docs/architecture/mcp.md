@@ -7619,13 +7619,26 @@ A handler that answers with a `validation.TextWithImage` (a `str` subclass holdi
 after its text block; every other answer is the text block alone. Because the answer
 is still a `str`, the `Error:` audit outcome, `refuse_if_markerless` and a parked
 call's settle read it unchanged, and only `build_tool_response` unpacks the image.
-Any string operation on it returns a plain `str`, so a handler attaches it last. The
-one producer is the browser `screenshot` op with `inline: true`
-([browser](../system-specs/modules/browser.md)); its image is already inside the
-inline-image budget (`imaging.downscale_image_block`), the same budget the MCP
+Any string operation on it returns a plain `str`, so a handler attaches it last. Two
+tools produce one: the browser `screenshot` op with `inline: true`
+([browser](../system-specs/modules/browser.md)), and `computer_get_state` with
+`inline: true` when every condition of its inline image holds
+([computer-use](../system-specs/modules/computer-use.md)), rebuilt by the
+`kirocrew-computer` shim from the gateway's invoke reply. Each image is already inside
+the inline-image budget (`imaging.downscale_image_block`), the same budget the MCP
 gateway's relay holds a brokered server's image blocks to (`mcp_gateway/image_budget.py`).
 The chat's tool row shows the text: when the harness reports the result as its raw MCP
 envelope, `acp/_dispatch_parts/tool_result_events._mcp_content_text` skips the image block.
+Where either tool-result parser serialises a result object it does not otherwise read
+(an MCP envelope with no text block, KAS's flat `{response, imageBase64Urls, message}`
+`rawOutput`, codex's `rawOutput.result`), `_without_image_data` first replaces each
+image block's `data` and each `imageBase64Urls` entry with `[image data omitted]`.
+Everything that reads the parsed `tool_output` gets that text: the Output tab, the
+transcript row, and a PostToolUse hook's `tool_response.output`, so a user hook sees
+`[image data omitted]` where the base64 was. A result with no image field is
+serialised byte for byte as before (`test/test_tool_result_image_data.py`). The
+scrub does not touch the harness's own session files (kiro-cli's replay transcript
+under `<kiro home>/sessions/cli`).
 
 ### The one allowed exception: caller-agnostic process caches
 

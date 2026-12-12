@@ -31,6 +31,7 @@ from kiro_crew.acp import batch_guard
 from kiro_crew.acp._dispatch import (
     _dumps_degraded,
     _measure_tool_output,
+    _without_image_data,
     classify_tool_call,
     claude_mcp_stamp,
     derive_edit_diff,
@@ -957,7 +958,9 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
                         if "stdout" in j and j.get("stdout"):
                             output_parts.append(str(j["stdout"]))
                         else:
-                            output_parts.append(_dumps_degraded(j, default=str))
+                            output_parts.append(
+                                _dumps_degraded(_without_image_data(j), default=str)
+                            )
             # Path 3: an object that is not that envelope at all. Mirrors
             # ``_dispatch._build_tool_result_event`` -- ``rawOutput`` is
             # unstructured passthrough, so ``items[]`` is one producer's
@@ -970,9 +973,11 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
             # No per-part cut here or above: parts are collected RAW and
             # the single bound is applied AFTER redaction at the end of this
             # method, because a cut taken before redaction can split a
-            # credential into fragments no pattern matches.
+            # credential into fragments no pattern matches. This dump and the
+            # ``Json`` one above leave an image's base64 out of the Output tab
+            # (``_without_image_data``), as the dispatch parser's do.
             if raw_output and "items" not in raw_output:
-                output_parts.append(_dumps_degraded(raw_output, default=str))
+                output_parts.append(_dumps_degraded(_without_image_data(raw_output), default=str))
 
     tool_status = str(update.get("status") or "")
     if not output_parts:
