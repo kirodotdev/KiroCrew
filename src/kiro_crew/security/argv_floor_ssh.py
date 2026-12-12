@@ -572,8 +572,13 @@ def _bind_positional_parameters(
     return bound
 
 
-def _function_call_binds_self(text: str, written: "str | None" = None) -> bool:
-    """True if a bound (def, call) pair opens ssh to this host; bodies read in *written*'s case."""
+def _function_call_binds_self(
+    text: str, written: "str | None" = None, bound_out: "list[str] | None" = None
+) -> bool:
+    """True if a bound (def, call) pair opens ssh to this host; bodies read in *written*'s case.
+
+    Given *bound_out*, each bound body is appended to it instead of judged, and True
+    means a cap was passed."""
     # The caller hands over masked text: a quoted ``{`` rides as a sentinel
     # byte while its closing ``}`` stays literal, which breaks the DEF
     # regex's balanced-brace body capture on ``"${10}"``.  Restore ONLY the
@@ -623,7 +628,9 @@ def _function_call_binds_self(text: str, written: "str | None" = None) -> bool:
             bound = _bind_positional_parameters(body, args)
             written_args = [w.strip("\"'") for w in written_segment.split()[idx + 1 :]]
             written_bound = written_body and _bind_positional_parameters(written_body, written_args)
-            if bound != body and _is_ssh_to_self(
+            if bound != body and bound_out is not None:
+                bound_out.append(bound)
+            elif bound != body and _is_ssh_to_self(
                 bound, raw_text=_unsubstituted(_written_nested(bound, written_bound))
             ):
                 return True

@@ -1858,8 +1858,11 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     (`_reaches_self_over_ssh`). The static splice reads only the first command of a
     `$( )` or backtick body, so `$(echo hi; ssh -p 22 <this host> id)` would splice to
     `hi`. Each body that bash runs (unquoted, in double quotes, in an unquoted heredoc,
-    nested, or inside a `bash -c`, `sh -c`, `eval` or here-string payload) is judged
-    here as a command line of its own. The shared reader supplies quote state,
+    nested, inside a `bash -c`, `sh -c`, `eval` or here-string payload, or in a
+    function body that a call on the line or in a judged body binds) is judged here as a
+    command line of its own. A bound body (`f(){ echo $(echo hi; ssh … "$1" id); }; f
+    <this host>`, from `argv_floor_ssh._function_call_binds_self`) is read like a payload,
+    so each body nested in it is judged. The shared reader supplies quote state,
     comments and heredoc spans. An unquoted heredoc body's substitutions come from
     `shell_commands._heredoc_body_substitutions`, the one scan `read_commands` also
     reads them with, so the two never disagree about which bodies bash runs. Bodies
