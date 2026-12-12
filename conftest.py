@@ -1465,7 +1465,7 @@ def _determinism_floors_begin(item) -> None:
     state.network_ok = item.get_closest_marker("real_network") is not None
     state.strict_net = os.environ.get(_NET_STRICT_ENV) == "1"
     state.seen = {}
-    _note_test_start(item.nodeid)
+    _note_test_start(item.nodeid, time.time())  # flake-ok: compared with file times
     state.active = True
 
 

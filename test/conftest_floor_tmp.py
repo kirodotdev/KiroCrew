@@ -20,7 +20,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from collections.abc import Callable, Mapping, Sequence
 from stat import S_ISDIR
 from time import gmtime, strftime
@@ -391,10 +390,14 @@ def _note_tmp_creator(args: tuple, nodeid: str, active: bool) -> None:
         return
 
 
-def _note_test_start(nodeid: str) -> None:
-    """Add a test to this worker's timeline; per-test mode reads no timeline."""
+def _note_test_start(nodeid: str, started: float) -> None:
+    """Add a test, started at wall-clock *started*, to this worker's timeline.
+
+    The caller reads the clock, so a test that patches the root conftest's ``time``
+    steers this too. Per-test mode reads no timeline.
+    """
     if not _TMP_PER_TEST and len(_TMP_TEST_STARTS) < _TMP_CREATORS_CAP:
-        _TMP_TEST_STARTS.append((time.time(), nodeid))  # flake-ok: compared with file times
+        _TMP_TEST_STARTS.append((started, nodeid))
 
 
 def _tmp_births(
