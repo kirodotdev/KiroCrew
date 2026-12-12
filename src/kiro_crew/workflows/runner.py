@@ -646,6 +646,16 @@ class _RunContext:
         # Taken before the first await, so calls that start together in one
         # branch keep their start order.
         position = self._call_position()
+        # The phase is read before the first await as well: a call belongs to the
+        # phase current when it starts, not to one a sibling branch sets meanwhile.
+        use_phase = phase or self._current_phase
+        # The ordinal of the phase this call runs in; 0 when it names a phase of its
+        # own (``phase=``) or runs before any ``ctx.phase``.
+        phase_index = (
+            self._stream.phase_index
+            if self._current_phase and use_phase == self._current_phase
+            else 0
+        )
         guard = getattr(self, "_execution_guard", None)
         if guard is not None:
             await guard()
@@ -655,19 +665,11 @@ class _RunContext:
 
         call_index = self._counter.count - 1
         agent_id = f"a{call_index}"
-        use_phase = phase or self._current_phase
         # str(): a script can pass a non-string prompt (a dict row, a number); the
         # label is display-only, and the call's own try records what agent_fn does.
         # json_plain: a script's label can be any value; the ceiling text and the
         # refusal log build its text, which Python refuses for a very large int.
         call_label = json_plain(label or _fallback_label(str(prompt)))
-        # The ordinal of the phase this call runs in; 0 when it names a phase of its
-        # own (``phase=``) or runs before any ``ctx.phase``.
-        phase_index = (
-            self._stream.phase_index
-            if self._current_phase and use_phase == self._current_phase
-            else 0
-        )
         self._record(
             self._stream.agent_started(
                 self.now,
