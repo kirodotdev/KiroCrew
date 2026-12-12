@@ -608,6 +608,7 @@ const SIGN_IN_SENTENCES = [
   'session_expired_sign_in_again',
   'stale_owner_session_sign_in_again',
   'token_not_accepted',
+  'not_a_sign_in_url',
   'sign_in_url_not_verified_here',
   'sign_in_page_gateway_id',
 ] as const
@@ -804,7 +805,22 @@ describe('session-expired banner', () => {
 
     it('does nothing on an empty field', async () => {
       expect(await pasteAndEnter('   ')).toBeNull()
+      expect(banner()!.querySelector('[role="status"]')!.textContent).toBe('')
     })
+
+    it.each(['http://localhost:5476/wrong', 'http://127.0.0.1:5476/'])(
+      'says a pasted URL with no token is not a sign-in link: %s',
+      async (value) => {
+        // Nothing is sent for it, so without this the paste reads as ignored.
+        expect(await pasteAndEnter(value)).toBeNull()
+        const live = banner()!.querySelector('[role="status"]')!
+        expect(live.textContent).toContain('That URL is not a sign-in link')
+        expect(live.textContent).toContain('kirocrew token prints')
+        const input = banner()!.querySelector('input') as HTMLInputElement
+        expect(input.value).toBe(value)
+        expect(input.disabled).toBe(false)
+      },
+    )
 
     it('ignores keys other than Enter', async () => {
       fetchMock.mockResolvedValue(res(401, 'revoked'))
