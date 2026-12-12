@@ -181,6 +181,40 @@ describe('createLevelMeter — per-frame AudioSample for the waveform', () => {
     expect(ref.current.level).toBe(0)
   })
 
+  it('says it is measuring only while its context runs, and stops saying so on stop', () => {
+    const ref = { current: createAudioSample() }
+    // The default stub has no `state`, which is how a context that never ran reads.
+    const stopIdle = createLevelMeter(stream, vi.fn(), ref)
+    step(16)
+    expect(ref.current.measuring).toBe(false)
+    stopIdle()
+    const Base = globalThis.AudioContext as unknown as new () => object
+    vi.stubGlobal('AudioContext', class extends Base { state = 'running' })
+    const stop = createLevelMeter(stream, vi.fn(), ref)
+    expect(ref.current.measuring).toBe(false)
+    step(16)
+    expect(ref.current.measuring).toBe(true)
+    stop()
+    expect(ref.current.measuring).toBe(false)
+  })
+
+  it('keeps signal set once a frame has any sample off the midpoint, however quiet', () => {
+    const ref = { current: createAudioSample() }
+    const stop = createLevelMeter(stream, vi.fn(), ref)
+    step(16)
+    expect(ref.current.signal).toBe(false)
+    // One byte of noise: far below the quantized level's first step.
+    analyserTimeData = new Array(512).fill(128)
+    analyserTimeData[7] = 127
+    step(32)
+    expect(ref.current.signal).toBe(true)
+    setLoudness(0)
+    step(48)
+    expect(ref.current.signal).toBe(true)
+    stop()
+    expect(ref.current.signal).toBe(false)
+  })
+
   it('survives an unavailable AudioContext without throwing', () => {
     vi.stubGlobal('AudioContext', class { constructor() { throw new Error('no audio') } })
     const ref = { current: createAudioSample() }
@@ -188,5 +222,6 @@ describe('createLevelMeter — per-frame AudioSample for the waveform', () => {
     expect(() => { stop = createLevelMeter(stream, vi.fn(), ref) }).not.toThrow()
     expect(() => stop()).not.toThrow()
     expect(ref.current.level).toBe(0)
+    expect(ref.current.measuring).toBe(false)
   })
 })
