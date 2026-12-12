@@ -13,7 +13,7 @@
  *   - `extOf`, `langFor`, `wrapCode`, `MD_EXTS` — shared helpers used by
  *     both consumers to compute `displayContent` / `isMarkdown` etc.
  */
-import { memo, useMemo } from 'react'
+import { Fragment, memo, useMemo } from 'react'
 import MarkdownRenderer, { BasePathCtx } from './MarkdownRenderer'
 import { ImageViewer, CsvViewer, JsonViewer, JsonlViewer, HtmlViewer, PdfViewer, OfficeViewer, SheetViewer, SvgViewer, ExcalidrawViewer, MediaPlayer } from './FileRenderers'
 import { PierreCode, type PierreEditorHandle } from '../pierre'
@@ -26,6 +26,15 @@ import { highlightLanguageForExtension } from '../utils/highlightLanguages'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 
 export const MD_EXTS = new Set(['.md', '.markdown', '.mdx', '.txt', ''])
+
+/** A `.txt` file opens in the preview, but its author never wrote markdown:
+ *  each line of the file is a line, a blank line stays blank, and a line that
+ *  starts with `#` or `-` is text, not a heading or a list item. So its preview
+ *  shows the text as written instead of parsing it, each line stamped with its
+ *  `data-sourcepos` so comments and Edit land on the line the reader was on. */
+function isPlainText(filePath: string | undefined): boolean {
+  return !!filePath && extOf(filePath) === '.txt'
+}
 
 export function extOf(fp: string): string {
   const i = fp.lastIndexOf('.')
@@ -211,9 +220,20 @@ export const ContentRenderer = memo(function ContentRenderer({
       )}
       {!isRichType && !editing && isMarkdown && (
         <div ref={previewRef as React.RefObject<HTMLDivElement>} data-hl-scope="" className={markdownClassName ?? 'msg-content text-sm leading-relaxed'}>
-          <BasePathCtx.Provider value={filePath || null}>
-            <MarkdownRenderer content={displayContent} sourcePos onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} />
-          </BasePathCtx.Provider>
+          {isPlainText(filePath) ? (
+            <div data-testid="plain-text-preview" className="whitespace-pre-wrap break-words">
+              {displayContent.split('\n').map((line, i) => (
+                <Fragment key={i}>
+                  {i > 0 && '\n'}
+                  <span data-sourcepos={`${i + 1}:1-${i + 1}:${line.length + 1}`}>{line}</span>
+                </Fragment>
+              ))}
+            </div>
+          ) : (
+            <BasePathCtx.Provider value={filePath || null}>
+              <MarkdownRenderer content={displayContent} sourcePos onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} />
+            </BasePathCtx.Provider>
+          )}
         </div>
       )}
       {!isRichType && !editing && !isMarkdown && (
