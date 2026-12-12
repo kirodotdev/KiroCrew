@@ -1123,9 +1123,15 @@ class _RunContext:
             raise RuntimeError(
                 "ctx.set_session_mode is not available for this run (no session port)"
             )
-        return await self._set_session_mode_fn(
-            caller_session_key=self._session_key, slot=slot, mode=mode
-        )
+        try:
+            return await self._set_session_mode_fn(
+                caller_session_key=self._session_key, slot=slot, mode=mode
+            )
+        except Exception:
+            # The port can refuse before its first await, and a script imports
+            # nothing, so a retry loop suspends only here: the refusal waits one turn.
+            await asyncio.sleep(0)
+            raise
 
 
 class WorkflowRunner:
