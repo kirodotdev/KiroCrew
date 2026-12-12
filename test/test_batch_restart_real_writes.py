@@ -259,14 +259,15 @@ def test_a_preset_id_that_is_taken_or_malformed_is_refused() -> None:
         CONDUCTOR, "create", title="t", acceptance={"kind": "human_approval"}
     )["item"].item_id
     for bad in (first, "it_NOTHEX!", "../x"):
-        token = wl.PRESET_ITEM_ID.set(bad)
+        previous = wl.PRESET_ITEM_ID.get()
+        wl.PRESET_ITEM_ID.set(bad)
         try:
             with pytest.raises(wl.WorkLedgerError):
                 wl.apply_conductor_action(
                     CONDUCTOR, "create", title="t", acceptance={"kind": "human_approval"}
                 )
         finally:
-            wl.PRESET_ITEM_ID.reset(token)
+            wl.PRESET_ITEM_ID.set(previous)
 
 
 def test_a_caller_cannot_choose_a_created_items_id() -> None:
