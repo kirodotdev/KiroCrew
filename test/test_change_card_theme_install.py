@@ -15,6 +15,7 @@ import asyncio
 import json
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -24,6 +25,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from guide_route_helpers import in_dashboard_turn
 from theme_install_helpers import _VALID_VARS, _make_theme, _write
 
+import kiro_crew.dashboard.change_cards as change_cards
 import kiro_crew.dashboard.handlers.themes as theme_handlers
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.dashboard import change_cards_readers as readers
@@ -478,6 +480,69 @@ def _step(card: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def _assert_payload_omits(
+    payload: Any,
+    *,
+    key_fragments: tuple[str, ...] = (),
+    value_fragments: tuple[str, ...] = (),
+    exempt_values: tuple[str, ...] = (),
+    forbidden_values: tuple[Any, ...] = (),
+) -> None:
+    """Refuse private fields and private values in a public JSON payload.
+
+    A key holding a ``key_fragments`` word, a string value holding a
+    ``value_fragments`` word (other than an ``exempt_values`` value such as the
+    card's random id), and a value equal to a ``forbidden_values`` entry all fail.
+    """
+    rules = {
+        "key_fragments": key_fragments,
+        "value_fragments": value_fragments,
+        "exempt_values": exempt_values,
+        "forbidden_values": forbidden_values,
+    }
+    if isinstance(payload, dict):
+        for key, value in payload.items():
+            folded = key.casefold()
+            assert not any(fragment.casefold() in folded for fragment in key_fragments), key
+            _assert_payload_omits(value, **rules)
+    elif isinstance(payload, list):
+        for value in payload:
+            _assert_payload_omits(value, **rules)
+    else:
+        assert payload not in forbidden_values, payload
+        if isinstance(payload, str) and payload not in exempt_values:
+            folded = payload.casefold()
+            assert not any(f.casefold() in folded for f in value_fragments), payload
+
+
+def test_payload_leak_check_is_field_aware_and_deterministic():
+    payload = {"id": "cc_tokenDIGESTabcd", "nested": {}}
+    _assert_payload_omits(payload, key_fragments=("token", "digest"))
+
+    for field in ("access_token", "source_digest"):
+        payload["nested"][field] = "planted"
+        with pytest.raises(AssertionError, match=field):
+            _assert_payload_omits(payload, key_fragments=("token", "digest"))
+        del payload["nested"][field]
+
+    payload["nested"]["identity"] = "planted-private-value"
+    with pytest.raises(AssertionError, match="planted-private-value"):
+        _assert_payload_omits(payload, forbidden_values=("planted-private-value",))
+    del payload["nested"]["identity"]
+
+    payload["nested"]["headers"] = ["X-Card-Token"]
+    with pytest.raises(AssertionError, match="X-Card-Token"):
+        _assert_payload_omits(payload, value_fragments=("token",), exempt_values=(payload["id"],))
+    del payload["nested"]["headers"]
+    _assert_payload_omits(
+        payload,
+        key_fragments=("token", "digest"),
+        value_fragments=("token",),
+        exempt_values=(payload["id"],),
+        forbidden_values=("planted-private-value",),
+    )
+
+
 async def _propose(c: TestClient, params: dict[str, Any]):
     return await c.post(
         "/api/cards/agent/propose",
@@ -489,6 +554,16 @@ async def _propose(c: TestClient, params: dict[str, Any]):
 def test_agent_proposes_and_only_the_owners_press_installs(tmp_path, monkeypatch):
     src = _make_theme(tmp_path / "src", name="Card Pack")
     state = _State()
+
+    def _fixed_card_id(nbytes: int) -> str:
+        assert nbytes == 12
+        return "tokenDIGESTabcd"
+
+    monkeypatch.setattr(
+        change_cards,
+        "secrets",
+        SimpleNamespace(token_urlsafe=_fixed_card_id),
+    )
 
     async def go(c):
         r = await _propose(c, {"source": {"type": "local", "path": str(src)}})
@@ -506,8 +581,15 @@ def test_agent_proposes_and_only_the_owners_press_installs(tmp_path, monkeypatch
                 "body": {"source": {"type": "local", "path": str(src)}},
             }
         ]
-        # No token rides on the card the agent can read.
-        assert "token" not in json.dumps(card).lower()
+        # Private field names stay absent even when a valid random-shaped id
+        # contains the same words.
+        assert card["id"] == "cc_tokenDIGESTabcd"
+        _assert_payload_omits(
+            card,
+            key_fragments=("token", "digest"),
+            value_fragments=("token",),
+            exempt_values=(card["id"],),
+        )
 
         # The agent's own direct install is refused: it has no owner cookie.
         direct = await c.post(
@@ -677,7 +759,12 @@ def test_a_source_changed_after_the_preview_is_refused(tmp_path, monkeypatch, mu
         assert r.status == 200, await r.text()
         card = await r.json()
         # The identity the press is held to stays in the gateway.
-        assert "digest" not in json.dumps(card)
+        private_digest = state._change_card_store.get(card["id"])["context"]["digest"]
+        _assert_payload_omits(
+            card,
+            key_fragments=("digest",),
+            forbidden_values=(private_digest,),
+        )
 
         mutate(src)
         # The changed source is still a pack the installer accepts, so the
