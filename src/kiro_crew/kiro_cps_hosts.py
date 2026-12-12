@@ -1,0 +1,64 @@
+"""The Kiro control-plane (CPS) host for each Region, one table per AWS partition.
+
+Source literals, never config-derived. Sign-in's profile lookup
+(``auth/login/control_plane.py``) and the credit-usage pill
+(``dashboard/handlers/kiro_usage_api.py``) both read this table. It imports
+nothing, so the usage handler can read it without loading ``kiro_crew.auth``
+(and aiohttp) at dashboard boot.
+
+The hosts are the ones kiro-cli's ``Endpoint::cps_for_region`` names. A token
+stays in its partition, as kiro-cli's ``token_stays_in_partition`` holds: a
+GovCloud Region is only ever answered with a GovCloud host, and a commercial
+Region only with a commercial one.
+"""
+
+from __future__ import annotations
+
+# Commercial partition (``aws``). eu-west-1 has no CPS host of its own (the name
+# does not resolve); its profiles are served by the Frankfurt control plane,
+# which is where kiro-cli sends EU Regions.
+COMMERCIAL_CPS_ENDPOINTS = {
+    "us-east-1": "https://management.us-east-1.kiro.dev/",
+    "eu-central-1": "https://management.eu-central-1.kiro.dev/",
+    "eu-west-1": "https://management.eu-central-1.kiro.dev/",
+}
+# AWS GovCloud (US) partition (``aws-us-gov``).
+GOVCLOUD_CPS_ENDPOINTS = {
+    "us-gov-west-1": "https://management.us-gov-west-1.kiro.dev/",
+    "us-gov-east-1": "https://management.us-gov-east-1.kiro.dev/",
+}
+#: Every Region with a CPS host, commercial first.
+CPS_ENDPOINTS = {**COMMERCIAL_CPS_ENDPOINTS, **GOVCLOUD_CPS_ENDPOINTS}
+
+# Each partition's table and the Region a Region of it with no host falls back to.
+# shortcut: any Region that is not GovCloud counts as commercial, as before (the
+# China and ISO partitions have no Kiro control plane); split them out when Kiro
+# runs there.
+_COMMERCIAL = (COMMERCIAL_CPS_ENDPOINTS, "us-east-1")
+_GOVCLOUD = (GOVCLOUD_CPS_ENDPOINTS, "us-gov-west-1")
+
+
+def is_govcloud(region: str) -> bool:
+    """Whether *region* is an AWS GovCloud (US) Region."""
+    return region.startswith("us-gov-")
+
+
+def _partition(region: str) -> tuple[dict[str, str], str]:
+    return _GOVCLOUD if is_govcloud(region) else _COMMERCIAL
+
+
+def cps_region(region: str) -> str:
+    """*region* when it has a CPS host, else its partition's default Region."""
+    table, default = _partition(region)
+    return region if region in table else default
+
+
+def cps_url(region: str) -> str:
+    """The CPS base URL for *region*, never another partition's."""
+    return CPS_ENDPOINTS[cps_region(region)]
+
+
+def partition_cps_urls(region: str) -> list[str]:
+    """Every CPS host in *region*'s partition, *region*'s own first, each once."""
+    table, _default = _partition(region)
+    return list(dict.fromkeys([cps_url(region), *table.values()]))
