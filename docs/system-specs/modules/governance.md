@@ -2626,7 +2626,7 @@ read-your-writes should add it deliberately, with its own tests.
   the canonical identity a rule is written against rather than a broader form of
   it. A server-only identity never satisfies auto-approval. **Stated name.** A
   harness that sends no identity and titles an MCP call `<server>: <tool>`
-  (claude-agent-acp 0.113.0) keeps the `mcp__<server>__<tool>` name only on its
+  (claude-agent-acp 0.115.0) keeps the `mcp__<server>__<tool>` name only on its
   `tool_call` frame. For a call with no server the gate asks about
   that name (`ToolCall.stated_mcp_name`) beside the title, as one more extra
   title, so an `mcp` ceiling binds a server Crew did not place; one more title

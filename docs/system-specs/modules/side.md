@@ -812,7 +812,7 @@ session confined (`ClaudeAcpClient._claude_session_meta`):
 
 In `default` mode Claude Code runs Read, Grep and Glob inside the work dir
 without asking; the `ask` rules above override that, so each such call reaches
-the gate and gets an SEL row (captured on claude-agent-acp 0.113.0,
+the gate and gets an SEL row (captured on claude-agent-acp 0.115.0,
 `test/fixtures/acp_frames/claude/side-read-ask-live.jsonl` and
 `side-read-no-ask-live.jsonl`). A call under a denied path is refused
 by claude before it asks. A call that reaches the gate is proven read-only by `harness_builtin_tool`: the kiro-cli

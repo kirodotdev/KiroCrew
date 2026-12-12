@@ -86,11 +86,12 @@
         "run_id": "probe-run-1",
         "session_id": "claude-session-raw-sdk-shell",
         "subtype": "task_started",
-        "task_id": "bnds7ry9r",
+        "task_id": "blcdhbjht",
         "task_type": "local_bash",
         "tool_use_id": "toolu_probe_1",
         "type": "system",
-        "uuid": "probe-msg-1"
+        "uuid": "probe-msg-1",
+        "written_at": "2026-12-11T23:14:21.765Z"
       },
       "sessionId": "claude-session-raw-sdk-shell"
     },
@@ -109,9 +110,9 @@
         "kind": "tool_result",
         "tool_call_id": "toolu_probe_1",
         "tool_final": true,
-        "tool_output": "```console\nCommand running in background with ID: bnds7ry9r. Output is being written to: <tasks>/bnds7ry9r.output. You will be notified when it completes. To check interim output, use Read on that file path.\n```",
+        "tool_output": "```console\nCommand running in background with ID: blcdhbjht. Output is being written to: <tasks>/blcdhbjht.output. You will be notified when it completes. To check interim output, use Read on that file path.\n```",
         "tool_output_bytes": 211,
-        "tool_output_digest": "cf05ef0c379e19bbc855146261ee4fff72027874e6ccd80d71910e7023b0ed18",
+        "tool_output_digest": "855741d319c5b386b5703b067077658149e6644ec8eaedca577285b0f84ad785",
         "tool_status": "completed"
       }
     ],
@@ -140,7 +141,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      14182,
+      12819,
       1000000
     ],
     "usage_cost": null
@@ -149,8 +150,8 @@
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      28138,
-      40,
+      25452,
+      4,
       0,
       0
     ],
@@ -162,15 +163,16 @@
     "params": {
       "message": {
         "patch": {
-          "end_time": 1796382842954,
+          "end_time": 1797030869755,
           "status": "completed"
         },
         "run_id": "probe-run-1",
         "session_id": "claude-session-raw-sdk-shell",
         "subtype": "task_updated",
-        "task_id": "bnds7ry9r",
+        "task_id": "blcdhbjht",
         "type": "system",
-        "uuid": "probe-msg-2"
+        "uuid": "probe-msg-2",
+        "written_at": "2026-12-11T23:14:29.757Z"
       },
       "sessionId": "claude-session-raw-sdk-shell"
     },
@@ -181,16 +183,17 @@
     "frame": "_claude/sdkMessage",
     "params": {
       "message": {
-        "output_file": "<tasks>/bnds7ry9r.output",
+        "output_file": "<tasks>/blcdhbjht.output",
         "run_id": "probe-run-1",
         "session_id": "claude-session-raw-sdk-shell",
         "status": "completed",
         "subtype": "task_notification",
         "summary": "Background command \"Sleep 8 seconds then print a message\" completed (exit code 0)",
-        "task_id": "bnds7ry9r",
+        "task_id": "blcdhbjht",
         "tool_use_id": "toolu_probe_1",
         "type": "system",
-        "uuid": "probe-msg-3"
+        "uuid": "probe-msg-3",
+        "written_at": "2026-12-11T23:14:29.757Z"
       },
       "sessionId": "claude-session-raw-sdk-shell"
     },
@@ -218,7 +221,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      14484,
+      13114,
       1000000
     ],
     "usage_cost": null

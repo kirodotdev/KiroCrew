@@ -39,7 +39,7 @@
         "title": {}
       }
     },
-    "agent_version": "0.113.0",
+    "agent_version": "0.115.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -213,7 +213,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      15153,
+      15276,
       1000000
     ],
     "usage_cost": null
@@ -282,7 +282,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      15172,
+      15277,
       1000000
     ],
     "usage_cost": null
@@ -301,7 +301,8 @@
         "task_type": "local_bash",
         "tool_use_id": "toolu_stub_002_0",
         "type": "system",
-        "uuid": "probe-msg-1"
+        "uuid": "probe-msg-1",
+        "written_at": "2026-12-11T23:01:27.710Z"
       },
       "sessionId": "claude-session-1"
     },
@@ -321,7 +322,8 @@
         "task_id": "probe-task-1",
         "tool_use_id": "toolu_stub_002_0",
         "type": "system",
-        "uuid": "probe-msg-2"
+        "uuid": "probe-msg-2",
+        "written_at": "2026-12-11T23:01:32.714Z"
       },
       "sessionId": "claude-session-1"
     },
@@ -359,10 +361,10 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      15172,
+      15277,
       1000000
     ],
-    "usage_cost": 0.065472
+    "usage_cost": 0.065316
   },
   {
     "action": "update",
@@ -370,7 +372,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      15230,
+      15369,
       1000000
     ],
     "usage_cost": null
@@ -380,7 +382,7 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_stub_003",
+        "message_id": "msg_stub_004",
         "text": "STUB-OK"
       }
     ],
@@ -397,7 +399,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      15249,
+      15370,
       1000000
     ],
     "usage_cost": null
@@ -408,17 +410,17 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      15249,
+      15370,
       1000000
     ],
-    "usage_cost": 0.126788
+    "usage_cost": 0.130996
   },
   {
     "frame": "response",
     "id": 3,
     "prompt_tokens": [
-      30381,
-      40,
+      30643,
+      4,
       0,
       0
     ],
