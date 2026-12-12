@@ -3186,6 +3186,7 @@
       "stop_failed_signed_out": "Du bist abgemeldet, es wurde nichts gestoppt. Melde dich erneut an und drücke dann „Stopp“.",
       "stop_failed_network": "Der Server war nicht erreichbar, der Durchlauf konnte nicht gestoppt werden. Drücke erneut auf „Stopp“.",
       "stop_failed_owner_only": "Nur der Besitzer des Dashboards kann diesen Lauf stoppen. Bitte den Besitzer, ihn zu stoppen.",
+      "stop_not_saved": "Gestoppt, aber der Stopp ist noch nicht gespeichert. Startet das Gateway vorher neu, kann dieser Worker wieder laufen.",
       "split_down": "Nach unten teilen",
       "split_right": "Nach rechts teilen",
       "split_right_d": "Nach rechts teilen ({{shortcut}})",
