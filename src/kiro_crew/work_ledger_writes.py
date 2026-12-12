@@ -10,6 +10,7 @@ reads, imports and patches as ``kiro_crew.work_ledger.<name>``.
 
 from __future__ import annotations
 
+import contextvars
 import secrets
 from typing import Any
 
@@ -442,6 +443,12 @@ def _write_goal(
         return current
 
 
+#: The id a create takes instead of a fresh one: set only by the gateway's batch
+#: dispatch, around its own create, to the id it minted and stored the spec under.
+#: No request field reaches it, so no caller chooses an id.
+PRESET_ITEM_ID: contextvars.ContextVar[str] = contextvars.ContextVar("preset_item_id", default="")
+
+
 def _create_item(
     slot_key: str,
     record: ConductorRecord,
@@ -481,8 +488,16 @@ def _create_item(
         _refuse_if_host_critical()
         if checked_round is None:
             checked_round = live.round
-        item_id = mint_item_id()
-        while (items_dir(slot_key) / f"{item_id}.json").exists():
+        item_id = PRESET_ITEM_ID.get()
+        if item_id and (
+            not _ITEM_ID_RE.fullmatch(item_id) or (items_dir(slot_key) / f"{item_id}.json").exists()
+        ):
+            raise WorkLedgerError(
+                f"item id {item_id!r} is taken or malformed",
+                code=CODE_INVALID_VALUE,
+                field="item_id",
+            )
+        while not item_id or (items_dir(slot_key) / f"{item_id}.json").exists():
             item_id = mint_item_id()
         item = WorkItem(
             item_id=item_id,

@@ -1265,6 +1265,7 @@ from kiro_crew.work_ledger_undelivered import (  # noqa: E402, F401
     undelivered_seen,
 )
 from kiro_crew.work_ledger_writes import (  # noqa: E402, F401
+    PRESET_ITEM_ID,
     RELEASE_WORKER_DELETED,
     _admit_create_locked,
     _create_item,

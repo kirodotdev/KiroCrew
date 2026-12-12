@@ -933,17 +933,30 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
         return _refuse_400(exc.code, str(exc))
     created: dict[str, dict[str, Any]] = {}
     not_created: list[dict[str, Any]] = []
+    # Each spec is stored under an id minted here BEFORE its item is created with that id,
+    # so an item never exists without its spec; a spec whose create never ran names no
+    # item, and retry_unbound starts only items, so it is never dispatched.
+    minted = {i: work_ledger.mint_item_id() for i, p in enumerate(specs) if not isinstance(p, str)}
+    batch_id = work_ledger.mint_item_id().replace("it_", "b_")
+    board = work_ledger.conductor_dir(key)
+    if minted:
+        planned_specs = {minted[i]: specs[i] for i in minted}
+        await asyncio.to_thread(batch.store_specs, board, batch_id, template, planned_specs)
     for index, planned in enumerate(specs):
         if isinstance(planned, str):
             not_created.append({"index": index, "code": "invalid_value", "error": planned})
             continue
         spec: dict[str, Any] = planned
-        status, payload = await _batch_record(
-            state,
-            key,
-            {"action": "create", "title": spec["title"], "acceptance": spec["acceptance"]},
-            dispatch=True,
-        )
+        preset = work_ledger.PRESET_ITEM_ID.set(minted[index])
+        try:
+            status, payload = await _batch_record(
+                state,
+                key,
+                {"action": "create", "title": spec["title"], "acceptance": spec["acceptance"]},
+                dispatch=True,
+            )
+        finally:
+            work_ledger.PRESET_ITEM_ID.reset(preset)
         item_id = str((payload.get("item") or {}).get("item_id") or "")
         if status != 200 or not item_id:
             not_created.append(
@@ -955,11 +968,9 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
             )
             continue
         created[item_id] = spec
-    batch_id = work_ledger.mint_item_id().replace("it_", "b_")
+    if len(created) < len(minted):  # the stored file keeps only the items that exist
+        await asyncio.to_thread(batch.store_specs, board, batch_id, template, created)
     if created:
-        await asyncio.to_thread(
-            batch.store_specs, work_ledger.conductor_dir(key), batch_id, template, created
-        )
         session = {k: template[k] for k in batch.SESSION_FIELDS if k in template}
         batch.STARTS.add(key, list(created))
         batch.spawn(

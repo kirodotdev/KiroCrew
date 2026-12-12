@@ -194,10 +194,13 @@ def plan(body: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any] | st
 def store_specs(
     board: Path, batch_id: str, template: dict[str, Any], started: dict[str, Any]
 ) -> None:
-    """Keep the batch's session template and each created item's seed. BLOCKING.
+    """Keep the batch's session template and each item's seed. BLOCKING.
 
+    Written before the items are created, under the ids they are then created with,
+    and once more after them when some create was refused, to the ones that exist.
     Read again only by ``retry_unbound``: the queue is in memory, so after a gateway
-    restart this file is where an unstarted item's seed still is.
+    restart this file is where an unstarted item's seed still is. A seed no item
+    records is never started.
     """
     directory = board / BATCH_DIR
     directory.mkdir(parents=True, exist_ok=True)
