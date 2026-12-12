@@ -23,8 +23,9 @@ _KEY = "c" * 64
 _CHILD = r"""
 import sys
 # A memory ceiling, so a read that slurps an endless file fails here, not the host. The
-# test is POSIX-only (pytestmark); macOS refuses this RLIMIT_AS (``current limit exceeds
-# maximum limit``) and would not enforce it, so there the run's deadline bounds the child.
+# test is POSIX-only (pytestmark); macOS refused this RLIMIT_AS in CI (``current limit
+# exceeds maximum limit``), so there the child has no memory ceiling and the run's
+# deadline bounds it in time only.
 if sys.platform not in ("win32", "darwin"):
     import resource
     resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
