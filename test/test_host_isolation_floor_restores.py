@@ -1026,7 +1026,7 @@ class TestATruststoreInjectionIsLifted:
 
         def _bind(cls: type) -> None:
             monkeypatch.setattr(ssl, "SSLContext", cls)
-            monkeypatch.setattr(urllib3_ssl, "SSLContext", cls)
+            monkeypatch.setattr("urllib3.util.ssl_.SSLContext", cls)
 
         truststore = SimpleNamespace(
             SSLContext=_Injected,
