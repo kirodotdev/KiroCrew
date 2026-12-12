@@ -268,6 +268,11 @@ class ChannelTurn:
     elsewhere (the dashboard's live view); its return value is ignored and a
     failure is logged and swallowed. ``None`` taps nothing."""
 
+    user_row_logged: bool = False
+    """The channel wrote this turn's user row before the turn ran, so that row is
+    already the newest on the transcript. The prompt's history and the restore of
+    a stopped turn both leave it out: it is the request, not a past turn."""
+
     still_admitted: Optional[Callable[[], bool]] = None
     """``() -> bool``, asked in the yield-free pre-stream gate after the claim and
     every pre-stream await, and again by the provider after its own pre-prompt

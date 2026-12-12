@@ -1236,6 +1236,7 @@ def build_cancelled_turn_preamble(
     assist_cap: int = 2000,
     newest_request: bool = False,
     replay: str | None = None,
+    exclude_last_n: int = 0,
 ) -> str:
     """Build a preamble describing the most recent cancelled turn, if any.
 
@@ -1250,6 +1251,9 @@ def build_cancelled_turn_preamble(
     it already holds the stopped request, the stopped turn reaches the model
     through it and the preamble is ``""``.
 
+    *exclude_last_n* newest rows are skipped: a caller that already wrote the new
+    message's own row passes ``1``, so that row is not read as the stopped request.
+
     Called by the dashboard, Slack and the shared channel pipeline after
     ``prev_turn_cancelled`` is observed on the session.
     """
@@ -1257,7 +1261,10 @@ def build_cancelled_turn_preamble(
         # Whole rows: ``recent()`` keeps only role and content, and the walk reads
         # ``meta`` to step past a steer the person took back. Every caller runs this
         # in a worker thread, since it may read the whole transcript.
-        rows = conversation_log.read_newest_first(session_key, _newest_turn_rows)
+        rows = conversation_log.read_newest_first(
+            session_key,
+            lambda newest: _newest_turn_rows(itertools.islice(newest, exclude_last_n, None)),
+        )
     except Exception:
         return ""
     return _replay.cancelled_turn_preamble(

@@ -267,3 +267,58 @@ def test_the_live_view_exists_only_with_a_dashboard(harness: Any) -> None:
     assert isinstance(live, DashboardLiveRenderer)
     d.dashboard_state = None
     assert d._dashboard_live_view(key, "kirocrew", "ou_abc123") is None
+
+
+class _RecordingCtx(FakeCtx):
+    def __init__(self) -> None:
+        super().__init__()
+        self.excluded: list[int] = []
+
+    def build_message(self, text, is_new, key, **kw):
+        self.excluded.append(kw.get("exclude_last_n", 0))
+        return super().build_message(text, is_new, key, **kw)
+
+
+@pytest.mark.asyncio
+async def test_the_prompt_history_leaves_out_the_row_written_at_receipt(
+    harness: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness
+    ctx = _RecordingCtx()
+    d = _dispatcher(FakeSessions(FakeProvider(_script())), ctx, h.client, conv_log=h.log)
+    d.dashboard_state = h.state
+
+    await d.handle_message(_inbound("what files?"))
+    assert ctx.excluded == [1]
+
+    # A failed receipt write leaves nothing on the transcript to skip.
+    real_append = h.log.append
+    failed: list[bool] = []
+
+    def fail_once(session_key: str, role: str, *a: Any, **k: Any) -> Any:
+        if not failed:
+            failed.append(True)
+            raise OSError("disk full")
+        return real_append(session_key, role, *a, **k)
+
+    monkeypatch.setattr(h.log, "append", fail_once)
+    await d.handle_message(_inbound("and now?"))
+    assert ctx.excluded == [1, 0]
+
+
+def test_a_stopped_turn_restore_skips_the_follow_up_written_at_receipt(harness: Any) -> None:
+    from kiro_crew.context import build_cancelled_turn_preamble
+
+    h = harness
+    key = "feishu:stop-restore"
+    h.log.append(key, "user", "summarise the release notes")
+    h.log.append(key, "assistant", "The release adds")
+    h.log.append(key, "user", "continue that")
+
+    restore = build_cancelled_turn_preamble(h.log, key, newest_request=True, exclude_last_n=1)
+    assert "summarise the release notes" in restore
+    assert "The release adds" in restore
+    assert "continue that" not in restore
+    # Without the skip the follow-up reads as the stopped request.
+    unskipped = build_cancelled_turn_preamble(h.log, key, newest_request=True)
+    assert "continue that" in unskipped

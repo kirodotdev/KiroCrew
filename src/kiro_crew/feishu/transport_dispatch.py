@@ -397,6 +397,7 @@ class FeishuDispatcher:
                     user_text=text,
                     renderer=TeeRenderer(renderer, live) if live is not None else renderer,
                     event_tap=live.observe if live is not None else None,
+                    user_row_logged=user_logged,
                     approval_mode=self.approval_mode,
                     decider=None,  # Feishu can't render approve/deny buttons
                     # No buttons means no way to approve a tool in band, so without an

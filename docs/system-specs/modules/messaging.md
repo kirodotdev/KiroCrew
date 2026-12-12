@@ -851,7 +851,10 @@ new conversation's title:
   receipt write fails, `persist` writes the question and the reply together as it
   always did and there is no live view. A turn that fails after receipt leaves the
   question row and no reply; a message the shutdown gate refuses is spooled and
-  replayed after the restart, which logs its question again.
+  replayed after the restart, which logs its question again. A turn whose row was
+  written at receipt sets `ChannelTurn.user_row_logged`, so the pipeline builds the
+  prompt with `exclude_last_n=1` and the restore of a stopped turn skips that row:
+  the new message is the request, never a past turn or the stopped request.
 - Discord and Telegram are not wired: they project the user's row and the reply
   together only after the turn (`project_channel_turn_live`), so a step recorded
   mid-turn would land above the message that asked for it.

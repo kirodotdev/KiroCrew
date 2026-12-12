@@ -729,6 +729,7 @@ class ChannelTurns:
         quick_prompts: bool = True,
         text_injected: bool = False,
         event_tap: Callable[[Any], None] | None = None,
+        user_row_logged: bool = False,
     ) -> TurnOutcome:
         """Run one turn from fully resolved inputs; :meth:`answer` resolves them.
 
@@ -741,6 +742,8 @@ class ChannelTurns:
         unchanged. *event_tap* is the driver's raw-event observer. *text_injected* marks a turn whose text the person did not
         write: its whole prompt goes out as injected context
         (:mod:`kiro_crew.prompt_segments`), so a picture the text names stays a path.
+        *user_row_logged*: this turn's user row is already the transcript's newest,
+        so the history and the stopped-turn restore skip it.
         """
         channel = self.channel
         sessions = self._sessions
@@ -1248,7 +1251,9 @@ class ChannelTurns:
                 # it). A wake takes it too, as on the dashboard: the wake's own rows
                 # would otherwise read as the stopped request on the next message.
                 if cancelled_preamble is None:
-                    cancelled_preamble = await bracket.take_cancelled_turn()
+                    cancelled_preamble = await bracket.take_cancelled_turn(
+                        exclude_last_n=1 if user_row_logged else 0
+                    )
                 # This conversation's own silo comes from the session's RECORDED
                 # binding (``memory_store`` above), never from ``agent``: that is a
                 # kiro-cli template id, a namespace disjoint from ``cfg.agents``.
@@ -1268,6 +1273,7 @@ class ChannelTurns:
                     memory_store=memory_store,
                     resumed=resumed,
                     needs_reinjection=needs_reinjection,
+                    exclude_last_n=1 if user_row_logged else 0,
                     minimal_context=minimal_context,
                     blocks_reads=blocks_reads,
                     runtime_source=channel,
@@ -1845,6 +1851,7 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
         skill_trigger_text=turn.skill_trigger_text,
         quick_prompts=turn.quick_prompts,
         event_tap=turn.event_tap,
+        user_row_logged=turn.user_row_logged,
     )
 
 
