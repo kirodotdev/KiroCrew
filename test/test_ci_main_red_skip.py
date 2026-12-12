@@ -242,6 +242,215 @@ def test_unknown_changed_files_runs_everything() -> None:
     assert run_decide([issue(THREE)], changed_files=None)[0] is None
 
 
+# -- a main-red issue closed after the run's base: an approved fork run --------
+
+BASE_SHA = "b" * 40
+BASE_TIME = 1_800_000_000.0
+
+
+def closed_issue(nodeids: list[str], **overrides: Any) -> dict[str, Any]:
+    # BASE_TIME is 2027-01-15T08:00:00Z; this closes an hour later.
+    fields = {"state": "closed", "state_reason": "completed", "closed_at": "2027-01-15T09:00:00Z"}
+    return {**issue(nodeids), **fields, **overrides}
+
+
+def carries(first: str, last: str) -> bool:
+    return first == last == "a" * 12
+
+
+def test_a_closed_issue_the_base_carries_deselects_its_tests() -> None:
+    rows = SKIP.closed_rows([closed_issue(THREE)], BASE_TIME, carries)
+    plan, reason = run_decide([], closed=rows)
+    assert plan == {"issue": 900, "nodeids": THREE}
+    assert "red on this run's base (closed since)" in reason
+
+
+def test_a_closed_red_the_base_carries_adds_to_an_unrelated_open_one() -> None:
+    rows = SKIP.closed_rows([closed_issue(THREE[:1], number=800)], BASE_TIME, carries)
+    plan, reason = run_decide([issue(THREE[1:])], closed=rows)
+    assert plan == {"issue": 900, "nodeids": THREE[1:] + THREE[:1]}
+    assert f"{REPO}/issues/900, https://github.com/{REPO}/issues/800" in reason
+    assert run_decide([issue(THREE[1:])], closed=rows, pr_body="Fixes #800")[0] is None
+    many = [f"test/test_many.py::test_{n}" for n in range(SKIP.MAX_DESELECT)]
+    assert run_decide([issue(many)], closed=rows)[0] is None
+
+
+def test_a_test_both_issues_name_counts_once_against_the_cap() -> None:
+    many = [f"test/test_many.py::test_{n}" for n in range(SKIP.MAX_DESELECT)]
+    rows = SKIP.closed_rows([closed_issue(many, number=800)], BASE_TIME, carries)
+    assert run_decide([issue(many)], closed=rows)[0] == {"issue": 900, "nodeids": many}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"closed_at": "2027-01-15T07:00:00Z"},
+        {"closed_at": "not a time"},
+        {"closed_at": None},
+        {"state_reason": "not_planned"},
+        {"state": "open"},
+        {"user": {"login": "someone", "type": "User"}},
+        {"body": "- `test/test_alpha.py::test_one`"},
+        {"labels": [{"name": "bug"}]},
+    ],
+    ids=[
+        "before-base",
+        "bad-time",
+        "no-time",
+        "not-planned",
+        "open",
+        "person",
+        "no-record",
+        "unlabelled",
+    ],
+)
+def test_a_closed_issue_that_does_not_cover_the_base_is_ignored(overrides: dict[str, Any]) -> None:
+    rows = SKIP.closed_rows([closed_issue(THREE, **overrides), "x"], BASE_TIME, carries)
+    plan, reason = run_decide([], closed=rows)
+    assert plan is None
+    assert "No open main-red issue" in reason
+
+
+def test_a_closed_issue_whose_first_red_the_base_lacks_is_ignored() -> None:
+    assert SKIP.closed_rows([closed_issue(THREE)], BASE_TIME, lambda *_shas: False) == []
+
+
+def fake_git(answers: dict[str, tuple[int, str]], ancestors: set[tuple[str, str]]) -> Any:
+    """``answers`` per git subcommand; ``merge-base`` holds only for ``ancestors`` pairs."""
+    calls: list[list[str]] = []
+
+    def run(*args: str) -> Any:
+        calls.append(list(args))
+        if args[0] == "merge-base":
+            return SimpleNamespace(returncode=0 if args[2:] in ancestors else 1, stdout="")
+        code, out = answers[args[0]]
+        return SimpleNamespace(returncode=code, stdout=out)
+
+    run.calls = calls  # type: ignore[attr-defined]
+    return run
+
+
+FIRST, LAST = "a" * 12, "c" * 12
+
+
+def red_streak_issue(
+    nodeids: list[str], number: int = 900, first_red: list[str] | None = None
+) -> dict[str, Any]:
+    """A closed issue whose record's red streak runs from FIRST (``first_red`` failing) to LAST."""
+    failures = {nodeid: "AssertionError: boom" for nodeid in nodeids}
+    url = "https://github.com/kirodotdev/KiroCrew/actions/runs/1"
+    earlier = {nodeid: "AssertionError: boom" for nodeid in first_red or nodeids}
+    first = WATCH.next_state(None, earlier, "a" * 40, 1, url)
+    state = WATCH.next_state(first, failures, "c" * 40, 2, url)
+    return closed_issue(nodeids, number=number, body=WATCH.render_body(state, [], number))
+
+
+def run_step(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    open_issues: list[Any],
+    closed: list[Any] | BaseException,
+    ancestors: set[tuple[str, str]],
+) -> tuple[Any, list[dict[str, Any]]]:
+    reads: list[dict[str, Any]] = []
+
+    def fetch(_repo: str, _token: str, **kwargs: Any) -> list[Any]:
+        reads.append(kwargs)
+        if not kwargs:
+            return open_issues
+        if isinstance(closed, BaseException):
+            raise closed
+        return closed
+
+    git = fake_git({"show": (0, "1800000000\n")}, ancestors)
+    monkeypatch.setattr(SKIP, "fetch_open_issues", fetch)
+    monkeypatch.setattr(SKIP, "_git", git)
+    monkeypatch.setattr(SKIP, "changed_paths", lambda _sha: set())
+    SKIP.cmd_decide(decide_env(tmp_path, BASE_SHA=BASE_SHA))
+    value = (tmp_path / "out").read_text()[len("main_red_skip=") :].strip()
+    return (json.loads(value) if value else None), reads
+
+
+AT_LAST = {(LAST, BASE_SHA), (BASE_SHA, LAST)}
+
+
+def test_the_step_deselects_a_closed_red_whose_last_red_commit_is_the_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan, reads = run_step(tmp_path, monkeypatch, [], [red_streak_issue(THREE)], AT_LAST)
+    assert plan == {"issue": 900, "nodeids": THREE}
+    assert reads == [{}, {"since": "2027-01-15T08:00:00Z", "budget": 0}]
+
+
+def test_an_earlier_base_of_the_streak_deselects_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FIRST failed A; LAST repaired A and failed B, so the record names B only.
+    red = red_streak_issue(THREE[1:], first_red=THREE[:1])
+    inside = {(FIRST, BASE_SHA), (BASE_SHA, LAST)}
+    plan, _ = run_step(tmp_path, monkeypatch, [], [red], inside)
+    assert plan is None
+
+
+def test_a_base_past_the_last_red_commit_deselects_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The base holds the first red and the repair: the issue closed after it all the same.
+    repaired = {(FIRST, BASE_SHA), (LAST, BASE_SHA)}
+    plan, _ = run_step(tmp_path, monkeypatch, [], [red_streak_issue(THREE)], repaired)
+    assert plan is None
+
+
+def test_an_old_base_adds_its_closed_red_to_an_unrelated_open_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    red_a = red_streak_issue(THREE[:1], number=800)
+    plan, reads = run_step(tmp_path, monkeypatch, [issue(THREE[1:])], [red_a], AT_LAST)
+    assert plan == {"issue": 900, "nodeids": THREE[1:] + THREE[:1]}
+    assert len(reads) == 2
+
+
+def test_a_failed_closed_read_keeps_the_open_issue_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refusal = SKIP.RateLimited("primary rate limit")
+    plan, _ = run_step(tmp_path, monkeypatch, [issue(THREE)], refusal, set())
+    assert plan == {"issue": 900, "nodeids": THREE}
+
+
+def test_commit_time_and_ancestry_refuse_odd_input_and_failed_git(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert SKIP.commit_time("HEAD; id") is None
+    assert not SKIP.is_ancestor("a" * 12, "HEAD")
+    assert not SKIP.is_ancestor("-x", BASE_SHA)
+    answers = {"show": (128, ""), "diff": (128, "")}
+    monkeypatch.setattr(SKIP, "_git", fake_git(answers, set()))
+    assert SKIP.changed_paths(BASE_SHA) is None
+    assert SKIP.commit_time(BASE_SHA) is None
+    assert not SKIP.is_ancestor("a" * 12, BASE_SHA)
+    monkeypatch.setattr(SKIP, "_git", fake_git({"diff": (0, "a.py\n\nb.py\n")}, set()))
+    assert SKIP.changed_paths(BASE_SHA) == {"a.py", "b.py"}
+
+
+def test_commit_time_and_ancestry_read_this_checkout() -> None:
+    head = SKIP._git("rev-parse", "HEAD").stdout.strip()
+    assert (SKIP.commit_time(head) or 0) > 0
+    assert SKIP.is_ancestor(head[:12], head)
+
+
+def test_the_closed_read_asks_for_closed_issues_and_never_waits() -> None:
+    urls: list[str] = []
+
+    def send(url: str, token: str) -> Any:
+        urls.append(url)
+        return refused()
+
+    with pytest.raises(SKIP.RateLimited, match="0s wait budget"):
+        SKIP.fetch_open_issues(REPO, TOKEN, send=send, since="2027-01-15T07:00:00Z", budget=0)
+    assert "state=closed" in urls[0] and "since=2027-01-15T07%3A00%3A00Z" in urls[0]
+
+
 # -- cmd_decide: the step's output, including the API-error path -------------
 
 
