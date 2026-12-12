@@ -469,6 +469,14 @@ confirmed by Slack: remove them, or fix what their row says, first.
   admission), never the message text. List and switch changes are logged as
   `slack.shared_access.*`.
 
+**Approval mode in a shared user's turn.** A shared user's turn runs under the
+owner's approval mode. With the default `agent.approval_mode` of `auto`, or while
+the owner's `!yolo` is on, their tool calls run without a prompt. The deny rules,
+sensitive-path checks and governance ceiling still apply first. The owner's
+session Trust does not cover a shared user. Their own `!trust` covers only their
+own turns in that thread. They cannot turn `!yolo` on or off or change the mode.
+Only add people you would let run the owner's tools.
+
 The owner-only line is a judgment call recorded in the design note
 (`docs/request-for-change/rfc-slack-shared-access.md`); the agent itself still
 runs with the owner's tools in a shared user's turn, so a tool call the owner
