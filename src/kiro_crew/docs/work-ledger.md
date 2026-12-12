@@ -169,7 +169,8 @@ request id, and the tool sends it again under that id while the reply is lost.
 The gateway answers the repeat with the first post's reply instead of recording
 the write twice, and the tool answers `Recorded.` as usual. A close that carries a
 verdict is two writes, each with its own id. All the posts of one tool call share
-65 seconds, so the call ends well inside the harness's 120-second limit.
+65 seconds (55 with the Runtime Fabric preview on), so the call ends well inside the
+harness's 120-second limit.
 
 When no reply comes back in that time, the tool answers `Error: no reply from the
 gateway after N tries (...)` and says the write may still be recorded, never that

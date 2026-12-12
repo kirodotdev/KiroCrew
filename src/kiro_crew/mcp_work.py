@@ -148,10 +148,10 @@ _BRIEF_PATH = "/api/work-ledger/brief"
 _REPORT_PATH = "/api/work-ledger/report"
 _READ_PATH = "/api/work-ledger"
 _RECORD_PATH = "/api/work-ledger/record"
-#: How long one call waits for its ledger route. A route waits its turn on the
-#: board's lock behind every other write to it; the call runs on the step pool
-#: (``offload_calls``), so a long wait holds no one else up. Under the loop's
-#: stuck-step bound (``DEFERRED_STEP_STUCK_SECS``, 60 s).
+#: How long one call waits for its ledger route with the runtime fabric on. A route
+#: waits its turn on the board's lock behind every other write to it; the call runs
+#: on the step pool (``offload_calls``), so a long wait holds no one else up. Under the
+#: loop's stuck-step bound (``DEFERRED_STEP_STUCK_SECS``, 60 s).
 ROUTE_TIMEOUT_SECS = 55.0
 _REBUILD_PATH = "/api/work-ledger/rebuild"
 #: A code channel's conductor's ``accept_eval``, evaluated by the gateway.
@@ -162,15 +162,23 @@ _ACCEPT_EVAL_PATH = "/api/work-ledger/accept-eval"
 #: telemetry read, and the ledger read does real work behind it: it waits on the board
 #: lock the Crew board's build also takes, pulls remote items when remote dispatch
 #: is on, and reads every shown item's event tail. The value is the write path's
-#: (``ROUTE_TIMEOUT_SECS``, what ``work_ledger_record`` waits), so a read is never
-#: given less than a ``work_ledger_record`` on the same board.
-_LEDGER_READ_TIMEOUT_S = ROUTE_TIMEOUT_SECS
+#: (``_post``'s default), so a read is never given less than a ``work_ledger_record``
+#: on the same board. With the runtime fabric on, :data:`ROUTE_TIMEOUT_SECS` instead.
+_LEDGER_READ_TIMEOUT_S = 30.0
+
+
+def _route_timeout() -> float:
+    """What a ledger read, ``work_brief`` and the rebuild wait: off, as on main."""
+    return ROUTE_TIMEOUT_SECS if runtime_fabric_on() else _LEDGER_READ_TIMEOUT_S
 
 
 def _write_deadline() -> float:
-    """When every post of one write must be done: the route bound, not
-    ``mcp_work_once.CALL_BUDGET_S``. The call runs on the step pool, so it must end
-    under the loop's stuck-step bound, where a longer one would be answered retry."""
+    """When every post of one write must be done. Off, main's
+    ``mcp_work_once.call_deadline``: the call runs on the one tool thread. On, the
+    route bound: the call runs on the step pool, so it must end under the loop's
+    stuck-step bound, where a longer one would be answered retry."""
+    if not runtime_fabric_on():
+        return mcp_work_once.call_deadline()
     return time.monotonic() + ROUTE_TIMEOUT_SECS
 
 
@@ -765,7 +773,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         # come from, so the caller's own ledger gate admits the call and feeds it.
         from_ledger = name == "accept_eval" and args.get("items") is None
         if from_ledger and not runtime_fabric_on():  # off: main's whole read
-            resp = _get(_READ_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
+            resp = _get(_READ_PATH, session_key=caller_key, timeout=_route_timeout())
         elif from_ledger:
             # No event tails: the evaluator reads bars and row fields only, and a tail
             # per item is what made this read grow with the board under the board lock
@@ -777,11 +785,11 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> "str | DeferredTool":
             resp = _get(
                 f"{_READ_PATH}?{urlencode(query)}",
                 session_key=caller_key,
-                timeout=_LEDGER_READ_TIMEOUT_S,
+                timeout=_route_timeout(),
             )
         else:
             resp = _get(
-                f"{_READ_PATH}?compact=true", session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S
+                f"{_READ_PATH}?compact=true", session_key=caller_key, timeout=_route_timeout()
             )
         if resp.get("error"):
             if resp.get("code") not in _LEDGER_GATE_CODES:
@@ -832,7 +840,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     if name == "work_brief":
         # The brief route reads under the board lock the writes and the ledger read
         # take, so it waits as long as they do.
-        resp = _get(_BRIEF_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
+        resp = _get(_BRIEF_PATH, session_key=caller_key, timeout=_route_timeout())
         if resp.get("error"):
             return _refusal("could not read your work brief", resp)
         brief = resp.get("brief") or {}
@@ -889,10 +897,10 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> "str | DeferredTool":
             resp = _get(
                 f"{_READ_PATH}?{urlencode(query)}",
                 session_key=caller_key,
-                timeout=_LEDGER_READ_TIMEOUT_S,
+                timeout=_route_timeout(),
             )
         else:
-            resp = _get(_READ_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
+            resp = _get(_READ_PATH, session_key=caller_key, timeout=_route_timeout())
         if resp.get("error"):
             return _refusal("could not read your work ledger", resp)
         if resp.get("summary") is True:
@@ -903,7 +911,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         return fit_ledger(resp)
 
     if name == "work_ledger_rebuild":
-        resp = _post(_REBUILD_PATH, {}, session_key=caller_key, timeout=ROUTE_TIMEOUT_SECS)
+        resp = _post(_REBUILD_PATH, {}, session_key=caller_key, timeout=_route_timeout())
         if resp.get("error"):
             return _write_refusal(
                 "could not rebuild the work ledger",
