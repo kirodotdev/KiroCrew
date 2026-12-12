@@ -56,6 +56,7 @@ from kiro_crew.apps.routes_lifecycle import (
     _app_may_run_after_install,
     _get_app_or_refuse,
     _record_damaged_error,
+    _redact_warning,
     _register_app_off_loop,
     _reinstall_from_registry,
     _rerun_on_enable_after_update,
@@ -519,6 +520,8 @@ async def handle_registry_install(request: web.Request) -> web.Response:
                 # adopted app takes a catalog update.
                 result.update(await _rerun_on_enable_after_update(request, result["name"]))
     result["registration"] = reg.to_dict()
+    for line in reg.left_out:
+        result.setdefault("warnings", []).append(_redact_warning(line))
     # An update ends as handle_update_app does, so a chat already open gets the app's
     # MCP change (app-kit-platform §1).
     if was_installed and (reg.mcp_servers or _held_mcp_servers(prior)):
@@ -691,6 +694,8 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
                     # backend-less apps.
                     backend_refused = await _start_backend_after_install(r["name"])
                     r["registration"] = reg.to_dict()
+                    for line in reg.left_out:
+                        r.setdefault("warnings", []).append(_redact_warning(line))
                     if backend_refused:
                         r["backend_refused"] = backend_refused
                     if was_installed:
