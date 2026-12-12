@@ -4,9 +4,10 @@ The validator schemas are built at import, before the switch is frozen, so they 
 the fabric's arguments in both states. :func:`narrowed` gives a schema as main has it
 while the fabric is off (``edition_locks.runtime_fabric_on``, read per call): the
 fabric's arguments are unknown fields, refused with main's text and main's list of
-accepted fields, and ``work_ledger_record``'s ``concurrency_cap`` is bounded at main's
-32. Only Crew's own registered schemas are narrowed (:func:`_crew_schema`): an app
-tool's schema answers as it does on main, whatever its name or fields.
+accepted fields, ``work_ledger_record``'s ``concurrency_cap`` is bounded at main's
+32 and ``session_broadcast``'s ``targets`` at main's 50. Only Crew's own registered
+schemas are narrowed (:func:`_crew_schema`): an app tool's schema answers as it does
+on main, whatever its name or fields.
 ``work_grant_mcp`` is an unknown tool (:func:`tool_off`). The tool lists hide the same part
 (``mcp_dashboard_tool_list._FABRIC_ARGS``, ``mcp_work_tool_list._FABRIC_ARGS`` and the
 core schemas); ``test_runtime_fabric_validators_off`` holds the two equal.
@@ -16,6 +17,8 @@ from __future__ import annotations
 
 import dataclasses
 from typing import Any
+
+from kiro_crew.validation_parts.input_bounds import MAX_BROADCAST_TARGETS
 
 #: The fabric's arguments, by tool name.
 FABRIC_FIELDS: dict[str, frozenset[str]] = {
@@ -32,6 +35,11 @@ FABRIC_TOOLS = frozenset({"work_grant_mcp"})
 #: Main's bound on a goal's ``concurrency_cap`` (``work_ledger_records.
 #: MAX_GOAL_CONCURRENCY_CAP``, pinned equal by the test above).
 OFF_CONCURRENCY_CAP = 32
+#: Each off bound: tool name to (field, ``FieldSpec`` attribute, main's value).
+_OFF_BOUNDS: dict[str, tuple[str, str, int]] = {
+    "work_ledger_record": ("concurrency_cap", "max_val", OFF_CONCURRENCY_CAP),
+    "session_broadcast": ("targets", "max_items", MAX_BROADCAST_TARGETS),
+}
 
 
 def tool_off(name: str) -> bool:
@@ -60,15 +68,15 @@ def _crew_schema(name: str) -> Any:
 def narrowed(schema: Any) -> Any:
     """*schema* as main has it while the fabric is off; as it is while it is on."""
     gated = FABRIC_FIELDS.get(schema.tool_name, frozenset())
-    capped = schema.tool_name == "work_ledger_record"
-    if not (gated or capped) or schema is not _crew_schema(schema.tool_name):
+    bound = _OFF_BOUNDS.get(schema.tool_name)
+    if not (gated or bound) or schema is not _crew_schema(schema.tool_name):
         return schema
     from kiro_crew.edition_locks import runtime_fabric_on
 
     if runtime_fabric_on():
         return schema
     fields = [
-        dataclasses.replace(f, max_val=OFF_CONCURRENCY_CAP) if f.name == "concurrency_cap" else f
+        dataclasses.replace(f, **{bound[1]: bound[2]}) if bound and f.name == bound[0] else f
         for f in schema.fields
         if f.name not in gated
     ]

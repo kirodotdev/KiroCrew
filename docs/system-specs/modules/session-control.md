@@ -170,7 +170,7 @@ reporting contract: the `all: true` audience is the caller's OWN created session
 reads, so it is a subset of what the fence admits by construction), deliveries
 are SEQUENTIAL rather than gathered, one target's refusal is COLLECTED as a row
 instead of aborting the rest, and the audience is capped at
-`input_bounds.max_broadcast_targets()`: `MAX_BROADCAST_TARGETS` (50) with the runtime fabric off, `FABRIC_MAX_BROADCAST_TARGETS` (256; the worst-case request budget is 256 x 5 s + 10 s) with it on. The `targets` schema is built at import, before the switch is frozen, so it carries 256 in both states and the route and `broadcast_to_targets` refuse past the bound in force, before any delivery. An over-cap request is refused rather than
+`input_bounds.max_broadcast_targets()`: `MAX_BROADCAST_TARGETS` (50) with the runtime fabric off, `FABRIC_MAX_BROADCAST_TARGETS` (256; the worst-case request budget is 256 x 5 s + 10 s) with it on. The `targets` schema is built at import, before the switch is frozen, so it carries 256; off, `fabric_fields.narrowed` bounds it at 50, so the tool refuses a 51st target before any request, as on main. The route and `broadcast_to_targets` refuse past the bound in force, before any delivery. An over-cap request is refused rather than
 truncated — a silently-cut broadcast is one the caller believes reached everyone.
 That cap sits at `MAX_SLOTS_PER_CREATOR`, the default per-creator slot cap, and
 must never fall below it: the `all: true` audience is bounded by the per-creator

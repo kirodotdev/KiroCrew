@@ -60,9 +60,9 @@ MAX_LONG_STRING = 50_000  # task specs, inline content
 # This is main's bound, in force while the runtime fabric is off; with it on the
 # bound is :data:`FABRIC_MAX_BROADCAST_TARGETS`, as the per-creator cap is 256 there.
 # The argument schema is built at import, before the switch is frozen, so it carries
-# the fabric's number as its outer bound in both states, and every verb that handles
-# the call refuses past :func:`max_broadcast_targets`, the bound in force, before it
-# delivers to anyone.
+# the fabric's number; off, ``fabric_fields.narrowed`` bounds it at this one, as on
+# main. Every verb that handles the call refuses past :func:`max_broadcast_targets`,
+# the bound in force, before it delivers to anyone.
 MAX_BROADCAST_TARGETS = 50
 FABRIC_MAX_BROADCAST_TARGETS = 256
 

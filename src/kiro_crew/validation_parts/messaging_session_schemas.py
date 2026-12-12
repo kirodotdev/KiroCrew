@@ -720,9 +720,9 @@ SESSION_BROADCAST_SCHEMA = ToolSchema(
         # Names the audience. An absent, null or empty list selects nobody: the
         # backend (``broadcast_to_targets``) is the one place that refuses a call
         # with no audience, so the rule cannot drift between two copies. Bounded by
-        # the runtime fabric's number, the widest the API ever enforces, so a list
-        # past it is refused at the schema with the field named rather than after a
-        # round trip; the verb refuses past the bound in force
+        # the runtime fabric's number, and off by main's (``fabric_fields.narrowed``),
+        # so a list past it is refused at the schema with the field named rather than
+        # after a round trip; the verb refuses past the bound in force
         # (``input_bounds.max_broadcast_targets``).
         FieldSpec(
             "targets",

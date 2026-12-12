@@ -119,6 +119,16 @@ def test_a_cap_past_mains_bound_is_refused_with_mains_text_off(fabric):
     assert fabric_fields.OFF_CONCURRENCY_CAP == wl.MAX_GOAL_CONCURRENCY_CAP
 
 
+@pytest.mark.parametrize("count", [50, 51])
+def test_a_broadcast_past_mains_targets_bound_is_refused_with_mains_text_off(fabric, count):
+    """Main (5c5ed2438bf) answers a 51-target ``session_broadcast`` at its schema,
+    ``targets: exceeds max items 50``, and sends no request; on, the bound is 256."""
+    args = {"message": "hi", "mode": "queue", "targets": [f"chat-{i}" for i in range(count)]}
+    answer = _answer(v.SESSION_BROADCAST_SCHEMA, args)
+    refused = count > 50 and not fabric
+    assert answer == ("targets: exceeds max items 50" if refused else "accepted")
+
+
 def test_the_validators_gate_what_the_lists_gate():
     for module in (mcp_dashboard_tool_list, mcp_work_tool_list):
         for tool, names in module._FABRIC_ARGS.items():

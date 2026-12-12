@@ -569,8 +569,9 @@ class TestBroadcastSchema:
         self,
     ) -> None:
         """The schema is built at import, before the runtime fabric is frozen, so it
-        carries the fabric's number; the bound in force (main's 50 with the fabric
-        off) is the backend's, which ``test_session_broadcast.py`` refuses past."""
+        carries the fabric's number; off, the validator bounds it at main's 50
+        (``fabric_fields.narrowed``), as does the backend, which
+        ``test_session_broadcast.py`` refuses past."""
         from kiro_crew.validation_parts.input_bounds import (
             FABRIC_MAX_BROADCAST_TARGETS,
             max_broadcast_targets,
@@ -582,14 +583,15 @@ class TestBroadcastSchema:
         assert targets.max_items == FABRIC_MAX_BROADCAST_TARGETS
         assert sc.MAX_BROADCAST_TARGETS == validation.MAX_BROADCAST_TARGETS == 50
         assert max_broadcast_targets() == validation.MAX_BROADCAST_TARGETS
-        validate_tool_args(
-            {
-                "message": "hi",
-                "mode": "queue",
-                "targets": [f"chat-{i}" for i in range(validation.MAX_BROADCAST_TARGETS + 1)],
-            },
-            SESSION_BROADCAST_SCHEMA,
-        )
+        with pytest.raises(ValidationError, match="targets: exceeds max items 50"):
+            validate_tool_args(
+                {
+                    "message": "hi",
+                    "mode": "queue",
+                    "targets": [f"chat-{i}" for i in range(validation.MAX_BROADCAST_TARGETS + 1)],
+                },
+                SESSION_BROADCAST_SCHEMA,
+            )
 
 
 def test_both_tools_are_advertised_and_identity_gated() -> None:
