@@ -57,7 +57,8 @@ test("the bridge exposes exactly the host calls, under one global", () => {
     "app", "beginDrag", "broadcast", "capabilities", "chooseGateway", "close", "closeAll", "endDrag",
     "kind", "level", "listGateways", "onActive", "onDrag", "onMessage", "onPlaced", "onShortcut",
     "onWindowChange", "open", "openExternal", "openImage", "ready", "revealFile", "send",
-    "setFocusable", "setHitRegions", "setShortcut", "shortcuts", "showSession", "window",
+    "setFocusable", "setHitRegions", "setShortcut", "setShownInRecordings", "shortcuts", "showSession",
+    "shownInRecordings", "window",
   ]);
   assert.deepStrictEqual(
     { app: bridge.app, window: bridge.window, kind: bridge.kind, level: bridge.level },
@@ -125,6 +126,31 @@ test("a refused level 3 call resolves to its empty answer instead of throwing", 
   const bridge = exposed.kirocrewDesktopWindow;
   assert.strictEqual(await bridge.shortcuts(), null);
   assert.deepStrictEqual(await bridge.setShortcut("toggle", ""), { ok: false });
+});
+
+test("the level 4 recordings calls reach only their own channels, as a literal boolean", async () => {
+  const answers = {
+    "app-window:shown-in-recordings": { shown: false },
+    "app-window:set-shown-in-recordings": { ok: true, shown: true },
+  };
+  const { exposed, sent } = loadPreload(["--kc-app-window=pets/panel/panel/4/"], (c) => answers[c]);
+  const bridge = exposed.kirocrewDesktopWindow;
+  assert.strictEqual(bridge.level, 4);
+  assert.deepStrictEqual(await bridge.shownInRecordings(), { shown: false });
+  assert.deepStrictEqual(await bridge.setShownInRecordings(true), { ok: true, shown: true });
+  await bridge.setShownInRecordings("yes");
+  assert.deepStrictEqual(sent, [
+    ["invoke", "app-window:shown-in-recordings"],
+    ["invoke", "app-window:set-shown-in-recordings", true],
+    ["invoke", "app-window:set-shown-in-recordings", false],
+  ]);
+});
+
+test("a refused level 4 call resolves to its empty answer instead of throwing", async () => {
+  const { exposed } = loadPreload(["--kc-app-window=pets/panel/panel/4/"], () => Promise.reject(new Error("no")));
+  const bridge = exposed.kirocrewDesktopWindow;
+  assert.strictEqual(await bridge.shownInRecordings(), null);
+  assert.deepStrictEqual(await bridge.setShownInRecordings(true), { ok: false });
 });
 
 test("each call sends its own channel with coerced arguments", () => {

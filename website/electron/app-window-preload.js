@@ -6,8 +6,8 @@
  * Loaded only into windows app-window-host.js creates, which run sandboxed with
  * context isolation and no Node. It exposes `window.kirocrewDesktopWindow`: a few
  * fire-and-forget calls, one answered call (`showSession`), a few events, (level
- * 2) the capability calls and (level 3) the app's shortcuts on this computer,
- * nothing else. Every capability call is answered only for
+ * 2) the capability calls, (level 3) the app's shortcuts on this computer and
+ * (level 4) whether its windows show in screen capture, nothing else. Every capability call is answered only for
  * a window whose app declares and holds that capability; elsewhere a reveal does
  * nothing and the others resolve to `false` or `null`. The identity and
  * `capabilities` it reports are
@@ -43,6 +43,8 @@ const CHANNELS = {
   chooseGateway: "app-window:choose-gateway",
   shortcuts: "app-window:shortcuts",
   setShortcut: "app-window:set-shortcut",
+  shownInRecordings: "app-window:shown-in-recordings",
+  setShownInRecordings: "app-window:set-shown-in-recordings",
 };
 const CAPABILITIES = ["screenCapture", "localFiles", "gatewayChoice"];
 
@@ -199,6 +201,20 @@ function createBridge(ipc, identity) {
       String(id),
       accelerator === null || accelerator === undefined ? null : String(accelerator),
     ).catch(() => ({ ok: false })),
+    /**
+     * Level 4: whether the user lets this app's windows show in screenshots,
+     * recordings and screen shares on this computer, as `{shown}`. They are kept out
+     * by default. Resolves null when refused.
+     */
+    shownInRecordings: () => ipc.invoke(CHANNELS.shownInRecordings).catch(() => null),
+    /**
+     * Level 4: let this app's windows show in screen capture (true) or keep them out
+     * (false). Answered only while the user is acting in this window. Resolves
+     * `{ok, shown?}`. A page that shows itself must keep itself out of its own
+     * screenshots.
+     */
+    setShownInRecordings: (shown) => ipc.invoke(CHANNELS.setShownInRecordings, shown === true)
+      .catch(() => ({ ok: false })),
   });
 }
 
