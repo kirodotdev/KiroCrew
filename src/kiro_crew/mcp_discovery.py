@@ -17,6 +17,7 @@ import logging
 import ntpath
 import os
 import posixpath
+import shutil
 import sys as _sys
 import threading
 from collections.abc import AsyncIterator
@@ -436,7 +437,34 @@ def _path_agrees(agent_env: Any, declared: str) -> bool:
     return current == declared or current == spec_env_path(declared)
 
 
-def _search_path_moved(source_cmd: Any, source_env: Any, agent_env: Any) -> bool:
+def _paths_declared_for(name: str) -> list[str]:
+    """Each string PATH the user's MCP files declare for a stdio server *name* (:func:`_declared_path`).
+
+    An entry with no string ``command`` could not have been a fallback, so its PATH is left out.
+    """
+    # Lazy: mcp_sources imports this module back at call time.
+    from kiro_crew.agent_materialization.mcp_sources import user_mcp_files
+    from kiro_crew.user_json import read_user_json_object
+
+    paths = []
+    for path in user_mcp_files():
+        servers = read_user_json_object(path)[0].get("mcpServers")
+        spec = servers.get(name) if isinstance(servers, dict) else None
+        if not (isinstance(spec, dict) and isinstance(spec.get("command"), str)):
+            continue
+        declared = _declared_path(spec.get("env"))
+        if declared is not None:
+            paths.append(declared)
+    return paths
+
+
+def _search_path_moved(
+    source_cmd: Any,
+    source_env: Any,
+    agent_env: Any,
+    name: str | None = None,
+    agent_cmd: Any = None,
+) -> bool:
     """True when the source declares another ``env.PATH`` than the entry was resolved on.
 
     A bare *source_cmd* is resolved against the server's own ``env.PATH`` first, so
@@ -447,8 +475,11 @@ def _search_path_moved(source_cmd: Any, source_env: Any, agent_env: Any) -> bool
     not PATH-searched (the resolver's ``os.path.dirname`` test). A source with no
     declared string PATH (removed, or not a string) moved it when the entry still
     holds a string ``PATH``: only ``emit_env`` writes one there, from a declared
-    PATH, so a server that never declared one is not moved. The PATH is compared
-    as :func:`_envs_agree` compares it.
+    PATH, so a server that never declared one is not moved. With the server's
+    *name*, an entry on the PATH another scope's declaration of it emits is not moved
+    either, unless the source's own search path finds a file other than *agent_cmd*:
+    the entry came from that scope's fallback, not from this source. The PATH is
+    compared as :func:`_envs_agree` compares it.
     """
     if not isinstance(source_cmd, str) or not source_cmd:
         return False
@@ -456,8 +487,20 @@ def _search_path_moved(source_cmd: Any, source_env: Any, agent_env: Any) -> bool
         return False
     declared = _declared_path(source_env)
     if declared is None:
-        return isinstance(agent_env, dict) and isinstance(agent_env.get("PATH"), str)
-    return not _path_agrees(agent_env, declared)
+        moved = isinstance(agent_env, dict) and isinstance(agent_env.get("PATH"), str)
+    else:
+        moved = not _path_agrees(agent_env, declared)
+    if not moved or name is None:
+        return moved
+    from kiro_crew.env import expand_spec_args as _expand
+    from kiro_crew.env import mcp_search_path as _search_path
+    from kiro_crew.env import resolved_command_casing as _casing
+
+    # Searched as the rebuild's resolver searches it: a program found there is followed.
+    found = shutil.which(_expand([source_cmd], server=name)[0], path=_search_path(declared or ""))
+    if found and _casing(found) != agent_cmd:
+        return True
+    return not any(_path_agrees(agent_env, path) for path in _paths_declared_for(name))
 
 
 def _envs_agree(agent_env: dict, source_env: dict) -> bool:

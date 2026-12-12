@@ -286,7 +286,8 @@ def test_a_lower_scope_does_not_take_over_a_moved_path(
     empty.mkdir(parents=True)
     second_env = {"PATH": str(empty)} if keeps_a_path else {}
     # The Claude Code scope declares the same program where it resolves, with its own unit.
-    cc = {"command": _NAME, "args": ["cc.js"], "env": {"PATH": str(old.parent), "WHO": "cc"}}
+    lower = _program(tmp_path / "cc" / "bin" / _NAME)
+    cc = {"command": _NAME, "args": ["cc.js"], "env": {"PATH": str(lower.parent), "WHO": "cc"}}
     first = {"command": _NAME, "args": ["a.js"], "env": {"PATH": str(old.parent), "WHO": "kiro1"}}
     second = {"command": _NAME, "args": ["b.js"], "env": {**second_env, "WHO": "kiro2"}}
     (_, w1), (moved, w2), (again, w3), flagged = _three_passes(
@@ -298,4 +299,70 @@ def test_a_lower_scope_does_not_take_over_a_moved_path(
         assert entry["env"]["WHO"] == "kiro2"
     assert len(w1 + w2 + w3) == 1
     assert "did not resolve; keeping" in w2[0]
+    assert flagged == []
+
+
+def test_a_lower_scope_without_a_command_does_not_hide_a_moved_path(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    """A lower entry that only sets env could not have been the fallback: its PATH counts for nothing."""
+    old = _program(tmp_path / "nvm" / "v18" / "bin" / _NAME)
+    empty = tmp_path / "nvm" / "v22" / "bin"
+    empty.mkdir(parents=True)
+    first = {"command": _NAME, "args": ["v1.js"], "env": {"PATH": str(old.parent)}}
+    second = {"command": _NAME, "args": ["v2.js"], "env": {"PATH": str(empty)}}
+    (_, w1), (moved, w2), (_, w3), flagged = _three_passes(
+        tmp_path, monkeypatch, caplog, first, second, cc={"env": {"PATH": str(old.parent)}}
+    )
+    assert Path(moved["command"]) == old
+    assert len(w2) == 1 and "did not resolve; keeping" in w2[0], f"the moved PATH was hidden: {w2}"
+    assert w1 == w3 == []
+    assert flagged == []
+
+
+@pytest.mark.parametrize(
+    "winner_env",
+    [pytest.param({}, id="winner-without-path"), pytest.param(None, id="winner-path-without-it")],
+)
+def test_a_lower_scope_fallback_is_not_a_path_move(
+    tmp_path, monkeypatch, caplog, winner_env
+) -> None:
+    """An entry on the PATH a lower scope declares came from its fallback, not a PATH edit."""
+    lower = _program(tmp_path / "tools" / "bin" / _NAME)
+    if winner_env is None:
+        empty = tmp_path / "empty" / "bin"
+        empty.mkdir(parents=True)
+        winner_env = {"PATH": str(empty)}
+    cc = {"command": _NAME, "args": ["cc.js"], "env": {"PATH": str(lower.parent), "WHO": "cc"}}
+    kiro = {"command": _NAME, "args": ["k.js"], "env": {**winner_env, "WHO": "kiro"}}
+    (_, w1), (second, w2), (third, w3), flagged = _three_passes(
+        tmp_path, monkeypatch, caplog, kiro, kiro, cc=cc
+    )
+    assert w1 + w2 + w3 == [], "an unedited server logged a fallback warning"
+    assert second == third
+    assert flagged == []
+
+
+@pytest.mark.parametrize(
+    "winner_had_a_path",
+    [pytest.param(True, id="from-a-path-without-it"), pytest.param(False, id="from-no-path")],
+)
+def test_a_path_edit_after_a_lower_scope_fallback_is_followed(
+    tmp_path, monkeypatch, caplog, winner_had_a_path
+) -> None:
+    """The edit this PR follows: the winner's new PATH holds the program, so it runs there."""
+    lower = _program(tmp_path / "tools" / "bin" / _NAME)
+    good = _program(tmp_path / "good" / "bin" / _NAME)
+    empty = tmp_path / "empty" / "bin"
+    empty.mkdir(parents=True)
+    cc = {"command": _NAME, "args": ["cc.js"], "env": {"PATH": str(lower.parent), "WHO": "cc"}}
+    first_env = {"PATH": str(empty)} if winner_had_a_path else {}
+    first = {"command": _NAME, "args": ["k.js"], "env": first_env}
+    edited = {"command": _NAME, "args": ["k.js"], "env": {"PATH": str(good.parent)}}
+    (fallback, _), (second, _), (third, _), flagged = _three_passes(
+        tmp_path, monkeypatch, caplog, first, edited, cc=cc
+    )
+    assert Path(fallback["command"]) == lower
+    for entry in (second, third):
+        assert Path(entry["command"]) == good, f"the edit was not followed: {entry['command']}"
     assert flagged == []

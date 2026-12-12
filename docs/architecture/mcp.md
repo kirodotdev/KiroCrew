@@ -122,12 +122,16 @@ Onto that base:
    the server. A bare command whose source declares another `env.PATH` than the
    one the entry was resolved on, or no longer declares a string one
    (`_search_path_moved`, which reads the PATH as `_envs_agree` does), is
-   resolved again, because that PATH chose the file; its candidate straight after
+   resolved again, because that PATH chose the file. An entry on the PATH another
+   scope's declaration of the server writes is not moved, because it came from
+   that scope's fallback, unless the source's own search path finds another file
+   for the name. A resolved-again entry's candidate straight after
    the merged winner, ahead of the other scopes' declarations, is the old command
    with the NEW `args`/`env`, so a PATH that lacks the program keeps the server
    running with the edit applied and logs the warning below once. Once that
    fallback is written, a program installed into the new PATH later keeps the old
-   command (a known limit). A server that never declared a string `env.PATH` is
+   command (a known limit), as does an edit away from a PATH a lower scope also
+   declares. A server that never declared a string `env.PATH` in any scope is
    not affected. A source that switched programs has its command written too,
    and the unit it replaced becomes the LAST resolution candidate: a new command
    that does not resolve on this host keeps the old command with its own `args`/`env`

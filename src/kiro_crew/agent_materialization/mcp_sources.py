@@ -324,8 +324,7 @@ def _load_scope(path: Path) -> tuple[dict[str, Any], bool]:
 # ``/opt/node/bin/npx``), so the pairing test is the discovery module's "same
 # program" comparison, not string equality.
 _COMMAND_UNIT_KEYS = ("args", "env")
-#: The unit kept for a moved PATH: the pin with the source's new ``args``/``env``.
-_Pin: type[dict] = type("_Pin", (dict,), {})
+_Pin: type[dict] = type("_Pin", (dict,), {})  # a moved PATH's pin with the new args/env
 
 #: What an edition server's entry takes from the edition only. Its ``env`` is merged
 #: key by key instead (see the store loop in :func:`merge_mcp_sources`).
@@ -357,7 +356,7 @@ def _other_server(own: dict, entry: dict) -> str | None:
     return None
 
 
-def _merge_command_unit(existing: dict, spec: dict) -> dict | None:
+def _merge_command_unit(existing: dict, spec: dict, name: str | None = None) -> dict | None:
     """Project *spec*'s ``command``/``args``/``env`` onto *existing* as one unit.
 
     A source naming the program the entry already runs keeps the entry's RESOLVED
@@ -387,7 +386,9 @@ def _merge_command_unit(existing: dict, spec: dict) -> dict | None:
             return None
         replaced = {k: existing[k] for k in ("command", *_COMMAND_UNIT_KEYS) if k in existing}
         existing["command"] = source_cmd
-    elif not recorded and _search_path_moved(source_cmd, spec.get("env"), existing.get("env")):
+    elif not recorded and _search_path_moved(
+        source_cmd, spec.get("env"), existing.get("env"), name, entry_cmd
+    ):
         # shortcut: a program added to the new PATH later keeps this pin; re-resolve if that bites.
         replaced = _Pin(copy.deepcopy({k: spec[k] for k in _COMMAND_UNIT_KEYS if k in spec}))
         replaced["command"] = entry_cmd
@@ -460,7 +461,7 @@ def _merge_source_owned(
     stale.discard(name)
     _project_modifier_keys(existing, spec)
     if not edition_owned:
-        _previous = _merge_command_unit(existing, spec)
+        _previous = _merge_command_unit(existing, spec, name)
         if _previous is not None:
             replaced[name] = _previous
 
