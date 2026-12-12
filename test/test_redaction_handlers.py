@@ -134,6 +134,20 @@ async def test_allow_reports_a_full_list(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_allow_answers_503_and_keeps_a_list_file_that_does_not_load(_store: Path) -> None:
+    content = b'\xef\xbb\xbf{"ws1": ["a.example.com", "b.example.com"]}'
+    _store.parent.mkdir(parents=True)
+    _store.write_bytes(content)
+    async with _client() as client:
+        res = await client.post(
+            "/api/redaction/allowed-hosts", json={"slot": "s1", "host": "c.example.com"}
+        )
+        assert res.status == 503
+        assert (await res.json())["code"] == "allow_list_unreadable"
+    assert _store.read_bytes() == content
+
+
+@pytest.mark.asyncio
 async def test_revoke_refuses_an_off_shape_host() -> None:
     async with _client() as client:
         res = await client.delete(

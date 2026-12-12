@@ -691,15 +691,15 @@ export type Grant = {
      */
     entitlements?: Array<Entitlement>;
     /**
-     * A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused.
+     * A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. Null for an installed App's grant, which lasts while the App is installed (installed Apps amendment, accepted 2026-12-10).
      */
-    expires_at?: number;
+    expires_at?: number | null;
     grant_type?: 'backend' | 'embed';
     id: string;
     /**
-     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway.
+     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name.
      */
-    kind?: 'remote' | 'local';
+    kind?: 'remote' | 'local' | 'installed';
     last_used_at?: number | null;
     /**
      * Team Crew: the member who granted it.
@@ -728,9 +728,9 @@ export type Grant = {
     pause?: {
         at?: Timestamp;
         /**
-         * entitlement: the app's entitlement was withdrawn; the grant resumes by itself when the entitlement is back.
+         * entitlement: the app's entitlement was withdrawn; the grant resumes by itself when the entitlement is back. app_off (installed Apps amendment, accepted 2026-12-10): an installed App's grant while the owner has the App turned off; only turning the App on resumes it.
          */
-        by?: 'monitor' | 'user' | 'reconsent' | 'entitlement';
+        by?: 'monitor' | 'user' | 'reconsent' | 'entitlement' | 'app_off';
         reason?: string;
         signals?: {
             [key: string]: unknown;
@@ -919,9 +919,9 @@ export type GrantSelf = {
     entitlements?: Array<Entitlement>;
     id: string;
     /**
-     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway.
+     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it.
      */
-    kind: 'remote' | 'local';
+    kind: 'remote' | 'local' | 'installed';
     memory_global?: boolean;
     object: 'grant';
     /**
@@ -929,7 +929,7 @@ export type GrantSelf = {
      */
     pause?: {
         at?: Timestamp;
-        by?: 'monitor' | 'user' | 'reconsent' | 'entitlement';
+        by?: 'monitor' | 'user' | 'reconsent' | 'entitlement' | 'app_off';
         reason?: string;
     } | null;
     quota?: Quota;

@@ -2646,6 +2646,15 @@
         "sandboxed_children_desc": "Ele pode iniciar programas, como um build, que continuam em execução no sandbox com limites de recursos. Ele lê a saída deles e pode interrompê-los, e eles terminam quando o app é desativado ou removido.",
         "github_cli_heading": "Comandos do GitHub que este app executa com seu login do gh",
         "github_cli_note": "O {{productName}} executa para o app só estes comandos do gh, com seu login do gh, e registra cada execução no log de auditoria. O app recebe a saída sem credenciais, nunca seu token.",
+        "crew_api_heading": "Acesso à Crew API que este app recebe em nome próprio",
+        "crew_api_note": "Quando você ativa o app, o {{productName}} dá a ele uma concessão própria da Crew API com estes escopos. O app a usa para chamar o seu {{productName}} e só alcança o que ele mesmo iniciou e os Bots que você marcar na página dele. Desative o app para pausar a concessão ou desinstale-o para revogá-la.",
+        "crew_api_scope_responses_write": "Iniciar, alterar, cancelar e excluir os próprios chats, e enviar e excluir arquivos neles",
+        "crew_api_scope_conversations_read": "Ler os próprios chats, as respostas e as aprovações de ferramentas que eles aguardam",
+        "crew_api_scope_instance_read": "Receber os eventos de status do {{productName}}; um app instalado ainda não recebe nenhum",
+        "crew_api_scope_bots_chat": "Dar trabalho aos Bots que você marcar na página deste app e ler as respostas. Um Bot usa as próprias ferramentas, cada chamada aguarda sua resposta, e lê a memória sem alterá-la",
+        "crew_api_scope_bots_read": "Ver os Bots que você marcar, com seus objetivos e relatórios",
+        "crew_api_scope_artifacts_read": "Ler os próprios artefatos, suas versões e os comentários neles",
+        "crew_api_scope_artifacts_write": "Criar, alterar e excluir os próprios artefatos, e comentá-los",
         "aws_cli_heading": "Este app também pode executar comandos da AWS com seus perfis da AWS",
         "aws_cli_desc": "O {{productName}} executa para ele um conjunto fixo de comandos de S3, Cost Explorer, STS e marcação, e repassa só o nome do perfil. Nenhum desses comandos mostra suas chaves da AWS. Um comando pago, como armazenamento no S3 ou Cost Explorer, só é executado depois que você confirma esse serviço para essa conta da AWS.",
         "workflows_heading": "Workflows que este app executa em nome próprio",
@@ -4983,7 +4992,8 @@
         "auto_approve_dropped_minutes_body": "A aprovação automática (YOLO) está DESATIVADA: a autorização de {{source}} ainda tinha {{minutes}} min quando o {{productName}} reiniciou. As autorizações ficam só na memória, então uma reinicialização as encerra. Ative-a de novo se você ainda quiser.",
         "auto_approve_expired_unattended_title": "A aprovação automática expirou durante uma execução sem supervisão",
         "auto_approve_expired_unattended_body": "Ative a aprovação automática de novo para continuar: {{loops}} loop(s) de monitor ainda estão rodando, e qualquer ciclo que dependia da aprovação automática agora espera a aprovação de uma ferramenta. Sessões com a própria confiança concedida não são afetadas. Para execuções durante a noite, defina agent.yolo_duration como until_shutdown em Configurações.",
-        "auto_approve_expired_unattended_policy_body": "Fale com o seu administrador se você acha que isso não era esperado: uma política da organização mantém a aprovação automática desativada. {{loops}} loop(s) de monitor ainda estão rodando, e qualquer ciclo que dependia da aprovação automática agora espera a aprovação de uma ferramenta. Sessões com a própria confiança concedida não são afetadas."
+        "auto_approve_expired_unattended_policy_body": "Fale com o seu administrador se você acha que isso não era esperado: uma política da organização mantém a aprovação automática desativada. {{loops}} loop(s) de monitor ainda estão rodando, e qualquer ciclo que dependia da aprovação automática agora espera a aprovação de uma ferramenta. Sessões com a própria confiança concedida não são afetadas.",
+        "resource_wake_budget_paused_title": "Uma assinatura de recurso está pausada"
       },
       "notificationBanner": {
         "dismiss_notification": "Dispensar notificação",
@@ -8723,7 +8733,10 @@
       "unknown": "Desconhecido"
     },
     "frameLinkBridge": {
-      "openHost": "Abrir {{host}}"
+      "openHost": "Abrir {{host}}",
+      "openChat": "Abrir chat",
+      "openPage": "Abrir página",
+      "openNamedPage": "Abrir {{page}}"
     },
     "useArtifactFolders": {
       "move_refused": "O artefato não foi movido."
@@ -8812,6 +8825,7 @@
     "chatSteering": {
       "heading": "Steering neste chat",
       "intro": "Arquivos de steering são regras que o agente segue. Isto é o que o {{productName}} espera que este chat receba.",
+      "no_project": "O steering do projeto não é carregado: este chat não tem projeto.",
       "empty": "Nenhum arquivo de steering se aplica a este chat.",
       "source_global": "Global",
       "source_project": "Projeto",
@@ -9055,6 +9069,7 @@
       "grants_reconsent_browser_sites": "Sites de navegação: o agente do próprio app pode abrir, ler, digitar e clicar nestas páginas no seu navegador, com a sua sessão, sem perguntar a cada vez.",
       "grants_reconsent_kiro_operations": "Operações do Kiro: o app pode chamá-las em seu nome, com seu login do Kiro. Ele recebe as respostas, nunca o login.",
       "grants_reconsent_github_cli": "Comandos do gh: o app pode mandar executá-los com seu login do gh. Ele recebe a saída, nunca seu token.",
+      "grants_reconsent_crew_api": "Escopos da Crew API: a concessão própria do app pode usá-los. Ela só alcança o que o app mesmo iniciou e os Bots que você marcar na página dele.",
       "grants_reconsent_aws_cli": "Comandos da AWS: o app pode mandar executá-los com seus perfis da AWS. Um comando que custa dinheiro só é executado depois que você confirma esse serviço para a conta.",
       "grants_reconsent_workflows": "Workflows: o app pode iniciar estes workflows que traz, em nome próprio, conforme suas regras de aprovação para ele.",
       "grants_reconsent_host_data": "Seus perfis da AWS e artefatos: {{productName}} faz isto pelo app.",
@@ -9130,6 +9145,7 @@
       "browser_sites_add_back_title": "Adicionar este site de volta?",
       "browser_sites_restore_risk": "Depois, o agente do próprio app poderá abrir, ler, digitar e clicar nestas páginas no seu navegador, com a sua sessão, sem perguntar a cada vez. Permita só um site em que você confia.",
       "bots_scope_tools": "Permite a um Bot que você marcar para este app usar suas ferramentas no próprio chat. Outros Bots não mudam.",
+      "bots_scope_crew_api": "Pela Crew API, ele pode usar os Bots que você marcar aqui: passar trabalho e ler as respostas, ou ver o estado, os objetivos e os relatórios deles, conforme os escopos.",
       "bots_scope_tools_preview_off": "Antes de ativar <preview>Ferramentas de apps nos chats de Bots</preview> em Prévias de recursos, os Bots marcados não receberão as ferramentas deste app.",
       "auto_update_title": "Atualizações",
       "auto_update_label": "Atualizar automaticamente",
@@ -12475,7 +12491,7 @@
       "folders_to_delete": "Pastas a excluir",
       "close_and_delete": "Fechar e excluir",
       "closing_and_deleting": "Fechando e excluindo…",
-      "some_sessions_stayed_open": "Algumas sessões ficaram abertas, então suas pastas foram mantidas.",
+      "some_sessions_stayed_open": "Tente fechar {{names}} novamente.",
       "worker_count_failed": "Não foi possível ler quantos workers fecham junto.",
       "worker_count_changed": "O número de workers que fecham mudou. Confira a lista e pressione Fechar de novo.",
       "close_sessions_in_title": "Fechar sessões em {{name}}",
@@ -12484,14 +12500,14 @@
       "close_all_sessions": "Fechar todas as sessões",
       "close_all_sessions_in_title": "Fechar todas as sessões em {{name}}",
       "close_all_sessions_explainer": "Fecha todas as sessões abertas nesta pasta e nas subpastas. Cada uma vai para Sessões anteriores e pode ser reaberta. Nenhuma pasta é excluída.",
-      "some_sessions_stayed_open_close_all": "Algumas sessões continuaram abertas.",
+      "some_sessions_stayed_open_close_all": "Tente fechar {{names}} novamente.",
       "no_sessions_to_close": "Nenhuma sessão aberta nesta pasta.",
       "closing_sessions": "Fechando sessões…",
       "root_kept_cron": "{{name}} fica: um cron job guarda aqui os chats dele.",
       "root_kept_default": "{{name}} fica: os novos chats são guardados aqui.",
       "root_kept_channel": "{{name}} fica: um canal guarda aqui os chats dele.",
       "root_kept_other": "{{name}} fica: a pasta, ou uma pasta dentro dela, ainda está em uso.",
-      "some_folders_stayed": "Algumas pastas foram mantidas porque ainda contêm algo que a limpeza preserva.",
+      "some_folders_stayed": "Confira a lista e tente novamente. {{folders}} mudou depois que esta janela foi aberta.",
       "nothing_to_close_or_delete": "Nada a fechar ou excluir nesta pasta.",
       "delete_empty_folders_many": "Excluir {{count}} pastas vazias",
       "delete_empty_folders_one": "Excluir {{count}} pasta vazia",
@@ -13527,6 +13543,8 @@
         "crew_client_desc": "Adiciona máquinas remotas gerenciadas pelo Kiro a Adicionar Crew em Configurações > Crew remota. Enquanto você usa o login corporativo delas, não pode conversar com o agente neste computador.",
         "app_browser_sdk": "Acesso de apps ao navegador",
         "app_browser_sdk_desc": "Você aprova cada parte na página do app: mostrar, ler, ou clicar e digitar nas abas do navegador das próprias conversas. Enquanto estiver desativado, nenhum app acessa o navegador, nem um app que você aprovou.",
+        "installed_app_crew_api": "Deixar os apps instalados conversarem com seus Bots",
+        "installed_app_crew_api_desc": "Os apps só podem usar os Bots que você marcar na página de cada app. Desative esta chave para parar o acesso de todos os apps de uma vez.",
         "widgets": "Widgets do telefone",
         "widgets_desc": "Os Bots podem salvar widgets da tela inicial com o Dashboard. O app Kiro Mobile ainda não consegue mostrá-los.",
         "crew_oauth": "Login MCP pelo {{productName}}",
@@ -18427,6 +18445,8 @@
         "distribution_error_misconfigured": "Não foi possível ler as configurações de distribuição",
         "distribution_awaiting_policy": "Configurado para carregar uma política central, mas nenhuma está em vigor ainda. Até uma valer, a política da sua organização não limita este host.",
         "disabling_a_rule_that_overlaps_an_always_on_cont": "Se você desativar uma regra que se sobrepõe a um controle sempre ativo (arquivos sensíveis, IMDS, git-publish), esse controle continua bloqueando essas ações.",
+        "built_in_rules_ship_off": "Cada regra integrada fica desativada até você ativá-la. As proteções sempre ativas, as regras que sua organização fixa para todas as sessões e suas próprias negações personalizadas se aplicam de qualquer forma; as regras de um perfil de governança valem só para as sessões dele.",
+        "pinned_by_profile": "Um perfil de governança fixa esta regra para as sessões vinculadas a ele. Ative-a para negá-la em todas as sessões. Depois de ativada, ela não pode ser desativada.",
         "disabling_all_built_in_denies_removes_kirocrew_s": "Desativar todas as negações integradas remove a proteção do {{productName}} contra comandos destrutivos e de exfiltração de credenciais. Alguns comandos podem continuar bloqueados por controles independentes de defesa em profundidade (caminhos sensíveis, IMDS, git-publish).",
         "disabling_weakens_protection": "Desativar \"{{name}}\" enfraquece a proteção contra comandos destrutivos e de exfiltração de credenciais. Alguns comandos podem continuar bloqueados por controles independentes de defesa em profundidade.",
         "documentation": "Documentação",
@@ -19649,7 +19669,8 @@
         "language": "Idioma",
         "language_for_spoken_replies": "Idioma das respostas faladas",
         "language_provider_default": "Padrão do provedor",
-        "no_engine_teammate": "O computador da Crew não tem um mecanismo de voz integrado. Escolha outro provedor ou peça ao dono da Crew para instalar um."
+        "no_engine_teammate": "O computador da Crew não tem um mecanismo de voz integrado. Escolha outro provedor ou peça ao dono da Crew para instalar um.",
+        "auto_speak_only_replies_to_dictated_messages": "Falar automaticamente só as respostas a mensagens ditadas"
       },
       "weComPanel": {
         "allow_all_bypass_note": "“Permitir todos” está ativado: a lista de userids acima é ignorada. Ela é mantida para quando você voltar atrás.",

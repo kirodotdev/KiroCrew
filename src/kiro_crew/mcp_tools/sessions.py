@@ -28,6 +28,7 @@ from kiro_crew.context_assembly.replay import RECALL_ROLES
 from kiro_crew.history import ConversationLog, TranscriptBusy, TranscriptWithheld
 from kiro_crew.history_files import _sessions_dir
 from kiro_crew.history_search import (
+    _searchable,
     search_coverage_note,
     semantic_coverage_note,
     split_title_scope,
@@ -808,7 +809,9 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
     rows: list[dict] = []
     # The scan, not the listing index: this process writes no transcript, so the
     # index would see each gateway append only after its background reconcile.
-    for meta in cl.list_sessions():
+    # Conversations only: one fire of a stateless cron job is not one, and
+    # ``_searchable`` is the rule session search already applies.
+    for meta in _searchable(cl.list_sessions()):
         key = meta.get("key", "")
         if not key:
             continue

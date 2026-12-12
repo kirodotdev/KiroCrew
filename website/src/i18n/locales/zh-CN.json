@@ -2542,6 +2542,15 @@
         "sandboxed_children_desc": "它可以启动程序（例如一次构建），这些程序会在沙箱中带着资源限制持续运行。应用会读取它们的输出并可以停止它们，应用被关闭或移除时它们也会结束。",
         "github_cli_heading": "此应用会用你的 gh 登录运行这些 GitHub 命令",
         "github_cli_note": "{{productName}} 只替该应用运行这些 gh 命令，用你的 gh 登录，每次运行都记入审计日志。应用只拿到已去除凭据的输出，拿不到令牌。",
+        "crew_api_heading": "此应用以自己的身份获得的 Crew API 权限",
+        "crew_api_note": "你打开此应用时，{{productName}} 会给它一份自己的 Crew API 授权，带这些权限。应用用它调用 {{productName}}，只能碰到它自己发起的内容和你在它页面上勾选的 Bot。关掉应用会暂停这份授权，卸载应用会撤销它。",
+        "crew_api_scope_responses_write": "发起、修改、取消和删除它自己的对话，并在里面上传和删除文件",
+        "crew_api_scope_conversations_read": "读它自己的对话和回复，以及这些对话在等的工具审批",
+        "crew_api_scope_instance_read": "接收 {{productName}} 状态事件；已安装的应用目前收不到",
+        "crew_api_scope_bots_chat": "给你在这个应用页面上勾选的 Bot 派活并读回复。Bot 用自己的工具，每次调用都等你答复；它会读记忆，但不会改动",
+        "crew_api_scope_bots_read": "查看你勾选的 Bot，以及它们的目标和报告",
+        "crew_api_scope_artifacts_read": "读它自己的产物、产物的版本和评论",
+        "crew_api_scope_artifacts_write": "创建、修改和删除它自己的产物，并在上面评论",
         "aws_cli_heading": "此应用还能用你的 AWS 配置文件运行 AWS 命令",
         "aws_cli_desc": "{{productName}} 代它只运行一组固定的 S3、Cost Explorer、STS 和标签命令，只传递配置文件名称。这些命令都不会输出 AWS 密钥。会产生费用的命令（如 S3 存储或 Cost Explorer）只有在你为该 AWS 账户确认此服务后才会运行。",
         "workflows_heading": "此应用以自身身份运行的工作流",
@@ -4807,7 +4816,8 @@
         "auto_approve_dropped_minutes_body": "自动批准（YOLO）已关闭：来自 {{source}} 的授权在 {{productName}} 重启时还剩 {{minutes}} 分钟。授权只保存在内存中，所以重启会结束它们。如果你仍然需要，请重新开启。",
         "auto_approve_expired_unattended_title": "自动批准在无人值守运行期间到期",
         "auto_approve_expired_unattended_body": "重新开启自动批准即可继续：仍有 {{loops}} 个监控循环在运行，依赖自动批准的循环周期现在都在等待工具批准。被单独授予信任的会话不受影响。如需通宵运行，请在设置中将 agent.yolo_duration 设为 until_shutdown。",
-        "auto_approve_expired_unattended_policy_body": "如果你认为这不符合预期，请联系你的管理员：组织策略让自动批准保持关闭。仍有 {{loops}} 个监控循环在运行，依赖自动批准的循环周期现在都在等待工具批准。被单独授予信任的会话不受影响。"
+        "auto_approve_expired_unattended_policy_body": "如果你认为这不符合预期，请联系你的管理员：组织策略让自动批准保持关闭。仍有 {{loops}} 个监控循环在运行，依赖自动批准的循环周期现在都在等待工具批准。被单独授予信任的会话不受影响。",
+        "resource_wake_budget_paused_title": "资源订阅已暂停"
       },
       "notificationBanner": {
         "dismiss_notification": "关闭通知",
@@ -8391,7 +8401,10 @@
       "unknown": "未知"
     },
     "frameLinkBridge": {
-      "openHost": "打开 {{host}}"
+      "openHost": "打开 {{host}}",
+      "openChat": "打开聊天",
+      "openPage": "打开页面",
+      "openNamedPage": "打开 {{page}}"
     },
     "useArtifactFolders": {
       "move_refused": "产物未能移动。"
@@ -8474,6 +8487,7 @@
     "chatSteering": {
       "heading": "此聊天中的 Steering",
       "intro": "Steering 文件是智能体遵循的规则。这里列出 {{productName}} 预计此聊天会收到的文件。",
+      "no_project": "未加载项目 Steering：此聊天没有项目。",
       "empty": "没有适用于此聊天的 Steering 文件。",
       "source_global": "全局",
       "source_project": "项目",
@@ -8715,6 +8729,7 @@
       "grants_reconsent_browser_sites": "浏览网站：应用自带的智能体可以在你浏览器里用你登录的账号打开、阅读这些页面，并在上面输入和点击，不再每次询问。",
       "grants_reconsent_kiro_operations": "Kiro 操作：应用可以用你的 Kiro 登录、以你的身份调用这些操作。它只拿到结果，拿不到登录凭据。",
       "grants_reconsent_github_cli": "gh 命令：应用可以让这些命令用你的 gh 登录运行。它只拿到输出，拿不到令牌。",
+      "grants_reconsent_crew_api": "Crew API 权限：应用凭自己的授权使用这些权限；它只能碰到自己发起的内容和你在它页面上勾选的 Bot。",
       "grants_reconsent_aws_cli": "AWS 命令：应用可以让这些命令用你的 AWS 配置文件运行。会产生费用的命令只有在你为该账户确认此服务后才会运行。",
       "grants_reconsent_workflows": "工作流：应用可以按你为它设置的审批规则，以自身身份启动它自带的这些工作流。",
       "grants_reconsent_host_data": "你的 AWS 配置文件和产物：{{productName}} 会代应用完成这些操作。",
@@ -8790,6 +8805,7 @@
       "browser_sites_add_back_title": "把这个浏览网站加回来吗？",
       "browser_sites_restore_risk": "之后应用自带智能体会用你的登录身份，在你浏览器里打开、阅读这些页面，并在上面输入和点击，不再每次询问。只允许可信网站。",
       "bots_scope_tools": "让你为此应用勾选的 Bot 在聊天里使用该应用的工具。其他 Bot 不受影响。",
+      "bots_scope_crew_api": "通过 Crew API，它可以用你在这里勾选的 Bot：按权限给 Bot 派活并读回答，或查看 Bot 状态、目标和报告。",
       "bots_scope_tools_preview_off": "在功能预览里打开<preview>Bot 聊天里的应用工具</preview>之前，勾选的 Bot 拿不到此 app 工具。",
       "auto_update_title": "更新",
       "auto_update_label": "自动更新",
@@ -11863,7 +11879,7 @@
       "folders_to_delete": "待删除的文件夹",
       "close_and_delete": "关闭并删除",
       "closing_and_deleting": "正在关闭并删除…",
-      "some_sessions_stayed_open": "部分会话仍处于打开状态，因此保留了它们的文件夹。",
+      "some_sessions_stayed_open": "请重试关闭{{names}}。",
       "worker_count_failed": "无法读取随之关闭的 Worker 数量。",
       "worker_count_changed": "随之关闭的 Worker 数量已变化。请检查列表，然后再次点击关闭。",
       "close_sessions_in_title": "关闭 {{name}} 中的会话",
@@ -11872,14 +11888,14 @@
       "close_all_sessions": "关闭所有会话",
       "close_all_sessions_in_title": "关闭 {{name}} 中的所有会话",
       "close_all_sessions_explainer": "关闭此文件夹及其子文件夹中所有打开的会话。每个会话都会移至“较早的会话”，可以重新打开。不会删除任何文件夹。",
-      "some_sessions_stayed_open_close_all": "部分会话仍处于打开状态。",
+      "some_sessions_stayed_open_close_all": "请重试关闭{{names}}。",
       "no_sessions_to_close": "此文件夹中没有打开的会话。",
       "closing_sessions": "正在关闭会话…",
       "root_kept_cron": "{{name}} 会保留：有 cron 任务把聊天归档到这里。",
       "root_kept_default": "{{name}} 会保留：新聊天会归档到这里。",
       "root_kept_channel": "{{name}} 会保留：有频道把聊天归档到这里。",
       "root_kept_other": "{{name}} 会保留：它或其中的某个文件夹仍在使用。",
-      "some_folders_stayed": "部分文件夹被保留，因为它们仍包含清理会保留的内容。",
+      "some_folders_stayed": "请检查列表后重试。{{folders}} 在此窗口打开后有了变化。",
       "nothing_to_close_or_delete": "此文件夹中没有可关闭或删除的内容。",
       "delete_empty_folders_other": "删除 {{count}} 个空文件夹",
       "deleting_folders": "正在删除…",
@@ -12855,6 +12871,8 @@
         "crew_client_desc": "在“设置 > 远程 Crew”的“添加 Crew”里加入由 Kiro 管理的远程机器。使用它们的公司登录期间，无法在这台电脑上与代理聊天。",
         "app_browser_sdk": "应用浏览器访问",
         "app_browser_sdk_desc": "在应用页面上逐项批准：在它自己对话的浏览器标签页中显示、读取，或点击和输入。关闭时，任何应用都无法访问浏览器，你批准过的应用也不行。",
+        "installed_app_crew_api": "让已安装的应用和 Bot 聊天",
+        "installed_app_crew_api_desc": "应用只能使用你在每个应用页面上勾选的 Bot。关掉这个开关，所有应用的访问会一起停下。",
         "widgets": "手机小组件",
         "widgets_desc": "Bot 可以随 Dashboard 保存主屏幕小组件。Kiro Mobile 应用暂时还不能显示它们。",
         "crew_oauth": "由 {{productName}} 登录 MCP",
@@ -17505,6 +17523,8 @@
         "distribution_error_misconfigured": "无法读取分发设置",
         "distribution_awaiting_policy": "已设置为加载中央策略，但目前还没有生效的策略。在策略生效前，你所在组织的策略不限制这台主机。",
         "disabling_a_rule_that_overlaps_an_always_on_cont": "如果你关闭与常开控制（敏感文件、IMDS、git-publish）重叠的规则，该控制仍会阻止这些操作。",
+        "built_in_rules_ship_off": "每条内置规则默认关闭，你开启后才生效。常开保护、组织为所有会话固定的规则，以及你自己添加的拒绝规则，任何情况下都会生效；治理配置文件固定的规则只对它的会话生效。",
+        "pinned_by_profile": "一个治理配置文件为绑定它的会话固定了这条规则。开启后它会在所有会话中生效。开启后无法再关闭。",
         "disabling_all_built_in_denies_removes_kirocrew_s": "禁用所有内置拒绝规则会移除 {{productName}} 针对破坏性命令和凭证外泄命令的保护。独立的纵深防御控制项（敏感路径、IMDS、git 发布）仍可能拦截部分命令。",
         "disabling_weakens_protection": "禁用“{{name}}”会削弱针对破坏性命令和凭证外泄命令的保护。独立的纵深防御控制项仍可能拦截部分命令。",
         "documentation": "文档",
@@ -18715,7 +18735,8 @@
         "language": "语言",
         "language_for_spoken_replies": "朗读回复的语言",
         "language_provider_default": "提供方默认",
-        "no_engine_teammate": "这个 Crew 的计算机没有内置语音引擎。请选择其他提供方，或请 Crew 所有者安装一个。"
+        "no_engine_teammate": "这个 Crew 的计算机没有内置语音引擎。请选择其他提供方，或请 Crew 所有者安装一个。",
+        "auto_speak_only_replies_to_dictated_messages": "仅自动朗读对语音输入消息的回复"
       },
       "weComPanel": {
         "allow_all_bypass_note": "已开启全部允许：上方的 userid 列表不再生效。它会保留下来，方便你切换回去。",

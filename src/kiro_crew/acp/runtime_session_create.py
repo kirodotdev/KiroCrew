@@ -1683,6 +1683,22 @@ def _known_mode_refusal(
     return None
 
 
+async def _close_late_probe(runtime: AcpRuntime, answer: asyncio.Future[Any]) -> None:
+    """Tear down the session a timed-out entitlement probe's ``session/new`` created.
+
+    The late answer reaches only this: no handle, collector or record holds the
+    probe's id, so without it the session stays in the shared process. The id is
+    checked here, with no await before the teardown, so a session registered after
+    the answer landed is never closed.
+    """
+    if answer.cancelled() or answer.exception() is not None:
+        return  # no answer, or the host refused: no session was created
+    resp = answer.result()
+    session_id = str(resp.get("sessionId") or "") if isinstance(resp, dict) else ""
+    if session_id and session_id not in runtime._session_queues:
+        await runtime._teardown_late_session(session_id)
+
+
 async def probe_advertised_models(
     self: AcpRuntime, *, force: bool = False, not_before: float = 0.0
 ) -> list[dict[str, str]]:
@@ -1695,7 +1711,8 @@ async def probe_advertised_models(
     session holding such an answer refuses models the account actually has,
     and nothing ever corrects it. This re-asks the question on the SAME live
     process with a throwaway minimal session (only project-server refusal stubs,
-    no mode activation), terminated before returning.
+    no mode activation), terminated before returning, or, when its ``session/new``
+    outlives the probe's budget, once the late answer lands.
 
     Single-flight + short TTL, on TWO clocks. A non-empty SUCCESS is replayed
     for :data:`_ENTITLEMENT_PROBE_TTL_SECS` (its result clock); an empty or
@@ -1780,8 +1797,20 @@ async def probe_advertised_models(
                 # notifications from this probe never leak into a later
                 # real session's queue.
                 self._finish_session_init(session_id)
-        except Exception:
+        except Exception as exc:
             logger.debug("entitlement probe session/new failed", exc_info=True)
+            # A session/new that outlived the probe's budget stays registered
+            # (``adopted_future``) and may still answer with a session the host
+            # created; nobody else owns it, so it is torn down when it lands.
+            adopted = getattr(exc, "adopted_future", None)
+            if isinstance(adopted, asyncio.Future):
+
+                def _on_late(done: asyncio.Future[Any]) -> None:
+                    task = asyncio.ensure_future(_close_late_probe(self, done))
+                    _ABANDONED_NEW_CLOSES.add(task)
+                    task.add_done_callback(_ABANDONED_NEW_CLOSES.discard)
+
+                adopted.add_done_callback(_on_late)
             # Stamp the ATTEMPT clock only (never the result clock), so a
             # burst of failing reads costs one session/new within the TTL
             # while the last SUCCESSFUL result keeps expiring on its own

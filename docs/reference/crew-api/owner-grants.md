@@ -139,9 +139,9 @@ Response body fields (`application/json`), [Grant](schemas.md#grant):
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `usage_7d` | array of object | no |  |
 | `monitor` | object | no |  |
-| `kind` | `remote`, `local` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. |
+| `kind` | `remote`, `local`, `installed` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. |
 | `namespace` | string | no | Stored on every record of local authorization; one fixed value, `default`, today. |
-| `expires_at` | integer | no | A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. |
+| `expires_at` | integer or null | no | A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. Null for an installed App's grant, which lasts while the App is installed (installed Apps amendment, accepted 2026-12-10). |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
 
@@ -271,9 +271,9 @@ Response body fields (`application/json`), [Grant](schemas.md#grant):
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `usage_7d` | array of object | no |  |
 | `monitor` | object | no |  |
-| `kind` | `remote`, `local` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. |
+| `kind` | `remote`, `local`, `installed` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. |
 | `namespace` | string | no | Stored on every record of local authorization; one fixed value, `default`, today. |
-| `expires_at` | integer | no | A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. |
+| `expires_at` | integer or null | no | A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. Null for an installed App's grant, which lasts while the App is installed (installed Apps amendment, accepted 2026-12-10). |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
 

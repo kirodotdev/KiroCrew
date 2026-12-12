@@ -279,7 +279,8 @@ A note the gateway writes itself can name its dashboard copy, so the bell reads
 in the dashboard's language. `NotificationPayload.i18n` is `{id, params?}`: `id`
 names an entry of `SYSTEM_NOTE_TITLE_KEY` and `SYSTEM_NOTE_BODY_KEY` in
 `notifMeta.tsx`, two `as const` maps of literal catalog keys under
-`components.notifications.systemNote` (`en.manual.json`), and the string and
+`components.notifications.systemNote` (`en.manual.json`; a body that repeats its
+transcript row's sentence names that row's `pages.chat.gatewayNotice` key), and the string and
 number values of `params` fill their placeholders through `i18nT`, which shows
 each value literally. A `heartbeat_result` note has a title entry only: its
 body is the user's task and the agent's result, shown as stored. A producer passes it as `state.notify(..., i18n=...)`. It
@@ -350,6 +351,12 @@ running, one id per body under one shared title (`auto_approve_expired_unattende
 `auto_approve_expired_unattended_policy` after a policy revocation, each with the `loops`
 count, `dashboard/server_runtime/safety_grants.py::_notify_unattended_expiry`; the owner DM
 stays in English);
+and the note on `agent` that a resource subscription used its wakes for the UTC day and is
+paused (`resource_wake_budget_paused`, with the `subscription`, `server`, `limit` and `day`
+params the transcript row also fills; the body reads that row's copy
+`pages.chat.gatewayNotice.resource_wake_budget_paused`,
+`dashboard/resource_wakes.py::_report_budget_pause`;
+a pause the holder reports keeps its English);
 every other producer writes English only. An action button's label comes from
 `noteActionLabel`: a note's `open` action reads "Open" in the dashboard's language
 when its id is in the maps, and every other action keeps the label its producer sent. `test_notification_dashboard_copy.py` pins the turn-ceiling
@@ -372,6 +379,7 @@ and `NotificationDetailPanel.linkLabel.test.tsx` its copy and link label in Engl
 `test_kept_grants.py` pins both kept auto-approve ids, the param and their English;
 `test_safety_override_restart_drop.py` pins both dropped auto-approve ids, their params and their English;
 `test_override_expiry_notice.py` pins both unattended-expiry ids, the param and their English;
+`test_mcp_resource_subscription_wake.py` pins the wake-budget pause id, its params and its English;
 `NotificationCard.systemNote.test.tsx` pins the zh-CN render of every id and the
 fallback.
 

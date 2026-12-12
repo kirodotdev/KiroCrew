@@ -16,6 +16,7 @@ import { useNavigate } from 'react-router-dom'
 import { ArrowLeft, RefreshCw, PowerOff, AlertTriangle, Package, Bot } from 'lucide-react'
 import { AppApiProvider, type AppUpdate } from '../app-sdk'
 import { KeepAliveContext, type KeepAliveControl } from '../app-sdk/keepAlive'
+import { ChatLinkClaimContext } from '../app-sdk/chatLinkClaims'
 import { useReloadHeldFor } from './keptAppReloadHold'
 import { Btn, PageHeader } from './ui'
 import AppLoadingFallback from './AppLoadingFallback'
@@ -516,10 +517,15 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
               unsaved-changes prompt cancels that reload. */}
           {bundleReplaced || replacedWhileHeld ? <ReplacedBundleNotice /> : (
             <KeepAliveContext.Provider value={keepAlive ?? null}>
-              {/* The guide's root for the routed page (`guide/appTargets.ts`).
-                  `display: contents` draws no box of its own, so the app's own
-                  elements lay out exactly as they would without it. */}
-              {guideRoot ? <div style={GUIDE_ROOT_STYLE} {...guideAppRootProps(app.name)}><LazyApp /></div> : <LazyApp />}
+              {/* Only the routed page on screen may claim a card's chat links:
+                  a side-panel tab, a startup module and a desktop window mount
+                  an `entry` override, and a kept page is hidden while inactive. */}
+              <ChatLinkClaimContext.Provider value={guideRoot && active}>
+                {/* The guide's root for the routed page (`guide/appTargets.ts`).
+                    `display: contents` draws no box of its own, so the app's own
+                    elements lay out exactly as they would without it. */}
+                {guideRoot ? <div style={GUIDE_ROOT_STYLE} {...guideAppRootProps(app.name)}><LazyApp /></div> : <LazyApp />}
+              </ChatLinkClaimContext.Provider>
             </KeepAliveContext.Provider>
           )}
         </Suspense>

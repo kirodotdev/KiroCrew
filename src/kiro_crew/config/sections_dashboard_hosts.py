@@ -97,6 +97,21 @@ def coerce_browser_local_origins(raw: object) -> list[str]:
     return out
 
 
+def browser_local_hostnames(origins: Iterable[str]) -> frozenset[str]:
+    """The host names among canonical ``dashboard.browser_local_origins`` entries.
+
+    The candidates Kiro's Chromium is launched to resolve to loopback itself, those of
+    them that resolve nowhere on this machine (``browser_harness.supervisor``): such a
+    name is mapped only in the hosts file of the one the person browses from. The
+    loopback spellings need no mapping.
+    """
+    return frozenset(
+        host
+        for host, _sep, _port in (o.rpartition(":") for o in origins)
+        if host not in _BROWSER_LOCAL_HOSTS
+    )
+
+
 #: The separator between the segments of a GitLab relative URL root. A URL path
 #: is always ``/``-separated whatever the host OS.
 _URL_ROOT_SEP = "/"

@@ -1136,7 +1136,7 @@ class Pause(BaseModel):
     """
     by: str | None = None
     """
-    entitlement: the app's entitlement was withdrawn; the grant resumes by itself when the entitlement is back. Known values: monitor, user, reconsent, entitlement. Open set: a later server may send others.
+    entitlement: the app's entitlement was withdrawn; the grant resumes by itself when the entitlement is back. app_off (installed Apps amendment, accepted 2026-12-10): an installed App's grant while the owner has the App turned off; only turning the App on resumes it. Known values: monitor, user, reconsent, entitlement, app_off. Open set: a later server may send others.
     """
     reason: str | None = None
     signals: dict[str, Any] | None = None
@@ -1255,7 +1255,7 @@ class Pause1(BaseModel):
     """
     by: str | None = None
     """
-    Known values: monitor, user, reconsent, entitlement. Open set: a later server may send others.
+    Known values: monitor, user, reconsent, entitlement, app_off. Open set: a later server may send others.
     """
     reason: str | None = None
 
@@ -1586,7 +1586,7 @@ class Grant(BaseModel):
     """
     expires_at: int | None = None
     """
-    A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused.
+    A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. Null for an installed App's grant, which lasts while the App is installed (installed Apps amendment, accepted 2026-12-10).
     """
     grant_type: str | None = None
     """
@@ -1595,7 +1595,7 @@ class Grant(BaseModel):
     id: Annotated[str, Field(pattern="^grt_")]
     kind: str | None = None
     """
-    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. Known values: remote, local. Open set: a later server may send others.
+    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. Known values: remote, local, installed. Open set: a later server may send others.
     """
     last_used_at: int | None = None
     member: str | None = None
@@ -1662,7 +1662,7 @@ class GrantSelf(BaseModel):
     id: Annotated[str, Field(pattern="^grt_")]
     kind: str
     """
-    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. Known values: remote, local. Open set: a later server may send others.
+    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Known values: remote, local, installed. Open set: a later server may send others.
     """
     memory_global: bool | None = None
     object: Literal["grant"]

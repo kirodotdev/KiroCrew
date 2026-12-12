@@ -326,7 +326,7 @@ export default function AppDetailContent({
           </Card>
         )}
 
-        {app.installed && <><AppDetailBotGrants appName={app.name} declared={app.manifest?.permissions?.bots} /><AppDetailBrowserSites appName={app.name} onChanged={onGrantsChanged} /><AppDetailOwnerCeilings appName={app.name} declared={app.manifest?.ownerCeilings} /><AppDetailAgentTools appName={app.name} enabled={!!app.enabled} grant={app.agentToolsGrant} onChanged={onGrantsChanged} /></>}
+        {app.installed && <><AppDetailBotGrants appName={app.name} declared={app.manifest?.permissions?.bots} crewApi={app.manifest?.permissions?.crewApi} /><AppDetailBrowserSites appName={app.name} onChanged={onGrantsChanged} /><AppDetailOwnerCeilings appName={app.name} declared={app.manifest?.ownerCeilings} /><AppDetailAgentTools appName={app.name} enabled={!!app.enabled} grant={app.agentToolsGrant} onChanged={onGrantsChanged} /></>}
 
         {mcpServers}
 

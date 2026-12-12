@@ -67,7 +67,7 @@ cron resume <id>
 
 | Type | Syntax | Example |
 |------|--------|---------|
-| Interval | MCP `every=<seconds>` or CLI `--every <seconds>` | `every=300` (5 min, minimum 60s) |
+| Interval | MCP `every=<seconds>` or CLI `--every <seconds>` (or with a unit: `90s`, `30m`, `1h`, `1d`) | `every=300` or `--every 5m` (5 min, minimum 60s) |
 | One-shot | MCP or `POST /api/crons` `at=<Unix timestamp>`, `delay=<seconds>`, or `at_time=<human time>`; CLI `--at <timestamp or time string>` | `at_time="tomorrow 9am"` |
 | Cron expression | MCP `cron_expr=<5-field expression>` or CLI `--cron <expression>` | `cron_expr="0 9 * * 1-5"` (weekdays 9am) |
 
@@ -411,7 +411,7 @@ kirocrew cron adopt <id> --release                        # back to operator-onl
 
 Adopting makes that session able to manage the job **and** the destination for its results — for this field those are the same fact. Ownership is asserted by the operator, so the CLI is deliberately the only surface that can write it: the MCP `cron_update` tool and the dashboard `PATCH` cannot, or a session could repoint where another job's output lands.
 
-Because an agent can reach the CLI through bash, that restriction is enforced rather than assumed: `cron adopt` is covered by the `self-protection-cron-adopt` denied-command rule, so a session cannot claim a job for itself by shelling out. Like every built-in rule it is default-ON and can be turned off in Settings → Security.
+Because an agent can reach the CLI through bash, that restriction is enforced rather than assumed: `cron adopt` is covered by the `self-protection-cron-adopt` denied-command rule, so a session cannot claim a job for itself by shelling out once that rule is on. Like every built-in rule it ships off; turn it on in Settings → Security.
 
 That rule is **best-effort against a shell-capable agent, not an invariant**. It guards the command. The store itself, `~/.kiro/crew/cron-store/crons.json`, is read-only to the agent's sandbox; outside a sandbox a direct edit of the file sets the same field without the rule ever matching, and the regex tier cannot see a spelling the shell has yet to expand (`$K cron adopt`) any more than it can for the rest of the catalog. The control that does not depend on spelling is the structural one: `session_key` is not writable through MCP `cron_update` or the dashboard `PATCH` at all.
 

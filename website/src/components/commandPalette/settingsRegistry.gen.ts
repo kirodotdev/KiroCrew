@@ -2970,6 +2970,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.let-installed-apps-chat-with-your-bots",
+    "label": "Let installed Apps chat with your Bots",
+    "labelKey": "pages.developer.featurePreviewsTab.installed_app_crew_api",
+    "hint": "Apps can use only the Bots you tick on each App's page. Turn this switch off to stop every App's access at once.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.mark-out-of-date-dashboard-fields",
     "label": "Mark out-of-date Dashboard fields",
     "labelKey": "pages.developer.featurePreviewsTab.dashboard_stale_fields",
@@ -4301,6 +4313,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "configKey": "skills.approval_required"
+  },
+  {
+    "id": "voice.auto-speak-only-replies-to-dictated-messages",
+    "label": "Auto-speak only replies to dictated messages",
+    "labelKey": "pages.settings.voicePanel.auto_speak_only_replies_to_dictated_messages",
+    "tab": "voice",
+    "type": "toggle",
+    "occurrence": 1
   },
   {
     "id": "voice.auto-speak-responses",

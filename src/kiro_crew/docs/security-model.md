@@ -37,7 +37,7 @@ settings; see [Where the layers stop](#where-the-layers-stop).
 | Layer | What it does | What it protects against |
 |---|---|---|
 | Interactive approval | Asks you before a tool call runs (opt-in; the default `auto` approves automatically) | A surprising or destructive action you did not intend |
-| Denied-command rules | Refuses known-dangerous command shapes at Kiro Crew's own gate | Credential exfiltration, destructive and self-protection commands |
+| Denied-command rules | Refuses known-dangerous command shapes at Kiro Crew's own gate; the built-in rules ship off and you turn on the ones you want | Credential exfiltration, destructive and self-protection commands |
 | Filesystem gate | Refuses file-tool reads and writes of credential and settings paths | A tool reading `~/.aws` or rewriting your config |
 | Input validation | Checks every Kiro Crew tool call against a schema | Malformed or oversized tool input, hidden-character tricks |
 | Output redaction | Owner switch, off by default: masks credentials in what other people or apps can see | A secret reaching a channel, a teammate, a shared link or an app |
@@ -96,12 +96,18 @@ its override card, described next: your own click answers it, and so do YOLO and
 
 ### Denied-command rules
 
-Some command shapes are refused at the gate whatever the approval mode: reading
-credential files into an outbound request, destructive infrastructure and data
-operations, publishing to a protected branch, and the agent trying to disable
-Kiro Crew or mint its own dashboard token. You can see the full list, disable
-individual rules, disable them all, and add your own patterns, in
-**Settings → Security**.
+Kiro Crew ships built-in rules for command shapes such as reading credential
+files into an outbound request, destructive infrastructure and data operations,
+publishing to a protected branch, and the agent minting its own dashboard token.
+**Every built-in rule ships off.** A rule you turn on in **Settings → Security**
+refuses its shape at the gate whatever the approval mode; until then, a
+prompt-injected agent can run that shape. You can see the full list, turn
+individual rules on and off, turn them all off at once, and add your own
+patterns, which apply as soon as you add them, in **Settings → Security**. Three
+things are enforced with nothing turned on: the always-on floors that have no
+toggle (the agent restarting, stopping, updating or uninstalling Kiro Crew, and
+a push whose target branch cannot be read), any rule a governance policy pins,
+and your own patterns.
 
 **You can waive most of these rules yourself, one call or one chat at a time.**
 When a denied-command rule refuses a shell command in a dashboard chat you are
@@ -134,6 +140,21 @@ for you. Some refusals are never offered for a waiver: the self-protection and
 credential-exfiltration rules, a push whose target the protected-branch check
 cannot read, the command-nesting depth cap, any rule a governance policy pins,
 and any rule your edition's security overlay adds.
+
+**A loopback port that is a tunnel to another machine can be listed.** The rule
+that refuses an ssh back to this machine cannot tell this machine's own sshd from
+a port-forward tunnel you hold open on `localhost`. From your own terminal,
+`kirocrew security ssh-ports add <port>` lists such a port; an ssh, scp, sftp or
+rsync to `localhost`, `127.0.0.1` or `::1` is then allowed when it names a listed
+port with `-p`, `-P` or `-o Port=`, carries `-F none` so ssh reads no config
+file that could send `localhost` elsewhere, uses no `ssh://`, `scp://`, `sftp://` or
+`rsync://` URL, forwards no port and holds no word the shell rewrites, and
+each such call is written to the audit log first. The list lives in the
+same read-only file as your rule opt-outs, the command refuses to run inside the
+agent sandbox, and no agent tool can add a port, because a listed port widens
+what the agent's ssh can reach. On Windows the list has no effect: the shell there
+reads the command differently, so the rule keeps refusing.
+[Blocked commands and credential access](blocked-commands.md) has the details.
 
 This tier has a real and deliberate limit worth stating once here: it reads the
 command line a tool call carries, so a program the line only *names* (a script
@@ -172,7 +193,7 @@ state, and the runtime config are instead **read-only**: the agent can read them
 but cannot write them. They are left readable on purpose — hiding a ceiling file
 would make it resolve to the *permissive default*, which is the opposite of what
 you want — and read-only is enough, because the risk is an agent rewriting its
-own ceiling (setting `disable_all` to switch off the deny gate on the next
+own ceiling (clearing `enabled_ids` to switch off the deny rules on the next
 restart), not reading it. The result, **wherever the Kiro Crew sandbox is
 active**, is that your settings and an enterprise ceiling are **un-disableable
 from inside the agent**. That write seal is a Kiro Crew sandbox rule, not an OS
@@ -320,7 +341,8 @@ the agent's own configuration granted it, and — because the policy files are
 read-only to sandboxed code — the agent cannot rewrite the ceiling it runs under
 (it can read it, which is deliberate: a hidden ceiling file would resolve to the
 permissive default). On such a host the policy can **pin** denied-command rules
-so you cannot disable them, not even with "disable all" — which rules are pinned
+so they are on whether or not you turned them on, and you cannot turn them off,
+not even with "disable all" — which rules are pinned
 is set by the policy's `commands` scope, and composes with your settings on a
 tightest-wins basis (the categories an enterprise typically pins are listed in
 [Blocked commands](blocked-commands.md)). `kirocrew policy show` and

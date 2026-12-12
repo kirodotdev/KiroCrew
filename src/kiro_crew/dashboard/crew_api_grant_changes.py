@@ -8,7 +8,8 @@ teammate and an app credential cannot pause, narrow or resume any grant, the app
 own included.
 
 The update takes ``status: paused``, ``bots`` and ``entitlements``, each of which may
-only take something away. The other fields of the contract's
+only take something away. An installed App's grant takes only ``status``: its Bots
+follow the App's page, and a resume of one paused because the App is off is 409. The other fields of the contract's
 ``UpdateGrantRequest`` are not served, and a body with any of them is 422 with nothing
 changed. A pause is written and synced first, then the grant's running turns are
 stopped as a revoke stops them, with no lock of the grant record held; while it lasts
@@ -41,6 +42,9 @@ RESUME_OPERATION: Final = "crew_api.grants.resume"
 SERVED_FIELDS: Final = frozenset({"status", "bots", "entitlements"})
 #: The ones the contract defines that are not served yet: each answers 422.
 NOT_SERVED_FIELDS: Final = frozenset({"quota", "wake_limits", "monitor", "notify_per_hour"})
+
+#: The 409 a resume gets for an installed App's grant paused because the App is off.
+APP_OFF: Final = la.PAUSED_BY_APP_OFF
 
 _NOT_FOUND = (404, "not_found", "no such grant, or it has been revoked or has expired")
 
@@ -119,6 +123,13 @@ async def update_grant(request: web.Request) -> web.Response:
         return _error(
             403, "insufficient_scope", "bots can only be removed; adding one needs a new consent"
         )
+    except la.InstalledGrantField:
+        return _error(
+            422,
+            "capability_unavailable",
+            "an installed App's Bots and entitlements change on the App's page; the grant was "
+            "not changed",
+        )
     except Exception:
         # The record cannot be read or written, or the audit row failed.
         return _error(*_UNAVAILABLE)
@@ -145,6 +156,8 @@ async def resume_grant(request: web.Request) -> web.Response:
         view = await asyncio.to_thread(
             lambda: la.gateway_local_authorization().resume(grant_id, caller=subject)
         )
+    except la.PausedByAppOff:
+        return _error(409, APP_OFF, "the App is turned off; turn it on to resume its grant")
     except Exception:
         return _error(*_UNAVAILABLE)
     if view is None:

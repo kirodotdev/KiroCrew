@@ -3,7 +3,7 @@
 import type { UiGuidePlan } from './types'
 
 /** The `build_digest` of the packaged index this bundle was built with (see `guideBuildDigest`). */
-export const GUIDE_BUILD_DIGEST = "sha256:1bea337209f11a7d4d9572b370adb41f46790bbfcc1c8a2f64e12f8166d16364"
+export const GUIDE_BUILD_DIGEST = "sha256:46306c01c70d8f5288a9a16ca1d0250a84a6894fe0a0e7404d94d7f38ce2b9f7"
 
 /** Curated location ids: the only ids a live observation may name. */
 export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
@@ -54,6 +54,7 @@ export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
   "chat.side-panel-open",
   "chat.side-panel.add",
   "chat.side-panel.browser",
+  "chat.side-panel.context",
   "chat.start-new-chat",
   "composer.add-menu",
   "composer.add-menu.reference-file",
@@ -1098,6 +1099,58 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "mobile:chat.side-panel.browser",
             "location": "chat.side-panel.browser",
             "label_key": "pages.chat.sidePanel.menu_browser"
+          }
+        ]
+      }
+    ]
+  },
+  "chat.side-panel.context": {
+    "version": 2,
+    "label_key": "pages.chat.sidePanel.menu_context",
+    "placements": [
+      {
+        "id": "desktop",
+        "route": "/chat",
+        "viewport": "desktop",
+        "steps": [
+          {
+            "id": "desktop:chat.side-panel-open",
+            "location": "chat.side-panel-open",
+            "label_key": "pages.chatPage.open_activity_panel",
+            "when": "side_panel_closed",
+            "scope": "chat.side-panel",
+            "requires": [
+              "full_dashboard"
+            ]
+          },
+          {
+            "id": "desktop:chat.side-panel.add",
+            "location": "chat.side-panel.add",
+            "label_key": "pages.chat.sidePanel.open_side_panel_tab",
+            "scope": "menu:chat.side-panel.add"
+          },
+          {
+            "id": "desktop:chat.side-panel.context",
+            "location": "chat.side-panel.context",
+            "label_key": "pages.chat.sidePanel.menu_context"
+          }
+        ]
+      },
+      {
+        "id": "mobile",
+        "route": "/chat",
+        "viewport": "mobile",
+        "steps": [
+          {
+            "id": "mobile:chat.side-panel.add",
+            "location": "chat.side-panel.add",
+            "label_key": "pages.chat.sidePanel.open_side_panel_tab",
+            "scope": "menu:chat.side-panel.add"
+          },
+          {
+            "id": "mobile:chat.side-panel.context",
+            "location": "chat.side-panel.context",
+            "label_key": "pages.chat.sidePanel.menu_context"
           }
         ]
       }

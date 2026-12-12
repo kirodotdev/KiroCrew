@@ -697,6 +697,38 @@ class TestWatchdogFanOut:
         assert len(h.rebinds) == 2
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("before", "after"), [("cancel", "wait"), ("wait", "cancel")])
+    async def test_interactive_policy_edit_reaches_every_live_handle(
+        self, before: str, after: str
+    ) -> None:
+        mgr, _ = _make_manager()
+        handles = [_FakeHandle(crew) for crew in ("", "reviewer", "builder")]
+        for i, h in enumerate(handles):
+            mgr._sessions[f"dashboard:{i}"] = SimpleNamespace(provider=SimpleNamespace(_handle=h))
+        old_cfg, new_cfg = KiroCrewConfig(), KiroCrewConfig()
+        old_cfg.agent.interactive_command_policy = before
+        new_cfg.agent.interactive_command_policy = after
+
+        await mgr._on_config_change(
+            _change(new_cfg, "agent.interactive_command_policy", old=old_cfg)
+        )
+
+        # The real loader, so each handle gets the snapshot its next tick reads.
+        assert [len(h.rebinds) for h in handles] == [1, 1, 1]
+        assert [h.rebinds[0][1].interactive_command_policy for h in handles] == [after] * 3
+
+    @pytest.mark.asyncio
+    async def test_an_agent_edit_with_no_watchdog_input_rebinds_nothing(self) -> None:
+        mgr, _ = _make_manager()
+        h = _FakeHandle("")
+        mgr._sessions["k"] = SimpleNamespace(provider=SimpleNamespace(_handle=h))
+        with patch("kiro_crew.session._load_allocation_watchdog_settings", return_value="s"):
+            await mgr._on_config_change(_change(_make_cfg(), "agent.subagent_timeout_secs"))
+            assert h.rebinds == []
+            await mgr._on_config_change(_change(_make_cfg(), "watchdog.stale_window_secs"))
+        assert h.rebinds == [("", "s")]
+
+    @pytest.mark.asyncio
     async def test_real_settings_loader_reclamps_from_the_given_config(self) -> None:
         from kiro_crew.acp.session_handle import _load_watchdog_settings
 

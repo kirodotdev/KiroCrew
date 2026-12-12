@@ -24,6 +24,7 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import quote, urlencode
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 from named_cases_helpers import named_cases
 
 import kiro_crew.llm_helpers as llm_helpers
@@ -436,7 +437,7 @@ async def _resolve(event: LLMEvent) -> tuple[bool, str]:
     # name; stubbing the singleton keeps that binding the real accessor.
     with patch.object(sel_mod.SecurityEventLog, "_instance", sel_stub):
         approved = await _resolve_permission(
-            _Provider(), event, ToolApprovalPolicy.AUTO_APPROVE, None  # type: ignore[arg-type]
+            _Provider(), event, ToolApprovalPolicy.AUTO_APPROVE, manager_with_builtins_on()  # type: ignore[arg-type]
         )
     return approved, " ".join(str(r.get("error") or "") for r in rows)
 

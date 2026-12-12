@@ -27,6 +27,7 @@ import itertools
 import logging
 import sys as _sys
 import time
+import weakref
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Executor
 from dataclasses import dataclass, field
@@ -1107,6 +1108,8 @@ class SessionAllocationService:
                     session.capability_member = prepared.member
                     self._install_work_dir_claim_probe(key, provider)
                     session.registering_task = asyncio.current_task()
+                    if (registering := session.registering_task) is not None:
+                        session.registered_by = weakref.ref(registering)
                     self._sessions[key] = session
                     self.advance_ownership_generation(key)
                     won_race_session = session

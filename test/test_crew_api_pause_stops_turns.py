@@ -39,6 +39,7 @@ _HANG_SECS = 60
 def _view(status: str = "paused") -> dict:
     return {
         "grant_id": GRANT,
+        "kind": "local",
         "namespace": "default",
         "client_id": "notely-desktop",
         "client_name": "Notely",

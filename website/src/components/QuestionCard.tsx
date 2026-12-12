@@ -19,6 +19,9 @@ interface Question {
   header?: string
   options: QuestionOption[]
   multiSelect?: boolean
+  /** Only a choice answers it: the free-text box is not drawn. The gateway sets
+   *  it on a browser step's card; an agent's own question never carries it. */
+  choicesOnly?: boolean
 }
 
 interface QuestionCardProps {
@@ -57,7 +60,7 @@ function seedDraft(questions: Question[], answers: Record<string, string> | unde
       selections[index] = new Set([answer])
     } else if (parts.length > 1 && parts.every(part => labels.has(part))) {
       selections[index] = new Set(parts)
-    } else {
+    } else if (!question.choicesOnly) {
       // Keep the raw text: a draft saved mid-answer ("New ") must resume with its
       // trailing space, or continuing to type joins the words. Submit trims.
       customInputs[index] = raw
@@ -140,7 +143,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
   /** The answer for question *i*: a typed custom answer wins over picks, mirroring
    *  the mutual exclusion the two inputs enforce. `''` when unanswered. */
   const answerOf = (i: number) => {
-    const custom = customInputs[i]?.trim()
+    const custom = questions[i]?.choicesOnly ? '' : customInputs[i]?.trim()
     if (custom) return custom
     const selected = selections[i]
     return selected?.size ? [...selected].join(', ') : ''
@@ -256,7 +259,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
     // Built from entries so any question text, `__proto__` included, stays an own key.
     const entries: Array<[string, string]> = []
     questions.forEach((q, i) => {
-      const custom = customInputs[i] ?? ''
+      const custom = q.choicesOnly ? '' : customInputs[i] ?? ''
       const selected = selections[i]
       const answer = custom.trim() ? custom : selected?.size ? [...selected].join(', ') : ''
       if (answer) entries.push([q.question, answer])
@@ -482,48 +485,53 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                   )
                 })}
               </div>
-              <input
-                ref={bindCustomInput}
-                type="text"
-                aria-label={i18nT('components.questionCard.custom_answer')}
-                placeholder={i18nT('components.questionCard.or_type_a_custom_answer')}
-                maxLength={answerLimit}
-                value={customInputs[page] || ''}
-                onChange={e => {
-                  if (page !== pageRef.current) return
-                  setCustomInputs(prev => ({ ...prev, [page]: e.target.value }))
-                  setSelections(prev => ({ ...prev, [page]: new Set() }))
-                }}
-                {...ime.bindComposition()}
-                onKeyDown={e => {
-                  if (page !== pageRef.current) return
-                  if (e.key !== 'Enter') return
-                  // Rule 1: single-line input; the readiness test stays outside.
-                  if (ime.isComposing(e)) return
-                  if (busy) return
-                  /* `isLast` as well as `allAnswered`: Submit belongs at the end
-                     of the walk, and a page that renders no Submit button must
-                     not fire one from the keyboard either. Answering out of order
-                     — Q2 via the arrows, back to Q1, retype, Enter — would
-                     otherwise resume the agent from a page whose visible primary
-                     action is Next. */
-                  if (allAnswered && isLast) { handleSubmit(); return }
-                  /* Otherwise Enter means "done with this one" and moves on —
-                     but only once this question actually has an answer, so a
-                     stray Enter in an empty box cannot skip past it. */
-                  if (isAnswered(page) && !isLast) {
-                    carryFocus.current = true
-                    goTo(page + 1)
-                  }
-                }}
-                className="mt-2 w-full px-3 py-2 rounded-lg border border-border bg-bg text-text text-[13px] placeholder:text-muted focus-visible:border-accent focus:outline-hidden"
-              />
-              {/* Always mounted so the live region exists before the count lands in it. */}
-              <p aria-live="polite" className="mt-1 text-[12px] leading-4 text-muted empty:hidden" data-testid="custom-answer-chars-left">
-                {atLimit
-                  ? i18nT('components.questionCard.answer_at_limit', { count: answerLimit })
-                  : showCharsLeft && i18nT('components.questionCard.chars_left', { count: answerLimit - customLength })}
-              </p>
+              {/* A browser step's card is answered by a choice alone: no box. */}
+              {!q.choicesOnly && (
+                <>
+                <input
+                  ref={bindCustomInput}
+                  type="text"
+                  aria-label={i18nT('components.questionCard.custom_answer')}
+                  placeholder={i18nT('components.questionCard.or_type_a_custom_answer')}
+                  maxLength={answerLimit}
+                  value={customInputs[page] || ''}
+                  onChange={e => {
+                    if (page !== pageRef.current) return
+                    setCustomInputs(prev => ({ ...prev, [page]: e.target.value }))
+                    setSelections(prev => ({ ...prev, [page]: new Set() }))
+                  }}
+                  {...ime.bindComposition()}
+                  onKeyDown={e => {
+                    if (page !== pageRef.current) return
+                    if (e.key !== 'Enter') return
+                    // Rule 1: single-line input; the readiness test stays outside.
+                    if (ime.isComposing(e)) return
+                    if (busy) return
+                    /* `isLast` as well as `allAnswered`: Submit belongs at the end
+                       of the walk, and a page that renders no Submit button must
+                       not fire one from the keyboard either. Answering out of order
+                       — Q2 via the arrows, back to Q1, retype, Enter — would
+                       otherwise resume the agent from a page whose visible primary
+                       action is Next. */
+                    if (allAnswered && isLast) { handleSubmit(); return }
+                    /* Otherwise Enter means "done with this one" and moves on —
+                       but only once this question actually has an answer, so a
+                       stray Enter in an empty box cannot skip past it. */
+                    if (isAnswered(page) && !isLast) {
+                      carryFocus.current = true
+                      goTo(page + 1)
+                    }
+                  }}
+                  className="mt-2 w-full px-3 py-2 rounded-lg border border-border bg-bg text-text text-[13px] placeholder:text-muted focus-visible:border-accent focus:outline-hidden"
+                />
+                {/* Always mounted so the live region exists before the count lands in it. */}
+                <p aria-live="polite" className="mt-1 text-[12px] leading-4 text-muted empty:hidden" data-testid="custom-answer-chars-left">
+                  {atLimit
+                    ? i18nT('components.questionCard.answer_at_limit', { count: answerLimit })
+                    : showCharsLeft && i18nT('components.questionCard.chars_left', { count: answerLimit - customLength })}
+                </p>
+                </>
+              )}
             </motion.div>
           </AnimatePresence>
         </div>

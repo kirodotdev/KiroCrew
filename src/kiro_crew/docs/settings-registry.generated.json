@@ -1992,6 +1992,14 @@
       "guidable": true
     },
     {
+      "id": "developer.let-installed-apps-chat-with-your-bots",
+      "label": "Let installed Apps chat with your Bots",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.let-installed-apps-chat-with-your-bots",
+      "hint": "Apps can use only the Bots you tick on each App's page. Turn this switch off to stop every App's access at once.",
+      "guidable": true
+    },
+    {
       "id": "developer.mark-out-of-date-dashboard-fields",
       "label": "Mark out-of-date Dashboard fields",
       "tab": "developer",
@@ -2942,6 +2950,13 @@
       "hint": "On: every generated skill waits in the pending queue until you approve it. Off: new text-only skills can publish automatically. Skills with scripts, and updates to an existing skill, always wait for approval unless automatic refinement is on.",
       "configKey": "skills.approval_required",
       "guidable": false
+    },
+    {
+      "id": "voice.auto-speak-only-replies-to-dictated-messages",
+      "label": "Auto-speak only replies to dictated messages",
+      "tab": "voice",
+      "route": "/settings/voice?highlight=voice.auto-speak-only-replies-to-dictated-messages",
+      "guidable": true
     },
     {
       "id": "voice.auto-speak-responses",

@@ -48,6 +48,7 @@ async def _deliver_cron_agent_result(
     _turn_stats: dict[str, Any] | None,
     *,
     mcp_report: dict[str, Any] | None = None,
+    quiet_end: bool = False,
 ) -> str:
     """Deliver an agent cron result: dedup, silent, dashboard, channel, Slack.
 
@@ -60,10 +61,15 @@ async def _deliver_cron_agent_result(
     live by a caller that delivers after its reset (a multi-agent run, whose last
     step resets its session first), since the reset clears the report. ``None``
     reads it from *client* here.
+
+    *quiet_end* is the run's quiet end (``_cron_quiet_end``): it ended on
+    ``nothing_to_do`` and wrote no reply, so it reports to no Bot thread. Every
+    other leg delivers it as before.
     """
     if rh != job.last_posted_hash and self.dashboard_state:
         # A changed result of a crewmate's scheduled turn reaches that crewmate's
-        # thread as one of its worker reports; an identical one wakes nobody.
+        # thread as one of its worker reports; an identical one, or a quiet end,
+        # wakes nobody.
         # The session's own MCP report rides along, so the report names a server
         # of the crewmate's that this scheduled turn could not use.
         from kiro_crew.dashboard.mate_thread_wakes import note_cron_result, provider_mcp_payload
@@ -74,6 +80,7 @@ async def _deliver_cron_agent_result(
             session_key,
             result_text,
             mcp_report=provider_mcp_payload(client) if mcp_report is None else mcp_report,
+            quiet_end=quiet_end,
         )
     if rh == job.last_posted_hash:
         job.consecutive_dupes += 1

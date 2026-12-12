@@ -34,8 +34,8 @@ NEEDS_CONSENT_CODE = "app_update_needs_consent"
 NOT_NEWER_CODE = "app_update_not_newer"
 
 #: Each added entry is a widening. ``reachableByUserSessions``, ``desktopCapabilities``,
-#: ``browserSites``, ``browser``, ``bots``, ``kiroOperations``, ``githubCli``, ``awsCli`` and
-#: ``workflows`` are grants the manual Update holds back until the owner approves them on
+#: ``browserSites``, ``browser``, ``bots``, ``kiroOperations``, ``githubCli``, ``crewApi``,
+#: ``awsCli`` and ``workflows`` are grants the manual Update holds back until the owner approves them on
 #: the app's page, as it does a new API path.
 _LIST_FIELDS = (
     "api",
@@ -49,6 +49,7 @@ _LIST_FIELDS = (
     "bots",
     "kiroOperations",
     "githubCli",
+    "crewApi",
     "awsCli",
     "workflows",
     "hostData",

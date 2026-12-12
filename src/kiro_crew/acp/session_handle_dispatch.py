@@ -286,11 +286,14 @@ async def _dispatch_events(
                         self._session_id,
                         self._cancel_grace_secs,
                     )
-                    yield AcpEvent(
-                        kind=EVENT_COMPLETE,
-                        stop_reason=STOP_REASON_STALE_RECOVER,
-                        usage=self.last_prompt_stats.to_turn_usage(),
-                    )
+                    for ev in self._close_after_own_cancel(
+                        AcpEvent(
+                            kind=EVENT_COMPLETE,
+                            stop_reason=STOP_REASON_STALE_RECOVER,
+                            usage=self.last_prompt_stats.to_turn_usage(),
+                        )
+                    ):
+                        yield ev
                     return
                 self._cancel_unacked = True
                 logger.warning(
@@ -349,7 +352,8 @@ async def _dispatch_events(
                             req_id=req_id,
                             stalled=_silent.state,
                         ):
-                            yield ev
+                            for closing in self._close_after_own_cancel(ev):
+                                yield closing
                         return
 
             # Cooperative yield, placed where the previous frame is fully
@@ -651,7 +655,8 @@ async def _dispatch_events(
                     async for ev in self._end_stalled_tool(
                         verdict, evidence, _tool_idle, req_id=req_id, status=_input_wait
                     ):
-                        yield ev
+                        for closing in self._close_after_own_cancel(ev):
+                            yield closing
                     return
 
                 if self._stale_eligible:
