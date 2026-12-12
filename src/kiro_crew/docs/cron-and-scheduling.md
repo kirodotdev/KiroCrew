@@ -275,7 +275,7 @@ A job's `message` is a prompt: at each run an agent reads it and acts on it, wit
 
 ### A New Chat per Run (`new_chat_per_run`)
 
-A stateless job has no chat tab: its result reaches the bell, Slack and the job's History, but there is no conversation to reply in. Reopened from History, such a run's transcript is read-only: it can be read but not replied to, so start a new chat to follow up on it. Set `new_chat_per_run: true` to give every run its own tab, `Cron: <name> | <run time>`, on that run's own fresh session. Open it and reply like any other chat, for example to approve a draft the run wrote; the next run starts clean in a tab of its own.
+A stateless job has no chat tab: its result reaches the bell, Slack and the job's runs on the Schedule page (**Executions**), but there is no conversation to reply in, and its run transcripts are not listed in the sidebar's Older sessions pane. Reopened from the command palette's recent sessions, such a run's transcript is read-only: it can be read but not replied to, so start a new chat to follow up on it. Set `new_chat_per_run: true` to give every run its own tab, `Cron: <name> | <run time>`, on that run's own fresh session. Open it and reply like any other chat, for example to approve a draft the run wrote; the next run starts clean in a tab of its own.
 
 ```
 cron_add(
