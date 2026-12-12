@@ -7074,7 +7074,7 @@ Centralized validation for the registered MCP tool handlers (`MCP_CORE_SCHEMAS` 
 - **Regex patterns**: agent name, job ID format validation
 - **Range checks**: positive numbers for timeouts/intervals, valid timestamps
 - **Length limits**: tool names (`MAX_TOOL_NAME_LEN`, 256), short strings (500), medium (5K), long (50K)
-- **Unknown field rejection**: rejects unexpected fields in tool inputs. The refusal (`<field>: unknown field for tool '<tool>'; accepted fields: ...`) lists the tool's own field names in declaration order (a `FieldSpec` with `advertised=False`, kept only so an old caller is not refused, is left out), capped at `field_engine._ACCEPTED_FIELDS_MAX_CHARS` characters and cut at a name with `and N more`, so the caller can fix the call in one try
+- **Unknown field rejection**: rejects unexpected fields in tool inputs. The refusal (`<field>: unknown field for tool '<tool>'; accepted fields: ...`) names the first unknown field the call sent, then, when it sent more, `also unknown: <the others>;` before the accepted fields, and lists the tool's own field names in declaration order (a `FieldSpec` with `advertised=False`, kept only so an old caller is not refused, is left out). Each list is capped at `field_engine._ACCEPTED_FIELDS_MAX_CHARS` characters and cut at a name with `and N more`, so the caller can fix every field in one try
 - **Response truncation**: 100K char limit prevents DoS from unbounded tool output
 - **JSON-RPC 2.0 envelope validation**: request + response structure
 
@@ -7084,7 +7084,7 @@ Centralized validation for the registered MCP tool handlers (`MCP_CORE_SCHEMAS` 
 |---|---|
 | `input_bounds.py` | string-length tiers, fan-out and roster caps, and the shared identifier grammars (agent, template, model, workspace, Slack, Jira, cron) |
 | `text_sanitizer.py` | hidden-character stripping, `sanitize_string`, `sanitize_json_values`, `sanitize_response` |
-| `field_engine.py` | `ValidationError`, `FieldSpec`, `ToolSchema`, `validate_field`, `validate_tool_args` and the MCP int-to-string repair |
+| `field_engine.py` | `ValidationError`, `FieldSpec`, `ToolSchema`, `validate_field`, `validate_tool_args` and the MCP argument repairs (int to string for every entry; with `scalar_strings`, which only `mcp_computer` passes, a bool or a number sent as its exact text) |
 | `json_schema_args.py` | `validate_mcp_tool_arguments`: untrusted arguments against a declared MCP `inputSchema` |
 | `wire_envelopes.py` | JSON-RPC request and response envelopes, `build_tool_response`, dashboard API request bodies |
 | `core_agent_schemas.py` | `kirocrew-core` schemas for spawn, lessons, the session ledger and monitor loops (with the wake-judge brief) |

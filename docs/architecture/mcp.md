@@ -7983,6 +7983,15 @@ whichever caller's stub left last.
   is higher advertises `min(cap, ADVERTISED_MAX_LENGTH_CAP)` and enforces the real
   cap itself (`save_goal_report`'s `html`); `test_mcp_tool_schema_max_length.py`
   walks every stdio server's list, nested properties included.
+- Its `inputSchema` stays in the portable subset the same test walks. The top level
+  is a plain `type: object` with no `anyOf`, `oneOf`, `allOf`, `enum` or `not`, which
+  OpenAI refuses there. Each `type` is one name, since Gemini and Vertex read one. A
+  keyword outside `PORTABLE_KEYWORDS` (the set the servers use today) fails until each
+  provider is checked to take it. Every argument has a description. A type list and an
+  undescribed argument predate the walk on a few servers, so `KNOWN_GAPS` lists each
+  one on its own line (server, kind, tool, argument path) and the scan must match it
+  exactly: a new gap fails, and a closed one fails until its line is deleted. A new
+  tool adds neither.
 - Durable state lives behind a gateway endpoint keyed by session.
 - The tool behaves identically whether it is the only caller or one of many
   sharing the backend.

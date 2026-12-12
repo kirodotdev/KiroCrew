@@ -28,7 +28,8 @@ two shapes — both reproduced live:
   574 nodes after it).
 
 So the retry triggers on either an error OR an implausibly small tree, which is
-the only way to catch the second shape.
+the only way to catch the second shape. The small tree counts only for an app whose
+bundle carries Electron's framework, so a small native window never waits.
 
 Chromium BROWSERS show a third shape and need a second attribute. On macOS 14+ a
 client that merely reads from Chrome gets the browser's own tabs, toolbar and
@@ -42,13 +43,15 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Iterator
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import macos_ffi, render, session_macos
+from kiro_crew.computer_use import macos_ffi, render, session_macos, stuck_windows, walk_stop
 from kiro_crew.computer_use.types import (
     AX_CHILD_ATTRIBUTES,
     AX_CHILDREN,
@@ -98,6 +101,10 @@ MAX_WINDOWS_TO_INSPECT = 16
 # with a real ``AXError`` (0 or negative); an EMPTY ``AXWindows`` stays
 # ``AX_ERR_SUCCESS`` and keeps the ordinary no-window message.
 AX_SELF_REFERENCE_ONLY = 1
+# Returned by ``_frontmost_window`` in place of an AX error when the listed windows
+# report CoreGraphics ids and none of them is the one the window list named. Positive
+# for the same reason as :data:`AX_SELF_REFERENCE_ONLY`.
+AX_WINDOW_NOT_LISTED = 2
 # U+2026, the character CoreGraphics uses when it elides a long window title.
 TITLE_ELLIPSIS = "…"
 # Shortest title prefix trusted to identify a window. Below this a match is more
@@ -105,11 +112,28 @@ TITLE_ELLIPSIS = "…"
 # than a confident mismatch.
 MIN_TITLE_STEM_LEN = 8
 
-# A tree this small from an app with a visible window is the Electron
-# "accessibility not yet enabled" signature, not a genuinely simple app: Obsidian
-# reported 13 nodes before the opt-in and 574 after. Native apps that really are
-# this small (a bare alert) simply pay one bounded retry.
+# A tree this small from an Electron app with a visible window is its "accessibility
+# not yet enabled" signature, not a genuinely simple window: Obsidian reported 13
+# nodes before the opt-in and 574 after. Only an app that may be Electron
+# (:func:`_may_be_electron`) takes it for one, so a small native window (a bare alert)
+# never waits for it.
 ELECTRON_STUB_NODE_THRESHOLD = 24
+# Where every Electron app carries its runtime, relative to its bundle's ``Contents``.
+ELECTRON_FRAMEWORK_PATH = os.path.join("Frameworks", "Electron Framework.framework")
+# After an opt-in wait that ended with the tree still under the threshold and no
+# larger than before it, how long before that process's small window waits again.
+# Every action walks the window twice (the drift check and the refresh), so without
+# it a small Electron window that stays small pays the wait three times per action. The write's return
+# code decides nothing, as for the Chromium opt-in: what the polls found does, and a
+# timed record lets a renderer that reloads answer a later wait.
+ELECTRON_STUB_RETRY_SECS = 60.0
+# Process (pid plus start identity) -> the ``time.monotonic()`` after which its small
+# window may wait for the opt-in again. A wait that grew the tree records nothing.
+_ELECTRON_STUB_RETRY_AT: dict[tuple[int, str | None], float] = {}
+# Held while the record is swept and written: two dispatch workers can snapshot two apps
+# at once, and a sweep that iterates the record while another write resizes it raises.
+# A lookup is one ``get`` and takes no lock.
+_ELECTRON_STUB_LOCK = threading.Lock()
 
 # The opt-in that exposes a Chromium browser's page: ``accessibilitySetValue:
 # forAttribute:`` in Chrome's ``chrome_browser_application_mac.mm`` handles it.
@@ -149,7 +173,7 @@ _CHROMIUM_OPT_IN_RETRY_AT: dict[tuple[int, str | None], float] = {}
 
 
 def _browser_process(pid: int) -> tuple[int, str | None]:
-    """The opt-in record's key: *pid* plus its start identity (``None`` if unknown)."""
+    """The opt-in records' key: *pid* plus its start identity (``None`` if unknown)."""
     return (pid, platform_compat.get_process_start_id(pid))
 
 
@@ -161,20 +185,48 @@ MAX_CHILDREN_PER_NODE = 512
 # the norm and the cap keeps a hostile element from making the walk quadratic.
 MAX_ACTIONS_PER_NODE = 16
 # AGGREGATE wall-clock budget for one walk, and the reason the node/depth budgets
-# are not sufficient on their own: ``AX_MESSAGING_TIMEOUT_SECS`` is a PER-CALL
-# bound, and a walk makes ~5 AX calls per node across up to
-# ``MAX_TREE_NODES_LIMIT`` nodes — so a partially-wedged app whose every read
-# takes the full 2s timeout could park a worker thread for tens of minutes while
-# never violating a single per-call timeout. This deadline is the only thing that
-# bounds the total. Generous relative to reality (measured: Slack 506 nodes in
+# are not sufficient on their own: ``AX_MESSAGING_TIMEOUT_SECS`` bounds ONE call on
+# one element, and a walk makes ~5 AX calls per node across up to
+# ``MAX_TREE_NODES_LIMIT`` nodes. The first call that runs out its timeout ends the
+# walk (``macos_ffi.ax_read_scope``), so this deadline bounds the other case: an app
+# whose every read answers just inside the timeout. Generous relative to reality (measured: Slack 506 nodes in
 # 0.025s, Chrome 1475 in 0.07s — three orders of magnitude of headroom), so a
 # healthy app can never hit it; it exists purely to cut a pathological one loose.
 # Kept here beside the other walk budgets rather than in ``types.py`` because it
 # bounds this walk implementation, not the request schema the MCP layer validates.
 MAX_WALK_SECS = 10.0
+# How many of a container's later children the walk keeps a row for while it lists an
+# earlier child's subtree. The hold rolls forward one child at a time, so a deep first
+# subtree (a long sidebar, a table) cannot spend every row and leave the toolbar
+# buttons after it with none. Every held child within ``max_depth`` takes a row of its
+# own or gives one to a descendant (an elided container always has a child), so a tree
+# that fits ``max_nodes`` reads exactly as it would with no hold.
+SIBLING_ROWS_HELD = 16
 
-# Attributes read for every node, in the order the record needs them.
-_TEXT_ATTRIBUTES: tuple[str, ...] = (AX_TITLE, AX_VALUE, AX_DESCRIPTION)
+# The attributes a node's value text comes from, first non-empty wins. ``AXTitle`` is
+# not one: the walk reads it once per node, into the record's title.
+_VALUE_ATTRIBUTES: tuple[str, ...] = (AX_VALUE, AX_DESCRIPTION)
+# The attribute naming a control's label element: the static text a form lays out
+# beside a field that has no title of its own (``Name:`` before a text field).
+AX_TITLE_UI_ELEMENT = "AXTitleUIElement"
+# The controls a form labels that way. Only these read it, and only when their own
+# title is empty, so a walk pays the read per untitled control, not per node.
+LABELLED_ROLES: frozenset[str] = frozenset(
+    {
+        "AXCheckBox",
+        "AXColorWell",
+        "AXComboBox",
+        "AXDateField",
+        "AXIncrementor",
+        "AXLevelIndicator",
+        "AXMenuButton",
+        "AXPopUpButton",
+        "AXRadioButton",
+        "AXSlider",
+        "AXTextArea",
+        "AXTextField",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -205,6 +257,10 @@ class WalkStats:
     # Like ``saw_secure`` it ignores the reporting budget, so a small
     # ``max_tree_nodes`` cannot make a browser look as if its page were missing.
     saw_web_area: bool = False
+    # Why the walk was cut, a ``walk_stop`` code, and for a time cut how many
+    # entries were still on the stack: each is a branch of the tree never read.
+    stop: str = ""
+    pending: int = 0
 
 
 def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
@@ -212,16 +268,20 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
 
     Order of operations, and every step is load-bearing:
 
-    1. create the application element — which applies the PER-CALL messaging
-       timeout inside :func:`macos_ffi.ax_app_element`, immediately and
-       unconditionally. Per-call is the important word: it bounds one accessibility
-       round-trip, NOT this function, which makes thousands of them. The aggregate
-       bound on a walk is :data:`MAX_WALK_SECS`, enforced inside :func:`_walk`;
+    1. create the application element, which applies the messaging timeout
+       inside :func:`macos_ffi.ax_app_element`, immediately and unconditionally.
+       Every element read later gets its own (:func:`macos_ffi.ax_bound`). A timeout
+       bounds one accessibility round-trip, NOT this function, which makes
+       thousands of them: the first one that fires ends every read in this call
+       (:func:`macos_ffi.ax_read_scope`), and :data:`MAX_WALK_SECS` bounds a walk
+       whose reads each answer just inside it;
     2. read ``AXWindows``;
-    3. on ``-25204`` **or** an implausibly small tree, set
-       ``AXManualAccessibility``, poll for up to
+    3. on ``-25204`` **or** an implausibly small tree from an app that may be
+       Electron, set ``AXManualAccessibility``, poll for up to
        :data:`macos_ffi.ELECTRON_OPT_IN_WAIT_SECS` in
-       :data:`macos_ffi.ELECTRON_OPT_IN_POLL_SECS` steps, and retry **once**;
+       :data:`macos_ffi.ELECTRON_OPT_IN_POLL_SECS` steps, and retry **once**. A
+       small tree whose last wait found nothing skips this for
+       :data:`ELECTRON_STUB_RETRY_SECS`;
     4. for a Chromium browser whose walk found no page root, set
        ``AXEnhancedUserInterface``, wait out the browser's debounce, and re-walk
        until the page appears or :data:`CHROMIUM_OPT_IN_WAIT_SECS` runs out;
@@ -240,12 +300,9 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
     ``AXUIElementCopyAttributeValue`` are both Create-Rule calls, and skipping the
     releases measured at ~400KB of permanent growth per walk.
     """
-    with macos_ffi.ax_application(app.pid) as app_elem:
+    with macos_ffi.ax_read_scope(), macos_ffi.ax_application(app.pid) as app_elem:
         if not app_elem:
-            raise ComputerUseError(
-                f"could not open an accessibility connection to '{app.name}' (pid {app.pid}); "
-                "the process may have exited"
-            )
+            raise _no_connection(app)
 
         window, err = _frontmost_window(
             app_elem, window_id=app.window_id, window_title=app.window_title
@@ -263,10 +320,15 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                 if window is not None:
                     elements, stats, _ = _walk(window, req, window_bounds=bounds, focused=focused)
 
-                if _needs_manual_accessibility(window, err, stats):
+                if _needs_manual_accessibility(app, window, err, stats):
+                    # Zero for the error trigger, so any window its wait finds is growth
+                    # and only a stub trigger's wait is recorded.
+                    stub_size = stats.visited
                     retried, err, elements, stats = _retry_with_manual_accessibility(
                         app_elem, app, req, err, focused=focused, saw_secure=stats.saw_secure
                     )
+                    if retried is not None:
+                        _record_stub_wait(app, stub_size, stats)
                     if retried is not window:
                         # The retry selected a different window element; release the
                         # one we are dropping so the +1 from _frontmost_window is not
@@ -289,27 +351,8 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                         window, elements, stats = exposed
                         bounds = _window_bounds(window)
 
-                if window is None and err == AX_SELF_REFERENCE_ONLY:
-                    # ``AXWindows`` answered, but every entry was the application
-                    # element itself: the OS accessibility state is malformed.
-                    raise ComputerUseError(
-                        f"'{app.name}' (pid {app.pid}) exposed no accessible window: "
-                        "macOS listed the application itself as its only window, which "
-                        "means the system accessibility state is malformed. Restarting "
-                        "the app, or logging out, usually clears it."
-                    )
-                if window is None and session_macos.screen_locked():
-                    # A locked screen hides every app's windows, so the launch hint
-                    # below would send the agent after a cause that is not there.
-                    raise ComputerUseError(
-                        f"'{app.name}' (pid {app.pid}) exposed no accessible window "
-                        f"(AX error {err}): {session_macos.SCREEN_LOCKED_TEXT}."
-                    )
                 if window is None:
-                    raise ComputerUseError(
-                        f"'{app.name}' (pid {app.pid}) exposed no accessible window "
-                        f"(AX error {err}). Electron apps may need a moment after launch."
-                    )
+                    raise _no_window(app, err)
 
                 selected_text = _selected_text(focused, text_limit=req.text_limit)
 
@@ -322,6 +365,8 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                     captured_at=time.monotonic(),
                     truncated=stats.truncated,
                     depth_truncated=stats.depth_truncated,
+                    walk_stop=stats.stop,
+                    walk_pending=stats.pending,
                     # Independent of the REPORTING budget: ``stats.saw_secure`` covers
                     # every node the walk classified, including those the node budget
                     # dropped and those below ``max_depth``. Without it a password field
@@ -345,7 +390,9 @@ def _frontmost_window(
 
     ``ax_error`` is :data:`AX_SELF_REFERENCE_ONLY` when ``AXWindows`` listed only
     the application element itself, so callers can tell that apart from an app
-    with no windows (an empty list, ``AX_ERR_SUCCESS``).
+    with no windows (an empty list, ``AX_ERR_SUCCESS``), and
+    :data:`AX_WINDOW_NOT_LISTED` when the window ids correlate and none is
+    *window_id*.
 
     The returned window is a **+1 reference the caller must release**
     (:func:`macos_ffi.ax_retained_elements` retains, because the AX children of a
@@ -363,9 +410,15 @@ def _frontmost_window(
     Selection order:
 
     1. the AX window whose ``_AXUIElementGetWindow`` id equals *window_id* — the
-       authoritative correlation, since the window id is what the capture uses;
-    2. a PREFIX match against *window_title* (the private symbol may be absent on
-       a future macOS). Prefix, not equality: the two namespaces report different
+       authoritative correlation, since the window id is what the capture uses.
+       When a listed window reports an id and none equals *window_id*, NOTHING is
+       chosen: the window is closing, minimized, on another Space or past
+       :data:`MAX_WINDOWS_TO_INSPECT`, and every rule below would walk another
+       window and file its tree under *window_id*'s cache key. A title prefix is
+       the worst of them: ``"Untitled"`` is a prefix of ``"Untitled 2"``;
+    2. only when no listed window reports an id (the private symbol may be absent
+       on a future macOS), a PREFIX match against *window_title*. Prefix, not
+       equality: the two namespaces report different
        strings for the same window — verified, CoreGraphics truncates with an
        ellipsis (``'fix(ci): keep GHCR package priv…est #621'``) while AX returns
        the full title plus an app-name suffix (``'… - Google Chrome'``), and
@@ -394,15 +447,70 @@ def _frontmost_window(
     chosen = _select_window(windows, window_id, window_title)
     # Release every window we did NOT choose: each came back +1.
     macos_ffi.release_all([w for w in windows if w is not chosen])
+    if chosen is None:
+        return None, AX_WINDOW_NOT_LISTED
     return chosen, macos_ffi.AX_ERR_SUCCESS
 
 
-def _select_window(windows: list, window_id: int, window_title: str) -> object:
-    """Pick the window matching *window_id* / *window_title*; see the caller."""
+def app_windows(app: AppRef) -> "tuple[AppRef, ...] | None":
+    """*app*'s windows on screen, front to back, or ``None`` when they cannot be read.
+
+    For ``window_change``. Which windows exist comes from the app's own ``AXWindows``,
+    never from the CoreGraphics list, which keeps naming a closed window for about a
+    quarter of a second after the app dropped it (measured 255 ms, longer than the
+    settle before the read after an action). Each window is identified by its
+    ``_AXUIElementGetWindow`` id, the id the cache key and the capture use. The order
+    is CoreGraphics' front to back: a listed window the on-screen list does not show
+    (minimized, on another Space) is left out, except the window acted on, which is
+    kept last, so only a window that left ``AXWindows`` reads as closed.
+
+    ``None`` on an AX error, a read that timed out, a list as long as
+    :data:`MAX_WINDOWS_TO_INSPECT` (a window past it could not be told from a closed
+    one), or when no window reports an id. An empty tuple is an app with no window.
+    Every element read is released.
+    """
+    with macos_ffi.ax_read_scope(), macos_ffi.ax_application(app.pid) as app_elem:
+        if not app_elem:
+            return None
+        listed = macos_ffi.ax_retained_elements(
+            app_elem, WINDOW_ATTRIBUTE, limit=MAX_WINDOWS_TO_INSPECT
+        )
+        windows = _drop_self_references(app_elem, listed)
+        try:
+            found = [(macos_ffi.ax_window_id(w), macos_ffi.ax_str(w, AX_TITLE)) for w in windows]
+        finally:
+            macos_ffi.release_all(windows)
+        if listed and not windows:
+            return None
+        if not windows:
+            # ``ax_retained_elements`` answers [] for an AX error too; only a clean
+            # read is an app with no window.
+            _, err = macos_ffi.ax_attr_error(app_elem, WINDOW_ATTRIBUTE)
+            if err != macos_ffi.AX_ERR_SUCCESS:
+                return None
+        if macos_ffi.ax_read_timed_out() or len(listed) >= MAX_WINDOWS_TO_INSPECT:
+            return None
+        if not windows:
+            return ()
+    titles = {wid: title for wid, title in found if wid > 0}
+    if not titles:
+        return None
+    on_screen = [info.window_id for info in macos_ffi.window_list() if info.window_id in titles]
+    if app.window_id in titles and app.window_id not in on_screen:
+        on_screen.append(app.window_id)
+    return tuple(
+        replace(app, window_id=wid, window_title=titles[wid]) for wid in dict.fromkeys(on_screen)
+    )
+
+
+def _select_window(windows: list, window_id: int, window_title: str) -> "object | None":
+    """Pick the window matching *window_id* / *window_title*, or ``None``; see the caller."""
     if window_id > 0:
-        for window in windows:
-            if macos_ffi.ax_window_id(window) == window_id:
-                return window
+        ids = [macos_ffi.ax_window_id(window) for window in windows]
+        if window_id in ids:
+            return windows[ids.index(window_id)]
+        if any(ids):
+            return None
     stem = _title_stem(window_title)
     if stem:
         for window in windows:
@@ -530,7 +638,8 @@ def _focused_element(app_elem: object) -> Iterator[object]:
                 # Retained because ``ax_owned_attr`` releases the value on exit and
                 # the walk uses this reference afterwards — without the retain that
                 # is a use-after-free in another process's accessibility client.
-                ref = macos_ffi.retain(value)
+                # Bounded because its selection is read next.
+                ref = macos_ffi.ax_bound(macos_ffi.retain(value))
         yield ref
     finally:
         macos_ffi.release_all([ref] if ref is not None else [])
@@ -565,7 +674,9 @@ def _selected_text(focused: object, *, text_limit: int) -> str:
     return render._clip(macos_ffi.ax_str(focused, AX_SELECTED_TEXT), text_limit)
 
 
-def _needs_manual_accessibility(window: "object | None", err: int, stats: WalkStats) -> bool:
+def _needs_manual_accessibility(
+    app: AppRef, window: "object | None", err: int, stats: WalkStats
+) -> bool:
     """True when the Electron opt-in should be attempted.
 
     Two triggers, because the symptom has two shapes:
@@ -576,13 +687,67 @@ def _needs_manual_accessibility(window: "object | None", err: int, stats: WalkSt
       nodes — Obsidian's behaviour, a *successful* read of a 13-node stub. An
       error-only check misses this one entirely, which is how an Electron app ends
       up looking like a working application with no controls.
+
+    A walk its time limit cut is not a stub: the app was too slow to answer, and the
+    opt-in's wait and second walk would cost another limit and replace the time cut
+    the model is told about with whatever the app answers once it recovers.
+
+    The stub trigger fires only for an app that may be Electron
+    (:func:`_may_be_electron`): a small native window has no opt-in to wait for. A
+    process whose last stub wait found nothing (:func:`_record_stub_wait`) skips
+    the stub trigger until :data:`ELECTRON_STUB_RETRY_SECS` has passed. The error
+    trigger always waits: it has no tree to show instead. Neither runs once a read in
+    this snapshot timed out (:func:`macos_ffi.ax_read_timed_out`): the app is not
+    answering, and the wait would only re-read nothing.
     """
+    if macos_ffi.ax_read_timed_out():
+        return False
     if window is None:
-        if err == AX_SELF_REFERENCE_ONLY:
-            # A malformed AX server, not an Electron app: the opt-in cannot fix it.
+        if err in (AX_SELF_REFERENCE_ONLY, AX_WINDOW_NOT_LISTED):
+            # A malformed AX server, or a window AX does not list: not an Electron
+            # app, so the opt-in cannot fix it.
             return False
         return err == macos_ffi.AX_ERR_CANNOT_COMPLETE or err != macos_ffi.AX_ERR_SUCCESS
-    return stats.visited < ELECTRON_STUB_NODE_THRESHOLD
+    return (
+        stats.visited < ELECTRON_STUB_NODE_THRESHOLD
+        and not stats.time_truncated
+        and time.monotonic() >= _ELECTRON_STUB_RETRY_AT.get(_browser_process(app.pid), 0.0)
+        and _may_be_electron(app.pid)
+    )
+
+
+def _may_be_electron(pid: int) -> bool:
+    """False when *pid*'s executable is known and its bundle does not carry Electron.
+
+    The executable sits at ``<name>.app/Contents/MacOS/<name>`` and Electron's runtime
+    at ``<name>.app/Contents/`` :data:`ELECTRON_FRAMEWORK_PATH`, so one directory check
+    names an Electron app by what it is built from. An executable path the OS does not
+    give (a process that exited, one this user cannot inspect) is no answer, so that
+    app keeps the opt-in it had before this check.
+    """
+    executable = macos_ffi.executable_path(pid)
+    if not executable:
+        return True
+    contents = os.path.dirname(os.path.dirname(executable))
+    return os.path.isdir(os.path.join(contents, ELECTRON_FRAMEWORK_PATH))
+
+
+def _record_stub_wait(app: AppRef, stub_size: int, stats: WalkStats) -> None:
+    """After a stub trigger's wait, skip the next ones if it found nothing.
+
+    Found nothing means the kept walk is no larger than the *stub_size* walk before
+    the wait, which was under the threshold. A wait that grew the tree is an app
+    still building it, so the next snapshot waits again. Expired entries are dropped
+    on each write, so the record holds only processes inside their skip window.
+    """
+    if stats.visited > stub_size:
+        return
+    now = time.monotonic()
+    process = _browser_process(app.pid)
+    with _ELECTRON_STUB_LOCK:
+        for key in [key for key, until in _ELECTRON_STUB_RETRY_AT.items() if until <= now]:
+            _ELECTRON_STUB_RETRY_AT.pop(key, None)
+        _ELECTRON_STUB_RETRY_AT[process] = now + ELECTRON_STUB_RETRY_SECS
 
 
 def _retry_with_manual_accessibility(
@@ -768,11 +933,15 @@ def _walk(
 
     **The time budget is not redundant with the node budget.**
     ``AX_MESSAGING_TIMEOUT_SECS`` bounds ONE accessibility call, not a walk: this
-    loop makes ~5 AX calls per node over up to :data:`MAX_TREE_NODES_LIMIT` nodes,
-    so an app whose reads each take the full per-call timeout would park a worker
-    thread for tens of minutes without ever exceeding a single timeout. The node
-    and depth budgets do not help — they bound work, not time. Only the aggregate
-    :data:`MAX_WALK_SECS` deadline checked at the top of the loop does.
+    loop makes ~5 AX calls per node over up to :data:`MAX_TREE_NODES_LIMIT` nodes.
+    The first call that runs out its timeout ends the walk: the caller's
+    :func:`macos_ffi.ax_read_scope` answers every later read as unreadable, and the
+    node being read when it fired is left unrecorded and counted as unread
+    (:func:`_unread`), so a half-read row never names a password field as an
+    ordinary one. An app whose reads each answer just inside the timeout is bounded
+    by the aggregate :data:`MAX_WALK_SECS` deadline checked at the top of the loop.
+    Both cuts set ``time_truncated``. The node and depth budgets do not help: they bound work,
+    not time.
 
     That deadline is checked BEFORE the pop, so the ``finally`` drain still owns
     every reference on the stack. Like the ``MAX_TREE_NODES_LIMIT`` cutoff above
@@ -780,6 +949,14 @@ def _walk(
     ``saw_secure`` covers only what was reached — the same accepted bound as the
     node cutoff, and the reason the deadline is set three orders of magnitude
     above a measured healthy walk.
+
+    **Rows are held for later siblings.** While it lists one child's subtree the walk
+    keeps a row for each of that container's next :data:`SIBLING_ROWS_HELD` children,
+    so a deep first child cannot spend the whole node budget and leave the controls
+    after it unlisted. A node the held rows leave no room for takes the cheap branch
+    the full budget does. A table's rows are not held for one another, so each row is
+    listed with its cells. The lookup walks the same way, so an index names the same
+    element in both.
 
     Structural containers with no text of their own are ELIDED — they consume
     neither an index nor a rendered line — but their children are still visited at
@@ -820,6 +997,9 @@ def _walk(
     truncated = False
     depth_truncated = False
     time_truncated = False
+    full = False
+    capped = False
+    pending = 0
     saw_secure = False
     saw_web_area = False
     visited = 0
@@ -873,7 +1053,7 @@ def _walk(
         — a false positive costs one suppressed screenshot, a false negative is the
         disclosure.
         """
-        nonlocal truncated
+        nonlocal truncated, capped
         merged: list = []
         for name in _child_attribute_order(role):
             if len(merged) >= MAX_CHILDREN_PER_NODE:
@@ -892,25 +1072,55 @@ def _walk(
             merged.extend(_dedup_against(merged, found))
         if len(merged) >= MAX_CHILDREN_PER_NODE:
             truncated = True
+            capped = True
         return _drop_self_references(element, merged)
 
-    # (element, depth, owned) — ``owned`` is False only for the caller's root.
-    stack: list[tuple[object, int, bool]] = [(window, 0, False)]
+    # Rows held for later siblings (:data:`SIBLING_ROWS_HELD`), not yet spent.
+    held = 0
+
+    def hold(run: "_Siblings", position: int) -> None:
+        """Hold a row for each of *run*'s next children after *position*, while room lasts."""
+        nonlocal held
+        last = min(run.count - 1, position + SIBLING_ROWS_HELD)
+        while run.held_upto < last and len(records) + held < req.max_nodes:
+            run.held_upto += 1
+            held += 1
+
+    def push(children: list, depth: int, role: str) -> None:
+        """Push *children* at *depth* as one sibling group, the first on top.
+
+        The rows for the later ones are held once the first is listed, so the first
+        child is never left without a row for its siblings' sake.
+        """
+        # A table's rows are listed with their cells, so no row is held for a later row.
+        run = None if role in ROW_BEARING_ROLES else _Siblings(len(children))
+        for position in range(len(children) - 1, -1, -1):
+            stack.append((children[position], depth, True, run, position))
+
+    # (element, depth, owned, run, position): ``owned`` is False only for the caller's
+    # root, and ``run`` is the sibling group the element is child ``position`` of when
+    # the walk holds rows for it.
+    stack: list[tuple[object, int, bool, "_Siblings | None", int]] = [(window, 0, False, None, 0)]
     # monotonic, never wall clock: a clock adjustment mid-walk must not be able to
     # expire the budget instantly (or postpone it forever).
     deadline = time.monotonic() + MAX_WALK_SECS
 
     try:
         while stack:
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= deadline or macos_ffi.ax_read_timed_out():
                 # Checked before the pop so the ``finally`` drain still owns every
                 # queued reference. ``truncated`` is set too: whatever the reason,
                 # the tree the model is shown is incomplete and must say so.
                 time_truncated = True
                 truncated = True
+                pending = len(stack)
                 break
-            element, depth, owned = stack.pop()
+            element, depth, owned, run, position = stack.pop()
             release_me = owned
+            if run is not None:
+                if 0 < position <= run.held_upto:
+                    held -= 1
+                run.held_upto = max(run.held_upto, position)
             try:
                 # Classify BEFORE the budget checks. ``saw_secure`` must reflect the
                 # whole window, not just the part that fit in the report — see
@@ -939,9 +1149,9 @@ def _walk(
                         continue
                     visited += 1
                     for child in reversed(read_children(element, role)):
-                        stack.append((child, depth + 1, True))
+                        stack.append((child, depth + 1, True, None, 0))
                     continue
-                if len(records) >= req.max_nodes:
+                if len(records) + held >= req.max_nodes:
                     # The REPORT is full, but do not stop walking: keep descending
                     # (cheaply — role+subrole only, no value/actions read and no
                     # record built) so ``saw_secure`` still covers the part of the
@@ -950,19 +1160,24 @@ def _walk(
                     # Bounded by ``MAX_TREE_NODES_LIMIT`` so a hostile tree cannot
                     # make this scan unbounded.
                     truncated = True
+                    full = True
                     if visited >= MAX_TREE_NODES_LIMIT:
                         break
                     visited += 1
                     for child in reversed(read_children(element, role)):
-                        stack.append((child, depth + 1, True))
+                        stack.append((child, depth + 1, True, None, 0))
                     continue
                 visited += 1
                 title = macos_ffi.ax_str(element, AX_TITLE)
+                if not title and not secure and role in LABELLED_ROLES:
+                    # The lookup walks through here too, so its record carries the
+                    # same title and the drift check compares like with like.
+                    title = macos_ffi.ax_label_text(element, AX_TITLE_UI_ELEMENT)
                 # A secure field's value is not read AT ALL. Not
                 # read-then-redacted: the bytes never enter the process, so no
                 # later bug — a debug log, an exception message, a serialization —
                 # can leak what was never fetched.
-                value = "" if secure else _first_text(element, skip_title=bool(title))
+                value = "" if secure else _first_text(element)
                 actions = (
                     () if secure else macos_ffi.ax_actions(element, limit=MAX_ACTIONS_PER_NODE)
                 )
@@ -972,8 +1187,9 @@ def _walk(
                     # Elided: children inherit the parent's depth so the visible
                     # tree does not gain a level of indentation for a node nobody
                     # can see.
-                    for child in reversed(children):
-                        stack.append((child, depth, True))
+                    if run is not None:
+                        hold(run, position)
+                    push(children, depth, role)
                     continue
 
                 index = len(records)
@@ -1001,6 +1217,15 @@ def _walk(
                         focused=focused is not None and macos_ffi.same_element(element, focused),
                     )
                 )
+                if macos_ffi.ax_read_timed_out():
+                    # A read of this record's own fields timed out: drop the row. A
+                    # node whose reads timed out has no children to show, so it is
+                    # never elided and always reaches this check.
+                    records.pop()
+                    pending = _unread(stack, (element, depth, owned, run, position), children)
+                    release_me = False
+                    time_truncated = truncated = True
+                    break
                 if keep_index is not None and index == keep_index:
                     # Ownership transfers to the caller; do not release it here.
                     kept = macos_ffi.retain(element) if not owned else element
@@ -1013,8 +1238,9 @@ def _walk(
                     macos_ffi.release_all(children)
                     macos_ffi.release_all(_drain(stack))
                     break
-                for child in reversed(children):
-                    stack.append((child, depth + 1, True))
+                if run is not None:
+                    hold(run, position)
+                push(children, depth + 1, role)
             finally:
                 if release_me:
                     macos_ffi.release_all([element])
@@ -1031,9 +1257,39 @@ def _walk(
             saw_secure=saw_secure,
             time_truncated=time_truncated,
             saw_web_area=saw_web_area,
+            stop=walk_stop.reason(full=full, timed_out=time_truncated, capped=capped),
+            pending=pending,
         ),
         kept,
     )
+
+
+class _Siblings:
+    """One container's children on the walk's stack, for the rows held for them.
+
+    ``held_upto`` is the last child position a row is held for or already reached; the
+    children are popped in position order, so a held row is spent when its child is
+    popped.
+    """
+
+    __slots__ = ("count", "held_upto")
+
+    def __init__(self, count: int) -> None:
+        self.count = count
+        self.held_upto = 0
+
+
+def _unread(
+    stack: list, entry: "tuple[object, int, bool, _Siblings | None, int]", children: list
+) -> int:
+    """Put the node a timeout cut back on *stack* unrecorded; return the unread count.
+
+    The ``finally`` drain then owns it, and its already retained *children* are
+    released here, since they were never pushed.
+    """
+    macos_ffi.release_all(children)
+    stack.append(entry)
+    return len(stack)
 
 
 def _drain(stack: list) -> list:
@@ -1043,11 +1299,71 @@ def _drain(stack: list) -> list:
     return owned
 
 
+def _no_connection(app: AppRef) -> ComputerUseError:
+    """The refusal for an app whose accessibility element could not be created."""
+    return ComputerUseError(
+        f"could not open an accessibility connection to '{app.name}' (pid {app.pid}); "
+        "the process may have exited"
+    )
+
+
+def _no_window(app: AppRef, err: int) -> ComputerUseError:
+    """The refusal for a window that could not be read, by why (*err*).
+
+    Shared by the snapshot and the element lookup, so an action on a window that
+    closed since the snapshot is refused as a snapshot of it would be. Called inside
+    the call's :func:`macos_ffi.ax_read_scope`, so a timeout is named as one.
+    """
+    if macos_ffi.ax_read_timed_out():
+        return ComputerUseError(
+            f"'{app.name}' (pid {app.pid}) did not answer accessibility within "
+            f"{macos_ffi.AX_MESSAGING_TIMEOUT_SECS:g} seconds, so no window could be "
+            "read. Read it again once the app is idle"
+        )
+    if err == AX_WINDOW_NOT_LISTED:
+        # Any other window would be filed under this one's cache key.
+        return ComputerUseError(
+            f"the window computer use resolved for '{app.name}' (pid "
+            f"{app.pid}) is not among the windows accessibility lists for "
+            "it, so it may be closing, minimized or on another Space. "
+            "Call computer_list_apps again"
+        )
+    if err == AX_SELF_REFERENCE_ONLY:
+        # ``AXWindows`` answered, but every entry was the application
+        # element itself: the OS accessibility state is malformed.
+        return ComputerUseError(
+            f"'{app.name}' (pid {app.pid}) exposed no accessible window: "
+            "macOS listed the application itself as its only window, which "
+            "means the system accessibility state is malformed. Restarting "
+            "the app, or logging out, usually clears it."
+        )
+    if session_macos.screen_locked():
+        # A locked screen hides every app's windows, so the launch hint
+        # below would send the agent after a cause that is not there.
+        return ComputerUseError(
+            f"'{app.name}' (pid {app.pid}) exposed no accessible window "
+            f"(AX error {err}): {session_macos.SCREEN_LOCKED_TEXT}."
+        )
+    return ComputerUseError(
+        f"'{app.name}' (pid {app.pid}) exposed no accessible window "
+        f"(AX error {err}). Electron apps may need a moment after launch."
+    )
+
+
 @contextmanager
 def resolve_element(
     app: AppRef, rec: ElementRec, budget: "SnapshotRequest | None" = None
 ) -> Iterator["tuple[object | None, ElementRec | None]"]:
     """Yield ``(live_element, its_record)`` for ``rec.index`` in *app*, or ``(None, None)``.
+
+    ``(None, None)`` means the window was read and no element is at that index. A
+    window that cannot be read raises the snapshot's own refusal for it
+    (:func:`_no_window`), so the caller's ``run_guarded`` returns that text. A walk
+    cut by a read the app did not answer, or ended by :data:`MAX_WALK_SECS` before the
+    index, raises ``stuck_windows.not_responding``: it stopped short of the index, or
+    left the row there half read, so it says nothing about which element is there, and
+    a "no element at that index" would send the model to read again a window it cannot
+    read either.
 
     The driver's addressing primitive, and a context manager so that **no CF
     reference ever escapes this module**. Every reference the re-walk creates — the
@@ -1069,21 +1385,21 @@ def resolve_element(
     The record is yielded alongside the element so the caller can confirm the
     control at that index is still the one the model addressed.
     """
-    with macos_ffi.ax_application(app.pid) as app_elem:
+    with macos_ffi.ax_read_scope(), macos_ffi.ax_application(app.pid) as app_elem:
         if not app_elem:
-            yield None, None
-            return
-        window, _ = _frontmost_window(
+            raise _no_connection(app)
+        window, err = _frontmost_window(
             app_elem, window_id=app.window_id, window_title=app.window_title
         )
         if window is None:
-            yield None, None
-            return
+            raise _no_window(app, err)
         element: "object | None" = None
         try:
             lookup = ADDRESSING_REQUEST if budget is None else budget
-            records, _, element = _walk(window, lookup, keep_index=rec.index)
+            records, stats, element = _walk(window, lookup, keep_index=rec.index)
             found = next((r for r in records if r.index == rec.index), None)
+            if macos_ffi.ax_read_timed_out() or (found is None and stats.time_truncated):
+                raise stuck_windows.not_responding(app.bundle_id or app.name)
             yield element, found
         finally:
             macos_ffi.release_all([element] if element is not None else [])
@@ -1182,17 +1498,16 @@ def _traits(element: object, *, secure: bool) -> tuple[str, ...]:
     return tuple(words)
 
 
-def _first_text(element: object, *, skip_title: bool) -> str:
+def _first_text(element: object) -> str:
     """First non-empty text attribute of *element* (value, then description).
 
-    ``AXTitle`` is skipped when the caller already has it, so a node does not
-    report the same string twice. ``AXDescription`` is the last resort: icon-only
-    buttons carry their meaning ONLY there, and without it the model sees an
-    unlabelled button it cannot reason about.
+    ``AXTitle`` is never read here: the walk already read it for the title, so a
+    node neither reports the same string twice nor pays a second round trip for a
+    title it found empty. ``AXDescription`` is the last resort: icon-only buttons
+    carry their meaning ONLY there, and without it the model sees an unlabelled
+    button it cannot reason about.
     """
-    for name in _TEXT_ATTRIBUTES:
-        if skip_title and name == AX_TITLE:
-            continue
+    for name in _VALUE_ATTRIBUTES:
         text = macos_ffi.ax_str(element, name)
         if text:
             return text

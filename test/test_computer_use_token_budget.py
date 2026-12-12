@@ -10,11 +10,15 @@ number CI checks rather than an estimate in a PR body.
 The three part columns say where the refreshed tree's characters go: each is how
 much shorter the tree renders once that part is removed from every record. Their
 shares of the refresh are printed with any failure.
+
+A screenshot is billed by its area, so the tests at the end pin the pixel budget each
+macOS and Windows frame keeps to, and that both drivers encode at its edge.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Iterator, NamedTuple
@@ -23,17 +27,30 @@ import pytest
 from computer_use_token_fixtures import WINDOWS, ModeledWindowBackend, WindowModel
 
 from kiro_crew.computer_use import backend as cu_backend
+from kiro_crew.computer_use import capture_macos, capture_windows
 from kiro_crew.computer_use import index as cu_index
-from kiro_crew.computer_use import render, screencast
+from kiro_crew.computer_use import macos_driver, render, screencast
 from kiro_crew.computer_use import service as cu_service
+from kiro_crew.computer_use import snapshot_macos, snapshot_windows
 from kiro_crew.computer_use import tools as cu_tools
-from kiro_crew.computer_use.types import STATE_FILE_NAME, TOOL_GET_STATE, Snapshot
+from kiro_crew.computer_use import windows_driver
+from kiro_crew.computer_use.types import (
+    MAX_SCREENSHOT_MAX_PX,
+    STATE_FILE_NAME,
+    TOOL_GET_STATE,
+    AppRef,
+    Snapshot,
+    SnapshotRequest,
+)
 from kiro_crew.testing.fake_computer_use import FakeComputerUseBackend
 
 # The service caches each walk under the caller's session; the parts are read back from it.
 _SESSION = "dashboard:main"
-_EFFECT_LINE = "the action result gained its one Effect line, about 90 characters"
 _PLACEHOLDER = "<one line: why this size changed>"
+_CUT = "the cut note names the full node budget and the larger one that shows more"
+_UNLISTED = "rows leave out AXShowMenu and AXScrollToVisible"
+_NOTE = "the screenshot note is shorter"
+_DRAWN = "a frame-only tree ends with the coordinate route; flat depths hide the frame, so indent counts it"
 
 
 class Pin(NamedTuple):
@@ -52,16 +69,27 @@ class Pin(NamedTuple):
 
 # One row per modeled window. Update a row in the diff that moves it, and say why.
 PINS: dict[str, Pin] = {
-    "mac-textedit": Pin(3488, 3054, 791, 277, 134, _EFFECT_LINE),
-    "mac-calculator": Pin(2191, 1617, 496, 262, 50, _EFFECT_LINE),
-    "mac-settings": Pin(9393, 9621, 3454, 452, 1308, _EFFECT_LINE),
-    "win-notepad": Pin(2542, 2129, 578, 173, 196, _EFFECT_LINE),
-    "win-calculator": Pin(3448, 2890, 906, 304, 246, _EFFECT_LINE),
-    "win-settings": Pin(4015, 3445, 1038, 322, 370, _EFFECT_LINE),
-    "web-508-r42": Pin(23653, 23107, 10499, 30, 4378, _EFFECT_LINE),
-    "web-508-r86": Pin(45118, 44581, 11133, 16941, 4888, _EFFECT_LINE),
-    "web-1200-r42": Pin(54861, 54816, 25282, 30, 10418, _EFFECT_LINE),
-    "web-1200-r86": Pin(105869, 105833, 26801, 40165, 11630, _EFFECT_LINE),
+    "mac-textedit": Pin(
+        3051, 2969, 791, 192, 134, "the frame keeps to the pixel budget: 1207x951, not 1280x1008"
+    ),
+    "mac-calculator": Pin(1828, 1605, 496, 250, 50, _NOTE),
+    "mac-settings": Pin(8970, 9549, 3454, 380, 1308, _NOTE),
+    "mac-canvas": Pin(1003, 808, 102, 40, 244, _DRAWN),
+    "win-notepad": Pin(2179, 2117, 578, 173, 184, _NOTE),
+    "win-calculator": Pin(3097, 2890, 906, 304, 246, _NOTE),
+    "win-settings": Pin(3664, 3445, 1038, 322, 370, _NOTE),
+    "win-canvas": Pin(1037, 851, 104, 43, 256, _DRAWN),
+    "web-508-r42": Pin(23302, 23107, 10499, 30, 4378, _NOTE),
+    "web-508-r86": Pin(28726, 28540, 11133, 900, 4888, _NOTE),
+    "web-1200-r42": Pin(54969, 54924, 25282, 30, 10418, _CUT),
+    "web-1200-r86": Pin(
+        67912,
+        67876,
+        26801,
+        2100,
+        11630,
+        "rows leave out the two web actions, so the whole walk fits one response",
+    ),
 }
 
 
@@ -155,3 +183,87 @@ def test_every_pin_says_why_in_one_line() -> None:
     for name, pin in PINS.items():
         why = pin.why.strip()
         assert why and "\n" not in why and why != _PLACEHOLDER, f"{name}: {pin.why!r}"
+
+
+_BUDGET = capture_macos.SCREENSHOT_PIXEL_BUDGET
+
+
+def _frame(bounds: tuple[float, float, float, float], max_px: int) -> tuple[int, int]:
+    """The largest frame the encoder can write for *bounds* at the driver's edge.
+
+    Each side is rounded up and given one pixel more, the most the capture and the
+    encoder add between them.
+    """
+    edge = capture_macos.budget_long_edge(bounds, max_px)
+    long_side, short_side = max(bounds[2], bounds[3]), min(bounds[2], bounds[3])
+    return edge, math.ceil(edge * short_side / long_side) + 1
+
+
+class TestTheFrameKeepsToThePixelBudget:
+    """A frame past about 1.15 megapixels is scaled down before the model reads it.
+
+    It then costs more than the model reads, and the scale the screenshot note prints
+    does not match the image, so a point taken off it lands short. A 4:3 window
+    encoded at 1280 by 960 (1.23 megapixels), and a square one at 1280 by 1280 (1.64).
+    """
+
+    @pytest.mark.parametrize(
+        "bounds, max_px, edge",
+        [
+            ((0, 0, 800, 600), 1280, 1236),
+            ((0, 0, 700, 700), 1280, 1071),
+            ((0, 0, 800, 600), MAX_SCREENSHOT_MAX_PX, 1236),
+            ((0, 0, 600, 800), 1280, 1236),
+            ((0, 0, 838, 660), 1280, 1207),
+        ],
+        ids=["4:3", "square", "4:3-at-the-ceiling", "portrait", "textedit"],
+    )
+    def test_a_frame_that_would_pass_the_budget_gets_a_shorter_edge(self, bounds, max_px, edge):
+        assert capture_macos.budget_long_edge(bounds, max_px) == edge
+
+    @pytest.mark.parametrize(
+        "bounds, max_px",
+        [
+            ((0, 0, 1920, 906), 1280),
+            ((0, 0, 3000, 500), MAX_SCREENSHOT_MAX_PX),
+            ((0, 0, 320, 152), 1280),
+        ],
+        ids=["wide", "very-wide-at-the-ceiling", "small"],
+    )
+    def test_a_frame_inside_the_budget_keeps_the_configured_edge(self, bounds, max_px):
+        assert capture_macos.budget_long_edge(bounds, max_px) == max_px
+
+    @pytest.mark.parametrize("bounds", [None, (0, 0, 0, 0), (0, 0, 800, 0)])
+    def test_a_window_with_no_size_keeps_the_configured_edge(self, bounds):
+        assert capture_macos.budget_long_edge(bounds, 1280) == 1280
+
+    @pytest.mark.parametrize("short_side", [1, 37, 300, 599, 600, 601, 899, 1000])
+    @pytest.mark.parametrize("max_px", [1280, MAX_SCREENSHOT_MAX_PX])
+    def test_every_shape_stays_inside_and_takes_the_whole_budget(self, short_side, max_px):
+        bounds = (0, 0, 1000, short_side)
+        width, height = _frame(bounds, max_px)
+        assert width * height <= _BUDGET
+        if width < max_px:
+            # One pixel longer would not fit, so the edge gives nothing away.
+            ratio = short_side / 1000
+            assert (width + 1) * ((width + 1) * ratio + 2) > _BUDGET
+
+    def test_both_drivers_encode_at_the_budget_edge(self, monkeypatch: pytest.MonkeyPatch):
+        app = AppRef(name="Canvas", pid=4190, bundle_id="dev.example.canvas", window_id=402)
+        snap = Snapshot(app=app, window_bounds=(10.0, 20.0, 800.0, 600.0))
+        asked: list[tuple[str, int]] = []
+        for module, platform in ((snapshot_macos, "macos"), (snapshot_windows, "windows")):
+            monkeypatch.setattr(module, "build_snapshot", lambda app, req: snap)
+        for module, platform in ((capture_macos, "macos"), (capture_windows, "windows")):
+            monkeypatch.setattr(
+                module,
+                "capture_snapshot_image",
+                lambda snap, *, max_px, quality, platform=platform: asked.append((platform, max_px))
+                or snap,
+            )
+        req = SnapshotRequest(
+            max_nodes=10, max_depth=5, text_limit=100, want_image=True, image_max_px=1280
+        )
+        assert macos_driver.MacOSBackend().snapshot(app, req).ok
+        assert windows_driver.WindowsBackend().snapshot(app, req).ok
+        assert asked == [("macos", 1236), ("windows", 1236)]

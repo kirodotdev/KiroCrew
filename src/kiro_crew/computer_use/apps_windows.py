@@ -386,6 +386,58 @@ def find_window_for(name: str) -> "AppRef | None":
     return None
 
 
+def windows_of(app: AppRef) -> tuple[AppRef, ...]:
+    """The on-screen top-level windows of *app*'s program, front to back.
+
+    For ``window_change``. The same program, never the same pid: the system window host
+    fronts unrelated apps under one pid (module docstring), so a pid match would name
+    another app's window as this one's. A window anchored on its program file matches
+    another anchored on the same reported file. A hosted window, whose only identity is
+    its title, matches only a hosted window of that title in the same process. The
+    window acted on is listed whenever it is on screen, whatever its title says now.
+    An enumeration failure propagates, as in :func:`list_apps`.
+    """
+    return tuple(
+        ref for ref in list_apps() if ref.window_id == app.window_id or _same_program(ref, app)
+    )
+
+
+def blocking_window(app: AppRef) -> "AppRef | None":
+    """The dialog of *app*'s own process that holds its input while *app*'s window is disabled.
+
+    A modal dialog (Save As, a message box) disables the window that owns it until it
+    closes, so a click on that window is refused. The dialog named
+    here is a window :func:`list_apps` lists (on screen, titled, not shell furniture) of
+    the same pid, whose owner chain ends at *app*'s window, and that is enabled itself:
+    in a chain of dialogs, the front one holds the input. ``None`` when *app*'s window is
+    enabled or no listed window holds its input. Names only, for ``window_change``: the
+    dialog is not read, and *app* stays the target. An enumeration failure propagates,
+    as in :func:`list_apps`.
+    """
+    if app.window_id <= 0 or not windows_ffi.window_is_disabled(app.window_id):
+        return None
+    # The window itself is disabled, so the last test below passes it over.
+    for ref in list_apps():
+        if ref.pid != app.pid:
+            continue
+        if windows_ffi.window_root_owner(ref.window_id) != app.window_id:
+            continue
+        if not windows_ffi.window_is_disabled(ref.window_id):
+            return ref
+    return None
+
+
+def _same_program(ref: AppRef, app: AppRef) -> bool:
+    """Whether the window *ref* belongs to the program *app* identifies."""
+    if ref.anchor != app.anchor:
+        return False
+    if app.anchor == ANCHOR_IMAGE_PATH:
+        return bool(app.image_path) and ref.image_path == app.image_path
+    if app.anchor == ANCHOR_HOST_TITLE:
+        return ref.pid == app.pid and bool(app.bundle_id) and ref.bundle_id == app.bundle_id
+    return False
+
+
 def window_bounds(app: AppRef) -> "tuple[float, float, float, float] | None":
     """Screen rect of *app*'s window, or ``None`` if it is gone.
 

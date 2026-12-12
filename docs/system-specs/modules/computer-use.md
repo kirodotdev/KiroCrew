@@ -464,6 +464,67 @@ mandatory, not tidiness: an unregistered tool's arguments pass RAW through
 `_validate_args`, and a `ValidationError` raised inside a handler escapes the
 stdio loop and kills the server.
 
+**A call that left out a required argument is told how to resend it.** The validator
+words that case `<field>: required`, and a model that reads only that may send the
+same call again. Both exits that refuse it, `mcp_computer._validate_args` on the shim
+and `dispatch_tool`'s `ValidationError` exit on the gateway, put the message through
+`types.with_resend_note`, which adds one sentence when it starts with
+`VALIDATION_REQUIRED`: `Send computer_type_text again with element_index, as its input
+schema describes it.` It names the tool and the schema's own field, never a value the
+caller sent, and every other validation refusal (a wrong type, a value out of range, an
+unknown field) is unchanged. `test_mcp_computer.py::TestAMissingArgumentSaysHowToResend`
+pins both exits and the refusals it leaves alone.
+
+**A call that sent several unknown fields is told all of them in one refusal.** The
+shared validator (`validation_parts/field_engine.validate_tool_args`, which every
+`ToolSchema` server uses) names them all, since naming only the first would have a call
+with three sent three times to learn the rest. The first unknown field is still the refusal's field and
+leads its message, and `_accepted_fields_hint` lists the others before the accepted
+fields: `button: unknown field for tool 'computer_click'; also unknown: times, mode;
+accepted fields: app, element_index, ...`. Each list is cut at a name to
+`_ACCEPTED_FIELDS_MAX_CHARS` (400) and ends with how many names it left out, and a call
+with one unknown field reads as before. Tools checked against a JSON `inputSchema`
+(`json_schema_args`, the app servers' path) still name the first unknown field only.
+`test_mcp_computer.py::TestEveryUnknownFieldIsNamedInOneRefusal` pins both computer-use
+exits and one `kirocrew-core` tool.
+
+**A bool or a number sent as text is read on the MCP entry.** Some runtimes send every
+argument as text, and refusing `screenshot: "false"` or `pages: "2"` as `expected bool,
+got str` costs a resend. `mcp_computer._validate_args` runs
+`coerce_mcp_tool_args(..., scalar_strings=True)` before validating: a field that takes no
+string is read from the exact text its value prints as (`"true"` and `"false"` for a
+bool, `"2"` for an int, `"2"` or `"2.5"` for an `(int, float)` field). Any other text
+(`"False"`, `"02"`, `" 2"`, `"1_0"`, `"1e0"`, `"nan"`) and a number past `2**53` stay text
+and are refused by the type check, a field that takes a string is never read, and a bool
+is still refused where an int is expected. The shim forwards the decoded values, so the
+gateway sees real types. The same call also gets the int-on-string-field repair the
+gateway already applied. `dispatch_tool`'s own entry, which `kirocrew computer call`
+reaches with values it has already JSON-decoded, keeps the strict types, as do the other
+servers and the dashboard routes. `test_mcp_computer.py::TestAScalarSentAsTextIsReadOnTheMcpEntry`
+pins the decoded and the refused spellings, the forwarded values and both strict entries.
+
+**The advertised list is pinned three ways, so a later edit to it is a choice made in
+review rather than a drift.**
+
+- `test/fixtures/computer_use_tools_list.json` holds the eleven tools as `tools/list`
+  advertises them on macOS, Linux and Windows. `test_computer_use_advertised_tools.py`
+  compares the shape strictly: every key of every tool except the descriptions, in
+  order, and the same on every platform. A change there is a change to this contract,
+  and the same diff updates the fixture. The wording is pinned per group of platforms
+  that share it (today macOS with Linux, and Windows, which names image names). A diff
+  that changes a description replaces its entry and says why in one line, the way the
+  size pins below do.
+- The same module holds each advertised argument to its
+  `MCP_COMPUTER_SCHEMAS` field: the same JSON type, the same enum (each value inside the
+  field's length bound), the same minimum, maximum and `maxLength`, and every served
+  field advertised. `app`'s length bound is the one the schema leaves out, named in the
+  test with its reason. An advertised keyword the test does not compare fails it, so a
+  new keyword is checked before it ships.
+- `test_mcp_tool_schema_max_length.py` holds every server's schemas inside the subset
+  every provider accepts, and these with no exception: a plain object at the top, one
+  `type` name per schema, no keyword outside the set the servers use, and a description
+  on every argument.
+
 `computer_list_apps` and `computer_get_state` are the observation tools;
 `computer_end_turn` is control-plane (it drops Kiro Crew's *own* cached snapshots
 and touches no other application, so it is neither observe nor mutate). The
@@ -522,12 +583,10 @@ Window: "Documents", App: Finder.
     2 scrollarea
       3 button "Back" [AXPress]
       7 textfield <secure>
-[tree truncated at 1200 nodes]
+[tree truncated at 1200 nodes: the max_tree_nodes budget is full. computer_get_state with a larger max_tree_nodes, up to 5000, shows more]
 
 Screenshot: /var/folders/…/kirocrew-computer-shots/shot-1769472013411.jpeg
-  (1280x604 jpeg, 24.2 KB) — DOWNSCALED from the window size printed above, so
-  image pixels are not window coordinates. Take coordinates from an element's own
-  frame. Read the file with the fs_read tool only if the tree is insufficient.
+  (1280x604 jpeg, 24.2 KB, 0.667x the window's 1920x906) Open it only if the tree is not enough. Take coordinates from an element's frame; on a canvas, map or chart: screen_x = 220 + image_x / 0.667, screen_y = 118 + image_y / 0.667.
 ```
 
 Every mutating tool returns the REFRESHED tree at the configured budgets, so the
@@ -538,6 +597,16 @@ separately — deliberately, and neither is optional.**
 When the refresh walk itself fails, `<tree>` is `REFRESH_UNAVAILABLE` with the reason
 instead, and the call is not reported as failed; see
 [Pointer and focus after an action](#pointer-and-focus-after-an-action-every-driver).
+When the action closed the window it acted on, `<tree>` is `WINDOW_CLOSED` and no
+refresh walk runs, and a window the action opened is named after `<detail>`; see
+[An action that opens or closes a window](#an-action-that-opens-or-closes-a-window).
+With `computer_use.refresh_diff` on and a backend that declares `diffs_refresh` (the
+macOS and Windows drivers), a whole refreshed `<tree>`, after an action or a launch,
+starts with `refresh_diff.REPLACED` ("This tree replaces every earlier one of this
+window: act only on its indices."), and an action's can be the rows that changed
+instead. With the key off, and on every other backend, `<tree>` is the whole tree with
+no line ahead of it; see
+[A refresh that lists only the changed rows](#a-refresh-that-lists-only-the-changed-rows).
 
 The tree half is redacted inside `render_tree`; the header was concatenated *after*
 that pass, and `detail` is not our prose — every driver confirmation interpolates
@@ -560,9 +629,11 @@ walk is `want_image=False`, so no behavioural test in that file would notice a
 Every ok result of a mutating verb (click, drag, type_text, press_key, set_value,
 scroll, perform_action) carries exactly one `Effect:` line, on every backend.
 `service._act` puts it last in `<detail>`, after the driver's line and its pointer and
-focus notes, so it sits right before `Refreshed state:`. A note added after the driver
-returns, the one that says the target came to the front, joins those notes ahead of it
-(`ActionDetail` keeps the two parts apart; see
+focus notes, so it sits right before `Refreshed state:`, or before the window lines
+`with_named` adds after `<detail>` (see
+[An action that opens or closes a window](#an-action-that-opens-or-closes-a-window)).
+A note added after the driver returns, the one that says the target came to the front,
+joins those notes ahead of it (`ActionDetail` keeps the two parts apart; see
 [When the target comes to the front](#when-the-target-comes-to-the-front)). A launch carries none, and
 neither does a refusal: an `Error:` result never has one. When the refresh walk fails,
 the line still precedes `REFRESH_UNAVAILABLE`.
@@ -739,16 +810,38 @@ carries the default line.
 modeled windows from `test/computer_use_token_fixtures.py` through
 `tools.dispatch_tool`: TextEdit, both Calculators, Notepad, both Settings apps, and
 two Chromium-like pages, each at 508 nodes and at the 1200-node default budget. One
-page has rows near 86 chars, with AXShowMenu and AXScrollToVisible on every node;
-the other has rows near 42. Each window's row pins, in characters, its
+page advertises AXShowMenu and AXScrollToVisible on every node, which rows leave out,
+and has rows near 56 chars; the other has rows near 42. Each window's row pins, in characters, its
 `computer_get_state` result, one mutating action's result, and what that refreshed
 tree spends on frames, action lists and indent, each measured as how much shorter
 the tree renders without it. A change that moves a number fails until the same diff
 updates the row and says why in one line. Growth is not refused: the pin is there so
-that a claimed saving, or a new cost, is a number CI checks. The lengths are taken
-before the `MAX_RESPONSE_LEN` cap, so the 1200-node page with long rows reads past
-it. The windows are models, not recordings, so the numbers are estimates; what a
-real session spends is in its usage records.
+that a claimed saving, or a new cost, is a number CI checks. The lengths are what the
+dispatcher returns. The windows are models, not recordings, so the numbers are
+estimates; what a real session spends is in its usage records.
+
+**A tree longer than the response ends at a row, with its notes.** The transport
+keeps the first `MAX_RESPONSE_LEN` characters of a result, so a tree rendered past
+that would end mid-row and lose every line after the rows: the walk's truncation
+note, the window origin line and the screenshot path. `render.render_tree` renders
+the rows and, when the whole text is longer than `TREE_RESPONSE_BUDGET`
+(`MAX_RESPONSE_LEN` less `RESPONSE_RESERVE`, the room the dispatcher's action line
+and notes around the tree take), keeps the longest run of leading rows that fits. It
+measures again after redaction, which can lengthen a row, and adds
+`RESPONSE_CUT_NOTE` after the last row shown: how many of the walked elements are
+shown, and that a lower `text_limit` or `max_tree_nodes` fits more. It returns a
+`RenderedTree`, a `str` whose `shown` names the indices of the rows it shows, and
+`tools._render_snapshot` narrows the cached snapshot to those rows
+(`SnapshotIndex.keep_shown`, which leaves the entry alone when a later walk has
+replaced it), so an index past the cut is refused as not in the last state instead
+of acting on an element the model was never shown. What a reply writes ahead of a
+tree (a launch line, an action's line and its notes, or the refusal over
+`Current state:`) is redacted, then cut by `render.fit_ahead` to `AHEAD_LIMIT`
+characters by dropping its middle, so a window title or an app name that nothing else
+bounds cannot push the tree's last rows past the transport's cut while the cache keeps
+them; the start still names the call and the end its next step. Pinned by
+`test_computer_use_response_fit.py` (`::TestTheLinesAheadOfATreeFit` and
+`::TestFitAhead` for the lines ahead of the tree).
 
 ---
 
@@ -977,7 +1070,7 @@ and gives a downstream edition one place to reintroduce a decision.
 | Kiro Crew's own window | `policy.check_app` | Driving our own Settings UI would let the agent click the enable above — a self-escalation loop that would make the keystone pointless. Matched on bundle id, process name **and window title** — see below. |
 | Password fields | `policy.check_input_target` + `render` + `capture_macos` | A privacy floor, not a policy knob: the value is never read, never rendered, and a window holding one is never photographed. |
 | Operator's own app lists | `policy.check_app` | `allowed_apps` / `extra_denied_apps` on the keystone. The operator's choice, not a shipped ceiling. A deny entry matches the bundle id, name or window title, and on Windows also the program file's name. An allow entry matches the bundle id or name, never the title, and is honoured only when the driver vouches for the program behind it: on Windows, a program file installed for all users that this account cannot change. See [What an allowed-apps entry matches](#what-an-allowed-apps-entry-matches). |
-| Stale / drifted element index | `index` + `service.verify_fingerprint` | Correctness, not authorization — acting on a stale index clicks the wrong control. |
+| Stale / drifted element index | `index` + `service.verify_fingerprint`, or the backend's own lookup (`lookup_checks_drift`, mapped by `service.drift_refusal`) | Correctness, not authorization: acting on a stale index clicks the wrong control. |
 | Credential-shaped output | `policy.redact_result` | The repo-wide egress control every other surface already runs. Applied to the action HEADER as well as the tree — the header interpolates app-supplied text (a process name), so it was an unredacted egress path on its own. |
 | Indexless keyboard input | `tools._ELEMENT_REQUIRED_TOOLS` | `computer_type_text` / `computer_press_key` REQUIRE `element_index`. An unnamed target has no role or subrole, so the password-field check above has nothing to inspect and the keystroke would land in whatever the app happened to have focused. `press_key("tab")` is included because it can *move* focus onto a password box. An earlier draft of this document listed this under "no longer refuses"; that was never implemented, and the doc was the thing that was wrong. |
 | A Windows chord that acts on the whole desktop | `policy.check_session_chord`, in `service.press_key` | On Windows a key press reaches the shell whichever window holds focus, so these chords act on the user's desktop, not in the target app. The closed set `policy.SESSION_CHORDS` refuses before any input, on every Windows driver, and the refusal names the effect: `win+d`, `win+m`, `win+shift+m`, `win+comma` and `win+home` hide or show every window; `alt+tab`, `alt+shift+tab`, `alt+esc`, `alt+shift+esc`, `ctrl+alt+tab`, `win+tab`, `win+t`, `win+b`, `win+<digit>` and `win+ctrl+<digit>` switch the user's front app; `win+ctrl+left`, `win+ctrl+right`, `win+ctrl+d` and `win+ctrl+f4` switch, add or close a virtual desktop; `win+shift+<digit>` and `win+ctrl+shift+<digit>` start a taskbar app; `ctrl+esc`, `ctrl+shift+esc`, `win+e`, `win+r`, `win+s`, `win+x`, `win+i`, `win+a`, `win+n`, `win+v`, `win+g`, `win+h`, `win+k`, `win+p`, `win+u`, `win+c`, `win+shift+s`, `win+space`, `win+period`, `win+ctrl+enter`, `win+alt+d` and `win+alt+<digit>` open a system surface over the user's app; `win+l` locks the session. A bad row refuses every Windows key press. A chord is matched as `keymap.parse_spec` returns it, so an alias (`option+tab`, `cmd+esc`) or an implied shift (`win+M`) is its row's chord, and a spec with a capital letter is also matched in lowercase, so `win+L` is refused as `win+l` is. `win` alone is not a key the grammar names, so the parser refuses it. Other `win` chords, and every chord on macOS and Linux, are unchanged. No setting turns it off. Pinned by `test_computer_use_session_chords.py`. |
@@ -1437,9 +1530,20 @@ Three outcomes, and the third is the one that matters:
 - **window found** → success, and the dispatcher **snapshots it in the same turn**. A
   fresh window has no cached indices, so without that snapshot the model's only
   possible next call is `computer_get_state` on the app it just launched;
-- **already running** → *refused*, naming the window and pointing at
-  `computer_get_state`. A second copy of an editor is a second unsaved document, and
-  the model's actual goal is already met;
+- **already running** → *refused*, naming the window. A second copy of an editor is
+  a second unsaved document, and the model's actual goal is already met, so the
+  refusal also carries that window: `run_launch` returns
+  `backend.running_refusal`'s `RunningResult` with the window its lookup found,
+  `service.launch_app` raises `AlreadyRunning`, and `tools._already_running` reads
+  it as `computer_get_state` would for this session. The target policy
+  (`policy.check_app`, with the call's anchor check) runs on that window first, the
+  read is audited as allowed with that window's label (the call's own row ran with
+  no target, as a launch's does before the window it started is known), then
+  `_refusal_with_state` walks it at the configured budgets without pixels, applies
+  the floors, the ceiling and the redaction, and caches it: the `Error:` line, a
+  blank line, `Current state:`, then the tree, and the model's next call can act on
+  its indices. A window the policy refuses, or a walk that fails, leaves the plain
+  refusal ending in `Call computer_get_state to read it`;
 - **no window inside 30s** → **success with a caveat**, not a failure. The process
   really did start. Reporting failure is what makes a model launch again, and the
   second attempt is what produces two copies of the application.
@@ -1682,19 +1786,26 @@ point, and `post_mouse_drag_global` posts the same list.
 
 ### Image pixels to screen points
 
-`SCREENSHOT_NOTE` says the image is downscaled and that coordinates must come from an
-element's own frame. That is the right rule and it is unusable for the surface that
-most needs pixels: a canvas, a map or a chart is a single element (or none), so no
-frame names the point the model wants *inside* it. Without a conversion, "click the
-middle of that shape" is inexpressible — which is what made drawing impossible rather
-than merely awkward.
+`SCREENSHOT_NOTE` says that coordinates come from an element's own frame. That is the
+right rule and it is unusable for the surface that most needs pixels: a canvas, a map
+or a chart is a single element (or none), so no frame names the point the model wants
+*inside* it. Without a conversion, "click the middle of that shape" is inexpressible,
+which is what made drawing impossible rather than merely awkward.
 
-`render._render_scale_note` therefore publishes the arithmetic:
+`render._render_scale_note` therefore publishes the scale next to the image size, and
+the arithmetic after the rule:
 
 ```
-Image-pixel to screen-point conversion: screen_x = 200 + image_x / 0.500,
-screen_y = 100 + image_y / 0.500 (the image is 0.500x the window's 1600x900 pixels).
+  (800x450 jpeg, 24.2 KB, 0.500x the window's 1600x900) Open it only if the tree is not enough. Take coordinates from an element's frame; on a canvas, map or chart: screen_x = 200 + image_x / 0.500, screen_y = 100 + image_y / 0.500.
 ```
+
+The scale is the image's size against the window's as the origin line above it prints
+it, so a capture at the window's size reads `1.000x` and a Retina capture of a small
+window `2.000x`; no word says "downscaled", which was false for both. The whole note
+is two lines, about 250 characters after the path, where it was about 690: it repeats
+in the history of every later request. It names no read tool, since the tool's name
+depends on the harness. Pinned by `TestTheScreenshotNote` in
+`test_computer_use_drag_path.py`.
 
 Stated as a recipe rather than a bare ratio, because a model handed "scale 0.66" still
 has to be told which direction to apply it and that the window origin is added
@@ -2133,6 +2244,165 @@ driver keep the default, so on them nothing below is said.
 
 Pinned by `test_computer_use_front_take.py`.
 
+### An action that opens or closes a window
+
+The refresh walks only the window the action addressed, so two outcomes did not show.
+An action that closed that window (OK, Save or Cancel in a dialog, a close shortcut) got
+`REFRESH_UNAVAILABLE`, whose reason names a window that is no longer on screen. An
+action that opened another window of the app (a dialog, an inspector, a second
+document) got the old window's tree, as if nothing happened. Measured on Windows:
+`ctrl+s` in Notepad opened Save As and the reply showed only `*Untitled - Notepad`;
+Cancel in Save As answered "unavailable. ... The refresh walk failed: the window for
+'notepad.exe' is no longer on screen".
+
+`tools._run` reads the app's windows before the action and again after the settle
+(`ComputerUseBackend.app_windows` through `window_change.read`, which never raises), and
+`window_change.compare` says what changed:
+
+- **Closed.** The window acted on was listed before and is not listed after. `<tree>` is
+  `WINDOW_CLOSED`: the window is no longer on screen, the action closed, minimized or hid
+  it, the line above did happen, and `computer_get_state` reads what the app shows now.
+  No refresh walk runs, and the window's cached state is dropped for the session, as
+  after a failed walk. The reply has no `Error:`, so the SEL row records completed.
+- **Opened.** Each window listed after whose id was not listed before is named on its
+  own line after `<detail>` (`NEW_WINDOW`), at most `MAX_NAMED` by title and the rest
+  counted, `in front of` or `behind` the window acted on, then `NOT_READ`: the tree
+  below is still the window acted on. The new window is not walked, so none of its
+  content, values or pixels is read and the secure floor has nothing to apply to. A
+  window `policy.check_app` refuses is not named, as `computer_list_apps` leaves it out.
+  A title is collapsed to one line (so it cannot add a line to the reply), clipped at
+  `TITLE_LIMIT`, and redacted with `<detail>`. The lines follow `<detail>`'s pointer and
+  focus notes and its Effect line.
+- **Unknown.** A backend that does not list windows (the default answers `ok=False`, and
+  the native Linux driver, the downloaded driver and the fake keep it), a read that
+  fails, a window with no id and a window not listed before compare nothing, and the
+  reply is as it was. With no first read there is no second. A refused action keeps its
+  refusal and reads no second list.
+
+Whose windows they are is the backend's answer. On Windows, `apps_windows.windows_of`
+keeps the on-screen windows of the same program, never of the same pid: a window
+anchored on its program file matches another on the same reported file, and a hosted
+window, whose only identity is its title, matches only a hosted window of that title in
+the same process, so a Settings action never names another packaged app's window under
+`ApplicationFrameHost`. The window acted on is listed while it is on screen, whatever its
+title says now. The order is `list_apps`' front to back, and that list leaves out
+minimized and cloaked windows, which is why the closed words include minimized or hid.
+On macOS, `snapshot_macos.app_windows` reads the pid's own `AXWindows` inside an
+`ax_read_scope`, with each window's `_AXUIElementGetWindow` id. Which windows exist is
+AX's answer, because the CoreGraphics list keeps naming a closed window for about
+255 ms, longer than the settle. The order is the CoreGraphics on-screen list's, front to
+back: an AX window that list does not show (minimized, on another Space) is left out,
+except the window acted on, which is kept last. It answers unknown on an AX error, a
+timed-out read, a list as long as `MAX_WINDOWS_TO_INSPECT`, or no window id; an empty
+list is an app with no window. Panels another process draws for the app (the system open
+and save panels) are not the pid's windows, so they are neither named nor counted. That
+gap is recorded, not closed.
+
+The cost is two window reads per mutating action on macOS and Windows: an AX window
+list and one CoreGraphics list on macOS, one top-level window enumeration on Windows. No
+request is saved, since the model still reads a new window with `computer_get_state`.
+Pinned by `test_computer_use_window_change.py`.
+
+**A window held by its dialog is named on Windows.** A modal dialog of the app (Save As,
+a message box) disables the window that owns it until it closes, and the Windows walk
+leaves the dialog out ([the walk reads only the window it
+names](#the-windows-walk-reads-only-the-window-it-names)), so a tree alone showed a
+window whose clicks are refused. Measured on Windows Server 2025: with Save As open, a
+click by index on Notepad's editor and one on a WinForms form's button behind its message
+box answered `0x80040200` (disabled), while `computer_type_text` by index still wrote
+Notepad's editor through `ValuePattern`. On `computer_get_state` (`window_change.held_notes`,
+a note that does not mark the screenshot withheld) and after a mutating action
+(`with_named`), `window_change.blocker` asks the backend (`ComputerUseBackend.blocking_window`,
+whose default answers unknown) and `blocked_line` adds `BLOCKED_BY`: the dialog's title,
+that a click on the window is refused until it closes, and that `computer_get_state`
+with the title as app reads the dialog. The dialog is named, never read, and the target
+is not switched: accepting an owned window as a target stays open (#39766). A dialog
+`policy.check_app` refuses is not named, the window itself never is, the title is one
+line, clipped and redacted, and an action that opened the dialog names it once, as a new
+window. On Windows `apps_windows.blocking_window` answers when the target's window
+carries `WS_DISABLED`: the first window `list_apps` lists of the same pid whose
+`GA_ROOTOWNER` is the target and that is enabled itself, the front one of a chain of
+dialogs. A read that fails answers unknown, and every other backend answers unknown, so
+the reply is as it was. The cost is one window style read per `computer_get_state` and
+per mutating action, and one window enumeration only while the window is disabled.
+Pinned by `test_computer_use_window_change.py::TestADialogThatHoldsTheInputIsNamed`
+and `::TestWindowsFindsTheDialogThatHoldsTheInput`.
+
+How long a new window takes to appear decides whether it is named. On Windows Server
+2025, Notepad's Save As was on the window list 110 to 115 ms after `ctrl+s` in 99 of 100
+presses, inside the settle, and each of those replies named it. The first press after
+Notepad started drew it at 420 ms, after the second list, and that reply did not name
+it; the next `computer_get_state` read the dialog. No longer wait is added for a window
+still opening: one late window in 100 does not pay for a wait on every action.
+
+### A refresh that lists only the changed rows
+
+`refresh_diff.REPLACED` heads a whole refreshed tree only while a changed-rows reply
+can follow: with `computer_use.refresh_diff` on and a backend that declares
+`ComputerUseBackend.diffs_refresh` (`refresh_diff.on`), every whole refreshed tree,
+after an action and after a launch, starts with it, so a model that kept an older tree
+of the window, or changed rows of one, in its context is told that its indices may now
+name other rows. With the key off, and always on the Linux drivers and the downloaded
+driver, `refresh_diff.refreshed` returns the whole tree with no line ahead of it. A
+`computer_get_state` tree and a refusal's `Current state:` tree never carry the line.
+Pinned by
+`test_computer_use_refresh_diff.py::TestAWholeTreeSaysItReplacesTheLastOne`.
+
+With `computer_use.refresh_diff` on (default `false`, [config](config.md#computer_userefresh_diff-a-reply-shape-not-a-capability))
+and a backend that declares `ComputerUseBackend.diffs_refresh` (the macOS and Windows
+drivers, whose walks read the window the key names and number rows in containment
+order, so a row keeps its index while the window does not change), a mutating
+action's refresh can instead be:
+
+```
+Only the rows that changed since this window's last state follow (~ changed, + added). Every other row and index is as shown before; if you are unsure what a row holds, call computer_get_state.
+~   1 textarea "Body" = "hello" <focused> @ x=0,y=30 600x370
++   13 button "Done" [AXPress] @ x=560,y=4 40x20
+Focus: element 1 (AXTextArea "Body").
+```
+
+Rows are only added or only gone in one reply; gone rows read `Rows 11 to 12 are gone;
+their indices are refused.` (`GONE_ROWS`, or `GONE_ROW` for one).
+
+`render.render_tree` gives a complete tree its `TreeLines` (the head, one line per row
+and the three trailer slots: window origin, focus, selection), cut from the redacted
+text it returns. A tree has none when the walk was cut by its node or depth budget,
+when the response cut it, when it has no records, and when redaction changed its line
+count (a credential match spanning a line break joins lines). `refresh_diff.keep`,
+called by `tools._render_snapshot` for every tree it renders, narrows the cache to a
+cut tree's rows as before, and with the key on keeps a whole tree's lines on the
+window's cache entry as `refresh_diff.Shown` (with the walk's node, depth and text
+budgets and each row's index, role, subrole and depth). `tools._refreshed` reads the
+lines this session was shown of the window before its walk replaces the entry, and
+`refresh_diff.refreshed` sends the changed rows only when every rule holds:
+
+- the walked window is the shown tree's window (`Snapshot.key`), with the same three
+  budgets and the same head lines (an app or window title change sends the whole tree);
+- both trees have `TreeLines`;
+- every index in both keeps its role, subrole and depth, and rows are only added after
+  the last row or removed from the end; a frame change is a changed row;
+- no trailer line went away; each changed one is sent, and the focus line always is;
+- at least one row changed: a refresh with nothing changed sends the whole tree, never
+  a "nothing changed" line;
+- the reply, the screenshot line and notes included, is at most `MAX_SHARE` (60%) of
+  the whole tree's length;
+- at most `MAX_IN_A_ROW` (5) changed-rows replies in a row; the next is whole.
+
+The changed and added rows are the new tree's own redacted lines, so no text reaches
+the model that the whole tree would not carry. The cache holds the whole new walk
+either way, so every index the reply leaves out is the one shown before. The lines
+live and go with the snapshot: the TTL, `end_turn`, a drift drop, a closed window,
+a failed walk and a backend reset drop them, and a new walk of the window starts
+without them. When Kiro Crew compacts a session (threshold or idle, in place or by a
+recycle), `SessionManager._fire_compact_callback` calls `index.forget_shown`, so each
+window's next refresh is whole; see
+[session](session.md). A compaction inside the agent engine is not visible to the
+gateway; there the five-in-a-row bound and the qualifier's "call computer_get_state"
+are what is left. `computer_get_state` and `computer_launch_app` always answer with
+the whole tree. The Linux driver does not declare `diffs_refresh`.
+
+Pinned by `test_computer_use_refresh_diff.py`.
+
 ### FFI notes (each cost a debugging cycle)
 
 - `CGEventCreateMouseEvent` takes a `CGPoint` **by value**. Two bare doubles have
@@ -2163,6 +2433,26 @@ Pinned by `test_computer_use_front_take.py`.
 The tree is the primary channel, so every field it omits is a turn the model spends
 recovering the information some other way — usually by guessing a coordinate and
 reading back a screenshot. These are the reads that pay for themselves.
+
+**Text** (`ElementRec.title`, `ElementRec.value`). On macOS `AXTitle` is read once per
+node, into `title`, and the value is the first non-empty of `AXValue` and
+`AXDescription` (`snapshot_macos._first_text`). So a node never shows its title twice,
+and an untitled node, which is most of a tree, does not pay a second round trip for
+the title it already found empty. `AXDescription` comes last because an icon-only
+button carries its meaning only there. A secure field's value is not read at all.
+An untitled form control (a role in `snapshot_macos.LABELLED_ROLES`: text fields and
+areas, pop-up and menu buttons, check boxes, sliders and the like) takes its title
+from `AXTitleUIElement`, the label a form lays out beside it (`Name:` before a text
+field), so the row reads `textfield "Name:" = "Ada"` instead of a bare `textfield`
+the model can only tell apart by a screenshot. `macos_ffi.ax_label_text` reads it:
+the label element is type-checked, gets its messaging timeout before its first read,
+and answers with its `AXValue`. Its role is not trusted to say it is a label (AppKit
+answers a `NSTextField(labelWithString:)` label with role `AXUnknown`), but a secure
+label element answers nothing, so no secure value is read here either. A titled
+control, any other role and a secure field read nothing extra. The lookup walks through the same code, so its record
+carries the same title and the drift check (`render.fingerprint`, which includes the
+title) compares like with like. Pinned by `test_computer_use_macos_title_once.py`,
+which counts the reads.
 
 **Element frames** (`ElementRec.frame`, from `AXPosition` + `AXSize`). Both come
 back as **`AXValue` boxes**, not plain numbers, so each is type-checked with
@@ -2226,6 +2516,26 @@ duplicated row is worse than a missing one, because the model would address two
 indices believing they are two different rows. `MAX_CHILDREN_PER_NODE` bounds the
 **merged** list, so three collections cannot together exceed what one was allowed to.
 
+**A container's later children keep rows** (`SIBLING_ROWS_HELD`). The macOS walk is
+depth-first, so a window whose first child is a deep subtree (a long sidebar, a table)
+would spend the whole `max_tree_nodes` budget on it, leaving the toolbar buttons and
+the status label after it with no row the model could address. While the walk lists one child's
+subtree it holds a row for each of that container's next 16 children, rolling forward
+one child at a time. A node the held rows leave no room for takes the cheap branch a
+full budget takes, so the secure-field scan still covers it and `truncated` is set.
+Rows are held only once a container's first child is listed, so that child never
+gives up its row to its siblings, and never among a row-bearing container's rows, so a
+table's rows keep their cells. Every held child within `max_tree_depth` takes a row
+itself or hands it to a descendant (an elided container always has a child), so a
+tree that fits `max_tree_nodes` reads exactly as it did with no hold. The limit is
+the other side of that guarantee: a held child gets one row, so a later container (a
+toolbar, a row of buttons in a stack) is sure of a row for itself or its first
+control, and its other children take what room is left when the walk reaches them. A
+larger hold would have to guess how many rows a later child needs, and every row it
+held and did not use would be one a tree that fits had lost. `resolve_element`
+numbers through the same `_walk` at the same budget, so an index names the same
+element in both walks. Pinned by `test_computer_use_macos_sibling_rows.py`.
+
 **Secure elements disclose only their existence.** No title, no value, no traits and
 no frame. `editable` would confirm the password box accepts input and a rect would
 locate it precisely enough for a coordinate click, so both are withheld for the same
@@ -2233,6 +2543,48 @@ reason the value is. The selection read is gated on the **focused** element
 specifically rather than the window's `has_secure`, because a window may hold a
 password field while the caret sits in an ordinary search box — refusing there would
 withhold something that is not sensitive.
+
+**A row leaves out two macOS actions and an empty frame; the record keeps them.**
+`render._render_record` lists every action but `render.UNLISTED_ACTIONS`
+(`AXShowMenu` and `AXScrollToVisible`), and prints no frame that rounds to `0x0`,
+which has no point to click. A web page in Chromium or WebKit advertises both actions
+on nearly every node, so listing them repeated the same 31 characters on most rows: on
+the 508-node long-row page model a refresh goes from 44,569 to 28,528 characters, and
+the 1200-node one now fits one response. The record behind the row keeps its whole
+list, so the press and menu ladders, the walk's elision and `computer_perform_action`
+are unchanged: either name still runs by name, and an element that lacks it refuses
+(`-25206`). Every other name is listed verbatim, `AX` prefix included, and the skill
+names the two once. Pinned by `test_computer_use_row_actions.py`.
+
+**A window that lists nothing past its own frame says how to act on it.** Both walks
+list a window's frame: on macOS the window row, its title-bar buttons by subrole
+(`AXCloseButton`, `AXMinimizeButton`, `AXZoomButton`, `AXFullScreenButton`, each with
+its subtree) and the title text; on Windows the `TitleBar` and its subtree. A window
+whose content is drawn without accessibility (a canvas, a game, a WebGL page, a remote
+screen) therefore never printed the empty-tree line, and read as a working window with
+no controls: a canvas-only test window walks as 6 frame rows on macOS, and a Win32
+window's title bar as 6 on Windows. `render._frame_only` recognizes a whole walk that
+lists only those rows, and the tree then ends with `render.DRAWN_CONTENT_NOTE`, which
+names those causes and a tree that is not ready yet, asks for one more read, and names a
+click by screen coordinates from the screenshot. An empty walk ends with the same note.
+A walk cut by its budget, depth or deadline keeps its own note instead, since its
+content may lie past the cut, and the note leaves the tree without one line per row, so
+a changed-rows refresh sends such a tree whole. Pinned by
+`TestADrawnWindowNamesTheWayIn` in `test_computer_use_walk_stop.py` and the
+`mac-canvas` and `win-canvas` rows of the token pins.
+
+**A layered tool window is walked as any other.** A `WS_EX_LAYERED | WS_EX_TOOLWINDOW |
+WS_EX_NOACTIVATE` window (a Win32 test window at alpha 200, shown without activation)
+answered five reads in 31 to 88 ms with all 8 of its records on Windows Server 2025,
+and its process kept running, so the Windows walk does not refuse one.
+
+**The secure flag is read live on every Windows row.** `snapshot_windows._secure_for_role`
+asks each element for `IsPassword` with `GetCurrentPropertyValueEx`, a call into the
+provider, rather than from the walk's cache request. Measured at the defaults on Windows
+Server 2025: Notepad's 26 rows spend 1.9 ms of a 22 ms walk on it (9 percent), and the
+1200-node Edge page 163 ms of a 452 ms walk (36 percent). Reading it from the cache
+request for roles that hold no text would pay off on a large web page only, so it is
+not done until a second kind of window spends a quarter of its walk there.
 
 ### The click ladder's last rung: the enclosing control
 
@@ -2295,6 +2647,22 @@ window id is only unique within a session, and a relaunched app can reuse one).
 `AppRef.key` deliberately stays window-agnostic — it is the denylist and
 allow/deny-pattern identity, where "block Terminal" must mean every Terminal window.
 
+*The walk reads only the window the key names.* On macOS
+`snapshot_macos._frontmost_window` matches `AXWindows` to the key's CoreGraphics
+window through `_AXUIElementGetWindow`. When a listed window reports an id and none
+is the key's (the window is closing, minimized, on another Space or past the 16
+windows inspected), it chooses nothing, and the snapshot and the element lookup an
+action makes both refuse with `the window computer use resolved for 'TextEdit'
+(pid N) is not among the windows accessibility lists for it, so it may be closing,
+minimized or on another Space. Call computer_list_apps again`. The title-prefix,
+`AXMain` and `AXWindows[0]` fallbacks run only when no listed window reports an id
+(a macOS without the private symbol) or the ref carries no window id. Otherwise
+they would walk another window and file its tree under the first one's key: after
+`cmd+w` on "Untitled", the stem "Untitled" is a prefix of "Untitled 2". The refusal pays no Electron opt-in wait, since a window that is not
+listed is not an app warming up. Windows already refuses a window that is gone
+(`snapshot_windows._ERR_WINDOW_GONE`). Pinned by
+`test_computer_use_macos_window_key.py`.
+
 *The session half.* The gateway is
 one process serving every surface — dashboard tabs, Slack threads, cron jobs — so an
 app-only key made the cache shared mutable state across concurrent sessions: session
@@ -2318,19 +2686,76 @@ turn-boundary signal kiro-cli does not have:
    first.` A lazy re-walk would let the model act on a tree it was never shown,
    which is exactly the failure indices exist to prevent.
 2. **TTL** — `SNAPSHOT_TTL_SECS = 90`, `time.monotonic()` throughout so a clock
-   adjustment cannot make a stale snapshot look fresh. Expired:
-   `Error: state for 'Finder' is 214s old. Call computer_get_state again.`
+   adjustment cannot make a stale snapshot look fresh. An element action on a
+   snapshot this session held that has expired is refused with the window read
+   again (below): `Error: state for 'Finder' is 214s old. Nothing was done. The
+   window as it is now follows; act on its indices.` A session that held no snapshot
+   of the window gets `no state for 'Finder'. Call computer_get_state first.`, with
+   no tree.
    `MAX_INDEXED_APPS = 8` bounds RSS (each snapshot holds its encoded JPEG).
 3. **Fingerprint drift** — the real guard, run unconditionally before every
    mutating action against a FRESH walk (measured 40-70ms: Finder 145 nodes /
    0.04s, Chrome 1431 / 0.07s). On drift: `Error: element_index 7 changed since
-   the last computer_get_state (was 'AXButton "Save"', now 'AXButton "Delete"').
-   Call computer_get_state again.` The fresh walk becomes the new cached
-   snapshot. The fingerprint is `role|subrole|title` — `value` is deliberately
+   the last computer_get_state (was AXButton "Save", now AXButton "Delete").
+   Nothing was done. The window as it is now follows; act on its indices.` The
+   session's cached snapshot of the window is dropped; caching the walk that found
+   the drift would hand the model indices from a tree it was never shown.
+
+   **A drift or stale refusal shows the window as it is now.** Both raise
+   `index.ReadAgain`, a `StaleIndex` carrying the refused snapshot's walk budget.
+   `tools._refusal_with_state`, the second refusal exit, refuses the call through
+   `_refusal` (its audit, ceiling and redaction), then walks the window in full at
+   that budget without pixels, as the refresh after an action is, caches the walk for
+   the session and renders it through `_render_snapshot`: the `Error:` line, a blank
+   line, `Current state:`, then the tree. The tree never travels in the refusal's
+   flat sentence. The model's next call can act on an index from that tree without
+   reading the window first. The read is audited before the walk, once, as an allowed
+   call naming the window (`_audit_allowed` with its label): a drift's row is the
+   call's own, written before `_run`, and an expired snapshot's refusal, deferred past
+   the gate to step 6, writes it there (pinned by
+   `TestTheReadIsAuditedWithTheWindowItReads`). The walk is its own, made after the
+   refusal, not the walk that found the drift. If it fails, the reply is the plain
+   refusal ending in
+   `Call computer_get_state again.` An index past the snapshot and a session with
+   no snapshot get no tree.
+   The fingerprint is `role|subrole|title`; `value` is deliberately
    excluded, because a text field's value changes as the user types without the
    control's identity changing, and folding it in would refuse almost every
    legitimate action. A secure record contributes only role/subrole/title, so
    fingerprinting never reads credential bytes.
+
+   **A backend whose lookup checks drift makes no walk for it.** The native macOS
+   and Windows drivers declare `lookup_checks_drift`. On macOS every element verb
+   finds its element through `macos_driver._addressed`, which walks at the model's
+   budget (`snapshot_macos.resolve_element`, stopping at the index); on Windows
+   through `snapshot_windows.addressed` (and `addressed_chain` for a scroll), which
+   walks at the driver's cached ceiling to the element's `walk_position` and stops
+   there. Either compares `render.fingerprint` of the record it found with the
+   addressed one before anything is pressed, focused, typed, set or scrolled, so
+   the check is made on the element the action would reach. On a mismatch, or no
+   element at the index or position (or a Windows record with no position, -1), it
+   performs nothing and returns `lookup_drift.refused`, a `DriftResult` carrying
+   `DriftFact(index, now)` (`now` is `None` when the element is gone; on Windows a
+   control now there that masks its value is named by its role, as a snapshot
+   names it, read live for the refusal only).
+   `service._act` raises it as `lookup_drift.Drifted`, and `service.drift_refusal`,
+   which `tools._run` wraps around `_perform`, turns that into the same
+   `index.ReadAgain` refusal through `index.drift_message`, drops the cache as above,
+   and the refusal reaches SEL like any other. `service.verify_fingerprint` returns
+   without a walk for such a backend, so an element action on macOS and Windows
+   walks the window twice (the lookup and the refresh), not three times. A macOS
+   window the lookup cannot read refuses with the snapshot's own text
+   (`snapshot_macos._no_window`), and a lookup cut short of the index by time (a macOS
+   read timeout, or the walk's `MAX_WALK_SECS` on either platform) refuses as not
+   responding, not as drift (see "Every accessibility read is bounded" below). A
+   Windows scroll whose element matched but whose
+   listed containers changed is refused as the path having changed, with nothing
+   scrolled.
+   Because the check now runs inside the action, the input-target policy runs
+   first: an element that drifted and that the policy also refuses gets the policy
+   refusal. Nothing acts in either case. Every other backend keeps the service's
+   walk: the default is `False`, so a backend that makes no such check is still
+   checked.
 
 **Every walk a mutating action makes re-uses the budget the CACHED snapshot was
 walked at**: the drift check, the driver's element lookup and the post-action
@@ -2355,19 +2780,23 @@ refresh walk was still using the default).
 **The element lookup needs that budget for its numbering, not only its reach.** The
 macOS walk is depth-first and gives no record to a node deeper than `max_depth`, so
 the same tree walked at the schema ceiling (depth 128) gains a record for every node
-between the model's depth and 128, and every index after them moves. The drift check
-walks at the model's budget, where the numbering still matches, so it passes. The
-driver's own check compares role, subrole and title, which two identical "Delete"
-buttons share. So a lookup at the ceiling, behind a branch one level past the
+between the model's depth and 128, and every index after them moves. A drift check
+at the model's budget would pass, and the fingerprint (role, subrole and title)
+cannot tell two identical "Delete" buttons apart. So a lookup at the ceiling, behind a branch one level past the
 default depth of 64, presses the button before the one the model was shown.
 `snapshot_macos.resolve_element` therefore walks at `budget`, and at
-`ADDRESSING_REQUEST` (the ceiling) only when a caller passes none. The Windows walk
-is breadth-first, so a wider budget only appends nodes after every index a narrower
-one assigns: its lookup keeps the ceiling's node and depth caps and takes only
-`budget.text_limit`. That limit matters because the lookup compares the name it reads
+`ADDRESSING_REQUEST` (the ceiling) only when a caller passes none. The Windows lookup
+walks to the position the model's walk reached the element at
+(`ElementRec.walk_position`), and that walk is breadth-first, so a wider budget only
+appends nodes after every position a narrower one reached: its lookup keeps the
+ceiling's node cap and takes `budget.max_depth` and `budget.text_limit`. The depth
+matters because an empty wrapper spends no level (below), so one breadth-first round
+holds elements at different levels, and a deeper cap reads, in the middle of a round,
+children the model's walk left out, moving every later position onto another
+element. The text limit matters because the lookup compares the name it reads
 with `rec.title`, which the model's walk clipped at it, so a name clipped at another
 length refuses every control whose name is longer than the shorter of the two as
-"element gone". The upstream driver resolves an index to the token the shown walk
+drift. The upstream driver resolves an index to the token the shown walk
 minted, with no re-walk, so it leaves `budget` unused. Pinned by
 `test_computer_use_macos_lookup_budget.py`, which drives every element tool through
 the dispatch chokepoint onto ten identical buttons behind such a branch, and checks
@@ -2376,7 +2805,27 @@ every backend accepts the keyword, and for Windows by
 
 Plus `computer_end_turn` for explicit early release, and `reset_shared_backend()`
 drops the cache too (indices from one driver's walk are meaningless against
-another's).
+another's). Neither the skill nor the server instructions ask for `computer_end_turn`
+at the end of a task, since the TTL drops the state anyway and the call costs a
+request; its description says it only releases that state early, or ends the Keep
+the screen awake hold at once instead of `display_awake.LEASE_SECS` after the last
+call.
+
+**The shared index sweeps itself.** A lookup drops an expired entry, so a session that
+stops without `computer_end_turn` and never reads that window again would otherwise
+hold its trees and screenshots for the life of the gateway. The shared index
+(`index.get_shared_index`) starts its own daemon thread, `computer-use-index-sweep`,
+on its first entry; never a dispatch pool worker, and a plain `SnapshotIndex` starts
+none. Every `SWEEP_INTERVAL_SECS = 30` it replaces each expired entry with one that
+keeps only the snapshot's window, age and `walk_budget`, dropping the elements, the
+encoded JPEG, the selection and the shown lines, so an action on that window is still
+told `state for 'Finder' is 214s old` and gets the window read again at the expired
+walk's budget. `EXPIRED_KEEP_SECS = 900` past the TTL the sweep drops the entry, and
+the action gets `no state for 'Finder'. Call computer_get_state first.` A live entry is
+untouched, whichever session holds it. The thread ends once the index is empty, the
+next entry starts it again, and `reset_shared_index` closes it. Pinned by
+`test_computer_use_refusal_state.py::TestAnIdleSessionsSnapshotsAreSwept` and
+`::TestTheSweepRunsOnItsOwnThread`.
 
 **Honest limit — fingerprinting narrows the race, it does not eliminate it.** A
 tree can still change between the verifying walk and the action microseconds
@@ -2389,6 +2838,67 @@ Indices are also *dense*: elidable containers (`AXGroup`, `AXUnknown`,
 `AXSplitGroup`) with no title or value are dropped WITHOUT consuming an index,
 and `index.resolve()` looks an element up by its own `index` field rather than by
 list position — position and index are not interchangeable.
+
+**Both trees are listed in containment order.** The macOS walk is depth-first. The
+Windows walk is breadth-first, so a cut tree keeps the controls nearest the window,
+but `snapshot_windows.build_snapshot` lists what it read depth first over the parent
+links the walk records (`_containment_order`): each element under its container and
+before that container's next child, with a depth of one more than the containers
+listed above it, so an elided wrapper takes neither an index nor a level. The
+indentation is then containment on both, as the skill says. An index in that order
+is not a prefix of a larger walk's numbering, so each Windows record also carries
+`walk_position`, where the breadth-first walk reached it with elided wrappers
+counted, which the lookup walks to and makes the drift check at, and `containers`,
+the indices of the listed containers above it, nearest first, which
+`addressed_chain` hands out along the path. Pinned by
+`test_computer_use_windows_containment.py` and
+`test_computer_use_windows_lookup_drift.py`.
+
+**An empty wrapper spends no level of `max_depth`, on both.** The macOS walk passes an
+elided node's children up at its own depth. The Windows walk does the same through
+`walk_bounded`'s `spends_depth` predicate, `snapshot_windows._WalkReads.spends_depth`: an
+`ELIDABLE_WINDOWS_ROLES` element with no name reads its children at its own level, so
+a web page that nests its buttons under dozens of plain `div`s lists them at the
+default depth of 64 instead of cutting the walk above them. The predicate reads only
+the cached role and name, never the value, and answers that an element it cannot
+read spends a level, as every element did before. Both walks pass it, so the lookup
+reaches each element at the position the model's walk did. The role `keeps` reads is
+handed to `spends_depth`, and the role and name `spends_depth` reads are the ones the
+record, the lookup's drift check and `addressed_chain`'s path use (`_WalkReads.named`),
+so each cached property of an element is read once per walk. Read three times and
+twice, the role and name cost a plain Edge read about 9% (527.9 against 484.0 ms
+median). Pinned by
+`test_computer_use_windows_containment.py::TestEachPropertyIsReadOncePerElement`.
+The depth cut is judged per element: the walk stops below each element past the cap and goes on with the
+rest of the round, and `depth_truncated` is set only when one of the elements it
+stopped at has children. Rounds stay bounded by the node cap, since each round's
+frontier is the elements the round before appended. Pinned by
+`test_computer_use_windows_containment.py::TestEmptyWrappersSpendNoDepth`.
+
+### The Windows walk reads only the window it names
+
+UIA lists a window's owned top-level windows among its children. Measured on Windows
+Server 2025: with Save As open, Notepad's own walk listed 104 records against its 25
+(6,549 characters against 1,666), the dialog first, so each of Notepad's own controls
+moved to a new index; and a WinForms message box whose title is in `extra_denied_apps`
+was read in full through the form that owns it. `walk_bounded`'s `keeps` predicate,
+`snapshot_windows._WalkReads(window_id).keeps`, leaves out, with its whole subtree and spending
+no budget, a `Window` element whose `NativeWindowHandle` is another top-level window,
+one that is its own `GA_ROOT` (`windows_ffi.window_top_level`, 0 when `GetAncestor` fails,
+which `window_root` would answer as the handle itself). The handle is read live (`windows_ffi.element_window_handle`)
+and only on a `Window` element, so no other element pays for it, and compared on its 32
+bits, since a `VT_I4` reads a handle with its top bit set as negative. A window inside
+this one (an MDI child), an element with no handle and an element whose handle or root
+it cannot read are kept, as every element was: leaving one out would hide what it holds from the
+secure-field scan of a window that may show it. A window left out is not in the
+screenshot either, which is `PrintWindow` of the target alone. Both walks pass the
+predicate, so the lookup reaches each element at the position the model's walk did. A
+popup menu (`#32768`, `Menu`) is a top-level window UIA lists under the desktop, not
+under its owner, so no menu is lost: Notepad's `shift+F10` menu left its tree at 25
+records on base and head. The dialog is named instead ([A window held by its
+dialog](#an-action-that-opens-or-closes-a-window)) and read by its title. Pinned by
+`test_computer_use_windows_containment.py::TestAWindowsWalkReadsOnlyTheWindowItNames`
+and `::TestTheWindowHandleRead`.
 
 ---
 
@@ -2422,6 +2932,39 @@ type-check `CFGetTypeID(v)` against `CFStringGetTypeID()`/`CFArrayGetTypeID()`
 **before** using a value — a wrong-type read is another segfault, not an
 exception.
 
+**Every accessibility read is bounded, and the first timeout ends the call.** A
+messaging timeout belongs to the element object it is set on: an element read out of
+the tree does not inherit the application element's and answers on the process
+default (about 1.5 s per read on a proof app whose main thread was blocked). So
+`macos_ffi.ax_bound` gives every element that enters the process the fixed
+`AX_MESSAGING_TIMEOUT_SECS` (2 s) before its first read: each window and child that
+`ax_retained_elements` returns, `ax_parent`'s result and the app's focused element.
+The value is never the time a walk has left, and it is never set on the system-wide
+element. One classifier, `macos_ffi.ax_timed_out`, decides what a timeout is: a
+`-25204` that took at least `AX_TIMED_OUT_AFTER_SECS` (half the timeout); a faster
+`-25204` is the app's own answer. `build_snapshot` and `resolve_element` each run
+inside `macos_ffi.ax_read_scope()`, a `ContextVar` set and reset per call (so each
+thread and each call sees only its own): once one read in it times out, every later
+read (`ax_attr` and the helpers on it, `ax_actions`, `ax_is_settable`) answers as
+unreadable without an AX call. The walk then stops with `time_truncated` and
+`truncated` set and the `walk_stop.TIME` note, so no screenshot is allowed; the node
+being read when the timeout fired is not recorded (a half-read row could name a
+password field as an ordinary one) and counts among the unread branches. No Electron
+or Chromium opt-in runs after it, and a window list that timed out refuses with "did
+not answer accessibility within 2 seconds". An element lookup the timeout cut refuses
+with `stuck_windows.ERR_NOT_RESPONDING`, the Windows wording, and keeps the snapshot:
+the walk stopped short of the index, or left the row there half read, so it says
+nothing about which element is there. Read as drift, it would drop a snapshot that may
+still be right and send the model to read a window that is not answering. A lookup
+that `MAX_WALK_SECS` ended before the index refuses the same way, though every read
+answered. On a proof app whose main thread blocks
+for 15 s on one read, the snapshot that met it took 15.0 s before this rule (one walk
+cut by its time limit) and 2.0 s after it, with the same truncation note, and each
+further snapshot while the app stayed blocked refused in 2.0 s.
+An app whose single healthy read takes 2 s or more now gets a cut tree with no
+screenshot where it used to be waited for; the longest single read measured on the
+healthy proof windows was under 10 ms.
+
 **2. Electron apps need an explicit opt-in.** A cold-started Chrome once returned
 `kAXErrorCannotComplete = -25204` for every attribute read. Setting
 `AXManualAccessibility = kCFBooleanTrue` on the app element and waiting ~2s
@@ -2436,7 +2979,27 @@ target app would otherwise park the worker thread indefinitely — read
 but a secure field that any walk saw still sets `has_secure`), then raise naming the
 raw AX code so a support thread is diagnosable. The first `computer_get_state`
 on an Electron app is inherently slow; the skill says so, so a model does not
-read it as a hang.
+read it as a hang. A small window pays the stub wait at most once a minute: when the
+wait ends with the kept walk no larger than the walk before it, that process (pid
+plus start identity, `_ELECTRON_STUB_RETRY_AT`) skips the stub trigger for
+`ELECTRON_STUB_RETRY_SECS` (60s), so an alert or a small panel does not pay it again
+on each snapshot and refresh. A wait that grew the tree records nothing,
+since the app is still building it. The record's sweep of expired entries and its
+write run under `_ELECTRON_STUB_LOCK`, since two workers can snapshot two apps at once;
+a lookup is one `get`. The stub trigger counts only for an app that may
+be Electron (`snapshot_macos._may_be_electron`): one whose executable's bundle holds
+`Contents/` `ELECTRON_FRAMEWORK_PATH` (`Frameworks/Electron Framework.framework`,
+where every Electron app carries its runtime), or one whose executable the OS does not
+give, which keeps the opt-in it had before the check. A known native app's small window
+(an alert, a panel, a plain binary's window) reads with no opt-in and no wait: on a
+native proof window of 15 records the first two reads fell from 2.46 s and 2.21 s to
+262 ms (one-time loading included) and 13 ms with the same tree, while a stand-in
+bundle holding that framework still waited. The error trigger waits for every app. The write's return code is only logged, as for the
+Chromium opt-in below: what the polls found decides. A window read that failed
+without timing out (no tree to show instead) waits every time. A walk that visited
+fewer than `ELECTRON_STUB_NODE_THRESHOLD` nodes because its time limit ran out is not taken for a stub: on a proof app whose
+one stalled read blocked it for 15 s, the opt-in's wait and second walk returned the
+recovered window's whole tree after 15.2 s, so the time cut never reached the model.
 
 Chromium browsers need a second attribute. On macOS 14+ a client that just reads
 from Chrome gets the browser's tabs, toolbar and bookmarks with no page in the tree.
@@ -2594,6 +3157,29 @@ shown". Detected as `len(children) >= limit` rather than by re-reading the array
 a real count (that would reintroduce the cost the cap exists to avoid), so a node
 with exactly the cap many children is treated as truncated too — a false positive
 costs one suppressed screenshot, a false negative is the disclosure.
+
+**The truncation note says what stopped the walk** (`walk_stop.py`). The macOS and
+Windows walks record one code on `Snapshot.walk_stop` through `walk_stop.reason`, by
+what lifts the cut first: a full node budget (`nodes`); the walk's `MAX_WALK_SECS`
+time limit before the budget was full (`time`, with `Snapshot.walk_pending`, the
+branches of the tree it had not read: macOS stack entries, or Windows elements whose
+children it had not read); a child list at `MAX_CHILDREN_PER_NODE` (`children`); on
+Windows, a provider that did not list an element's children (`unread`); and on
+Windows the depth limit alone (`depth`, which `DEPTH_NOTE` already explains, so no
+truncation line is added). A full budget comes first because the rows shown end there
+even when the macOS walk's secure-field scan past it then runs out of time. A Windows
+time cut between two parents ends the walk there, so its count stands. Only a budget
+cut names a remedy argument: `computer_get_state` with a larger `max_tree_nodes`, and
+only below `MAX_TREE_NODES_LIMIT` and when the rows were not already cut to the
+response size (`RESPONSE_CUT_NOTE` then gives the remedy). A time cut says to read
+again once the app is idle and that a larger budget does not help, because a larger
+budget only makes the next walk longer. For the cuts a budget does not lift,
+`walk_stop.window_note` replaces `TRUNCATED_WINDOW_NOTE`, which asks for a higher
+budget, with `CUT_WINDOW_NOTE`, which points at the tree's own note. A walk that
+records no code (the Linux driver, a backend-built snapshot) keeps the plain
+`[tree truncated at N nodes]`. The element lookup's early stop records none, since
+its walk is never shown. Pinned by `test_computer_use_walk_stop.py`, which also runs
+each walk's reason through its snapshot builder.
 
 **And that suppression ANNOUNCES itself** (`TRUNCATED_WINDOW_NOTE`, emitted by
 `render._render_image_note`). Truncation is the NORMAL state for a Chromium/Electron
@@ -2808,10 +3394,11 @@ setup handler's `verify` (the desktop check) uses it too, with its own refusal
 check is not a tool call, so it writes no tool-invocation row.
 
 A native call into another program cannot be cancelled once it starts, so a hung
-target holds its worker until it answers. On macOS a call on the application element
-waits at most `AX_MESSAGING_TIMEOUT_SECS`, and so does a click-ladder action, which
-sets it on the pressed element itself (see [The Effect line](#the-effect-line)); any
-other call on an element read out of the tree waits the process default. On Windows,
+target holds its worker until it answers. On macOS each accessibility call waits at most
+`AX_MESSAGING_TIMEOUT_SECS`: every element that enters the process gets it before its
+first read (`macos_ffi.ax_bound`), a click-ladder action sets it on the pressed element
+itself (see [The Effect line](#the-effect-line)), and the first call that runs it out
+ends the snapshot or lookup it is part of. On Windows,
 where the system's client supports it, each UI Automation call is bounded by the
 client's transaction timeout (`UIA_TRANSACTION_TIMEOUT_MS`, 5 s), and
 a call into a window that does not answer is refused before it starts (see
@@ -3085,13 +3672,40 @@ Compression defaults are computer use's **own** 1280px / q55 — deliberately NO
 browse's 1920/q70 — because the accessibility tree is the primary channel and
 the image is corroboration. Measured on a real 1840x872 window:
 
-| Width | Quality | Bytes | ~Tokens | Note |
-|---:|---:|---:|---:|---|
-| 1840 (orig PNG) | — | 123,343 | 41,115 | unusable |
-| 1920 | 70 | 48,889 | 16,297 | browse's defaults — only 60% off |
-| **1280** | **55** | **24,766** | **8,256** | **shipped default**, visually verified fully legible |
-| 1024 | 55 | 17,918 | 5,973 | still readable, tighter |
-| 800 | 40 | 10,781 | 3,594 | small text starts to soften |
+| Width | Quality | Bytes | ~Tokens as base64 | ~Vision tokens (w x h / 750) | Note |
+|---:|---:|---:|---:|---:|---|
+| 1840 (orig PNG) | n/a | 123,343 | 41,115 | 2,139 | unusable |
+| 1920 | 70 | 48,889 | 16,297 | 2,139 | browse's defaults, only 60% off |
+| **1280** | **55** | **24,766** | **8,256** | **1,036** | **shipped default**, visually verified fully legible |
+| 1024 | 55 | 17,918 | 5,973 | 662 | still readable, tighter |
+| 800 | 40 | 10,781 | 3,594 | 404 | small text starts to soften |
+
+The base64 column is what the bytes cost as text. A model that reads the file as an
+image is billed by area instead, about width x height / 750 tokens (1280 x 607 here),
+so a read costs about 1,000 to 2,000 tokens. That cost is not paid once: the image
+stays in the conversation history, so every later request carries it again, and the
+read itself is one more request. The skill and the server instructions state it that
+way. The 1920 row is the window at its own 1840 x 872 size. The Windows encoder only
+scales a frame down. The macOS one also scales a smaller frame up to the edge it is
+given: a 320 x 184 point window (640 x 368 pixels on a Retina display) encodes at 1280
+x 736, and at 2000 x 1150 under a 2000 limit.
+
+**A frame keeps to the pixel budget a vision model reads.** A model reads an image
+past about 1.15 megapixels only after scaling it down, so a larger frame costs more
+than the model reads and the scale the screenshot note prints does not match the image
+it reads: a point taken off a 1280 x 960 frame shrunk to 1.15 megapixels lands 3
+percent short, 26 points at the far edge of an 800 x 600 window. On macOS and Windows
+the driver encodes at `capture_macos.budget_long_edge(window_bounds,
+screenshot_max_px)`, the longest edge whose frame of the window's shape stays inside
+`SCREENSHOT_PIXEL_BUDGET` (1,150,000) with the two pixels the capture and the encoder
+add to the short side by rounding. A window as wide as the 1840 x 872 one keeps 1280;
+a 4:3 window takes 1236 instead (1236 x 927), a square one 1071, at the default and at
+the 2000 ceiling alike, so raising `screenshot_max_px` widens only wide windows. Only
+the shape counts, so the edge is the same in points and in pixels, and a window with
+no size keeps `screenshot_max_px`. The Linux driver is unchanged.
+`test_computer_use_token_budget.py::TestTheFrameKeepsToThePixelBudget` pins the edges,
+that every shape stays inside and takes the whole budget, and that both drivers hand
+the edge to the capture.
 
 The 1280/q55 output was decoded and inspected: every sidebar label, filename,
 toolbar icon and the selected-item highlight are clearly readable. For contrast,
@@ -3415,14 +4029,18 @@ touch them. They sit with `_SENSITIVE_HOME_DIRS` and the credential redaction:
   names in accessibility trees and window titles.
 - **Refusals go through the SAME exit as results** (`tools._refusal`). A refusal is
   prose about the desktop: a fingerprint-drift message embeds
-  `render.describe_record` for the cached AND the fresh element (two verbatim
-  accessibility titles), a driver failure quotes the app label, `check_app` names
+  `render.describe_record` for the cached AND the fresh element (two accessibility
+  titles, each clipped to `DESCRIBE_TITLE_LIMIT` on one line, so no title line can
+  pass for a tree line; `render.fit_ahead` keeps any refusal ahead of a tree inside
+  `RESPONSE_RESERVE`), a driver failure quotes the app label, `check_app` names
   the resolved bundle id. So `_refusal` applies both controls in the same order the
   result path does — `gate.apply_observation_ceiling` over the sentence as the
   `text` channel, then `policy.redact_result` — and when `element_values` is denied
   it replaces every quoted fragment with `<redacted:policy>`, keeping only the
-  actionable "call `computer_get_state` again" half. Without this, provoking a drift
-  would be the one path around both the redaction pass and the observation ceiling.
+  actionable half. Without this, provoking a drift would be the one path around both
+  the redaction pass and the observation ceiling. The tree a drift or stale refusal
+  carries goes through `_render_snapshot` like any tree, after that sentence
+  (`tools._refusal_with_state`), never inside it.
   Refusals that are 100% Kiro Crew's own static prose (the primary-enable refusal, the
   generic governance denials, the "pass an `element_index`" hint) skip it by
   construction: no desktop text to leak, and redaction could only mangle them.
@@ -3511,15 +4129,16 @@ nonzero is locked, false, zero or an absent key is unlocked, and no dictionary o
 value of another type is unknown. The key is not in Apple's public headers, so
 `test_computer_use_skylight.py` pins it to `macos_ffi_window.py` like a private symbol.
 `session_macos.screen_locked()` counts only a definite yes and never raises. Its one
-reader is `snapshot_macos.build_snapshot`: when the window read comes back empty and
-the screen is locked, the error keeps the raw AX code, names the lock
-(`SCREEN_LOCKED_TEXT`) and drops the Electron launch hint, which would send the agent
-after a cause that is not there. A walk that finds a window never reads the lock, and
+reader is `snapshot_macos._no_window`, which the snapshot and the element lookup share:
+when the window read comes back empty and the screen is locked, the error keeps the
+raw AX code, names the lock (`SCREEN_LOCKED_TEXT`) and drops the Electron launch hint,
+which would send the agent after a cause that is not there. A walk that finds a window never reads the lock, and
 an unknown read keeps today's message. No verb refuses while the screen is locked: a
 refusal waits for a base run that shows a verb's input lost or misdirected there.
 Measured on macOS 26.7.3 unlocked: a dictionary without the key, read as unlocked.
 Pinned by `test_computer_use_screen_lock_macos.py` (each stored shape, the release,
-the fresh read, the message both ways, no read when a window is found).
+the fresh read, the message both ways, no read when a window is found), and the
+lookup's message by `test_computer_use_macos_lookup_drift.py`.
 
 ### The upstream driver
 
@@ -3829,17 +4448,23 @@ incidental. Each was measured on Windows 11:
   make even that viable — 176 reads in 1.4ms against roughly 0.6–1.5ms *each*
   live, because every live read is a cross-process RPC. Per-node cost ranges from
   ~2ms (UWP) to ~20ms (WPF).
-- **The element lookup stops at its index.** An element action re-walks the window
-  to find the element it names (`snapshot_windows.addressed`), at the driver's
-  ceiling of 5000 nodes and depth 128 (`WindowsBackend._action_budget`), not at the
-  node and depth budget the model's tree was walked at, with the model's text limit.
-  The numbering still matches: the walk is breadth-first, so a larger budget only
-  adds nodes after every node a smaller one reached. The lookup numbers each element
-  as `walk_bounded` appends it, through the walk's `stop` callback, and ends the walk
-  once it has numbered the index it wants.
-  No later parent has its children read and no later node has its secure flag read,
-  so a click on element 5 no longer pays for the rest of a large window; an index
-  the walk never reaches still walks to the ceiling and refuses. The walk stays
+- **The element lookup stops at the element's position.** An element action
+  re-walks the window to find the element it names (`snapshot_windows.addressed`),
+  at the driver's ceiling of 5000 nodes and depth 128
+  (`WindowsBackend._action_budget`), not at the node and depth budget the model's
+  tree was walked at, with the model's text limit. It walks to `rec.walk_position`,
+  and that position still names the same element: the walk is breadth-first, so a
+  larger budget only adds nodes after every node a smaller one reached. The lookup
+  counts each element as `walk_bounded` appends it, through the walk's `stop`
+  callback, and ends the walk at that position. No later parent has its children
+  read, and only the element found has its role and name read, and its secure flag
+  live only for a write (and for a scroll's path), so a click on the first button of
+  a large window no longer pays for the rest of it; a position the walk never
+  reaches still walks to the ceiling and refuses as drift, as does a record with no
+  position (-1). A walk that `MAX_WALK_SECS` ended before the position refuses as not
+  responding instead, as a UI Automation timeout does, and keeps the snapshot: it says
+  nothing about which element is there. This walk is the drift check
+  (`lookup_checks_drift`), so the service makes none before it. The walk stays
   eager, and a stopped walk sets `truncated`, so no caller can read one as a whole
   tree.
 - **Both walks read the control view.** No tree filter is set on the cache
@@ -4068,6 +4693,15 @@ incidental. Each was measured on Windows 11:
   what a collapse would do. Verified on a real `TreeView`: two nodes read `Collapsed`
   and `Expanded` while every non-expandable element in the same window (buttons, the
   title bar, an `Edit`) answered the not-supported sentinel.
+- **A check box or toggle switch shows its state as its value**, `1` on and `0` off,
+  from `Toggle.ToggleState` (30086) in the walk's cache request
+  (`snapshot_windows._toggle_value`). The macOS walk shows `AXValue` on a check box
+  the same way. Without it a model had to toggle a control and read it back to learn
+  its state, and a second toggle undid the first. Read TRI-STATE: an `Indeterminate`
+  tri-state check box and the not-supported sentinel show no value, a value the
+  provider gives is kept, and a secure row's state is never read. The value is not in
+  the drift fingerprint, so a row that flipped after a toggle is the same control.
+  Pinned by `TestToggleState` in `test_computer_use_snapshot_windows.py`.
 
 **Input works, and its shape is dictated by one platform fact: Windows has no
 per-process input delivery at all.** `SendInput` carries no hwnd and no pid, so
@@ -4437,10 +5071,13 @@ Every asymmetry below follows from that:
   * **The path comes from the lookup's own walk.** `walk_bounded` records each
     element's parent position (`WalkResult.parents`) as it reads children, and
     `snapshot_windows.addressed_chain` follows it from the addressed element up to the
-    window. The numbering and the role and name check are `addressed`'s, so a container
-    carries the index the model was shown, or none for a wrapper the snapshot elides
-    (which has no name either, so its role names it), and reading the path costs no
-    call.
+    window. The position and the role and name check are `addressed`'s. Each
+    container the snapshot would list takes the next index in `rec.containers`, so it
+    carries the index the model was shown, and a wrapper the snapshot elides takes
+    none (it has no name either, so its role names it). When the listed containers
+    are not as many as the model's walk listed, the window changed above the element
+    and the path is empty, refused as an element that is gone. Each container's role
+    and name are cached reads, and its secure flag is read live.
   * **Only a cached True makes a candidate**, so a container that cannot scroll costs
     no live call. A candidate's position read (`windows_ffi.scroll_percent`) is both
     the axis check and the reading before the scroll. A read that fails refuses, a
@@ -6276,11 +6913,15 @@ runner's display.
 | `computer_use/keymap.py` | The platform-free spec grammar (`parse_spec()` → `KeySpec`, `KEY_ALIASES` / `MODIFIER_ALIASES` and their canonicalizers, `shifted_glyph()` for a live-layout driver) over macOS's Carbon keycodes + CG flag masks (`parse_key()`) |
 | `computer_use/policy.py` | The one retained app refusal (Kiro Crew's own window) + the operator's allow/deny lists, secure-target + text refusals, the click-target/method/button refusals + `resolve_click_method`, `redact_result` |
 | `computer_use/render.py` | Tree/app-list rendering, `fingerprint`, secure placeholder |
-| `computer_use/index.py` | `SnapshotIndex`: TTL, cap, `resolve`, `end_turn`, drift message |
+| `computer_use/index.py` | `SnapshotIndex`: TTL, cap, `resolve`, `end_turn`, the shared index's sweep of expired entries, drift message, and `ReadAgain`, the drift or stale refusal after which the window is read again |
+| `computer_use/refresh_diff.py` | The changed-rows refresh behind `computer_use.refresh_diff`: `Shown` (the lines one session was shown of one window), `keep`, `refreshed`, the rules and the words (`REPLACED`, `ONLY_CHANGED`, `GONE_ROWS`), platform-free |
+| `computer_use/window_change.py` | Whether a mutating action closed the window it acted on or opened another one of its app, and the dialog that holds a window's input: `read`, `compare`, `with_opened`, `blocker`, `blocked_line`, `with_blocker`, the two calls `tools._run` makes (`held_notes`, `with_named`, which apply `policy.check_app`) and the words (`WINDOW_CLOSED`, `NEW_WINDOW`, `NOT_READ`, `BLOCKED_BY`), platform-free |
+| `computer_use/lookup_drift.py` | The drift a backend's own element lookup found (`DriftFact`, `DriftResult`, `refused`) and `Drifted`, which `service.drift_refusal` maps to the drift refusal |
 | `computer_use/enable_state.py` | The keystone primary enable + the operator's app allow/deny lists (read fail-soft to off) |
 | `computer_use/backend.py` | `ComputerUseBackend` ABC, `UnsupportedBackend`, registry, the one platform branch, the shared launch flow (`run_launch`) and the one exception-to-refusal seam of the native drivers (`run_guarded`) |
 | `computer_use/gate.py` | The SEL audit of every call, every real-pointer gesture and every keyboard focus take, plus the pass-through shims (`apply_observation_ceiling`, `permitted_observation_channels`) the renderers still route through |
-| `computer_use/tools.py` | The single in-gateway dispatch chokepoint: validation, enable, audit, target/freshness/input checks, driver dispatch and response shaping |
+| `computer_use/tools.py` | The single in-gateway dispatch chokepoint: validation, enable, audit, target/freshness/input checks, driver dispatch and response shaping; the import path and patch surface (a `_facade_mirror` facade) of `tools_args` |
+| `computer_use/tools_args.py` | The tools' argument vocabulary (the `ARG_*` wire names) and the readers that turn a validated payload into values: the optional int, bool and coordinate arguments, and the click and drag requests with `auto` resolved to a concrete method |
 | `computer_use/dispatch_pool.py` | The bounded pool every dispatch runs on (`dispatch_executor`, four `mc-computer` workers), apart from the gateway's teardown pool and left out of the exit join; `run_dispatch`, the one entry, refuses a call the gateway's stop finds not yet started |
 | `computer_use/service.py` | Blocking snapshot/index/screenshot orchestration over the active backend, the one place that says the real pointer moved or keyboard focus was taken, the one place that adds the Effect line, the process-wide pointer lane a pointer-moving gesture holds (`_pointer_lane`), and the point checks a coordinate gesture gets inside it right before the driver call (`_aimed`); no policy decisions |
 | `computer_use/effect.py` | The Effect line's one owner, platform-free: the closed values and reasons, the downgrade rule (`resolve`), the line, the write-did-not-apply refusal and the bounded reread |
@@ -6295,10 +6936,10 @@ runner's display.
 | `computer_use/windows_ffi_com.py` | ABI constants and structures, the flat-function table and the one vtable-slot table, the library loader and `vcall`, COM reference discipline, the per-thread apartment and UI Automation client (`CUIAutomation8` with its connection and transaction timeouts where the system's client supports it, `CUIAutomation` otherwise) |
 | `computer_use/windows_ffi_uia.py` | VARIANT/BSTR marshalling, the fail-closed secure read, the control-pattern ladder and focus, the bounded cached walk, and `UiaTimedOut` for a read that got no answer |
 | `computer_use/windows_ffi_window.py` | The DPI scope, window enumeration and geometry, `window_render_scale`, the `WM_NULL` responsiveness probe (`window_responds`), `quantize_point`, the hit test and `root_window_beneath` (the window below the agent cursor's own at a point) |
-| `computer_use/apps_windows.py` | Window-list app enumeration keyed on the top-level HWND (a pid fronts many apps), the transient-popup filter, each ref's program-file anchor and the system-host test (only a host-named path is resolved, once, after the enumeration), `find_window_for` (the launch verb's non-raising lookup) + `hwnd_owns_point`, the confinement predicate, which passes over the live agent cursor's own window |
+| `computer_use/apps_windows.py` | Window-list app enumeration keyed on the top-level HWND (a pid fronts many apps), the transient-popup filter, each ref's program-file anchor and the system-host test (only a host-named path is resolved, once, after the enumeration), `find_window_for` (the launch verb's non-raising lookup) + `hwnd_owns_point`, the confinement predicate, which passes over the live agent cursor's own window, and `blocking_window`, the dialog that holds a disabled window's input |
 | `computer_use/app_identity.py` | The platform-free half of the allowed-apps identity check: the anchor kinds and reasons, the names an anchored ref is matched by, and the per-call verifier that memoizes the driver's answer and turns any failure into a refusal |
 | `computer_use/windows_program_identity.py` | Whether a window's program file may satisfy `allowed_apps` on Windows: the reported path naming itself, the installed-program verdict, the elevated and 32-bit gateway facts, the system window host test, and the refusal texts |
-| `computer_use/snapshot_windows.py` | Iterative bounded UIA walk, UIA role vocabulary, window-local frames, truncation flags, the index lookup (`addressed`, and `addressed_chain` with the path to the window), and the checks a walk or lookup runs first (`_answering`: the gate, liveness, the probe, a timed-out read refused) |
+| `computer_use/snapshot_windows.py` | Iterative bounded UIA walk of the one window it names (`_WalkReads`), UIA role vocabulary, window-local frames, truncation flags, the index lookup (`addressed`, and `addressed_chain` with the path to the window), and the checks a walk or lookup runs first (`_answering`: the gate, liveness, the probe, a timed-out read refused) |
 | `computer_use/capture_windows.py` | `PW_RENDERFULLCONTENT` into a 32bpp DIB sized to what the window renders + GDI+ JPEG encode, with pixel validation because a blank capture reports success. No `BitBlt` fallback: it reads the screen. A layered window is never captured |
 | `computer_use/capture_bound.py` | The capture deadline: `run_bounded` on its own pool (`capture_executor`, four `mc-capture` workers, left out of the exit join), the late-result dispose and its log line, and the capture's entry in the window gate |
 | `computer_use/stuck_windows.py` | The one gate per window, platform-free: an entry held by every call into a window until its native call returns, the refusal of a new call into a window whose earlier call was given up or has run `STUCK_AFTER_SECS`, and `ERR_NOT_RESPONDING` |
@@ -6382,7 +7023,7 @@ runner's display.
 | `website/src/pages/chat/ComputerUseSetupLink.tsx` | the chat's Set up Computer Use button under a refused call |
 | `website/src/components/ComputerUseLiveView.tsx` | The floating live view (PiP) panel |
 | `website/src/hooks/useComputerUseFrame.ts` | Frame-stream subscription + session-title lookup |
-| `src/kiro_crew/builtin_skills/computer-use/SKILL.md` | The agent-facing workflow. **Bundled**, not in the top-level `skills/` dir: `kirocrew-computer`'s MCP instructions (`mcp_instructions.COMPUTER`) and the agent prompt's closed-gate pointer (`context_assembly/sections.py::computer_use_block`) tell the model to read it by name, so per AGENTS.md it is load-bearing and must reach every pip/DMG install. The core stays under `test_builtin_skill_cores.py`'s size bound: the refusal table, the Effect-line table and the Windows, open-source driver and Linux notes sit verbatim under its `references/` (`refusals.md`, `effect-line.md`, `drivers.md`, `linux.md`), each named from the section it left, and a test that pins their wording reads them back with `skill_script_helpers.skill_text` |
+| `src/kiro_crew/builtin_skills/computer-use/SKILL.md` | The agent-facing workflow. **Bundled**, not in the top-level `skills/` dir: `kirocrew-computer`'s MCP instructions (`mcp_instructions.COMPUTER`) and the agent prompt's closed-gate pointer (`context_assembly/sections.py::computer_use_block`) tell the model to read it by name, so per AGENTS.md it is load-bearing and must reach every pip/DMG install. The core stays under `test_builtin_skill_cores.py`'s size bound: the refusal table, the Effect-line table, the Windows, open-source driver and Linux notes and the drawing and canvas detail sit verbatim under its `references/` (`refusals.md`, `effect-line.md`, `drivers.md`, `linux.md`, `canvas.md`), each named from the section it left, and a test that pins their wording reads them back with `skill_script_helpers.skill_text` |
 
 Cross-references: [governance.md](governance.md) for why computer use is
 deliberately NOT governed; [security.md](security.md) for the keystone leaf and the

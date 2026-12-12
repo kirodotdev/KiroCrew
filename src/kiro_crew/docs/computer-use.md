@@ -159,6 +159,17 @@ It is drawn just above the window the agent works in, so any window you keep in
 front of that one, such as the app you are using, covers it, and it disappears
 when that window closes or leaves the screen. The same setting draws it on Windows.
 
+The agent reads and acts in one window at a time. When that window has just
+closed, is minimized or is on another Space, the call is refused and the agent
+lists the apps again, instead of reading or clicking in another window of the
+same app.
+
+A window with only a few controls in an app built on Electron (such as Slack or
+VS Code) can take about two seconds to read the first time, while computer use
+checks whether the app needs its accessibility turned on. When that check finds
+nothing more, the same app's small windows are read without the wait for the next
+minute. A small window of any other app, such as an alert, is read at once.
+
 ## Windows
 
 Windows has no permission screen for this. With the built-in driver, setup only
@@ -402,8 +413,8 @@ awake, since most of the agent's actions do not count as you being at the comput
 It is off by default, and it does not depend on **Prevent sleep while running**.
 Only you can turn it on; an agent cannot. A hold that is already running when you
 turn it off ends within five minutes. Things go back to normal
-when the agent says it is done, five minutes after its last action if it stops
-without saying so, or when Kiro Crew stops. On a Mac or a
+five minutes after the agent's last action, sooner if the agent releases the screen
+early (it is not asked to at the end of a task), or when Kiro Crew stops. On a Mac or a
 Windows PC this also keeps the screen saver, and the screen lock that comes with it,
 from starting until then; on a Mac that includes a lock your organization sets. On
 Windows a lock your organization enforces after a set idle time may still apply. On
@@ -618,6 +629,100 @@ Text the agent types goes in as characters. A line break in it is a newline
 character, and each app handles that its own way: one starts a new line, another
 ignores it, a chat box may send the message. So the agent presses Return as its own
 key when it means Enter.
+
+The outline lists each control under the one that contains it, on Windows as on
+macOS, so a toolbar's buttons come right after the toolbar, one level in. A plain
+container with no name is left out and costs no level of the depth limit, so the
+buttons a web page nests under many plain containers are still listed. On macOS a
+long list or sidebar early in a window does not use up the whole outline: the items
+after it in the same container, such as the window's own buttons and a status line,
+keep a place, though a group of controls after it may show only its first few.
+
+On Windows a check box or toggle switch shows whether it is on in the outline, as `1`
+or `0`, as it does on macOS, so the agent reads the state before it changes it. A
+check box that is neither on nor off shows nothing.
+
+On macOS a form field with no name of its own, such as a text field after a `Name:`
+label, shows that label's text as its name, so the agent can tell the fields of a form
+apart without a screenshot. A password field reads no label.
+
+When a window shows the agent nothing but its own frame, as a canvas, a game, a WebGL
+page or a remote screen does, the outline says so on macOS and Windows and tells the
+agent to read once more and then click by position from the screenshot, so it does not
+keep reading a window that will not show more.
+
+On macOS and Windows a screenshot is made a little smaller than the configured size
+when that size would hold more pixels than a vision model reads, as it would for a 4:3
+or a square window, so the model reads it without shrinking it. The model then pays
+only for what it reads, and a position it takes from the screenshot lands where it
+means.
+
+A call that leaves out an argument the tool needs is refused with the argument's name
+and a sentence that tells the agent to send the call again with it, so it does not
+send the same call twice.
+
+A call that sends arguments the tool does not take is refused once, with every one of
+them named next to the arguments it does take.
+
+An agent whose runtime sends a yes or no or a number as text, such as `"false"` for
+`screenshot` or `"2"` for `pages`, has it read as the value it spells instead of refused.
+
+On macOS the outline leaves out two actions that nearly every control on a web page
+offers, opening its context menu and scrolling it into view, which makes a page's
+outline about a third shorter. The agent can still ask for either by name.
+
+A very long window, such as a web page with thousands of controls, is shown up to
+the size one answer can carry, and the outline says where it stops. The agent
+cannot act on a control past that point until it reads the window again with a
+smaller outline.
+
+When the outline stops early, it says why on macOS and Windows: the agent asked for
+fewer controls than the window has, the app was too slow to answer the whole read, or
+one list was longer than a single read takes. The agent asks for a longer outline only
+in the first case; an app too slow to answer is read again once it is idle.
+
+On macOS, an app that stops answering costs one read of about two seconds: the outline
+stops at the first control that did not answer, without a picture of the window, and
+the agent does not wait on the rest of the window. An action into an app that stops
+answering while computer use finds its control is refused the same way as on Windows:
+the agent is told the app is not responding and that nothing was sent, and its last
+outline of the window stays usable. On macOS and Windows the same goes for an app so
+slow that finding the control runs out of time before it gets there.
+
+Before it acts on a control, computer use checks that the control at that place in the
+outline is still the one the agent was shown, and refuses if the window changed. On
+macOS and Windows this check is made while it finds the control, so each action reads
+the window once less. A refusal because the window changed, or because the agent's
+last outline of it is more than 90 seconds old, comes with the window's outline as it
+is now, so the agent can act on its next call without reading the window again. An
+agent that stops without ending its turn does not keep its outlines and screenshots
+in memory: half a minute or so after they are 90 seconds old they are let go, and the
+age of each outline is kept for 15 minutes more so a late action still gets the
+window read again. When the agent asks to open an app that already has a window, no
+second copy starts, and the reply carries that window's outline the same way.
+
+On macOS and Windows, the reply to an action also says when the action closed the
+window it acted on, such as Cancel in a dialog, instead of showing an outline of a
+window that is gone. When the action opened another window of the same app, such as a
+save dialog, the reply names it and says whether it is in front. The agent then reads
+the app again to see it. A window your `allowed_apps` or `extra_denied_apps` lists keep
+the agent away from is not named.
+
+On Windows, reading a window shows that window only, never a dialog it has open. While a
+dialog such as Save As or a message box is open, Windows refuses clicks on the window
+behind it, so the reply names the dialog, says a click is refused until it closes, and
+the agent reads the dialog by its title. A dialog your lists keep the agent away from is
+neither shown nor named.
+
+With `computer_use.refresh_diff` set to `true` in `config.json` (off by default),
+an action's reply on macOS and Windows can list only the controls that changed, were
+added or are gone, when every other control kept its place in the outline. Anything
+else, such as a control that moved, a longer change, a cut outline or a sixth short
+reply in a row, sends the whole outline, which then starts by saying it replaces every
+earlier outline of that window, so the agent does not act on a position from an older
+one. The short reply shows nothing the whole outline would not, and after Kiro Crew
+compacts a conversation the next reply is the whole outline again. With the setting
+off, and on Linux, an action's reply carries the whole outline and nothing ahead of it.
 
 ## Related docs
 

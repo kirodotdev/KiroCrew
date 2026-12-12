@@ -4172,6 +4172,7 @@ class ComputerUseConfig:          # config/sections_computer_use.py
     screenshot_max_px: int = 1280       # longest-edge downscale (NOT browse's 1920 — the tree is the primary channel)
     screenshot_jpeg_quality: int = 55   # JPEG quality (NOT browse's 70); 1280/q55 measured at ~8.3K tokens vs 41K for a raw PNG
     cursor_motion: bool = False         # macOS and Windows cosmetic overlay; draws a fake cursor and grants no capability
+    refresh_diff: bool = False          # an action's refresh may list only the changed rows (macOS, Windows)
 
 @dataclass
 class AwsConfig:
@@ -4595,6 +4596,20 @@ equal that set); the dashboard's `_EDITABLE_CONFIG` exposes only the limits
 the same `*_LIMIT` ceiling the MCP tool schemas enforce, so a hand-edited
 `config.json` cannot ask for an unbounded accessibility walk or a full-resolution
 screenshot.
+
+#### `computer_use.refresh_diff`: a reply shape, not a capability
+
+`computer_use.refresh_diff` (default `false`) lets an action's refreshed tree list only
+the rows that changed since the window's last state, on a backend that declares
+`diffs_refresh` (the macOS and Windows drivers); the rules and the words are
+`computer_use/refresh_diff.py`, described in [computer-use](computer-use.md#a-refresh-that-lists-only-the-changed-rows).
+It lives in `config.json` for the same reason as `cursor_motion`: an agent that turns
+it on changes how a reply is written, never what it may read or do. The changed rows
+are cut from the redacted tree the whole reply would carry, so no line reaches the
+model that the whole tree would not, and any rule that does not hold sends the whole
+tree. `_build_computer_use_config` reads it with `_safe_bool`, and the reader in
+`refresh_diff.on` accepts only a literal `true`, so a missing or malformed value
+sends the whole tree.
 
 ### Session Environments: configuration only
 
