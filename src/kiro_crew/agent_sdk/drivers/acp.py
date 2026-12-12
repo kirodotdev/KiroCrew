@@ -91,6 +91,7 @@ __all__ = [
     "resolve_usable_model",
     "run_kiro_native_commands",
     "settings_default_model",
+    "strands_model_is_foreign",
     "drain_skill_view_aliases",
     "prune_skill_view_aliases_at_stop",
     "skill_view_alias_census",
@@ -434,6 +435,19 @@ def advertised_model_ids(entries: object) -> list[str]:
     from kiro_crew.acp.client import advertised_model_ids as _impl
 
     return _impl(entries)
+
+
+def strands_model_is_foreign(model_id: str) -> bool:
+    """Whether the Strands launch drops *model_id* as another harness's id.
+
+    Thin delegation to :func:`kiro_crew.acp.harness.strands.strands_model_is_foreign`,
+    so the spawn route (``dashboard/messaging_api/spawn.py``) refuses such a pin
+    through the SDK surface instead of importing the ACP layer. Function-local import
+    for the same reason as :func:`resolve_pin_spelling`.
+    """
+    from kiro_crew.acp.harness.strands import strands_model_is_foreign as _impl
+
+    return _impl(model_id)
 
 
 def pick_served_default(current: str, advertised: object) -> str:
