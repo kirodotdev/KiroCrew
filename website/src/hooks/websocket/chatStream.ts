@@ -96,8 +96,9 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
             body: i18nT('hooks.useWebSocket.approval_waiting', { name: data.content || i18nT('hooks.useWebSocket.unknown') }),
             silent: true,
             tag: `kirocrew-approval:${data.slot}:${requestId}`,
-            // The click opens the session waiting on the prompt.
-            data: { slot: data.slot },
+            // The click opens the session that decides the prompt: a crew member's
+            // approval is decided on its conductor's card.
+            data: { slot: crewWorkerRoot(data.slot) || data.slot },
           })
         }
       }

@@ -55,20 +55,22 @@ export function emitNotificationClick(target: NotificationClickTarget): void {
 
 /**
  * The navigation a banner click asks for, or null when it asks for none. A
- * session opens on the chat page. A note with only a deep link goes to that
- * path (query split off, as a `NavIntent` carries it); "/" is the stamp of a
- * note with no link, so a click on it leaves the page where it is, as the
- * service worker does. `safeLink` is the dashboard-internal path check.
+ * note's own deep link goes first (query split off, as a `NavIntent` carries
+ * it), as the service worker does for a cold open. A note with a session and no
+ * link opens that session on the chat page. "/" is the stamp of a note with no
+ * link, so a click on it leaves the page where it is. `safeLink` is the
+ * dashboard-internal path check.
  */
 export function bannerClickIntent(
   { slot, url }: NotificationClickTarget,
   safeLink: (url: string | undefined) => string | null,
 ): { path: string; search?: string; slotKey?: string } | null {
-  if (slot) return { path: '/chat', slotKey: slot }
   const link = safeLink(url)
-  if (!link || link === '/') return null
-  const query = link.indexOf('?')
-  return query === -1 ? { path: link } : { path: link.slice(0, query), search: link.slice(query) }
+  if (link && link !== '/') {
+    const query = link.indexOf('?')
+    return query === -1 ? { path: link } : { path: link.slice(0, query), search: link.slice(query) }
+  }
+  return slot ? { path: '/chat', slotKey: slot } : null
 }
 
 /**

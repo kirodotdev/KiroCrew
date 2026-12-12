@@ -85,6 +85,13 @@ describe('bannerClickIntent', () => {
     })
   })
 
+  it("keeps a note's own deep link when it also names a session", () => {
+    expect(bannerClickIntent({ slot: 'chat-1-2', url: '/members?member=m1' }, safeInternalUrl)).toEqual({
+      path: '/members',
+      search: '?member=m1',
+    })
+  })
+
   it('follows a dashboard deep link, with its query split off', () => {
     expect(bannerClickIntent({ url: '/notifications' }, safeInternalUrl)).toEqual({ path: '/notifications' })
     expect(bannerClickIntent({ url: '/chat?sid=chat-1-2' }, safeInternalUrl)).toEqual({
