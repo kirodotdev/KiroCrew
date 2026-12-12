@@ -41,6 +41,11 @@ from aiohttp import web
 from kiro_crew.dashboard.chat_utils import USAGE_LIMIT_KIND
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.slot_ownership import slot_not_found
+from kiro_crew.dashboard.system_notices import (
+    SESSION_RELOAD_KIND,
+    SESSION_SWITCH_KIND,
+    is_system_notice,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -126,12 +131,21 @@ def _instant(raw: object) -> float | None:
     return moment.timestamp() if moment.tzinfo is not None else None
 
 
+#: System notice kinds that follow a person's own change to the chat, so they
+#: still end the wait. Every other system notice (``system_notices.is_system_notice``:
+#: compaction and the watchdog's recycle and hold notices, which the gateway also
+#: appends to an idle chat with no turn, or a Task Runner notice) is walked past.
+_PERSON_CHANGE_KINDS = frozenset({SESSION_SWITCH_KIND, SESSION_RELOAD_KIND})
+
+
 def limit_reset_of(messages: list[dict]) -> float | None:
     """When the limit the chat ends on resets (epoch seconds), else ``None``.
 
     Walks back to the newest ``error`` row. It counts only when it is a usage-limit
     row naming a readable ``reset_at``; a user or assistant row with content first
-    means the chat moved on.
+    means the chat moved on. A system notice is not a turn and is walked past,
+    except a session switch or reload row (``_PERSON_CHANGE_KINDS``), which follows
+    a person's own change to the chat and still ends the wait.
     """
     for m in reversed(messages):
         role = m.get("role")
@@ -139,6 +153,8 @@ def limit_reset_of(messages: list[dict]) -> float | None:
         meta: dict[str, Any] = raw if isinstance(raw, dict) else {}
         if role == "error":
             return _instant(meta.get("reset_at")) if meta.get("kind") == USAGE_LIMIT_KIND else None
+        if is_system_notice(role, meta) and meta.get("kind") not in _PERSON_CHANGE_KINDS:
+            continue
         if role in ("user", "assistant") and m.get("content"):
             return None
     return None
