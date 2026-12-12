@@ -477,12 +477,14 @@ def result_summary(
 
     *failed_step* is the apply step a ``partial`` card stopped at, when known.
     *context* is the preview's read-only facts, for a kind whose outcome names
-    something the gateway resolved (a theme's slug and level).
+    something the gateway resolved (a theme's installed slug and level).
     """
     if kind == KIND_THEME_INSTALL:
         ctx = context or {}
         theme_name = str(ctx.get("name") or "theme")
-        slug = str(ctx.get("slug") or "")
+        # The slug the pack installs under. A legacy ``themes/custom`` pack keeps
+        # that destination, which is not the source snapshot's own ``slug``.
+        slug = str(ctx.get("destination_slug") or ctx.get("slug") or "")
         level = ctx.get("level")
         detail = ", ".join(
             part for part in (slug, f"L{level}" if isinstance(level, int) else "") if part

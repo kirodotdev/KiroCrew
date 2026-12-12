@@ -321,9 +321,15 @@ field (`_screen_local_path`, then `is_sensitive_canonical_path`).
   resolver the install uses applies legacy `themes/custom` continuity before the card is
   built. Under every possible destination's install lock, the preview records the resolved
   destination and its current tree digest (or an explicit `absent` marker), then shows the
-  pack name and slug, source, level, variable counts, size, whether it replaces that
-  destination (with a short file diff), and the chat slot's selected theme. Nothing is
-  written to the themes directory.
+  pack name and the slug it installs under, source, level, variable counts, size, whether
+  it replaces that destination (with a short file diff), and the chat slot's selected
+  theme. Nothing is written to the themes directory.
+- **The card names the installed slug**: the preview's Theme row, the card's result line
+  and the outcome the proposing agent reads all name the context's `destination_slug`
+  (falling back to `slug` in a context that has none). The two differ for a legacy pack
+  kept at `themes/custom`: its source `slug` is the hashed `custom-<hash>`, which no
+  installed theme carries, while the pack is installed as `custom` and selected as
+  `custom-custom`. The context's `slug` is read only to verify the source snapshot.
 - **Apply**: the owner's press sends the plan's one step, `POST /api/themes/install`, with
   the card headers. `change_card_middleware` requires the dashboard owner and an exact
   match to the previewed body, then the real handler runs, including the

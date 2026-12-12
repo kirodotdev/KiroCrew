@@ -987,7 +987,7 @@ def build_preview(
         out["apply"] = [_toggle_step(p, p["enabled"])]
     elif kind == KIND_THEME_INSTALL:
         name = str(context.get("name") or "theme")
-        slug = str(context.get("slug") or "")
+        slug = str(context.get("destination_slug") or context.get("slug") or "")
         raw_level = context.get("level")
         level: int = raw_level if isinstance(raw_level, int) else 0
         raw_vars = context.get("variables")

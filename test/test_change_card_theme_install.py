@@ -744,6 +744,39 @@ def test_legacy_destination_changed_after_preview_is_refused(tmp_path, monkeypat
     assert _tree(themes / "custom") == destination_before_press
 
 
+def test_legacy_reinstall_card_names_the_slug_it_installed_under(tmp_path, monkeypatch):
+    source = _legacy_pack(tmp_path / "source", accent="#00aa00")
+    state = _State()
+
+    async def go(c):
+        _legacy_pack(tmp_path / "themes" / "custom")
+        r = await _propose(c, {"source": {"type": "local", "path": str(source)}})
+        assert r.status == 200, await r.text()
+        card = await r.json()
+        rows = {row["label"]: row for row in card["changes"]}
+        assert rows["Theme"]["after"] == "主题 (custom)"
+
+        r = await c.post(
+            card["plan"]["apply"][0]["path"],
+            json=card["plan"]["apply"][0]["body"],
+            headers=_step(card),
+        )
+        assert r.status == 200, await r.text()
+        assert (await r.json())["slug"] == "custom"
+
+        store = state._change_card_store
+        stored = store.get(card["id"])
+        # The source snapshot's own slug is hashed, and no theme is installed under it.
+        source_slug = stored["context"]["slug"]
+        assert source_slug.startswith("custom-")
+        assert not (tmp_path / "themes" / source_slug).exists()
+        assert stored["result"]["summary"] == "Done: installed theme “主题” (custom, L0)"
+        heard = store.take_unreported(stored["slot_key"])
+        assert [h["summary"] for h in heard] == ["Done: installed theme “主题” (custom, L0)"]
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
 def test_a_new_preview_binds_the_press_to_the_changed_pack(tmp_path, monkeypatch):
     src = _make_theme(tmp_path / "src", name="Card Pack")
     state = _State()
