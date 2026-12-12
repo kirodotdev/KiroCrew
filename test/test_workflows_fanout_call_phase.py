@@ -98,6 +98,12 @@ def _calls(events) -> list[tuple[str, str, int]]:
     ]
 
 
+def _calls_by_label(events) -> list[tuple[str, str, int]]:
+    # A service run's guard ends on a worker thread, so the calls of one
+    # fan-out may start in any order: compare them by label.
+    return sorted(_calls(events))
+
+
 async def _run_runner(source: str, model: _Model, guard: Guard):
     runner = WorkflowRunner(agent_fn=model, execution_guard=guard)
     return await runner.run(source, run_id="p", now=NOW)
@@ -114,12 +120,12 @@ async def _run_service(monkeypatch, source: str, model: _Model):
 
 async def test_a_service_run_files_each_fan_out_call_under_its_branch_phase(monkeypatch) -> None:
     events = await _run_service(monkeypatch, PARALLEL_SRC, _Model())
-    assert _calls(events) == EXPECTED
+    assert _calls_by_label(events) == EXPECTED
 
 
 async def test_a_service_run_files_each_pipeline_stage_call_under_its_phase(monkeypatch) -> None:
     events = await _run_service(monkeypatch, PIPELINE_SRC, _Model())
-    assert _calls(events) == EXPECTED
+    assert _calls_by_label(events) == EXPECTED
 
 
 async def test_a_runner_guard_that_yields_once_files_each_call_under_its_phase() -> None:
