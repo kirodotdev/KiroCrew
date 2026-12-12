@@ -628,7 +628,7 @@ class TestClientLifetimeIsGenerationStamped:
         """
         import ctypes
 
-        monkeypatch.setattr(ffi, "release", lambda ptr: None)
+        monkeypatch.setattr(ffi, "vcall", lambda *_: lambda *a: ffi.S_OK)  # no vtables here
         monkeypatch.setattr(ffi, "_ensure_apartment", lambda: None)
         stale = ctypes.c_void_p(0x1234)
         monkeypatch.setattr(ffi._thread_state, "automation", stale, raising=False)
@@ -720,6 +720,7 @@ class TestClientLifetimeIsGenerationStamped:
     def test_a_rebuilt_client_is_held_too(self, monkeypatch) -> None:
         """A client built for the call carries the cache's reference and the call's."""
         refs = self._counted(monkeypatch)
+        monkeypatch.setattr(ffi, "vcall", lambda *_: lambda *a: ffi.S_OK)  # no vtables here
         monkeypatch.setattr(ffi._thread_state, "automation", None, raising=False)
         monkeypatch.setattr(ffi._thread_state, "automation_generation", -1, raising=False)
         monkeypatch.setattr(ffi, "_clients", [])

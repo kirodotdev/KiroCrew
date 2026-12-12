@@ -58,6 +58,13 @@ fact produces every asymmetry below:
   between the walk the model was shown and the write, and this module is reachable
   without the dispatch chokepoint (``kirocrew computer call`` is a debug harness).
   See ``snapshot_windows.addressed``'s ``for_write``.
+* **A window that does not answer is refused before anything is sent, and an action
+  that does not answer is reported as unconfirmed.** Every lookup runs inside
+  ``snapshot_windows``'s responsiveness checks, so a stuck window is refused as not
+  responding with nothing sent. A pattern call that returns ``UIA_E_TIMEOUT`` (the
+  client's transaction timeout) may have landed, so it ends the ladder with an ok
+  result whose Effect reports ``timed_out``, and the model checks the refreshed state
+  before repeating it.
 * **``perform_action`` takes a CLOSED vocabulary.** The obvious implementation —
   forward the caller's action name to ``LegacyIAccessiblePattern`` — would be an
   un-gated write path, because that interface also exposes ``SetValue`` and sits on
@@ -91,6 +98,7 @@ from kiro_crew.computer_use import (
     capture_windows,
     cursor_motion,
     disabled_windows,
+    effect,
     keymap,
     launch_windows,
     point_click_windows,
@@ -280,7 +288,7 @@ _ERR_FOCUS_FAILED = (
 )
 _ERR_UNKNOWN_ACTION = "unknown action {action!r} for element {index}. Supported: {supported}"
 _ERR_ELEMENT_GONE = (
-    "element {index} is no longer in {app}'s tree. Call computer_get_state to " "re-read it"
+    "element {index} is no longer in {app}'s tree. Call computer_get_state to re-read it"
 )
 _ERR_UNKNOWN_DIRECTION = "unknown scroll direction {direction!r}. Supported: {supported}"
 
@@ -312,7 +320,7 @@ _REFUSE_NO_INPUT_DESKTOP = (
 #: ``type_text``'s alternative: ``computer_set_value`` was measured still writing a field
 #: while the session was locked.
 _SET_VALUE_STILL_WRITES = (
-    ". Until then, computer_set_value can still write the field, because it sends no " "keystrokes"
+    ". Until then, computer_set_value can still write the field, because it sends no keystrokes"
 )
 #: A focus refusal past the check, once Windows has stopped taking input for this
 #: session: the session is the cause, not the element. Whether focus moved is the
@@ -531,7 +539,9 @@ class WindowsBackend(ComputerUseBackend):
         The point must be this window's first (``hwnd_owns_point``, in the DPI scope the
         hit test reads it in): another window on top refuses, with the text
         :func:`_point_refusal` picks. Then :func:`point_hit_windows.hit` climbs to the
-        nearest point-click control. Guarded, so a native fault is a refusal.
+        nearest point-click control, inside the checks a walk runs first, so a window
+        that does not answer is refused as not responding. Guarded, so a native fault is
+        a refusal.
         """
         found: list[PointHit] = []
 
@@ -714,6 +724,10 @@ class WindowsBackend(ComputerUseBackend):
         *failure*, when given, names a failed HRESULT: the text it returns is the
         refusal, and ``None`` keeps the generic one. *done*, when given, is the result
         on ``S_OK``, in place of the one naming *verb*.
+
+        ``UIA_E_TIMEOUT`` is the one failed HRESULT that is not a refusal: the call
+        got no answer before the client's timeout and may have landed, so the result
+        is ok and its Effect says so (``effect.TIMED_OUT``), *done* included.
         """
 
         def guarded() -> DriverResult:
@@ -737,7 +751,7 @@ class WindowsBackend(ComputerUseBackend):
                     ok=False,
                     text=absent.format(index=rec.index, app=app.bundle_id or app.name),
                 )
-            if hr != windows_ffi.S_OK:
+            if hr not in (windows_ffi.S_OK, windows_ffi.UIA_E_TIMEOUT):
                 answered = disabled_windows.refusal(app, rec, won[0] if won else action, hr)
                 if answered is not None:
                     return answered
@@ -753,13 +767,13 @@ class WindowsBackend(ComputerUseBackend):
                         hr=hr & 0xFFFFFFFF,
                     ),
                 )
+            fact = effect.TIMED_OUT if hr == windows_ffi.UIA_E_TIMEOUT else None
             if done is not None:
-                return done
+                return done if fact is None else replace(done, effect=fact)
+            text = f"{verb} element {rec.index}"
             if won:
-                return DriverResult(
-                    ok=True, text=f"{verb} element {rec.index} via {won[0]}", app=app
-                )
-            return DriverResult(ok=True, text=f"{verb} element {rec.index}", app=app)
+                text += f" via {won[0]}"
+            return DriverResult(ok=True, text=text, app=app, effect=fact)
 
         return _guarded(verb, guarded)
 
@@ -1060,7 +1074,9 @@ class WindowsBackend(ComputerUseBackend):
         request or one the provider failed, and ``None`` for a request it accepted on
         an element that does not hold focus afterwards. That focus may have gone to a
         child or a dialog of the app, and Windows keyboard focus is the operator's, so
-        the refusal says it may have moved rather than nothing.
+        the refusal says it may have moved rather than nothing. A request that got no
+        answer before the client's timeout (``UIA_E_TIMEOUT``) reports ``None`` for
+        the same reason: the provider may have moved focus before it stopped answering.
         """
         if windows_desktop.input_desktop_reachable() is False:
             reason = windows_desktop.INPUT_DESKTOP_REASON
@@ -1076,7 +1092,9 @@ class WindowsBackend(ComputerUseBackend):
                 failed = _ERR_FOCUS_FAILED.format(
                     index=rec.index, app=app.bundle_id or app.name, hr=hr & 0xFFFFFFFF
                 )
-                return _unless_input_lost(failed), False
+                return _unless_input_lost(failed), (
+                    None if hr == windows_ffi.UIA_E_TIMEOUT else False
+                )
             # ``S_OK`` means the REQUEST was accepted, not that focus moved. A provider
             # may redirect it (a container handing focus to a child, a dialog pulling it
             # back) and still answer success — measured on a real window whose focus
@@ -1202,7 +1220,9 @@ class WindowsBackend(ComputerUseBackend):
         generic refusals are the other pattern verbs'. ``for_write`` asks for the live
         secure re-read, because this is the verb that writes a value and the field may
         have started masking since the model saw it. ``E_ACCESSDENIED`` is the field
-        saying it is read-only, its own refusal because the next move differs.
+        saying it is read-only, its own refusal because the next move differs. A
+        ``SetValue`` that returns ``UIA_E_TIMEOUT`` may have landed, so it reports ok with
+        the timed-out Effect.
         """
 
         def read_only(hr: int) -> "str | None":

@@ -24,10 +24,10 @@ Internalise these before your first call:
   refusal is a real configuration answer, not a transient error — relay it and
   stop; do not retry.
 - **Snapshot, act on one element, read the refreshed tree.** Every action returns
-  the tree as it is AFTER the action; that tree, not the action's own wording, is
-  your evidence. When a result says the driver "could not confirm" the effect, look
-  for the change before repeating: a second click can toggle a setting back or
-  submit twice.
+  the tree as it is AFTER the action, and one `Effect:` line right before it says
+  what the action did; see [What the Effect line means](#what-the-effect-line-means).
+  Unless it says `confirmed`, look for the change in the tree before repeating: a
+  second click can toggle a setting back or submit twice.
 - **Background first.** Actions are delivered without raising the window or moving
   the user's pointer. On the open-source driver that is the only delivery: when the
   desktop cannot do it, the refusal says so and names `element_index` for a
@@ -47,15 +47,7 @@ chose it).
 The tools, element indexes and refusals are the same with either. What
 differs:
 
-- **Windows, own driver**: no per-process input, so a keystroke takes the user's
-  keyboard focus; relay it. An `auto` left click at a point presses a control by
-  element, as `click_method` describes, or is refused; check the control the result
-  names. Only `global` moves their real cursor.
-- **Open-source driver** (Linux, Windows; not offered on macOS yet): `sky_click`
-  and `app_post` do not exist here; coordinate clicks and drags run in the
-  background, and `global` is refused for both, because it would send the input to
-  whatever window is on top at that point. A field whose password status cannot be proven
-  is treated as a password field (`<secure>`): you cannot type into it.
+- **Windows, or the open-source driver**: read `references/drivers.md` before acting.
 - **Linux**: read `references/linux.md` before acting.
 
 ## The loop
@@ -154,8 +146,8 @@ that it exists.
 
 | Tool | Use it for |
 |---|---|
-| `computer_click(app, element_index)` | press a button, checkbox, menu item, link, row |
-| `computer_type_text(app, element_index, text)` | type text into that element. `element_index` is **required** — see the note below |
+| `computer_click(app, element_index)` | press a button, checkbox, menu item or link; select a row (`click_count: 2` opens it) |
+| `computer_type_text(app, element_index, text)` | type text into that element. `element_index` is **required** (see the note below). A newline is the character U+000A, which each app handles its own way; for Enter, use `computer_press_key` with `"return"` |
 | `computer_set_value(app, element_index, value)` | replace a field's whole contents in one step |
 | `computer_press_key(app, element_index, key)` | a key or chord — `"return"`, `"tab"`, `"escape"`, `"cmd+s"`, `"cmd+shift+a"`. Paste (`cmd+v`) is allowed, but you cannot see the clipboard — when you know the text, prefer `computer_type_text` with the literal text |
 | `computer_scroll(app, element_index, direction, pages?)` | scroll a scrollable area (`up`/`down`/`left`/`right`) |
@@ -347,6 +339,13 @@ became disabled.
 
 The two most common failures in desktop automation: reporting success on a silently
 dropped action, and retrying an action that already worked.
+
+### What the Effect line means
+
+Every action that worked returns one `Effect:` line, right before
+`Refreshed state:`. A launch and a refusal have none. It says what the element read
+back, never more. Find the line in `references/effect-line.md` (next to this file)
+before you act on it.
 
 ## Prefer the outline; read the screenshot only if you must
 
