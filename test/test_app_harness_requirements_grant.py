@@ -161,3 +161,34 @@ def test_an_unreadable_grant_approves_nothing(monkeypatch: pytest.MonkeyPatch) -
 
     monkeypatch.setattr(manager, "is_app_enabled", _boom)
     assert harness_requirements.approved_requirements(APP) == frozenset()
+
+
+@pytest.mark.usefixtures("home")
+def test_the_waiting_signal_and_the_app_page_approval_agree(tmp_path: Path) -> None:
+    """What the bell note, ``permissionsWaiting`` and the CLI column read as waiting is
+    exactly what the app's page stages and its approval sends, and that approval ends it."""
+    from kiro_crew.apps import permissions_waiting_note as waiting
+
+    _install(tmp_path, REQ)
+    row = get_app(APP)["harnessRequirementsGrant"]
+    assert waiting.waiting_permissions(APP) == {"harnessRequirements": REQ}
+    assert waiting.has_permissions_waiting(APP) is True
+    # The page sends back the staged entries it shows (``AppDetailPage`` approve).
+    assert enable_app(APP, grants_consent={"harnessRequirements": row["staged"]}).ok
+    assert waiting.waiting_permissions(APP) == {}
+    assert waiting.has_permissions_waiting(APP) is False
+    assert get_app(APP)["harnessRequirementsGrant"] == {"approved": REQ, "staged": []}
+
+
+@pytest.mark.usefixtures("home")
+def test_an_update_that_adds_it_waits_on_the_page_that_stages_it(tmp_path: Path) -> None:
+    from kiro_crew.apps import permissions_waiting_note as waiting
+
+    _install(tmp_path, None)
+    assert enable_app(APP, grants_consent={}).ok
+    assert waiting.waiting_permissions(APP) == {}
+    assert update_app(_source(tmp_path, REQ, "1.1.0")).ok
+    assert waiting.waiting_permissions(APP) == {
+        "harnessRequirements": get_app(APP)["harnessRequirementsGrant"]["staged"]
+    }
+    assert waiting.waiting_permissions(APP) == {"harnessRequirements": REQ}

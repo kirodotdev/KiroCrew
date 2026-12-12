@@ -927,6 +927,21 @@ describe('AppDetailPage — uncovered surfaces', () => {
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ composerActions: ['summarize:insert'] })))
   })
 
+  it('lists held harness requirements with the install-screen sentence and approves them on click', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], harnessRequirements: ['tools_allowlist'] } },
+      approvedGrants: { api: [], events: [] },
+      harnessRequirementsGrant: { approved: [], staged: ['tools_allowlist'] },
+    }))
+    renderDetail()
+    await loaded()
+    const staged = await screen.findByTestId('staged-harness-requirements')
+    expect(staged.parentElement!.textContent).toContain('This app may ask that its background agents run only where they are held to their tool list. Such a run may use a harness other than your default.')
+    expect(within(staged).getByText('tools_allowlist')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve these permissions' }))
+    await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ harnessRequirements: ['tools_allowlist'] })))
+  })
+
   it('lists a held-back worker auto-approve grant and approves its one entry', async () => {
     getApp.mockResolvedValue(installedApp({
       manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], workerAutoApprove: true } },
