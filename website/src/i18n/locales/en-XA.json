@@ -8135,7 +8135,8 @@
     "frameLinkBridge": {
       "openHost": "[Øþèñ {{host}} ········]",
       "openChat": "[Øþèñ çĥàţ ··············]",
-      "openPage": "[Øþèñ þàğè ··············]"
+      "openPage": "[Øþèñ þàğè ··············]",
+      "openNamedPage": "[Øþèñ {{page}} ········]"
     },
     "useArtifactFolders": {
       "move_refused": "[Ţĥè àŕţìƒàçţ ẁàş ñøţ ɱøṽèð. ···················]"

@@ -8566,7 +8566,8 @@
     "frameLinkBridge": {
       "openHost": "{{host}} खोलो",
       "openChat": "चैट खोलो",
-      "openPage": "पेज खोलो"
+      "openPage": "पेज खोलो",
+      "openNamedPage": "{{page}} खोलो"
     },
     "useArtifactFolders": {
       "move_refused": "आर्टिफ़ैक्ट नहीं ले जाया जा सका।"
