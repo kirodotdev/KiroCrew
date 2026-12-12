@@ -1189,6 +1189,40 @@ describe('McpTab badge hints are keyboard/AT-reachable (#8359)', () => {
   })
 })
 
+describe('McpTab failed-probe row', () => {
+  it('shows the error text and the last tool list together', async () => {
+    mockApi.mcpServers.mockResolvedValue([
+      { ...server('local-http'), status: 'error', error: 'Cannot connect to host', tools: ['a', 'b', 'c'], probeFailures: 3, probeFailing: true },
+    ])
+    renderTab()
+    const row = (await screen.findByText('local-http', { selector: 'code' })).closest('tr')!
+    expect(within(row).getByTestId('mcp-probe-error')).toHaveTextContent('Cannot connect to host')
+    const toggle = within(row).getByRole('button', { name: /3 tools/ })
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it.each([[['a']], [[]]])('shows a timeout with tools %j', async (tools: string[]) => {
+    mockApi.mcpServers.mockResolvedValue([
+      { ...server('slow'), status: 'error', error: 'timeout', tools, probeFailures: 3, probeFailing: true },
+    ])
+    renderTab()
+    const row = (await screen.findByText('slow', { selector: 'code' })).closest('tr')!
+    expect(within(row).getByTestId('mcp-probe-error')).toHaveTextContent('timeout')
+    expect(within(row).queryAllByRole('button', { name: /^1 tool\b/ })).toHaveLength(tools.length)
+  })
+
+  it('shows a skipped row its last failure and its tools together', async () => {
+    mockApi.mcpServers.mockResolvedValue([
+      { ...server('held'), status: 'outdated', error: '', tools: ['a', 'b'], probeFailures: 3, probeFailing: true, lastError: 'Connect call failed', lastFailedAt: 1 },
+    ])
+    renderTab()
+    const row = (await screen.findByText('held', { selector: 'code' })).closest('tr')!
+    expect(within(row).getByTestId('mcp-last-failure-error')).toHaveTextContent('Connect call failed')
+    expect(within(row).getByRole('button', { name: /2 tools/ })).toBeInTheDocument()
+  })
+})
+
 /**
  * #13076: the Kiro Crew badge IS the per-server enable/disable for Kiro Crew
  * sessions, but a coloured word did not read as a control. Every scope badge
