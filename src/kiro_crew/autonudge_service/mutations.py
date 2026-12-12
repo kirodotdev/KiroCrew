@@ -1340,10 +1340,11 @@ def _revoke_self_arm(loop_id: str) -> None:
     revocation failure is logged inside ``forget_self_arm`` and never
     breaks the removal.
     """
-    from kiro_crew import autonudge_provider_trust, autonudge_selfarm
+    from kiro_crew import autonudge_perpetual, autonudge_provider_trust, autonudge_selfarm
 
     def _forget_all_trust() -> None:
         autonudge_selfarm.forget_self_arm(loop_id)
+        autonudge_perpetual.forget_grant(loop_id)
         autonudge_provider_trust.forget_monitor_owner_credentials(loop_id)
 
     try:
