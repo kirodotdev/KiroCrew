@@ -105,6 +105,18 @@ class TestUserSafeFailureReason:
         exc = AcpError("   \n ", transient=False, user_worded=True)
         assert _user_safe_failure_reason(exc) is None
 
+    def test_host_sandbox_refusal_names_the_hosts_fix(self) -> None:
+        from kiro_crew.dashboard.host_sandbox_refusal import CHANNEL_APPARMOR_TEXT
+        from kiro_crew.sandbox import REMEDY_APPARMOR_USERNS, SandboxUnavailableError
+
+        exc = SandboxUnavailableError(
+            "Sandbox backend unavailable. Probe detail: errno 1 (EPERM).",
+            kind="no_backend",
+            detail="unshare failed",
+            remedy=REMEDY_APPARMOR_USERNS,
+        )
+        assert _user_safe_failure_reason(exc) == f"⚠️ {CHANNEL_APPARMOR_TEXT}"
+
 
 class TestContextThresholdNotices:
     def test_soft_threshold_nudges(self) -> None:
