@@ -179,7 +179,7 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "_arm_from_deadline": ("method", "5302b33936a0"),
     "_arm_timer": ("method", "e290ef84f151"),
     "_begin_maintenance_quiesce": ("method", "f7956b1e6531"),
-    "_cancel_timer": ("method", "bbb2f1624984"),
+    "_cancel_timer": ("method", "6e9a6a7e05ba"),
     "_compact_quarantine_sidecar": ("method", "35d06f40fb45"),
     "_compact_quarantine_sidecar_locked": ("method", "35d06f40fb45"),
     "_commit_judge_pr_seen": ("method+async", "441c236a15de"),

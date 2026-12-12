@@ -487,15 +487,20 @@ def cause_token(status: str | None, reason: str | None) -> str:
 
 
 def previous_report(events: list[Any], index: int) -> Any:
-    """The newest WORKER report before ``events[index]``, or ``None``.
+    """The newest report before ``events[index]`` since the item's last ``bind``, or ``None``.
 
     The conductor's own writes (``decision``, ``verdict``, ``ask``) are skipped: they
     are things the conductor already knows, so a worker saying the same wait on
-    either side of one has still said nothing new.
+    either side of one has still said nothing new. A ``bind`` ends the search: it
+    starts a new worker's run (a bind needs a released item), and that worker's first
+    wait is news even when the worker before it said the same.
     """
     for prior in reversed(events[:index]):
-        if (getattr(prior, "kind", "") or "").strip() in WORKER_EVENT_KINDS:
+        kind = (getattr(prior, "kind", "") or "").strip()
+        if kind in WORKER_EVENT_KINDS:
             return prior
+        if kind == "bind":
+            return None
     return None
 
 

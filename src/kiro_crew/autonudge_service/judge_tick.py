@@ -308,6 +308,12 @@ async def _judge_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> bool 
                 loop.id,
                 floor,
             )
+            # The notice is the one line that tells a reader why a turn did or did not
+            # go out, and this tick says quiet AND delivers: name the reason.
+            notice_text = (
+                f"{notice_text} \u00b7 delivering anyway: {floor} quiet verdicts in a row "
+                "reached the quiet-streak floor"
+            )
         else:
             self._record_judge_verdict(
                 loop, verdict, screened_items, row_id, suppressed=True, answered=answered
@@ -324,6 +330,10 @@ async def _judge_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> bool 
                 # that spent its turn. Withdrawing the claim returns the row to the
                 # undecided state, where the fire path's own stamp confirms it.
                 self._withdraw_judge_suppression(loop)
+                notice_text = (
+                    f"{notice_text} \u00b7 delivering anyway: this quiet verdict could not "
+                    "be saved"
+                )
             else:
                 logger.debug("AutoNudge: loop %s judge quiet (%s)", loop.id, verdict.body)
                 answer = True

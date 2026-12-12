@@ -1222,6 +1222,10 @@ async def _update_unserialized(
                 # Same restore for the floor claim.
                 self._pending_floor_tick.add(loop.id)
             raise
+        if not loop.active:
+            # A deactivation owes nothing, even when a person's message already
+            # retired the timer: a revive starts a fresh countdown.
+            self._boot_replays.discard(loop_id)
         # Re-arm the timer with the new settings — but NEVER while its
         # callback is mid-fire. Cancelling a firing timer cancels the
         # in-flight turn itself (channel loops run the turn inline in
@@ -1239,7 +1243,7 @@ async def _update_unserialized(
             )
         else:
             # New settings replace the timer, not the cycle; only a pause drops an owed wake.
-            self._cancel_timer(loop_id, drop_claims=not loop.active)
+            self._cancel_timer(loop_id, drop_claims=not loop.active, owe_push=loop.active)
             # Arm only when a schedule exists (deadline set) or this update
             # REVIVED the loop (fresh full countdown for a paused loop —
             # nothing else will arm it). An active loop with a cleared
