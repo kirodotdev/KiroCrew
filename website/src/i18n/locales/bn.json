@@ -4907,7 +4907,13 @@
         "auto_approve_expired_unattended_policy_body": "এটি অপ্রত্যাশিত মনে হলে তোমার অ্যাডমিনিস্ট্রেটরের সাথে যোগাযোগ করো: সংগঠনের নীতি স্বয়ংক্রিয় অনুমোদন বন্ধ রাখে। চলমান মনিটর লুপ: {{loops}}; যে চক্র স্বয়ংক্রিয় অনুমোদনের ওপর নির্ভর করত, সেটি এখন টুলের অনুমোদনের অপেক্ষা করছে। যে সেশনকে নিজস্ব ট্রাস্ট দেওয়া হয়েছে, তার ওপর প্রভাব পড়ে না।",
         "resource_wake_budget_paused_title": "একটি রিসোর্স সাবস্ক্রিপশন বিরতিতে আছে",
         "overnight_update_not_installed_title": "{{productName}} {{version}} রাতে ইনস্টল হয়নি",
-        "overnight_update_not_installed_body": "রাতে পুনরায় চালু হওয়ার পরেও আগের সংস্করণই চলছে। {{productName}} নিজে পুনরায় চালু করো, অথবা সেটিংস › সম্পর্কে থেকে আপডেট করো।"
+        "overnight_update_not_installed_body": "রাতে পুনরায় চালু হওয়ার পরেও আগের সংস্করণই চলছে। {{productName}} নিজে পুনরায় চালু করো, অথবা সেটিংস › সম্পর্কে থেকে আপডেট করো।",
+        "slack_reply_not_delivered_title": "উত্তর Slack-এ পৌঁছায়নি",
+        "slack_reply_not_delivered_body": "সেটিংস থেকে Slack আবার সংযোগ করো। উত্তরটি ড্যাশবোর্ডে আছে।",
+        "slack_approval_not_posted_title": "অনুমোদনের অনুরোধ Slack-এ পোস্ট হয়নি",
+        "slack_approval_not_posted_body": "ড্যাশবোর্ডে এর উত্তর দাও, তারপর সেটিংস থেকে Slack আবার সংযোগ করো।",
+        "slack_thread_not_tidied_title": "Slack থ্রেড গোছানো হয়নি",
+        "slack_thread_not_tidied_body": "সেটিংস থেকে Slack আবার সংযোগ করো। এই টার্নের অগ্রগতির লাইনটি এখনও Slack থ্রেডে রয়ে গেছে।"
       },
       "notificationBanner": {
         "dismiss_notification": "বিজ্ঞপ্তি সরাও",
