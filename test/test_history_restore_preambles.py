@@ -280,9 +280,11 @@ class TestCancelledTurnPreambleSteer:
         )
 
     def test_a_window_that_lost_the_opener_still_names_the_newest_steer(self, tmp_path):
+        from kiro_crew.context import _CANCELLED_TURN_MAX_ROWS
+
         log = ConversationLog(base_dir=tmp_path)
         log.append("sess1", "user", "please refactor the parser")
-        for n in range(20):
+        for n in range(_CANCELLED_TURN_MAX_ROWS):
             log.append("sess1", "tool", f"step {n}")
         self._steer(log, "keep the public API stable")
         log.append("sess1", "assistant", "Switching to a wrapper")
