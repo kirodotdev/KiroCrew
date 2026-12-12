@@ -11,6 +11,11 @@ const carriesFileTypes = (event: DragEvent) => event.dataTransfer?.types?.includ
  * between, Blink and WebKit dispatch the drop to that detached element without
  * a new hit test, and its event path no longer reaches document. A listener on
  * the element itself still hears it.
+ *
+ * The dragenter is cancelled too. When a drag update moves onto a new element,
+ * Blink dispatches only the dragenter and holds the dragover for the next
+ * update, so a drop right after that crossing is a DOM drop only when the
+ * dragenter was cancelled. Otherwise the browser opens the file.
  */
 export function usePreventFileDropNavigation(): void {
   useEffect(() => {
@@ -31,11 +36,13 @@ export function usePreventFileDropNavigation(): void {
     // Capture phase: drop targets stop the dragenter's propagation.
     const onDragEnter = (event: DragEvent) => watchLastEnter(event.target)
     document.addEventListener('dragenter', onDragEnter, true)
+    document.addEventListener('dragenter', preventNav)
     document.addEventListener('dragover', preventNav)
     document.addEventListener('drop', preventNav)
     return () => {
       watchLastEnter(null)
       document.removeEventListener('dragenter', onDragEnter, true)
+      document.removeEventListener('dragenter', preventNav)
       document.removeEventListener('dragover', preventNav)
       document.removeEventListener('drop', preventNav)
     }
