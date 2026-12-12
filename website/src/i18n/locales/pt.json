@@ -7719,6 +7719,8 @@
       "primary_trust_app": "Confiar no app",
       "reason_label": "Motivo de {{name}}",
       "refresh_preview": "Atualizar prévia",
+      "refresh_catalog_and_select": "Atualizar e selecionar",
+      "theme_catalog_refresh_failed": "Pressione Atualizar e selecionar para concluir a escolha do tema instalado.",
       "refusal_card_busy": "Este cartão já está sendo aplicado.",
       "refusal_changed_since_apply": "Isso mudou depois de aplicado, então desfazer foi recusado. Para mudar agora, use a página dele.",
       "refusal_changed_since_preview": "Isso mudou depois que o cartão foi mostrado. Atualize a prévia e confira de novo.",

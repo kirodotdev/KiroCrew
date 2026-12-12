@@ -358,7 +358,12 @@ field (`_screen_local_path`, then `is_sensitive_canonical_path`).
   is not compared.
 - **Selection**: the install never changes the selected theme. With **Select it after
   install** ticked, the browser selects `custom-<slug>` after the install route returns the
-  slug and the catalog refresh succeeds; the gateway has no part in that step.
+  slug and the catalog refresh succeeds. If that refresh fails, the card keeps the applied
+  result open in an `ErrorNotice` and offers **Refresh and select**; that retry refreshes the
+  catalog and selects the returned slug without sending the install step again. Without the
+  option ticked, a failed refresh shows no card error: `loadCustomThemes` invalidates the
+  catalog query, whose own retry policy reloads it, and no requested selection remains
+  unfinished.
 - **Undo**: none. The route keeps no copy of a pack it replaces.
 
 ## HTTP Routes

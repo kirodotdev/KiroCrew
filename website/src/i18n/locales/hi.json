@@ -7584,6 +7584,8 @@
       "primary_trust_app": "ऐप पर भरोसा करो",
       "reason_label": "{{name}} का कारण",
       "refresh_preview": "प्रीव्यू रिफ़्रेश करो",
+      "refresh_catalog_and_select": "रीफ़्रेश करके चुनें",
+      "theme_catalog_refresh_failed": "इंस्टॉल की गई थीम चुनना पूरा करने के लिए रीफ़्रेश करके चुनें दबाएँ।",
       "refusal_card_busy": "यह कार्ड पहले से लागू हो रहा है।",
       "refusal_changed_since_apply": "लागू होने के बाद यह बदल गया, इसलिए वापस लेना मना कर दिया गया। अभी बदलना हो तो इसके अपने पेज से बदलो।",
       "refusal_changed_since_preview": "कार्ड दिखने के बाद यह बदल गया। प्रीव्यू रिफ़्रेश करो और फिर से जाँचो।",

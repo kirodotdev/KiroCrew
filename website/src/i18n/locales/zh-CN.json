@@ -7449,6 +7449,8 @@
       "primary_trust_app": "信任应用",
       "reason_label": "{{name}} 的理由",
       "refresh_preview": "刷新预览",
+      "refresh_catalog_and_select": "刷新并选择",
+      "theme_catalog_refresh_failed": "按“刷新并选择”以完成选择已安装的主题。",
       "refusal_card_busy": "这张卡片正在应用中。",
       "refusal_changed_since_apply": "应用之后这一项又被改过，所以拒绝撤销。现在要改的话，请到它自己的页面去改。",
       "refusal_changed_since_preview": "卡片显示后这一项又变了。请刷新预览，重新确认。",

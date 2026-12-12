@@ -7584,6 +7584,8 @@
       "primary_trust_app": "App vertrauen",
       "reason_label": "Begründung von {{name}}",
       "refresh_preview": "Vorschau aktualisieren",
+      "refresh_catalog_and_select": "Aktualisieren und auswählen",
+      "theme_catalog_refresh_failed": "Drücke „Aktualisieren und auswählen“, um das installierte Theme auszuwählen.",
       "refusal_card_busy": "Diese Karte wird bereits angewendet.",
       "refusal_changed_since_apply": "Das wurde nach dem Anwenden geändert, deshalb wurde das Rückgängigmachen abgelehnt. Um es jetzt zu ändern, nutze seine eigene Seite.",
       "refusal_changed_since_preview": "Das hat sich geändert, nachdem die Karte angezeigt wurde. Aktualisiere die Vorschau und prüfe sie noch einmal.",

@@ -4175,6 +4175,8 @@
       "primary_trust_app": "Trust app",
       "reason_label": "{{name}}'s reason",
       "refresh_preview": "Refresh preview",
+      "refresh_catalog_and_select": "Refresh and select",
+      "theme_catalog_refresh_failed": "Press Refresh and select to finish choosing the installed theme.",
       "refusal_card_busy": "This card is already being applied.",
       "refusal_changed_since_apply": "This changed after it was applied, so undo was refused. To change it now, use its own page.",
       "refusal_changed_since_preview": "This changed after the card was shown. Refresh the preview and check it again.",

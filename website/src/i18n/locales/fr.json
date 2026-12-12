@@ -7719,6 +7719,8 @@
       "primary_trust_app": "Faire confiance à l'application",
       "reason_label": "Raison de {{name}}",
       "refresh_preview": "Actualiser l’aperçu",
+      "refresh_catalog_and_select": "Actualiser et sélectionner",
+      "theme_catalog_refresh_failed": "Appuyez sur Actualiser et sélectionner pour terminer le choix du thème installé.",
       "refusal_card_busy": "Cette carte est déjà en cours d’application.",
       "refusal_changed_since_apply": "Ceci a changé après l’application, donc l’annulation a été refusée. Pour le modifier maintenant, utilise sa propre page.",
       "refusal_changed_since_preview": "Ceci a changé après l’affichage de la carte. Actualise l’aperçu et vérifie-le à nouveau.",

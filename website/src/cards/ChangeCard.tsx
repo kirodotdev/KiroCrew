@@ -38,6 +38,7 @@ import { useOptionalTheme, type ColorTheme } from '../hooks/useTheme'
 const layoutHeight = (node: HTMLElement) => node.offsetHeight
 
 const GOALS_CARD_KINDS = new Set(['crewmate.goal', 'crewmate.key_results', 'crewmate.check_ins'])
+const THEME_CATALOG_REFRESH_FAILED = 'theme_catalog_refresh_failed'
 
 /** How often a waiting card re-reads the clock for its countdown and expiry. */
 export const CLOCK_TICK_MS = 15_000
@@ -97,6 +98,8 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   const lineRef = useRef<HTMLDivElement>(null)
   const [contentRef, contentHeight] = useMeasuredHeight<HTMLDivElement>(layoutHeight)
   const [running, setRunning] = useState<null | 'apply' | 'undo'>(null)
+  const [themeSelectionSlug, setThemeSelectionSlug] = useState<string | null>(null)
+  const [themeSelectionRetrying, setThemeSelectionRetrying] = useState(false)
   const [problem, setProblem] = useState<CardProblem | null>(null)
   // The failure the person closed, for this page view only: every failure reported
   // after it shows again, even one that reads the same.
@@ -163,7 +166,8 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   }, [applyGone])
 
   const fields = userFields(card)
-  const finished = CARD_FINISHED_STATUSES.has(card.status) && card.status !== 'failed' && card.status !== 'expired'
+  const finished = CARD_FINISHED_STATUSES.has(card.status) && card.status !== 'failed'
+    && card.status !== 'expired' && themeSelectionSlug === null
   const expired = isCardExpired(card, now)
   // A step the gateway is still running, for this view or another (a reload, a
   // remount, a second tab): the card shows it running and offers no press. A
@@ -224,6 +228,32 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   }, [card.slot_key, card.id, store])
 
   const themeApi = useOptionalTheme()
+  const refreshAndSelectTheme = useCallback(async (slug: string) => {
+    if (!themeApi) return
+    const ok = await themeApi.loadCustomThemes()
+    if (!ok) {
+      setThemeSelectionSlug(slug)
+      report({
+        code: THEME_CATALOG_REFRESH_FAILED,
+        message: i18nT('components.changeCards.theme_catalog_refresh_failed'),
+      })
+      return
+    }
+    themeApi.setColorTheme(`custom-${slug}` as ColorTheme)
+    setThemeSelectionSlug(null)
+    setProblem(current => current?.code === THEME_CATALOG_REFRESH_FAILED ? null : current)
+  }, [themeApi, report])
+
+  const retryThemeSelection = useCallback(async () => {
+    if (!themeSelectionSlug || themeSelectionRetrying) return
+    setThemeSelectionRetrying(true)
+    try {
+      await refreshAndSelectTheme(themeSelectionSlug)
+    } finally {
+      setThemeSelectionRetrying(false)
+    }
+  }, [themeSelectionSlug, themeSelectionRetrying, refreshAndSelectTheme])
+
   const run = useCallback(async (op: 'apply' | 'undo') => {
     if (running) return
     // The clock is re-read at the press itself: a reminder whose time has just
@@ -253,17 +283,19 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
       })
       if (!outcome.ok) report(problemFrom(outcome.error))
       else {
-        if (outcome.card) store(outcome.card)
         // Every `theme.install` refreshes the catalog so the picker and a
         // reinstalled active pack see the new files. Selection remains opt-in.
         if (op === 'apply' && card.kind === 'theme.install' && themeApi) {
           const slug = (outcome.response as { slug?: unknown } | undefined)?.slug
-          void themeApi.loadCustomThemes().then(ok => {
-            if (ok && card.params.select === true && typeof slug === 'string' && slug) {
-              themeApi.setColorTheme(`custom-${slug}` as ColorTheme)
-            }
-          })
+          if (card.params.select === true && typeof slug === 'string' && slug) {
+            await refreshAndSelectTheme(slug)
+          } else {
+            // Without a requested selection, the catalog query's invalidation
+            // owns recovery and there is no unfinished user action to report.
+            void themeApi.loadCustomThemes()
+          }
         }
+        if (outcome.card) store(outcome.card)
       }
     } catch (error) {
       // A step's own refusal comes back as a PlanOutcome; anything else the plan
@@ -286,7 +318,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
       // A hook card creates or deletes a hook an open Hooks tab is listing.
       if (card.kind === 'hook.create') void queryClient.invalidateQueries({ queryKey: HOOKS_QUERY_KEY })
     }
-  }, [running, runAt, stranded, card, inputs, reload, store, refresh, queryClient, report, themeApi])
+  }, [running, runAt, stranded, card, inputs, reload, store, refresh, queryClient, report, themeApi, refreshAndSelectTheme])
 
   const cancel = useCallback(() => {
     acted.current = true
@@ -525,6 +557,20 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                 onDismiss={() => setClosedProblem(failureKey)}
                 onStage={stageAsk}
               />
+            ) : shownProblem?.code === THEME_CATALOG_REFRESH_FAILED ? (
+              <ErrorNotice
+                className="mt-3"
+                variant="inline"
+                testId="change-card-error"
+                message={problemText(shownProblem)}
+                onDismiss={() => {
+                  setProblem(null)
+                  setThemeSelectionSlug(null)
+                }}
+                askAgent
+                onStage={stageAsk}
+                actionPlacement="below-on-phone"
+              />
             ) : (
               // No hand-off: a typed secret may be unsaved here.
               <ErrorNotice
@@ -534,6 +580,17 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                 message={shownProblem ? problemText(shownProblem, { botName: askBot || undefined }) : ''}
                 onDismiss={() => setClosedProblem(failureKey)}
               />
+            )}
+            {shownProblem?.code === THEME_CATALOG_REFRESH_FAILED && themeSelectionSlug && (
+              <Btn
+                className="mt-2 min-h-11"
+                onClick={() => void retryThemeSelection()}
+                disabled={themeSelectionRetrying}
+                data-testid="change-card-theme-select-retry"
+              >
+                {themeSelectionRetrying && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}
+                {i18nT('components.changeCards.refresh_catalog_and_select')}
+              </Btn>
             )}
             {shownProblem && wantsRefresh(shownProblem.code) && (
               <Btn className="mt-2 min-h-11" onClick={recover} disabled={busy} data-testid="change-card-refresh">

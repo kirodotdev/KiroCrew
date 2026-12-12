@@ -7449,6 +7449,8 @@
       "primary_trust_app": "アプリを信頼",
       "reason_label": "{{name}}の理由",
       "refresh_preview": "プレビューを更新",
+      "refresh_catalog_and_select": "更新して選択",
+      "theme_catalog_refresh_failed": "「更新して選択」を押して、インストールしたテーマの選択を完了してください。",
       "refusal_card_busy": "このカードはすでに適用中です。",
       "refusal_changed_since_apply": "適用後に変更されたため、元に戻せませんでした。今変更するには、その項目のページから操作してください。",
       "refusal_changed_since_preview": "カードを表示した後に変更がありました。プレビューを更新して、もう一度確認してください。",
