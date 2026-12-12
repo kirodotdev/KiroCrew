@@ -11,7 +11,7 @@ import { failedWithNoData } from '../../api/queryState'
 import { noteSendRevision } from '../../api/sendRace'
 import { editRuleViewer, type EditRuleViewer } from '../../api/editRule'
 import type { SendState } from '../../api/sharedCrew'
-import { effectiveMode, relayTeamCrew, showsTeamAttribution, viewerIdsFor } from '../../api/sharedCrewMode'
+import { effectiveMode, relayTeamCrew, rememberRelayTeamCrew, showsTeamAttribution, viewerIdsFor } from '../../api/sharedCrewMode'
 import { ALL_UNAVAILABLE, capabilityUsable, sharedAccessConfigured, sharedCrewPreviewOn, someoneJoined } from '../../api/sharedCrewUi'
 import { timedPoll } from '../../lib/pollRule'
 import { latestSendState, PEOPLE_POLL_ID, sharedCrewKeys } from './sharedCrewSocket'
@@ -48,7 +48,12 @@ export function useViewerIds(enabled = true): readonly string[] {
 export function useSharedCrewMode(enabled = true, { fetchOnMount = true }: { fetchOnMount?: boolean } = {}) {
   return useQuery({
     queryKey: sharedCrewKeys.mode,
-    queryFn: () => api.sharedCrewMode(),
+    queryFn: async () => {
+      const resp = await api.sharedCrewMode()
+      // A later page whose first read fails still knows a relay team Crew.
+      rememberRelayTeamCrew(resp)
+      return resp
+    },
     enabled,
     staleTime: 60_000,
     retry: false,

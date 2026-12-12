@@ -1,6 +1,9 @@
-import { describe, it, expect } from 'vitest'
-import { relayTeamCrew, showsTeamAttribution, type CrewModeResponse } from './sharedCrewMode'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { knownRelayTeamCrew, relayTeamCrew, rememberRelayTeamCrew, showsTeamAttribution, type CrewModeResponse } from './sharedCrewMode'
 import { someoneJoined, type PeopleRow } from './sharedCrewUi'
+
+const pane = vi.hoisted(() => ({ relayed: false }))
+vi.mock('../lib/basePath', async (orig) => ({ ...(await orig<typeof import('../lib/basePath')>()), isRelayedPane: () => pane.relayed }))
 
 const row = (over: Partial<PeopleRow> & { id?: string }): PeopleRow => ({
   principal: { id: over.id ?? 'p_tm', kind: 'human', display: { name: 'Tam', login: '', captured_at: null } },
@@ -77,5 +80,41 @@ describe('relayTeamCrew', () => {
     expect(relayTeamCrew(body('unavailable'))).toBe(false)
     expect(relayTeamCrew({ ...body('available'), sources: undefined })).toBe(false)
     expect(relayTeamCrew(undefined)).toBe(false)
+  })
+})
+
+describe('knownRelayTeamCrew', () => {
+  const body = (relay: boolean): CrewModeResponse => ({
+    schema_version: 1, mode: 'network', crew_id: 'c', adapters: {}, workload_identity_ref: 'unavailable',
+    team_config: { state: 'not_configured', reason: '', capability: '', cause: '' },
+    console: { state: 'not_offered', url: '' },
+    sources: [{ id: 'kiro_login', state: relay ? 'available' : 'unavailable', reason: '', people: 1 }],
+  })
+  beforeEach(() => {
+    pane.relayed = false
+    window.localStorage.clear()
+  })
+
+  it('answers from the mode when there is one, else from the last good answer', () => {
+    expect(knownRelayTeamCrew(undefined)).toBe(false)
+    rememberRelayTeamCrew(body(true))
+    expect(knownRelayTeamCrew(undefined)).toBe(true)
+    expect(knownRelayTeamCrew(body(false))).toBe(false)
+  })
+
+  it.each([['a good answer that is not a relay team Crew', body(false)], ['an empty body', null]])('forgets the answer after %s', (_name, later) => {
+    rememberRelayTeamCrew(body(true))
+    rememberRelayTeamCrew(later)
+    expect(knownRelayTeamCrew(undefined)).toBe(false)
+    expect(window.localStorage.getItem('kc.shared-crew.relay-team')).toBeNull()
+  })
+
+  it('neither keeps nor reads the answer in a relayed pane, which shares the hub origin', () => {
+    rememberRelayTeamCrew(body(true))
+    pane.relayed = true
+    expect(knownRelayTeamCrew(undefined)).toBe(false)
+    window.localStorage.clear()
+    rememberRelayTeamCrew(body(true))
+    expect(window.localStorage.getItem('kc.shared-crew.relay-team')).toBeNull()
   })
 })

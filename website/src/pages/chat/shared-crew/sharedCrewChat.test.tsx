@@ -114,6 +114,28 @@ describe('above the composer', () => {
     expect(await screen.findByTestId('session-collab-error', {}, { timeout: CHAIN_TIMEOUT_MS })).toHaveTextContent(`${which} read failed`)
   })
 
+  it('with the Shared Crew preview off, a failed mode read on an ordinary Crew shows no notice', async () => {
+    window.localStorage.clear()
+    vi.mocked(api.sharedCrewMode).mockRejectedValue(new Error('mode read failed'))
+    const { qc, container } = mount(<SessionCollabStrip sessionKey="s1" />)
+    await waitFor(() => expect(qc.getQueryState(sharedCrewKeys.mode)?.status).toBe('error'), { timeout: CHAIN_TIMEOUT_MS })
+    await new Promise(r => setTimeout(r, 0))
+    expect(screen.queryByTestId('session-collab-error')).toBeNull()
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it('with the Shared Crew preview off, a failed mode read on a Crew a good read named a relay team Crew shows the notice', async () => {
+    window.localStorage.clear()
+    onTestFinished(() => window.localStorage.clear())
+    vi.mocked(api.sharedCrewMode).mockResolvedValue({ schema_version: 1, mode: 'network', crew_id: 'c1', sources: [{ id: 'kiro_login', state: 'available', reason: '', people: 1 }] } as never)
+    const earlier = mount(<SessionCollabStrip sessionKey="s1" />)
+    await waitFor(() => expect(earlier.qc.getQueryState(sharedCrewKeys.mode)?.status).toBe('success'), { timeout: CHAIN_TIMEOUT_MS })
+    earlier.unmount()
+    vi.mocked(api.sharedCrewMode).mockRejectedValue(new Error('mode read failed'))
+    mount(<SessionCollabStrip sessionKey="s1" />)
+    expect(await screen.findByTestId('session-collab-error', {}, { timeout: CHAIN_TIMEOUT_MS })).toHaveTextContent('mode read failed')
+  })
+
   // The composer dock floats over the transcript: a surface with no pane of its
   // own lets the text scrolled under the dock show through its words.
   it('draws the session-state failure on the dock glass', async () => {

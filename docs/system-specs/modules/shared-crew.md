@@ -472,6 +472,15 @@ else of the preview follows: the People tab, invites, the SSM and Tailscale path
 and the other `dashboard.shared_crew` switches still wait on it. Until then the
 dashboard looks as it does for one person.
 
+With the preview off, a failed mode read is reported (the sidebar's mode notice,
+the chat strip's `session-collab-error`) only on a Crew known to be a relay team
+Crew: the mode answer says so, or the last good answer this browser kept
+(`sharedCrewMode.knownRelayTeamCrew`, stored per origin by the mode query;
+a relayed pane, which shares its hub's origin, neither keeps nor reads it). On
+any other Crew there are no names for the failure to cost, so it shows nothing.
+Limit: a first read that fails before this browser has ever had a good answer
+shows no notice; the names appear when a later read succeeds.
+
 The same rule shows the sidebar's identity row (`SidebarIdentityRow`, under the
 header): "<name> via Tailscale" or "via Systems Manager" (the name alone at
 this machine, over Kiro Login, the default way in, or on an unnamed path, from

@@ -10,6 +10,7 @@
  * each one at once, and People shows them side by side.
  * Nothing here decides access: a mode or a source only chooses what is shown.
  */
+import { isRelayedPane } from '../lib/basePath'
 import type { CapabilityState, PublicPrincipal, SessionAttribution, SetupPath, SetupPathCapability, SharedCrewCapabilities } from './sharedCrew'
 import { distinctPeopleCount, isUnknownPrincipal, personSource, principalName, setupPathStates, soleSource, type PeopleRow, type PersonSource } from './sharedCrewUi'
 import { i18nT } from '../i18n/t'
@@ -199,6 +200,42 @@ export function saveCreatorFilter(crewId: string, keys: Iterable<string>): void 
     else s.setItem(FILTER_KEY_PREFIX + crewId, JSON.stringify(v))
   } catch {
     // A full or blocked store only loses the remembered choice.
+  }
+}
+
+// shortcut: kept per browser origin, not per `crew_id`, because the id comes
+// from the mode read this answer stands in for. A relayed pane
+// (`/instance-pane/<capability>`) shares its hub's origin, so it neither keeps
+// nor reads the answer: its Crew is another one than the hub's, and its path is
+// a live credential that must not become a storage key. Key it by Crew once the
+// capabilities read says relay team itself.
+const RELAY_TEAM_KEY = 'kc.shared-crew.relay-team'
+
+function relayTeamStorage(): Storage | null {
+  return isRelayedPane() ? null : storage()
+}
+
+/** Remember what the last good mode read said: is this a relay team Crew? */
+export function rememberRelayTeamCrew(resp: CrewModeResponse | null | undefined): void {
+  try {
+    const s = relayTeamStorage()
+    if (!s) return
+    if (relayTeamCrew(resp)) s.setItem(RELAY_TEAM_KEY, '1')
+    else s.removeItem(RELAY_TEAM_KEY)
+  } catch {
+    // A full or blocked store only loses the remembered answer.
+  }
+}
+
+/** Whether this Crew is known to be a relay team Crew: the mode read says so,
+ *  or, before any read has answered, the last good read did. A Crew never read
+ *  is not known to be one. */
+export function knownRelayTeamCrew(resp: CrewModeResponse | null | undefined): boolean {
+  if (resp !== undefined) return relayTeamCrew(resp)
+  try {
+    return relayTeamStorage()?.getItem(RELAY_TEAM_KEY) === '1'
+  } catch {
+    return false
   }
 }
 

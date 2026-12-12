@@ -113,8 +113,29 @@ describe('useSharedCrewListView', () => {
     expect(screen.queryByTestId('creator-filter-mode-error-notice')).toBeNull()
   })
 
-  it('reports a failed mode read with the Shared Crew preview off, and shows no filter', async () => {
+  it('shows no mode notice on an ordinary Crew with the Shared Crew preview off when the mode read fails', async () => {
     caps.mockResolvedValue({ ...ALL_UNAVAILABLE, attribution: 'available' })
+    modeApi.mockRejectedValue(new Error('mode unreadable'))
+    function Probe() {
+      const view = useSharedCrewListView()
+      const mode = useSharedCrewMode(true, { fetchOnMount: false })
+      return <>{mode.isError && <span data-testid="mode-read-failed" />}{view.noticesAvailable && <span data-testid="notices-available" />}<SharedCrewReadNotices /></>
+    }
+    mount(<Probe />)
+    await screen.findByTestId('mode-read-failed', {}, { timeout: CHAIN_TIMEOUT_MS })
+    await act(async () => {})
+    expect(screen.queryByTestId('creator-filter-mode-error-notice')).toBeNull()
+    expect(screen.queryByTestId('notices-available')).toBeNull()
+    expect(people).not.toHaveBeenCalled()
+  })
+
+  it('reports a failed mode read with the Shared Crew preview off on a Crew a good read named a relay team Crew, and shows no filter', async () => {
+    caps.mockResolvedValue({ ...ALL_UNAVAILABLE, attribution: 'available' })
+    modeApi.mockResolvedValue({ ...modeBody('network'), sources: [{ id: 'kiro_login', state: 'available', reason: '', people: 1 }] })
+    // The good read on an earlier page remembers the answer.
+    const earlier = renderHook(() => useSharedCrewMode(true), { wrapper: wrapper() })
+    await waitFor(() => expect(earlier.result.current.isSuccess).toBe(true))
+    earlier.unmount()
     modeApi.mockRejectedValue(new Error('mode unreadable'))
     function Probe() {
       useSharedCrewListView()
@@ -125,7 +146,6 @@ describe('useSharedCrewListView', () => {
     const { result } = renderHook(() => useSharedCrewListView(), { wrapper: wrapper() })
     await waitFor(() => expect(result.current.noticesAvailable).toBe(true), { timeout: CHAIN_TIMEOUT_MS })
     expect(result.current.creatorFilterShown).toBe(false)
-    expect(people).not.toHaveBeenCalled()
   })
 
   it.each([

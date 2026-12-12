@@ -4,6 +4,7 @@
  *  composer (`TypingLockBanner`). */
 import { useEffect } from 'react'
 import { capabilityUsable, sharedCrewPreviewOn } from '../../../api/sharedCrewUi'
+import { knownRelayTeamCrew } from '../../../api/sharedCrewMode'
 import { isPermissionRefusal } from '../../../api/apiError'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { Glass } from '../../../components/Glass'
@@ -57,7 +58,10 @@ export function SessionCollabStrip({ sessionKey, typing }: { sessionKey: string 
 
   // A read refused to this caller (403 `owner_only` to a relay teammate, say) is
   // not a failure to report: the feature is simply not theirs (#32031).
-  const failed = [caps, viewer, mode, people, presence, decisions, sendState, typingLease]
+  // With the preview off a failed mode read costs names only on a Crew known to
+  // be a relay team Crew, so only there is it said.
+  const modeSaid = sharedCrewPreviewOn(capabilities) || knownRelayTeamCrew(mode.data)
+  const failed = [caps, viewer, ...(modeSaid ? [mode] : []), people, presence, decisions, sendState, typingLease]
     .find(query => query.isError && !isPermissionRefusal(query.error))
   if (!sessionKey || !failed) return null
   // On the dock's glass at the `thick` step, like the Read aloud bar: bare text
