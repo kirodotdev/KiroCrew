@@ -94,6 +94,12 @@ _SPAWN_INPUT_NOT_KEYED = {
         "The canonical crew identity for telemetry context and watchdog settings. "
         "Per session, not per process, and it selects no spawn behaviour."
     ),
+    "founder_session_key": (
+        "The chat the process is started for, read only by the KAS handshake's deferral "
+        "gate (``kas_engine_loader``). A process that defers through it is published "
+        "closed to joins (``chat_joinable``), so no joiner runs under the founder's "
+        "``neverDefer``; one that pins sends what it sends without the key."
+    ),
     "governance_scope": (
         "The (session key, app) pair whose governance app the KAS projection sends. "
         "Per session, not per process: only the session whose key matches gets the "

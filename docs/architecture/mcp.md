@@ -6211,6 +6211,23 @@ scales with the tool count. An operator's `ASBX_KIRO_MANDATORY_MCPS` value
 (comma-separated server names) in the gateway's environment always wins, including
 an explicit empty value; per-session overlays cannot change it.
 
+KAS also gives every session its own loader tools (`load_resource`, `tool_load`,
+`tool_call`) whatever `tools` names; only `excludedTools` takes them away. So a dashboard
+chat whose agent grants no `tool_search` may defer as well: the spawn asks the closed list
+in `acp/kas_engine_loader.GATE_ROWS` and defers only when every row is clear (the chat's
+own process, no operator `ASBX_KIRO_MANDATORY_MCPS`, an engine at or above
+`ENGINE_LOADER_MIN_ENGINE_VERSION`, an `excludedTools` that leaves the loader and no
+`permissions` deny on `mcp`, no sub-agent tool, `availableAgents` or `kas_subagents`
+preview, no server that is, or a sign-in through Crew could make, a Crew-owned
+Connection, no app). Any other answer, or a check that
+raises, keeps every tool loaded as above. A deferring spawn sends `enabled: false` with a
+short `neverDefer` (one-by-one picks, `mcp_server_wait`, job tools), so no session is
+refused, and the process takes no other chat, sub-agent or run step
+(`AcpRuntime.defers_mcp_tools`). Stated limits, each lasting until the chat's process next
+starts (a new chat, a restart, or the idle reset after `session.timeout_secs`): a mid-chat
+edit that drops the loader in `excludedTools`, adds a sub-agent, or makes a server a
+Connection leaves the deferred tools behind a loader the session may no longer reach.
+
 **Job tools.** A deferred tool also costs its first caller one extra model round
 trip, the load. For an agent whose whole procedure is a few MCP tools that is a
 round trip on every session, so each shipped agent declares its job tools, once, in
