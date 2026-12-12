@@ -4905,7 +4905,9 @@
         "auto_approve_expired_unattended_title": "बिना निगरानी वाले रन के दौरान ऑटो-अप्रूव की अवधि खत्म हो गई",
         "auto_approve_expired_unattended_body": "जारी रखने के लिए ऑटो-अप्रूव फिर से चालू करो। चल रहे मॉनिटर लूप: {{loops}}; जो भी चक्र ऑटो-अप्रूव पर निर्भर था, वह अब टूल की मंज़ूरी का इंतज़ार कर रहा है। जिस सेशन को अपना ट्रस्ट मिला है, उस पर असर नहीं पड़ता। रात भर चलने वाले रन के लिए, सेटिंग्स में agent.yolo_duration को until_shutdown पर सेट करो।",
         "auto_approve_expired_unattended_policy_body": "अगर तुम्हें यह अनपेक्षित लगे, तो अपने एडमिनिस्ट्रेटर से संपर्क करो: संगठन की नीति ऑटो-अप्रूव को बंद रखती है। चल रहे मॉनिटर लूप: {{loops}}; जो भी चक्र ऑटो-अप्रूव पर निर्भर था, वह अब टूल की मंज़ूरी का इंतज़ार कर रहा है। जिस सेशन को अपना ट्रस्ट मिला है, उस पर असर नहीं पड़ता।",
-        "resource_wake_budget_paused_title": "एक संसाधन सदस्यता रुकी हुई है"
+        "resource_wake_budget_paused_title": "एक संसाधन सदस्यता रुकी हुई है",
+        "overnight_update_not_installed_title": "{{productName}} {{version}} रात में इंस्टॉल नहीं हुआ",
+        "overnight_update_not_installed_body": "रात में पुनः आरंभ होने के बाद भी पुराना संस्करण ही चल रहा है। {{productName}} को खुद पुनः आरंभ करो, या सेटिंग्स › परिचय से अपडेट करो।"
       },
       "notificationBanner": {
         "dismiss_notification": "सूचना हटाओ",

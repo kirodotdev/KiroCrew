@@ -4817,7 +4817,9 @@
         "auto_approve_expired_unattended_title": "무인 실행 중에 자동 승인이 만료되었습니다",
         "auto_approve_expired_unattended_body": "다시 진행하려면 자동 승인을 다시 켜세요. 모니터 루프 {{loops}}개가 아직 실행 중이며, 자동 승인에 의존하던 주기는 이제 도구 승인을 기다립니다. 자체 신뢰를 받은 세션은 영향을 받지 않습니다. 밤새 돌릴 실행이라면 설정에서 agent.yolo_duration을 until_shutdown으로 바꾸세요.",
         "auto_approve_expired_unattended_policy_body": "예상하지 못한 일이라면 관리자에게 문의하세요. 조직 정책이 자동 승인을 꺼 둔 상태로 유지합니다. 모니터 루프 {{loops}}개가 아직 실행 중이며, 자동 승인에 의존하던 주기는 이제 도구 승인을 기다립니다. 자체 신뢰를 받은 세션은 영향을 받지 않습니다.",
-        "resource_wake_budget_paused_title": "리소스 구독이 일시 중지되었습니다"
+        "resource_wake_budget_paused_title": "리소스 구독이 일시 중지되었습니다",
+        "overnight_update_not_installed_title": "{{productName}} {{version}}이(가) 야간에 설치되지 않았습니다",
+        "overnight_update_not_installed_body": "야간 재시작 후에도 원래 버전 그대로입니다. {{productName}}을(를) 직접 다시 시작하거나 설정 › 정보에서 업데이트하세요."
       },
       "notificationBanner": {
         "dismiss_notification": "알림 닫기",
