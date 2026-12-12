@@ -823,6 +823,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MAX_SHAPE_KEYS,
         _SPAWN_SUB_AGENTS_NAMES,
         _build_tool_result_event,
+        _image_only_envelope,
         _mcp_content_text,
         _mcp_result_text,
         _measure_tool_output,
