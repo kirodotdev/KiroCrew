@@ -1125,6 +1125,7 @@ def _register_agents(
     app_root: Path,
     io_failures: list[str] | None = None,
     prior_configs: Mapping[str, dict[str, Any]] | None = None,
+    left_out: list[str] | None = None,
 ) -> list[str]:
     """Materialize app agent JSONs into ~/.kiro/agents/ with namespaced names.
 
@@ -1139,6 +1140,13 @@ def _register_agents(
     deleted these files. An agent with no file on disk takes its prior config from it,
     so the user's edits survive a deregister-then-register.
 
+    ``left_out``, when supplied, receives one line per declared agent this pass left
+    out because of the entry itself: a path it refuses, a missing file, or a file that
+    is not a usable agent spec (the entry as the manifest spells it and the reason),
+    so enable and update can show the person what to fix. A failure a retry can clear
+    goes to ``io_failures`` only, and a spec this instance declines to write because
+    it does not own the shared agents directory adds no line.
+
     Written as a COPY, not a symlink, for two reasons:
 
     * the source may be inside the installed Python package (a builtin), which
@@ -1152,6 +1160,11 @@ def _register_agents(
     """
     registered: list[str] = []
     dispatchable: set[str] = set()
+
+    def skipped(entry: str, reason: str) -> None:
+        if left_out is not None:
+            left_out.append(f"agent {entry!r} was not registered: {reason}")
+
     # Held across the whole materialization, not just the writes: each agent COPIES the
     # ambient server spec, so a read taken before a health scrub and a write landing
     # after it would leave the agent naming a server that does not exist. The read and
@@ -1185,21 +1198,29 @@ def _register_agents(
                 logger.warning(
                     "App %s: agent path is refused by the path screen: %s", app_name, agent_path
                 )
+                skipped(agent_path_str, "the path is refused by the path screen")
                 continue
             if contained is Containment.OUTSIDE:
                 logger.warning("App %s: agent path escapes app root: %s", app_name, agent_path)
+                skipped(agent_path_str, "the path is outside the app")
                 continue
             if not agent_path.is_file():
                 logger.warning("App %s: agent file not found: %s", app_name, agent_path)
+                skipped(agent_path_str, "file not found")
                 continue
             # A shipped TEMPLATE is rendered BY THE GATEWAY, from values it computes
             # itself, into a file under the data home. `None` means a placeholder could
             # not be resolved, so nothing is registered for this agent rather than
             # registering a config that names a literal `{ENGINE_ROOT}`.
+            render_failures: list[str] = []
             resolved = _render_shipped_agent(
-                app_name, agent_path, io_failures=io_failures, app_root=app_root
+                app_name, agent_path, io_failures=render_failures, app_root=app_root
             )
+            if io_failures is not None:
+                io_failures.extend(render_failures)
             if resolved is None:
+                if not render_failures:
+                    skipped(agent_path_str, "the template in the file could not be rendered")
                 continue
             agent_path = resolved
 
@@ -1210,6 +1231,8 @@ def _register_agents(
                 logger.warning("App %s: unreadable agent %s: %s", app_name, agent_path, exc)
                 if isinstance(exc, OSError) and io_failures is not None:
                     io_failures.append(str(agent_path))  # transient; a malformed spec is not
+                if not isinstance(exc, OSError):
+                    skipped(agent_path_str, "the file is not valid JSON")
                 continue
             if not isinstance(agent_data, dict):
                 # Valid JSON that is not an object (a list, a scalar, null) parses
@@ -1219,6 +1242,7 @@ def _register_agents(
                 logger.warning(
                     "App %s: agent spec %s is not a JSON object; skipping", app_name, agent_path
                 )
+                skipped(agent_path_str, "the file does not hold a JSON object")
                 continue
             agent_name = agent_data.get("name", agent_path.stem)
 
@@ -1236,6 +1260,7 @@ def _register_agents(
                 or agent_name in ("", ".", "..")
             ):
                 logger.warning("App %s: refusing agent with unsafe name %r", app_name, agent_name)
+                skipped(agent_path_str, "its name cannot be used as a file name")
                 continue
 
             # Namespaced link name: app-name--agent-name.json
