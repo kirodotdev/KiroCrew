@@ -135,6 +135,60 @@ async def test_awaiting_consent_when_a_mint_is_in_flight_without_a_grant(isolate
 
 
 @pytest.mark.asyncio
+async def test_a_failed_or_expired_mint_carries_its_reason_on_the_row(isolated_status):
+    # A tab that reloaded mid-Connect has no wait of its own: the row is where it
+    # reads why the Connect ended.
+    _set_facts(
+        rows={
+            "notion": {"state": "failed", "token": "t", "reason": "mint_server_failed"},
+            "linear": {"state": "expired", "token": "t"},
+        }
+    )
+    statuses = _by_slug(await status.collect_connection_statuses())
+    assert statuses["notion"]["status"] == status.STATUS_NOT_CONNECTED
+    assert statuses["notion"]["mintFailure"] == "mint_server_failed"
+    assert statuses["linear"]["mintFailure"] == "expired"
+
+    # A failed check leaves the disproved grant files on disk: the reason still rides.
+    _set_facts(
+        granted={_LINEAR["mcp_url"]},
+        rows={
+            "notion": {"state": "failed", "token": "t", "shared": True},
+            "linear": {"state": "failed", "token": "t", "reason": "mint_grant_unproven"},
+        },
+    )
+    statuses = _by_slug(await status.collect_connection_statuses())
+    assert statuses["linear"]["status"] == status.STATUS_CONNECTED
+    assert statuses["linear"]["mintFailure"] == "mint_grant_unproven"
+    # A premint nobody clicked and a mint still in flight carry none.
+    assert "mintFailure" not in statuses["notion"]
+    _set_facts(rows={"notion": {"state": "waiting", "token": "t"}})
+    statuses = _by_slug(await status.collect_connection_statuses())
+    assert "mintFailure" not in statuses["notion"]
+
+
+@pytest.mark.asyncio
+async def test_a_mint_in_flight_is_flagged_whatever_the_status(isolated_status):
+    # A Reconnect over grant files on disk reads connected while its mint runs:
+    # only ``mintInFlight`` tells a reloaded tab a verdict is still coming.
+    _set_facts(
+        granted={_NOTION["mcp_url"]},
+        rows={
+            "notion": {"state": "minting", "token": "t"},
+            "linear": {"state": "waiting", "token": "t", "shared": True},
+        },
+    )
+    statuses = _by_slug(await status.collect_connection_statuses())
+    assert statuses["notion"]["status"] == status.STATUS_CONNECTED
+    assert statuses["notion"]["mintInFlight"] is True
+    # An unclaimed premint is nobody's attempt.
+    assert "mintInFlight" not in statuses["linear"]
+    _set_facts(rows={"notion": {"state": "failed", "token": "t", "reason": "mint_grant_unproven"}})
+    statuses = _by_slug(await status.collect_connection_statuses())
+    assert "mintInFlight" not in statuses["notion"]
+
+
+@pytest.mark.asyncio
 async def test_connected_since_is_stable_across_reads(isolated_status):
     _set_facts(granted={_NOTION["mcp_url"]})
 
