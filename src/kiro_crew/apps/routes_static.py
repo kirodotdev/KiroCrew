@@ -393,6 +393,46 @@ def _open_ui_file(name: str, file_path: str) -> tuple[int, os.stat_result] | str
     return fd, st
 
 
+def served_ui_bytes(name: str, file_path: str) -> bytes | None:
+    """The bytes ``GET /apps/{name}/ui/{file_path}`` sends, or None where it refuses.
+
+    The route's own checks: the same name and path refusals, the same pinned open
+    (:func:`_open_ui_file`) and the same startup-approval check
+    (:func:`approved_module`), read whole instead of streamed. Blocking.
+    """
+    from kiro_crew.apps.execution import APP_NAME_RE
+
+    if not APP_NAME_RE.fullmatch(name):
+        return None
+    # The refusals handle_app_ui_file answers 400 and 403 for.
+    if ".." in file_path or file_path.startswith("/") or "\\" in file_path or ":" in file_path:
+        return None
+    if Path(file_path).suffix.lower() not in _ALLOWED_EXTENSIONS:
+        return None
+    result = _open_ui_file(name, file_path)
+    if not isinstance(result, tuple):
+        return None
+    fd, st = result
+    try:
+        try:
+            verified = approved_module(name, file_path, fd)
+        except Exception:  # noqa: BLE001 -- the route answers 409 and sends no bytes
+            return None
+        if verified is not None:
+            return verified[0]
+        chunks: list[bytes] = []
+        remaining = st.st_size
+        while remaining > 0:
+            chunk = os.read(fd, min(_UI_STREAM_CHUNK, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 async def handle_app_ui_file(request: web.Request) -> web.StreamResponse:
     """GET /apps/{name}/ui/{path:.*} — serve app UI bundle files.
 

@@ -603,6 +603,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _accepts_gzip,
         _open_ui_file,
         _ui_stream_timeout_secs,
+        served_ui_bytes,
     )
     from kiro_crew.apps.routes_uninstall import (  # noqa: F401
         _CRON_CLEANUP_ATTEMPTS,

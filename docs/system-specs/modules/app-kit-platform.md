@@ -5262,11 +5262,10 @@ spell it inline for the same reason: their refusal is a return value, not a rais
 **The response carries its own `Content-Security-Policy` and `nosniff`, and the CSP is
 load-bearing rather than decoration.** `.svg` is in the allowlist because an SVG in an
 `<img>` is script-inert — but a TOP-LEVEL NAVIGATION to an art URL makes the response a
-DOCUMENT on the dashboard's own origin, and the dashboard's `_BASE_CSP` is deliberately
-permissive there (`script-src 'self' 'unsafe-inline'`, so widget and MCP-app iframes can
-run inline script). It would therefore NOT stop a scripted SVG an app declared as its
-art, and same-origin script reaches the authenticated dashboard API with the viewer's
-session.
+DOCUMENT on the dashboard's own origin. The dashboard's `_BASE_CSP` allows inline script
+there only by hash, but it still allows `'self'` scripts, and a scripted SVG's
+`<script href>` on this origin is one; same-origin script reaches the authenticated
+dashboard API with the viewer's session.
 
 So the handler answers with `default-src 'none'; sandbox`: `sandbox` with no tokens
 gives the document an opaque origin and no script, and `default-src 'none'` stops it
@@ -6053,15 +6052,20 @@ an HTML 403. So:
   `sandbox` and `frame-ancestors` cannot be in a `<meta>`: the attribute is the
   sandbox, and the dashboard builds the document itself. A srcdoc document also
   inherits the dashboard page's own policy, so both apply and the result is no
-  wider than either; that page policy allows inline scripts (`'unsafe-inline'`),
-  which the nonce'd bootstrap and module need. Their hashes can be computed for
-  the page policy to carry in its place (`apps/frame_script_hashes.py`): one per
-  registered point for the bootstrap (`frame_module_text`), and, for an app
-  module the runtime runs inline, its served bytes plus the fixed
-  `INLINE_MODULE_SUFFIX` (`inline_module_text`). Nothing publishes them yet: a
-  hash in a `script-src` makes browsers ignore `'unsafe-inline'` there, so the
-  change that drops `'unsafe-inline'` publishes them with the policy that reads
-  them. Without `document` (a renewal) nothing falls back.
+  wider than either; that page policy allows no inline script except by hash, so
+  it names the nonce'd bootstrap and module by hash
+  (`apps/frame_script_hashes.py`): one per registered point for the bootstrap
+  (`frame_module_text`), and, for each enabled app's frame entry the runtime
+  may run inline, its served bytes (read through the UI route's own checks)
+  plus the fixed `INLINE_MODULE_SUFFIX` (`inline_module_text`). They are
+  republished with the frame origins (`refresh_frame_sources`: enable, disable,
+  update, uninstall and every reconciler tick); until the first scan none is
+  published and a fallback frame does not run. A page keeps the policy it was
+  served with, so an app enabled, updated or edited while a page is open has
+  its fallback module blocked in that page: the runtime catches the
+  `securitypolicyviolation` and posts `failed`, the dashboard shows its usual
+  failure for the frame, and reloading the page fixes it. Without `document`
+  (a renewal) nothing falls back.
 - **Relay.** Every frame is told a relay nonce in `init`. A srcdoc frame, or a URL
   frame whose module import was refused, sends `relay` messages (path, method, headers, body)
   carrying a per-frame nonce the dashboard minted and sent in `init`;
