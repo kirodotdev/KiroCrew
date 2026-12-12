@@ -363,6 +363,11 @@ def promote_staged_wheels(
     # and its kept wheels, so a second promote must not scan or clear the prefix while
     # the first is moving files in.
     with _PROMOTE_LOCK:
+        if is_link_or_junction(dest_prefix.parent):
+            raise PromoteError(f"{dest_prefix.parent.name} is a link; nothing is promoted")
+        if is_link_or_junction(dest_prefix):
+            # Never empty a link's target: drop the link and build a real directory.
+            unlink_link_or_junction(dest_prefix)
         mkdirs_owner_only(dest_prefix)
         _reset_if_tampered(dest_prefix)
         # Unpack into a temporary sibling first and move the finished entries in, so a
@@ -399,7 +404,7 @@ def promote_staged_wheels(
 def _reset_if_tampered(dest_prefix: Path) -> None:
     """Empty a prefix that does not match its kept wheels, so verified wheels rebuild it.
 
-    Start-up already refused it (:func:`provisioned_prefix.add_gateway_site_to_path`);
+    Imports already refuse it (:class:`provisioned_prefix._VerifiedPrefixFinder`);
     a fresh promote of pinned, hash-checked wheels is the repair, and another
     accelerator in the prefix is provisioned again by its own Enable.
     """

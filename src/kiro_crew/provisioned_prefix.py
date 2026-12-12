@@ -29,6 +29,7 @@ import logging
 import os
 import stat
 import sys
+import threading
 import uuid
 import zipfile
 from pathlib import Path
@@ -82,6 +83,7 @@ def provisioning_staging_dir(dist: str = "") -> Path:
 #: The promote step never creates one, so either is a change.
 LINK = "link"
 SPECIAL = "special"
+HARDLINK = "hardlink"
 
 #: The interpreter's bytecode cache directory name.
 _CACHE_DIR = "__pycache__"
@@ -100,8 +102,12 @@ def _sha256_regular_file(path: Path) -> str:
     except OSError:
         return LINK if os.path.islink(path) else SPECIAL
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
             return SPECIAL
+        if st.st_nlink > 1:
+            # A second name may sit outside the sealed leaf and change the bytes later.
+            return HARDLINK
         digest = hashlib.sha256()
         while chunk := os.read(fd, 1024 * 1024):
             digest.update(chunk)
@@ -134,18 +140,64 @@ def _under(path: str, entry: str) -> bool:
     return path == entry or path.startswith(entry + os.sep)
 
 
-def _finder_hook(entry: str) -> Callable[[str], importlib.machinery.FileFinder]:
-    """A ``sys.path_hooks`` entry for *entry* and every directory under it (the
-    packages' own ``__path__``), with no bytecode loader."""
-    loaders = (
+#: Per prefix entry, whether its files matched its kept pinned wheels. Set at the first
+#: import of a package the prefix holds and dropped whenever the prefix is (re)added.
+_VERIFIED: dict[str, bool] = {}
+_VERIFIED_LOCK = threading.Lock()
+
+
+def _verified(entry: str) -> bool:
+    """Check the prefix once, on first use, and log a mismatch to the security log."""
+    with _VERIFIED_LOCK:
+        if entry not in _VERIFIED:
+            prefix = Path(entry)
+            bad = tampered_files(prefix)
+            if bad:
+                _log_tamper(prefix, bad)
+            _VERIFIED[entry] = not bad
+        return _VERIFIED[entry]
+
+
+def _loaders() -> tuple[tuple[type, list[str]], ...]:
+    return (
         (importlib.machinery.ExtensionFileLoader, importlib.machinery.EXTENSION_SUFFIXES),
         (_SourceOnlyLoader, importlib.machinery.SOURCE_SUFFIXES),
     )
 
+
+class _VerifiedPrefixFinder(importlib.machinery.FileFinder):
+    """The finder for the prefix root: it checks the prefix before the first module it
+    serves, and serves nothing from a prefix that failed the check.
+
+    A module the prefix does not hold returns ``None`` before any check, so the many
+    imports that pass this ``sys.path`` entry on their way to ``site-packages`` cost a
+    few ``stat`` calls and no hashing. The cost of the check falls on the first
+    accelerator import, not on start-up.
+    """
+
+    def find_spec(
+        self, fullname: str, target: object = None
+    ) -> importlib.machinery.ModuleSpec | None:
+        top = fullname.partition(".")[0]
+        names = [top, *(top + suffix for suffix in importlib.machinery.all_suffixes())]
+        if not any(os.path.lexists(os.path.join(self.path, name)) for name in names):
+            return None
+        if not _verified(self.path):
+            return None
+        return super().find_spec(fullname, target)  # type: ignore[arg-type]
+
+
+def _finder_hook(entry: str) -> Callable[[str], importlib.machinery.FileFinder]:
+    """A ``sys.path_hooks`` entry for *entry* and every directory under it (the
+    packages' own ``__path__``), with no bytecode loader. A directory under *entry* is
+    reached only through a package the root finder already served after the check."""
+
     def hook(path: str) -> importlib.machinery.FileFinder:
+        if path == entry:
+            return _VerifiedPrefixFinder(path, *_loaders())
         if not _under(path, entry):
             raise ImportError("not the verified prefix")
-        return importlib.machinery.FileFinder(path, *loaders)
+        return importlib.machinery.FileFinder(path, *_loaders())
 
     hook.kirocrew_prefix = entry  # type: ignore[attr-defined]
     return hook
@@ -243,6 +295,11 @@ def tampered_files(prefix: Path) -> list[str]:
     hashes every provisioned file on each start (tens of MB for the accelerators); keep
     a size+mtime fast path if start-up time becomes a concern.
     """
+    from kiro_crew.platform_compat_links import is_link_or_junction
+
+    for path in (prefix.parent, prefix, wheels_dir(prefix)):
+        if is_link_or_junction(path):
+            return [f"<{path.name} is a link>"]
     try:
         if not prefix.is_dir():
             return []
@@ -288,9 +345,10 @@ def _before_site_packages() -> int:
 def add_gateway_site_to_path(home: Path | None = None) -> None:
     """Put this interpreter's prefix on ``sys.path`` before the ``site-packages`` entries.
 
-    Idempotent, and only when the prefix exists. A prefix whose files do not match its
-    kept pinned wheels is refused: it is not added (or is removed), and the mismatch is logged and
-    written to the security log. A plain insert, never
+    Idempotent, and only when the prefix exists. Reads no file: the prefix is checked
+    against its kept pinned wheels at the first import of a package it holds
+    (:class:`_VerifiedPrefixFinder`), and a prefix that fails serves nothing and is
+    logged and written to the security log. A plain insert, never
     :func:`site.addsitedir`, so the prefix only adds an import location. It goes before
     ``site-packages``, which a sandboxed ``pip install`` can write, so a package of the
     same name placed there cannot shadow the verified one. The prefix holds only the
@@ -300,12 +358,8 @@ def add_gateway_site_to_path(home: Path | None = None) -> None:
     entry = str(prefix)
     if not prefix.is_dir():
         return
-    bad = tampered_files(prefix)
-    if bad:
-        _log_tamper(prefix, bad)
-        if entry in sys.path:
-            sys.path.remove(entry)
-        return
+    with _VERIFIED_LOCK:
+        _VERIFIED.pop(entry, None)
     _install_finder(entry)
     if entry not in sys.path:
         sys.path.insert(_before_site_packages(), entry)

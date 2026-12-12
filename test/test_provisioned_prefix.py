@@ -125,7 +125,31 @@ def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     monkeypatch.setattr(paths, "data_home", lambda: tmp_path)
     monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(sys, "path_hooks", list(sys.path_hooks))
+    monkeypatch.setattr(sys, "path_importer_cache", dict(sys.path_importer_cache))
+    monkeypatch.setattr(provisioned_prefix, "_VERIFIED", {})
     return tmp_path
+
+
+def _spec(dest: Path, module: str = "fakepkg") -> object:
+    """What an import of *module* from the prefix finds, through the installed hook."""
+    import importlib.machinery
+
+    return importlib.machinery.PathFinder.find_spec(module, [str(dest)])
+
+
+@pytest.fixture
+def _logged(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    rows: list[dict] = []
+
+    class _Sel:
+        def log_api_access(self, **kw: object) -> None:
+            rows.append(kw)
+
+    import kiro_crew.sel as sel_module
+
+    monkeypatch.setattr(sel_module, "sel", lambda: _Sel())
+    return rows
 
 
 def test_an_untouched_promoted_prefix_is_put_on_the_path(
@@ -139,23 +163,43 @@ def test_an_untouched_promoted_prefix_is_put_on_the_path(
     sys.path[:] = [p for p in sys.path if p != str(dest)]
     provisioned_prefix.add_gateway_site_to_path(_home)
     assert str(dest) in sys.path
+    assert _spec(dest) is not None
+
+
+def test_start_up_reads_no_file_and_an_unrelated_import_checks_nothing(
+    _home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = _promote(_home, monkeypatch, "staging")
+    calls: list[Path] = []
+    real = provisioned_prefix.tampered_files
+    monkeypatch.setattr(
+        provisioned_prefix, "tampered_files", lambda p: (calls.append(p), real(p))[1]
+    )
+    provisioned_prefix.add_gateway_site_to_path(_home)
+    assert calls == []
+    assert _spec(dest, "not_in_the_prefix") is None
+    assert calls == []
+    assert _spec(dest) is not None
+    assert _spec(dest / "fakepkg", "fakepkg.sub") is not None
+    assert calls == [dest]
 
 
 @pytest.mark.parametrize(
-    "change", ["edit", "add", "delete", "no-kept-wheel", "unpinned-kept-wheel", "planted-pair"]
+    "change",
+    [
+        "edit",
+        "add",
+        "delete",
+        "no-kept-wheel",
+        "unpinned-kept-wheel",
+        "planted-pair",
+        "hardlink",
+        "linked-prefix",
+    ],
 )
-def test_a_changed_promoted_prefix_is_refused_and_logged_at_start(
-    _home: Path, monkeypatch: pytest.MonkeyPatch, change: str
+def test_a_changed_promoted_prefix_is_refused_and_logged_at_first_import(
+    _home: Path, monkeypatch: pytest.MonkeyPatch, _logged: list[dict], change: str
 ) -> None:
-    logged: list[dict] = []
-
-    class _Sel:
-        def log_api_access(self, **kw: object) -> None:
-            logged.append(kw)
-
-    import kiro_crew.sel as sel_module
-
-    monkeypatch.setattr(sel_module, "sel", lambda: _Sel())
     dest = _promote(_home, monkeypatch, "staging")
     if change == "edit":
         (dest / "fakepkg" / "__init__.py").write_text("VALUE = 8\n", encoding="utf-8")
@@ -169,17 +213,29 @@ def test_a_changed_promoted_prefix_is_refused_and_logged_at_start(
     elif change == "unpinned-kept-wheel":
         kept = next(provisioned_prefix.wheels_dir(dest).iterdir())
         kept.write_bytes(kept.read_bytes() + b"x")
-    else:
+    elif change == "planted-pair":
         # Code and a wheel that matches it, both planted, with no pinned hash behind them.
         (dest / "fakepkg" / "__init__.py").write_text("VALUE = 8\n", encoding="utf-8")
         _wheel(provisioned_prefix.wheels_dir(dest) / "fakepkg-1.0-py3-none-any.whl")
         planted = provisioned_prefix.wheels_dir(dest) / "evilpkg-1.0-py3-none-any.whl"
         planted.write_bytes(b"PK")
-    assert str(dest) in sys.path  # the promote put it there
+    elif change == "hardlink":
+        os.link(dest / "fakepkg" / "sub.py", _home / "outside.py")
+    else:
+        # The prefix replaced by a link to a copy elsewhere, with genuine contents.
+        import shutil
+
+        from kiro_crew.testing.links import make_dir_link
+
+        copy = _home / "elsewhere"
+        shutil.copytree(dest, copy)
+        shutil.rmtree(dest)
+        make_dir_link(dest, copy)
     provisioned_prefix.add_gateway_site_to_path(_home)
-    assert str(dest) not in sys.path
-    assert [row["operation"] for row in logged] == ["gateway_site_tamper"]
-    assert logged[0]["outcome"] == "denied"
+    assert _spec(dest) is None
+    assert _spec(dest) is None  # checked once, refused every time
+    assert [row["operation"] for row in _logged] == ["gateway_site_tamper"]
+    assert _logged[0]["outcome"] == "denied"
 
 
 @pytest.mark.parametrize("where", ["prefix", "pycache_prefix"])
@@ -298,4 +354,4 @@ def test_a_self_consistent_prefix_planted_before_upgrade_is_refused(_home: Path)
     (kept / "evilpkg-1.0-py3-none-any.whl").write_bytes(buf.getvalue())
     assert provisioned_prefix.tampered_files(dest)
     provisioned_prefix.add_gateway_site_to_path(_home)
-    assert str(dest) not in sys.path
+    assert _spec(dest, "evilpkg") is None
