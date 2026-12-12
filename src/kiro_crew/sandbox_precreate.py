@@ -134,9 +134,6 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # the owner presses Install, and an absent target is a name the agent may create
     # and fill with code the gateway later imports. Empty reads as "not installed".
     "extras",
-    # The verified accelerator prefix, for the ``extras`` reason: an empty directory
-    # holds no package and matches an empty manifest.
-    "gateway-site",
     # The computer-use driver runtime, for the ``browser-harness`` reason: absent until
     # the owner installs the driver, and an empty directory reads as "not installed"
     # (``driver_runtime.install.install_state``) with no setup progress, exactly as an
@@ -249,7 +246,6 @@ _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "app-agent-launch",
     "browser-harness",
     "extras",
-    "gateway-site",
     "computer-use",
     "engines",
     "subagents",
@@ -306,10 +302,6 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
     "extras": (
         "sealed channel SDKs",
         "the agent could replace the channel SDK code the gateway imports",
-    ),
-    "gateway-site": (
-        "sealed memory accelerators",
-        "the agent could replace the verified accelerator code the gateway imports",
     ),
     "computer-use": (
         "sealed desktop driver",
