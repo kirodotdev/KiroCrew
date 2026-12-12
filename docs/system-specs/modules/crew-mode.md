@@ -5770,7 +5770,8 @@ artifact and one integrator per output, merging two lines, reusing a finished
 worker only for the next step of its own line, the plan reviewer, the `pr_merged` bar,
 the hourly check on a quiet wake, routine incidents, reporting before a park, and
 writing every time the person reads in the zone `[CURRENT DATE]` names, since the
-`work_brief`, work-ledger, GitHub and log stamps a conductor reads are UTC) are written once,
+GitHub and CI run log stamps a conductor reads are UTC and the work-ledger stamps
+carry the gateway host's own offset, its wake times UTC) are written once,
 in `agent_parts/spec_prompts.py` `_LEDGER_CONDUCTOR_RULES`: the root charter is
 assembled from them (`_CONDUCTOR_PROMPT_SECTIONS`) and `conductor.patrol` names
 each as a placeholder (`context_assembly.member.ledger_rules_block`).
