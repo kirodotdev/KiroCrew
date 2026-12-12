@@ -56,6 +56,7 @@ export function AgentNotReadyDetail({
   probe,
   workloadPodNoSandbox = false,
   sandboxRemedy = '',
+  fixSteps = true,
 }: {
   reason: AgentNotReadyReason
   name: string
@@ -66,6 +67,9 @@ export function AgentNotReadyDetail({
   /** The prerequisite status's `sandbox_remedy` token: an AppArmor userns denial
    *  names its one fix, which needs sudo from the gateway's own account. */
   sandboxRemedy?: string
+  /** False where another card on the same screen already gives the sandbox's
+   *  fix and doctor commands: the reason is said, the commands are not. */
+  fixSteps?: boolean
 }) {
   switch (reason) {
     case 'not_offered':
@@ -111,16 +115,20 @@ export function AgentNotReadyDetail({
             {i18nT('components.kiroPrerequisiteGate.sandbox_blocked_agent_detail', { name })}
           </p>
           {workloadPodNoSandbox && <WorkloadPodSandboxHint />}
-          {sandboxRemedy === 'apparmor_userns' && (
+          {fixSteps && sandboxRemedy === 'apparmor_userns' && (
             <div data-testid="sandbox-blocked-admin-fix">
               <p>{i18nT('components.kiroPrerequisiteGate.sandbox_fix_needs_administrator')}</p>
               <CopyCommand><code>kirocrew service install</code></CopyCommand>
             </div>
           )}
-          <p className="text-muted">
-            {i18nT('components.kiroPrerequisiteGate.run_kirocrew_doctor_on_the_gateway_host_for_a_ful')}
-          </p>
-          <CopyCommand><code>kirocrew doctor</code></CopyCommand>
+          {fixSteps && (
+            <>
+              <p className="text-muted">
+                {i18nT('components.kiroPrerequisiteGate.run_kirocrew_doctor_on_the_gateway_host_for_a_ful')}
+              </p>
+              <CopyCommand><code>kirocrew doctor</code></CopyCommand>
+            </>
+          )}
         </div>
       )
     case 'agent_specs_missing':
