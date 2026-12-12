@@ -538,8 +538,9 @@ unless a newer turn began first (that turn's death tells itself). A Stop during 
 write still drops the resume, after the trace counted a try for it. With the switch on, one
 window is left after the claim and before the turn runs: while `_start_next_queued_turn`
 awaits its parked-work check, which suspends only with Shared Crew admission installed and a
-queued entry carrying parked work (reached from `continue_slot_turn` and from the
-signed-out queue start). A Stop there finds no entry and does not stop that resume.
+queued entry carrying parked work (reached from `continue_slot_turn`, from the signed-out
+queue start, and from a held retry's release, `_release_hold`, which has already popped
+`held_stops`). A Stop there finds no entry and does not stop that resume.
 A told Stop marks the dead turn's newest row with meta
 after its newest turn opener (`meta.recovery_stop_told`, set in `_Recovery._stopped` and
 saved before the bell by `save_now`, a strict `save_slot_off_loop`), and it is read at one
