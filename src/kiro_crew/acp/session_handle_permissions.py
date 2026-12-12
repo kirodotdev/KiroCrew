@@ -18,12 +18,14 @@ Instance fields read: ``_config_options``, ``_runtime``,
 ``_tool_call_cache_overflow``, ``_tool_call_diff_path``,
 ``_tool_call_harness_tool_name``, ``_tool_call_input_redacted``, ``_tool_call_inputs``,
 ``_tool_call_is_shell``, ``_tool_call_mcp_server``, ``_tool_call_raw_params``,
-``_tool_call_tool_name``, ``kas_crew_answered``, ``kas_crew_answered_commands``,
-``kas_hook_held``, ``kas_parent_limits``, ``kas_spec_denies``, ``kas_spec_shell_allowlist``,
-``kas_spec_write_allowlist``,
-``kas_spec_shell_readonly``, ``kas_spec_unjudged_denies``, ``kas_crew_answered_paths``,
-``kas_crew_answered_read_paths``, ``_bound_cwd``, ``mirror_used``, ``spec_denied_tools``, ``spec_zero_tools``,
-``undelivered_host_refusals``, ``kas_bundle_engine_version``, ``kas_relay_engine_version``.
+``_tool_call_tool_name``, ``kas_spec_denies``, ``mirror_used``, ``spec_denied_tools``,
+``spec_zero_tools``, ``undelivered_host_refusals``, ``kas_bundle_engine_version``,
+``kas_relay_engine_version``.
+
+The session agent's limits and grants a KAS request carries are read off the handle
+by the stamping functions (``stamp_session_agent_rules`` and the helpers it shares
+with ``_build_permission_event``), so a call another session asked is stamped by the
+same code.
 """
 
 from __future__ import annotations
@@ -943,14 +945,45 @@ def _denies_only(value: Any) -> SpecDeniedGrant | None:
     return dataclasses.replace(record, builtins=frozenset(), commands=(), web_fetch_trusted=())
 
 
-def _stamp_parent_grants(handle: AcpSessionHandle, event: AcpEvent) -> None:
-    """Stamp the session agent's GRANTS on a sub-agent's request.
+def _stamp_session_limits(handle: Any, event: AcpEvent) -> None:
+    """Stamp the limits of *handle*'s session agent that only Crew's gate applies.
 
-    The fields the session's own request carries beside its limits
-    (``_build_permission_event``), read from the same handle, so the gate judges
-    the sub-agent's call by the rule text it judges its parent's by. Called after the
-    KAS branch of ``_build_permission_event`` stamped the limits and the deny
-    record's denies (:func:`_denies_only`), whose record this replaces with the whole one.
+    The agent file's shell and write allowlists, the read-only flag beside the
+    shell one, the denied commands nobody can judge, and the denies of every
+    session above a held sub-agent run: Kiro Agent has no rule for any of them, so
+    the gate refuses by them on every approval policy.
+    """
+    event.spec_shell_allowlist = getattr(handle, "kas_spec_shell_allowlist", None)
+    event.spec_shell_readonly = bool(getattr(handle, "kas_spec_shell_readonly", False))
+    event.spec_write_allowlist = getattr(handle, "kas_spec_write_allowlist", None)
+    event.spec_write_cwd = str(getattr(handle, "_bound_cwd", "") or "")
+    event.spec_unjudged_denies = tuple(getattr(handle, "kas_spec_unjudged_denies", ()))
+    event.spec_parent_limits = tuple(getattr(handle, "kas_parent_limits", ()))
+
+
+def stamp_session_agent_rules(handle: Any, event: AcpEvent, params: object) -> None:
+    """Stamp on *event* what *handle*'s KAS session stamps on its own agent's request.
+
+    The agent's limits, its grants and its deny record, with Kiro Agent's own
+    verdict on the request whose params are *params*: exactly the fields
+    ``_build_permission_event`` stamps on a request of the session's own agent.
+    For a call the gate judges as this session's agent's although another session
+    asked it: a Kiro Workflows step of this chat's run
+    (``agent_sdk.kas_step_identity.with_chat_session_rules``).
+    """
+    _stamp_session_limits(handle, event)
+    _stamp_parent_grants(handle, event)
+    event.spec_denied_grant = with_kas_verdict(event.spec_denied_grant, params)
+
+
+def _stamp_parent_grants(handle: AcpSessionHandle, event: AcpEvent) -> None:
+    """Stamp the session agent's GRANTS on a request the gate judges as that agent's.
+
+    The session's own request, and a sub-agent's the gate judges by the rule text
+    it judges its parent's by, read from the same handle. On a sub-agent's request
+    it runs after the KAS branch of ``_build_permission_event`` stamped the limits
+    and the deny record's denies (:func:`_denies_only`), whose record this replaces
+    with the whole one.
     """
     event.spec_granted_builtins = frozenset(getattr(handle, "kas_crew_answered", ()))
     event.spec_hook_held = frozenset(getattr(handle, "kas_hook_held", ()))
@@ -1119,18 +1152,11 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
         # keeps the parent's deny overrides away from it.
         event.native_child_call = True
     elif self._runtime.acp_backend == ACP_BACKEND_KAS:
-        # The limits of this session's own agent that only Crew's gate applies.
         # KAS runs a native sub-agent inside this agent's permission rules (its
-        # own and the child's, the stricter answer winning), so they bind a native
-        # sub-agent's call too, as they do a native claude sub-agent's below.
-        event.spec_shell_allowlist = getattr(self, "kas_spec_shell_allowlist", None)
-        event.spec_shell_readonly = bool(getattr(self, "kas_spec_shell_readonly", False))
-        event.spec_write_allowlist = getattr(self, "kas_spec_write_allowlist", None)
-        event.spec_write_cwd = str(getattr(self, "_bound_cwd", "") or "")
-        event.spec_unjudged_denies = tuple(getattr(self, "kas_spec_unjudged_denies", ()))
-        # The denies of every session above a held sub-agent run bind its own
-        # requests and its native sub-agents' alike.
-        event.spec_parent_limits = tuple(getattr(self, "kas_parent_limits", ()))
+        # own and the child's, the stricter answer winning), so this agent's
+        # limits bind a native sub-agent's call too, as they do a native claude
+        # sub-agent's below.
+        _stamp_session_limits(self, event)
         denies = getattr(self, "kas_spec_denies", None)
         if _is_native_child_call(self, event, _perm_params):
             # A native KAS sub-agent's call carries this session's id, so mark it:
@@ -1154,12 +1180,7 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
             # What this session's own agent granted and the KAS policy kept at
             # ask, so the gate can answer the request itself after its checks.
             # A request under a foreign sessionId never reaches this branch.
-            event.spec_granted_builtins = frozenset(getattr(self, "kas_crew_answered", ()))
-            event.spec_hook_held = frozenset(getattr(self, "kas_hook_held", ()))
-            event.spec_granted_commands = tuple(getattr(self, "kas_crew_answered_commands", ()))
-            event.spec_denied_grant = denies
-            event.spec_granted_paths = tuple(getattr(self, "kas_crew_answered_paths", ()))
-            event.spec_granted_read_paths = tuple(getattr(self, "kas_crew_answered_read_paths", ()))
+            _stamp_parent_grants(self, event)
         # KAS's own verdict on this one request, which a scoped shell ask's grant
         # waits on (``kas_spec_denies.with_kas_verdict``).
         event.spec_denied_grant = with_kas_verdict(event.spec_denied_grant, _perm_params)

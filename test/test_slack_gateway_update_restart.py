@@ -107,6 +107,48 @@ class TestCountInFlightWork:
         assert orch._in_flight_work_counts() == (0, 10)
         assert orch._count_in_flight_work() == 10
 
+    def _quiet_orchestrator(self):
+        orch = _make_orchestrator()
+        state = MagicMock()
+        state.sessions.active_providers.return_value = []
+        state.workflow_service = None
+        state._slots = {}
+        orch.dashboard_state = state
+        orch._session_tasks = {}
+        orch.sessions = None
+        orch.subagent_mgr = None
+        orch._running_script_ids = set()
+        orch.task_runner = None
+        return orch
+
+    def test_counts_kas_workflows_runs_a_live_process_drives(self, monkeypatch):
+        """A restart stops the process a running step works in; a run paused on a person waits."""
+        from kiro_crew.kas_workflows import router as kas_router
+
+        rows = [
+            {"workflowId": "w1", "status": "running", "driven": True},
+            {"workflowId": "w2", "status": "running", "driven": False},
+            {"workflowId": "w3", "status": "paused", "driven": True, "attention": [{}]},
+            {"workflowId": "w4", "status": "completed", "driven": True},
+        ]
+        monkeypatch.setattr(kas_router, "_ROUTER", SimpleNamespace(rows=lambda: rows))
+        orch = self._quiet_orchestrator()
+
+        assert orch._in_flight_work_counts() == (0, 1)
+        assert [h.kind for h in orch._in_flight_work_census()] == ["workflow"]
+
+    def test_unreadable_kas_workflows_rows_count_as_busy(self, monkeypatch):
+        from kiro_crew.kas_workflows import router as kas_router
+
+        def _broken():
+            raise RuntimeError("mirror broken")
+
+        monkeypatch.setattr(kas_router, "_ROUTER", SimpleNamespace(rows=_broken))
+        orch = self._quiet_orchestrator()
+
+        assert orch._in_flight_work_counts() == (0, 1)
+        assert [h.kind for h in orch._in_flight_work_census()] == ["unreadable"]
+
     def test_counts_callback_reservations_and_channel_handler_tasks(self, monkeypatch):
         orch = _make_orchestrator()
         state = MagicMock()

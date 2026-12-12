@@ -409,9 +409,10 @@ class AcpSessionHandle:
         # the backend.
         self.prompts_written: int = 0
         # Whether the engine may hold state for this session that Kiro Crew did not
-        # write itself: set before a prompt or a KAS command goes out, and on a load
-        # that replayed turns. ``kas_record_retirement`` deletes the engine record of
-        # a session that ends with it still False.
+        # write itself: set before a prompt or a KAS command goes out, before a
+        # launch starts a workflow run under the session, and on a load that
+        # replayed turns. ``kas_record_retirement`` deletes the engine record of a
+        # session that ends with it still False.
         self.holds_engine_state: bool = False
         # The id the engine answered this handle's own ``session/new`` with; empty on a
         # ``session/load`` handle. Read by ``kas_record_retirement.minted_session``.

@@ -198,6 +198,48 @@ def test_no_grant_answers_off_the_owners_own_turn(slot_attrs, turn_attrs, state)
     assert grant_answering(state, _owner_slot(**slot_attrs), _turn(**turn_attrs)) == ""
 
 
+_GRANTS = [
+    pytest.param(_State(True), {}, ANSWERED_BY_YOLO, id="yolo"),
+    pytest.param(
+        _State(False), {"_trust": True, "_trust_owner_set": True}, ANSWERED_BY_TRUST, id="trust"
+    ),
+]
+
+
+@pytest.mark.parametrize(("state", "trust", "_answer"), _GRANTS)
+def test_no_grant_answers_on_a_turn_reading_a_channel_runs_end(state, trust, _answer):
+    """The owner sent the turn, but the end of a workflow run that channel content
+    started (or whose origin was not kept) was folded into it: neither grant
+    answers the override or a confirm-only ask there. The stub's ``yolo_reaches``
+    reads no mark, so this pins the grant's own refusal."""
+    slot = _owner_slot(_turn_run_from_channel=True, **trust)
+    turn = _turn(_grant_approved_calls={"tool-1"})
+    assert override_answered_by(state, slot, turn, _CHMOD_777) == ""
+    assert elicitation_answered_by(state, slot, turn, _CONFIRM, "tool-1") == ""
+
+
+@pytest.mark.parametrize(("state", "trust", "answer"), _GRANTS)
+def test_the_same_turn_without_the_mark_is_still_answered(state, trust, answer):
+    slot = _owner_slot(_turn_run_from_channel=False, **trust)
+    turn = _turn(_grant_approved_calls={"tool-1"})
+    assert override_answered_by(state, slot, turn, _CHMOD_777) == answer
+    assert elicitation_answered_by(state, slot, turn, _CONFIRM, "tool-1") == answer
+
+
+def test_the_override_is_still_offered_on_a_turn_reading_a_channel_runs_end():
+    """Only the grant stops answering: the owner still gets the override request."""
+    from kiro_crew.dashboard.deny_override import slot_may_override
+
+    event = SimpleNamespace(
+        child_calls_marked=True,
+        sub_session_id="",
+        is_shell=True,
+        tool_input=json.dumps({"command": "chmod 777 ./build"}),
+    )
+    slot = _owner_slot(_turn_run_from_channel=True, _trust=True, _trust_owner_set=True)
+    assert slot_may_override(slot, event) is True
+
+
 def test_a_held_rule_is_never_answered_even_with_yolo():
     assert override_answered_by(_State(True), _owner_slot(), _turn(), _RM_ROOT) == ""
     assert override_answered_by(_State(True), _owner_slot(), _turn(), _CHMOD_777) == "yolo"

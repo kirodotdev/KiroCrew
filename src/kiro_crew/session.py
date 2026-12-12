@@ -730,6 +730,9 @@ class SessionManager:
     note_reinjection_landed = _turn_context.note_reinjection_landed
     remember_agent_spawn_context = _turn_context.remember_agent_spawn_context
     agent_spawn_context = _turn_context.agent_spawn_context
+    mark_agent_spawn_context_owed = _turn_context.mark_agent_spawn_context_owed
+    agent_spawn_context_owed_pending = _turn_context.agent_spawn_context_owed_pending
+    consume_agent_spawn_context_owed = _turn_context.consume_agent_spawn_context_owed
     provider_switch_replay_pending = _turn_context.provider_switch_replay_pending
     mark_provider_switch_replay = _turn_context.mark_provider_switch_replay
     provider_switch_replay_delivered = _turn_context.provider_switch_replay_delivered

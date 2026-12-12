@@ -605,6 +605,7 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.apps.dev_mode", "_dev_apps_cache"): "keyed cache",
     ("kiro_crew.apps.manager_builtins", "_orphaned_builtins_cache"): "keyed cache",
     ("kiro_crew.autonudge", "_MAINTENANCE_LOCKS"): "keyed cache",
+    ("kiro_crew.memory_stores", "_DECLARED_MEMO"): "fingerprint-keyed; a late migrate rewrites it",
     ("kiro_crew.dashboard.handlers.mcp_probe", "_mcp_probe_cache"): "keyed cache",
     ("kiro_crew.dashboard.handlers.mcp_probe", "_mcp_probe_ts"): "keyed cache",
     ("kiro_crew.mcp_discovery_probe_state", "_probe_cache"): "keyed cache",

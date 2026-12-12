@@ -1039,6 +1039,10 @@ take the hold in `cli.main` after argument parsing.
   unnamed: a session with no slot, a workflow, a channel handler, a job the
   schedule list leaves out (a goal check-in, the stale-wake job). A name is
   never message text, a session title or a path.
+  A `workflow` is a `running` Crew engine run or a `running` Kiro Workflows run a
+  live Kiro Agent process of this gateway drives (the router row's `driven`); a run
+  of either engine paused on a person is not counted. Router rows that cannot be
+  read count as one `unreadable` item.
   - **Who may read a name.** A name identifies another session's or job's work,
     which the slot-visibility filter withholds from an app token, so names are
     read only through `Quiescence.named_holders()`, by two callers, each of whose
