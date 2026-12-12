@@ -20,6 +20,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 import kiro_crew.agent as agent_mod
 import kiro_crew.config.paths as paths_mod
@@ -33,7 +34,7 @@ from kiro_crew.acp.kas_subagent_targets import mounts_subagent_tool
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.types import ACP_BACKEND_KAS, AcpEvent, JsonRpcMessage
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, HookManager, HooksConfig, hook_gate_kwargs
+from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, hook_gate_kwargs
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
 from kiro_crew.platform.bootstrap import build_default_context
@@ -421,7 +422,7 @@ def _request(handle: AcpSessionHandle, call: _Call, *, child: bool) -> AcpEvent:
 
 
 def _verdict(event: AcpEvent) -> tuple[str, str, str]:
-    result = HookManager(HooksConfig()).on_tool_call(event.title, **hook_gate_kwargs(event))
+    result = manager_with_builtins_on().on_tool_call(event.title, **hook_gate_kwargs(event))
     return result.action, result.tier, str(result.reason)
 
 

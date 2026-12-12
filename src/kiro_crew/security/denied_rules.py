@@ -1,7 +1,7 @@
 """The built-in denied-command catalog, its linear matcher and the evaluator seam.
 
-The default catalog is configurable: its rows are DEFAULT-ON, user-disableable
-from the security settings surface, and force-pinnable by a governance policy.
+The default catalog is configurable: its rows are DEFAULT-OFF, turned on by the
+owner from the security settings surface, and force-pinnable by a governance policy.
 Separate pin-only compatibility rows are enforced and displayed only when pinned.
 That makes it the opposite of the keystone in ``paths`` -- a row here can be
 turned off, so nothing that must always hold may live here alone.
@@ -272,61 +272,116 @@ class EffectiveDenied(list[str]):
         self.shipped: frozenset[str] = frozenset(shipped)
 
 
+def owner_enabled_rule_ids(
+    enabled_ids: "Iterable[str]", disabled_ids: "Iterable[str]", disable_all: bool
+) -> frozenset[str]:
+    """The rule ids the owner turned on: in ``enabled_ids``, not in ``disabled_ids``.
+
+    Empty while ``disable_all`` is set. Governance pins and the floors are not part
+    of it; :func:`compute_effective_denied` adds the pins.
+    """
+    if disable_all:
+        return frozenset()
+    return frozenset(enabled_ids) - frozenset(disabled_ids)
+
+
 def compute_effective_denied(
     rules: "list[DeniedCommandRule]",
     disabled_ids: "Iterable[str]",
     disable_all: bool,
     user_added: "Iterable[str]",
     governance_pins: "Iterable[str]",
+    *,
+    enabled_ids: "Iterable[str] | None" = None,
 ) -> list[str]:
     """Resolve the effective regex-tier deny list (pure, deterministic).
 
     Returns the ordered, de-duplicated list of REGEX strings to enforce:
 
     1. For each rule in ``rules`` (input order), include ``rule.pattern`` if
-       ``(not disable_all and rule.id not in disabled_ids) or rule.id in
-       governance_pins``.  A governance pin re-adds a rule even when the user
-       individually disabled it OR set disable-all — tightest-wins: an
-       enterprise pin cannot be opted out.
-    2. Include pin-only compatibility rows only when their ids are in governance_pins.
+       ``rule.id`` is on (:func:`owner_enabled_rule_ids`: in ``enabled_ids``, not
+       in ``disabled_ids``, and ``disable_all`` false) or ``rule.id in
+       governance_pins``. A governance pin adds a rule even when the owner left it
+       off, disabled it or set disable-all (tightest-wins): an enterprise pin
+       cannot be opted out.
+
+       ``enabled_ids`` is the owner's opt-in list. Every built-in rule ships off,
+       so a caller that resolves keystone state passes that list, empty when the
+       owner turned nothing on (``resolve_effective_denied_regexes``,
+       :func:`default_effective_denied`, computer-use typed text). ``None`` is the
+       arithmetic over the rule list the caller chose itself, every rule in
+       ``rules`` taken as turned on: what :func:`catalog_effective_denied` and a
+       test of one row use.
+    2. Include a pin-only compatibility row when its id is in ``governance_pins``
+       or the owner turned it on (in ``enabled_ids``, under the same
+       ``disabled_ids`` / ``disable_all`` rule as step 1). Settings lists such a
+       row while a governance profile pins it, so an owner's opt-in there must
+       hold in every session, not only in sessions bound to that profile. A
+       pin-only row nobody pinned or turned on stays off; with ``enabled_ids``
+       ``None`` only the ids in ``rules`` count as turned on, so none is added.
     3. Append every entry of ``user_added`` verbatim (the user's own regexes).
     4. De-duplicate preserving first-seen order.
 
     The result is an :class:`EffectiveDenied` recording which entries came only
     from steps 1 and 2, so a caller that passes it on passes their provenance too.
 
-    No I/O, no config reads, no globals mutated — callers (the hooks gate) own
-    where ``disabled_ids`` / ``disable_all`` / ``user_added`` / ``governance_pins``
-    come from.
+    No I/O, no config reads, no globals mutated: callers (the hooks gate) own
+    where ``enabled_ids`` / ``disabled_ids`` / ``disable_all`` / ``user_added`` /
+    ``governance_pins`` come from.
     """
-    disabled = set(disabled_ids)
+    on = owner_enabled_rule_ids(
+        [r.id for r in rules] if enabled_ids is None else enabled_ids, disabled_ids, disable_all
+    )
     pins = set(governance_pins)
     shipped: list[str] = []
     for rule in rules:
-        if (not disable_all and rule.id not in disabled) or rule.id in pins:
+        if rule.id in on or rule.id in pins:
             shipped.append(rule.pattern)
-    shipped.extend(rule.pattern for rule in PIN_ONLY_DENIED_RULES if rule.id in pins)
+    shipped.extend(
+        rule.pattern for rule in PIN_ONLY_DENIED_RULES if rule.id in pins or rule.id in on
+    )
     authored = list(user_added)
     own = set(authored)
     return EffectiveDenied(dict.fromkeys(shipped + authored), (p for p in shipped if p not in own))
 
 
-def default_effective_denied() -> list[str]:
-    """The set for a caller with none: default-on rows plus rows the ceiling pins.
+def _pins_in_force() -> set[str]:
+    """The active ceiling's pins plus every pin-only row while a profile failed to load.
 
-    A pin-only row is enforced only when pinned, so this default must add the
-    active ceiling's pins (an in-memory read), and every pin-only row while a
-    profile could not be loaded (``unloadable_profile_pin_ids``, which re-stats the
-    profiles dir only off the event loop). If the ceiling's pins cannot be resolved, the
-    default-on set is kept: a pin failure never drops a default rule.
+    A pin failure resolves to no ceiling pins, never to an error.
     """
     try:
         pins = pinned_builtin_command_ids()
     except Exception:
         pins = set()
+    return pins | unloadable_profile_pin_ids()
+
+
+def default_effective_denied(*, enabled_ids: "Iterable[str]" = ()) -> list[str]:
+    """The set for a caller with no keystone state: the pinned rows only.
+
+    Every built-in row ships off, so the default is the rows the active ceiling pins
+    (an in-memory read) plus every pin-only row while a profile could not be loaded
+    (``unloadable_profile_pin_ids``, which re-stats the profiles dir only off the
+    event loop). *enabled_ids* adds rows an owner turned on when the caller has
+    read them. A pin failure keeps that set: it never drops a row the owner
+    turned on, and never turns a row on that the owner did not.
+    """
     return compute_effective_denied(
-        BUILTIN_DENIED_RULES, (), False, (), pins | unloadable_profile_pin_ids()
+        BUILTIN_DENIED_RULES, (), False, (), _pins_in_force(), enabled_ids=enabled_ids
     )
+
+
+def catalog_effective_denied() -> list[str]:
+    """Every default catalog row plus the pins in force.
+
+    What :func:`is_denied` judges against when its caller passes no set, which makes
+    it the catalog's own reading of a command: whether ANY shipped row matches it.
+    No gate that enforces a command passes no set; each passes the effective set
+    its keystone state resolves to (built-ins off unless turned on), or
+    :func:`default_effective_denied` when it has none.
+    """
+    return compute_effective_denied(BUILTIN_DENIED_RULES, (), False, (), _pins_in_force())
 
 
 def enabled_rule_ids(denied_regexes: "list[str] | None") -> "frozenset[str] | None":
@@ -337,8 +392,9 @@ def enabled_rule_ids(denied_regexes: "list[str] | None") -> "frozenset[str] | No
     holds the effective set as patterns. This is the one translation, done once
     per tool call.
 
-    ``None`` in, ``None`` out — and ``None`` means "all enabled" to every consumer,
-    so the fail-closed default survives the round trip. A pattern with no catalog
+    ``None`` in, ``None`` out — and ``None`` means "all enabled" to every consumer
+    (the catalog's own reading, as ``is_denied`` with no set). A gate that enforces
+    a command passes its resolved set, never ``None``. A pattern with no catalog
     id (a user-added regex) contributes nothing, which is correct: those rules have
     no always-on branch to gate.
     """
@@ -353,7 +409,8 @@ def builtin_denied_rules(governance_pins: "Iterable[str]" = ()) -> list[dict]:
 
     Each entry has exactly ``{id, pattern, category, description}``. This is
     pure: callers resolve ceiling/profile pins off the event loop and pass them
-    explicitly. Without pins, only default-on rows are returned.
+    explicitly. Without pins, only the default rows are returned (each ships off;
+    the snapshot says which are on).
     """
     pins = set(governance_pins)
     visible = [*BUILTIN_DENIED_RULES, *(r for r in PIN_ONLY_DENIED_RULES if r.id in pins)]
@@ -373,16 +430,16 @@ def edition_denied_rules() -> list[DeniedCommandRule]:
 
     Reads ``current_context().denied_rules.denied_rules()`` (the
     ``DeniedRuleProvider`` seam) and returns only entries safe to union into the
-    DISABLEABLE regex tier.  Unlike the ``SecurityOverlay`` floor these rules ARE
-    user-disableable — the whole point of the seam — so they are resolved by
-    ``compute_effective_denied`` exactly like a built-in and honour
-    ``disabled_ids`` / ``disable_all``.
+    TOGGLEABLE regex tier.  Unlike the ``SecurityOverlay`` floor these rules are
+    the owner's to turn on and off — the whole point of the seam — so they are
+    resolved by ``compute_effective_denied`` exactly like a built-in: off until
+    ``enabled_ids`` names them, and ``disabled_ids`` / ``disable_all`` still win.
 
     Rejected (skipped with a warning, never raised):
 
     * a non-:class:`DeniedCommandRule` entry, or one with a blank ``id`` /
       ``pattern`` — there would be nothing to key an opt-out on;
-    * an ``id`` colliding with a BUILT-IN rule id — ``disabled_ids`` is one flat
+    * an ``id`` colliding with a BUILT-IN rule id — ``enabled_ids`` is one flat
       set, so a collision would make one rule's toggle silently move the other.
       The built-in wins, mirroring the ADD-only de-dupe the skill-discovery seam
       uses for provider names;

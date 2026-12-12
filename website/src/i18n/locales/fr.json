@@ -18436,6 +18436,8 @@
         "distribution_error_misconfigured": "Impossible de lire les paramètres de distribution",
         "distribution_awaiting_policy": "Configuré pour charger une politique centrale, mais aucune n’est encore en vigueur. Tant qu’aucune ne s’applique, la politique de ton organisation ne limite pas cet hôte.",
         "disabling_a_rule_that_overlaps_an_always_on_cont": "Si tu désactives une règle qui recoupe un contrôle toujours actif (fichiers sensibles, IMDS, git-publish), ce contrôle bloque toujours ces actions.",
+        "built_in_rules_ship_off": "Chaque règle intégrée est désactivée tant que tu ne l’actives pas. Les protections toujours actives, les règles que ton organisation impose à toutes les sessions et tes propres refus personnalisés s’appliquent dans tous les cas ; les règles d’un profil de gouvernance ne s’appliquent qu’à ses sessions.",
+        "pinned_by_profile": "Un profil de gouvernance impose cette règle aux sessions qui lui sont liées. Active-la pour la refuser dans toutes les sessions. Une fois activée, elle ne peut plus être désactivée.",
         "disabling_all_built_in_denies_removes_kirocrew_s": "Désactiver tous les refus intégrés supprime la protection de {{productName}} contre les commandes destructrices et d’exfiltration d’identifiants. Certaines commandes peuvent rester bloquées par des contrôles indépendants de défense en profondeur (chemins sensibles, IMDS, publication git).",
         "disabling_weakens_protection": "Désactiver « {{name}} » affaiblit la protection contre les commandes destructrices et celles qui exfiltrent des identifiants. Certaines commandes peuvent rester bloquées par des contrôles indépendants de défense en profondeur.",
         "documentation": "Documentation",

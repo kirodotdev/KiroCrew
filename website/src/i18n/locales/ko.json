@@ -17514,6 +17514,8 @@
         "distribution_error_misconfigured": "배포 설정을 읽을 수 없습니다",
         "distribution_awaiting_policy": "중앙 정책을 불러오도록 설정되어 있지만 아직 적용된 정책이 없습니다. 정책이 적용될 때까지 조직 정책은 이 호스트를 제한하지 않습니다.",
         "disabling_a_rule_that_overlaps_an_always_on_cont": "항상 켜진 제어(민감한 파일, IMDS, git-publish)와 겹치는 규칙을 끄더라도 그 제어가 해당 작업을 계속 차단합니다.",
+        "built_in_rules_ship_off": "모든 기본 제공 규칙은 직접 켜기 전까지 꺼져 있습니다. 항상 켜져 있는 보호 기능, 조직이 모든 세션에 고정한 규칙, 직접 추가한 거부 규칙은 어느 경우에나 적용됩니다. 거버넌스 프로필이 고정한 규칙은 해당 프로필의 세션에만 적용됩니다.",
+        "pinned_by_profile": "거버넌스 프로필이 연결된 세션에 대해 이 규칙을 고정했습니다. 켜면 모든 세션에서 거부됩니다. 한 번 켜면 끌 수 없습니다.",
         "disabling_all_built_in_denies_removes_kirocrew_s": "모든 기본 거부 규칙을 비활성화하면 파괴적인 명령과 자격 증명 유출 명령에 대한 {{productName}}의 보호가 사라집니다. 일부 명령은 독립적인 다층 방어(민감 경로, IMDS, git-publish)로 계속 차단될 수 있습니다.",
         "disabling_weakens_protection": "‘{{name}}’을(를) 비활성화하면 파괴적인 명령이나 자격 증명 유출에 대한 보호가 약해집니다. 일부 명령은 독립적인 다층 방어로 계속 차단될 수 있습니다.",
         "documentation": "문서",

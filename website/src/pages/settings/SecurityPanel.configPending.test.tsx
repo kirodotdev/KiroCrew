@@ -413,6 +413,15 @@ describe('SecurityPanel - settings files changed outside the dashboard', () => {
     },
   )
 
+  it.each(['added', 'removed', 'changed'] as const)(
+    'a %s denied_commands.json enabled_ids says it changes which deny rules apply',
+    change => {
+      expect(securityHints('denied_commands.json', {
+        path: ['enabled_ids'], change, before: ['a'], after: ['a', 'b'],
+      })).toEqual([i18nT('pages.settings.securityPanel.configPending.hint_deny_rules')])
+    },
+  )
+
   it.each(['dangerously_skip_permissions', 'dangerouslySkipPermissions', 'yolo'])(
     'any change to the approve-every-tool grant agent.%s asks first',
     name => {

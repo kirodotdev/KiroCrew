@@ -46,7 +46,8 @@ from kiro_crew.sandbox_leaves import (
 #:    * ``aws_service_consent.json`` — ``aws_consent._read_all`` returns ``{}`` for
 #:      both absent and empty, so every service stays unconfirmed;
 #:    * ``denied_commands.json`` — ``hooks.load_denied_commands_state`` returns ``{}``
-#:      for both, so nothing is opted out (criterion 2 is argued at its entry);
+#:      for both, so no built-in rule is turned on and only the floors and pins
+#:      apply, the shipped default (criterion 2 is argued at its entry);
 #:    * ``decisions_consent.json`` — ``decisions.consent.load_state`` reads ``{}``
 #:      as NOT CONSENTED, which is what an absent keystone means;
 #:    * ``memory_provider_consent.json`` — ``memory_provider.consent.read_grants``
