@@ -59,6 +59,7 @@ from kiro_crew.constants import (
     KIROCREW_SPAWNED_VALUE,
 )
 from kiro_crew.env import (
+    _node_version_key,
     _validated_bin_dir,
     append_mcp_path_dirs,
     describe_search_path,
@@ -328,7 +329,8 @@ def _resolve_node_adapter_argv(
          required, and no ESM import crash after the spawn. A copy that is
          skipped is logged, so the fall-through to a global copy is never silent.
       3. ``mise which <bin_name>`` (respects all mise config).
-      4. Direct glob under mise installs (fallback if mise exec fails).
+      4. Direct glob under mise installs (fallback if mise exec fails), the
+         highest numbered Node version first.
       5. Augmented PATH (includes mise shims, nvm, fnm, volta, npm -g).
     """
     # Read through the client at call time: its unit tests rebind
@@ -358,9 +360,15 @@ def _resolve_node_adapter_argv(
 
     # Fallback: search mise installs directory directly (handles case where
     # `mise which` fails due to missing global config in daemon context).
+    # Highest numbered version first (``env._node_version_key``), an alias
+    # folder such as ``lts-iron`` below every numbered one.
     mise_installs = _mise_node_installs_dir()
     if mise_installs.is_dir():
-        for bin_path in sorted(mise_installs.glob("*/bin/" + bin_name), reverse=True):
+        for bin_path in sorted(
+            mise_installs.glob("*/bin/" + bin_name),
+            key=lambda p: _node_version_key(p.parent.parent.name),
+            reverse=True,
+        ):
             if bin_path.is_file():
                 candidates.append(str(bin_path))
                 break

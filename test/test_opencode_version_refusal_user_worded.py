@@ -1,0 +1,85 @@
+"""An opencode start refused by the version gate reaches a chat person with its reason.
+
+``OpencodeLaunch.resolve_spawn`` refuses a binary outside the tested major, or one
+that reports no readable version, with Kiro Crew's own wording: the major it found
+and the fix (a tested release, or ``OPENCODE_BIN``). The refusal is raised
+``transient=False, user_worded=True``, like Copilot CLI's version refusal, so the
+chat surfaces that key on that bit show it: Telegram's failed-turn reply, Slack's
+transport reply and the dashboard side chat. Without the bit each shows its generic
+"try again" text, for a start that refuses again every time.
+
+The real ``resolve_spawn`` runs against the fakes ``_OpencodeLaunchRig`` installs at
+the adapter's own seams; no real binary starts.
+"""
+
+from __future__ import annotations
+
+import pytest
+from test_acp_opencode_backend import _OpencodeLaunchRig
+
+from kiro_crew.acp.client import AcpError, AcpToolGateUnroutable
+from kiro_crew.acp.harness import opencode as opencode_mod
+from kiro_crew.slack.transport_dispatch import _transport_error_text
+from kiro_crew.telegram.transport_dispatch import _user_safe_failure_reason
+
+_ENV_CONFIG = "OPENCODE_CONFIG_CONTENT"
+
+
+def _refused(monkeypatch, tmp_path, **rig_kwargs) -> AcpToolGateUnroutable:
+    monkeypatch.delenv("OPENCODE_BIN", raising=False)
+    monkeypatch.delenv(_ENV_CONFIG, raising=False)
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path, **rig_kwargs)
+    with pytest.raises(AcpToolGateUnroutable) as raised:
+        rig.run()
+    return raised.value
+
+
+def _surfaces_showing(exc: BaseException) -> list[str]:
+    """The chat surfaces whose own deciders show *exc*'s text, not their generic one."""
+    shown = []
+    reason = _user_safe_failure_reason(exc)
+    if reason and opencode_mod.OPENCODE_INSTALL_COMMAND in reason:
+        shown.append("telegram")
+    if opencode_mod.OPENCODE_INSTALL_COMMAND in _transport_error_text(exc):
+        shown.append("slack")
+    # dashboard/handlers/side.py shows an AcpError's text only when it is user-worded.
+    if isinstance(exc, AcpError) and exc.user_worded:
+        shown.append("side-chat")
+    return shown
+
+
+@pytest.mark.parametrize(
+    ("probe_stdout", "issue", "raw"),
+    [
+        ("opencode 2.0.27", "major 2", "2.0.27"),
+        ("0.104.0", "major 0", "0.104.0"),
+        ("", "did not report a readable version", None),
+    ],
+    ids=["untested-newer-major", "older-major", "unreadable-version"],
+)
+def test_a_version_refused_start_shows_its_reason_on_every_chat_surface(
+    monkeypatch, tmp_path, probe_stdout, issue, raw
+) -> None:
+    exc = _refused(monkeypatch, tmp_path, probe_stdout=probe_stdout)
+    text = str(exc)
+    assert issue in text
+    assert opencode_mod.OPENCODE_INSTALL_COMMAND in text
+    assert "OPENCODE_BIN" in text
+    # Only Kiro Crew's own words are marked user-worded: the probe's output is never quoted.
+    if raw is not None:
+        assert raw not in text
+    shown = _surfaces_showing(exc)
+    assert shown == ["telegram", "slack", "side-chat"], (
+        f"the version refusal reached {len(shown)} of 3 chat surfaces ({shown}); the rest "
+        "show their generic try-again text for a start that refuses every time"
+    )
+    # A respawn probes the same binary, so the refusal is not a retry candidate.
+    assert exc.transient is False
+
+
+def test_the_routing_read_back_refusal_keeps_its_flags(monkeypatch, tmp_path) -> None:
+    """The permission-routing refusal below the version gate is not user-worded."""
+    exc = _refused(monkeypatch, tmp_path, routing=("permissive", "fix it"))
+    assert exc.user_worded is False
+    assert exc.transient is None
+    assert _surfaces_showing(exc) == []
