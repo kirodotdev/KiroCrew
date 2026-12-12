@@ -468,6 +468,7 @@ async def _third_prewarm(monkeypatch) -> tuple[list[str], int]:
         patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)),
         patch.object(chat_runner, "resolve_agent_bindings", return_value=_bindings()),
         patch.object(chat_runner, "_prewarm_allowance", lambda: 10),
+        patch.object(chat_runner, "_prewarm_start_allowance", lambda: 10),
     ):
         first = [asyncio.create_task(_eager_spawn(state, slot)) for slot, state in pairs[:2]]
         await async_wait_until(lambda: len(sessions.started) == 2)
