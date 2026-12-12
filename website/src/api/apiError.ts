@@ -14,6 +14,7 @@
 import { fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { looksLikeHtmlDocument, edgeChallengeMessage, noteEdgeAuthChallenge } from './edgeAuthChallenge'
+import type { RefreshResult } from './refreshOnce'
 
 /**
  * A failed API call, carrying the HTTP status so callers can branch on specific
@@ -36,6 +37,9 @@ export class ApiError extends Error {
    * retrying reaches the gateway at all. Distinct from `authRequired`, which the
    * gateway's own 403 also sets and whose silent refresh recovers on retry. */
   readonly edgeChallenge: boolean
+  /** The silent refresh this refusal started, already settled: the client waits
+   * for it before rejecting, and by then `pendingRefresh()` is null again. */
+  refresh?: RefreshResult
   constructor(
     status: number,
     message: string,

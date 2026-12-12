@@ -33,6 +33,15 @@ describe('readAfterRenewal', () => {
     expect(read).toHaveBeenCalledTimes(1)
   })
 
+  it('does not read again when the refusal carries a failed renewal that already settled', async () => {
+    const refusal = signInRefused()
+    refusal.refresh = renewed(false)
+    const read = vi.fn<() => Promise<string>>().mockRejectedValueOnce(refusal).mockResolvedValue('ok')
+    await expect(readAfterRenewal(read)).rejects.toBe(refusal)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(renewal).not.toHaveBeenCalled()
+  })
+
   it('tries one more time only, so a sign-in that stays refused ends as a failed read', async () => {
     const read = vi.fn<() => Promise<string>>().mockRejectedValue(signInRefused())
     await expect(readAfterRenewal(read)).rejects.toBeInstanceOf(ApiError)

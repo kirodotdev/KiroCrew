@@ -413,6 +413,25 @@ describe('phone chat page: one top bar', () => {
     expect(screen.queryByTestId('mobile-offline-strip')).toBeNull()
   })
 
+  it('announces a running gateway, not an expired session, to a browser that never signed in', async () => {
+    localStorage.setItem('mc-onboarded', '1')
+    const { isAuthBannerShown } = await import('../api/client')
+    const { noteNotSignedIn } = await import('../api/signInState')
+    vi.mocked(isAuthBannerShown).mockReturnValue(true)
+    noteNotSignedIn(true)
+    try {
+      const { store } = renderWithProviders(<App />, { route: '/settings' })
+      await screen.findByTestId('settings-page', undefined, LAZY_ROUTE_CHUNK)
+      act(() => { store.dispatch(sseDisconnected()) })
+      const status = screen.getByTestId('mobile-offline-sr')
+      expect(status).toHaveTextContent(/gateway running/i)
+      expect(status.textContent).not.toMatch(/offline|expired/i)
+    } finally {
+      noteNotSignedIn(false)
+      vi.mocked(isAuthBannerShown).mockReturnValue(false)
+    }
+  })
+
   it('stays quiet while the socket is down for an expired session, which has its own banner', async () => {
     localStorage.setItem('mc-onboarded', '1')
     const { isAuthBannerShown } = await import('../api/client')

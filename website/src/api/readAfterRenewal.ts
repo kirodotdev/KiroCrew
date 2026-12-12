@@ -18,7 +18,7 @@ export async function readAfterRenewal<T>(read: () => Promise<T>): Promise<T> {
   } catch (e) {
     // A proxy's own sign-in page sets `authRequired` too, and no renewal clears it.
     if (!(e instanceof ApiError && e.authRequired && !e.edgeChallenge)) throw e
-    const renewal = pendingRefresh()
+    const renewal = e.refresh ? Promise.resolve(e.refresh) : pendingRefresh()
     if (renewal && !(await renewal).ok) throw e
     return read()
   }
