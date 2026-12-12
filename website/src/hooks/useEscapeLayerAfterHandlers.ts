@@ -18,12 +18,15 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from './useEscapeLayer'
  *
  * `onCapture` answers 'pass' (not mine, ask the layer under it) or 'yield'
  * (leave the press untouched, ask no other layer) as a plain layer does.
+ * 'act-and-pass' arms like 'act' but still asks the layers under it, for a
+ * surface that acts on a press aimed elsewhere only once that surface's own
+ * layer had its turn (the file panel over the chat composer).
  *
  * The default priority is just above the composer's layer and below every
  * other: that layer yields a press while another Escape owner is open, which
  * would end the walk before this one could arm. */
 
-export type AfterHandlersVerdict = 'act' | 'pass' | 'yield'
+export type AfterHandlersVerdict = 'act' | 'act-and-pass' | 'pass' | 'yield'
 
 export interface AfterHandlersOptions {
   priority?: number
@@ -46,7 +49,7 @@ export function useEscapeLayerAfterHandlers(
   useEffect(() => () => disarmRef.current?.(), [])
   useEscapeLayer(active, e => {
     const verdict = onCapture(e)
-    if (verdict !== 'act') return verdict
+    if (verdict === 'pass' || verdict === 'yield') return verdict
     disarmRef.current?.()
     const after = (ev: KeyboardEvent) => {
       if (ev !== e) return
@@ -61,6 +64,6 @@ export function useEscapeLayerAfterHandlers(
     const disarm = () => { clearTimeout(timer); document.removeEventListener('keydown', after); disarmRef.current = null }
     document.addEventListener('keydown', after)
     disarmRef.current = disarm
-    return 'yield'
+    return verdict === 'act-and-pass' ? 'pass' : 'yield'
   }, priority)
 }
