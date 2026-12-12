@@ -798,7 +798,7 @@ class TestSetMigratedFailClosed:
 
 
 class TestPipStderrRedaction:
-    """pip stderr must not reach the gateway log
+    """pip/ensurepip stderr must not reach the gateway log
     unredacted. A private index configured with userinfo credentials leaks the
     token into pip's stderr on an auth failure; both warning sites must route
     the decoded stderr through ``redact_and_truncate`` (redact the FULL text
@@ -839,25 +839,72 @@ class TestPipStderrRedaction:
             assert self._SECRET not in msg
             assert self._MASK in msg
 
-    def test_non_utf8_stderr_does_not_raise(self) -> None:
-        # A pip failure on a non-UTF-8 console (Windows codepage, mangled index
-        # response) must not raise UnicodeDecodeError on the failure path.
-        msg = mem_mod._redact_pip_stderr(b"\xff\xfe broken " + self._auth_failure_stderr())
-        assert self._SECRET not in msg
-        assert self._MASK in msg
+    @pytest.mark.asyncio
+    async def test_ensurepip_failure_log_masks_userinfo_credential(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        proc = _mock_proc(rc=1, stderr=self._auth_failure_stderr())
+        with patched_sys_modules({"pip": None}), \
+             patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)), \
+             patch("asyncio.create_subprocess_exec", return_value=proc), \
+             caplog.at_level(logging.WARNING, logger=_MOD):
+            ok, err = await mem_mod._ensure_pip_available()
 
-    def test_credential_straddling_log_bound_does_not_leak_fragment(self) -> None:
+        assert ok is False
+        messages = [r.getMessage() for r in caplog.records if "ensurepip bootstrap failed" in r.getMessage()]
+        assert messages, "expected the ensurepip bootstrap-failed warning to be logged"
+        for msg in messages:
+            assert self._SECRET not in msg
+            assert self._MASK in msg
+
+    @pytest.mark.asyncio
+    async def test_non_utf8_stderr_does_not_raise(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # A pip failure on a non-UTF-8 console (Windows codepage, mangled index
+        # response) must not raise UnicodeDecodeError on the failure path:
+        # decode(errors="replace") keeps the warning best-effort.
+        proc = _mock_proc(rc=1, stderr=b"\xff\xfe broken " + self._auth_failure_stderr())
+        with patched_sys_modules({"pip": None}), \
+             patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)), \
+             patch("asyncio.create_subprocess_exec", return_value=proc), \
+             caplog.at_level(logging.WARNING, logger=_MOD):
+            ok, err = await mem_mod._ensure_pip_available()
+
+        assert ok is False
+        assert "ensurepip" in err
+        messages = [r.getMessage() for r in caplog.records if "ensurepip bootstrap failed" in r.getMessage()]
+        assert messages
+        for msg in messages:
+            assert self._SECRET not in msg
+
+    @pytest.mark.asyncio
+    async def test_credential_straddling_log_bound_does_not_leak_fragment(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
         # Redact-before-bound invariant: plant the credential so it straddles
-        # the log bound; redacting the full text first means no fragment of the
-        # secret can survive the bound.
+        # the log bound. The old ``stderr.decode()[:500]`` head slice
+        # would have emitted a raw unredacted prefix of the token; redacting the
+        # full text first means no fragment of the secret can survive.
         bound = mem_mod._PIP_STDERR_LOG_CHARS
         prefix = "E" * (bound - len("https://ci-bot:") - 5)  # token crosses the bound
         stderr = (
             prefix + "https://ci-bot:" + self._SECRET + "@pypi.corp.example/simple/\n"
         ).encode()
-        msg = mem_mod._redact_pip_stderr(stderr)
-        for n in range(3, len(self._SECRET) + 1):
-            assert self._SECRET[:n] not in msg
+        proc = _mock_proc(rc=1, stderr=stderr)
+        with patched_sys_modules({"pip": None}), \
+             patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)), \
+             patch("asyncio.create_subprocess_exec", return_value=proc), \
+             caplog.at_level(logging.WARNING, logger=_MOD):
+            ok, _ = await mem_mod._ensure_pip_available()
+
+        assert ok is False
+        messages = [r.getMessage() for r in caplog.records if "ensurepip bootstrap failed" in r.getMessage()]
+        assert messages
+        for msg in messages:
+            # No prefix of the token may appear (the old slice leaked one).
+            for n in range(3, len(self._SECRET) + 1):
+                assert self._SECRET[:n] not in msg
 
 
 class TestAppTokenRefused:

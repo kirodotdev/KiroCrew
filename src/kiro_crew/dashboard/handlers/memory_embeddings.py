@@ -1245,11 +1245,11 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                         # Gateway-side: verify the staged wheel against the pinned hash
                         # table and unpack it into the gateway-owned prefix, the same
                         # fall-through to the cosine path on any failure.
+                        from kiro_crew.provisioned_prefix import gateway_site_dir
                         from kiro_crew.provisioning_wheels import (
                             PromoteError,
                             promote_staged_wheels,
                         )
-                        from kiro_crew.provisioned_prefix import gateway_site_dir
 
                         try:
                             await asyncio.to_thread(

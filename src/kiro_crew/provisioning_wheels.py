@@ -56,8 +56,8 @@ FAISS_VERSION = "1.16.0"
 #: and glibc 2.27; a host below them has no wheel (:func:`require_pinned_wheel_for_host`)
 #: and recall uses the exact scan. faiss-cpu ships one
 #: ``abi3`` wheel per non-Windows platform (covers every Python); usearch and the
-#: faiss Windows wheels and numkong are per-Python, so cp312 and cp313 are listed. Source: the
-#: PyPI JSON API (see the module docstring).
+#: faiss Windows wheels and numkong are per-Python, so cp312, cp313 and cp314 are
+#: listed. Source: the PyPI JSON API (see the module docstring).
 PINNED_WHEEL_SHA256: dict[str, str] = {
     # usearch 2.26.6
     "usearch-2.26.6-cp312-cp312-macosx_11_0_arm64.whl": "641eb30cd60a22cd09930087061768cb3a8a55828596791b67c96fcb5416ac17",
@@ -76,6 +76,14 @@ PINNED_WHEEL_SHA256: dict[str, str] = {
     "usearch-2.26.6-cp313-cp313-musllinux_1_2_aarch64.whl": "2a8e014907da36137f0915a14dd9388afb77ede196a043b99ddfcbbedec837db",
     "usearch-2.26.6-cp313-cp313-win_amd64.whl": "6c1558c8f45a69ad5d41a6caa1dae0ead1894a16d830e1e96780b95654a03adc",
     "usearch-2.26.6-cp313-cp313-win_arm64.whl": "e99ba08ca8c6ac283693f0c0879dfb58ec47aeb5e57f2efcfe1dd6a09669e4f4",
+    "usearch-2.26.6-cp314-cp314-macosx_11_0_arm64.whl": "87354fa349efa59e6037681259d6537ca9d90a7b80f81140e58d94abc0cb521c",
+    "usearch-2.26.6-cp314-cp314-macosx_10_15_x86_64.whl": "4d291b23b9a7005d3b33a29cb65c117e9658bb3d8a67f459dfeda17e203dcc33",
+    "usearch-2.26.6-cp314-cp314-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl": "c1a3421fe87928ee589e06a20073d1245855b1ab05222a80643f77cb1298eb95",
+    "usearch-2.26.6-cp314-cp314-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl": "d823151817b7f9e8979f8b34a23dec53c99ae3059beb6db546352efbb1e2dce7",
+    "usearch-2.26.6-cp314-cp314-musllinux_1_2_x86_64.whl": "9cfa91060880129ea3e84946e4d1fdeb32d448cd434b87b28d2aa1d128e19191",
+    "usearch-2.26.6-cp314-cp314-musllinux_1_2_aarch64.whl": "347676e0dead4257ffe3a7ce239b0b4c2922ce4cc8586afd2799d4369f972863",
+    "usearch-2.26.6-cp314-cp314-win_amd64.whl": "d527376c7c8fc80a7089c6701d050785d67070a3ff515cfa9157cb6cb0008ba6",
+    "usearch-2.26.6-cp314-cp314-win_arm64.whl": "7a33a84306bc196cb5789d2386a2bfbaf38e4ef519b1870e17819c30cf5b82f4",
     # numkong 7.8.6 (usearch's native dependency)
     "numkong-7.8.6-cp312-cp312-macosx_10_13_x86_64.whl": "083b4522f36a5333cae0087cbd41700f13b70e86dfe72d460813be538b4e6f40",
     "numkong-7.8.6-cp312-cp312-macosx_11_0_arm64.whl": "0d1cd5332a6fe84e5878e6ed8852b0fbfdc9011abf75a632ae00e41c49bdca09",
@@ -93,6 +101,14 @@ PINNED_WHEEL_SHA256: dict[str, str] = {
     "numkong-7.8.6-cp313-cp313-musllinux_1_2_x86_64.whl": "5d59d83a63b844d6c5b6d88f2f533b93f57718714264f51b9a23672bb8baefab",
     "numkong-7.8.6-cp313-cp313-win_amd64.whl": "e5c1b877f05145b809f65513bcde1f1c03b586a3fe29eac645774064bdfb33ed",
     "numkong-7.8.6-cp313-cp313-win_arm64.whl": "11ca6a75a8bc9ee9c5ca39df852a82973faf59e8132d949b00e84206221c4f07",
+    "numkong-7.8.6-cp314-cp314-macosx_10_15_x86_64.whl": "920c4b170ed84f1884f73f347aa2d92f6cb6e902913d212f6c2cdc90fc86fad4",
+    "numkong-7.8.6-cp314-cp314-macosx_11_0_arm64.whl": "58bb93d621207dc9004bd253a53a98c33bc61e2c0463e1755d730f6319c724d4",
+    "numkong-7.8.6-cp314-cp314-manylinux_2_28_aarch64.whl": "79595ffbaffb47cf3801da7fd1d382250696d937b4ca19180ec5dd4c4b86aad1",
+    "numkong-7.8.6-cp314-cp314-manylinux_2_28_x86_64.whl": "de0ed751903810639645043dcc90b5e13bbdbbcbed59412df4662d09b674ec3c",
+    "numkong-7.8.6-cp314-cp314-musllinux_1_2_aarch64.whl": "5a498252306eb646a1609bce9e1ec7e8f66d3bbe61860be899acff4705dc39d2",
+    "numkong-7.8.6-cp314-cp314-musllinux_1_2_x86_64.whl": "fb78521186491da0d677146f727aadc33283ca2c50e09a5b3fea3d8b36472c3f",
+    "numkong-7.8.6-cp314-cp314-win_amd64.whl": "45a827fd8a25f6d92f461187b59cc99e611d97a3d9b52419b9e9c6d6ec265466",
+    "numkong-7.8.6-cp314-cp314-win_arm64.whl": "461fc4836cc0507763053b08a4bfeb65da725f5fefc738f19c89744f00ff872a",
     # faiss-cpu 1.16.0 (abi3 on macOS and Linux; per-Python on Windows)
     "faiss_cpu-1.16.0-cp310-abi3-macosx_15_0_arm64.whl": "fe430200c5b91eff67ebb9fe3958963d3ae7dfb341e3af7c1102ecf6ade4378e",
     "faiss_cpu-1.16.0-cp310-abi3-macosx_15_0_x86_64.whl": "67f5072c8cdaaa9950affd12b43e21bde5715bc788ec36831d135c4ecae2d035",
@@ -104,6 +120,8 @@ PINNED_WHEEL_SHA256: dict[str, str] = {
     "faiss_cpu-1.16.0-cp312-cp312-win_arm64.whl": "b399cb0cb4fe443063b36522bcc4c86f3f91cbe159986c9d11a7b6a020106f13",
     "faiss_cpu-1.16.0-cp313-cp313-win_amd64.whl": "c4a9073cff30759afc41c95300bb12a1cbfcd9ac955640331938468dc900a74d",
     "faiss_cpu-1.16.0-cp313-cp313-win_arm64.whl": "82bc1d6c3808f3ecfe1cf2c17aa8dbb861ec55aa725110b115ba180e70078ed1",
+    "faiss_cpu-1.16.0-cp314-cp314-win_amd64.whl": "0adb10b125ceb17dc1e631f2a692ff0534b7db910aabab1b46ce77ec096b9e40",
+    "faiss_cpu-1.16.0-cp314-cp314-win_arm64.whl": "ced04bdc26ced1e7deb3957fd01442952efbf4414ec380c9ce1424a72e52b7f8",
 }
 
 #: The exact requirement each sandboxed download asks pip for.

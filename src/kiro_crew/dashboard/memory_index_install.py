@@ -91,6 +91,7 @@ async def _pip_install() -> str:
     pip_ok, pip_err = await _ensure_pip_available()
     if not pip_ok:
         return pip_err
+    from kiro_crew.provisioned_prefix import gateway_site_dir, provisioning_staging_dir
     from kiro_crew.provisioning_wheels import (
         USEARCH_DISTS,
         USEARCH_DOWNLOAD,
@@ -99,7 +100,6 @@ async def _pip_install() -> str:
         promote_staged_wheels,
         reset_staging_dir,
     )
-    from kiro_crew.provisioned_prefix import gateway_site_dir, provisioning_staging_dir
 
     staging = provisioning_staging_dir("usearch")
     try:
