@@ -146,3 +146,29 @@ def test_a_stop_while_a_signed_out_resume_is_prepared_drops_its_dispatch(monkeyp
 
     world = asyncio.run(main())
     assert world.sent == [] and world.told == ["a"] and world.rec.due == {}
+
+
+def test_a_stop_while_a_resume_after_the_sign_in_is_back_is_prepared_drops_it(monkeypatch) -> None:
+    """The last canary came back fine, so the poll sends every parked worker: each one
+    is picked into ``due`` too, and a Stop before its dispatch drops it."""
+    monkeypatch.setattr(
+        wr, "SIGN_IN_POLL_SECS", 0.0
+    )  # flake-ok: the poll runs at the loop's first pass; no assertion rides on it
+
+    async def main() -> _World:
+        world = _World(monkeypatch, [])
+        world.rec.state._slots["a"] = _slot("a")
+        world.rec.signed_out.add("a")
+        world.rec.canary = "z"  # a canary that is no longer parked: the sign-in is back
+        world.prepare_gate = asyncio.Event()
+        loop = asyncio.ensure_future(world.rec._run())
+        await asyncio.wait_for(world.prepared.wait(), 30)
+        assert world.stop("a") is True
+        world.prepare_gate.set()
+        await finished(loop, "rec._run()")
+        await finished(asyncio.gather(*list(world.rec.inflight)), "the started resumes")
+        return world
+
+    world = asyncio.run(main())
+    assert world.sent == [] and world.told == ["a"] and world.rec.due == {}
+    assert world.rec.canary == ""
