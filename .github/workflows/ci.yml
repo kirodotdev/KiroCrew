@@ -3428,7 +3428,10 @@ jobs:
           for pass in $(seq 1 "$LEAF_REPEAT"); do
             echo "::group::stability pass $pass/$LEAF_REPEAT"
             rc=0
-            pytest -q -n auto --timeout=${{ matrix.pytest_timeout }} --no-cov -m "not ipv6_required and not real_venv" \
+            # pytest walks test/ once per file argument; the plugin skips that
+            # sibling walk and keeps the same node ids in the same order
+            # (scripts/explicit_file_targets.py).
+            pytest -p scripts.explicit_file_targets -q -n auto --timeout=${{ matrix.pytest_timeout }} --no-cov -m "not ipv6_required and not real_venv" \
               --max-worker-restart=0 \
               ${TARGETS[@]+"${TARGETS[@]}"} || rc=$?
             echo "::endgroup::"
