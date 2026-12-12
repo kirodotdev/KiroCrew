@@ -3528,7 +3528,7 @@ incidental. Each was measured on Windows 11:
   is a cross-process round trip PER element, exactly the cost the cached walk exists
   to avoid, while these ride along in the walk that already happened. The names are
   `perform_action`'s own (`press`, `toggle`, …), never UIA's pattern names, and
-  `WINDOWS_SUPPORTED_ACTIONS` in `types.py` is the single tuple both ends read — a
+  `WINDOWS_SUPPORTED_ACTIONS` (`types_tools.py`) is the single tuple both ends read: a
   name published but not served is a refusal the model was invited to trigger.
   Verified against `GetCurrentPattern` on real controls: a `Button` reported Invoke, a
   `CheckBox` Invoke + Toggle, a `ListItem` Invoke + SelectionItem. An element whose
@@ -5045,7 +5045,9 @@ runner's display.
 
 | File | Purpose |
 |---|---|
-| `computer_use/types.py` | Every constant + frozen dataclass; dependency-free and platform-free |
+| `computer_use/types.py` | The import path for every constant + frozen dataclass, re-exporting the two owners below; dependency-free and platform-free |
+| `computer_use/types_tools.py` | The tool names and their read and mutate classes, and the vocabulary and bounds of a call's arguments: click methods, Windows named actions, mouse buttons, coordinate and click-count bounds, drag shapes and steps, tree budgets and length caps, scroll directions and pages |
+| `computer_use/types_cursor_motion.py` | The cosmetic cursor's path, settle-spring and sampling numbers `cursor_motion` reads |
 | `computer_use/keymap.py` | The platform-free spec grammar (`parse_spec()` → `KeySpec`, `KEY_ALIASES` / `MODIFIER_ALIASES` and their canonicalizers, `shifted_glyph()` for a live-layout driver) over macOS's Carbon keycodes + CG flag masks (`parse_key()`) |
 | `computer_use/policy.py` | The one retained app refusal (Kiro Crew's own window) + the operator's allow/deny lists, secure-target + text refusals, the click-target/method/button refusals + `resolve_click_method`, `redact_result` |
 | `computer_use/render.py` | Tree/app-list rendering, `fingerprint`, secure placeholder |
