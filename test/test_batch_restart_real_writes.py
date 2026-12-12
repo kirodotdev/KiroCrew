@@ -191,3 +191,88 @@ def test_a_refused_bind_is_logged_and_leaves_the_item_unstarted(monkeypatch, cap
     refused = [r for r in caplog.records if "was refused" in r.getMessage()]
     assert len(refused) == 4  # each item's bind, then its decide
     assert all("crew log unit is not known" in r.getMessage() for r in refused)
+
+
+class _GatewayExit(Exception):
+    """The gateway stopping between two writes of the batch call."""
+
+
+def _dispatch_until_exit(gateway: _Gateway, n: int, *, exit_after_creates: int) -> list[str]:
+    """The batch call, cut by a gateway exit once *exit_after_creates* items are committed."""
+    real = routes._batch_record
+    made = {"creates": 0}
+
+    async def record(state, key, body, **kw):
+        if body.get("action") != "create":
+            return await real(state, key, body, **kw)
+        if made["creates"] == exit_after_creates:
+            raise _GatewayExit  # before this create
+        answer = await real(state, key, body, **kw)
+        made["creates"] += 1
+        if made["creates"] == exit_after_creates == n:
+            raise _GatewayExit  # after the last create, before anything else
+        return answer
+
+    routes_mod = __import__("kiro_crew.dashboard.handlers.work_ledger_conductor", fromlist=["x"])
+    original = routes_mod._batch_record
+    routes_mod._batch_record = record
+    try:
+        with pytest.raises(_GatewayExit):
+            _dispatch(gateway, n)
+    finally:
+        routes_mod._batch_record = original
+    return [item.item_id for item in wl.list_work_items(CONDUCTOR)]
+
+
+def test_an_exit_after_the_items_are_committed_leaves_each_one_startable(monkeypatch) -> None:
+    """The specs are stored before the items: every committed item has its seed, and
+    the restart pass (the same rule as retry_unbound) starts each one."""
+    gateway = _Gateway(monkeypatch)
+    ids = _dispatch_until_exit(gateway, 3, exit_after_creates=3)
+    assert len(ids) == 3
+    stored = batch.stored_specs(wl.conductor_dir(CONDUCTOR))
+    assert set(ids) <= set(stored)
+    assert _restart(gateway) == 3
+
+
+def test_an_exit_before_any_item_is_created_dispatches_nothing(monkeypatch) -> None:
+    """The reverse order: specs stored, no item. Nothing is started for a spec no item
+    records, and the leftover is the batch's own one file."""
+    gateway = _Gateway(monkeypatch)
+    ids = _dispatch_until_exit(gateway, 3, exit_after_creates=0)
+    assert ids == []
+    assert len(batch.stored_specs(wl.conductor_dir(CONDUCTOR))) == 3
+    assert len(list((wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR).glob("*.json"))) == 1
+    assert _restart(gateway) == 0
+    assert gateway.sent == [] and wl.list_work_items(CONDUCTOR) == []
+
+
+def test_a_created_item_takes_the_id_its_spec_was_stored_under(monkeypatch) -> None:
+    gateway = _Gateway(monkeypatch)
+    ids = _dispatch(gateway, 2)
+    assert set(batch.stored_specs(wl.conductor_dir(CONDUCTOR))) == set(ids)
+
+
+def test_a_preset_id_that_is_taken_or_malformed_is_refused() -> None:
+    wl.ensure_conductor(CONDUCTOR, depth=0, parent_item=None)
+    first = wl.apply_conductor_action(
+        CONDUCTOR, "create", title="t", acceptance={"kind": "human_approval"}
+    )["item"].item_id
+    for bad in (first, "it_NOTHEX!", "../x"):
+        token = wl.PRESET_ITEM_ID.set(bad)
+        try:
+            with pytest.raises(wl.WorkLedgerError):
+                wl.apply_conductor_action(
+                    CONDUCTOR, "create", title="t", acceptance={"kind": "human_approval"}
+                )
+        finally:
+            wl.PRESET_ITEM_ID.reset(token)
+
+
+def test_a_caller_cannot_choose_a_created_items_id() -> None:
+    """The record route's create mints its own id: an ``item_id`` in the call is not used."""
+    wl.ensure_conductor(CONDUCTOR, depth=0, parent_item=None)
+    made = wl.apply_conductor_action(
+        CONDUCTOR, "create", item_id="it_00000000", title="t", acceptance={"kind": "human_approval"}
+    )
+    assert made["item"].item_id != "it_00000000"
