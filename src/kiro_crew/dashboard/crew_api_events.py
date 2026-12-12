@@ -142,9 +142,19 @@ def _conversation_stream(store: ConversationStore, conversation_id: str, caller:
 
 
 def _instance_stream(store: ConversationStore, key: str) -> _Stream:
-    """The instance stream of *key*: the owner's, or a grant's own."""
+    """The instance stream of *key*: the owner's, or a grant's own. Blocks."""
+    from kiro_crew.dashboard.crew_api_chat_turn_events import lose_missed_grant_lines
+
     log = store.instance
-    return _Stream(log, key, log.events_after, "stream=instance")
+
+    def read(stream_key: str, since: int | None, limit: int) -> dict[str, Any]:
+        # Before every read, an open SSE stream's and a long poll's included: a turn
+        # that ended while the grant record was unreadable skipped the grants, so
+        # their readers must be told to resync first.
+        lose_missed_grant_lines()
+        return log.events_after(stream_key, since, limit)
+
+    return _Stream(log, key, read, "stream=instance")
 
 
 def _too_many(request: web.Request) -> web.Response:
@@ -349,9 +359,13 @@ async def close_event_waits(app: web.Application) -> None:
     The queued chat-turn lines are waited for first (``drain_chat_turn_writes``). When
     one is still pending at its bound, the markers stay: the next gateway answers the
     instance streams' readers ``410 resync_required`` rather than let a finished turn
-    go unseen.
+    go unseen. They stay too while a grant that missed a turn during a grant-record
+    outage cannot yet be marked (``lose_missed_grant_lines``).
     """
-    from kiro_crew.dashboard.crew_api_chat_turn_events import drain_chat_turn_writes
+    from kiro_crew.dashboard.crew_api_chat_turn_events import (
+        drain_chat_turn_writes,
+        lose_missed_grant_lines,
+    )
 
     store: ConversationStore = app[CONVERSATIONS_KEY]
     store.events.close()
@@ -362,9 +376,16 @@ async def close_event_waits(app: web.Application) -> None:
         logger.warning("Crew API instance stream was not closed: %s", type(exc).__name__)
         return
     written = await drain_chat_turn_writes()
-    instance.close()
     if not written:
+        # No disk work and no lock here: a wedged write still holds RETENTION_LOCK.
+        instance.close()
         logger.warning("Crew API instance stream markers kept: a chat turn line is unwritten")
+        return
+    # A grant still owed a resync keeps its marker, so the next gateway tells it.
+    settled = await asyncio.to_thread(lose_missed_grant_lines)
+    instance.close()
+    if not settled:
+        logger.warning("Crew API instance stream markers kept: a grant is owed a resync")
         return
     await asyncio.to_thread(instance.closed_cleanly)
 

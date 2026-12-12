@@ -69,6 +69,7 @@ def _forget_chat_turn_event_writes():
             module._OPEN_TASKS.clear()
             module._NEWEST.clear()
             module._DETACHED_ENDS.clear()
+            module._GRANTS_MISSED.clear()
 
     clear()
     try:
