@@ -162,7 +162,7 @@ The default is "Last used", which is today's path with no launch. A config with 
 
 ## Spike items for the code PR
 
-The code PR carries these results for each platform it enables, and updates `docs/system-specs/modules/browser.md` in the same diff:
+As the decision on #24085 asked, the code PR updates `docs/system-specs/modules/browser.md` in the same diff and carries the macOS and Windows spike results. For each platform it enables, it also carries the results below:
 
 - `get_tcp_peer_pid`, called with the endpoints swapped, on the relay's upstream connection returns the Chrome browser process's pid, and that pid's argv shows the expected `--user-data-dir` (or none for the default dir).
 - Running from an `O_PATH` descriptor of `/proc/<pid>/exe` with `execveat` hands off to the running browser like a normal launch.
