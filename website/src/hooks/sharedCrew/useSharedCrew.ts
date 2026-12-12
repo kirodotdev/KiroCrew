@@ -11,7 +11,7 @@ import { failedWithNoData } from '../../api/queryState'
 import { noteSendRevision } from '../../api/sendRace'
 import { editRuleViewer, type EditRuleViewer } from '../../api/editRule'
 import type { SendState } from '../../api/sharedCrew'
-import { effectiveMode, showsTeamAttribution, viewerIdsFor } from '../../api/sharedCrewMode'
+import { effectiveMode, relayTeamCrew, showsTeamAttribution, viewerIdsFor } from '../../api/sharedCrewMode'
 import { ALL_UNAVAILABLE, capabilityUsable, sharedAccessConfigured, sharedCrewPreviewOn, someoneJoined } from '../../api/sharedCrewUi'
 import { timedPoll } from '../../lib/pollRule'
 import { latestSendState, PEOPLE_POLL_ID, sharedCrewKeys } from './sharedCrewSocket'
@@ -96,23 +96,28 @@ export function useTeammatePrincipal(notOwner: boolean) {
 
 /** Whether this Crew shows who did what (bylines, decision attribution,
  *  presence), decided the way the session list decides it: only with the
- *  Shared Crew preview on and someone besides the owner joined
- *  (`showsTeamAttribution`). `null` while that is not known: a read it rests
+ *  Shared Crew preview on or on a relay team Crew, and someone besides the
+ *  owner joined (`showsTeamAttribution`). `null` while that is not known: a read it rests
  *  on (capabilities, then mode and people) has no answer yet, or failed with
  *  none. The read failures are SessionCollabStrip's to show, once per chat. */
 export function useTeamAttributionState(): boolean | null {
   const { capabilities, data: answered } = useSharedCrewCapabilities()
   const previewOn = sharedCrewPreviewOn(capabilities)
-  const attributes = previewOn && capabilityUsable(capabilities.attribution)
-  const modeQuery = useSharedCrewMode(attributes)
+  const usable = capabilityUsable(capabilities.attribution)
+  // The mode is read whatever the preview is: it says whether this is a relay team Crew.
+  const modeQuery = useSharedCrewMode(usable)
+  const relayTeam = relayTeamCrew(modeQuery.data)
+  const attributes = usable && (previewOn || relayTeam)
   const people = useSharedCrewPeople(attributes)
   const rows = people.data?.people
   const mode = modeQuery.data === undefined ? null : effectiveMode(modeQuery.data, {
     teamPath: sharedAccessConfigured(capabilities),
     othersSeen: (rows ?? []).some(row => !row.is_viewer),
   })
-  if (showsTeamAttribution({ previewOn, attributes, mode, joined: someoneJoined(rows) })) return true
+  if (showsTeamAttribution({ previewOn, relayTeam, attributes, mode, joined: someoneJoined(rows) })) return true
   if (answered === undefined) return null
+  // Whether this is a relay team Crew is not known until the mode answers.
+  if (usable && modeQuery.data === undefined && !modeQuery.isError) return null
   if (attributes && (modeQuery.data === undefined || people.data === undefined)) return null
   return false
 }

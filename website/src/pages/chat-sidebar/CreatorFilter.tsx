@@ -9,7 +9,8 @@
  *
  *  The selection is remembered per Crew (keyed by the mode route's `crew_id`).
  *  The section and creator bylines are part of the Shared Crew preview: they
- *  show only with the preview on and someone besides the owner joined
+ *  show only with the preview on, or on a team Crew on the Kiro relay, and
+ *  someone besides the owner joined
  *  (`showsTeamAttribution`), never on a personal Crew or one that cannot
  *  attribute sessions. A Crew whose mode cannot be read shows the error at the
  *  top of the list, and no bylines. */
@@ -19,7 +20,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Btn } from '../../components/ui'
 import { capabilityUsable, isUnknownPrincipal, sharedAccessConfigured, sharedCrewPreviewOn, someoneJoined, type PeopleRow } from '../../api/sharedCrewUi'
 import { isPermissionRefusal } from '../../api/apiError'
-import { effectiveMode, loadCreatorFilter, saveCreatorFilter, showsTeamAttribution, type CrewMode } from '../../api/sharedCrewMode'
+import { effectiveMode, loadCreatorFilter, relayTeamCrew, saveCreatorFilter, showsTeamAttribution, type CrewMode } from '../../api/sharedCrewMode'
 import { useSharedCrewCapabilities, useSharedCrewMode, useSharedCrewPeople } from '../../hooks/sharedCrew/useSharedCrew'
 import { i18nT } from '../../i18n/t'
 import type { SharedCrewBylineView } from './SessionCreatorByline'
@@ -48,11 +49,14 @@ const NO_KEYS: ReadonlySet<string> = new Set()
 export function useSharedCrewListView(): SharedCrewListView {
   const caps = useSharedCrewCapabilities()
   const { capabilities } = caps
-  // Everything here is the Shared Crew preview: with it off the Crew reads no
-  // mode or People and the sidebar shows neither the filter nor its errors.
+  // With the Shared Crew preview off, only a relay team Crew attributes: the
+  // mode says which it is, and otherwise the Crew reads no People and the
+  // sidebar shows neither the filter nor its errors.
   const previewOn = sharedCrewPreviewOn(capabilities)
-  const attributes = previewOn && capabilityUsable(capabilities.attribution)
-  const modeQuery = useSharedCrewMode(attributes)
+  const usable = capabilityUsable(capabilities.attribution)
+  const modeQuery = useSharedCrewMode(usable)
+  const relayTeam = relayTeamCrew(modeQuery.data)
+  const attributes = usable && (previewOn || relayTeam)
   const people = useSharedCrewPeople(attributes)
   // An initial unreadable mode has no guessed replacement. A cached mode keeps
   // the filter and bylines in place while the notice reports the failed refresh.
@@ -60,7 +64,7 @@ export function useSharedCrewListView(): SharedCrewListView {
   const capsReadFailed = useQueryReadFailed(caps)
   const peopleReadFailed = useQueryReadFailed(people)
   const modeFailed = attributes && modeReadFailed
-  const team = showsTeamAttribution({ previewOn, attributes, mode: listMode(modeQuery.data, capabilities, people.data), joined: someoneJoined(people.data?.people) })
+  const team = showsTeamAttribution({ previewOn, relayTeam, attributes, mode: listMode(modeQuery.data, capabilities, people.data), joined: someoneJoined(people.data?.people) })
   const crewId = modeQuery.data?.crew_id ?? ''
   const viewer = modeQuery.data?.viewer
   const viewerId = viewer && !isUnknownPrincipal(viewer) ? viewer.id : ''
@@ -136,8 +140,9 @@ export function SharedCrewReadNotices() {
   // The list view owns fetching; mounting its failure surface must not retry it.
   const caps = useSharedCrewCapabilities({ fetchOnMount: false })
   const previewOn = sharedCrewPreviewOn(caps.capabilities)
-  const attributes = previewOn && capabilityUsable(caps.capabilities.attribution)
-  const modeQuery = useSharedCrewMode(attributes, { fetchOnMount: false })
+  const usable = capabilityUsable(caps.capabilities.attribution)
+  const modeQuery = useSharedCrewMode(usable, { fetchOnMount: false })
+  const attributes = usable && (previewOn || relayTeamCrew(modeQuery.data))
   const people = useSharedCrewPeople(attributes, { fetchOnMount: false })
   const failed = [useQueryReadFailed(caps), useQueryReadFailed(modeQuery), useQueryReadFailed(people)]
   const failures = [

@@ -75,16 +75,37 @@ describe('useSharedCrewListView', () => {
     expect(result.current.creatorKeys.size).toBe(0)
   })
 
-  it('hides the filter and bylines with the Shared Crew preview off, reading no mode or People', async () => {
+  it('hides the filter and bylines with the Shared Crew preview off on a Crew not on the relay, reading no People', async () => {
     caps.mockResolvedValue({ ...ALL_UNAVAILABLE, attribution: 'available' })
     window.localStorage.setItem('kc.shared-crew.creator-filter.crew-a', 'mine')
     const { result } = renderHook(() => useSharedCrewListView(), { wrapper: wrapper() })
     await waitFor(() => expect(caps).toHaveBeenCalled())
+    // The mode is read with the preview off: it says whether this is a relay team Crew.
+    await waitFor(() => expect(modeApi).toHaveBeenCalled())
     await act(async () => {})
     expect(result.current.bylines.hidden).toBe(true)
     expect(result.current.creatorFilterShown).toBe(false)
     expect(result.current.creatorKeys.size).toBe(0)
-    expect(modeApi).not.toHaveBeenCalled()
+    expect(people).not.toHaveBeenCalled()
+  })
+
+  it('shows the filter and bylines on a relay team Crew with the Shared Crew preview off', async () => {
+    caps.mockResolvedValue({ ...ALL_UNAVAILABLE, attribution: 'available' })
+    modeApi.mockResolvedValue({ ...modeBody('network'), sources: [{ id: 'kiro_login', state: 'available', reason: '', people: 1 }] })
+    const { result } = renderHook(() => useSharedCrewListView(), { wrapper: wrapper() })
+    await waitFor(() => expect(result.current.creatorFilterShown).toBe(true), { timeout: CHAIN_TIMEOUT_MS })
+    expect(result.current.bylines.hidden).toBe(false)
+    expect(people).toHaveBeenCalled()
+  })
+
+  it('keeps the filter hidden on a relay team Crew whose mode read fails with the preview off', async () => {
+    caps.mockResolvedValue({ ...ALL_UNAVAILABLE, attribution: 'available' })
+    modeApi.mockRejectedValue(new Error('mode unreadable'))
+    const { result } = renderHook(() => useSharedCrewListView(), { wrapper: wrapper() })
+    await waitFor(() => expect(modeApi).toHaveBeenCalled())
+    await act(async () => {})
+    expect(result.current.creatorFilterShown).toBe(false)
+    expect(result.current.noticesAvailable).toBe(false)
     expect(people).not.toHaveBeenCalled()
   })
 

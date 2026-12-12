@@ -105,6 +105,14 @@ describe('MessageByline follows the Crew mode', () => {
     expect(screen.queryByTestId('message-byline')).toBeNull()
   })
 
+  it('names the writer on a relay team Crew with the Shared Crew preview off', async () => {
+    caps.mockResolvedValue({ ...ALL_UNAVAILABLE, attribution: 'available' })
+    modeApi.mockResolvedValue({ ...modeBody('network'), sources: [{ id: 'kiro_login', state: 'available', reason: '', people: 1 }] })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={qc}><MessageByline meta={{ author: TEAMMATE.principal }} /></QueryClientProvider>)
+    expect((await screen.findByTestId('message-byline', {}, { timeout: CHAIN_TIMEOUT_MS })).textContent).toContain('Tam')
+  })
+
   it.each([
     ['no one besides the owner', []],
     ['only the owner', [{ ...TEAMMATE, is_owner: true }]],
