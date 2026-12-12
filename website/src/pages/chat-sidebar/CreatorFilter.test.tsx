@@ -1,7 +1,8 @@
 import { useSharedCrewMode } from '../../hooks/sharedCrew/useSharedCrew'
+import { sharedCrewKeys } from '../../hooks/sharedCrew/sharedCrewSocket'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, renderHook, act } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen, waitFor, renderHook, act, fireEvent, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { ALL_UNAVAILABLE } from '../../api/sharedCrewUi'
 import type { CrewModeResponse } from '../../api/sharedCrewMode'
@@ -111,6 +112,31 @@ describe('useSharedCrewListView', () => {
     mount(<Probe />)
     await screen.findByTestId('mode-read-failed', {}, { timeout: CHAIN_TIMEOUT_MS })
     expect(screen.queryByTestId('creator-filter-mode-error-notice')).toBeNull()
+  })
+
+  it('closes a read notice until that read succeeds and then fails again', async () => {
+    modeApi.mockRejectedValue(new Error('mode unreadable'))
+    let qc!: QueryClient
+    function Probe() {
+      useSharedCrewListView()
+      qc = useQueryClient()
+      return <SharedCrewReadNotices />
+    }
+    mount(<Probe />)
+    const notice = await screen.findByTestId('creator-filter-mode-error-notice', {}, { timeout: CHAIN_TIMEOUT_MS })
+    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByTestId('creator-filter-mode-error-notice')).toBeNull()
+    // A failed read stays stale (react-query marks it invalidated), so the next window focus retries it.
+    expect(qc.getQueryState(sharedCrewKeys.mode)?.isInvalidated).toBe(true)
+    // Failing again without a success in between keeps it closed.
+    await act(async () => { await qc.refetchQueries({ queryKey: sharedCrewKeys.mode }) })
+    expect(modeApi).toHaveBeenCalledTimes(2)
+    expect(screen.queryByTestId('creator-filter-mode-error-notice')).toBeNull()
+    modeApi.mockResolvedValue(modeBody('network'))
+    await act(async () => { await qc.refetchQueries({ queryKey: sharedCrewKeys.mode }) })
+    modeApi.mockRejectedValue(new Error('mode unreadable again'))
+    await act(async () => { await qc.refetchQueries({ queryKey: sharedCrewKeys.mode }) })
+    expect(await screen.findByTestId('creator-filter-mode-error-notice')).toHaveTextContent('mode unreadable again')
   })
 
   it('shows no mode notice on an ordinary Crew with the Shared Crew preview off when the mode read fails', async () => {

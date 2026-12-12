@@ -116,7 +116,7 @@ function listMode(
   })
 }
 
-type ReadQuery = { isError: boolean; isSuccess: boolean; isPending: boolean; errorUpdateCount: number; error: unknown }
+type ReadQuery = { isError: boolean; isSuccess: boolean; isPending: boolean; errorUpdateCount: number; error: unknown; dataUpdatedAt: number }
 
 /** A read failed and has not succeeded since. A retry without cached data
  *  stays visibly failed while pending, rather than blinking out the notice.
@@ -147,18 +147,24 @@ export function SharedCrewReadNotices() {
   const attributes = usable && (previewOn || relayTeamCrew(modeQuery.data))
   const people = useSharedCrewPeople(attributes, { fetchOnMount: false })
   const failed = [useQueryReadFailed(caps), useQueryReadFailed(modeQuery), useQueryReadFailed(people)]
+  // A closed notice stays hidden until its read succeeds again (a new
+  // `dataUpdatedAt`) and then fails; this tab only, not across a reload. The read
+  // still retries: react-query marks a failed read stale (`isInvalidated`), so the
+  // next window focus asks again, and a reopened socket re-reads every Shared Crew
+  // key (`onSharedCrewSocketOpen`).
+  const [closed, setClosed] = useState<Record<string, number>>({})
   const failures = [
     // A failed capabilities read cannot say whether the preview is on, so it still shows.
     { query: caps, testId: 'creator-filter-capabilities-error', fallback: i18nT('sharedCrew.session_state_failed'), enabled: true },
     { query: modeQuery, testId: 'creator-filter-mode-error-notice', fallback: i18nT('sharedCrew.mode_failed'), enabled: usable && (previewOn || knownRelayTeamCrew(modeQuery.data)) },
     { query: people, testId: 'creator-filter-people-error', fallback: i18nT('sharedCrew.people_failed'), enabled: attributes },
   // The relay's host-offline answer is the offline cover's to say; the read runs again on reconnect.
-  ].filter(({ enabled, query }, i) => enabled && failed[i] && !isRelayHostOffline(query.error))
+  ].filter(({ enabled, query, testId }, i) => enabled && failed[i] && !isRelayHostOffline(query.error) && closed[testId] !== query.dataUpdatedAt)
   return (
     <>
       {failures.map(({ query, testId, fallback }) => (
         <div className="mx-2 mb-1 min-w-0" key={testId} data-testid={testId === 'creator-filter-mode-error-notice' ? 'creator-filter-mode-error' : undefined}>
-          <ErrorNotice message={query.error instanceof Error ? query.error.message : fallback} variant="inline" askAgent testId={testId} />
+          <ErrorNotice message={query.error instanceof Error ? query.error.message : fallback} variant="inline" askAgent testId={testId} onDismiss={() => setClosed(c => ({ ...c, [testId]: query.dataUpdatedAt }))} />
           <Btn onClick={() => { void query.refetch() }}>{i18nT('components.mobileConnect.try_again')}</Btn>
         </div>
       ))}

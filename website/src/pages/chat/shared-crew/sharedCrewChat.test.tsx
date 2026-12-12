@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { AcceptedWork, CapacityResponse, PresenceEntry, SharedDecision } from '../../../api/sharedCrew'
 import { api } from '../../../api/client'
@@ -112,6 +112,48 @@ describe('above the composer', () => {
     vi.mocked(failed).mockRejectedValue(new Error(`${which} read failed`))
     mount(<SessionCollabStrip sessionKey="s1" />)
     expect(await screen.findByTestId('session-collab-error', {}, { timeout: CHAIN_TIMEOUT_MS })).toHaveTextContent(`${which} read failed`)
+  })
+
+  it('closes the notice until that read succeeds and then fails again', async () => {
+    vi.mocked(api.sharedCrewPresence).mockRejectedValue(new Error('presence read failed'))
+    const { qc } = mount(<SessionCollabStrip sessionKey="s1" />)
+    const notice = await screen.findByTestId('session-collab-error', {}, { timeout: CHAIN_TIMEOUT_MS })
+    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByTestId('session-collab-error')).toBeNull()
+    const presenceKey = sharedCrewKeys.presence('s1')
+    // A failed read stays stale (react-query marks it invalidated), so the next window focus retries it.
+    expect(qc.getQueryState(presenceKey)?.isInvalidated).toBe(true)
+    // Failing again without a success in between keeps it closed.
+    const calls = vi.mocked(api.sharedCrewPresence).mock.calls.length
+    await act(async () => { await qc.refetchQueries({ queryKey: presenceKey }) })
+    expect(vi.mocked(api.sharedCrewPresence).mock.calls.length).toBe(calls + 1)
+    expect(screen.queryByTestId('session-collab-error')).toBeNull()
+    vi.mocked(api.sharedCrewPresence).mockResolvedValue({ entries: [] } as never)
+    await act(async () => { await qc.refetchQueries({ queryKey: presenceKey }) })
+    vi.mocked(api.sharedCrewPresence).mockRejectedValue(new Error('presence read failed again'))
+    await act(async () => { await qc.refetchQueries({ queryKey: presenceKey }) })
+    expect(await screen.findByTestId('session-collab-error')).toHaveTextContent('presence read failed again')
+  })
+
+  it('a notice closed in one session still shows for the same failure in another', async () => {
+    vi.mocked(api.sharedCrewPresence).mockRejectedValue(new Error('presence read failed'))
+    const { qc, rerender } = mount(<SessionCollabStrip sessionKey="s1" />)
+    const notice = await screen.findByTestId('session-collab-error', {}, { timeout: CHAIN_TIMEOUT_MS })
+    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByTestId('session-collab-error')).toBeNull()
+    rerender(<QueryClientProvider client={qc}><SessionCollabStrip sessionKey="s2" /></QueryClientProvider>)
+    expect(await screen.findByTestId('session-collab-error', {}, { timeout: CHAIN_TIMEOUT_MS })).toHaveTextContent('presence read failed')
+  })
+
+  it('after one closed notice, the strip shows the next failing read', async () => {
+    vi.mocked(api.sharedCrewPresence).mockRejectedValue(new Error('presence read failed'))
+    vi.mocked(api.sharedCrewDecisions).mockRejectedValue(new Error('decisions read failed'))
+    mount(<SessionCollabStrip sessionKey="s1" />)
+    await waitFor(() => expect(api.sharedCrewDecisions).toHaveBeenCalled(), { timeout: CHAIN_TIMEOUT_MS })
+    const first = await screen.findByTestId('session-collab-error', {}, { timeout: CHAIN_TIMEOUT_MS })
+    await waitFor(() => expect(first).toHaveTextContent('presence read failed'), { timeout: CHAIN_TIMEOUT_MS })
+    fireEvent.click(within(first).getByRole('button', { name: 'Dismiss' }))
+    expect(await screen.findByTestId('session-collab-error')).toHaveTextContent('decisions read failed')
   })
 
   it('with the Shared Crew preview off, a failed mode read on an ordinary Crew shows no notice', async () => {
