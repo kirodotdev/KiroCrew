@@ -6705,8 +6705,9 @@ a trust root on its own; publication therefore also writes a
   ONLY above one session, so a 1:1 pid produces byte-identical output to the
   scheme above and an older reader still parses it. The set comes from
   `SessionManager.runtime_pids()`, filtered to rows carrying `sid`: that
-  snapshot also appends one row per manager-owned companion RUNTIME whose `key`
-  is display text, and a subagent runtime is frequently the runtime a session is
+  snapshot also appends one row per manager-owned companion RUNTIME (a parked,
+  draining one included while it is alive) whose `key` is display text, and a
+  subagent runtime is frequently the runtime a session is
   already served by, so counting those rows would record two tenants for a pid
   hosting one session. The section is size-bounded, so a runtime with many
   sessions records the true count while dropping members — a short membership
