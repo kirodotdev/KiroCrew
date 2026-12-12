@@ -174,6 +174,86 @@ describe('TurnClock', () => {
     expect(screen.getByTestId('turn-clock').textContent).toBe('Running for 2m 0s')
   })
 
+  describe('in a pane too narrow for the full labels', () => {
+    // The pane's width and the invisible full-label copy's width, as a layout would report them.
+    let observed: { el: Element; cb: ResizeObserverCallback }[] = []
+    class FakeResizeObserver {
+      constructor(private cb: ResizeObserverCallback) {}
+      observe(el: Element) { observed.push({ el, cb: this.cb }) }
+      unobserve(el: Element) { observed = observed.filter(o => o.el !== el) }
+      disconnect() { observed = observed.filter(o => o.cb !== this.cb) }
+    }
+    function layOut(pane: number, full: number) {
+      act(() => {
+        for (const { el, cb } of observed) {
+          const width = el.getAttribute('data-testid') === 'turn-clock-measure' ? full : pane
+          cb([{ contentRect: { width } } as ResizeObserverEntry], {} as ResizeObserver)
+        }
+      })
+    }
+    const words = () => screen.getByTestId('turn-clock').querySelector('span')!
+    const notify = () => screen.getByRole('button', { name: 'Notify me when done' })
+
+    beforeEach(() => {
+      observed = []
+      vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    })
+
+    it('shows the elapsed time and "Notify me", keeping the full wording for a screen reader', () => {
+      renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: T0_SECS - 92 })])
+      layOut(300, 390)
+      expect(screen.getByTestId('turn-clock').textContent).toBe('Running for 1m 32s')
+      expect(words().textContent).toBe('Running for ')
+      expect(words().className).toBe('sr-only')
+      expect(notify()).toBe(screen.getByTestId('turn-clock-notify'))
+      expect(screen.getByTestId('turn-clock-notify').querySelector('[aria-hidden="true"]:not(svg)')!.textContent).toBe('Notify me')
+      expect(screen.getByTestId('turn-clock-dismiss')).toBeTruthy()
+    })
+
+    it('shows the full labels where they fit, and again once the pane widens', () => {
+      renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: T0_SECS - 92 })])
+      layOut(390, 390)
+      expect(words().className).toBe('')
+      expect(notify().textContent).toBe('Notify me when done')
+      layOut(300, 390)
+      expect(words().className).toBe('sr-only')
+      layOut(500, 390)
+      expect(words().className).toBe('')
+      expect(notify().textContent).toBe('Notify me when done')
+    })
+
+    it('measures a chip that first appears once the turn passes the threshold', () => {
+      renderWith(<TurnClock slot="slot-1" />, [slot({})])
+      expect(observed).toHaveLength(0)
+      advance(CHAT_COMPLETE_OFFER_MIN_SECONDS)
+      layOut(300, 390)
+      expect(words().className).toBe('sr-only')
+    })
+
+    it('measures the labels the chip carries: without the offer the elapsed label alone fits', () => {
+      localStorage.setItem(CHAT_COMPLETE_NOTIFY_KEY, '1')
+      renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: T0_SECS - 92 })])
+      expect(screen.getByTestId('turn-clock-measure').textContent).toBe('Running for 1m 32s')
+      layOut(300, 180)
+      expect(words().className).toBe('')
+    })
+  })
+
+  it('keeps the elapsed time visible where a translation puts it first', async () => {
+    const { default: i18next } = await import('i18next')
+    const original = i18next.getResource('en', 'translation', 'pages.chat.turnClock.running_for') as string
+    i18next.addResource('en', 'translation', 'pages.chat.turnClock.running_for', '{{elapsed}} running')
+    try {
+      renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: T0_SECS - 92 })])
+      const clock = screen.getByTestId('turn-clock')
+      expect(clock.textContent).toBe('1m 32s running')
+      expect(clock.firstChild?.textContent).toBe('1m 32s')
+      expect(clock.querySelector('span')!.textContent).toBe(' running')
+    } finally {
+      i18next.addResource('en', 'translation', 'pages.chat.turnClock.running_for', original)
+    }
+  })
+
   it('hides the offer in a standalone dashboard where notifications are denied', () => {
     vi.stubGlobal('Notification', { permission: 'denied', requestPermission: vi.fn() })
     renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: T0_SECS - 120 })])

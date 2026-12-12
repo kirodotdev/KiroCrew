@@ -10219,6 +10219,7 @@
       "turnClock": {
         "running_for": "{{elapsed}} 実行中",
         "notify_offer": "完了したら通知",
+        "notify_offer_short": "通知",
         "notify_offer_hint": "このウィンドウから離れている間にチャットが完了すると、デスクトップ通知を表示します。",
         "dismiss_offer": "今後表示しない",
         "load_failed": "実行時間を読み込めませんでした。ゲートウェイへの接続を確認して、もう一度お試しください。"

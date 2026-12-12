@@ -10681,6 +10681,7 @@
       "turnClock": {
         "running_for": "In corso da {{elapsed}}",
         "notify_offer": "Avvisami quando finisce",
+        "notify_offer_short": "Avvisami",
         "notify_offer_hint": "Mostra una notifica sul desktop quando una chat finisce mentre sei lontano da questa finestra.",
         "dismiss_offer": "Non proporre più",
         "load_failed": "Impossibile caricare il tempo di esecuzione. Controlla la connessione al gateway, poi riprova."

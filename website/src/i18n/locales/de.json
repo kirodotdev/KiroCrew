@@ -10450,6 +10450,7 @@
       "turnClock": {
         "running_for": "Läuft seit {{elapsed}}",
         "notify_offer": "Benachrichtigen, wenn fertig",
+        "notify_offer_short": "Benachrichtigen",
         "notify_offer_hint": "Zeigt eine Desktop-Benachrichtigung, wenn ein Chat fertig wird, während du nicht in diesem Fenster bist.",
         "dismiss_offer": "Nicht mehr anbieten",
         "load_failed": "Die Laufzeit konnte nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es erneut."

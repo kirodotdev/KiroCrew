@@ -5812,6 +5812,7 @@
       "turnClock": {
         "running_for": "Running for {{elapsed}}",
         "notify_offer": "Notify me when done",
+        "notify_offer_short": "Notify me",
         "notify_offer_hint": "Shows a desktop notification when a chat finishes while you are away from this window.",
         "dismiss_offer": "Don't offer again",
         "load_failed": "The running time couldn't load. Check the connection to the gateway, then try again."
