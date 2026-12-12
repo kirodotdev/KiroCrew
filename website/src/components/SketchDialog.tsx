@@ -107,6 +107,7 @@ const EXCALIDRAW_LANG: Record<string, string> = {
   ko: 'ko-KR',
   pt: 'pt-PT',
   ru: 'ru-RU',
+  uk: 'uk-UA',
 }
 
 interface SketchDialogProps {

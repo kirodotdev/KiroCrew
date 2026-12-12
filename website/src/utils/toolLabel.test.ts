@@ -7,6 +7,7 @@ describe('labelMatchesLanguage', () => {
     expect(labelMatchesLanguage('获取第一个 Figma 节点的设计上下文', 'zh-CN')).toBe(true)
     expect(labelMatchesLanguage('스크린샷 캡처', 'ko')).toBe(true)
     expect(labelMatchesLanguage('Проверка статуса шлюза', 'ru')).toBe(true)
+    expect(labelMatchesLanguage('Перевірка стану шлюзу', 'uk')).toBe(true)
   })
 
   it('rejects foreign hard-script prose under a Latin UI (the reported bug)', () => {
@@ -14,11 +15,13 @@ describe('labelMatchesLanguage', () => {
     expect(labelMatchesLanguage('查看第二个节点的视觉设计', 'en')).toBe(false)
     expect(labelMatchesLanguage('스크린샷 캡처', 'en')).toBe(false)
     expect(labelMatchesLanguage('Проверка статуса', 'de')).toBe(false)
+    expect(labelMatchesLanguage('Перевірка стану шлюзу', 'en')).toBe(false)
   })
 
   it('rejects Latin-only prose under a non-Latin UI (reverse direction)', () => {
     expect(labelMatchesLanguage('Reading the config file', 'zh-CN')).toBe(false)
     expect(labelMatchesLanguage('Capture screenshot', 'ko')).toBe(false)
+    expect(labelMatchesLanguage('Reading the config file', 'uk')).toBe(false)
   })
 
   it('keeps a purpose that mixes an English identifier into native prose', () => {

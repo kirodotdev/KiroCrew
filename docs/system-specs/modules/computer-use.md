@@ -11478,7 +11478,7 @@ pointer. It uses no keys, no scroll and no drag.
 
 | Never | Decided by |
 |---|---|
-| sending, publishing, buying, deleting, signing in or out, granting, installing, quitting: a request that names one goes to the agent, a control that does ends the run with "Needs you" | code: a closed word list in the dashboard's 12 languages |
+| sending, publishing, buying, deleting, signing in or out, granting, installing, quitting: a request that names one goes to the agent, a control that does ends the run with "Needs you" | code: a closed word list in every language the dashboard speaks |
 | a control that only answers a question ("OK", "Continue", "Next"), or prints, calls, uploads or merges | code: a closed list, for controls only |
 | System Settings, Passwords, Keychain Access, App Store, Installer, Shortcuts, Automator, Disk Utility | code: closed lists of bundle ids and names |
 | a terminal, also one that runs already | code: the list `computer_launch_app` refuses by (`launch_macos.is_terminal`) |

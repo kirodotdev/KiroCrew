@@ -66,6 +66,7 @@ LANGUAGES = {
     "tr": "Turkish",
     "hi": "Hindi",
     "bn": "Bengali",
+    "uk": "Ukrainian",
 }
 _WANTED = {
     "on": "On: turned on, ticked, chosen or shown.",

@@ -115,13 +115,13 @@ describe('language registry', () => {
     expect(isSupportedLanguage(DEFAULT_LANGUAGE)).toBe(true)
   })
 
-  it('does not add a fourteenth authored catalog', () => {
+  it('does not add a fifteenth authored catalog', () => {
     // The catalog-weight ratchet, as a GATE rather than a sentence.
     //
     // Every non-English catalog loads lazily: `lazy.ts` holds one dynamic import
     // per authored language (`AUTHORED_LOADERS`) and `main.tsx` fetches only the
     // chunk for the language a user reads, so a new language adds its own chunk
-    // and nothing to anyone else's first load. That is why thirteen is allowed.
+    // and nothing to anyone else's first load. That is why fourteen is allowed.
     // The cap still makes each added language a decision a reviewer sees, since
     // every catalog adds marginal cost to every later i18n change.
     //
@@ -134,7 +134,7 @@ describe('language registry', () => {
       authored.length,
       'Adding a catalog is a product decision: register its loader in i18n/lazy.ts, '
       + 'budget its chunk, and raise this cap in the same change.',
-    ).toBeLessThanOrEqual(13)
+    ).toBeLessThanOrEqual(14)
   })
 })
 

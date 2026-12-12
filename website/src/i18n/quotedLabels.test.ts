@@ -22,7 +22,7 @@ type Pair = { message: string; label: string; exempt?: string[] }
 const files = import.meta.glob<{ default: Pair[] }>('./quotedLabels/*.json', { eager: true })
 const PAIRS: Pair[] = Object.values(files).flatMap((m) => m.default)
 
-const LOCALES = ['en', 'zh-CN', 'ja', 'ko', 'de', 'fr', 'es', 'pt', 'ru', 'it', 'hi', 'bn', 'tr']
+const LOCALES = ['en', 'zh-CN', 'ja', 'ko', 'de', 'fr', 'es', 'pt', 'ru', 'it', 'hi', 'bn', 'tr', 'uk']
 
 function lookup(tree: Record<string, unknown>, key: string): string | undefined {
   let node: unknown = tree

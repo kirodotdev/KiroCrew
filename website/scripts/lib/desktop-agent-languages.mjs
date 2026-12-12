@@ -20,6 +20,7 @@ export const KEPT_IN = {
   pt: 'você viu o jogo ontem à noite com o Sam e os outros três',
   ru: 'ты смотрел вчера вечером матч с Сэмом и остальными тремя',
   tr: 'dün gece Sam ve diğer üç kişiyle birlikte maçı izledin mi',
+  uk: 'ти дивився вчора ввечері матч із Семом та іншими трьома',
   'zh-CN': '你昨天晚上跟山姆还有另外三个人一起看那场比赛了吗',
 }
 
