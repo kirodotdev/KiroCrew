@@ -86,6 +86,26 @@ def session_mcp_states(provider: Any) -> dict[str, tuple[str, ...]] | None:
         return None
 
 
+def session_mcp_report_blank(provider: Any) -> bool:
+    """True when *provider*'s MCP report holds nothing: what a reset leaves.
+
+    A reset replaces the report with a fresh one, so its payload is ``None`` (no
+    session begun) or a payload whose every entry is empty. A report that holds
+    any server in any state, a bucket or a payload key alike, is not blank. A
+    provider that keeps no report, and a report that cannot be read, are blank:
+    they hold nothing a caller could read instead of an earlier reading.
+    """
+    if provider is None:
+        return True
+    try:
+        report = provider.mcp_session_report()
+        payload = report.payload() if report is not None else None
+    except Exception:
+        logger.debug("MCP session report unreadable", exc_info=True)
+        return True
+    return not payload or not any(payload.values())
+
+
 def _split_secret_withheld(
     states: dict[str, tuple[str, ...]], held: Any
 ) -> dict[str, tuple[str, ...]]:
@@ -329,12 +349,23 @@ def missing_mcp_notice(provider: Any) -> str:
     """The operator line naming declared servers that never reported, or ``""``.
 
     A failed or awaiting-authorization server is not repeated here:
-    :func:`session_mcp_problems` already names it, with its reason.
+    :func:`session_mcp_problems` already names it, with its reason. One the
+    report holds as ``registry_dropped`` did report, as a server the host will
+    not start, so it is named as dropped by the MCP registry, never as silent.
     """
     names = _declared(provider, "declared_never_reported")
     if not names:
         return ""
-    return "Declared MCP servers that never reported: " + ", ".join(names)
+    dropped = set((session_mcp_states(provider) or {}).get("registry_dropped", ()))
+    silent = [name for name in names if name not in dropped]
+    gone = [name for name in names if name in dropped]
+    parts = ["Declared MCP servers that never reported: " + ", ".join(silent)] if silent else []
+    if gone:
+        parts.append(
+            "Declared MCP servers the organization's MCP registry dropped "
+            "(they will not start): " + ", ".join(gone)
+        )
+    return "; ".join(parts)
 
 
 def declared_mcp_not_ready_note(provider: Any) -> str:

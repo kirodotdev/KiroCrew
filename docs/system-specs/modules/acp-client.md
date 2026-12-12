@@ -3081,7 +3081,10 @@ key is not settled. The same names satisfy a `tools` ref on
 `declared by the agent spec but not configured`. `declared_not_ready()` decides the outcome: a webhook run records
 `degraded` instead of `completed`. `declared_never_reported()` is what its
 notice names, because `problem_summary()` already names a failed or
-awaiting-authorization server with its reason. A cron run, which prints no
+awaiting-authorization server with its reason. Of those names, a server the
+report holds as `registry_dropped`, which `problem_summary()` does not name, is
+named in its own clause as dropped by the organization's MCP registry, not as one
+that never reported (`mcp_problems.missing_mcp_notice`). A cron run, which prints no
 problem summary, names every not-ready declared server at the top of its
 result when that set changes from the job's last run
 (`declared_mcp_not_ready_note` passed to `declared_mcp_note_change`, keyed on
@@ -3094,7 +3097,11 @@ only once the run's result is stored; its duplicate-result check hashes the resu
 with that combined note in front, as a single-agent run's does. A task-runner step, a workflow agent step
 (cold, pooled after each reset,
 or unpooled) and a heartbeat turn wait the same way on a new session. A task-runner
-step adds `missing_mcp_notice()` to the MCP notice it already sends; a heartbeat names every
+step adds `missing_mcp_notice()` to the MCP notice it already sends, read from its
+session's report at the step's end, so a server that came up during the step is not
+named; once a handler's reset (a failure's or a compaction's) left the report blank
+(`mcp_problems.session_mcp_report_blank`), the reading taken from the live report just
+before that reset stands in, or the one from when the session opened; a heartbeat names every
 not-ready declared server at the top of its result when the set changes, as
 cron does, and a `HEARTBEAT_KEEP` result, which is not delivered, does not count
 as printed; a workflow
