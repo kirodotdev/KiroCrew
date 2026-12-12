@@ -48,10 +48,113 @@ def _launch_record(_floor_monkeypatch):
     _describe(_floor_monkeypatch, INSTANCE)
 
 
+def _sts_answers(monkeypatch: pytest.MonkeyPatch, by_region: dict[str, tuple[int, str, str]]):
+    """Replace ``aws.run_aws``: STS answers per Region, every other call succeeds; give the mock."""
+
+    def run(args: list[str], profile: str = "", region: str = "", **_kw: Any):
+        return by_region[region] if args[:2] == ["sts", "get-caller-identity"] else (0, "{}", "")
+
+    fake = mock.Mock(side_effect=run)
+    monkeypatch.setattr(aws, "run_aws", fake)
+    return fake
+
+
 def test_list_reports_an_aws_failure_and_exits_one(monkeypatch, capsys):
     monkeypatch.setattr(ec2, "list_instances", _boom("the SSO session has expired"))
     assert cli_cloud._cloud_list(_args()) == 1
     assert "the SSO session has expired" in capsys.readouterr().out
+
+
+_TOKEN_REJECTED = "The security token included in the request is invalid"
+_STS_REJECTED = f"An error occurred (InvalidClientTokenId) {_TOKEN_REJECTED}"
+# af-south-1 rejects the credentials that work in us-east-1.
+_REGION_REJECTS = {
+    "af-south-1": (255, "", _STS_REJECTED),
+    "us-east-1": (0, '{"Account": "111122223333"}', ""),
+}
+
+
+@pytest.mark.parametrize(
+    ("list_stderr", "sts", "plain"),
+    [
+        (
+            f"aws: [ERROR]: An error occurred (UnrecognizedClientException) {_TOKEN_REJECTED}",
+            _REGION_REJECTS,
+            "Region af-south-1 rejected these credentials",
+        ),
+        (
+            "aws: [ERROR]: [Errno 2] No such file or directory: 'aws-creds-helper'",
+            {"af-south-1": (255, "", "[Errno 2] No such file or directory: 'aws-creds-helper'")},
+            "set an absolute path for it",
+        ),
+    ],
+    ids=["region-rejects-credentials", "helper-not-found"],
+)
+def test_list_names_a_cause_only_doctors_check_finds(monkeypatch, capsys, list_stderr, sts, plain):
+    # Doctor's note would lead with this variable's hint; the cause the check names wins.
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "set-in-the-shell")
+    monkeypatch.setattr(cli_cloud, "_resolve", lambda _a: ("dev", "af-south-1"))
+    boom = _boom(f"tag:GetResources failed: {list_stderr}", returncode=255, stderr=list_stderr)
+    monkeypatch.setattr(ec2, "list_instances", boom)
+    _sts_answers(monkeypatch, sts)
+    assert cli_cloud._cloud_list(_args()) == 1
+    out = capsys.readouterr().out
+    assert plain in out
+    assert "GetResources" not in out and "[ERROR]" not in out
+
+
+def _failed(stderr: str, **kw: Any) -> AWSError:
+    return AWSError(f"tag:GetResources failed: {stderr}", returncode=255, stderr=stderr, **kw)
+
+
+@pytest.mark.parametrize(
+    ("error", "calls"),
+    [
+        # An error doctor names no cause for prints at once, with no extra AWS call.
+        (_failed("An error occurred (ThrottlingException): Rate exceeded"), 0),
+        (_failed("An error occurred (AccessDeniedException)", summary="grant x"), 0),
+        (_failed("Read timeout on endpoint URL"), 0),
+        (AWSError("tag:GetResources: could not parse aws JSON output"), 0),
+        # Doctor's check runs, finds the token rejected in us-east-1 too, and names nothing.
+        (_failed(f"An error occurred (UnrecognizedClientException) {_TOKEN_REJECTED}"), 1),
+    ],
+    ids=["throttled", "permission", "read-timeout", "no-cli-text", "token-rejected-everywhere"],
+)
+def test_list_keeps_the_aws_text_when_no_cause_is_named(monkeypatch, capsys, error, calls):
+    monkeypatch.setattr(ec2, "list_instances", mock.Mock(side_effect=error))
+    fake = _sts_answers(monkeypatch, {"us-east-1": (255, "", _STS_REJECTED)})
+    assert cli_cloud._cloud_list(_args()) == 1
+    assert str(error) in capsys.readouterr().out
+    assert fake.call_count == calls
+
+
+def test_a_ctrl_c_during_the_check_keeps_the_aws_text(monkeypatch, capsys):
+    # Raised inside the dispatch safety net, it would skip that handler's own Ctrl-C branch.
+    error = _failed(f"An error occurred (InvalidClientTokenId) {_TOKEN_REJECTED}")
+    monkeypatch.setattr(ec2, "describe", mock.Mock(side_effect=error))
+    monkeypatch.setattr(iam, "reachability_check", mock.Mock(side_effect=KeyboardInterrupt))
+    try:
+        assert cli_cloud.handle_cloud(_args(cloud_action="status")) == 1
+    except KeyboardInterrupt:
+        pytest.fail("Ctrl-C during doctor's check escaped the dispatch safety net")
+    assert str(error) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("verb", "seam"), [("stop", "stop"), ("start", "start"), ("status", "describe")]
+)
+def test_other_verbs_name_a_region_that_rejects_the_credentials(monkeypatch, capsys, verb, seam):
+    # stop/start's own catch, and the dispatch safety net behind status's lookup, say what
+    # list says.
+    monkeypatch.setattr(cli_cloud, "_resolve", lambda _a: ("dev", "af-south-1"))
+    stderr = f"aws: [ERROR]: An error occurred (InvalidClientTokenId) {_TOKEN_REJECTED}"
+    lookup = f"could not query stack kirocrew-crew-a: {stderr}"
+    monkeypatch.setattr(ec2, seam, _boom(lookup, returncode=255, stderr=stderr))
+    _sts_answers(monkeypatch, _REGION_REJECTS)
+    assert cli_cloud.handle_cloud(_args(cloud_action=verb)) == 1
+    out = capsys.readouterr().out
+    assert "Region af-south-1 rejected these credentials" in out
+    assert "could not query stack" not in out
 
 
 @pytest.mark.parametrize(

@@ -28,6 +28,7 @@ import {
 import { Card, Btn, Badge } from '../../components/ui'
 import { BUILTIN_PROVISIONER_ID } from '../../utils/remoteCrew'
 import ErrorNotice from '../../components/ErrorNotice'
+import ErrorDetails from '../../components/ErrorDetails'
 import type { ErrorReport } from '../../utils/errorReport'
 import { RawTunnelError } from './remoteCrewTunnelError'
 import { copyToClipboard } from '../../utils/clipboard'
@@ -698,6 +699,7 @@ export function PrereqRow({
   error,
   failure,
   failureDetail,
+  failureOutput,
   failureReport,
   steps,
   commandNote,
@@ -727,12 +729,17 @@ export function PrereqRow({
    *  Shown in place of `detail`, through ErrorNotice, because it is the
    *  outcome of something that failed rather than status text. */
   failure?: string
-  /** The tool's own output behind `failure` (the AWS CLI's error line), when
+  /** The tool's own output behind `failure` (why the gateway refused a CLI), when
    *  `failure` is a plain-language sentence written about it. Rendered under
    *  the sentence, smaller and monospace, so the step to take leads and the
    *  raw text reads as a detail. It stays the notice's `message`, so the agent
    *  hand-off carries the CLI's own words. */
   failureDetail?: string
+  /** The tool's own output behind `failure` when a reader seldom needs it (the
+   *  AWS CLI's error under a cause the gateway named): folded behind Details,
+   *  under the steps. Pass a `failureReport` carrying it, so the agent hand-off
+   *  keeps the CLI's own words. */
+  failureOutput?: string
   /** What the hand-off on `failure`'s notice carries, when it is more than
    *  the text on screen. */
   failureReport?: ErrorReport
@@ -772,6 +779,7 @@ export function PrereqRow({
               <ErrorNotice variant="inline" showIcon={false} messageClassName="whitespace-pre-wrap" message={failure} report={failureReport} askAgent />
             )}
             <RowSteps steps={steps} />
+            <ErrorDetails details={failureOutput} className="mt-1" />
           </div>
         ) : (
           <>
