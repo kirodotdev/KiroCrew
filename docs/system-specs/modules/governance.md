@@ -2801,7 +2801,43 @@ read-your-writes should add it deliberately, with its own tests.
   lists only the name refuses it; an unnamed list permits every
   hook, a refused PreToolUse hook still
   blocks the tool, and a listed hook still meets the shell deny list and the
-  sandbox; `hook_event_governance.hook_refusal`). Whether a KAS sub-agent with
+  sandbox; `hook_event_governance.hook_refusal`). A hook its names admit is then
+  asked as `commands:<command>` for the row's inner `commands` list
+  (`_command_refusal`): the list names whole command strings, matched by the
+  `exact` matcher (`governance_parts.matching._match_exact`), where the item is
+  the string the hook's shell runs. No side is ever respelled: separators, case,
+  quotes and arguments are compared as written. On POSIX the one rewrite is a
+  leading `~/` on either side, read as `$HOME/` (`matching._expand_home`) as
+  `/bin/sh` reads it, with the `HOME` variable itself (`matching._home`, never
+  `expanduser` or the account entry), and only when `HOME` is a plain absolute
+  path (`_PLAIN_HOME`: starts with `/`, no trailing `/`, only ASCII letters,
+  digits, `/`, `.`, `_` and `-`). With any other `HOME` the entry stays as
+  written: `~/` is expanded only for a plain absolute `HOME`, otherwise write
+  the full path. On Windows nothing is rewritten:
+  `cmd /c` expands no `~`, so write the entry exactly as the hook's command is
+  written. `~user`, `$HOME`, `%VAR%` and a quoted
+  `~` match only as written, any added word, separator, space or newline is
+  another command, and `*`, `?` and `[` match themselves. It ANDs with the `hooks` list: neither lifts a refusal of the
+  other. `run_script_hook` hands it the command it read once and spawns. The
+  refusal names the hook and `capabilities.script_hooks.scopes.commands`, never
+  the command. Each command decision writes one audit row
+  (`_audit_command_decision`): `commands:<hook name>`, the hook's event, the
+  outcome and the rule and layer that decided, never the command, which can
+  carry a secret. An unnamed list permits every command, and a hook with no
+  command (a skills-only hook, or a command made only of the spaces, tabs and
+  newlines `/bin/sh` skips) is not asked, as it runs nothing; any other
+  character, a Unicode space or a carriage return included, is a word the shell
+  would run, so that command is asked, and so is a hook with a command
+  whatever else it carries. In
+  `deny` mode the list refuses only the exact strings it names, so it is an
+  allow list in practice; it names a command from any hook source on any event,
+  so an `events` list beside it keeps it to the events meant. Stated limits: the list
+  checks the command, not the bytes of the program it starts, so it names only
+  programs the operator trusts; and it matches the string as written, so a hook
+  that names the same program by another spelling (a relative path, `$HOME`,
+  a resolved symlink) is another command. A core that predates the list parses a profile naming it
+  and never asks it, so a profile that turns the row on to list commands is
+  shipped only with a core that reads it. Whether a KAS sub-agent with
   `preToolUse` hooks is registered asks the same decision for each of its hooks
   under its own name through `hook_refusal_without_audit`, which writes no
   decision row per hook and reads an answer that cannot be had as a refusal in
