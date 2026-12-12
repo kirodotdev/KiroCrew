@@ -5507,6 +5507,7 @@
         "err_write": "Crew could not save your choice for this folder. Check the gateway log, then try again.",
         "err_folder": "Crew could not find this folder, so your choice was not saved. Reload the page, then try again.",
         "err_changed": "This folder's hooks changed after this list was shown, so they were not turned on. Send a message to see the new list.",
+        "err_stale": "This folder's settings changed after this row showed them, so nothing was turned on. Start a new chat to see the current settings.",
         "err_other": "Crew did not save your choice. Reload the page, then try again.",
         "err_config_changed": "This folder's config changed since this card was shown, so it was not turned on. Start a new chat in this folder to see the current config and turn it on.",
         "err_blocked": "Crew cannot approve this folder's config. Open Details for the reason, fix it, then start a new chat in this folder.",

@@ -9696,6 +9696,7 @@
         "err_changed": "Die Hooks dieses Ordners haben sich geändert, nachdem diese Liste angezeigt wurde, daher wurden sie nicht eingeschaltet. Sende eine Nachricht, um die neue Liste zu sehen.",
         "err_config_changed": "Die Konfiguration dieses Ordners hat sich geändert, seit diese Karte angezeigt wurde, daher wurde sie nicht eingeschaltet. Starte einen neuen Chat in diesem Ordner, um die aktuelle Konfiguration zu sehen und sie einzuschalten.",
         "err_blocked": "Crew kann die Konfiguration dieses Ordners nicht genehmigen. Öffne Details für den Grund, behebe ihn und starte dann einen neuen Chat in diesem Ordner.",
+        "err_stale": "Die Einstellungen dieses Ordners haben sich geändert, nachdem diese Zeile sie angezeigt hat, daher wurde nichts eingeschaltet. Starte einen neuen Chat, um die aktuellen Einstellungen zu sehen.",
         "err_other": "Crew hat deine Entscheidung nicht gespeichert. Lade die Seite neu und versuche es erneut.",
         "read_failed": "Crew konnte nicht prüfen, ob Projekt-Hooks an sind. Lade die Seite neu, um den aktuellen Stand zu sehen.",
         "details": "Details",

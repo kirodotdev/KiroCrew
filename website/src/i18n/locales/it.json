@@ -9887,6 +9887,7 @@
         "err_changed": "Gli hook di questa cartella sono cambiati dopo che questo elenco è stato mostrato, quindi non sono stati attivati. Invia un messaggio per vedere il nuovo elenco.",
         "err_config_changed": "La configurazione di questa cartella è cambiata da quando è stata mostrata questa scheda, quindi non è stata attivata. Avvia una nuova chat in questa cartella per vedere la configurazione attuale e attivarla.",
         "err_blocked": "Crew non può approvare la configurazione di questa cartella. Apri Dettagli per il motivo, correggilo, poi avvia una nuova chat in questa cartella.",
+        "err_stale": "Le impostazioni di questa cartella sono cambiate dopo che questa riga le ha mostrate, quindi non è stato attivato nulla. Avvia una nuova chat per vedere le impostazioni attuali.",
         "err_other": "Crew non ha salvato la tua scelta. Ricarica la pagina e riprova.",
         "read_failed": "Crew non è riuscito a verificare se gli hook del progetto sono attivi. Ricarica la pagina per vedere lo stato attuale.",
         "details": "Dettagli",

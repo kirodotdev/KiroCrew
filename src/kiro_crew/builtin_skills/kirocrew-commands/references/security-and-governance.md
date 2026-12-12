@@ -87,3 +87,6 @@ or write them).
 | `kirocrew policy profile NAME` | Show a profile by name |
 | `kirocrew policy source` | Show whether this host fetches its policy from a central source |
 | `kirocrew policy fetch` | Fetch the central policy now and apply it if usable (`--force` re-downloads, ignoring cached validators) |
+| `kirocrew project-settings status <folder>` | Show which of a folder's own Claude Code settings files wait for the owner's yes |
+| `kirocrew project-settings allow <folder>` | Let a folder's own Claude Code settings files load as they are now; KAS folder agent hooks and opencode / MiMo config stay as they were; owner's terminal only |
+| `kirocrew project-settings hold <folder>` | Hold a folder's own Claude Code settings, folder agent hooks and opencode / MiMo config again |

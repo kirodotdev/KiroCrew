@@ -8,7 +8,12 @@ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import type { ChatMessage } from '../../types'
 import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import NoticeCard from './NoticeCard'
-import { projectHookCommands, type ProjectHooksMeta } from './projectHooksNoticeMatch'
+import {
+  projectHookCommands,
+  projectHooksClaudePrints,
+  projectHooksTier,
+  type ProjectHooksMeta,
+} from './projectHooksNoticeMatch'
 
 /** How often a blocked card asks the gateway again whether the file reads now. */
 const BLOCKED_RECHECK_MS = 15_000
@@ -37,6 +42,8 @@ function refusalSentence(err: unknown): string {
       // The config cannot be vouched for at all (too many files, oversize, unreadable);
       // no yes can cover it. The gateway's reason rides under Details.
       return i18nT('pages.chat.projectHooksNotice.err_blocked')
+    case 'project_hooks_consent_stale':
+      return i18nT('pages.chat.projectHooksNotice.err_stale')
     default:
       return i18nT('pages.chat.projectHooksNotice.err_other')
   }
@@ -117,10 +124,12 @@ function LiveProjectHooksNotice({ message, askAgent }: { message: ChatMessage; a
   const fingerprint = typeof meta.project_hooks_fingerprint === 'string' ? meta.project_hooks_fingerprint : ''
   // Which part of the folder's one choice this card reads back: the opencode / MiMo
   // project-config row sets `harness`; a KAS folder-hooks row leaves it unset (`kas`).
-  const tier = meta.project_hooks_tier === 'harness' ? 'harness' : undefined
-  // The tier this card writes on Turn on, so the owner's yes records ONLY the fingerprint
-  // of the code this card showed (harness project config vs KAS folder hooks), never both.
-  const cardTier: 'kas' | 'harness' = meta.project_hooks_tier === 'harness' ? 'harness' : 'kas'
+  // The tier this card reads back and writes on Turn on, so the owner's yes records ONLY
+  // the fingerprint of the code this card showed (KAS hooks, Claude settings files, or
+  // the harness project config), never another's.
+  const cardTier = projectHooksTier(meta)
+  // A Claude card answers for the files its row listed, not every file of the folder.
+  const rowFiles = cardTier === 'claude' ? Object.keys(projectHooksClaudePrints(meta)).sort().join(',') : ''
   // The one backend a harness row speaks for, so the read-back reports that backend's
   // state when a folder holds both opencode and MiMo.
   const backend = typeof meta.project_hooks_backend === 'string' ? meta.project_hooks_backend : undefined
@@ -165,7 +174,12 @@ function LiveProjectHooksNotice({ message, askAgent }: { message: ChatMessage; a
   const readBack = useCallback(async () => {
     const mine = ++seq.current
     try {
-      const now = await api.getProjectHooksConsent(folder, tier, backend)
+      const now =
+        cardTier === 'harness'
+          ? await api.getProjectHooksConsent(folder, cardTier, backend)
+          : rowFiles
+            ? await api.getProjectHooksConsent(folder, cardTier, undefined, rowFiles.split(','))
+            : await api.getProjectHooksConsent(folder, cardTier)
       if (mine !== seq.current) return
       setIsOn(now.enabled === true || now.blocked === true)
       setBlocked(now.blocked === true)
@@ -176,7 +190,7 @@ function LiveProjectHooksNotice({ message, askAgent }: { message: ChatMessage; a
       // Unread: the card keeps what it last knew, and says it could not check.
       setReadError({ report: reportForError(err) })
     }
-  }, [folder, tier, backend])
+  }, [folder, cardTier, backend, rowFiles])
   useEffect(() => {
     void readBack()
   }, [readBack])
@@ -212,8 +226,11 @@ function LiveProjectHooksNotice({ message, askAgent }: { message: ChatMessage; a
         opts.backend = backend
         if (enable && digest) opts.prints = { [backend]: digest }
       }
+      // A Claude card turning ON names the settings digests its row showed (409 once
+      // a file differs).
+      if (cardTier === 'claude' && enable) opts.prints = projectHooksClaudePrints(meta)
       if (chat) opts.chat = chat
-      if (enable && fingerprint) opts.fingerprint = fingerprint
+      if (cardTier === 'kas' && enable && fingerprint) opts.fingerprint = fingerprint
       await api.setProjectHooksConsent(folder, enable, cardTier, opts)
       setIsOn(enable)
       setState('saved')

@@ -287,9 +287,10 @@ def test_a_failed_save_keeps_the_previous_choices(layout, monkeypatch):
     assert consent.crew_choice(checkout) == consent.ON
 
 
-def test_a_failed_first_save_leaves_no_record_behind(layout, monkeypatch):
-    # The record did not exist; a full disk on the first save must not leave an
-    # empty file that _load reads as damaged forever.
+def test_a_failed_first_save_leaves_no_choice_behind(layout, monkeypatch):
+    # The record did not exist; a full disk on the first save must not leave a
+    # file that _load reads as damaged forever. The lock may leave it empty, which
+    # reads as no choice.
     import errno
 
     _home, _user, checkout = layout
@@ -304,7 +305,7 @@ def test_a_failed_first_save_leaves_no_record_behind(layout, monkeypatch):
         mp.setattr(consent.os, "posix_fallocate", full, raising=False)
         with pytest.raises(OSError):
             consent.set_choice(checkout, True)
-    assert not path.exists()
+    assert not path.exists() or path.read_bytes() == b""
     assert consent.crew_choice(checkout) is None
     consent.set_choice(checkout, True)
     assert consent.crew_choice(checkout) == consent.ON
@@ -970,6 +971,10 @@ async def test_writer_records_the_owner_choice(layout):
         _request(body={"folder": "relative", "enabled": True})
     )
     assert bad.status == 400
+    bad_tier = await api_project_hooks_consent_put(
+        _request(body={"folder": str(checkout), "enabled": True, "tier": "both"})
+    )
+    assert bad_tier.status == 400
 
 
 @pytest.mark.asyncio

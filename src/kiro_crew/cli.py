@@ -592,6 +592,9 @@ def main() -> None:
 
     _register_remote_control(sub)
     cli_parser_admin.register_telemetry_parser(sub)
+    from kiro_crew.project_settings_cli import register_parser as _register_project_settings
+
+    _register_project_settings(sub)
     cli_parser_admin.register_policy_parser(sub)
 
     register_perf_parser(sub)
@@ -1257,6 +1260,10 @@ def main() -> None:
         from kiro_crew.cli_commands import _tailnet
 
         _tailnet(args)
+    elif args.command == "project-settings":
+        from kiro_crew.project_settings_cli import run as _project_settings
+
+        _project_settings(args)
     elif args.command == "remote-control":
         from kiro_crew.remote_control.cli import run as _remote_control
 

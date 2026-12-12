@@ -706,14 +706,16 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
       fetch('/api/security/safety-switches').then(j) as Promise<SafetySwitchesState>,
     setSafetySwitch: (key: SafetySwitchKey, enabled: boolean) =>
       put('/api/security/safety-switches', { key, enabled }).then(j) as Promise<SafetySwitchesState>,
-    /** The owner's per-folder choice to run a folder agent's own hooks on KAS.
+    /** The owner's per-folder choice for one tier: a folder agent's own hooks on
+     *  KAS, or the folder's own Claude settings files. A yes covers only that tier.
      *  Owner only; the handler is the record's only dashboard writer. */
     setProjectHooksConsent: (
       folder: string,
       enabled: boolean,
-      tier: 'kas' | 'harness' = 'kas',
+      tier: 'kas' | 'claude' | 'harness' = 'kas',
       /** `prints`: the digests the card's row showed, so the yes covers only those bytes
-       *  (the gateway refuses a mismatch, 409). A harness Turn on names its one
+       *  (the gateway refuses a mismatch, 409). A Claude Turn on names its
+       *  ``{settings file: digest}`` entries, a harness Turn on its one
        *  ``{backend: configDigest}`` entry; `backend` says which backend the card is for
        *  (shape shared with the sibling Claude settings card). `chat`: the row's own
        *  chat, so that chat does not repeat the result as a row. `fingerprint`: the KAS
@@ -732,11 +734,19 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
       }).then(j) as Promise<{ ok: boolean; enabled: boolean }>,
     /** One folder's current project-hooks state, read-only and owner only: the
      *  owner's Crew choice (`unset` when none) and whether the hooks run now. */
-    getProjectHooksConsent: (folder: string, tier?: 'kas' | 'harness', backend?: string) =>
+    /** `backend`: the harness card's backend. `files`: on the Claude card, the settings
+     *  file names its row listed; the read-back then answers for those files only. */
+    getProjectHooksConsent: (
+      folder: string,
+      tier?: 'kas' | 'claude' | 'harness',
+      backend?: string,
+      files?: string[],
+    ) =>
       get(
         `/api/project-hooks/consent?folder=${encodeURIComponent(folder)}` +
           (tier ? `&tier=${tier}` : '') +
-          (backend ? `&backend=${encodeURIComponent(backend)}` : ''),
+          (backend ? `&backend=${encodeURIComponent(backend)}` : '') +
+          (tier === 'claude' && files && files.length ? `&files=${encodeURIComponent(files.join(','))}` : ''),
       ).then(j) as Promise<{
         state: 'on' | 'off' | 'unset'
         enabled: boolean

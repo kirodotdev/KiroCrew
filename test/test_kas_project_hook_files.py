@@ -423,6 +423,31 @@ def test_an_unreadable_hook_file_withholds_every_auto_approval(layout, source):
         guard.chmod(0o644)
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions and a non-root user"
+)
+@pytest.mark.parametrize("kas", ["off", "on"])
+def test_a_claude_yes_keeps_the_kas_choice_for_an_unreadable_hook_file(layout, kas):
+    # A Claude-settings yes never turns a KAS off into a yes: the unreadable file
+    # blocks nothing then. A KAS on still blocks tool calls for the unreadable file.
+    _home, checkout = layout
+    guard = _hook_file(checkout, "guard.json", [_guard_hook()])
+    consent.set_choice(checkout, kas == "on", tier="kas")
+    consent.set_choice(checkout, True, tier="claude")
+    guard.chmod(0)
+    try:
+        if kas == "off":
+            assert consent.crew_choice(checkout) == consent.OFF
+            assert project_hook_files_for_gating(str(checkout)) == []
+            assert pre_tool_hook_matchers("a1", {}, checkout=str(checkout)) == ()
+        else:
+            with pytest.raises(consent.HookFilesUnreadable):
+                project_hook_files_for_gating(str(checkout))
+            assert pre_tool_hook_matchers("a1", {}, checkout=str(checkout)) == ("*",)
+    finally:
+        guard.chmod(0o644)
+
+
 def test_a_folder_with_no_choice_and_an_unreadable_file_stays_quietly_off(layout):
     _home, checkout = layout
     (checkout / ".kiro" / "hooks" / "a.json").write_bytes(b"\xff\xfe not json")

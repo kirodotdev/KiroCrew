@@ -560,6 +560,8 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "leave_claude_auto_mode": ("function", True, "b60c5fea256e", "client_claude_mode"),
     "loads_project_memory": ("property", False, "a6632a57e602", "client_claude"),
     "new_conversation": ("function", True, "b60c5fea256e", "client_new_conversation"),
+    "project_memory_source": ("function", False, "bb418bb7ece8", "client_claude"),
+    "project_settings_excluded_cause": ("function", False, "bb418bb7ece8", "client_claude"),
     "release_settings_seed_claim": ("function", False, "b60c5fea256e", "client_seed_ownership"),
     "settings_withheld_cause": ("function", False, "bb418bb7ece8", "client_seed_ownership"),
     "settings_withheld_reason": ("function", False, "e5abe83e2f2f", "client_seed_ownership"),
