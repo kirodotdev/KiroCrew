@@ -16,7 +16,7 @@ which the sandbox seals read-only (``sandbox._CREW_READONLY_LEAVES``): only the
 gateway's own routes write it. Every failure to read degrades to "no host
 allowed", which means more links blocked, the safe direction; a file that is
 there but unreadable, not valid JSON or not a JSON object is logged and
-SEL-audited with its reason.
+SEL-audited with its reason, and an Allow leaves it as it is.
 """
 
 from __future__ import annotations
@@ -34,6 +34,11 @@ from kiro_crew.security.blocked_links import forget_allowed_host_use
 from kiro_crew.security.exfil import _OAUTH_EXTENSION_HOST_RE, _log_operator_list_use
 
 logger = logging.getLogger(__name__)
+
+
+class ListUnreadable(OSError):
+    """The list file is there but does not load, so a write left it as it is."""
+
 
 _LOCK = threading.RLock()
 # A lowercase DNS name, never an IP literal: an address names one machine, often
@@ -99,8 +104,9 @@ def valid_host(host: object) -> bool:
 # answers "no host allowed" until that thread lands -- more links blocked, never
 # fewer. A write reads the file itself under the lock and replaces the snapshot
 # whole. The snapshot is keyed by the file it was read from, so a different
-# config home reads afresh.
-_snapshot: tuple[Path, dict[str, list[str]]] | None = None
+# config home reads afresh. It holds None for a file that is there but did not
+# load, so no write takes that empty answer for the file's contents.
+_snapshot: tuple[Path, dict[str, list[str]] | None] | None = None
 _loading = False
 _load_thread: threading.Thread | None = None
 
@@ -141,37 +147,43 @@ def _current() -> dict[str, list[str]]:
     if snap is None or snap[0] != _path():
         _start_background_load()
         return {}
-    return snap[1]
+    return snap[1] or {}
 
 
-def _read_for_write() -> dict[str, list[str]]:
-    """The list a write builds on. Call with ``_LOCK`` held.
+def _read_for_write() -> dict[str, list[str]] | None:
+    """The list a write builds on, or None when the file is there but does not
+    load. Call with ``_LOCK`` held.
 
     Always the file's real contents: a write that started from the empty
-    answer ``_current`` gives while the background read is pending would
-    replace the file with that empty list and lose every entry in it.
+    answer ``_current`` gives while the background read is pending, or that a
+    failed read gives, would replace the file with that list and lose every
+    entry in it. A failed read is tried again, so a file that was held for a
+    moment loads on the next write.
     """
     snap = _snapshot
-    if snap is None or snap[0] != _path():
+    if snap is None or snap[0] != _path() or snap[1] is None:
         preload()
         snap = _snapshot
-    return {ws: list(hosts) for ws, hosts in (snap[1] if snap is not None else {}).items()}
+    hosts = snap[1] if snap is not None else None
+    return None if hosts is None else {ws: list(h) for ws, h in hosts.items()}
 
 
-def _load(path: Path) -> dict[str, list[str]]:
+def _load(path: Path) -> dict[str, list[str]] | None:
+    """The list in ``path``: empty when there is no file, None when it is there
+    but does not load."""
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     except OSError as exc:
         _report_unloaded(path, "unreadable", exc)
-        return {}
+        return None
     except ValueError as exc:
         _report_unloaded(path, "not valid JSON", exc)
-        return {}
+        return None
     if not isinstance(raw, dict):
         _report_unloaded(path, "not an object", type(raw).__name__)
-        return {}
+        return None
     out: dict[str, list[str]] = {}
     dropped: list[dict[str, str]] = []
     count = 0
@@ -262,19 +274,22 @@ def allowed_hosts_for(workspace: str | None) -> frozenset[str]:
 def list_allowed() -> dict[str, list[str]]:
     """Every workspace's hosts, read from the file. Call off the event loop."""
     with _LOCK:
-        return _read_for_write()
+        return _read_for_write() or {}
 
 
 def allow_host(workspace: str | None, host: str) -> bool:
     """Allow ``host`` in ``workspace``. False when the host or workspace name is
     off-shape, the workspace's list is full, or the list already holds
-    :data:`MAX_WORKSPACES` other workspaces."""
+    :data:`MAX_WORKSPACES` other workspaces. Raises :class:`ListUnreadable`,
+    writing nothing, when the file is there but does not load."""
     host = host.lower()
     ws = normalize_workspace(workspace)
     if not valid_host(host) or ws is None:
         return False
     with _LOCK:
         data = _read_for_write()
+        if data is None:
+            raise ListUnreadable(f"{_path().name} is there but does not load")
         if ws not in data and len(data) >= MAX_WORKSPACES:
             return False
         hosts = data.setdefault(ws, [])
@@ -294,7 +309,7 @@ def revoke_host(workspace: str | None, host: str) -> bool:
     if ws is None:
         return False
     with _LOCK:
-        data = _read_for_write()
+        data = _read_for_write() or {}
         hosts = data.get(ws, [])
         if host not in hosts:
             return False
