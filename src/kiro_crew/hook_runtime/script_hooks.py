@@ -42,6 +42,7 @@ if TYPE_CHECKING:
         _decode_capped,
         _governance_pinned_command_ids,
         _hook_tool_matches,
+        _hook_tool_regex_matches,
         _read_capped_stream,
         _script_hooks_capability_denied,
         current_context,
@@ -1295,7 +1296,30 @@ class ScriptHookStore:
                             results.append(ScriptHookResult(hook.id, hook.name, event, error=error))
                         continue
                     if event in (HOOK_EVENT_PRE_TOOL_USE, HOOK_EVENT_POST_TOOL_USE):
-                        if extra_hooks_tool_names is not None and id(hook) in extra_ids:
+                        if (
+                            id(hook) in extra_ids
+                            and getattr(hook, "matcher_mode", "glob") == "regex"
+                        ):
+                            # A hook file's regex tool matcher (``^(?!...)``): tried
+                            # against the call's tool names in a bounded child, off the
+                            # event loop. A pattern that cannot be evaluated does not run
+                            # the hook. A Hooks-page hook never takes this branch: its
+                            # tool matcher is a glob whatever its ``matcher_mode``.
+                            regex_names = (
+                                extra_hooks_tool_names
+                                if extra_hooks_tool_names is not None
+                                else (tool_match_names or (tool_name,))
+                            )
+                            matched = await timing.hop(
+                                "matcher",
+                                _hook_tool_regex_matches,
+                                hook.matcher,
+                                tuple(regex_names),
+                            )
+                            if not matched:
+                                timing.warn_if_slow(logger)
+                                continue
+                        elif extra_hooks_tool_names is not None and id(hook) in extra_ids:
                             if hook.matcher != "*" and not any(
                                 _hook_tool_matches(hook.matcher, name)
                                 for name in extra_hooks_tool_names

@@ -28,6 +28,7 @@ import tempfile  # noqa: F401 - read by the owners
 import threading  # noqa: F401 - read by the owners
 import time  # noqa: F401 - read by the owners
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence  # noqa: F401
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -243,6 +244,7 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     _has_global_inline_flags,
     _hook_matcher_alternatives,
     _hook_tool_matches,
+    _hook_tool_regex_matches,
     _host_builtin_alias,
     _is_declared_builtin_mcp_server,
     _is_deepseek_read_only_builtin,
@@ -255,6 +257,7 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     _normalize_tool_name,
     _note_title_only_grant_pattern,
     _plain_str,
+    _regex_tool_match_names,
     _search_root_anchored,
     _tool_matches,
     event_is_spawn_run,
@@ -341,7 +344,7 @@ from kiro_crew.security.readonly_bash import (  # noqa: F401 - the owners read t
 )
 from kiro_crew.sel import sel  # noqa: F401
 from kiro_crew.session_directive import CORE_MCP_SERVER  # noqa: F401
-from kiro_crew.validation import _bounded_pattern_search  # noqa: F401
+from kiro_crew.validation import _PATTERN_MAX_LEN, _bounded_pattern_search  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -851,6 +854,22 @@ _SEARCH_HOME_VARS: tuple[str, ...] = ("HOME", "USERPROFILE")
 #: bounded so a misconfigured pattern over a long session cannot grow it without limit.
 _TITLE_ONLY_GRANT_NOTED: set[tuple[str, str]] = set()
 _TITLE_ONLY_GRANT_NOTED_CAP = 512
+
+
+#: Most tool names a regex tool matcher is tried against for one call; each name
+#: not yet in the cache costs one :func:`_bounded_pattern_search` child.
+_TOOL_REGEX_MAX_NAMES = 32
+
+#: Completed :func:`_bounded_pattern_search` answers for a regex tool matcher,
+#: keyed by ``(pattern, tool name)``. The answer for a pair never changes, and
+#: AI-DLC's guard matches every tool but the reads, so without this each such call
+#: would start a child. Only a completed match or no-match is kept: a timeout or a
+#: child that could not run may be load, not the pattern, and caching it would keep
+#: the hook off until a restart. An edited hook file brings a new pattern and so a
+#: new key. Least recently used goes first.
+_TOOL_REGEX_CACHE_MAX = 1024
+_tool_regex_cache: OrderedDict[tuple[str, str], bool] = OrderedDict()
+_tool_regex_cache_lock = threading.Lock()
 
 
 _unc_data_home_root_cache: tuple[tuple[object, ...], Path | None] | None = None

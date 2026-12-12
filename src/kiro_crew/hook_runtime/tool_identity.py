@@ -29,6 +29,8 @@ if TYPE_CHECKING:
         _TITLE_ONLY_GRANT_NOTED,
         _TITLE_ONLY_GRANT_NOTED_CAP,
         _TITLE_TRUNCATION_MARKER,
+        _TOOL_REGEX_CACHE_MAX,
+        _TOOL_REGEX_MAX_NAMES,
         _TOOL_TITLE_PREFIXES,
         CORE_MCP_SERVER,
         CU_CLASS_OBSERVE,
@@ -40,6 +42,8 @@ if TYPE_CHECKING:
         ToolHookResult,
         _bounded_pattern_search,
         _every_operation_names_a_path,
+        _tool_regex_cache,
+        _tool_regex_cache_lock,
         as_parent_limits,
         as_spec_denied_grant,
         computer_use_action_classes,
@@ -1251,6 +1255,79 @@ def _hook_tool_matches(matcher: str, tool_name: str) -> bool:
     there a ``|`` meaning would widen a saved pattern.
     """
     return any(_tool_matches(alt, tool_name) for alt in _hook_matcher_alternatives(matcher))
+
+
+def _regex_tool_match_names(names: Iterable[str]) -> list[str]:
+    """The names a regex tool matcher is tried against: the call's tool names only.
+
+    A regex matcher is written against tool names, as Kiro's own engine matches it.
+    The kind names a spec matcher also meets are left out, because a negative
+    pattern such as "every tool but the reads" would otherwise match a read call
+    through one of them: ``@builtin``, ``@builtin/<name>``, ``@<server>`` and
+    ``@mcp`` (an ``@server/tool`` form stays), and the bare tool tags (``web`` on a
+    ``web_fetch`` call, ``read`` on a ``grep`` call). A tag is kept only where it is
+    also the kiro-cli name of one of the call's tools (``shell`` for
+    ``execute_bash``, ``read`` for ``fs_read``).
+    """
+    # circular import: spec_hooks imports kiro_crew.hooks at load time.
+    from kiro_crew.agent_sdk.spec_hooks import KIRO_CLI_BUILTIN_HOOK_NAMES
+
+    present = [n for n in names if isinstance(n, str) and n]
+    tags = {
+        kind
+        for _name, kinds in KIRO_CLI_BUILTIN_HOOK_NAMES.values()
+        for kind in kinds
+        if not kind.startswith("@")
+    }
+    own = {KIRO_CLI_BUILTIN_HOOK_NAMES[n][0] for n in present if n in KIRO_CLI_BUILTIN_HOOK_NAMES}
+    out: list[str] = []
+    for name in present:
+        if name.startswith("@") and ("/" not in name or name.startswith("@builtin/")):
+            continue
+        if name in tags and name not in own:
+            continue
+        out.append(name)
+    return list(dict.fromkeys(out))
+
+
+def _hook_tool_regex_matches(pattern: str, names: Iterable[str]) -> bool:
+    """Whether the regex *pattern* finds a match in one of the call's *names*.
+
+    ``re.search`` semantics, case-sensitive, as a JavaScript ``RegExp.test`` reads a
+    Kiro hook file's matcher. Each name is tried with :func:`_bounded_pattern_search`,
+    the bounded child :func:`_context_matches` also uses, so a pattern past its
+    length cap, an invalid one or one that does not finish in time counts as no
+    match and the hook does not run; that is logged. Completed answers are kept in
+    ``_tool_regex_cache`` per ``(pattern, name)``, so a repeated pair starts no child.
+    """
+    candidates = _regex_tool_match_names(names)
+    if not candidates:
+        return False
+    if len(candidates) > _TOOL_REGEX_MAX_NAMES:
+        logger.warning("Hook regex tool matcher skipped: %d tool names", len(candidates))
+        return False
+    incomplete = False
+    for name in candidates:
+        key = (pattern, name)
+        with _tool_regex_cache_lock:
+            cached = _tool_regex_cache.get(key)
+            if cached is not None:
+                _tool_regex_cache.move_to_end(key)
+        if cached is None:
+            cached = _bounded_pattern_search(pattern, name)
+            if cached is None:
+                incomplete = True
+                continue
+            with _tool_regex_cache_lock:
+                _tool_regex_cache[key] = cached
+                _tool_regex_cache.move_to_end(key)
+                while len(_tool_regex_cache) > _TOOL_REGEX_CACHE_MAX:
+                    _tool_regex_cache.popitem(last=False)
+        if cached:
+            return True
+    if incomplete:
+        logger.warning("Hook regex tool matcher could not be evaluated: %s", pattern[:80])
+    return False
 
 
 def _has_global_inline_flags(pattern: str) -> bool:
