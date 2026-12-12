@@ -586,3 +586,40 @@ def test_a_refused_conductor_cap_leaves_both_files_byte_identical():
         )
     assert (caught.value.code, caught.value.field) == (wl.CODE_FIELD_TOO_LONG, "decision")
     assert _bytes_on_disk(item_id) == before
+
+
+# ── a cap the user gave, while the ledger limits are lifted ──────────────────
+
+
+def _header_path():
+    return wl.conductor_dir(CONDUCTOR) / "conductor.json"
+
+
+@pytest.mark.parametrize("given", [32, 256])
+def test_a_given_cap_equal_to_a_shipped_default_is_enforced_while_lifted(monkeypatch, given):
+    """Lifted, a cap equal to a shipped default reads as not set, unless a goal write
+    gave it: then the next create past it is refused."""
+    from kiro_crew import limits_off
+
+    monkeypatch.setenv(limits_off.ENV, "work_ledger")
+    wl.ensure_conductor(CONDUCTOR)
+    wl.apply_conductor_action(CONDUCTOR, "goal", goal="g", concurrency_cap=given)
+    assert json.loads(_header_path().read_text(encoding="utf-8"))["concurrency_cap_set"] is True
+    wl.apply_conductor_action(CONDUCTOR, "goal", round_number=2)  # a write without a cap keeps it
+    _create_n(given)
+    assert _refused_create().code == wl.CODE_GOAL_CONCURRENCY_CAP_REACHED
+
+
+def test_a_header_with_a_default_cap_and_no_mark_stays_lifted(monkeypatch):
+    """A header written without the mark (before it, or with the fabric off) keeps
+    today's reading: lifted, its default-equal cap is not a bound."""
+    from kiro_crew import limits_off
+
+    monkeypatch.setenv(limits_off.ENV, "work_ledger")
+    wl.ensure_conductor(CONDUCTOR)
+    wl.apply_conductor_action(CONDUCTOR, "goal", goal="g", concurrency_cap=32)
+    raw = json.loads(_header_path().read_text(encoding="utf-8"))
+    raw.pop("concurrency_cap_set", None)
+    _header_path().write_text(json.dumps(raw), encoding="utf-8")
+    _create_n(33)
+    assert len(wl.list_work_items(CONDUCTOR)) == 33

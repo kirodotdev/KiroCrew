@@ -696,3 +696,38 @@ def test_acceptance_is_stored_verbatim_and_never_interpreted():
     item_id = _new_item(acceptance=payload)
     item = wl.read_work_item(CONDUCTOR, item_id)
     assert item is not None and item.acceptance == payload
+
+
+# ── the given-cap mark, with the fabric off ──────────────────────────────────
+
+
+def _off_header() -> dict:
+    return json.loads((wl.conductor_dir(CONDUCTOR) / "conductor.json").read_text(encoding="utf-8"))
+
+
+def test_off_a_goal_cap_writes_no_mark():
+    """With the fabric off a goal write that gives a cap stores the header main stores."""
+    wl.ensure_conductor(CONDUCTOR)
+    wl.apply_conductor_action(CONDUCTOR, "goal", goal="g", concurrency_cap=32)
+    header = _off_header()
+    assert "concurrency_cap_set" not in header and header["concurrency_cap"] == 32
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "marked"])
+def test_off_the_goal_cap_is_enforced_marked_or_not(marked):
+    """With the fabric off the bound refuses as on main; a mark written while it was on
+    rides the header's own load-and-write round trip."""
+    wl.ensure_conductor(CONDUCTOR)
+    wl.apply_conductor_action(CONDUCTOR, "goal", goal="g", concurrency_cap=5)
+    if marked:
+        path = wl.conductor_dir(CONDUCTOR) / "conductor.json"
+        path.write_text(
+            json.dumps({**_off_header(), "concurrency_cap_set": True}), encoding="utf-8"
+        )
+    wl.apply_conductor_action(CONDUCTOR, "goal", round_number=2)
+    assert ("concurrency_cap_set" in _off_header()) is marked
+    for index in range(5):
+        wl.apply_conductor_action(CONDUCTOR, "create", title=f"t{index}", acceptance={})
+    with pytest.raises(wl.WorkLedgerError) as caught:
+        wl.apply_conductor_action(CONDUCTOR, "create", title="sixth", acceptance={})
+    assert caught.value.code == wl.CODE_GOAL_CONCURRENCY_CAP_REACHED

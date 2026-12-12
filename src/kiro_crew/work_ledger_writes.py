@@ -437,7 +437,11 @@ def _write_goal(
                 current.round_started_at = _now_iso()
             current.round = checked_round
         if checked_concurrency is not None:
+            from kiro_crew.edition_locks import runtime_fabric_on
+
             current.concurrency_cap = checked_concurrency
+            # Kept by a later goal write that omits the cap, new_goal included: the cap stays.
+            current.concurrency_cap_set = current.concurrency_cap_set or runtime_fabric_on()
         current.goal_version += 1
         _write_record(conductor_dir(slot_key) / _CONDUCTOR_FILE, current.to_dict())
         return current
@@ -544,12 +548,17 @@ def _admit_create_locked(slot_key: str) -> ConductorRecord:
     # The goal's own fan-out bound, only on a board that recorded a goal (a queue
     # board never does). A bound below the store's is one the user set.
     # Lifted, a cap equal to a shipped default (today's or an earlier one) is not one
-    # the user set; any other value is, larger or smaller.
-    # shortcut: a user who set exactly a shipped default reads as unset (limits_off._stored
-    # does so for today's default only); upgrade if goals need to record who set the cap.
-    default_lifted = lifted and (
-        live.concurrency_cap == FABRIC_DEFAULT_GOAL_CONCURRENCY_CAP
-        or live.concurrency_cap in PAST_DEFAULTS_GOAL_CONCURRENCY_CAP
+    # the user set unless a goal write marked it given (``concurrency_cap_set``); any
+    # other value is, larger or smaller.
+    # shortcut: a default-equal cap set with the fabric off, or on main, carries no mark
+    # and still reads as unset once the fabric is on; main's writer drops the mark.
+    default_lifted = (
+        lifted
+        and not live.concurrency_cap_set
+        and (
+            live.concurrency_cap == FABRIC_DEFAULT_GOAL_CONCURRENCY_CAP
+            or live.concurrency_cap in PAST_DEFAULTS_GOAL_CONCURRENCY_CAP
+        )
     )
     if lifted and (live.goal_version <= 0 or default_lifted):
         # Neither cap can refuse, so the board is not listed: a listing per create

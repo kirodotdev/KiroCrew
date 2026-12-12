@@ -338,6 +338,10 @@ class ConductorRecord:
     #: :data:`DEFAULT_GOAL_CONCURRENCY_CAP` unless a ``goal`` write set it. The
     #: bound :func:`_create_item` refuses on, once the board has recorded a goal.
     concurrency_cap: int = field(default_factory=default_goal_concurrency_cap)
+    #: Whether a ``goal`` write gave :attr:`concurrency_cap` explicitly, set only with
+    #: the runtime fabric on: lifted limits then still enforce it, whatever its number.
+    #: Stored only when true, so a header without it reads and writes as on main.
+    concurrency_cap_set: bool = False
     #: :attr:`created_total` when the current goal started, so the goal's own
     #: creates are the difference. Only a goal write with ``new_goal=True`` moves
     #: it: a reworded goal text, a round bump or a cap raise keeps the count.
@@ -381,6 +385,7 @@ class ConductorRecord:
             "recorded_at": self.recorded_at,
             "created_total": self.created_total,
             "concurrency_cap": self.concurrency_cap,
+            **({"concurrency_cap_set": True} if self.concurrency_cap_set else {}),
             "goal_items_base": self.goal_items_base,
             "goal_id": self.goal_id,
             "round_started_at": self.round_started_at,
@@ -410,6 +415,7 @@ class ConductorRecord:
             recorded_at=_as_str(raw.get("recorded_at")),
             created_total=max(0, _as_int(raw.get("created_total"), 0)),
             concurrency_cap=_stored_concurrency_cap(raw.get("concurrency_cap")),
+            concurrency_cap_set=raw.get("concurrency_cap_set") is True,
             goal_items_base=(
                 max(0, _as_int(raw.get("goal_items_base"), 0))
                 if "goal_items_base" in raw
