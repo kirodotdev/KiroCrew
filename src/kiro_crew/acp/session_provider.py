@@ -686,7 +686,7 @@ class AcpSessionProvider(LLMProvider):
                         self._runtime, getattr(self._handle, "session_id", None)
                     )
                 ):
-                    # The record's delete is stored for the sweep, so the runtime is
+                    # The record's delete is stored or already sent, so the runtime is
                     # killed first rather than cutting a delete off mid-scan; the
                     # destroy then sends nothing to the dead runtime.
                     try:

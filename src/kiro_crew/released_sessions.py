@@ -111,6 +111,18 @@ def sweeps(backend: str) -> bool:
     return _swept_backend is not None and _swept_backend == backend
 
 
+def swept_elsewhere(backend: str) -> bool:
+    """Whether this process's sweep has run and serves a backend other than *backend*.
+
+    An entry released on *backend* would then wait until that backend is selected
+    again, so a caller that can still send the delete itself sends it as well.
+    Before the first tick the answer is no, unlike :func:`sweeps`: a caller that
+    leaves the delete to the sweep because sending it in-line can be cut off keeps
+    doing so until a tick says which backend is selected.
+    """
+    return _swept_backend is not None and _swept_backend != backend
+
+
 @dataclass(frozen=True)
 class ReleasedSession:
     """A released session whose record waits for deletion."""
