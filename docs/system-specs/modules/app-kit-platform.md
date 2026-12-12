@@ -9397,9 +9397,12 @@ manifest declares (§40);
 level 84 adds the `chat.turn.completed` WebSocket frame (§13);
 level 86 adds the page SDK's `useClaimChatLinks`, which lets the routed page on screen
 show a hover card's chat link itself (§18p).
+level 87 adds the backend SDK's `spawn_python`, this process's own interpreter on a file
+whose SHA-256 the caller pinned, at the calling process's own confinement, a child
+`kill_and_reap(tree=True)` takes (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72 and 75, and levels 48, 62, 68, 69, 77 and 81 have one name each and levels 70, 71 and 82 one keyword each, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72 and 75, and levels 48, 62, 68, 69, 77, 81 and 87 have one name each and levels 70, 71 and 82 one keyword each, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -12525,6 +12528,7 @@ that wants one helper does not pay for the security stack.
 | Sandboxed children (level 71) | `hide_data_home=True` or `hide_data_home=ctx` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed`, `run_sandboxed_async` and `start_sandboxed_child` | `apps.backend_sdk.data_home_mask.whole_data_home`: the resolved data-home roots appended to the level-21 mask as `extra_hidden_dirs`, the four ceilings as `extra_expose_files` and `extra_readonly_windows`, and a working directory strictly inside the app's own `data_dir` as `extra_private_dirs` with its identity in `extra_private_dir_ids`, all through `sandbox.sandboxed_spawn_argv`; refused with `ValueError` or `SandboxUnavailableError` before anything is prepared |
 | Sandboxed children (level 75) | `spawn_limited(plan, *, profile, stdin, stdout, stderr, cwd, start_new_session)`, taking the `SandboxedPlan` that `sandboxed_argv_async` now returns | `backend_sdk.limited_spawn.redeem_sandboxed_plan`: the plan accepted by the identity of its private `_Token` in the module-private registry `issue_sandboxed_plan` fills, called only by `sandboxed_argv_async` with what `sandbox.sandboxed_spawn_argv_async` returned; then `sandbox.create_subprocess_limited(*argv, profile=..., env=..., stdin, stdout, stderr, cwd, start_new_session=IS_POSIX, creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP)` from the registry's own copy, `profile` the literal `"tool"` or `"build"` |
 | Sandboxed children (level 82) | `reap_group=True` on `run_sandboxed_async` | `spawn._read_then_reap_group` around the same read: once the child exits (`spawn._exited` polls `proc.returncode`, because `proc.wait()` answers only after every pipe closes and a member left holding stdout keeps one open), `spawn._kill_exited_group` sends `platform_compat.kill_process_group(group, SIGKILL)`, the kill `spawn._kill_tree` sends on a timeout, to the group `platform_compat._isolated_group_of_live_child` read while the child was unreaped, or, when that read found none, to the child's pid only while `platform_compat.pgroup_exists` holds; then the pipes are read to their end under the remaining timeout. A non-bool raises `TypeError`, and `True` on Windows raises `ValueError`, both in `spawn._checked_reap_group` before anything is prepared |
+| Own interpreter (level 87) | `spawn_python(script, args, *, sha256, env, profile, stdin, stdout, stderr, cwd, start_new_session)` | `backend_sdk.python_spawn.spawn_python`: no plan and no chokepoint, the child at the calling process's own confinement; `sandbox.create_subprocess_limited(sys.executable, "-I", "-c", python_spawn._BOOTSTRAP, <abs script>, sha256, *args, profile=..., env=..., stdin, stdout, stderr, cwd, start_new_session=IS_POSIX, creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP)`, with `limited_spawn`'s profile, stdio and `cwd` checks and `children._checked_env` (`minimal_env()` for `None`), then `limited_spawn._record_spawned` |
 | Sandbox tier (level 22) | `configured_sandbox_mode()`, `effective_sandbox_mode(mode)` | `sandbox.configured_sandbox_mode`, `sandbox.effective_sandbox_mode` |
 | Sandbox tier (level 48) | `stricter_sandbox_mode(mode, floor)` | `sandbox._clamp_sandbox_mode_to_floor(mode, floor)` with *floor* first read through `sandbox._SANDBOX_MODE_ALIASES` and checked against `platform.governance._ORDINAL_SCALES["sandbox"]` (`ValueError` otherwise, `TypeError` for a non-`str`), the answer read through `_SANDBOX_MODE_ALIASES` |
 | Sandbox tier (level 69) | `INSTALL_SANDBOX_MODE`, a `mode` of the four spawn names, `start_sandboxed_child` (and `ctx.start_sandboxed_child`) and the two git hook names | `spawn._install_tier` on each spawn, after the platform context: `stricter_sandbox_mode(sandbox.effective_sandbox_mode(sandbox.configured_sandbox_mode()), "standard")`, refused with `SandboxUnavailableError` when `sandbox.enclosing_sandbox_tier()` is looser (or `unknown` above `standard`), then the named tier's own path (`spawn._masks_for` against that tier, then the chokepoint) |
@@ -12532,7 +12536,7 @@ that wants one helper does not pay for the security stack.
 | Git hooks (level 17; `git` level 70) | `git_hook_disable_args(cwd, *, mode, env, git)`, `git_hook_disable_args_async(cwd, *, mode, env, git)`, `GitHookScanError` | `git_config_hooks.config_hook_disable_args_sandboxed` and its `_async` form, with `sandbox.sandboxed_spawn_argv` as the spawner and `backend_sdk.git_hooks._checked_git` vetting `git`; `git_config_hooks.ConfigHookScanError` |
 | Git scope (level 21) | `worktree_probe_failure_is_empty_scope(gitdir, base)` | `git_worktree_scope.worktree_probe_failure_is_empty_scope` |
 | Process and locks | `IS_WINDOWS`, `IS_MACOS`, `IS_LINUX`, `IS_POSIX`, `kill_and_reap`, `is_link_or_junction`, `first_linked_ancestor`, `rmtree_force`, `file_lock` | the `platform_compat` names of the same spelling |
-| Process and locks (`tree` level 75) | `kill_and_reap(proc, *, timeout, tree)` | `tree=False`: `platform_compat.kill_and_reap`, as before; `tree=True`: `backend_sdk.limited_spawn.kill_tree_and_reap`, only for a `Process` in its weak map of `spawn_limited` children, each with the start id `platform_compat.get_process_start_id` read as it started: on POSIX, while the child is unreaped, `platform_compat.pinned_descendants` on a worker thread, kept only when the child's pid still carries that start id after the walk, then `terminate_pids_pinned` (Linux) and `_signal_pinned_pid` for each `(pid, start id)`, leaf first; on Windows `platform_compat.terminate_windows_asyncio_tree`; then `platform_compat.kill_and_reap`, all under `platform_compat._run_cleanup_shielded` |
+| Process and locks (`tree` level 75) | `kill_and_reap(proc, *, timeout, tree)` | `tree=False`: `platform_compat.kill_and_reap`, as before; `tree=True`: `backend_sdk.limited_spawn.kill_tree_and_reap`, only for a `Process` in its weak map of `spawn_limited` and `spawn_python` (level 87) children, each with the start id `platform_compat.get_process_start_id` read as it started: on POSIX, while the child is unreaped, `platform_compat.pinned_descendants` on a worker thread, kept only when the child's pid still carries that start id after the walk, then `terminate_pids_pinned` (Linux) and `_signal_pinned_pid` for each `(pid, start id)`, leaf first; on Windows `platform_compat.terminate_windows_asyncio_tree`; then `platform_compat.kill_and_reap`, all under `platform_compat._run_cleanup_shielded` |
 | Process and locks (level 18) | `address_covers_loopback(address)` | `platform_compat.address_covers_loopback` |
 | Process and locks (level 22) | `open_lock_file(path, *, create)`, `open_create_or_existing(path, flags, mode, *, dir_fd)`, `stat_owned_by_current_user(st)`, `awake_now()` | the `platform_compat` names of the same spelling |
 | Process liveness (level 27) | `current_process_identity()`, `pid_identity_alive(pid, pid_domain, start_id)` | the `dashboard.crash_dump_store` names of the same spelling, after a type check of the key |
@@ -13408,7 +13412,8 @@ child on a timeout, its whole tree on Windows, but not a POSIX descendant that
 outlives it; its docstring and the api-reference row point such a child at the
 async form. The private limited spawners, which run whatever argv they are
 handed, are not offered: `spawn_limited` (level 75, below) starts only a plan
-`sandboxed_argv_async` issued. `max_output_bytes` only lowers what the async run returns:
+`sandboxed_argv_async` issued, and `spawn_python` (level 87, below) starts only this
+process's own interpreter on a file whose SHA-256 the caller pinned. `max_output_bytes` only lowers what the async run returns:
 `None` keeps the uncapped read, and anything but a positive int raises `ValueError`
 before anything is prepared. With a cap, both pipes are drained at once in 64 KiB steps
 (no deadlock on a full pipe) and at most the cap is kept of each; once either passes
@@ -14049,8 +14054,8 @@ on Windows. No `env`, `executable`, `pass_fds`, `close_fds`, `preexec_fn` or
 refused call leaves the plan usable, and nothing starts on any refusal. The caller still
 removes the plan's cleanup path once the child has exited.
 `kill_and_reap(proc, *, timeout=None, tree=False)` gains `tree`: `False` is the level-7
-call, unchanged, and `True` takes only a `Process` `spawn_limited` returned (exactly that
-type, in the module's weak map) and raises `TypeError` for anything else, a pid, a handle
+call, unchanged, and `True` takes only a `Process` `spawn_limited` returned, or from level
+87 one `spawn_python` returned (below) (exactly that type, in the module's weak map), and raises `TypeError` for anything else, a pid, a handle
 `asyncio` started for the app, or a subclass, before anything is signalled. On POSIX,
 while the child is unreaped, its descendants are read first, off the loop, before any
 signal reparents one, each as a `(pid, start id)` pair bound to the parent it was listed
@@ -14083,6 +14088,57 @@ counts `redeem_sandboxed_plan` as a routed, cgroup-scoped spawn token, and
 `_KEYWORD_LEVELS` (level 70's reason: the word is in nearly every app tree); a tree that
 passes it names `spawn_limited` too, so the pin is 75 either way. Pinned by
 `test/test_app_backend_sdk_spawn_limited.py`.
+
+**Own-interpreter start** (level 87). A backend that drives a long run with a Python program
+of its own (it writes the program to a private folder, hashes what it wrote and starts it)
+starts it with `spawn_python(script, args, *, sha256, env=None, profile="tool",
+stdin=DEVNULL, stdout=None, stderr=None, cwd=None, start_new_session=True)`, which returns
+the `asyncio.subprocess.Process`. Before it, such a backend reached
+`sandbox.create_subprocess_limited` by private name, which runs any argv it is handed, and
+stopped the tree with private `platform_compat` helpers, because `spawn_limited` takes only
+a plan the chokepoint issued and the tree stop takes only what a start of
+`backend_sdk/limited_spawn.py`'s weak map recorded. The argv is fixed but for the caller's
+three values: this process's `sys.executable`, `-I`, `-c` and the module literal
+`python_spawn._BOOTSTRAP`, then `script` made absolute in the calling process, `sha256` and
+`args`. Everything after `-c <code>` is `sys.argv`, so no value is read as an option. The
+bootstrap reads the file once, hashes and compiles that same buffer, and on a mismatch
+writes one line to stderr and exits with status 1 before any of it runs. Otherwise it sets
+`sys.argv` to `[script, *args]`, registers a new module named `__main__` as
+`sys.modules['__main__']`, with `__file__` the absolute file and `__spec__` `None`, and
+runs the bytes in that module, as `python -I file.py` runs a file: the
+`if __name__ == "__main__":` guard holds, a traceback names the file, and a top-level
+function or class pickles, so `multiprocessing` works under every start method. A file
+rewritten between the caller's hash and the start does not start, and `-I` keeps the
+working directory, the file's folder, the user site and every `PYTHON*` variable out of the
+child's imports. The hash covers the bytes the child starts from. A file the program reads
+later is read from disk, as its imports are: its own file, or a `multiprocessing` child
+under spawn or forkserver that re-runs it. `__spec__` stays `None` on purpose: with a
+spec named `__main__`, that child would keep its own empty `__main__` and could not
+unpickle the program's functions.
+`sha256` is 64 lowercase hexadecimal digits, as `hexdigest()` writes them; `script` a `str`
+or a path; `args` a list or tuple of `str` with no NUL; `env` a dict of `str` to `str`,
+checked by `children._checked_env` as `start_sandboxed_child` checks it, or `None` for
+`minimal_env()`, never this process's whole environment. `profile`, `stdin`, `stdout`,
+`stderr`, `cwd` and `start_new_session` are checked and forwarded as `spawn_limited`
+forwards them, through the same `sandbox.create_subprocess_limited`. Every argument is
+checked before anything starts, and nothing starts on any refusal. The child is recorded
+with its start id by the same `limited_spawn._record_spawned` a `spawn_limited` child is,
+so `kill_and_reap(proc, tree=True)` takes it and ends its tree the same way. It issues no
+plan: `issue_sandboxed_plan` is still called by `sandboxed_argv_async` alone.
+The child runs at the calling process's own confinement, and it is deliberately not routed
+through the chokepoint. In a spawned app backend that is the backend's own confinement:
+the sandbox, the cgroup scope and the resource profile the gateway starts the backend under
+(`apps/backend.py`), which the child inherits. In any other process it is that process's
+own, and no `src/kiro_crew` module calls it. It adds no reach there either: the shim only
+lowers a limit, never raises one above the caller's; no descriptor, executable, interpreter
+flag or creation flag is offered; and the code that runs is code the caller could already
+run with `exec` in its own process. No caller check is made: an environment variable any
+in-process caller can set would protect nothing. `test/test_spawn_audit.py` lists the start
+in `CALLER_CONFINEMENT_SPAWNS`, its third spawn category beside routed and benign: an app
+SDK start that runs in the calling process and starts the caller's own interpreter at that
+process's own confinement, neither routed nor claimed not agent-influenced. `spawn_python`
+is in its spawn names, so a core call site would be an unrouted spawn that must be routed
+or listed on its own. Pinned by `test/test_app_backend_sdk_python_spawn.py`.
 
 **Pod calls in the gateway** (level 79, the F6b ruling on #26967: no raw pod credential in
 app code except for an owner request). Two steps of an app that runs pods need the pod's
@@ -14341,7 +14397,7 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/git_isolated.py`, `dashboard/handlers/worktree.py` (`_run_git`'s `git`),
 `apps/backend_sdk/git_nested.py`, `platform/update_governance.py`
 (`nested_repo_exec_driver_reason`'s `run`), `git_config_hooks.py` (`run_sandboxed_git`),
-`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `apps/backend_sdk/children.py`, `apps/backend_sdk/pools.py`, `apps/backend_sdk/host_install.py`, `apps/backend_sdk/limited_spawn.py`, `apps/sandboxed_child_host.py`,
+`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `apps/backend_sdk/children.py`, `apps/backend_sdk/pools.py`, `apps/backend_sdk/host_install.py`, `apps/backend_sdk/limited_spawn.py`, `apps/backend_sdk/python_spawn.py`, `apps/sandboxed_child_host.py`,
 `_process_group_supervisor.py` (`--control-fd`, `--stop-grace`), `platform_compat_winproc.py`
 (`open_kill_on_close_job`), `apps/teardown.py` (`stop_sandboxed_children`),
 `apps/hooks_integration.py` (`_stop_sandboxed_children`), `apps/manifest_sections.py`
@@ -14383,6 +14439,7 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_install_sandbox_mode.py`,
 `test/test_app_backend_sdk_host_install.py`,
 `test/test_app_backend_sdk_spawn_limited.py`,
+`test/test_app_backend_sdk_python_spawn.py`,
 `test/test_app_backend_sdk_git_hooks_absolute_git.py`,
 `test/test_git_config_hooks_launcher_exit.py`,
 `test/test_app_backend_sdk_provider_cli.py`,

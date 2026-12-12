@@ -598,6 +598,20 @@ is not refused with ``option_action_stale``; the backend gains nothing at that l
 Level 86 adds the page's ``useClaimChatLinks``: the routed page on screen takes a hover
 card's ``/chat?sid=<key>`` link as a session key and shows that chat itself; the backend
 gains nothing at that level.
+
+Level 87 adds one backend SDK name, not gated: ``spawn_python(script, args, *, sha256, env,
+profile, stdin, stdout, stderr, cwd, start_new_session)``, for a backend that drives a long
+run with a Python program of its own. It starts this process's own interpreter in isolated
+mode (``sys.executable -I``) through a fixed bootstrap that reads ``script`` once and runs
+those bytes only when their SHA-256 is ``sha256``, with ``args`` as the rest of
+``sys.argv``, under the ``tool`` or ``build`` resource-limit profile, and returns the
+``asyncio`` process, which ``kill_and_reap(proc, tree=True)`` takes as it takes a
+``spawn_limited`` child. A file whose bytes changed exits with status 1 and none of it
+runs. The environment is ``env``, or ``minimal_env()`` when it is ``None``. The child runs
+at the calling process's own confinement: in a spawned app backend that is the backend's,
+in any other process that process's own, and no Kiro Crew module calls it. It adds no
+reach: the ceiling is never above the caller's own, and the child runs only code the
+caller could already run in its own process.
 """
 
-APP_SDK_LEVEL = 86
+APP_SDK_LEVEL = 87
