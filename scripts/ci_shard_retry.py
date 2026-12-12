@@ -9,10 +9,11 @@ only on that retry to a record file, so the flaky test is named, not forgotten.
         $CI_SHARD_RETRY_EVENT is ``pull_request``.
 
     python3 scripts/ci_shard_retry.py summary
-        A later step, as the runner identity: how many retried tests passed
-        and how many failed again, then one job summary line per retried
-        test in the record (Linux shards run pytest as a user that cannot write
-        $GITHUB_STEP_SUMMARY).
+        A later step of a Windows shard: how many retried tests passed and how
+        many failed again, then one job summary line per retried test in the
+        record. A Linux shard runs no summary: only the runner identity can
+        write $GITHUB_STEP_SUMMARY, and after the tests none of its steps runs
+        a file from the checkout, which the tests' user owns.
 
 Rules (each is pinned by `test/test_ci_shard_retry.py`):
 
