@@ -24,7 +24,18 @@ import base64
 import binascii
 import logging
 import time
-from typing import Any, AsyncIterator, Awaitable, Callable, Coroutine, Dict, List, Optional, Union
+from typing import (
+    AbstractSet,
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Dict,
+    List,
+    Optional,
+    Union,
+)
 
 from kiro_crew.relay_client.ingress import (
     CrewIngress,
@@ -63,6 +74,7 @@ from kiro_crew.relay_client.protocol import (
     response_head_problem,
     split_ws_data,
 )
+from kiro_crew.relay_client.services import answer_service_request
 
 logger = logging.getLogger(__name__)
 
@@ -170,9 +182,12 @@ class HttpStream:
         request_credit: bool = False,
         send_unless: Optional[SendUnless] = None,
         on_error: Optional[StreamDone] = None,
+        services: AbstractSet[str] = frozenset(),
     ) -> None:
         self.id: int = head["id"]
         self._head = head
+        #: The service sources this connection agreed (``relay_client.services``).
+        self._services = services
         self._send = send
         self._send_unless = send_unless
         #: Told the stream's id before its own error frame is queued.
@@ -368,19 +383,36 @@ class HttpStream:
 
     async def _open(self) -> Optional[IngressResponse]:
         head = self._head
-        request = RelayedRequest(
-            method=head["method"],
-            path=head["path"],
-            query=head["query"],
-            headers=tuple(head["headers"].items()),
-            user=head["user"],
-            user_email=head.get("userEmail", ""),
-            user_name=head.get("userName", ""),
-            access_token=head.get("accessToken"),
-            credited_body=self._request_granted is not None,
-        )
         body = self._iter_body() if self._has_body() else None
-        opening = asyncio.ensure_future(self._ingress.open_http(request, body))
+        opening: "asyncio.Future[IngressResponse]"
+        service = head.get("service")
+        if service is not None:
+            # The relay's own request for one of its doors: served or refused by
+            # its source's handler, never handed to the dashboard.
+            opening = asyncio.ensure_future(
+                answer_service_request(
+                    source=service,
+                    agreed=service in self._services,
+                    access_token=head.get("accessToken"),
+                    method=head["method"],
+                    path=head["path"],
+                    user=head["user"],
+                    body=body,
+                )
+            )
+        else:
+            request = RelayedRequest(
+                method=head["method"],
+                path=head["path"],
+                query=head["query"],
+                headers=tuple(head["headers"].items()),
+                user=head["user"],
+                user_email=head.get("userEmail", ""),
+                user_name=head.get("userName", ""),
+                access_token=head.get("accessToken"),
+                credited_body=self._request_granted is not None,
+            )
+            opening = asyncio.ensure_future(self._ingress.open_http(request, body))
         handed_over = False
         try:
             while True:

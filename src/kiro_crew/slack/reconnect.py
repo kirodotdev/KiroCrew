@@ -67,6 +67,7 @@ from kiro_crew.config.loader import (
     CRED_SLACK_BOT_TOKEN,
     KiroCrewConfig,
 )
+from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
 
 if TYPE_CHECKING:
     from kiro_crew.slack.gateway import GatewayOrchestrator
@@ -83,6 +84,8 @@ WORKSPACE_SWITCH_NEEDS_RESTART = "workspace_switch_needs_restart"
 #: The saved owner ID is not the one this gateway authorizes. Queued, held and
 #: running work was admitted under that owner, so a new one applies on restart.
 OWNER_CHANGE_NEEDS_RESTART = "owner_change_needs_restart"
+#: Relay mode takes Slack from the relay at start-up; a restart is how it retries.
+RELAY_MODE_RESTART_NEEDED = "relay_mode_restart_needed"
 
 #: Bound on closing the previous socket client: a hung close must not hold up
 #: the new handshake (the shutdown path bounds the same close).
@@ -288,7 +291,22 @@ async def reconnect_slack(orch: GatewayOrchestrator) -> dict[str, Any]:
 
     Returns ``{"connected": bool, "connect_error": str}``. Raises
     :class:`CredentialStoreUnreadable` when the store cannot be read.
+
+    In relay mode (``slack.transport: relay``) there is no socket and no saved
+    Slack token to re-read: the answer is whether the relay door is taking events.
     """
+    if getattr(orch, "_slack_transport", "") == SLACK_TRANSPORT_RELAY:
+        from kiro_crew.slack.relay_inbound import relay_door_ready
+
+        connected = relay_door_ready(orch)
+        return {
+            "connected": connected,
+            "connect_error": (
+                ""
+                if connected
+                else (getattr(orch, "_slack_connect_error", "") or RELAY_MODE_RESTART_NEEDED)
+            ),
+        }
     task = orch._slack_reconnect_task
     if task is None or task.done():
         task = asyncio.create_task(_reconnect(orch), name="slack-reconnect")
