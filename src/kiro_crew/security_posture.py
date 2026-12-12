@@ -625,8 +625,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # A cron or ``kirocrew chat`` turn's Stop fire scrubs the reply before a local
         # hook script reads it on stdin, as messaging/tool_hooks.py does for a channel
         # turn. A hook process is not an audience: nothing is emitted to a reader here.
+        # So does an agent-channel member's or a native Slack turn's.
         "cron_service/turn_hooks.py",
         "cli_chat_spec_hooks.py",
+        "channel_spec_hooks.py",
         # ``autonudge_service/store_loader.py``'s ``_load`` credential-scrubs a persisted
         # ``banner`` in memory and attempts to persist the masked value back, so a banner
         # written to the store out-of-band (a hand-edited file, or a direct

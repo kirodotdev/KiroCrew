@@ -12,7 +12,7 @@ runner, a channel turn and a cron turn already do. ``kirocrew chat`` does throug
   (``cli_chat._spec_hook_refusal``, which reads :attr:`ChannelTurnHooks.spec`),
   re-read for the new agent after a mid-turn switch (:func:`switched`);
 * ``PostToolUse`` on each call's terminal result;
-* ``Stop`` with the reply once the turn landed.
+* ``Stop`` with the reply once the turn landed (``channel_spec_hooks.fire_stop``).
 
 The Hooks page's hooks, and the user's standalone ``~/.kiro/hooks`` files on the
 events that cannot refuse a call, stay out of the CLI, as on a cron turn
@@ -139,18 +139,3 @@ def print_session_notices(provider: Any, hooks: ChannelTurnHooks, kiro_agent: st
         lines.append(spec_keys_notice(agent, list(spec.lost)))
     for line in lines:
         print(_owned_text(line), file=sys.stderr)
-
-
-async def stop(hooks: ChannelTurnHooks, reply: str, stop_reason: str) -> None:
-    """Fire ``Stop`` with *reply*, redacted as the dashboard's Stop hook gets it.
-
-    Only for a turn that landed (*stop_reason* classifies ``succeeded``), as the
-    channel driver judges it: not one the user stopped, or one that ended on an error.
-    """
-    from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_CLASS_SUCCEEDED, classify_stop_reason
-    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-
-    if classify_stop_reason(stop_reason).name != STOP_CLASS_SUCCEEDED:
-        return
-
-    await hooks.stop(redact_credentials(redact_exfiltration_urls(reply)[0])[0])

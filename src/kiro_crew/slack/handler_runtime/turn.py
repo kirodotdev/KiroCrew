@@ -90,6 +90,7 @@ if TYPE_CHECKING:
         build_working_blocks,
         canonical_key,
         capabilities_of,
+        channel_spec_hooks,
         chat_runs_bot,
         consume_reinjection,
         context_template,
@@ -121,6 +122,7 @@ if TYPE_CHECKING:
         settle_turn,
         shared_user_refused_for_session,
         slack_script_hooks,
+        spec_turn,
         stop_reason_landed,
         turn_ceiling,
         window_for_provider_client,
@@ -189,6 +191,7 @@ class _SlackTurn:
     task: "Task"
     _turn_completed_ok: "bool"
     _hook_turn: "Any"
+    _spec_hooks: "Any"
     _working_ts: "str | None"
     status_ctrl: "StatusReactionController"
     # Set by ``_deliver_answer`` once it has taken down the working indicators, so
@@ -270,6 +273,7 @@ class _SlackTurn:
         self._compaction_replay = _compaction_replay
         # Set by ``_run_turn``; none until a turn has run its hooks.
         self._hook_turn = None
+        self._spec_hooks = None
         self.start_priority = start_priority
         self.user_meta = user_meta
         self.interpret_commands = interpret_commands
@@ -294,7 +298,7 @@ class _SlackTurn:
             raise AttributeError(name)
 
     async def fire_stop_hooks(self) -> None:
-        """The Hooks page's ``Stop`` for a completed turn, once its answer is out.
+        """The Hooks page's ``Stop`` and the agent spec's own for a completed turn, once its answer is out.
 
         ``handle_message`` calls it after ``_deliver_answer``, so a slow hook holds
         neither the reply nor the session permit (``slack/script_hooks.py``).
@@ -304,14 +308,20 @@ class _SlackTurn:
         stream redacts per chunk, so a credential split across two chunks is
         still intact in ``answer.accumulated``.
         """
-        if self._hook_turn is not None and self._turn_completed_ok:
+        if (
+            self._hook_turn is not None or self._spec_hooks is not None
+        ) and self._turn_completed_ok:
             # A hook is a sink no output seam lists: it reads the answer redacted in
             # full, inside the turn's channel seam with the owner's redaction off too.
             from kiro_crew.security.redaction_switch import always_scan
 
             with always_scan():
                 shown = redact(self.answer.accumulated)
-            await slack_script_hooks.stop_hooks_after(self._hook_turn, self._stop_reason, shown)
+            if self._hook_turn is not None:
+                await slack_script_hooks.stop_hooks_after(self._hook_turn, self._stop_reason, shown)
+            if self._spec_hooks is not None:
+                # The agent spec's own Stop hooks, where Crew fires them.
+                await channel_spec_hooks.fire_stop(self._spec_hooks, self._stop_reason, shown)
 
     # Release the retained permit once delivery and accounting have run. Called
     # explicitly right after accounting so a queued turn can proceed while the
@@ -454,6 +464,9 @@ async def _run_turn(turn: _SlackTurn) -> bool:
     # answer-carrying delivery (``_deliver_answer``) actually posts, so this records "the model
     # finished" separately from "the reader received the answer".
     _turn_completed_ok = False
+    # The agent spec's own hooks on the events that cannot refuse a call; None where
+    # Crew fires none (``channel_spec_hooks.observer_hooks``).
+    _spec_hooks = None
     _replayed = False  # set when a transient-compaction replay took over this message
     # Set as the last statement of the turn body. A raise that skips it -- a
     # cancellation landing in the post-compaction reset, after the model already
@@ -975,18 +988,34 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             _give_back_unsent(is_new, resumed)
             await turn.clear_working_indicators()
             return False
+        if capabilities_of(client).crew_fires_spec_observer_hooks:
+            # The agent spec's own hooks, as a channel bot's turn fires them: agentSpawn
+            # on a new session, then userPromptSubmit with the prompt the backend
+            # receives, once per message (a replay carries the first attempt's turn).
+            _spec_hooks = channel_spec_hooks.observer_hooks(
+                client,
+                await spec_turn(client, _context_agent or ""),
+                session_key,
+                full_message,
+                turn=_compaction_replay.spec_hook_turn if _compaction_replay is not None else None,
+            )
+            full_message = await channel_spec_hooks.open_prompt(
+                _spec_hooks, full_message, is_new=is_new
+            )
         if _hook_turn is not None:
             # The sender's own text, without the cancelled-turn preamble.
             full_message = await slack_script_hooks.prompt_with_hooks(
                 _hook_turn, _user_text, full_message
             )
-            # A Stop while the hook ran has no provider turn to cancel yet.
-            if (
-                _hook_turn.cancelled is not None and _hook_turn.cancelled()
-            ) or sessions.is_cancelled(session_key, msg_ts):
-                logger.info("Message %s stopped during its UserPromptSubmit hook", msg_ts)
-                await turn.clear_working_indicators()
-                return False
+        # A Stop while either set of prompt hooks ran has no provider turn to cancel yet.
+        if (_spec_hooks is not None or _hook_turn is not None) and (
+            session_stop_generation(sessions, session_key) != _stop_gen_at_entry
+            or sessions.is_cancelled(session_key, msg_ts)
+        ):
+            logger.info("Message %s stopped during its prompt hooks", msg_ts)
+            _give_back_unsent(is_new, resumed)
+            await turn.clear_working_indicators()
+            return False
 
         # The permission ladder reads the routed conversation, its agent and this
         # turn's presentation off the turn (``_answer_permission_request``); none of
@@ -1064,6 +1093,9 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             # A harness that switches this session's agent in place ends the Trust
             # a shared user set for their own turns, before any later call asks.
             end_grants_on_turn_event(session_key, event)
+            if _spec_hooks is not None:
+                # A call's names, and the spec's postToolUse once it finished.
+                await channel_spec_hooks.observe(_spec_hooks, event)
             if event.kind == EVENT_TEXT_CHUNK:
                 # Compared against True, as the driver reads it.
                 _is_notice = getattr(event, "control_notice", False) is True
@@ -1254,6 +1286,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                             _compaction_replay is not None and _compaction_replay.session_reloaded
                         ),
                         hook_turn=_hook_turn,
+                        spec_hook_turn=_spec_hooks.turn if _spec_hooks is not None else None,
                     ),
                 )
             else:
@@ -1426,6 +1459,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                     stop_gen_at_entry=_stop_gen_at_entry,
                     session_reloaded=True,
                     hook_turn=_hook_turn,
+                    spec_hook_turn=_spec_hooks.turn if _spec_hooks is not None else None,
                 ),
             )
         else:
@@ -1537,4 +1571,5 @@ async def _run_turn(turn: _SlackTurn) -> bool:
     # The Stop hook runs once the answer is out (``handle_message``), so a slow hook
     # never holds the reply or the session permit. Only a turn that completed.
     turn._hook_turn = _hook_turn if _completion_observed else None
+    turn._spec_hooks = _spec_hooks if _completion_observed else None
     return True

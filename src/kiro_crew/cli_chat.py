@@ -1545,7 +1545,8 @@ async def _send_and_print(
     :mod:`kiro_crew.cli_chat_spec_hooks`; *new_session* says the message is the
     first of a session, which fires ``AgentSpawn`` and prints the spec's notices.
     """
-    from kiro_crew.cli_chat_spec_hooks import start, stop, switched
+    from kiro_crew.channel_spec_hooks import fire_stop
+    from kiro_crew.cli_chat_spec_hooks import start, switched
 
     session_key = gate.session_key if gate is not None else _CLI_SESSION_KEY
     hooks, message = await start(
@@ -1612,7 +1613,7 @@ async def _send_and_print(
                 if unfinished is not None:
                     raise unfinished
                 if hooks is not None:
-                    await stop(hooks, "".join(reply), str(event.stop_reason or ""))
+                    await fire_stop(hooks, str(event.stop_reason or ""), "".join(reply))
                 break
         if result is None:
             print(quoted.flush())  # a stream that ended without a complete event, and the newline

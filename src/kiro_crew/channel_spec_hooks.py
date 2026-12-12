@@ -12,6 +12,10 @@ and so do a native Slack turn and the turns :class:`SessionSpecGate` serves.
 Only the spec's hooks gate here, through an empty store, so the Hooks page's hooks
 stay out of an agent channel and the CLI. A spec hook blocks on exit 2 or a policy refusal to
 run it, as on kiro-cli, and a spec that could not be read refuses every request.
+
+The spec's other four events (``agentSpawn``, ``userPromptSubmit``, ``postToolUse``,
+``stop``) fire on an agent-channel member's turn and a native Slack turn through
+:func:`observer_hooks`, the channel seam a channel bot's turn fires them through.
 """
 
 from __future__ import annotations
@@ -25,6 +29,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from kiro_crew.agent_sdk.spec_hooks import TurnSpecHooks
+    from kiro_crew.messaging.script_hooks import ScriptHookTurn
+    from kiro_crew.messaging.tool_hooks import ChannelTurnHooks
 
 
 async def turn_spec(client: Any, agent_name: str) -> TurnSpecHooks:
@@ -91,6 +97,89 @@ async def pre_tool_refusal(
         raw_tool_params=getattr(event, "raw_tool_params", None),
         on_policy_refused=on_policy_refused,
     )
+
+
+def observer_hooks(
+    client: Any,
+    spec: TurnSpecHooks,
+    session_key: str,
+    prompt: str,
+    *,
+    turn: ScriptHookTurn | None = None,
+) -> ChannelTurnHooks:
+    """*spec*'s hooks on the events that cannot refuse a call, for a turn that gates its own requests.
+
+    *spec* is the one the turn's PreToolUse gate reads (:func:`turn_spec`). Neither the
+    Hooks page's hooks nor the user's standalone hook files run here
+    (``store_hooks=False``), as on ``kirocrew chat``. *turn* is an earlier attempt's at
+    the same message, so a replay does not fire ``userPromptSubmit`` again.
+    """
+    # Deferred, as in turn_spec: messaging.tool_hooks reaches the agent_sdk package.
+    from kiro_crew.messaging.script_hooks import ScriptHookTurn
+    from kiro_crew.messaging.tool_hooks import ChannelTurnHooks
+
+    if turn is None:
+        turn = ScriptHookTurn(session_key, prompt, store_hooks=False)
+    return ChannelTurnHooks(client, turn, spec)
+
+
+async def open_prompt(hooks: ChannelTurnHooks, message: str, *, is_new: bool) -> str:
+    """Fire ``agentSpawn`` (on a new session) and ``userPromptSubmit``: *message* behind their output."""
+    from kiro_crew.messaging.script_hooks import with_hook_context
+
+    return await with_hook_context(message, await hooks.prompt_context(is_new=is_new))
+
+
+async def open_member_turn(
+    client: Any, spec: TurnSpecHooks, agent: Any, message: str, *, replay: bool = False
+) -> tuple[ChannelTurnHooks, str]:
+    """An agent-channel member's spec hooks for one turn, and the prompt to send.
+
+    ``agentSpawn`` fires on the first turn of each session the member runs
+    (``agent._spawned_session`` names the one that fired it), and ``userPromptSubmit``
+    once per message: a *replay* of the member's message on a replaced session reuses
+    that message's turn (``agent._spec_hook_turn``), with the context it added.
+    """
+    earlier = getattr(agent, "_spec_hook_turn", None) if replay else None
+    hooks = observer_hooks(client, spec, agent.session_key, message, turn=earlier)
+    agent._spec_hook_turn = hooks.turn
+    is_new = getattr(agent, "_spawned_session", None) is not client
+    agent._spawned_session = client
+    return hooks, await open_prompt(hooks, message, is_new=is_new)
+
+
+async def observe(hooks: ChannelTurnHooks, event: Any) -> None:
+    """Hand a streamed *event* to *hooks*: a call's names, and ``postToolUse`` once it finished."""
+    from kiro_crew.agent_sdk.drivers.acp_vocab import (
+        EVENT_PERMISSION_REQUEST,
+        EVENT_SUBAGENT_ACTIVITY,
+        EVENT_TOOL_CALL,
+        EVENT_TOOL_RESULT,
+    )
+
+    kind = getattr(event, "kind", None)
+    if kind == EVENT_TOOL_CALL:
+        await hooks.on_tool_call(event)
+    elif kind == EVENT_PERMISSION_REQUEST:
+        # The id the request names the tool by is what its postToolUse matches on.
+        hooks.note_permission_request(event)
+    elif kind == EVENT_TOOL_RESULT:
+        await hooks.on_tool_result(event)
+    elif kind == EVENT_SUBAGENT_ACTIVITY:
+        await hooks.on_child_result(event)
+
+
+async def fire_stop(hooks: ChannelTurnHooks, stop_reason: str | None, reply: str) -> None:
+    """Fire ``stop`` with *reply*, redacted as the dashboard's Stop hook gets it, for a turn that landed.
+
+    *stop_reason* is ``None`` when no completion was observed, which never fires; a
+    completion fires only in the ``succeeded`` class, as the channel driver judges it.
+    """
+    from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_CLASS_SUCCEEDED, classify_stop_reason
+    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+    if stop_reason is not None and classify_stop_reason(stop_reason).name == STOP_CLASS_SUCCEEDED:
+        await hooks.stop(redact_credentials(redact_exfiltration_urls(reply)[0])[0])
 
 
 class SessionSpecGate:

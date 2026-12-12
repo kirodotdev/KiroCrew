@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any, cast
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
 
+from kiro_crew import channel_spec_hooks  # noqa: F401 - read by the owners
 from kiro_crew import name_grant, redaction_seams, runtime_death
 from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.acp.client import AcpError, AcpProcessDied, AcpPromptBusy, AcpTimeoutError
@@ -879,6 +880,8 @@ class _CompactionReplay:
     # The first attempt's Hooks-page turn, so a replay neither fires
     # UserPromptSubmit again nor drops the context it added.
     hook_turn: Any = None
+    # The same for the agent spec's own hooks (``channel_spec_hooks.observer_hooks``).
+    spec_hook_turn: Any = None
 
 
 # The privacy-mode machinery lives in ``messaging.privacy_mode`` so a second
