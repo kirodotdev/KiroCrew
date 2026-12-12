@@ -6127,7 +6127,7 @@ exactly one way:
 | Late event | Outcome | Effect |
 |---|---|---|
 | answer + `late_adopter` returned True | `adopted` | the session is finished through the same tail as a direct start (`_finish_create_session`: queue, handle, mode activation, drain) and handed to the adopter, seeded with the init frames staged under its own session id |
-| answer, no adopter or adopter declined/raised | `torn_down` | `_teardown_late_session` → per-session `terminate_session`; the shared runtime is never killed |
+| answer, no adopter or adopter declined/raised | `torn_down` | `_teardown_late_session` → per-session `terminate_session`; the shared runtime is never killed. One terminate per session: the id is unclaimed while the adopter runs, so an adopter that raised after one of the tail's own refusal arms already closed the session (the id is no longer unclaimed and has no queue) is not closed again |
 | runtime died | `runtime_dead` | nothing to tear down |
 | cleanup deadline | `abandoned` | request id dropped from `_pending_requests` |
 

@@ -56,12 +56,14 @@ def _live_concurrency(value: object):
 
 
 class _FakeRuntime:
-    """The four runtime members a StartCollector touches."""
+    """The runtime members a StartCollector touches."""
 
     def __init__(self) -> None:
         self._pending_requests: dict[int, Any] = {}
         self._dead = False
         self._start_collectors: dict[int, Any] = {}
+        self._unclaimed_new_sessions: set[str] = set()
+        self._session_queues: dict[str, Any] = {}
         self.torn: list[str] = []
 
     async def _teardown_late_session(self, session_id: str) -> None:

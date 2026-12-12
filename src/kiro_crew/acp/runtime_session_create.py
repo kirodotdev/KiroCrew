@@ -1199,7 +1199,8 @@ def _collect_late_start(
                 prereg_clients=prereg_clients,
             )
             # A declining (or raising) adopter answers False and the
-            # collector performs the one teardown.
+            # collector performs the one teardown, unless a refusal arm in
+            # the tail above already closed the session.
             # This owner is type-checked before the class that binds it, so mypy checks
             # the closure on its own and loses the ``late_adopter is not None`` narrowing.
             return bool(await late_adopter(handle))  # type: ignore[misc]
