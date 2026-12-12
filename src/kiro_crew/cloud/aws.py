@@ -390,11 +390,7 @@ def run_aws(
             # `aws` (or the sandbox wrapper) is not installed — return the
             # conventional 127 instead of a raw traceback so the first
             # `cloud launch` on a bare install gets an actionable message.
-            missing = (
-                "aws CLI not found — install it first "
-                f"({AWS_CLI_INSTALL_URL}) "
-                "or run cloud-install.sh / install.ps1, then retry"
-            )
+            missing = f"aws CLI not found — install it first ({AWS_CLI_INSTALL_URL}), then retry"
             if not IS_POSIX:
                 # Only the default install folder is searched beyond the PATH this
                 # process started with.

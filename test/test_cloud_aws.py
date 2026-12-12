@@ -190,6 +190,9 @@ class TestRunAws:
         rc, out, err = aws.run_aws(["sts", "get-caller-identity"])
         assert rc == 127
         assert "aws CLI not found" in err
+        # The install guide only: cloud-install.sh is Linux/macOS-only and install.ps1
+        # exists only in a source clone.
+        assert aws.AWS_CLI_INSTALL_URL in err and "install.ps1" not in err
         assert out == ""
 
     @pytest.mark.parametrize("posix", [True, False])

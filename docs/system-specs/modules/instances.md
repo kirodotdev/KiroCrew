@@ -1895,10 +1895,17 @@ STS in the chosen Region while the same read-only call succeeds in `us-east-1`. 
 does not prove the Region is disabled (an enabled opt-in Region also rejects a session
 token valid only in Regions enabled by default), so the note names both causes and
 their fixes. With no Region, or `us-east-1`, it stays a credentials failure. The setup form leads the
-credentials row with that sentence and shows `detail` under it. `cloud doctor` prints
-`note`, a launch job's pre-flight failure leads with it, `cloud list` prints the same
-sentence in place of `tag:GetResources failed: ...`,
-and both name the one AWS CLI install guide (`aws.AWS_CLI_INSTALL_URL`).
+credentials row with that sentence and folds `detail` behind a collapsed Details toggle
+under it, as it does under the missing-helper and env-credentials sentences; the row's
+agent hand-off still carries `detail`. `cloud doctor` prints
+`note`, a launch job's pre-flight failure leads with it, and `cloud list` prints the same
+sentence in place of `tag:GetResources failed: ...`; so do `stop`, `start` and the
+dispatch safety net behind the `status`, `connect`, `login`, `logout` and `destroy`
+lookups, in place of `could not query stack ...`. When the CLI error reads like a
+security token the Region rejects or a program the CLI could not start, the verb runs
+doctor's check and prints the cause it names, or the missing-helper fix; any other error
+prints at once. Doctor and these verbs name the one AWS CLI install guide
+(`aws.AWS_CLI_INSTALL_URL`).
 
 | Method and path | Purpose |
 |---|---|
