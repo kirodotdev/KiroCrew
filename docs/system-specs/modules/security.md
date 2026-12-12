@@ -3950,6 +3950,15 @@ transfer may hold its worker for a long time on a healthy mount.
     cannot refuse a healthy `file://` prompt as "not an allowed location". A
     skill copy still screens the file's name with `validate_file_path` first,
     and that asks the bounded gate.
+  - The Copilot git-root check, `acp/harness/copilot._is_git_root`, is a reader
+    of the second shape: before it opens a `.git` pointer file it asks
+    `is_sensitive_canonical_path` about the strict `os.path.realpath` of that
+    file it computes; a `.git` a strict `realpath` cannot resolve (a volume
+    whose final-path query fails) goes to the re-resolving `is_sensitive_path`.
+    The repo-config search that calls it, `copilot_repo_config_issue`, runs
+    under `asyncio.to_thread`, so a resolver child that misses its deadline, or a
+    pool with no child free, cannot make a worktree's pointer read as "not a git
+    root" and walk the search past it.
   - The chat project pick, `dashboard/chat_api/session_relaunch.api_chat_slot_project`,
     is a reader of the second shape: one `asyncio.to_thread` call computes the
     folder's `realpath`, checks `isdir` and asks `is_sensitive_canonical_path`
