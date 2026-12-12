@@ -14,12 +14,16 @@ So the tail is offered to the redactor in BOTH spellings: as published, and with
 the line breaks removed so an interrupted run rejoins. When either spelling is
 rewritten, the tail is withheld entirely and a fixed marker says so. Only a tail
 neither spelling flags is published, and it is bounded in characters, because
-the ring buffer bounds lines, not their length.
+the ring buffer bounds lines, not their length. A caller that quotes or classifies
+part of the tail instead uses :func:`join_redacting_wrapped`, which masks such a
+secret in place.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+import functools
+import itertools
+from collections.abc import Callable, Iterable, Sequence
 
 #: Published in place of a tail the redactor flagged in either spelling.
 STDERR_WITHHELD = "stderr withheld: redacted content"
@@ -69,3 +73,113 @@ def safe_stderr_tail(
     if refuses(joined, redact) or refuses(rejoined, redact):
         return STDERR_WITHHELD
     return joined[-max_chars:]
+
+
+#: How far either side of a line break :func:`join_redacting_wrapped` reads for a
+#: wrapped secret, in characters, which also bounds its cost on a tail of very long
+#: lines. shortcut: sized above the longest token of a format with a length limit (a
+#: signed web token of about 16,000 characters); a longer run of a format without one
+#: is read only inside its windows. Raise it if a format's limit grows past it.
+_WRAP_WINDOW_CHARS = 16384
+
+
+def join_redacting_wrapped(lines: Sequence[str]) -> str:
+    """*lines* newline-joined and redacted, each secret wrapped across a break too.
+
+    For a caller that quotes or classifies part of the tail, rather than
+    withholding it whole as :func:`safe_stderr_tail` does. Joined
+    with a newline, a wrapped secret has the break inside it and the redactor sees
+    two harmless halves; redacting first would also mask a half it recognises
+    alone and leave the other half unrecognisable. So the ORIGINAL lines are read
+    once with the breaks removed, and every secret the detectors find there across
+    a break is masked where it lies, piece by piece in each line it touches. The line breaks
+    themselves always stay: two secrets on neighbouring lines are masked apart and
+    never merge their lines, so a per-line signature still reads only its own line.
+
+    A secret the text before a break already shows whole, up to characters a
+    reader of that line does not see, is not read past that break, so the next
+    line's first word, glued on by the removed break, keeps its line. The rest of
+    the text is redacted as ``security.redact`` redacts it, in the same rewrite.
+    """
+    from kiro_crew.security import REDACTED_CREDENTIAL_TAG
+    from kiro_crew.security.redaction import (
+        _CONTROL_READERS,
+        _control_reading,
+        _credential_redaction_plan,
+        redact_credentials_and_spans,
+    )
+    from kiro_crew.security.redaction_switch import credential_pass_bypassed
+
+    kept = [line for line in lines if isinstance(line, str)]
+    if credential_pass_bypassed():
+        return "\n".join(kept)
+    rejoined = "".join(kept)
+    starts = [0, *itertools.accumulate(len(line) for line in kept)]
+    breaks = set(starts[1:-1])
+    # Character windows, so a secret wrapped over any number of lines is read whole.
+    # A removed break glues text onto both ends of a secret: the line before onto its
+    # label, the line after onto its last piece, and either can hide it. So besides
+    # one window around each break (a line longer than a window), every run of whole
+    # lines that fits a window is read: it starts at a line start and stops at a
+    # break or the end, so one such run holds the secret with nothing glued on.
+    reach = _WRAP_WINDOW_CHARS
+    windows = {(max(0, b - reach), b + reach) for b in breaks}
+    windows.update(
+        (s, e) for i, s in enumerate(starts[:-1]) for e in starts[i + 1 :] if e - s <= 2 * reach
+    )
+    # Each window is read as the redaction reads a text, past control codes and
+    # characters a reader does not see, with its exemptions.
+    found = {
+        (base + start, base + end)
+        for base, stop in windows
+        for start, end, _tag in _credential_redaction_plan(rejoined[base:stop])[0]
+    }
+
+    @functools.cache
+    def shown_to(lo: int, hi: int) -> int:
+        # Where the text [lo, hi) of one line ends to the reading of control codes the
+        # redaction applies that shows least of it: past the last character it keeps.
+        readings = [_control_reading(reader, rejoined[lo:hi]) for reader in _CONTROL_READERS]
+        return min(lo + r.to_text(len(r.view) - 1) + 1 if r.view else lo for r in readings)
+
+    def break_reached(end: int) -> int:
+        # The first break at or after *end*, or -1 if every reading of control codes the
+        # redaction applies shows text between. Each reads the line from its start, so a
+        # code a found span ends inside is read whole, and each also drops every
+        # character the ignorable reading drops.
+        b = min((b for b in breaks if b >= end), default=-1)
+        if b <= end:
+            return b
+        return b if shown_to(max(s for s in starts if s <= end), b) <= end else -1
+
+    reached = {g_end: break_reached(g_end) for g_end in {g_end for _g_start, g_end in found}}
+
+    def glued(start: int, end: int) -> bool:
+        # The text before a break this secret crosses already shows a secret whole, up
+        # to characters a reader of that line does not see: nothing wrapped there, the
+        # removed break only glued the next line's first word on. Shortcut: that also
+        # reads as glue a secret whose first piece is recognised alone; the redaction
+        # below masks that piece, not the rest.
+        return any(
+            0 <= reached[g_end] < end and max(g_start, start) < g_end for g_start, g_end in found
+        )
+
+    # Only a secret that crosses a break or begins right after one (its label can
+    # end the line before): a secret inside one line is the redaction's below to
+    # judge, with every exemption it applies.
+    secrets = [
+        (start, end)
+        for start, end in found
+        if any(start <= b < end for b in breaks) and not glued(start, end)
+    ]
+    # Each piece is placed in the newline-joined text (line i sits i characters on)
+    # and written in ONE rewrite with every credential the redaction finds there, in
+    # each reading it applies, so a piece that overlaps one grows to all of it and no
+    # mask leaves a remainder that redaction cannot recognise.
+    pieces = [
+        (max(start, lo) + i, min(end, hi) + i)
+        for i, (lo, hi) in enumerate(itertools.pairwise(starts))
+        for start, end in secrets
+        if start < hi and end > lo
+    ]
+    return redact_credentials_and_spans("\n".join(kept), pieces, REDACTED_CREDENTIAL_TAG)[0]
