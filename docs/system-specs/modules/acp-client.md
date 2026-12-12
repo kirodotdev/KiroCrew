@@ -7943,10 +7943,17 @@ deletes the kiro-cli replay log (`agent_sdk/codex_transcripts.py`,
   (`subagent_persistence._cleanup_session_files_sync` for `PROVIDER_LABEL_CODEX`);
 - the teardown of a session handle on the shared runtime
   (`AcpSessionHandle._cleanup_transcript`, `acp/session_handle_lifecycle.py`), for
-  an incognito or temporary session only. That covers a subagent of such a chat,
-  `new_conversation` and a late-start teardown, none of which reach
-  `AcpProvider.cleanup_session`. A persistent session keeps its rollout, because
-  `session/load` replays it. The handle asks the harness rather than the backend
+  an incognito or temporary session and for Crew's own background one-liner on the
+  shared `_bg` runtime (a title, suggestion, folder name or summary: the handle
+  `create_session(bg_runtime_start=True)` marks `crew_background`). That covers a
+  subagent of an incognito or temporary chat, which never reaches
+  `AcpProvider.cleanup_session`; a start that times out (the `StartCollector`'s
+  late teardown) or fails after `session/new` answered (`create_session`'s
+  `terminate_session` arm) is torn down without this delete. `new_conversation` refuses codex
+  before it opens anything (`close_leaves_mcp_servers`), so no codex reset
+  reaches this teardown. Every other persistent session keeps its rollout, a
+  person's chat and a sub-agent reaped without `keep_transcript` included,
+  because `session/load` replays it. The handle asks the harness rather than the backend
   id: `CodexHarness.teardown` names the delete in
   `TeardownPolicy.delete_disposable_record`, and every other harness leaves it
   `None` and keeps the kiro-cli transcript sweep.
