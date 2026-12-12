@@ -5,7 +5,7 @@ author: SimonePomata, with Kiro Crew
 created: 2026-12-12
 last-audited: 2026-12-12
 audited-at: 17a29cbe
-doc-pr: null
+doc-pr: 51586
 implementation-prs: [50271]
 tracking-issues: [50123]
 supersedes: []
