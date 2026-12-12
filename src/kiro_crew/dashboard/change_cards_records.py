@@ -56,10 +56,16 @@ _MAC_RE = re.compile(r"[0-9a-f]{64}")
 CODE_INTERRUPTED = "interrupted"
 #: ``error.code`` of a card whose step ran but whose result could not be saved.
 CODE_CHECKPOINT_FAILED = "checkpoint_failed"
+#: ``error.code`` of a multi-step apply that stopped between two recorded writes.
+CODE_STOPPED = "stopped"
 CODE_STORE_UNAVAILABLE = "store_unavailable"
 _INTERRUPTED_MESSAGE = (
     "Kiro Crew stopped while this change was running, so it may or may not have "
     "taken effect. Check it before asking for it again."
+)
+_STOPPED_MESSAGE = (
+    "This change stopped before its last step. The steps that finished are "
+    "kept, but this card cannot undo them. Ask for the change again to finish it."
 )
 #: The fields :func:`kiro_crew.change_card_catalog.build_preview` derives, as
 #: :meth:`CardStore._apply_preview` stores them.
