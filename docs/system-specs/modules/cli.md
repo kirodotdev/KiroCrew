@@ -4782,3 +4782,13 @@ Those keep asking exactly as without the flag. Other channels already auto-appro
 under the flag itself. That policy, and picking another mode in the dashboard,
 change dashboard chats only: background turns keep following the flag while the
 gateway runs. The tool gate's deny list and protected paths still refuse under it.
+
+The desktop shell reads the effective Connected computers switch with
+`kirocrew connected-computer preview`. Its JSON answer is
+`{"enabled": true|false, "switch": true|false|null}` from the shared flag
+authority, including Linux, edition and Shared Crew restrictions. The app
+starts a desktop host only on `"enabled": true`. `switch` is
+`flag.local_switch`: `null` when the configuration could not be read. It is
+not read-only: a `switch` read as `false` runs the local Off in that data home
+(every active grant is revoked and the Off generation moves) before it
+answers, and `null` revokes nothing. It starts no connector or desktop host.

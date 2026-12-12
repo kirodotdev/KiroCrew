@@ -35,9 +35,9 @@ crashed -- stops every connector and releases the lock; grants are kept. The
 app starts no host while the switch is off; with the switch off at start
 anyway, or turned off while running, every active grant is revoked (the
 gateway's config-watch behaviour) and the host exits :data:`EXIT_DISABLED`.
-When the app last saw the switch off, its ``hello`` says ``revoke_saved`` and
-every saved share is revoked before any connector dials, so nothing comes back
-when sharing is turned on again.
+An Off seen while no host ran was already recorded in the data home: the app's
+switch read (``connected-computer preview``) revokes every active grant when it
+reads off, so nothing comes back when sharing is turned on again.
 
 Consent only (``hello`` with ``consent_only``): while a local gateway runs this
 computer's connectors, the app spawns a short-lived host for one share asked for
@@ -102,7 +102,7 @@ _INSTANCE_KEYS: Final[frozenset[str]] = frozenset(
 )
 #: Fields each op may carry besides ``id`` and ``op``.
 _FIELDS: Final[dict[str, frozenset[str]]] = {
-    "hello": frozenset({"instances", "revoke_saved", "consent_only"}),
+    "hello": frozenset({"instances", "consent_only"}),
     "instances": frozenset({"items"}),
     "describe": frozenset({"instance_id"}),
     "share": frozenset({"instance_id", "consent", "root", "mcp"}),
@@ -300,15 +300,9 @@ class DesktopHost:
     async def _op_hello(self, rid: int, msg: dict[str, Any]) -> dict[str, Any]:
         if self._hello:
             return _fail(rid, "invalid_request", "hello was already said")
-        revoke_saved = msg.get("revoke_saved", False)
-        if not isinstance(revoke_saved, bool):
-            raise _Invalid("revoke_saved must be true or false")
         consent_only = msg.get("consent_only", False)
         if not isinstance(consent_only, bool):
             raise _Invalid("consent_only must be true or false")
-        if consent_only and revoke_saved:
-            # Revoking saved shares belongs to the controller, which this host is not.
-            raise _Invalid("a consent-only host revokes nothing at hello")
         self.instances = parse_instances(msg.get("instances"))
         self._hello = True
         self._consent_only = consent_only
@@ -321,17 +315,11 @@ class DesktopHost:
             # to the local gateway. Only an authoritative Off is reported here.
             state = "disabled" if await self._switch_state() is False else "consent"
         else:
-            state = await self._settle(revoke_saved=revoke_saved)
+            state = await self._settle()
         return {"id": rid, "ok": True, "state": state, "protection": protection}
 
-    async def _settle(self, *, revoke_saved: bool = False) -> str:
-        """Bring the controller in line with the switch and the lock; its state.
-
-        ``revoke_saved`` is the app saying sharing was off when it last looked
-        (it starts no host while the switch is off): every share saved before
-        that is revoked here, before any connector can dial, so a share the
-        switch was turned off over while nothing ran never comes back.
-        """
+    async def _settle(self) -> str:
+        """Bring the controller in line with the switch and the lock; its state."""
         # Unknown (None) is not Off: revoke nothing. The controller reads the
         # switch itself before each start, so it runs nothing until it is readable.
         switch = await self._switch_state()
@@ -339,10 +327,6 @@ class DesktopHost:
             await self.controller.off()
             await self.controller.stop_all()
             return "disabled"
-        if revoke_saved:
-            # The app saw the Off itself, so an unreadable switch now does not
-            # make these shares current again: revoking only narrows.
-            await self.controller.off()
         await self.controller.reconcile()
         if self.controller.elsewhere:
             return "elsewhere"
