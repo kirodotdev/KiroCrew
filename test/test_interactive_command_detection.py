@@ -71,6 +71,16 @@ from kiro_crew.testing.clock import ManualClock
         ("node", INTERACTIVE_REPL, "node"),
         ("psql", INTERACTIVE_REPL, "psql"),
         ("cat", INTERACTIVE_REPL, "cat"),
+        ("python3 -u", INTERACTIVE_REPL, "python3"),
+        # Only a single ``|`` feeds a segment's stdin; these still read the tool's.
+        ("python3 | tee out.txt", INTERACTIVE_REPL, "python3"),
+        ("make || cat", INTERACTIVE_REPL, "cat"),
+        ("make && python3", INTERACTIVE_REPL, "python3"),
+        ("make; node", INTERACTIVE_REPL, "node"),
+        ("echo hi | cat\ncat", INTERACTIVE_REPL, "cat"),
+        # A pipe does not answer a prompt or a confirmation read from the terminal.
+        ("echo hi | ssh host", INTERACTIVE_PROMPT, "ssh"),
+        ("make | apt-get install jq", INTERACTIVE_CONFIRM, "apt-get"),
         ("apt-get install jq", INTERACTIVE_CONFIRM, "apt-get"),
         ("dnf install jq", INTERACTIVE_CONFIRM, "dnf"),
         ("pacman -S vim", INTERACTIVE_CONFIRM, "pacman"),
@@ -148,6 +158,29 @@ def test_known_interactive_shapes(command, risk, program):
 def test_non_interactive_shapes(command):
     assert classify_interactive_command(command) == NOT_INTERACTIVE
     assert non_interactive_hint(command) == ""
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo hi | cat",
+        "git log --oneline | cat",
+        "man ls | cat",
+        "ls | less | cat",
+        "docker build -t app . 2>&1 | cat",
+        "docker build -t app . 2>&1 |\n  cat",
+        "./deploy.sh | cat",
+        "echo 'print(1)' | python3",
+        "curl -sSL https://install.example.com/get.py | python3 -",
+        "cat package.json | node",
+        "cat <<EOF\nhi\nEOF",
+        "python3 - <<'EOF'\nprint(1)\nEOF",
+    ],
+)
+def test_a_program_fed_by_a_pipe_does_not_read_the_tool_stdin(command):
+    """After a ``|`` a REPL-shaped reader reads the previous segment's output
+    and ends with it, so it is not waiting on the tool's open stdin."""
+    assert classify_interactive_command(command) == NOT_INTERACTIVE
 
 
 def test_json_wrapped_tool_input_is_unwrapped():
@@ -586,6 +619,44 @@ async def test_platform_limited_flat_on_a_plain_command_is_still_bounded():
     assert [e.kind for e in events] == [EVENT_COMPLETE]
     assert events[0].stop_reason == STOP_REASON_TOOL_STALL
     assert events[0].status is None
+
+
+@pytest.mark.asyncio
+async def test_platform_limited_flat_on_a_build_piped_to_cat_keeps_the_build_scale_window(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+):
+    """``docker build . 2>&1 | cat`` reads flat on macOS while the daemon
+    builds; ``cat`` reads the build's output, so nothing acts in the narrowed
+    window and no waiting_input status is announced."""
+    manual_clock.install(monkeypatch, session_handle_dispatch)
+    wd = WatchdogSettings(  # flake-ok: virtual seconds on the installed ManualClock
+        tool_stall_suspect_secs=999.0, stale_window_secs=0.05, **_FAST
+    )
+    handle = _stalling(
+        wd, "docker build -t app . 2>&1 | cat", VERDICT_UNKNOWN, _PLATFORM_FLAT, clock=manual_clock
+    )
+    events = await _drain(handle, timeout=0.4)  # flake-ok: virtual-clock ceiling
+    assert [(e.kind, e.stop_reason, e.status) for e in events] == [
+        (EVENT_COMPLETE, "timeout", None)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stuck_input_behind_a_pipe_to_cat_is_not_a_safe_retry(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+):
+    """Linux: ``./deploy.sh | cat`` blocked on the script's own prompt. The
+    producer is what waits, so ``cat`` being a viewer never makes it safe to
+    replay."""
+    manual_clock.install(monkeypatch, session_handle_dispatch)
+    wd = WatchdogSettings(  # flake-ok: virtual seconds on the installed ManualClock
+        tool_stall_suspect_secs=999.0, stale_window_secs=999.0, **_FAST
+    )
+    handle = _stalling(wd, "./deploy.sh | cat", VERDICT_STUCK_INPUT, _STUCK, clock=manual_clock)
+    events = await _drain(handle, timeout=5.0)  # flake-ok: virtual-clock ceiling
+    assert events[0].status is not None
+    assert events[0].status.wait_reason == WAIT_REASON_INPUT
+    assert events[0].status.safe_retry is False
 
 
 @pytest.mark.asyncio

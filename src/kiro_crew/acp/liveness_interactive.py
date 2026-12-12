@@ -162,7 +162,9 @@ _PROMPT_SUBCOMMAND: dict[str, str] = {"docker": "login", "gh": "auth", "aws": "c
 _WRAPPER_PROGRAMS = frozenset(
     {"env", "nohup", "nice", "ionice", "time", "command", "exec", "stdbuf"}
 )
-_SEGMENT_SPLIT_RE = re.compile(r"\|\||&&|[|;]|\n")
+# The capture group keeps each separator in the split, so a segment knows
+# whether a single ``|`` feeds its stdin.
+_SEGMENT_SPLIT_RE = re.compile(r"(\|\||&&|[|;]|\n)")
 
 
 @dataclass(frozen=True)
@@ -306,11 +308,14 @@ def _git_editor_settings(env_prefix: list[str], args: list[str]) -> tuple[dict[s
     return settings, sub_i
 
 
-def _classify_segment(segment: str, *, last: bool) -> InteractiveClassification:
+def _classify_segment(segment: str, *, last: bool, piped: bool) -> InteractiveClassification:
+    """Classify one segment; ``piped`` when a single ``|`` feeds its stdin."""
     stripped = segment.strip()
     if not stripped:
         return NOT_INTERACTIVE
-    stdin_redirected = "<" in stripped
+    # After a ``|`` the segment reads the previous segment's output, not the
+    # tool's open stdin, so a REPL-shaped reader there ends with its input.
+    stdin_redirected = "<" in stripped or piped
     stdout_redirected = ">" in stripped or not last
     tokens = [t for t in re.split(r"\s+", stripped) if t]
     program, args = _segment_program(tokens)
@@ -483,10 +488,21 @@ def classify_interactive_command(command: str) -> InteractiveClassification:
     """
     try:
         text = _command_text(command)
-        segments = [s for s in _SEGMENT_SPLIT_RE.split(text) if s.strip()]
+        parts = _SEGMENT_SPLIT_RE.split(text)
+        # Segments sit at even indexes, each one's separator just before it. A
+        # newline straight after ``|`` continues the pipeline, so the pipe
+        # carries across the blank segment it leaves.
+        segments: list[tuple[str, bool]] = []
+        piped = False
+        for i in range(0, len(parts), 2):
+            if i > 0:
+                sep = parts[i - 1]
+                piped = sep == "|" or (sep == "\n" and piped and not parts[i - 2].strip())
+            if parts[i].strip():
+                segments.append((parts[i], piped))
         best = NOT_INTERACTIVE
-        for idx, seg in enumerate(segments):
-            found = _classify_segment(seg, last=idx == len(segments) - 1)
+        for idx, (seg, piped) in enumerate(segments):
+            found = _classify_segment(seg, last=idx == len(segments) - 1, piped=piped)
             if found.risk == INTERACTIVE_NONE:
                 continue
             if best.risk == INTERACTIVE_NONE or (
