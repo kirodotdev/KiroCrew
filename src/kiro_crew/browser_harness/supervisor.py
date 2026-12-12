@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import itertools
 import json
 import logging
@@ -223,6 +224,8 @@ _FIRST_SAFE_FD = 5
 CHROMIUM_REPLACING_DETAIL = "Kiro's Chromium is being redownloaded; try again when it finishes"
 #: The status detail while an install job rebuilds the harness venv in place.
 HARNESS_REINSTALLING_DETAIL = "Browser Harness is being reinstalled; try again when it finishes"
+#: The status detail once the daemon's link to the relay is gone (a keepalive timeout).
+DAEMON_LINK_LOST_DETAIL = "the Browser Harness daemon lost its connection; the next op restarts it"
 
 
 class HarnessNotInstalled(RuntimeError):
@@ -251,6 +254,8 @@ class HarnessHandle:
     worker: asyncio.subprocess.Process | None
     browser: asyncio.subprocess.Process | None
     started_at: float = field(default_factory=time.monotonic)
+    #: The relay's last daemon websocket closed; with none open again, the session is dead.
+    daemon_link_lost: bool = False
 
 
 class HarnessSupervisor:
@@ -439,7 +444,12 @@ class HarnessSupervisor:
     @property
     def connected(self) -> bool:
         handle = self._handle
-        return handle is not None and not handle.relay.closed and _alive(handle.daemon)
+        return (
+            handle is not None
+            and not handle.relay.closed
+            and not (handle.daemon_link_lost and handle.relay.client_count == 0)
+            and _alive(handle.daemon)
+        )
 
     @property
     def holds_browser(self) -> bool:
@@ -468,6 +478,9 @@ class HarnessSupervisor:
         """
         async with self._ensure_lock:
             if self.connected and self._handle is not None:
+                if self._handle.daemon_link_lost:  # the daemon connected again
+                    self._handle.daemon_link_lost = False
+                    self._set(CONNECTED, "")
                 return self._handle
             await self._teardown()
             return await self._start()
@@ -716,6 +729,7 @@ class HarnessSupervisor:
                 self._set(WAITING_ALLOW, "click Allow in the browser's remote debugging prompt")
             relay_url = await relay.start(upstream)
             relay.on_upstream_closed = self._on_upstream_closed
+            relay.on_clients_gone = functools.partial(self._on_daemon_link_lost, relay)
             # Again after the Allow wait, which has no deadline: a deny that landed
             # meanwhile must not finish the start.
             if await browse_governance.browse_denied_async(browse_governance.HOST_KEY):
@@ -971,6 +985,15 @@ class HarnessSupervisor:
     async def _on_upstream_closed(self) -> None:
         if self._connection == CONNECTED:
             self._set(DISCONNECTED, "the browser closed the connection")
+
+    async def _on_daemon_link_lost(self, relay: CdpRelay) -> None:
+        """The relay's last client left: ``ensure()`` starts a fresh session at the next op."""
+        handle = self._handle
+        if handle is None or handle.relay is not relay:
+            return
+        handle.daemon_link_lost = True
+        if self._connection == CONNECTED:
+            self._set(DISCONNECTED, DAEMON_LINK_LOST_DETAIL)
 
     async def _auto_falls_back(self, choice: discover.BrowserChoice) -> bool:
         """Under ``auto``: whether the person's browser *choice* cannot take a connection.
