@@ -23,6 +23,31 @@ _DESCENDANT_KILL_SECS = 5.0
 _PKG_TREE_REMEDY = "sudo chown -R root:wheel /usr/local/sessionmanagerplugin"
 
 
+def _trust_ancestors_above(monkeypatch, base):
+    """Report the folders above *base* as root-owned, keeping their mode bits.
+
+    The provenance walk checks every ancestor, so a host whose ``/`` or ``/tmp``
+    stats as another account (uid 65534 inside a user namespace) refuses there,
+    before the fixture's own folders are read."""
+    ancestors = set(base.resolve().parents)
+    real_stat = Path.stat
+
+    def fake_stat(self, **kwargs):
+        info = real_stat(self, **kwargs)
+        if self not in ancestors:
+            return info
+
+        class AncestorStat:
+            st_uid = 0
+
+            def __getattr__(self, name):
+                return getattr(info, name)
+
+        return AncestorStat()
+
+    monkeypatch.setattr(Path, "stat", fake_stat)
+
+
 def _pkg_tree_refusal() -> ssm.PluginRefusal:
     """A plugin refused inside AWS's install tree, with its known ownership fix."""
     return ssm.PluginRefusal(
@@ -856,6 +881,7 @@ class TestSessionManagerPluginProbe:
         monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
         monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
         monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        _trust_ancestors_above(monkeypatch, tmp_path)
 
         message = ssm.session_manager_plugin_unavailable_message()
 
