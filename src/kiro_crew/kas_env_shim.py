@@ -264,6 +264,41 @@ def windows_child_command(command: str, env: dict[str, str]) -> str | None:
     return None
 
 
+#: The files Windows runs through ``cmd.exe`` rather than starting them itself.
+_BATCH_FILE_SUFFIXES = (".cmd", ".bat")
+#: What ``cmd.exe`` acts on inside an argument when it runs a batch file: ``&``, ``|``,
+#: ``<`` and ``>`` cut the argument and run or redirect what follows, ``^`` is eaten as
+#: an escape, ``%VAR%`` (and ``!VAR!`` under delayed expansion) expands even inside
+#: quotes, and a quote or line break changes how the rest is split. The set the
+#: prepare-pr child runner refuses (``_tool_argv.CMD_META``).
+BATCH_FILE_METACHARACTERS = '^&|<>%!"\r\n'
+
+
+def batch_file_argument_refusal(program: str, args: list[str]) -> str | None:
+    """Why *program* must not be started with *args* on Windows, or ``None``.
+
+    A ``.cmd`` or ``.bat`` file is run by ``cmd.exe``, which re-reads the whole
+    command line, so an argument holding one of :data:`BATCH_FILE_METACHARACTERS`
+    would reach the server changed (``https://h/x?a=1&b=2`` cut at the ``&`` with
+    ``b=2`` run as a command, ``%OS%`` expanded). No quoting stops ``%`` from
+    expanding, so such a launch is refused rather than started with an argument
+    the operator did not write. Any other program gets its arguments as given.
+    Win32 path handling drops a name's trailing dots and spaces, so ``run.cmd.``
+    and ``run.cmd `` start ``run.cmd`` and are judged as it.
+    """
+    name = program.rstrip(". ")
+    if os.path.splitext(name)[1].lower() not in _BATCH_FILE_SUFFIXES:
+        return None
+    for arg in args:
+        hostile = next((ch for ch in arg if ch in BATCH_FILE_METACHARACTERS), None)
+        if hostile is not None:
+            return (
+                f"it is a batch file, which cmd.exe re-reads, and an argument holds {hostile!r};"
+                " move that value into a config file or an environment variable"
+            )
+    return None
+
+
 def _on_windows() -> bool:
     return os.name == "nt"
 
@@ -392,6 +427,9 @@ def _spawn_child(argv: list[str], env: dict[str, str]) -> NoReturn:
     resolved = windows_child_command(argv[0], env)
     if resolved is None:
         _unstartable(argv[0], FileNotFoundError(errno.ENOENT, "not found on its PATH"))
+    refusal = batch_file_argument_refusal(resolved, argv[1:])
+    if refusal is not None:
+        _unstartable(argv[0], OSError(errno.EINVAL, refusal))
     windows_bind_children_to_self()
     try:
         proc = subprocess.Popen([resolved, *argv[1:]], env=env, stdin=0, stdout=1, stderr=2)

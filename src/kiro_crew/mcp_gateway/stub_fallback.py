@@ -32,7 +32,11 @@ from pathlib import Path
 from typing import Any, Mapping, NoReturn
 
 from kiro_crew import platform_compat
-from kiro_crew.kas_env_shim import windows_bind_children_to_self, windows_child_command
+from kiro_crew.kas_env_shim import (
+    batch_file_argument_refusal,
+    windows_bind_children_to_self,
+    windows_child_command,
+)
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.mcp_gateway.stub_bridge import logger
@@ -301,6 +305,9 @@ def _fallback_spawn_child(argv: list[str], exec_env: dict[str, str]) -> NoReturn
     resolved = windows_child_command(argv[0], exec_env)
     if resolved is None:
         raise FileNotFoundError(errno.ENOENT, "not found on its PATH", argv[0])
+    refusal = batch_file_argument_refusal(resolved, argv[1:])
+    if refusal is not None:
+        raise OSError(errno.EINVAL, refusal, argv[0])
     # Our own buffers, not the child's: it inherits the same fds, so anything
     # still queued here would interleave into the middle of its JSON-RPC stream.
     for stream in (sys.stdout, sys.stderr):
