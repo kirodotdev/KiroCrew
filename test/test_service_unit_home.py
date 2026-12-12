@@ -82,6 +82,14 @@ def test_systemd_default_home_matches_the_units_own_home(run, tmp_path, monkeypa
     assert run() == 0
 
 
+def test_a_tilde_data_home_expands_against_the_units_own_home(run, tmp_path, monkeypatch) -> None:
+    home = tmp_path / "svc"
+    _systemd(monkeypatch, {"Id": ID, "Environment": _env(f"HOME={home}", "KIROCREW_HOME=~/crew")})
+    monkeypatch.setenv("KIROCREW_HOME", str(home / "crew"))
+    assert run() == 0
+    run.disable.assert_called_once()
+
+
 def test_systemd_mismatching_home_not_up_is_refused_naming_both(run, monkeypatch, capsys) -> None:
     _systemd(monkeypatch, {"Id": ID, "Environment": _env("HOME=/srv/svc")})
     assert run() == 1
