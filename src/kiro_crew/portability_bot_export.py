@@ -73,6 +73,7 @@ __all__ = [
     "read_config_document",
     "read_effective_document",
     "roster",
+    "user_agent_fields",
 ]
 
 #: At most this many slugs (or names) a manifest list carries; the rest is a count.
@@ -542,6 +543,7 @@ def bot_manifest_fields(bots: Sequence[tuple[str, str]]) -> dict[str, Any]:
     ``bot_stores`` marks an archive that carries Bot stores; the two lists name what
     it does not carry, each with a ``_more`` count only when the list was capped.
     ``contents.bot_store_files`` is written by the caller, which counts the files.
+    :func:`export_bots` adds :func:`user_agent_fields`, which reads the config document.
     """
     records, records_more = member_records_not_carried(bots)
     customised, customised_more = crewmate_files_customised(bots)
@@ -557,12 +559,51 @@ def bot_manifest_fields(bots: Sequence[tuple[str, str]]) -> dict[str, Any]:
     return fields
 
 
+def user_agent_fields(doc: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The manifest key naming the config's agents that run on a user-level agent file.
+
+    ``bots_on_user_agents``: every name of the document's ``agents`` table that is not
+    reserved and could be a file name, for which ``mate_config.user_agent_named`` holds
+    with the pins the loader would keep (``agent_spec_pins.coerce_spec_pins`` of
+    ``agent.spec_pins``), so the config loader is never called. At most
+    :data:`MAX_LISTED_BOTS` names in sorted order, with ``bots_on_user_agents_more``
+    only when capped. ``{}`` (no key) when *doc* is ``None``, has no ``agents`` table, or
+    the user agents folder cannot be scanned: an archive without the key proves nothing.
+    """
+    from kiro_crew import agent_spec_pins, mate_config
+
+    agents = doc.get("agents") if doc is not None else None
+    if not isinstance(agents, Mapping):
+        return {}
+    agent_section = doc.get("agent") if doc is not None else None
+    raw_pins = agent_section.get("spec_pins") if isinstance(agent_section, Mapping) else None
+    try:
+        pins = agent_spec_pins.coerce_spec_pins(raw_pins)
+        names = sorted(
+            name
+            for name in agents
+            if isinstance(name, str)
+            and not is_reserved_bot_name(name)
+            and safe_path_component(name)
+            and mate_config.user_agent_named(name, pins=pins)
+        )
+    except Exception:  # noqa: BLE001 - a scan that fails proves nothing; the export goes on
+        logger.warning("Could not list the agents on a user-level agent file", exc_info=True)
+        return {}
+    listed, more = _capped(names)
+    fields: dict[str, Any] = {"bots_on_user_agents": listed}
+    if more:
+        fields["bots_on_user_agents_more"] = more
+    return fields
+
+
 @dataclass(frozen=True)
 class ExportBots:
     """One export's Bots, read once: the roster and the manifest keys it adds.
 
     ``roster`` is what :func:`iter_bot_store_files` walks; ``fields`` is
-    :func:`bot_manifest_fields` of that same roster.
+    :func:`bot_manifest_fields` of that same roster with :func:`user_agent_fields` of
+    the document it came from.
     """
 
     roster: tuple[tuple[str, str], ...] = ()
@@ -577,4 +618,5 @@ def export_bots(mc_real: str) -> ExportBots:
     """
     doc = read_effective_document(mc_real)
     bots = roster(doc) if doc is not None else []
-    return ExportBots(roster=tuple(bots), fields=bot_manifest_fields(bots))
+    fields = {**bot_manifest_fields(bots), **user_agent_fields(doc)}
+    return ExportBots(roster=tuple(bots), fields=fields)

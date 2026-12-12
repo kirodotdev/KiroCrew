@@ -111,7 +111,9 @@ def unbundled_agent_templates(bundled_stems: Iterable[str] = ()) -> tuple[list[s
     return [_clip(n) for n in kept], len(names) - len(kept)
 
 
-def missing_crew_templates(config_path: Path) -> tuple[list[dict[str, str]], int]:
+def missing_crew_templates(
+    config_path: Path, not_installed: Iterable[str] = frozenset()
+) -> tuple[list[dict[str, str]], int]:
     """Crew rows in *config_path* whose ``kiro_agent`` template is not installed here.
 
     Returns ``(rows, more)``, bounded like :func:`unbundled_agent_templates`.
@@ -120,15 +122,20 @@ def missing_crew_templates(config_path: Path) -> tuple[list[dict[str, str]], int
     loader applies when it resolves a crew's template, in both folders the loader
     reads agents from: the agents directory and the crewmate folder
     (``config.paths.mate_agents_dir``), so a Bot running on its own crewmate file
-    is never listed.
+    is not listed. For each name in *not_installed*, the crewmate-folder spec at
+    ``mate_config.mate_config_path(name)`` is left out whole (neither its stem nor
+    its ``name`` counts); the agents directory is read in full.
     """
     from kiro_crew.config.paths import mate_agents_dir
+    from kiro_crew.mate_config import mate_config_path
 
     refs = crew_template_refs(config_path)
     if not refs:
         return [], 0
+    left_out = {mate_config_path(name) for name in not_installed}
+    mate_specs = [row for row in _installed_specs(mate_agents_dir()) if row[1] not in left_out]
     installed: set[str] = set()
-    for data, path in [*_installed_specs(), *_installed_specs(mate_agents_dir())]:
+    for data, path in [*_installed_specs(), *mate_specs]:
         installed.add(path.stem)
         if isinstance(data, dict) and isinstance(data.get("name"), str):
             installed.add(data["name"])

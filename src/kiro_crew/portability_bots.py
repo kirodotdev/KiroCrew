@@ -57,9 +57,11 @@ from kiro_crew.portability_bot_types import (
     RESERVED_DEFAULT_MEMBER,
     ImportedBot,
     PartOutcome,
+    crewmate_file_state,
     is_reserved_bot_name,
     raw_entry_identity,
     raw_entry_slug,
+    safe_path_component,
 )
 from kiro_crew.snapshot import COMPONENTS
 
@@ -193,6 +195,11 @@ class PreparedBots:
     (an imported one, one of the installed config, or one this install had): their
     member threads are out of the Bot processing and judged by the chat merge like any
     chat.
+    ``unproven_files`` names each imported Bot whose crewmate part is not ``not_needed``
+    and whose crewmate file is the minimal file right after the crewmate step, unless
+    the manifest proves the Bot ran on its own crewmate file at the source
+    (:func:`_unproven_files`). :func:`restore_bots` sets
+    it; the import's template warning does not count those files as installed.
     """
 
     bots: list[ImportedBot] = field(default_factory=list)
@@ -206,6 +213,7 @@ class PreparedBots:
     reserved_slugs: frozenset[str] = frozenset()
     verdicts: dict[str, tuple[PartOutcome, str]] = field(default_factory=dict)
     in_roster: frozenset[str] = frozenset()
+    unproven_files: frozenset[str] = frozenset()
 
     @property
     def claims(self) -> dict[str, Any] | None:
@@ -836,8 +844,9 @@ def restore_bots(
     ``bots`` (``bots_more``), ``bot_transcripts_orphaned`` and the items lines, each
     also listed in ``report_items`` (:func:`report_lines`).
     ``bot_dashboards_not_carried`` is reported only when the archive config names at
-    least one Bot. Never raises: a failure of the whole step sets ``bots_failed`` to
-    the exception's class name, with an items line.
+    least one Bot. ``PreparedBots.unproven_files`` is set right after the crewmate
+    step, so it holds also when a later step fails. Never raises: a failure of the
+    whole step sets ``bots_failed`` to the exception's class name, with an items line.
     """
     summary.setdefault("report_items", [])
     try:
@@ -924,6 +933,8 @@ def _restore_bots(
         ),
     )
     outcomes += crewmates
+    # Stored before any later step runs, so a step that raises does not lose it.
+    bots.unproven_files = _unproven_files(crewmates, manifest)
     # A Bot whose thread was withheld has the binding verdict that withheld it.
     outcomes += [
         PartOutcome(name, "binding", "not_rebuilt", reason)
@@ -988,6 +999,50 @@ def _merged_notices(*maps: Mapping[str, Iterable[str]]) -> dict[str, list[str]]:
                 if isinstance(notice, str) and notice not in mine:
                     mine.append(notice)
     return merged
+
+
+def _proven_own_files(manifest: Mapping[str, Any]) -> Callable[[str], bool]:
+    """Whether the manifest proves a Bot of that name ran on its own crewmate file.
+
+    Only a ``bots_on_user_agents`` list of strings with no ``bots_on_user_agents_more``
+    key proves anything: a name it does not hold had no user-level agent file at the
+    source. Any other reading (absent, another type, a member that is not a string, a
+    ``_more`` key of any value) proves no name.
+    """
+    listed = manifest.get("bots_on_user_agents")
+    if (
+        not isinstance(listed, list)
+        or not all(isinstance(name, str) for name in listed)
+        or "bots_on_user_agents_more" in manifest
+    ):
+        return lambda _name: False
+    on_user_agents = frozenset(listed)
+    return lambda name: name not in on_user_agents
+
+
+def _unproven_files(
+    crewmates: Iterable[PartOutcome], manifest: Mapping[str, Any]
+) -> frozenset[str]:
+    """``PreparedBots.unproven_files``: the stand-ins the manifest does not prove.
+
+    A stand-in is a Bot whose crewmate part is not ``not_needed`` and whose crewmate
+    file reads as the minimal file now (``crewmate_file_state``), whoever wrote it.
+    A name that could not be a crewmate file name is never opened. When the reading
+    fails, every Bot whose part is not ``not_needed`` is named, the strict answer.
+    """
+    needed = [o.bot for o in crewmates if o.status != "not_needed"]
+    try:
+        proven = _proven_own_files(manifest)
+        return frozenset(
+            name
+            for name in needed
+            if safe_path_component(name)
+            and crewmate_file_state(name) == "minimal"
+            and not proven(name)
+        )
+    except Exception:  # noqa: BLE001 - doubt names every Bot; the import goes on
+        logger.warning("Could not tell which crewmate files are the Bots' own", exc_info=True)
+        return frozenset(needed)
 
 
 def _minimal_file_bots(

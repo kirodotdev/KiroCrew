@@ -446,6 +446,146 @@ async def test_no_missing_template_warning_for_a_bot_on_its_own_crewmate_file(
     assert {"Atlas", "Nova"}.isdisjoint(row["crew"] for row in unfiltered)
 
 
+def _crew_on_user_agent(homes: Homes, tmp_path: Path, name: str = "Legacy") -> Path:
+    """Home ``a`` with crew *name* bound to a user-level agent file declaring it, exported."""
+    from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+
+    homes.use("a")
+    create_bot("Atlas")
+    spec = homes.kiro("a") / "agents" / f"user-{name.lower()}.json"
+    spec.write_text(json.dumps({"name": name, "prompt": "The old ways."}), encoding="utf-8")
+    cfg = KiroCrewConfig.load()
+    cfg.agents[name] = KiroCrewAgentConfig(kiro_agent=name)
+    cfg.save()
+    _invalidate_config_cache()
+    return export_archive(tmp_path / "a.zip")
+
+
+def _template_crews(summary: dict[str, Any]) -> list[str]:
+    return [row["crew"] for row in summary.get("missing_agent_templates", [])]
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_a_crew_that_ran_on_a_user_level_agent_keeps_the_template_warning(
+    homes, tmp_path, mode
+) -> None:
+    archive = _crew_on_user_agent(homes, tmp_path)
+    homes.use("b")
+
+    summary = apply_import_zip(archive, mode=mode)
+
+    assert _row(summary, "Legacy")["crewmate_file"] == "written"
+    assert "Legacy" in _template_crews(summary)
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_a_repeat_import_keeps_the_template_warning_for_the_kept_file(
+    homes, tmp_path, mode
+) -> None:
+    archive = _crew_on_user_agent(homes, tmp_path)
+    homes.use("b")
+    apply_import_zip(archive, mode=mode)
+
+    summary = apply_import_zip(archive, mode=mode)
+
+    assert _row(summary, "Legacy")["crewmate_file"] == "kept"
+    assert "Legacy" in _template_crews(summary)
+
+
+def test_a_crew_whose_file_stem_is_not_its_name_keeps_the_template_warning(homes, tmp_path) -> None:
+    # A leading "_" before a Windows device name takes one more: the file is "__Nul.json".
+    archive = _crew_on_user_agent(homes, tmp_path, name="_Nul")
+    homes.use("b")
+
+    summary = apply_import_zip(archive, mode="replace")
+
+    assert mate_config.mate_config_path("_Nul").stem != "_Nul"
+    assert _row(summary, "_Nul")["crewmate_file"] == "written"
+    assert "_Nul" in _template_crews(summary)
+
+
+def test_a_later_step_that_fails_keeps_the_template_warning(homes, tmp_path, monkeypatch) -> None:
+    archive = _crew_on_user_agent(homes, tmp_path)
+    homes.use("b")
+
+    def _fail(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("summary")
+
+    monkeypatch.setattr(portability_bots, "_write_summary", _fail)
+    summary = apply_import_zip(archive, mode="replace")
+
+    assert summary["bots_failed"] == "RuntimeError"
+    assert "Legacy" in _template_crews(summary)
+
+
+def _manifest_with(fields: dict[str, Any]) -> Any:
+    def edit(manifest: dict[str, Any]) -> dict[str, Any]:
+        manifest.pop("bots_on_user_agents", None)
+        manifest.update(fields)
+        return manifest
+
+    return edit
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"bots_on_user_agents": {}},
+        {"bots_on_user_agents": ["Other", 1]},
+        {"bots_on_user_agents": ["Other"], "bots_on_user_agents_more": 1},
+        {"bots_on_user_agents": ["Other"], "bots_on_user_agents_more": 0},
+    ],
+    ids=["key-absent", "key-a-dict", "non-string-member", "more-one", "more-zero"],
+)
+def test_a_manifest_that_proves_nothing_keeps_the_template_warning(homes, tmp_path, fields) -> None:
+    homes.use("a")
+    create_bot("Atlas")
+    archive = export_archive(tmp_path / "a.zip")
+    edited = rewrite_archive(
+        archive, tmp_path / "edited.zip", edit={"MANIFEST.json": _manifest_with(fields)}
+    )
+    homes.use("b")
+
+    summary = apply_import_zip(edited, mode="replace")
+
+    assert "Atlas" in _template_crews(summary)
+
+
+def test_a_list_without_the_bot_proves_its_own_file(homes, tmp_path) -> None:
+    homes.use("a")
+    create_bot("Atlas")
+    archive = export_archive(tmp_path / "a.zip")
+    edited = rewrite_archive(
+        archive,
+        tmp_path / "edited.zip",
+        edit={"MANIFEST.json": _manifest_with({"bots_on_user_agents": ["Other"]})},
+    )
+    homes.use("b")
+
+    summary = apply_import_zip(edited, mode="replace")
+
+    assert "Atlas" not in _template_crews(summary)
+
+
+def test_an_export_whose_scan_fails_writes_no_proof(homes, tmp_path, monkeypatch) -> None:
+    def _unscannable(*_args: Any, **_kwargs: Any) -> bool:
+        raise OSError("the agents folder cannot be scanned")
+
+    homes.use("a")
+    create_bot("Atlas")
+    with monkeypatch.context() as patch:
+        patch.setattr(mate_config, "user_agent_named", _unscannable)
+        archive = export_archive(tmp_path / "a.zip")
+    manifest = json.loads(archive_members(archive)["MANIFEST.json"])
+    homes.use("b")
+
+    summary = apply_import_zip(archive, mode="replace")
+
+    assert manifest["bot_stores"] == 1 and "bots_on_user_agents" not in manifest
+    assert "Atlas" in _template_crews(summary)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["replace", "merge"])
 async def test_a_fresh_install_gets_the_default_agents_dm_chat_as_the_base_does(
