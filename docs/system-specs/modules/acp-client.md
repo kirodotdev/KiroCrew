@@ -3988,7 +3988,7 @@ spec the same way kiro-cli v2 does where the wire allows it:
   `kirocrew-mate-conductor`, whose chat starts no sub-agent, and every agent
   `crew_mode.conductor_agents` names, which dispatches each work item to a
   session), never a Kiro Crew sub-agent run, a workflow, a task runner or a heartbeat; and
-  the chat-runtime-sharing preview off unless the default route's engine is at or
+  the Runtime Fabric off (chat runtime sharing follows it) unless the default route's engine is at or
   above `KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE`, because below it the sharing
   check `chat_runtime_sharing.spec_grants_native_subagents` reads the spec on disk
   and not this mount; a chat whose own route is below the floor is refused sharing
