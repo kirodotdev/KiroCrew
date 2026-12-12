@@ -3557,9 +3557,10 @@ directory first; with no such path it ends only the server's own process
 already a full path: the Python it runs on (`isolated_python_argv`), a Windows
 server command (`windows_child_command`) and a direct `npx`/`uvx` bin.
 `KIROCREW_MCP_LAZY=off` in a declaration's `env` keeps it
-unwrapped. That hint passes `env.sanitize_spec_env` (`SPEC_ENV_LAUNCH_HINTS`): it is
-in the reserved `KIROCREW_` namespace, but it names no caller, and dropped there a
-declared hint never reached the launcher. The KAS credential withhold keeps only
+unwrapped. With the runtime fabric on, that hint passes `env.sanitize_spec_env`
+(`SPEC_ENV_LAUNCH_HINTS`): it is in the reserved `KIROCREW_` namespace, but it names no
+caller, and dropped there a declared hint never reached the launcher. Off, it is dropped
+with the rest of the namespace, as on main. The KAS credential withhold keeps only
 boolean literals, so the projection (`kas_agents_mcp_servers._project_mcp_servers`)
 reads the opt-out (`off`, `0`, `false` or `no`) before the withhold and puts it back
 as `false`; the withhold and its relayable literals are unchanged. Measured on a test host (KAS

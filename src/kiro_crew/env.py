@@ -1471,6 +1471,13 @@ _SPEC_ENV_RESERVED_PREFIXES: tuple[str, ...] = ("KIROCREW_",)
 SPEC_ENV_LAUNCH_HINTS: frozenset[str] = frozenset({"KIROCREW_MCP_LAZY"})
 
 
+def _launch_hint(folded: str) -> bool:
+    """*folded* is a launch hint the runtime fabric reads; off, none is (main's drop)."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    return folded in SPEC_ENV_LAUNCH_HINTS and runtime_fabric_on()
+
+
 def sanitize_spec_env(pairs: Iterable[tuple[str, str]]) -> dict[str, str]:
     """Drop loader-injection and reserved-namespace keys from a spec env.
 
@@ -1552,7 +1559,7 @@ def sanitize_spec_env(pairs: Iterable[tuple[str, str]]) -> dict[str, str]:
         if any(folded.startswith(p) for p in _SPEC_ENV_DENIED_PREFIXES):
             logger.warning("dropping spec env key %r: loader/interpreter injection channel", key)
             continue
-        if folded not in SPEC_ENV_LAUNCH_HINTS and any(
+        if not _launch_hint(folded) and any(
             folded.startswith(p) for p in _SPEC_ENV_RESERVED_PREFIXES
         ):
             # Distinct message on purpose: reporting a forged KIROCREW_CLI as a
