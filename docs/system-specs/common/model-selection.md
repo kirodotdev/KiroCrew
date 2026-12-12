@@ -526,7 +526,25 @@ is set, and `start()` then skips its own effort push. The config-option writes
 read their answers from the runtime, not the session queue, and wait until the
 later of 10 s and the end of the MCP wait ([acp-client](../modules/acp-client.md)).
 The `set_model` phase then records only the part of the pin's write that ran
-after `create_session` returned, without the effort write. A start the
+after `create_session` returned, without the effort write. A write of the pin's
+task still unanswered at that deadline does not hold the start: the task sets
+`PinProgress.released`, the start goes on, and the task keeps waiting for each
+answer for at most `LATE_ANSWER_BOUND` (120 s, `acp/kas_start_late_answer.py`).
+The `set_model` phase then ends at the pin's own answer when the late write is
+the effort's, else at the release. Only the pin's write and the effort after it
+wait past the deadline. The served-default switch the task makes keeps its own
+deadline, so a pin that was never written never leaves the effort to the task.
+The engine applies such a write, so an answer in that time ends it as an
+on-time one does: the session is recorded on the pin and the effort follows.
+The task holds the start's effort from its first step
+(`AcpProvider._start_effort_applied`, set by `start_pin_early`), so `start()`
+does not push it while the task waits; the task gives it back only when it wrote
+nothing. The session's teardown cancels it (`AcpSessionHandle.start_pin_task`). An
+answer that lands after a later write of the same option or of the model went
+out on the session is dropped (`AcpAnswerSuperseded`, counted per option in
+`config_writes_sent`), and the task then sends neither the served-default switch
+nor the effort over that write. A write of an unrelated option, such as
+`approveForMe`, drops nothing. A start the
 organization's sandbox rule refused runs again on a new session
 (`retried_over_loopback`) and sets the mode twice. The start holds one pin task
 (`EarlyPinSlot`), the live session's: the second `on_mode_set` cancels the
