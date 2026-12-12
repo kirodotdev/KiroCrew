@@ -1,0 +1,194 @@
+"""The setup document is pinned for every platform, driver choice and kind of session.
+
+``get_setup_status`` runs for real over facts injected where they are read: the
+OS flags, the keystone, the session (the Linux environment, the macOS console
+owner, the Windows session id, and the X server and accessibility bus the
+built-in Linux driver checks), the install record and the saved desktop check.
+Nothing is read from this host's desktop.
+
+The golden was recorded from the integration base with the same facts, so moving
+the session facts out of ``driver_runtime`` changes no document. A deliberate
+change to the setup document edits the golden in the same commit.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from computer_use_x11_fake import FakeDisplay, FakeXServer, connect_fake
+
+from kiro_crew import platform_compat
+from kiro_crew.computer_use import atspi_tree, desktop_session, enable_state
+from kiro_crew.computer_use import linux_session as ls
+from kiro_crew.computer_use import setup, windows_desktop
+from kiro_crew.computer_use.driver_runtime import install as install_mod
+from kiro_crew.computer_use.driver_runtime import pin
+from kiro_crew.computer_use.driver_runtime import session as upstream_session
+from kiro_crew.computer_use.driver_runtime import supervisor
+from kiro_crew.computer_use.types import (
+    DRIVER_AUTO,
+    DRIVER_NATIVE,
+    DRIVER_UPSTREAM,
+    PLATFORM_LINUX,
+    PLATFORM_MACOS,
+    PLATFORM_WINDOWS,
+)
+
+GOLDEN = Path(__file__).parent / "fixtures" / "computer_use_setup_golden.json"
+SHA = "cd" * 32
+OWN_PID = 4242
+CONSOLE_UID = 501
+BUS = "unix:path=/run/user/501/bus"
+
+#: Every variable a session reader looks at, cleared before each case.
+SESSION_ENV = (
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XDG_SESSION_TYPE",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_DESKTOP",
+    "XDG_RUNTIME_DIR",
+    "HYPRLAND_INSTANCE_SIGNATURE",
+    "SWAYSOCK",
+    "NIRI_SOCKET",
+    "AT_SPI_BUS_ADDRESS",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XAUTHORITY",
+)
+#: An OS with no driver, which the document names ``unknown``.
+UNKNOWN_OS = "unknown"
+#: A Linux session is its environment; a macOS one its console owner; a Windows one
+#: its session id. Each platform's first session is its desktop.
+SESSIONS: dict[str, dict[str, Any]] = {
+    PLATFORM_LINUX: {
+        "desktop": {"DISPLAY": ":97", "DBUS_SESSION_BUS_ADDRESS": BUS},
+        "wayland": {
+            "WAYLAND_DISPLAY": "wayland-0",
+            "DISPLAY": ":0",
+            "XDG_CURRENT_DESKTOP": "GNOME",
+            "DBUS_SESSION_BUS_ADDRESS": BUS,
+        },
+        "none": {},
+    },
+    PLATFORM_MACOS: {"desktop": CONSOLE_UID, "none": 0},
+    PLATFORM_WINDOWS: {"desktop": 1, "none": 0},
+    UNKNOWN_OS: {"none": None},
+}
+#: The OS flag each platform sets; the others are cleared.
+FLAGS = {PLATFORM_LINUX: "IS_LINUX", PLATFORM_MACOS: "IS_MACOS", PLATFORM_WINDOWS: "IS_WINDOWS"}
+CHOICES = (DRIVER_AUTO, DRIVER_NATIVE, DRIVER_UPSTREAM)
+
+
+def _cases() -> list[tuple[str, str, str, str]]:
+    cases = []
+    for platform, sessions in SESSIONS.items():
+        for choice in CHOICES:
+            cases.append((platform, choice, next(iter(sessions)), "clean"))
+            cases += [(platform, choice, name, "installed") for name in sessions]
+    return cases
+
+
+def _key(platform: str, choice: str, session: str, install: str) -> str:
+    return f"{platform}/{choice}/{session}/{install}"
+
+
+def _native_linux_session(original: Any, proc_root: str) -> Any:
+    """The built-in Linux driver's own check, against one fake X server and a stub bus."""
+    server = FakeXServer(display=FakeDisplay(own_pid=OWN_PID))
+
+    def open_display(env: Any, *, deadline: float, clock: Any) -> Any:
+        return connect_fake(server, deadline=deadline, clock=clock)
+
+    try:
+        return original(
+            clock=lambda: 0.0,
+            proc_root=proc_root,
+            uid=None,
+            own_pid=OWN_PID,
+            open_display=open_display,
+            bus_state=lambda env, **_kw: atspi_tree.BusState(
+                atspi_tree.BUS_REACHABLE, True, "running"
+            ),
+        )
+    finally:
+        server.close()
+
+
+def capture(
+    monkeypatch: pytest.MonkeyPatch,
+    home: Path,
+    platform: str,
+    choice: str,
+    session: str,
+    install: str,
+) -> dict[str, Any]:
+    """``get_setup_status`` for one case, every fact injected."""
+    proc = home / "proc"
+    (proc / "1").mkdir(parents=True)
+    (proc / "1" / "cmdline").write_bytes(b"/sbin/init\0")
+    if install == "installed":
+        setup.save_progress(
+            home, {"last_step": "verify", "verify": {"ok": True, "binary_sha256": SHA}}
+        )
+        installed = install_mod.InstallState(
+            installed=True, version=pin.DRIVER_VERSION, binary_sha256=SHA
+        )
+        monkeypatch.setattr(install_mod, "install_state", lambda root, **_kw: installed)
+    for name in FLAGS.values():
+        monkeypatch.setattr(platform_compat, name, name == FLAGS.get(platform))
+    for name in SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    fact = SESSIONS[platform][session]
+    if platform == PLATFORM_LINUX:
+        for name, value in fact.items():
+            monkeypatch.setenv(name, value)
+    monkeypatch.setattr(upstream_session, "_uinput_writable", lambda: False)
+    monkeypatch.setattr(
+        ls,
+        "setup_session_info",
+        functools.partial(_native_linux_session, ls.setup_session_info, str(proc)),
+    )
+    console = fact if platform == PLATFORM_MACOS else 0
+    monkeypatch.setattr(desktop_session.os, "getuid", lambda: CONSOLE_UID, raising=False)
+    monkeypatch.setattr(
+        desktop_session,
+        "detect_macos",
+        functools.partial(desktop_session.detect_macos, console_uid=console),
+    )
+    sid = fact if platform == PLATFORM_WINDOWS else None
+    monkeypatch.setattr(windows_desktop, "session_id", lambda: sid)
+    monkeypatch.setattr(setup, "_keystone", lambda: {"enabled": True, "driver": choice})
+    monkeypatch.setattr(enable_state, "locked_by_policy", lambda **_kw: False)
+    monkeypatch.setattr(supervisor, "_shared", None)
+    monkeypatch.setattr(install_mod, "PROGRESS", install_mod.InstallProgress())
+    monkeypatch.setattr(
+        setup, "asset_for", lambda os_id: object() if os_id in ("linux", "windows") else None
+    )
+    return setup.get_setup_status(home)
+
+
+def read_golden() -> dict[str, Any]:
+    loaded = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    assert isinstance(loaded, dict)
+    return loaded
+
+
+@pytest.mark.parametrize(("platform", "choice", "session", "install"), _cases())
+def test_the_setup_document_matches_the_golden(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    platform: str,
+    choice: str,
+    session: str,
+    install: str,
+) -> None:
+    doc = capture(monkeypatch, tmp_path, platform, choice, session, install)
+    assert doc == read_golden()[_key(platform, choice, session, install)]
+
+
+def test_the_golden_holds_exactly_the_cases() -> None:
+    assert sorted(read_golden()) == sorted(_key(*case) for case in _cases())

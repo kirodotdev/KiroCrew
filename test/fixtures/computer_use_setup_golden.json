@@ -1,0 +1,1604 @@
+{
+  "linux/auto/desktop/clean": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "auto",
+    "driver": {
+      "healthy": false,
+      "installed": false,
+      "kind": "upstream",
+      "version": "0.47.8"
+    },
+    "limitations": [
+      "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background"
+    ],
+    "platform": "linux",
+    "problem": null,
+    "progress": {
+      "last_step": ""
+    },
+    "session": {
+      "detail": "X11 display :97",
+      "kind": "x11"
+    },
+    "state": "not_configured",
+    "steps": [
+      {
+        "id": "install",
+        "status": "current"
+      },
+      {
+        "id": "session",
+        "status": "pending"
+      },
+      {
+        "id": "verify",
+        "status": "pending"
+      },
+      {
+        "id": "ready",
+        "status": "pending"
+      }
+    ],
+    "user_action": "Install the open-source driver (downloaded from its official release)."
+  },
+  "linux/auto/desktop/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "auto",
+    "driver": {
+      "healthy": true,
+      "installed": true,
+      "kind": "upstream",
+      "version": "0.47.8"
+    },
+    "limitations": [
+      "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background"
+    ],
+    "platform": "linux",
+    "problem": null,
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "X11 display :97",
+      "kind": "x11"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "install",
+        "status": "done"
+      },
+      {
+        "id": "session",
+        "status": "done"
+      },
+      {
+        "id": "verify",
+        "status": "done"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "linux/auto/none/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "auto",
+    "driver": {
+      "healthy": true,
+      "installed": true,
+      "kind": "upstream",
+      "version": "0.47.8"
+    },
+    "limitations": [],
+    "platform": "linux",
+    "problem": {
+      "code": "no_desktop_session",
+      "message": "start Kiro Crew from inside a desktop session to use computer use",
+      "recoverable": true
+    },
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "no graphical session (neither DISPLAY nor WAYLAND_DISPLAY is set)",
+      "kind": "none"
+    },
+    "state": "temporarily_unavailable",
+    "steps": [
+      {
+        "id": "install",
+        "status": "done"
+      },
+      {
+        "id": "session",
+        "status": "failed"
+      },
+      {
+        "id": "verify",
+        "status": "pending"
+      },
+      {
+        "id": "ready",
+        "status": "pending"
+      }
+    ],
+    "user_action": "start Kiro Crew from inside a desktop session to use computer use"
+  },
+  "linux/auto/wayland/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "auto",
+    "driver": {
+      "healthy": true,
+      "installed": true,
+      "kind": "upstream",
+      "version": "0.47.8"
+    },
+    "limitations": [
+      "GNOME on Wayland: only apps running under XWayland are visible; native Wayland windows are not listed or captured",
+      "background key presses into XWayland windows are not verified on this compositor",
+      "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background"
+    ],
+    "platform": "linux",
+    "problem": null,
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "Wayland (gnome) through XWayland :0",
+      "kind": "wayland"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "install",
+        "status": "done"
+      },
+      {
+        "id": "session",
+        "status": "done"
+      },
+      {
+        "id": "verify",
+        "status": "done"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "linux/native/desktop/clean": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": true,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "native",
+    "driver": {
+      "healthy": false,
+      "installed": true,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "linux",
+    "problem": null,
+    "progress": {
+      "last_step": ""
+    },
+    "session": {
+      "detail": "X11 display :97 (Fake X Server)",
+      "kind": "x11"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "linux/native/desktop/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": true,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "native",
+    "driver": {
+      "healthy": false,
+      "installed": true,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "linux",
+    "problem": null,
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "X11 display :97 (Fake X Server)",
+      "kind": "x11"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "linux/native/none/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "native",
+    "driver": {
+      "healthy": false,
+      "installed": true,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "linux",
+    "problem": {
+      "code": "no_desktop_session",
+      "message": "no X11 display was found: DISPLAY is not set. Start Kiro Crew from inside your graphical session, so it sees DISPLAY.",
+      "recoverable": true
+    },
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "no X11 display",
+      "kind": "none"
+    },
+    "state": "temporarily_unavailable",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "no X11 display was found: DISPLAY is not set. Start Kiro Crew from inside your graphical session, so it sees DISPLAY."
+  },
+  "linux/native/wayland/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "native",
+    "driver": {
+      "healthy": false,
+      "installed": true,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "linux",
+    "problem": {
+      "code": "unsupported_session",
+      "message": "Kiro Crew's built-in Linux driver needs an X11 desktop session, and this is a Wayland session. Log in with an X11 session (for example \"GNOME on Xorg\" on the login screen), or set the computer-use driver to auto to use the open-source driver, which supports XWayland apps.",
+      "recoverable": false
+    },
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "Wayland session (DISPLAY :0)",
+      "kind": "wayland"
+    },
+    "state": "unsupported",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "Kiro Crew's built-in Linux driver needs an X11 desktop session, and this is a Wayland session. Log in with an X11 session (for example \"GNOME on Xorg\" on the login screen), or set the computer-use driver to auto to use the open-source driver, which supports XWayland apps."
+  },
+  "linux/upstream/desktop/clean": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "upstream",
+    "driver": {
+      "healthy": false,
+      "installed": false,
+      "kind": "upstream",
+      "version": "0.47.8"
+    },
+    "limitations": [
+      "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background"
+    ],
+    "platform": "linux",
+    "problem": null,
+    "progress": {
+      "last_step": ""
+    },
+    "session": {
+      "detail": "X11 display :97",
+      "kind": "x11"
+    },
+    "state": "not_configured",
+    "steps": [
+      {
+        "id": "install",
+        "status": "current"
+      },
+      {
+        "id": "session",
+        "status": "pending"
+      },
+      {
+        "id": "verify",
+        "status": "pending"
+      },
+      {
+        "id": "ready",
+        "status": "pending"
+      }
+    ],
+    "user_action": "Install the open-source driver (downloaded from its official release)."
+  },
+  "linux/upstream/desktop/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "upstream",
+    "driver": {
+      "healthy": true,
+      "installed": true,
+      "kind": "upstream",
+      "version": "0.47.8"
+    },
+    "limitations": [
+      "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background"
+    ],
+    "platform": "linux",
+    "problem": null,
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "X11 display :97",
+      "kind": "x11"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "install",
+        "status": "done"
+      },
+      {
+        "id": "session",
+        "status": "done"
+      },
+      {
+        "id": "verify",
+        "status": "done"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "linux/upstream/none/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "upstream",
+    "driver": {
+      "healthy": true,
+      "installed": true,
+      "kind": "upstream",
+      "version": "0.47.8"
+    },
+    "limitations": [],
+    "platform": "linux",
+    "problem": {
+      "code": "no_desktop_session",
+      "message": "start Kiro Crew from inside a desktop session to use computer use",
+      "recoverable": true
+    },
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "no graphical session (neither DISPLAY nor WAYLAND_DISPLAY is set)",
+      "kind": "none"
+    },
+    "state": "temporarily_unavailable",
+    "steps": [
+      {
+        "id": "install",
+        "status": "done"
+      },
+      {
+        "id": "session",
+        "status": "failed"
+      },
+      {
+        "id": "verify",
+        "status": "pending"
+      },
+      {
+        "id": "ready",
+        "status": "pending"
+      }
+    ],
+    "user_action": "start Kiro Crew from inside a desktop session to use computer use"
+  },
+  "linux/upstream/wayland/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "upstream",
+    "driver": {
+      "healthy": true,
+      "installed": true,
+      "kind": "upstream",
+      "version": "0.47.8"
+    },
+    "limitations": [
+      "GNOME on Wayland: only apps running under XWayland are visible; native Wayland windows are not listed or captured",
+      "background key presses into XWayland windows are not verified on this compositor",
+      "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background"
+    ],
+    "platform": "linux",
+    "problem": null,
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "Wayland (gnome) through XWayland :0",
+      "kind": "wayland"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "install",
+        "status": "done"
+      },
+      {
+        "id": "session",
+        "status": "done"
+      },
+      {
+        "id": "verify",
+        "status": "done"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "macos/auto/desktop/clean": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": true,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "auto",
+    "driver": {
+      "healthy": false,
+      "installed": true,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "macos",
+    "problem": null,
+    "progress": {
+      "last_step": ""
+    },
+    "session": {
+      "detail": "macOS desktop session",
+      "kind": "aqua"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "macos/auto/desktop/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": true,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "auto",
+    "driver": {
+      "healthy": false,
+      "installed": true,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "macos",
+    "problem": null,
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "macOS desktop session",
+      "kind": "aqua"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "macos/auto/none/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "auto",
+    "driver": {
+      "healthy": false,
+      "installed": true,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "macos",
+    "problem": {
+      "code": "no_desktop_session",
+      "message": "sign in at the Mac's login window, then start Kiro Crew there",
+      "recoverable": true
+    },
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "no logged-in macOS desktop session for this user",
+      "kind": "none"
+    },
+    "state": "temporarily_unavailable",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "sign in at the Mac's login window, then start Kiro Crew there"
+  },
+  "macos/native/desktop/clean": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": true,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "native",
+    "driver": {
+      "healthy": false,
+      "installed": true,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "macos",
+    "problem": null,
+    "progress": {
+      "last_step": ""
+    },
+    "session": {
+      "detail": "macOS desktop session",
+      "kind": "aqua"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "macos/native/desktop/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": true,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "native",
+    "driver": {
+      "healthy": false,
+      "installed": true,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "macos",
+    "problem": null,
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "macOS desktop session",
+      "kind": "aqua"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "macos/native/none/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "native",
+    "driver": {
+      "healthy": false,
+      "installed": true,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "macos",
+    "problem": {
+      "code": "no_desktop_session",
+      "message": "sign in at the Mac's login window, then start Kiro Crew there",
+      "recoverable": true
+    },
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "no logged-in macOS desktop session for this user",
+      "kind": "none"
+    },
+    "state": "temporarily_unavailable",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "sign in at the Mac's login window, then start Kiro Crew there"
+  },
+  "macos/upstream/desktop/clean": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "upstream",
+    "driver": {
+      "healthy": false,
+      "installed": false,
+      "kind": "upstream",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "macos",
+    "problem": {
+      "code": "unsupported_platform",
+      "message": "the open-source driver is not offered on macOS yet; set the computer-use driver to auto or native to use the built-in macOS driver",
+      "recoverable": false
+    },
+    "progress": {
+      "last_step": ""
+    },
+    "session": {
+      "detail": "macOS desktop session",
+      "kind": "aqua"
+    },
+    "state": "unsupported",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "failed"
+      },
+      {
+        "id": "ready",
+        "status": "pending"
+      }
+    ],
+    "user_action": "the open-source driver is not offered on macOS yet; set the computer-use driver to auto or native to use the built-in macOS driver"
+  },
+  "macos/upstream/desktop/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "upstream",
+    "driver": {
+      "healthy": false,
+      "installed": false,
+      "kind": "upstream",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "macos",
+    "problem": {
+      "code": "unsupported_platform",
+      "message": "the open-source driver is not offered on macOS yet; set the computer-use driver to auto or native to use the built-in macOS driver",
+      "recoverable": false
+    },
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "macOS desktop session",
+      "kind": "aqua"
+    },
+    "state": "unsupported",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "failed"
+      },
+      {
+        "id": "ready",
+        "status": "pending"
+      }
+    ],
+    "user_action": "the open-source driver is not offered on macOS yet; set the computer-use driver to auto or native to use the built-in macOS driver"
+  },
+  "macos/upstream/none/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "upstream",
+    "driver": {
+      "healthy": false,
+      "installed": false,
+      "kind": "upstream",
+      "version": ""
+    },
+    "limitations": [
+      "sign in at the Mac's login window, then start Kiro Crew there"
+    ],
+    "platform": "macos",
+    "problem": {
+      "code": "unsupported_platform",
+      "message": "the open-source driver is not offered on macOS yet; set the computer-use driver to auto or native to use the built-in macOS driver",
+      "recoverable": false
+    },
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "no logged-in macOS desktop session for this user",
+      "kind": "none"
+    },
+    "state": "unsupported",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "failed"
+      },
+      {
+        "id": "ready",
+        "status": "pending"
+      }
+    ],
+    "user_action": "the open-source driver is not offered on macOS yet; set the computer-use driver to auto or native to use the built-in macOS driver"
+  },
+  "unknown/auto/none/clean": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "auto",
+    "driver": {
+      "healthy": false,
+      "installed": false,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "unknown",
+    "problem": {
+      "code": "no_native_driver",
+      "message": "This operating system has no built-in driver.",
+      "recoverable": false
+    },
+    "progress": {
+      "last_step": ""
+    },
+    "session": {
+      "detail": "unsupported operating system",
+      "kind": "none"
+    },
+    "state": "unsupported",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "This operating system has no built-in driver."
+  },
+  "unknown/auto/none/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "auto",
+    "driver": {
+      "healthy": false,
+      "installed": false,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "unknown",
+    "problem": {
+      "code": "no_native_driver",
+      "message": "This operating system has no built-in driver.",
+      "recoverable": false
+    },
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "unsupported operating system",
+      "kind": "none"
+    },
+    "state": "unsupported",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "This operating system has no built-in driver."
+  },
+  "unknown/native/none/clean": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "native",
+    "driver": {
+      "healthy": false,
+      "installed": false,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "unknown",
+    "problem": {
+      "code": "no_native_driver",
+      "message": "This operating system has no built-in driver.",
+      "recoverable": false
+    },
+    "progress": {
+      "last_step": ""
+    },
+    "session": {
+      "detail": "unsupported operating system",
+      "kind": "none"
+    },
+    "state": "unsupported",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "This operating system has no built-in driver."
+  },
+  "unknown/native/none/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "native",
+    "driver": {
+      "healthy": false,
+      "installed": false,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "unknown",
+    "problem": {
+      "code": "no_native_driver",
+      "message": "This operating system has no built-in driver.",
+      "recoverable": false
+    },
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "unsupported operating system",
+      "kind": "none"
+    },
+    "state": "unsupported",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "This operating system has no built-in driver."
+  },
+  "unknown/upstream/none/clean": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "upstream",
+    "driver": {
+      "healthy": false,
+      "installed": false,
+      "kind": "upstream",
+      "version": "0.47.8"
+    },
+    "limitations": [],
+    "platform": "unknown",
+    "problem": {
+      "code": "unsupported_platform",
+      "message": "This operating system has no driver for Computer Use.",
+      "recoverable": false
+    },
+    "progress": {
+      "last_step": ""
+    },
+    "session": {
+      "detail": "unsupported operating system",
+      "kind": "none"
+    },
+    "state": "unsupported",
+    "steps": [
+      {
+        "id": "install",
+        "status": "failed"
+      },
+      {
+        "id": "session",
+        "status": "pending"
+      },
+      {
+        "id": "verify",
+        "status": "pending"
+      },
+      {
+        "id": "ready",
+        "status": "pending"
+      }
+    ],
+    "user_action": "This operating system has no driver for Computer Use."
+  },
+  "unknown/upstream/none/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "upstream",
+    "driver": {
+      "healthy": true,
+      "installed": true,
+      "kind": "upstream",
+      "version": "0.47.8"
+    },
+    "limitations": [],
+    "platform": "unknown",
+    "problem": {
+      "code": "unsupported_platform",
+      "message": "This operating system has no driver for Computer Use.",
+      "recoverable": false
+    },
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "unsupported operating system",
+      "kind": "none"
+    },
+    "state": "unsupported",
+    "steps": [
+      {
+        "id": "install",
+        "status": "failed"
+      },
+      {
+        "id": "session",
+        "status": "pending"
+      },
+      {
+        "id": "verify",
+        "status": "pending"
+      },
+      {
+        "id": "ready",
+        "status": "pending"
+      }
+    ],
+    "user_action": "This operating system has no driver for Computer Use."
+  },
+  "windows/auto/desktop/clean": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "auto",
+    "driver": {
+      "healthy": false,
+      "installed": true,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "windows",
+    "problem": null,
+    "progress": {
+      "last_step": ""
+    },
+    "session": {
+      "detail": "interactive Windows session 1",
+      "kind": "windows_interactive"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "windows/auto/desktop/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "auto",
+    "driver": {
+      "healthy": false,
+      "installed": true,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "windows",
+    "problem": null,
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "interactive Windows session 1",
+      "kind": "windows_interactive"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "windows/auto/none/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "auto",
+    "driver": {
+      "healthy": false,
+      "installed": true,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "windows",
+    "problem": {
+      "code": "no_desktop_session",
+      "message": "Kiro Crew is running in Windows Session 0, which has no desktop; start it from a signed-in desktop session (not as a service or over SSH)",
+      "recoverable": true
+    },
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "Windows Session 0 (a service or a remote shell)",
+      "kind": "session0"
+    },
+    "state": "temporarily_unavailable",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "Kiro Crew is running in Windows Session 0, which has no desktop; start it from a signed-in desktop session (not as a service or over SSH)"
+  },
+  "windows/native/desktop/clean": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "native",
+    "driver": {
+      "healthy": false,
+      "installed": true,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "windows",
+    "problem": null,
+    "progress": {
+      "last_step": ""
+    },
+    "session": {
+      "detail": "interactive Windows session 1",
+      "kind": "windows_interactive"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "windows/native/desktop/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "native",
+    "driver": {
+      "healthy": false,
+      "installed": true,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "windows",
+    "problem": null,
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "interactive Windows session 1",
+      "kind": "windows_interactive"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "windows/native/none/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "native",
+    "driver": {
+      "healthy": false,
+      "installed": true,
+      "kind": "native",
+      "version": ""
+    },
+    "limitations": [],
+    "platform": "windows",
+    "problem": {
+      "code": "no_desktop_session",
+      "message": "Kiro Crew is running in Windows Session 0, which has no desktop; start it from a signed-in desktop session (not as a service or over SSH)",
+      "recoverable": true
+    },
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "Windows Session 0 (a service or a remote shell)",
+      "kind": "session0"
+    },
+    "state": "temporarily_unavailable",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "Kiro Crew is running in Windows Session 0, which has no desktop; start it from a signed-in desktop session (not as a service or over SSH)"
+  },
+  "windows/upstream/desktop/clean": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": true,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "upstream",
+    "driver": {
+      "healthy": false,
+      "installed": false,
+      "kind": "upstream",
+      "version": "0.47.8"
+    },
+    "limitations": [
+      "background clicks on some surfaces (browsers, GTK, WPF text) are refused; the model must address the control by element instead"
+    ],
+    "platform": "windows",
+    "problem": null,
+    "progress": {
+      "last_step": ""
+    },
+    "session": {
+      "detail": "interactive Windows session 1",
+      "kind": "windows_interactive"
+    },
+    "state": "not_configured",
+    "steps": [
+      {
+        "id": "install",
+        "status": "current"
+      },
+      {
+        "id": "session",
+        "status": "pending"
+      },
+      {
+        "id": "verify",
+        "status": "pending"
+      },
+      {
+        "id": "ready",
+        "status": "pending"
+      }
+    ],
+    "user_action": "Install the open-source driver (downloaded from its official release)."
+  },
+  "windows/upstream/desktop/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": true,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "choice": "upstream",
+    "driver": {
+      "healthy": true,
+      "installed": true,
+      "kind": "upstream",
+      "version": "0.47.8"
+    },
+    "limitations": [
+      "background clicks on some surfaces (browsers, GTK, WPF text) are refused; the model must address the control by element instead"
+    ],
+    "platform": "windows",
+    "problem": null,
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "interactive Windows session 1",
+      "kind": "windows_interactive"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "install",
+        "status": "done"
+      },
+      {
+        "id": "session",
+        "status": "done"
+      },
+      {
+        "id": "verify",
+        "status": "done"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "windows/upstream/none/installed": {
+    "blocked": "",
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "choice": "upstream",
+    "driver": {
+      "healthy": true,
+      "installed": true,
+      "kind": "upstream",
+      "version": "0.47.8"
+    },
+    "limitations": [],
+    "platform": "windows",
+    "problem": {
+      "code": "no_desktop_session",
+      "message": "Kiro Crew is running in Windows Session 0, which has no desktop; start it from a signed-in desktop session (not as a service or over SSH)",
+      "recoverable": true
+    },
+    "progress": {
+      "last_step": "verify"
+    },
+    "session": {
+      "detail": "Windows Session 0 (a service or a remote shell)",
+      "kind": "session0"
+    },
+    "state": "temporarily_unavailable",
+    "steps": [
+      {
+        "id": "install",
+        "status": "done"
+      },
+      {
+        "id": "session",
+        "status": "failed"
+      },
+      {
+        "id": "verify",
+        "status": "pending"
+      },
+      {
+        "id": "ready",
+        "status": "pending"
+      }
+    ],
+    "user_action": "Kiro Crew is running in Windows Session 0, which has no desktop; start it from a signed-in desktop session (not as a service or over SSH)"
+  }
+}

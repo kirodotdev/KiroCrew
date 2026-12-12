@@ -38,12 +38,11 @@ from computer_use_x11_fake import DEFAULT_XRES_OPCODE, FakeDisplay, FakeXServer,
 
 from kiro_crew.computer_use import atspi_tree as at
 from kiro_crew.computer_use import backend as backend_mod
-from kiro_crew.computer_use import enable_state
+from kiro_crew.computer_use import enable_state, launch_linux
 from kiro_crew.computer_use import linux_driver as ld
 from kiro_crew.computer_use import linux_session as ls
 from kiro_crew.computer_use import x11_capture, x11_input, x11_windows
 from kiro_crew.computer_use import x11_wire as xw
-from kiro_crew.computer_use.driver_runtime import linux_apps
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.linux_session import X11Session
 from kiro_crew.computer_use.types import (
@@ -332,7 +331,7 @@ class Desk:
 
 @pytest.fixture(autouse=True)
 def _no_flatpak(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
-    _floor_monkeypatch.setattr(linux_apps, "flatpak_app_id", lambda pid, **_kw: "")
+    _floor_monkeypatch.setattr(launch_linux, "flatpak_app_id", lambda pid, **_kw: "")
 
 
 @pytest.fixture
@@ -488,8 +487,8 @@ def launcher(monkeypatch: pytest.MonkeyPatch, desk: Desk) -> list[tuple[str, dic
         spawned.append((target, env))
         add_calc(desk.display)
 
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (TARGET, "Calculator"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", spawn)
+    monkeypatch.setattr(launch_linux, "resolve_target", lambda query: (TARGET, "Calculator"))
+    monkeypatch.setattr(launch_linux, "spawn_detached", spawn)
     return spawned
 
 
@@ -506,8 +505,8 @@ def test_launch_finds_the_launched_program_and_not_a_window_that_copies_its_name
         spawned.append((target, env))
         add_calc(desk.display)
 
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (TARGET, "Calculator"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", spawn)
+    monkeypatch.setattr(launch_linux, "resolve_target", lambda query: (TARGET, "Calculator"))
+    monkeypatch.setattr(launch_linux, "spawn_detached", spawn)
     result = desk.backend.launch_app(
         "calculator", refuse_launched=lambda app: judged.append(app) or None
     )
@@ -517,7 +516,7 @@ def test_launch_finds_the_launched_program_and_not_a_window_that_copies_its_name
     assert [a.pid for a in judged] == [CALC_PID]
     ((target, env),) = spawned
     assert target == TARGET
-    assert env["PATH"] == linux_apps.SYSTEM_PATH
+    assert env["PATH"] == launch_linux.SYSTEM_PATH
     assert env["DISPLAY"] == DISPLAY
     assert "GATEWAY_TOKEN" not in env
     assert len(desk.servers) == 1
@@ -547,8 +546,8 @@ def test_launch_never_takes_a_copied_program_for_the_launched_one(
         spawned.append(target)
         add_calc(desk.display)
 
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (TARGET, "Calculator"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", spawn)
+    monkeypatch.setattr(launch_linux, "resolve_target", lambda query: (TARGET, "Calculator"))
+    monkeypatch.setattr(launch_linux, "spawn_detached", spawn)
     result = desk.backend.launch_app("calculator")
     assert result.ok, result.text
     assert result.app is not None
@@ -580,8 +579,8 @@ def test_launch_waits_for_the_new_window_to_publish_its_tree(
             root.children = [FRAME]
 
     desk.backend._sleep = sleep
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (TARGET, "Calculator"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", lambda t, e: add_calc(desk.display))
+    monkeypatch.setattr(launch_linux, "resolve_target", lambda query: (TARGET, "Calculator"))
+    monkeypatch.setattr(launch_linux, "spawn_detached", lambda t, e: add_calc(desk.display))
     result = desk.backend.launch_app("calculator")
     assert result.ok, result.text
     assert polls == [ld.LAUNCH_TREE_POLL_SECS] * 3
@@ -593,8 +592,8 @@ def test_launch_of_an_app_with_no_tree_waits_a_bounded_time_and_still_succeeds(
 ) -> None:
     desk = make_desk(tmp_path, request, calc=False)
     desk.bus.node(BUS, at.ROOT_PATH).children = []
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (TARGET, "Calculator"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", lambda t, e: add_calc(desk.display))
+    monkeypatch.setattr(launch_linux, "resolve_target", lambda query: (TARGET, "Calculator"))
+    monkeypatch.setattr(launch_linux, "spawn_detached", lambda t, e: add_calc(desk.display))
     started = desk.clock.monotonic()
     result = desk.backend.launch_app("calculator")
     assert result.ok, result.text
@@ -614,8 +613,8 @@ def test_a_launched_app_keeps_the_session_gtk_renderer(
         envs.append(env)
         add_calc(desk.display)
 
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (TARGET, "Calculator"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", spawn)
+    monkeypatch.setattr(launch_linux, "resolve_target", lambda query: (TARGET, "Calculator"))
+    monkeypatch.setattr(launch_linux, "spawn_detached", spawn)
     result = desk.backend.launch_app("calculator")
     assert result.ok, result.text
     assert [env.get("GSK_RENDERER") for env in envs] == ["cairo"]
@@ -625,8 +624,8 @@ def test_launch_returns_the_launched_window_refusal(
     tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     desk = make_desk(tmp_path, request, calc=False)
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (TARGET, "Calculator"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", lambda t, e: add_calc(desk.display))
+    monkeypatch.setattr(launch_linux, "resolve_target", lambda query: (TARGET, "Calculator"))
+    monkeypatch.setattr(launch_linux, "spawn_detached", lambda t, e: add_calc(desk.display))
     result = desk.backend.launch_app("calculator", refuse_launched=lambda app: "denied title")
     assert (result.ok, result.text) == (False, "denied title")
 
@@ -647,8 +646,8 @@ def test_launch_checks_the_resolved_identity_before_spawning(
 ) -> None:
     desk = make_desk(tmp_path, request, calc=False)
     spawned: list[str] = []
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (TARGET, "Calculator"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", lambda t, e: spawned.append(t))
+    monkeypatch.setattr(launch_linux, "resolve_target", lambda query: (TARGET, "Calculator"))
+    monkeypatch.setattr(launch_linux, "spawn_detached", lambda t, e: spawned.append(t))
     keys: list[str] = []
 
     def permit(who: Any) -> str:
@@ -667,7 +666,7 @@ def test_launch_of_something_not_installed_says_so(
     def resolve(query: str) -> Any:
         raise NoSuchLaunchTarget("")
 
-    monkeypatch.setattr(linux_apps, "resolve_target", resolve)
+    monkeypatch.setattr(launch_linux, "resolve_target", resolve)
     result = desk.backend.launch_app("gimp")
     assert not result.ok
     assert "gimp" in result.text
