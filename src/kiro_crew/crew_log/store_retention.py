@@ -38,7 +38,6 @@ from kiro_crew.crew_log.store_segment_reads import (
     _scan_tail,
     _Tail,
 )
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.jsonl_util import UnreadableRecord, strict_raw_records
 from kiro_crew.session_ledger import _store_name, is_link
 
@@ -643,6 +642,10 @@ class SpawnWindow:
     def add(self, entry: Entry) -> None:
         if not self.limit:
             return
+        # Imported here, not at module level: the store facade serves every name an
+        # owner binds, and the switch is not one of its names.
+        from kiro_crew.edition_locks import runtime_fabric_on
+
         if not runtime_fabric_on():
             # Off, main's read: the newest *limit* spawns of every child, whatever
             # *parented* says; an eviction is ``cut`` when its child is not in it.
