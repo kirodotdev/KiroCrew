@@ -33,7 +33,11 @@ from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import http_listener, http_session, transport
 from kiro_crew.testing.wait import async_wait_until, finished
 
-pytestmark = pytest.mark.skipif(not http_listener.SUPPORTED, reason="the front is Linux/macOS only")
+pytestmark = [
+    pytest.mark.skipif(not http_listener.SUPPORTED, reason="the front is Linux/macOS only"),
+    # gatewayd answers an ``http_grant`` frame only with the Runtime Fabric on.
+    pytest.mark.usefixtures("runtime_fabric_on"),
+]
 
 _FAKE_SERVER = Path(__file__).with_name("fake_pool_mcp_server.py")
 #: The gate's hold for an ``initialize`` that never comes, scaled down from 30 s.
