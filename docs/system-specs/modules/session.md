@@ -2287,8 +2287,11 @@ against sweep completeness, and are torn down at `close_all`.
   WAIT, because every route to a compaction reaches it — the channel entry
   points and the task runner's context-overflow compaction through
   `provider.compact()`, the dashboard `/compact` as a chat turn, the
-  autocompact through `stream_command("/compact")`. Every route passes the same
-  budget, resolved in one place: each caller holds the session manager and
+  autocompact through `stream_command("/compact")`. The coordinator's claude
+  arm calls `provider.compact()` without the wait, so it consumes the verdict
+  that call captured instead: a `Compacting failed` is a failure there too, and
+  a turn that reports no status is settled as a success. Every route passes
+  the same budget, resolved in one place: each caller holds the session manager and
   reads `SessionManager.compact_wait_budget_secs()`, which resolves
   `session.compact_wait_secs` from the manager's config (re-adopted on every
   live change, so a standalone `kirocrew run`, which arms no live-config
