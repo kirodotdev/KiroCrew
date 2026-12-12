@@ -197,7 +197,10 @@ def record_manifest(prefix: Path, unpacked: dict[str, str], replaced_tops: set[s
     merged.update(unpacked)
     tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     tmp.write_text(json.dumps({"files": merged}, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, path)
+    # Local import: this module loads at start-up, the writer only on a promote.
+    from kiro_crew.atomic_write import replace_with_retry
+
+    replace_with_retry(tmp, path)
 
 
 def tampered_files(prefix: Path) -> list[str]:
