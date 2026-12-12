@@ -2303,7 +2303,8 @@ can hold a markdown link, so the frame ends at the `]` that balances its own `[`
 or at the first `]` when the summary's brackets never balance
 (`messaging/steer_ack.py`). The stream filter, `strip_steering_markers`, the
 Discord and Telegram renderers and the sidebar preview all take the frame's end
-from there. The stream filter holds a frame whose first `]` has arrived but whose
+from there. The dashboard's `extractSteeringAcks` (`app-sdk/protocol/steering.ts`)
+reads the same grammar: a `steer-<hex>` id in any case, then `]` at once, or blanks and a `:`. The stream filter holds a frame whose first `]` has arrived but whose
 balancing one has not, and ends it at that first `]` at flush or past
 `_MAX_STEER_MARKER_CHARS`. Every reader of the stream filter flushes it: `TurnDriver`
 at the turn's end, and the native Slack turn (`_AnswerStream.release_quoted_hold`) at
@@ -2952,7 +2953,7 @@ stopped and the queue is kept, and the caller is told so. The same caller's repe
 within `STOP_DECLINED_ESCALATION_SECS` (60 s) forces a hard stop, which still drops
 only that caller's queued messages and keeps other principals'. The decline marker is
 keyed by caller and session, and a decline warning that was not delivered arms
-nothing.
+nothing, nor does one whose send ends after its compaction ended.
 A message that still waits in Shared Crew fair admission (`turn_gate.run_channel_turn`)
 holds no session, so the Stop finds nothing running and answers that. The Stop ends
 that message's work at once instead (`turn_gate.cancel_waiting_channel_turns`, awaited

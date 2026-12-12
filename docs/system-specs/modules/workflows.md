@@ -175,7 +175,8 @@ Semantics, from `runner._RunContext.agent`:
   makes a post-mortem impossible: `"agent returned no result"`, `"no schema-valid
   result after bounded re-asks"`, and an exception rendered by
   `describe_agent_error` (type + message, redacted then truncated to
-  `MAX_AGENT_ERROR_CHARS` = 500, no traceback).
+  `MAX_AGENT_ERROR_CHARS` = 500, no traceback; a message that cannot be printed
+  reads `<unprintable>`).
 
 `label`, `phase`, `schema`, `model`, `agent`, `effort`, `cwd`, `session` and
 `nudge` are all passed to the injected `agent_fn` in one `opts` dict, and `backend`
@@ -518,7 +519,11 @@ untouched. On top of those verbs the port adds only:
   run with `replay_before > 0` (`rerun@N` with N > 0, or a restart that replays
   finished calls), `open_session` and `send_to_session` raise a `RuntimeError`
   naming the verb ("refused on a rerun that replays earlier calls") before any
-  port call, and the refusal is logged on the run's event stream. The run record
+  port call. The refusal is logged on the run's event stream; these lines are
+  capped per run at the failed-task lines' limit, counted apart from them, the
+  last saying further refusals are not logged. A refused call leaves after one
+  loop turn, so a script that retries it in a loop cannot hold the event loop or
+  flood the stream. The run record
   keeps no per-call proof of which sessions were opened or which messages were
   delivered, so replaying them could either send a message twice or report an
   undelivered one as sent. A fresh run, a rerun from call 0 and an edited rerun
@@ -807,6 +812,7 @@ None-guard, and `validate` rejects the inline unguarded dereference.
 | Schema re-asks | `schema.DEFAULT_SCHEMA_RETRIES` | 2 | result is `None` |
 | Tracked runs in memory | `registry.DEFAULT_MAX_RUNS` | 200 | oldest **terminal** run evicted; a running run is never evicted |
 | Persisted agent-error text | `runner.MAX_AGENT_ERROR_CHARS` | 500 | truncated after redaction |
+| Persisted run-error text | `runner.MAX_RUN_ERROR_CHARS` | 2000 | the script's or the author's exception, redacted then cut; a repr that raises is stored as `<Type>(<unprintable>)` |
 
 `clamp_run_timeout(value, default=...)` is the one door to the wall-clock ceiling.
 `None`, non-numeric, and non-positive input fall back to the default, so a bad or

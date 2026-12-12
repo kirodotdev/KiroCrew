@@ -591,6 +591,45 @@ its own app's.
 Level 84 adds the ``chat.turn.completed`` WebSocket frame: ``{slot, turn, result}``, once
 for each turn that started, after the turn's reply is in the chat, to an app that sees
 that chat's ``chat_done``.
+Level 85 makes the dashboard's ``deriveFollowUpOptions(...).followUpNotes`` offer exactly
+the note chip ``note_offer_is_current`` takes, so an app that draws its own chip bar from it
+is not refused with ``option_action_stale``; the backend gains nothing at that level.
+
+Level 86 adds the page's ``useClaimChatLinks``: the routed page on screen takes a hover
+card's ``/chat?sid=<key>`` link as a session key and shows that chat itself; the backend
+gains nothing at that level.
+
+Level 87 adds one backend SDK name, not gated: ``spawn_python(script, args, *, sha256, env,
+profile, stdin, stdout, stderr, cwd, start_new_session)``, for a backend that drives a long
+run with a Python program of its own. It starts this process's own interpreter in isolated
+mode (``sys.executable -I``) through a fixed bootstrap that reads ``script`` once and runs
+those bytes only when their SHA-256 is ``sha256``, with ``args`` as the rest of
+``sys.argv``, under the ``tool`` or ``build`` resource-limit profile, and returns the
+``asyncio`` process, which ``kill_and_reap(proc, tree=True)`` takes as it takes a
+``spawn_limited`` child. A file whose bytes changed exits with status 1 and none of it
+runs. The environment is ``env``, or ``minimal_env()`` when it is ``None``. The child runs
+at the calling process's own confinement: in a spawned app backend that is the backend's,
+in any other process that process's own, and no Kiro Crew module calls it. It adds no
+reach: the ceiling is never above the caller's own, and the child runs only code the
+caller could already run in its own process.
+
+Level 89 adds two backend SDK names, not gated: ``write_tier_home_paths()``, the gateway's
+write-only tier as ``$HOME``-relative rows, read from ``security.write_protected_home_paths``
+at each call (its own rows, kiro-cli's permission-rule leaves while
+``mcp.protect_kiro_permission_rules`` is on, and the rows of every installed app's
+``agentReadOnlyDirs``, of a declaration that does not read cleanly, and of each manifest and
+retained record that holds an ``agentReadOnlyDirs`` or ``credentialMasks`` fence); and
+``harness_permission_leaves()``, each harness's own permission files on that tier
+(``native_allow_stores.home_leaves``) and kiro-cli's permission-rule leaves, listed whether
+or not the rule-leaf fence is on. ``write_tier_home_paths()`` blocks on the reads the write
+gate makes for the same answer (the owner's config and each installed manifest and record).
+Each answers a new tuple, and neither writes anything. An app that runs code it does not
+trust in a sandboxed child reads both to hide the folders of the first from the child,
+leaving out the second, whose folders are whole harness config directories. It adds no
+reach: every row is a path the agent's file-edit gate already refuses and the security
+posture page lists for the owner, every row under the data home is a file the app's backend
+can already read there, and the only SDK input a path list can feed is
+``extra_hidden_dirs``, which only hides more.
 """
 
-APP_SDK_LEVEL = 84
+APP_SDK_LEVEL = 89

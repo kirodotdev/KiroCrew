@@ -1357,7 +1357,7 @@ class WorkflowService:
             elif source_format == SOURCE_FORMAT_TASK_PLAN:
                 try:
                     decompose_yaml(source)
-                except (ImportError, ValueError, KeyError) as exc:
+                except (ImportError, ValueError, KeyError, RecursionError) as exc:
                     errors = [str(exc)]
             else:
                 errors = [f"unsupported workflow source format: {source_format}"]
@@ -1454,7 +1454,7 @@ class WorkflowService:
         elif handle.source_format == SOURCE_FORMAT_TASK_PLAN:
             try:
                 decompose_yaml(source)
-            except (ImportError, ValueError, KeyError) as exc:
+            except (ImportError, ValueError, KeyError, RecursionError) as exc:
                 return {"ok": False, "error": str(exc), "errors": [str(exc)]}
             derived_from = (
                 {
@@ -1515,7 +1515,7 @@ class WorkflowService:
                 try:
                     decompose_yaml(source)
                     errors = []
-                except (ImportError, ValueError, KeyError) as exc:
+                except (ImportError, ValueError, KeyError, RecursionError) as exc:
                     errors = [str(exc)]
             else:
                 errors = [f"unsupported workflow source format: {source_format}"]

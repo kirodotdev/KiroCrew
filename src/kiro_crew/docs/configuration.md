@@ -746,9 +746,12 @@ still present, so there is nothing you have to remove by hand.
 ### Voice replies
 
 Spoken replies live in the `voice_reply` block of `config.json`: `enabled`,
-`auto_speak`, `provider` (`system`, the default host speech engine, or `polly`),
-`voice_id`, `engine`, `rate`, `pitch`, `aws_profile`, `region`, `system_voice` and
-`language_code`. `language_code` is a language tag such as `en-US` for spoken
+`auto_speak`, `auto_speak_after_dictation`, `provider` (`system`, the default host
+speech engine, or `polly`), `voice_id`, `engine`, `rate`, `pitch`, `aws_profile`,
+`region`, `system_voice` and `language_code`. `auto_speak_after_dictation` (off by
+default) makes the dashboard's auto-speak read aloud only a reply to a message you
+dictated; replies to typed messages stay silent, and Read aloud still works.
+`language_code` is a language tag such as `en-US` for spoken
 replies; empty, the default, lets each provider use its own default language, and
 the built-in providers speak the language of the selected voice.
 The `piper` provider was removed; a saved `piper` value speaks with `system` and

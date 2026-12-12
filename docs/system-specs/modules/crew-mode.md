@@ -1618,7 +1618,11 @@ a `PUT` that never landed (for example `stale_revision`, because another tab edi
 the preview) counts as nothing applied and leaves no Undo, and a successful `PUT` binds the
 inverse to the revision that `PUT` returned. If the post-apply read is at a different
 revision than the `PUT` returned, another tab wrote after this card and there is no Undo
-(`changed_since_apply`). A `schedule.create` card's Undo deletes the schedule it made as a
+(`changed_since_apply`). The reads inside one step (the card's check and the preview,
+or the `PUT` and the post-apply read) share one walk of the skill catalog
+(`handlers/agent_capabilities.one_catalog_walk`, opened by the card hook for each step).
+Each read still reads the Bot's file, and the next step, each Undo step and every
+other request walk the catalog again. A `schedule.create` card's Undo deletes the schedule it made as a
 compare-and-delete under the cron store lock (see
 [Cron Service](learn-cron-dashboard.md#cron-service-cronpy)): the live job is re-fingerprinted
 and removed only while it still matches what the card left, so an edit another tab lands
@@ -5460,7 +5464,14 @@ parts:
   session reports to the Bot's thread as one of its workers
   (`mate_thread_wakes.note_cron_result`), recognised only on attested state:
   the job's own `cron:` key, a capture naming `job.member_id`, a turn on that
-  Bot's worker (`test_cron_crewmate_report.py`). Its report carries the
+  Bot's worker (`test_cron_crewmate_report.py`). A run that ends quietly, as a
+  worker's quiet turn does, reports nothing and leaves a pending report as it
+  was: its turn completed `nothing_to_do` (named by the call's identity through
+  `person_only_directive_refuser`'s `completed` set) and wrote no reply, with no
+  early stop, refused directive or refused or unresolved call for its result to
+  name (`cron_verdict._cron_quiet_end`, both the single-agent and the sequence
+  site, the sequence on its last agent's turn; `test_cron_quiet_end_report.py`).
+  Every other leg of the run's delivery is unchanged. Its report carries the
   worker report's unusable-server line, read from the cron session's own MCP
   report at delivery (`mate_thread_wakes.provider_mcp_payload`).
   The job is one worker whatever its session keys: a stateless job's runs

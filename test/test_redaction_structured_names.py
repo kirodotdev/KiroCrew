@@ -129,7 +129,9 @@ def test_a_yaml_value_and_a_code_name() -> None:
         assert redact(text)[0] == text
 
 
-@pytest.mark.parametrize("lead", ["q ", "line\nq ", "'", '"', "[", "{", "x,", "q export "])
+@pytest.mark.parametrize(
+    "lead", ["q ", "line\nq ", "'", '"', "[", "{", "x,", "q export ", "WARNING:root:"]
+)
 def test_an_assignment_after_a_word_or_an_opener_is_masked(lead: str) -> None:
     # The same pair the line-start reader masks, later on a line.
     value = "FAKEfake0000TESTtest1111"
@@ -149,6 +151,23 @@ def test_an_assignment_inside_closed_brackets_is_masked(lead: str, close: str) -
     assert redact(f"{lead}password={value}{close}")[0] == f"{lead}password={TAG}{close}"
     # A call or an index there is still code.
     for text in (f"{lead}password=getpass(){close}", f"{lead}password=x[0]{close}"):
+        assert redact(text)[0] == text
+
+
+def test_after_a_colon_only_an_unquoted_value_is_read_up_to_a_colon() -> None:
+    value = "FAKEfake0000TESTtest1111"
+    assert redact(f"WARNING:root:password={value}:x")[0] == f"WARNING:root:password={TAG}:x"
+    # A ``sed`` body with ``:`` as its delimiter, a quoted binding, a Ruby hash key, a regex
+    # group and a search for the log lines stay.
+    for text in (
+        "sed -i 's:password=.*:password=REDACTED:' app.conf",
+        'sed -E \'s:api_key="[A-Za-z0-9]+":api_key="REDACTED":\' cfg',
+        '<GoogleMap :api-key="apiKey" />',
+        "User.new(:login=>login, :password=>password)",
+        r"re.compile(r'(?:password=|token=)(\S+)')",
+        "(?i:password=.*?|pwd=.*?)",
+        "grep -E 'WARNING:root:password=|WARNING:root:api_key=' app.log",
+    ):
         assert redact(text)[0] == text
 
 

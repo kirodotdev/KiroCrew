@@ -745,8 +745,10 @@ def is_denied(
     ── Two tiers ──
     * Regex tier (``denied_regexes``): the effective enabled built-in rule
       regexes plus user-added regexes (output of ``compute_effective_denied``),
-      matched via ``re.search`` (``re.IGNORECASE``).  When ``None``, FAILS
-      CLOSED to all built-ins enabled.
+      matched via ``re.search`` (``re.IGNORECASE``).  When ``None``, every
+      default catalog row is judged (``catalog_effective_denied``): the catalog's
+      own reading, not a gate's. A gate passes its resolved set, in which a
+      built-in row is off until the owner turns it on.
     * Glob tier (``extra_patterns``): legacy ``auto_deny_tools`` + companion
       overlay globs, matched via ``fnmatch`` exactly as before.
 
@@ -803,7 +805,7 @@ def is_denied(
         extra_patterns: Optional fnmatch glob patterns (glob tier — legacy
             ``auto_deny_tools`` + companion overlay).
         denied_regexes: The effective enabled rule regexes (regex tier).  When
-            ``None``, fails closed to all built-in rules enabled.
+            ``None``, every default catalog row is judged.
         reason_notes: Optional ``{pattern: operator note}`` map.  When the pattern
             that matched has a note, the note is appended to the refusal on its
             OWN line.  Presentation only — it never affects whether something is
@@ -873,7 +875,7 @@ def is_denied(
         _emit_deny_event(tool_name, _DEPTH_REFUSAL, lower)
         return _reason(_DEPTH_REFUSAL, _DEPTH_NOTE)
     if denied_regexes is None:
-        denied_regexes = _rules.default_effective_denied()
+        denied_regexes = _rules.catalog_effective_denied()
     # Which entries are shipped-only, as the resolver recorded it. A list that
     # did not come from ``compute_effective_denied`` carries none and narrows none.
     shipped: frozenset[str] = getattr(denied_regexes, "shipped", frozenset())

@@ -220,6 +220,12 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   reaching a non-owner, a card turn or a sub-agent, or skipping hooks, the transport
   floor or the audit, is still a defect. Rule: `yolo-and-trust-stay-unbound` in
   `AUTOSDE.yaml`.
+- **Built-in deny rules stay opt-in.** Built-in and edition denied-command rules
+  ship off; the owner turns each on (`enabled_ids`). Only the floors with no
+  toggle, governance pins and the owner's own rules apply with nothing turned on.
+  Never make a built-in row enforced by default without a new decision entry that
+  supersedes [2026-12-09](docs/decisions/2026-12-09-built-in-denied-command-rules-ship-off-and-owners-turn-them-on.md).
+  Rule: `built-in-deny-rules-stay-opt-in` in `AUTOSDE.yaml`.
 
 ## Never hardcode a model id
 

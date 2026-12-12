@@ -2309,7 +2309,11 @@ What the pool promises:
   `os._exit`.
 * **Per-thread native state is bounded too.** On Windows each worker keeps its own COM
   apartment and `IUIAutomation` client (`windows_ffi_com`), so the pool size caps how
-  many exist.
+  many exist. A backend swap releases every client from its own thread, so a call
+  uses its client through `held_automation()`, which takes a reference of its own
+  under the lock the swap claims the clients with: the swap drops only the cache's
+  reference, and a running snapshot walk or hit test keeps a live client until it
+  returns.
 
 Pinned by `test/test_computer_use_dispatch_pool.py`: both call sites run on the pool,
 teardown still gets a `subprocess_executor()` worker while every dispatch worker is

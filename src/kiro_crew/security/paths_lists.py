@@ -1253,8 +1253,9 @@ _WRITE_PROTECTED_HOME_PATHS += [
     # forger reads the same spec it does.
     #
     # ``alias_record._write`` opens the path directly via ``atomic_write`` and does not route
-    # through this gate, so both record writes still work; only the agent's own file-edit
-    # tool is refused.
+    # through this gate, so both record writes still work; the agent's own file-edit tool is
+    # refused here, and a sandboxed shell meets the read-only seal
+    # (``sandbox._CREW_READONLY_LEAVES``).
     f"{prefix}/connections-tool-aliases.json"
     for prefix in _CREW_HOME_PREFIXES
 ]

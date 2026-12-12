@@ -562,6 +562,9 @@ def test_a_unit_whose_header_cannot_be_proved_does_not_hold_the_others_back(stra
 
     a1, a2 = _chat_reset_once(f"stray-{stray}")
     root = lg.crew_log_root(lg.KIND_SESSION)
+    # The eager folder writes a2's slot savepoints through a tmp file and a rename, so a
+    # copy taken while it folds can list a tmp file that is gone by the time it is read.
+    _settle_eager()
     shutil.copytree(root / _store_name(a2), root / "stray-copy-of-a2")
     if stray == "not-json":
         segment = root / "stray-copy-of-a2" / "log.jsonl"

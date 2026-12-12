@@ -4804,7 +4804,10 @@
         "auto_approve_kept_timed_body": "{{productName}} は停止されずに再起動したため、自動承認は残り時間（{{minutes}} 分）のまま引き続きオンです。",
         "auto_approve_dropped_title": "再起動で自動承認がオフになりました",
         "auto_approve_dropped_hours_body": "自動承認（YOLO）はオフです：{{source}} からの許可は、{{productName}} の再起動時に残り {{hours}} 時間でした。許可はメモリーにしか保存されないため、再起動で終了します。引き続き使う場合は、もう一度オンにしてください。",
-        "auto_approve_dropped_minutes_body": "自動承認（YOLO）はオフです：{{source}} からの許可は、{{productName}} の再起動時に残り {{minutes}} 分でした。許可はメモリーにしか保存されないため、再起動で終了します。引き続き使う場合は、もう一度オンにしてください。"
+        "auto_approve_dropped_minutes_body": "自動承認（YOLO）はオフです：{{source}} からの許可は、{{productName}} の再起動時に残り {{minutes}} 分でした。許可はメモリーにしか保存されないため、再起動で終了します。引き続き使う場合は、もう一度オンにしてください。",
+        "auto_approve_expired_unattended_title": "無人実行中に自動承認の期限が切れました",
+        "auto_approve_expired_unattended_body": "再開するには自動承認をもう一度オンにしてください。モニターループが {{loops}} 件まだ実行中で、自動承認に頼っていたサイクルはツールの承認を待っています。個別に信頼を許可されたセッションには影響しません。夜通しの実行には、設定で agent.yolo_duration を until_shutdown にしてください。",
+        "auto_approve_expired_unattended_policy_body": "想定外だと思われる場合は、管理者に連絡してください。組織のポリシーにより自動承認はオフのままです。モニターループが {{loops}} 件まだ実行中で、自動承認に頼っていたサイクルはツールの承認を待っています。個別に信頼を許可されたセッションには影響しません。"
       },
       "notificationBanner": {
         "dismiss_notification": "通知を閉じる",
@@ -8395,7 +8398,9 @@
       "unknown": "不明"
     },
     "frameLinkBridge": {
-      "openHost": "{{host}} を開く"
+      "openHost": "{{host}} を開く",
+      "openChat": "チャットを開く",
+      "openPage": "ページを開く"
     },
     "useArtifactFolders": {
       "move_refused": "アーティファクトを移動できませんでした。"
@@ -8478,6 +8483,7 @@
     "chatSteering": {
       "heading": "このチャットのステアリング",
       "intro": "ステアリングファイルはエージェントが従うルールです。このチャットに渡されると {{productName}} が想定しているものを示します。",
+      "no_project": "プロジェクトのステアリングは読み込まれていません。このチャットにはプロジェクトがありません。",
       "empty": "このチャットに適用されるステアリングファイルはありません。",
       "source_global": "グローバル",
       "source_project": "プロジェクト",
@@ -11867,7 +11873,7 @@
       "folders_to_delete": "削除するフォルダー",
       "close_and_delete": "閉じて削除",
       "closing_and_deleting": "閉じて削除しています…",
-      "some_sessions_stayed_open": "一部のセッションは開いたままのため、そのフォルダーは保持されました。",
+      "some_sessions_stayed_open": "{{names}} をもう一度閉じてみてください。",
       "worker_count_failed": "一緒に閉じられる Worker の数を読み取れませんでした。",
       "worker_count_changed": "閉じられる Worker の数が変わりました。一覧を確認してから、もう一度「閉じる」を押してください。",
       "close_sessions_in_title": "{{name}} のセッションを閉じる",
@@ -11876,14 +11882,14 @@
       "close_all_sessions": "すべてのセッションを閉じる",
       "close_all_sessions_in_title": "{{name}} のすべてのセッションを閉じる",
       "close_all_sessions_explainer": "このフォルダーとそのサブフォルダーで開いているセッションをすべて閉じます。各セッションは「以前のセッション」に移動し、再び開けます。フォルダーは削除されません。",
-      "some_sessions_stayed_open_close_all": "一部のセッションが開いたままです。",
+      "some_sessions_stayed_open_close_all": "{{names}} をもう一度閉じてみてください。",
       "no_sessions_to_close": "このフォルダーに開いているセッションはありません。",
       "closing_sessions": "セッションを閉じています…",
       "root_kept_cron": "{{name}} は残ります: cron ジョブがチャットをここに保存します。",
       "root_kept_default": "{{name}} は残ります: 新しいチャットがここに保存されます。",
       "root_kept_channel": "{{name}} は残ります: チャンネルがチャットをここに保存します。",
       "root_kept_other": "{{name}} は残ります: このフォルダーか、その中のフォルダーがまだ使われています。",
-      "some_folders_stayed": "一部のフォルダーは、クリーンアップが保持する何かをまだ含んでいるため保持されました。",
+      "some_folders_stayed": "一覧を確認してから、もう一度お試しください。{{folders}} はこの画面を開いた後に変更されました。",
       "nothing_to_close_or_delete": "このフォルダーには閉じるまたは削除するものがありません。",
       "delete_empty_folders_other": "空のフォルダー {{count}} 件を削除",
       "deleting_folders": "削除中…",
@@ -17509,6 +17515,8 @@
         "distribution_error_misconfigured": "配布設定を読み取れませんでした",
         "distribution_awaiting_policy": "中央のポリシーを読み込むよう設定されていますが、まだ有効なポリシーはありません。ポリシーが適用されるまで、組織のポリシーはこのホストを制限しません。",
         "disabling_a_rule_that_overlaps_an_always_on_cont": "常時有効な制御（機密ファイル、IMDS、git-publish）と重なるルールをオフにしても、その制御はその操作をブロックし続けます。",
+        "built_in_rules_ship_off": "組み込みルールはすべて、オンにするまでオフです。常にオンの保護、組織がすべてのセッションに固定するルール、自分で追加した拒否ルールは、どちらの場合も適用されます。ガバナンスプロファイルが固定するルールは、そのプロファイルのセッションにのみ適用されます。",
+        "pinned_by_profile": "ガバナンスプロファイルが、紐づくセッションに対してこのルールを固定しています。オンにするとすべてのセッションで拒否されます。一度オンにするとオフにできません。",
         "disabling_all_built_in_denies_removes_kirocrew_s": "すべての組み込み拒否を無効にすると、破壊的なコマンドや認証情報を持ち出すコマンドに対する {{productName}} の保護が解除されます。一部のコマンドは、独立した多層防御（機密パス、IMDS、git-publish）によって引き続きブロックされる場合があります。",
         "disabling_weakens_protection": "「{{name}}」を無効にすると、破壊的なコマンドや認証情報の持ち出しに対する保護が弱まります。独立した多層防御の制御によって引き続きブロックされるコマンドもあります。",
         "documentation": "ドキュメント",
@@ -18719,7 +18727,8 @@
         "language": "言語",
         "language_for_spoken_replies": "音声で読み上げる返信の言語",
         "language_provider_default": "プロバイダーの既定",
-        "no_engine_teammate": "Crew のコンピューターには組み込みの音声エンジンがありません。別のプロバイダーを選ぶか、Crew のオーナーにインストールを依頼してください。"
+        "no_engine_teammate": "Crew のコンピューターには組み込みの音声エンジンがありません。別のプロバイダーを選ぶか、Crew のオーナーにインストールを依頼してください。",
+        "auto_speak_only_replies_to_dictated_messages": "音声入力したメッセージへの返信だけを自動で読み上げる"
       },
       "weComPanel": {
         "allow_all_bypass_note": "すべて許可がオンになっています。上記のユーザーIDリストはスキップされます。戻すときのために保持されています。",

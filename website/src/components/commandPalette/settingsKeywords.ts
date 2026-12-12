@@ -461,6 +461,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // Voice. Dictation (speech to text) rows come from sttSettings, read-aloud
   // (text to speech) rows from voicePanel; a "-2" id is the second of two
   // settings that share a label.
+  'voice.auto-speak-only-replies-to-dictated-messages': ['speak after dictation', 'read aloud after dictation', 'only speak when i dictate', 'quiet when typing', 'silent for typed messages'],
   'voice.auto-speak-responses': ['tts', 'speak', 'read aloud', 'narrate', 'text-to-speech', 'automatic speech', 'auto read', 'read replies aloud', 'speak every answer', 'turn off read aloud'],
   'voice.auto-submit-when-i-finish-speaking': ['send after speaking', 'auto send dictation', 'hands free'],
   'voice.aws-profile-amazon-polly': ['polly profile', 'polly credentials', 'text to speech aws profile'],

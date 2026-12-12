@@ -4980,7 +4980,10 @@
         "auto_approve_kept_timed_body": "O {{productName}} reiniciou sem ter sido parado, então a aprovação automática continua ativa, com o tempo que ainda restava ({{minutes}} min).",
         "auto_approve_dropped_title": "Uma reinicialização desativou a aprovação automática",
         "auto_approve_dropped_hours_body": "A aprovação automática (YOLO) está DESATIVADA: a autorização de {{source}} ainda tinha {{hours}} h quando o {{productName}} reiniciou. As autorizações ficam só na memória, então uma reinicialização as encerra. Ative-a de novo se você ainda quiser.",
-        "auto_approve_dropped_minutes_body": "A aprovação automática (YOLO) está DESATIVADA: a autorização de {{source}} ainda tinha {{minutes}} min quando o {{productName}} reiniciou. As autorizações ficam só na memória, então uma reinicialização as encerra. Ative-a de novo se você ainda quiser."
+        "auto_approve_dropped_minutes_body": "A aprovação automática (YOLO) está DESATIVADA: a autorização de {{source}} ainda tinha {{minutes}} min quando o {{productName}} reiniciou. As autorizações ficam só na memória, então uma reinicialização as encerra. Ative-a de novo se você ainda quiser.",
+        "auto_approve_expired_unattended_title": "A aprovação automática expirou durante uma execução sem supervisão",
+        "auto_approve_expired_unattended_body": "Ative a aprovação automática de novo para continuar: {{loops}} loop(s) de monitor ainda estão rodando, e qualquer ciclo que dependia da aprovação automática agora espera a aprovação de uma ferramenta. Sessões com a própria confiança concedida não são afetadas. Para execuções durante a noite, defina agent.yolo_duration como until_shutdown em Configurações.",
+        "auto_approve_expired_unattended_policy_body": "Fale com o seu administrador se você acha que isso não era esperado: uma política da organização mantém a aprovação automática desativada. {{loops}} loop(s) de monitor ainda estão rodando, e qualquer ciclo que dependia da aprovação automática agora espera a aprovação de uma ferramenta. Sessões com a própria confiança concedida não são afetadas."
       },
       "notificationBanner": {
         "dismiss_notification": "Dispensar notificação",
@@ -8727,7 +8730,9 @@
       "unknown": "Desconhecido"
     },
     "frameLinkBridge": {
-      "openHost": "Abrir {{host}}"
+      "openHost": "Abrir {{host}}",
+      "openChat": "Abrir chat",
+      "openPage": "Abrir página"
     },
     "useArtifactFolders": {
       "move_refused": "O artefato não foi movido."
@@ -8816,6 +8821,7 @@
     "chatSteering": {
       "heading": "Steering neste chat",
       "intro": "Arquivos de steering são regras que o agente segue. Isto é o que o {{productName}} espera que este chat receba.",
+      "no_project": "O steering do projeto não é carregado: este chat não tem projeto.",
       "empty": "Nenhum arquivo de steering se aplica a este chat.",
       "source_global": "Global",
       "source_project": "Projeto",
@@ -12479,7 +12485,7 @@
       "folders_to_delete": "Pastas a excluir",
       "close_and_delete": "Fechar e excluir",
       "closing_and_deleting": "Fechando e excluindo…",
-      "some_sessions_stayed_open": "Algumas sessões ficaram abertas, então suas pastas foram mantidas.",
+      "some_sessions_stayed_open": "Tente fechar {{names}} novamente.",
       "worker_count_failed": "Não foi possível ler quantos workers fecham junto.",
       "worker_count_changed": "O número de workers que fecham mudou. Confira a lista e pressione Fechar de novo.",
       "close_sessions_in_title": "Fechar sessões em {{name}}",
@@ -12488,14 +12494,14 @@
       "close_all_sessions": "Fechar todas as sessões",
       "close_all_sessions_in_title": "Fechar todas as sessões em {{name}}",
       "close_all_sessions_explainer": "Fecha todas as sessões abertas nesta pasta e nas subpastas. Cada uma vai para Sessões anteriores e pode ser reaberta. Nenhuma pasta é excluída.",
-      "some_sessions_stayed_open_close_all": "Algumas sessões continuaram abertas.",
+      "some_sessions_stayed_open_close_all": "Tente fechar {{names}} novamente.",
       "no_sessions_to_close": "Nenhuma sessão aberta nesta pasta.",
       "closing_sessions": "Fechando sessões…",
       "root_kept_cron": "{{name}} fica: um cron job guarda aqui os chats dele.",
       "root_kept_default": "{{name}} fica: os novos chats são guardados aqui.",
       "root_kept_channel": "{{name}} fica: um canal guarda aqui os chats dele.",
       "root_kept_other": "{{name}} fica: a pasta, ou uma pasta dentro dela, ainda está em uso.",
-      "some_folders_stayed": "Algumas pastas foram mantidas porque ainda contêm algo que a limpeza preserva.",
+      "some_folders_stayed": "Confira a lista e tente novamente. {{folders}} mudou depois que esta janela foi aberta.",
       "nothing_to_close_or_delete": "Nada a fechar ou excluir nesta pasta.",
       "delete_empty_folders_many": "Excluir {{count}} pastas vazias",
       "delete_empty_folders_one": "Excluir {{count}} pasta vazia",
@@ -18431,6 +18437,8 @@
         "distribution_error_misconfigured": "Não foi possível ler as configurações de distribuição",
         "distribution_awaiting_policy": "Configurado para carregar uma política central, mas nenhuma está em vigor ainda. Até uma valer, a política da sua organização não limita este host.",
         "disabling_a_rule_that_overlaps_an_always_on_cont": "Se você desativar uma regra que se sobrepõe a um controle sempre ativo (arquivos sensíveis, IMDS, git-publish), esse controle continua bloqueando essas ações.",
+        "built_in_rules_ship_off": "Cada regra integrada fica desativada até você ativá-la. As proteções sempre ativas, as regras que sua organização fixa para todas as sessões e suas próprias negações personalizadas se aplicam de qualquer forma; as regras de um perfil de governança valem só para as sessões dele.",
+        "pinned_by_profile": "Um perfil de governança fixa esta regra para as sessões vinculadas a ele. Ative-a para negá-la em todas as sessões. Depois de ativada, ela não pode ser desativada.",
         "disabling_all_built_in_denies_removes_kirocrew_s": "Desativar todas as negações integradas remove a proteção do {{productName}} contra comandos destrutivos e de exfiltração de credenciais. Alguns comandos podem continuar bloqueados por controles independentes de defesa em profundidade (caminhos sensíveis, IMDS, git-publish).",
         "disabling_weakens_protection": "Desativar \"{{name}}\" enfraquece a proteção contra comandos destrutivos e de exfiltração de credenciais. Alguns comandos podem continuar bloqueados por controles independentes de defesa em profundidade.",
         "documentation": "Documentação",
@@ -19653,7 +19661,8 @@
         "language": "Idioma",
         "language_for_spoken_replies": "Idioma das respostas faladas",
         "language_provider_default": "Padrão do provedor",
-        "no_engine_teammate": "O computador da Crew não tem um mecanismo de voz integrado. Escolha outro provedor ou peça ao dono da Crew para instalar um."
+        "no_engine_teammate": "O computador da Crew não tem um mecanismo de voz integrado. Escolha outro provedor ou peça ao dono da Crew para instalar um.",
+        "auto_speak_only_replies_to_dictated_messages": "Falar automaticamente só as respostas a mensagens ditadas"
       },
       "weComPanel": {
         "allow_all_bypass_note": "“Permitir todos” está ativado: a lista de userids acima é ignorada. Ela é mantida para quando você voltar atrás.",

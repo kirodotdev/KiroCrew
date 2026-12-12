@@ -682,8 +682,8 @@ def update_app(
     builtin-owned record becomes a registry record of *repository* at *commit*
     (``origin=registry``, ``lifecycle=gateway``) in the same transaction. It is
     refused BEFORE anything is mutated unless the record is builtin-owned and the
-    new manifest neither holds back a grant outside the families E9 carries
-    (``builtin_adoption_checks.ADOPTION_CARRIED_FAMILIES``) nor widens session control,
+    new manifest neither holds back a grant the adoption does not carry
+    (``builtin_adoption_checks.held_outside_carried``) nor widens session control,
     so an adopted app keeps its ``enabled`` flag and every approved grant.
     """
     # Imported here, not at module level: the MCP listing imports this module and
@@ -833,13 +833,13 @@ def update_app(
                 error_code="not_builtin_owned",
             )
         # Function-local, so this facade owner gains no module name (``_facade_mirror``).
-        from kiro_crew.apps.builtin_adoption_checks import ADOPTION_CARRIED_FAMILIES
+        from kiro_crew.apps.builtin_adoption_checks import held_outside_carried
 
-        # The families E9 carries held, each held to the copy by a check of its own and
-        # its approval read where it is used, so E9 and the swap agree on one tree.
-        adoption_held = _held_back_entries(approved_grants, grant_source(manifest))
-        for family in ADOPTION_CARRIED_FAMILIES:
-            adoption_held.pop(family, None)
+        # The held entries an adoption may not carry, from the one answer the adoption
+        # check reads too, so the check and the swap agree on one tree.
+        adoption_held = held_outside_carried(
+            _held_back_entries(approved_grants, grant_source(manifest))
+        )
         if widened_session_approval or any(adoption_held.values()):
             return AppResult(
                 ok=False,

@@ -4980,7 +4980,10 @@
         "auto_approve_kept_timed_body": "{{productName}} a redémarré sans être arrêté, donc l’approbation automatique est toujours active, avec le temps qu’il lui restait ({{minutes}} min).",
         "auto_approve_dropped_title": "Approbation automatique arrêtée par un redémarrage",
         "auto_approve_dropped_hours_body": "L’approbation automatique (YOLO) est DÉSACTIVÉE : l’autorisation venant de {{source}} avait encore {{hours}} h quand {{productName}} a redémarré. Les autorisations ne vivent qu’en mémoire, donc un redémarrage y met fin. Réactive-la si tu la veux toujours.",
-        "auto_approve_dropped_minutes_body": "L’approbation automatique (YOLO) est DÉSACTIVÉE : l’autorisation venant de {{source}} avait encore {{minutes}} min quand {{productName}} a redémarré. Les autorisations ne vivent qu’en mémoire, donc un redémarrage y met fin. Réactive-la si tu la veux toujours."
+        "auto_approve_dropped_minutes_body": "L’approbation automatique (YOLO) est DÉSACTIVÉE : l’autorisation venant de {{source}} avait encore {{minutes}} min quand {{productName}} a redémarré. Les autorisations ne vivent qu’en mémoire, donc un redémarrage y met fin. Réactive-la si tu la veux toujours.",
+        "auto_approve_expired_unattended_title": "L’approbation automatique a expiré pendant une exécution sans surveillance",
+        "auto_approve_expired_unattended_body": "Réactive l’approbation automatique pour reprendre : {{loops}} boucle(s) de moniteur tournent encore, et tout cycle qui en dépendait attend maintenant une approbation d’outil. Les sessions qui ont reçu leur propre confiance ne sont pas concernées. Pour les exécutions de nuit, règle agent.yolo_duration sur until_shutdown dans Paramètres.",
+        "auto_approve_expired_unattended_policy_body": "Contacte ton administrateur si cela te semble inattendu : une règle de l’organisation maintient l’approbation automatique désactivée. {{loops}} boucle(s) de moniteur tournent encore, et tout cycle qui en dépendait attend maintenant une approbation d’outil. Les sessions qui ont reçu leur propre confiance ne sont pas concernées."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignorer la notification",
@@ -8727,7 +8730,9 @@
       "unknown": "Inconnu"
     },
     "frameLinkBridge": {
-      "openHost": "Ouvrir {{host}}"
+      "openHost": "Ouvrir {{host}}",
+      "openChat": "Ouvrir le chat",
+      "openPage": "Ouvrir la page"
     },
     "useArtifactFolders": {
       "move_refused": "L’artefact n’a pas pu être déplacé."
@@ -8816,6 +8821,7 @@
     "chatSteering": {
       "heading": "Steering dans ce chat",
       "intro": "Les fichiers de steering sont des règles que l'agent suit. Voici ce que {{productName}} prévoit pour ce chat.",
+      "no_project": "Le steering du projet n’est pas chargé : ce chat n’a pas de projet.",
       "empty": "Aucun fichier de steering ne s'applique à ce chat.",
       "source_global": "Global",
       "source_project": "Projet",
@@ -12479,7 +12485,7 @@
       "folders_to_delete": "Dossiers à supprimer",
       "close_and_delete": "Fermer et supprimer",
       "closing_and_deleting": "Fermeture et suppression…",
-      "some_sessions_stayed_open": "Certaines sessions sont restées ouvertes, leurs dossiers ont donc été conservés.",
+      "some_sessions_stayed_open": "Réessaie de fermer {{names}}.",
       "worker_count_failed": "Impossible de lire combien de workers se ferment avec elle.",
       "worker_count_changed": "Le nombre de workers qui se ferment a changé. Vérifie la liste, puis appuie de nouveau sur Fermer.",
       "close_sessions_in_title": "Fermer les sessions de {{name}}",
@@ -12488,14 +12494,14 @@
       "close_all_sessions": "Fermer toutes les sessions",
       "close_all_sessions_in_title": "Fermer toutes les sessions de {{name}}",
       "close_all_sessions_explainer": "Ferme toutes les sessions ouvertes de ce dossier et de ses sous-dossiers. Chacune passe dans Sessions précédentes et peut être rouverte. Aucun dossier n'est supprimé.",
-      "some_sessions_stayed_open_close_all": "Certaines sessions sont restées ouvertes.",
+      "some_sessions_stayed_open_close_all": "Réessaie de fermer {{names}}.",
       "no_sessions_to_close": "Aucune session ouverte dans ce dossier.",
       "closing_sessions": "Fermeture des sessions…",
       "root_kept_cron": "{{name}} reste : une tâche cron y range ses chats.",
       "root_kept_default": "{{name}} reste : les nouveaux chats y sont rangés.",
       "root_kept_channel": "{{name}} reste : un canal y range ses chats.",
       "root_kept_other": "{{name}} reste : ce dossier, ou un dossier qu'il contient, est encore utilisé.",
-      "some_folders_stayed": "Certains dossiers ont été conservés car ils contiennent encore quelque chose que le nettoyage conserve.",
+      "some_folders_stayed": "Vérifie la liste, puis réessaie. {{folders}} a changé depuis l’ouverture de cette fenêtre.",
       "nothing_to_close_or_delete": "Rien à fermer ni à supprimer dans ce dossier.",
       "delete_empty_folders_many": "Supprimer {{count}} dossiers vides",
       "delete_empty_folders_one": "Supprimer {{count}} dossier vide",
@@ -18431,6 +18437,8 @@
         "distribution_error_misconfigured": "Impossible de lire les paramètres de distribution",
         "distribution_awaiting_policy": "Configuré pour charger une politique centrale, mais aucune n’est encore en vigueur. Tant qu’aucune ne s’applique, la politique de ton organisation ne limite pas cet hôte.",
         "disabling_a_rule_that_overlaps_an_always_on_cont": "Si tu désactives une règle qui recoupe un contrôle toujours actif (fichiers sensibles, IMDS, git-publish), ce contrôle bloque toujours ces actions.",
+        "built_in_rules_ship_off": "Chaque règle intégrée est désactivée tant que tu ne l’actives pas. Les protections toujours actives, les règles que ton organisation impose à toutes les sessions et tes propres refus personnalisés s’appliquent dans tous les cas ; les règles d’un profil de gouvernance ne s’appliquent qu’à ses sessions.",
+        "pinned_by_profile": "Un profil de gouvernance impose cette règle aux sessions qui lui sont liées. Active-la pour la refuser dans toutes les sessions. Une fois activée, elle ne peut plus être désactivée.",
         "disabling_all_built_in_denies_removes_kirocrew_s": "Désactiver tous les refus intégrés supprime la protection de {{productName}} contre les commandes destructrices et d’exfiltration d’identifiants. Certaines commandes peuvent rester bloquées par des contrôles indépendants de défense en profondeur (chemins sensibles, IMDS, publication git).",
         "disabling_weakens_protection": "Désactiver « {{name}} » affaiblit la protection contre les commandes destructrices et celles qui exfiltrent des identifiants. Certaines commandes peuvent rester bloquées par des contrôles indépendants de défense en profondeur.",
         "documentation": "Documentation",
@@ -19653,7 +19661,8 @@
         "language": "Langue",
         "language_for_spoken_replies": "Langue des réponses vocales",
         "language_provider_default": "Valeur par défaut du fournisseur",
-        "no_engine_teammate": "L’ordinateur de la Crew n’a pas de moteur vocal intégré. Choisis un autre fournisseur ou demande au propriétaire de la Crew d’en installer un."
+        "no_engine_teammate": "L’ordinateur de la Crew n’a pas de moteur vocal intégré. Choisis un autre fournisseur ou demande au propriétaire de la Crew d’en installer un.",
+        "auto_speak_only_replies_to_dictated_messages": "Lire automatiquement uniquement les réponses aux messages dictés"
       },
       "weComPanel": {
         "allow_all_bypass_note": "L’autorisation générale est activée : la liste de userid ci-dessus est ignorée. Elle est conservée pour ton retour en arrière.",

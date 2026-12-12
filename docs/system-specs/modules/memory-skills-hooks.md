@@ -102,7 +102,9 @@ checks remain necessary before publishing a vector.
 
 `create_member_database(path, member_id=..., store_id=...)` exclusively provisions
 a new database. `open_member_database` uses SQLite `mode=rw`, validates the stored
-identity, format and required schema, and never creates or migrates a database;
+identity, format and required schema, moves a WAL file out of WAL on a network
+filesystem (see *No WAL on a network filesystem*), and never creates or migrates
+a database;
 it only adds the search path index once to a store made before it (see *V1 keeps
 its existing lineage*). `read_member_database_identity` inspects an existing
 database read-only. Missing, corrupt, mismatched and unsupported files produce
@@ -418,6 +420,26 @@ named store's index rides beside its markdown; `scripts/sync-to-remote.sh` still
 names only the root paths.
 
 The index file and its `-wal`/`-shm` sidecars are restricted to the owner once per store open: on POSIX each is opened `O_NOFOLLOW` (a planted link is refused, not followed) and `fchmod`-ed to `0600`, on Windows `restrict_to_owner` applies; the pass runs before SQLite opens them and again for what SQLite just created, and a failure is retried on the next open.
+
+**No WAL on a network filesystem.** Every store that switches into WAL through
+`sqlite_wal.enable_wal` (`memory.db` and a member's store, the session search index,
+the session vectors, the skill search index, the chat search cache, the knowledge
+library) keeps the rollback journal when the task store's `detect_network_filesystem`
+says its file is on a network mount (NFS, SMB, Amazon EFS), and moves a file already
+in WAL back to `journal_mode=DELETE` with a warning. WAL maps the `-shm` index into
+every opener's memory, and a network mount that loses a POSIX lock lets another opener
+reset that index under the mapping: the next read kills the process with SIGBUS. A
+WAL file another connection still holds is never served through WAL: the move is
+retried until the store's busy window ends, then the open fails with the lock error
+and a warning, as a held lock on the switch into WAL does, and the next open tries
+again. An undecidable mount keeps WAL, as before: unlike `tasks.db` these stores
+have no override key, so treating "unknown" as remote would leave a local disk with
+an unreadable mount table no way back. An existing member store reopens through the
+member branch of `_init_database` (`open_member_database`, `declared_store`), which
+requests no journal mode: a file in WAL goes through `enable_wal` there, so on a network
+mount it moves out of WAL the same way, with the same retry and the same failed open
+while another connection holds it. A file in the rollback journal is never moved into
+WAL there. Pinned by `test_sqlite_wal.py::TestNetworkFilesystem` and `TestMemoryStoreOpen`.
 
 ### Named stores and backup paths
 
@@ -2804,8 +2826,9 @@ stay drawn at both memory levels, 1 px wide like every link, at 0.6 of the
 faintest memory link's opacity so they sit under the memories' own
 (`withTopicLinks`, `hubLinkAlpha`): a link seen at the overview does not vanish
 on the way in. At either memory level a
-memory keeps at most its 2 closest links (`LINKS_PER_NODE`, `linkRule`). Hovering or focusing a memory lights its own links and
-dims the rest. A memory opened by a click or tap (`memoryGraph/clickFocus.ts`, `useClickFocus.ts`) keeps
+memory keeps at most its 2 closest links (`LINKS_PER_NODE`, `linkRule`). With no memory clicked and no Select all
+standing, hovering or focusing a memory lights its own links and dims the rest; while one is clicked or a Select all
+stands, a hover or a focus on any memory changes no line (its ring and its hover name still show). A memory opened by a click or tap (`memoryGraph/clickFocus.ts`, `useClickFocus.ts`) keeps
 its colour and that of every memory it links to; every other memory and link is painted toward the canvas's
 colour by `SELECTION_DIM_SHARE` (0.55), the share the box selection's veil uses (`SelectionDim`), so both
 dims look alike. Its own links are drawn at every level, also at the overview, opaque, 1 CSS px wide while
@@ -2819,7 +2842,11 @@ reads the share as `kcGrow` (`LINK_GROW_GLSL`) for its own lines only, from `own
 is the hub of keeps still. Lines read after the open grow then, and during a position morph the growth waits for its
 end. At the end no frame is asked for; another open starts again from its memory, a close ends the growth, and
 reduced motion draws them whole at once. One dim shows at a time: while a box
-selection stands or is counted, or a search is lit, the click dims nothing (its links stay lit). The
+selection stands or is counted, or a search is lit, the click dims nothing (its links stay lit). Under a lit
+search the clicked memory and those it links to are packed into the search's point buffers as kept
+(`KEPT_NO_HIT`, -2, in `packSearch`, sent by `ActivityRunner.setKept`), which `SEARCH_GLSL` does not dim, so its
+lit lines end on bright dots whether or not they are hits; the hits stay lit as they are, and the close puts the
+rest back to what the search gives them. The
 names of memories outside the kept set dim with their marks (`DIMMED_NAME_OPACITY`); topic names do not.
 A recall still lights a dimmed memory, from its dimmed colour, so on the light theme its light is paler.
 The kept set, the lit lines and the card's list are one list (the opened row's `links`, which the server
@@ -3376,9 +3403,10 @@ build stalled behind it. The parent watcher alone ties the child there, at its n
 poll, an in-place restart included: there it starts a new gateway process and ends
 the old one. The worst case above happens there while the watcher cannot prove the
 gateway's pid gone, as when another process takes that pid within one poll of its
-end. Everything else above holds on Windows too, the build before the first open included;
-`memory_graph_files.child_tied_to_gateway` is the one place that decides, and it
-holds on every platform.
+end. Everything else above holds on Windows too, the build before the first open included.
+The gateway opens the pipe there as well, though nothing reads it, so the spawn
+(`memory_graph_layout.spawn_rebuild`) and the gateway's close of the pipe are one path
+on every platform.
 
 The node
 route redacts each id and label on its own, a page at a time
@@ -11377,8 +11405,12 @@ Merge rules (implemented in `_merge_kiro_hooks()` in `agent_materialization/kiro
   after the same governance and deny-list checks, appends that hook's record from
   the gateway (`shell_audit_record.append_shell_audit_record`): the same bytes, to
   the same `${KIROCREW_HOME:-$HOME/.kiro/crew}/audit.log`, created `0600`, bounded
-  by the hook's own timeout; a symlink, a FIFO or a second hard link at the name is
-  refused, so a person who points `audit.log` elsewhere with a symlink gets a warned
+  by the hook's own timeout, on its own two-worker pool
+  (`hook_fire_timing.hook_audit_executor`), so appends stalled on a stuck
+  filesystem never hold the hop pool every hook's governance checks run on, nor
+  hold up the gateway's exit (the pool is left out of the exit join); a symlink, a
+  FIFO or a second hard link at the name is refused, so a person who points
+  `audit.log` elsewhere with a symlink gets a warned
   failed run there while kiro-cli still follows it. The same command in a Hooks-page hook, a user's
   `kiro_hooks` or any other slot still runs as a sandboxed hook, and kiro-cli,
   which runs the spec's hooks itself, is unchanged

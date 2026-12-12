@@ -9242,7 +9242,7 @@
         "slack"
       ],
       "label": "Shared Access",
-      "help": "Let other Slack users drive this Crew as you. Off by default.",
+      "help": "Let other Slack users drive this Crew as you, under your approval mode and any active !yolo. Off by default.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {

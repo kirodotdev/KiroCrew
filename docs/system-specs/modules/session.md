@@ -392,7 +392,11 @@ state are composed behind that facade:
   policy, and process/filesystem sweeps
 - `session_idle_clock.py` — `last_activity`, the bounded clock the idle scan
   and its post-probe recheck read (see *Idle cleanup*); `session_cleanup.py`
-  imports it as `_last_activity`
+  imports it as `_last_activity`. Also `SweepTally`, the sweep's one summary
+  line: `session_parts/sweeps.py`'s `_expire_idle` creates it, the cleanup
+  sweep records into it, and the caller writes it in a `finally` after the
+  guards ran. It counts as expired only the resets that succeeded, names the candidates a guard kept, and names the key a raise or
+  cancel stopped it at rather than calling that one kept
 
 `SessionLifecycleService` is defined in `session_lifecycle.py`; its behaviour lives in
 the `session_lifecycle_parts/` owner modules, one responsibility each. A member's body is
@@ -2328,8 +2332,11 @@ against sweep completeness, and are torn down at `close_all`.
   - `ACP_BACKENDS_CONTEXT_RECYCLE` (deepseek) is **recycled**. Its ACP surface
     carries no compaction of any kind, so declining bounded nothing and the
     context grew toward the harness's own window. `_recycle_unmanaged` reaches
-    the same destination a failed compaction already reaches, on the reason
-    rather than after spending the timeout that proves it. Like that restart, it
+    the same destination a failed compaction already reaches (`_restart_held`),
+    on the reason rather than after spending the timeout that proves it: the
+    successor starts first and takes the messages queued behind the session, and
+    one that cannot start keeps the old session, with a notice that offers no
+    `/compact`. Like that restart, it
     is first held by `_await_cotenants` while session-sharing sub-agents run on
     the parent's process; the hold's waiting notices and stop reason do not call
     it a failed compaction, since this arm attempts none. The arm falls THROUGH
@@ -2383,6 +2390,9 @@ against sweep completeness, and are torn down at `close_all`.
   declined reset maps back to `"ok"`; the still-critical session re-attempts
   the whole compact-and-escalate cycle at its next threshold crossing after
   the cooldown, with the mid-stream overflow guard covering the interim).
+  The callback then reports the `reset` outcome (`success=True`), and both
+  surfaces say the session was reset and starts without the conversation; a
+  declined reset reports `compacted`.
   There is no prompt-count fallback on this path — the 40-prompt blind backstop
   belongs to `recycle_background()` alone (see "Context Overflow Protection").
 - **Circuit breaker**: force-resets session after 5 consecutive failures.
@@ -2423,14 +2433,17 @@ against sweep completeness, and are torn down at `close_all`.
   a session (`reset`, `discard_conversation`, `remove`, `destroy`,
   `_evict_stale_session`, and `get_or_create`'s own dead-provider eviction) settles the popped permit through one helper,
   `retire_turn_permit`, in the same lock hold as the pop: it records a named
-  holder and wakes the parked claimants only then. A locked permit with no named
+  holder, clears `turn_owner` and wakes the parked claimants only then. A locked permit with no named
   holder was just handed to a claimant that has not run yet; that claimant
   gives it back itself, so the helper leaves it alone. A recorded holder stays
   recorded across later teardowns of the key (none of them clears
   `orphaned_holders`) until its owed release is absorbed or the same task
   adopts the successor's permit (`adopt_turn`). Every holder that releases
   its permit directly rather than by key (the compaction and background
-  recycle paths) asks `absorb_orphaned_release` first. Liveness uses
+  recycle paths) asks `absorb_orphaned_release` first. The two compaction
+  restarts (`_compact_in_place`, `_recycle_unmanaged`) claim their successor
+  while they hold the old permit, and that claim's `adopt_turn` takes a Stop's
+  record, so they also release only while `turn_owner` still names them. Liveness uses
   `_provider_effectively_alive` (a dead Claude-Code `per_session` process
   counts as alive — it reconnects lazily on the next `stream()`).
   Consolidating this acquire→relock→revalidate dance in ONE place is
@@ -6696,8 +6709,9 @@ a trust root on its own; publication therefore also writes a
   ONLY above one session, so a 1:1 pid produces byte-identical output to the
   scheme above and an older reader still parses it. The set comes from
   `SessionManager.runtime_pids()`, filtered to rows carrying `sid`: that
-  snapshot also appends one row per manager-owned companion RUNTIME whose `key`
-  is display text, and a subagent runtime is frequently the runtime a session is
+  snapshot also appends one row per manager-owned companion RUNTIME (a parked,
+  draining one included while it is alive) whose `key` is display text, and a
+  subagent runtime is frequently the runtime a session is
   already served by, so counting those rows would record two tenants for a pid
   hosting one session. The section is size-bounded, so a runtime with many
   sessions records the true count while dropping members — a short membership

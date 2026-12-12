@@ -86,7 +86,11 @@ from kiro_crew.acp.session_handle_native_children import (
     _is_claude_subagent_update,
     _keep_working_claude_redactors,
 )
-from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeError, host_checks_sessions
+from kiro_crew.acp.session_handle_runtime_contract import (
+    AcpRuntimeDead,
+    AcpRuntimeError,
+    host_checks_sessions,
+)
 from kiro_crew.acp.session_handle_watchdog import _WORKING_NEVER_LOGGED
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
 from kiro_crew.acp.types import (
@@ -187,7 +191,9 @@ def _is_between_turn_state(msg: JsonRpcMessage | None) -> bool:
     standard ``session/update`` whose kind is in ``_DRAIN_STATE_UPDATES``; and for
     a KAS ``session_info_update`` whose ``_meta.kiro.kind`` is in
     ``_DRAIN_STATE_KAS_KINDS``. False for everything else, so a response, a
-    request and any frame not named here keep the WARNING.
+    request and any frame not named here keep the WARNING. The drain also keeps
+    the sent-picture record across a frame this answers True for, so a carrier
+    that can report a compaction or a clear must never be added here.
     """
     if msg is None or msg.method is None or msg.id is not None:
         return False
@@ -960,11 +966,6 @@ async def _run_turn(
                 _read = self._claude_child_events(stale)
                 if _read is not None:
                     self._drained_child_events.extend(_read[0])
-            if stale is not None and not stale.fanout_no_owner:
-                # Any frame of this session's that no turn read may have been
-                # the one that dropped its pictures (a late compaction or clear),
-                # so the record cannot vouch for the conversation across it.
-                _stale_owned_dropped = True
             # Everything that is not a permission request is DISCARDED, which
             # is correct (it belongs to a turn nobody is reading any more) but
             # was silent. Count it — and CLASSIFY it: a response (``method``
@@ -988,6 +989,13 @@ async def _run_turn(
                 self._note_kas_advertised_commands(stale)
                 _stale_state += 1
                 continue
+            if stale is not None and not stale.fanout_no_owner:
+                # Any other frame of this session's that no turn read may have
+                # been the one that dropped its pictures (a late compaction or
+                # clear), so the record cannot vouch for the conversation across
+                # it. A frame that only reports state, as KAS sends after every
+                # answer, cannot have dropped them.
+                _stale_owned_dropped = True
             _stale_dropped += 1
             if stale is not None and stale.method is None and stale.id is not None:
                 _stale_result = stale.result or {}
@@ -1194,6 +1202,25 @@ async def _run_turn(
         else self._dispatch_events(req_id, timeout, observe_idle=observe_idle)
     )
     try:
+        if self._cancelled and self._prompt_written:
+            # A Stop that landed while this prompt was being built wrote its
+            # session/cancel before the engine held the prompt, so that cancel
+            # ended nothing. Say it again now that the prompt is out. Here, not
+            # before the write's guard: a consumer cancelled during this write
+            # leaves the prompt recorded as abandoned. A Stop that lands inside
+            # the write itself can send a second cancel, which the engine
+            # ignores once the prompt is cancelled.
+            # shortcut: the grace still runs from the first cancel, so a build
+            # that outlasts it after the Stop ends unacked; restart the clock
+            # here if slow builds show up as Stop hard resets.
+            try:
+                await self._runtime.send_notification(
+                    METHOD_CANCEL, {"sessionId": self._session_id}
+                )
+            except AcpRuntimeDead:
+                # A process that died after the prompt went out is the dispatch
+                # loop's to report, with the prompt's delivery as it stands.
+                logger.debug("re-sent session/cancel for %s failed", self._session_id)
         # Surface any drain-time rejections (see the pre-turn drain above)
         # as crew-card activity before the turn's own events — the user
         # sees WHY a child's tool failed instead of an unexplained error.

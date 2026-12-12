@@ -301,8 +301,10 @@ class TestRefreshPrompt:
         prompt = _build_refresh_prompt(messages, "T")
         assert prompt is not None
         assert "topic-29" in prompt
-        assert "topic-20" in prompt
-        assert "topic-0 " not in prompt, "old head must be windowed out"
+        assert "topic-21" in prompt
+        assert "topic-20" not in prompt, "the middle must be windowed out"
+        # The opening message names the session's topic and stays.
+        assert "topic-0 " in prompt
 
     def test_prompt_lines_are_bounded(self):
         messages = [{"role": "user", "content": "x" * 5000}]
@@ -336,9 +338,9 @@ class TestManualRegenerateWindow:
         user reaches for the control when the current name does not fit, and
         the recent tail is where the current topic lives. The trailing run of
         tool/status rows a tool-heavy turn appends must not starve the window
-        — the slice is taken over conversational rows, not raw rows. Without
-        the endpoint-side tail slice the prompt builder's head window rebuilds
-        the opening-topic title."""
+        — the slice is taken over conversational rows, not raw rows. The
+        opening message rides along so the name still fits the whole session
+        too; the middle of the session is windowed out."""
         captured: dict[str, str] = {}
 
         async def _capture_oneliner(_sessions, prompt, **_kw):
@@ -371,8 +373,10 @@ class TestManualRegenerateWindow:
         assert response.status == 200
         prompt = captured["prompt"]
         assert "topic-29" in prompt
-        assert "topic-20" in prompt
-        assert "topic-0 " not in prompt, "old head must be windowed out"
+        assert "topic-21" in prompt
+        assert "topic-20" not in prompt, "the middle must be windowed out"
+        # The opening message names the session's topic and stays.
+        assert "topic-0 " in prompt
         assert "tool-row" not in prompt
         assert slot.title == "Tail topic title"
 

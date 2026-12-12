@@ -16,6 +16,7 @@ import { mcpIdentityFromTitle } from '../../utils/toolCallTitle'
 import { isPendingCoordinatorApproval } from './coordinatorApprovals'
 import { selectSlotSubagentsActive } from './subagents'
 import { slotRowByKey } from '../slotIndex'
+import { gatewayStripStart, isGatewaySpace } from '../../app-sdk/protocol/gatewayText'
 
 /** Path B selectors: read a slot's messages / stream-state, falling back to the
  *  global active mirror when the slot IS the currently-active one. */
@@ -273,18 +274,15 @@ export const selectContinuable = (state: RootState, slot?: string | null): boole
   return false
 }
 
-/** The characters Python's no-argument `str.split()` splits on. JS `\s` is NOT
- *  the same set: it adds U+FEFF and lacks U+0085 and U+001C-001F, so a `\s`
- *  scan of the same content can produce a different first token than the
- *  backend's `content.split()[0]` -- the rule `is_turn_interrupted` and the
- *  runner's `user_requested_compaction` key on. */
-const PYTHON_WHITESPACE_RE = /[\t\n\v\f\r\u001c-\u001f \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/
-
 /** First whitespace-separated token by PYTHON's splitting rule, or undefined
- *  for all-whitespace content. Mirrors `content.split()[:1]` in
- *  `src/kiro_crew/dashboard/state_parts/transcript_rows.py`. */
-const firstPythonToken = (content: string): string | undefined =>
-  content.split(PYTHON_WHITESPACE_RE).find(Boolean)
+ *  for all-whitespace content. Mirrors the backend's `content.split()[:1]`, the
+ *  rule `is_turn_interrupted` and the runner's `user_requested_compaction` key on. */
+function firstPythonToken(content: string): string | undefined {
+  const rest = gatewayStripStart(content)
+  let end = 0
+  while (end < rest.length && !isGatewaySpace(rest[end])) end++
+  return end > 0 ? rest.slice(0, end) : undefined
+}
 
 /**
  * True when the transcript SHOWS the last turn ending without the assistant

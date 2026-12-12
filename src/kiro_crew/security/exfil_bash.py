@@ -370,9 +370,10 @@ def audit_bash_exfiltration(
 
     Every branch carries the id of the catalog rule it enforces, so *enabled_ids*
     lets the caller honour an operator opt-out: a branch whose rule the operator
-    disabled is skipped. ``None`` (the default) means ALL enabled — fail-closed,
-    which is what keeps the callers that hold no effective set (cron command
-    vetting, computer-use input vetting) at full strength without a change.
+    disabled is skipped. Every built-in row ships off, so each enforcing caller
+    (the hook gate, cron command vetting, computer-use input vetting) passes the
+    rule ids its resolved effective set turns on. ``None`` (the default) means ALL
+    enabled: the catalog's own reading of a command, not what any gate enforces.
     """
     lower = command.lower()
 

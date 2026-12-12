@@ -3776,7 +3776,9 @@
       "git": "Git"
     },
     "frameLinkBridge": {
-      "openHost": "Open {{host}}"
+      "openHost": "Open {{host}}",
+      "openChat": "Open chat",
+      "openPage": "Open page"
     },
     "useArtifactFolders": {
       "move_refused": "The artifact was not moved."
@@ -5383,21 +5385,21 @@
       "folders_to_delete": "Folders to delete",
       "close_and_delete": "Close and delete",
       "closing_and_deleting": "Closing and deleting…",
-      "some_sessions_stayed_open": "Some sessions stayed open, so their folders were kept.",
+      "some_sessions_stayed_open": "Try again to close {{names}}.",
       "close_sessions_in_title": "Close sessions in {{name}}",
       "close_sessions_explainer": "Closes every open session in this folder and its sub-folders — each moves to Older Sessions and can be reopened — then deletes any sub-folders listed below. Nothing is deleted from Older Sessions.",
       "close_sessions": "Close sessions",
       "close_all_sessions": "Close all sessions",
       "close_all_sessions_in_title": "Close all sessions in {{name}}",
       "close_all_sessions_explainer": "Closes every open session in this folder and its sub-folders. Each moves to Older Sessions and can be reopened. No folders are deleted.",
-      "some_sessions_stayed_open_close_all": "Some sessions stayed open.",
+      "some_sessions_stayed_open_close_all": "Try again to close {{names}}.",
       "no_sessions_to_close": "No open sessions in this folder.",
       "closing_sessions": "Closing sessions…",
       "root_kept_cron": "{{name}} stays: a cron job files its chats here.",
       "root_kept_default": "{{name}} stays: new chats are filed here.",
       "root_kept_channel": "{{name}} stays: a channel files its chats here.",
       "root_kept_other": "{{name}} stays: it, or a folder inside it, is still in use.",
-      "some_folders_stayed": "Some folders were kept because they still hold something the cleanup keeps.",
+      "some_folders_stayed": "Check the list, then try again. {{folders}} changed after this opened.",
       "nothing_to_close_or_delete": "Nothing to close or delete in this folder.",
       "deleting_folders": "Deleting…",
       "crew_status_disabled": "Off",
@@ -8649,6 +8651,8 @@
         "disable": "Disable",
         "disable_all_built_in_denies": "Disable all built-in denies",
         "disabling_a_rule_that_overlaps_an_always_on_cont": "If you turn off a rule that overlaps an always-on control (sensitive files, IMDS, git-publish), that control still blocks those actions.",
+        "built_in_rules_ship_off": "Every built-in rule is off until you turn it on. Always-on protections, rules your organization pins for every session and your custom denies apply either way; a governance profile's pins apply only to its sessions.",
+        "pinned_by_profile": "A governance profile pins this rule for the sessions bound to it. Turn it on to deny it in every session. Once on, it cannot be turned off.",
         "documentation": "Documentation",
         "effective_security_ceiling": "Effective security ceiling",
         "expand_all": "Expand all",
@@ -8980,7 +8984,8 @@
         "language": "Language",
         "language_for_spoken_replies": "Language for spoken replies",
         "language_provider_default": "Provider default",
-        "no_engine_teammate": "The Crew's computer has no built-in speech engine. Pick another provider, or ask the Crew's owner to install one."
+        "no_engine_teammate": "The Crew's computer has no built-in speech engine. Pick another provider, or ask the Crew's owner to install one.",
+        "auto_speak_only_replies_to_dictated_messages": "Auto-speak only replies to dictated messages"
       },
       "webexPanel": {
         "access": "Access",

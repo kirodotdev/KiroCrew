@@ -2067,7 +2067,11 @@ cannot render (a non-primitive property, an enum of non-strings, more than
 `PROPERTIES_MAX` fields, a URL that is not http(s), no session, a numeric bound past the
 float range, an offered choice longer than `STRING_VALUE_MAX_CHARS` — a choice is sent back
 verbatim as the answer, so it is refused rather than cut) raises
-`ElicitationParseError`. `validate_form_content` checks a person's answers against
+`ElicitationParseError`. A `message` that is not a string is refused, and so is a form
+with no message; a URL ask whose `message` is absent, `null` or blank is read as an empty
+message and still put to the person, since its card names the server, the link's host and
+the link (MCP makes the field required, but a server or a gateway in front of one may
+leave it out). `validate_form_content` checks a person's answers against
 the requested fields — type, `required`, `enum` membership, and `minItems` /
 `maxItems` on a multi-select — and raises `ElicitationContentError` on a value the
 schema refuses, so a server never receives content its own schema would reject.
@@ -2833,7 +2837,8 @@ the `availableModels` its own `session/new` answered as `available_models()`.
 That answer is captured once, and a lookup racing a token refresh can return the
 free tier. Two paths heal it through the runtime's `probe_advertised_models`,
 which opens a throwaway minimal session (no MCP servers, no mode) on the same
-process and ends it before returning: `refresh_available_models` before an
+process and ends it before returning (or, when its `session/new` outlives the
+probe's budget, once the late answer lands): `refresh_available_models` before an
 explicit `set_model` pick is refused, and `maybe_refresh_available_models(catalog_ids)`
 on the model-picker read path. The read-path call probes only when the snapshot
 would drop a catalog row by `catalog_row_would_drop` (the dashboard filter's own
@@ -2927,8 +2932,10 @@ requests for `pop_pending_oauth_requests()`; the registration frames are what
 arm its idle shortcut (below). Staging is cleared when the last concurrent init
 finishes, including failure paths, so a stale approval URL cannot leak into a
 later session. A start whose caller already timed out keeps its own copy of the
-frames on its `StartCollector` instead of in that buffer — the frames outlive the
-caller's budget, and the timeout diagnostic reads the buffer un-keyed (below).
+frames on its `StartCollector`, because the frames outlive the caller's budget.
+While another init is open its late frames land in that buffer as well, so the
+timeout diagnostic, which reads the buffer un-keyed, counts a live collector as a
+start in flight (below).
 
 `drain_init()`'s idle shortcut means "quiet **after** the servers reported",
 not "quiet, therefore done": until the first MCP registration frame
@@ -4871,7 +4878,7 @@ When the ACP agent acknowledges a cancel, the `session/prompt` response carries 
 
 Setting `_cancelled = True` does not short-circuit `_read_message`. Instead, a 10-second grace window (`_CANCEL_GRACE_SECS = 10.0`) allows the agent to deliver its `stopReason` acknowledgement. If no response arrives within the window, `_read_message` raises `AcpError("Cancel grace window exceeded; agent unresponsive")`. This preserves the escape hatch for broken agents without sabotaging cooperative cancels. The idle reader reads with this check off (`check_cancel=False`): it starts only after the cancelled turn has ended. So does `_wait_for_response`: `_cancelled` stays set until the next prompt, and a config write or command sent after the Stop (an effort or model change) waits on its own deadline, not on the cancelled turn's window.
 
-`_cancel_ts` is set to `time.monotonic()` inside `cancel_session()`.
+`_cancel_ts` is set to `time.monotonic()` inside `cancel_session()`. On the shared runtime `AcpSessionHandle.cancel` writes `session/cancel` at once, so a Stop recorded while the turn's prompt is still being built (after the per-turn reset, before `session/prompt` is written) reaches an engine that holds no prompt yet: `_run_turn` sends `session/cancel` again once the prompt is written, and the grace still runs from the first cancel's `_cancel_ts` (`test_stop_during_prompt_build_reaches_engine.py`).
 
 ### Tool-Interruption Auto-Complete
 
@@ -6025,7 +6032,8 @@ applies it.
   `ensure_backend` waits in gatewayd's daemon-wide FIFO `SpawnGate`.
   A warm-pool refill (`session.pool_size > 0`) waits for its BACKGROUND permit
   with `_pool_fill_lock` released, so that lock's other waiters are not
-  held behind foreground load. Known residual: `get_bg_session`
+  held behind foreground load. A refill whose pool was turned off or whose
+  factory changed during that wait starts nothing. Known residual: `get_bg_session`
   (re)spawns the shared `_bg` runtime while holding `_bg_runtime_lock`, at the
   lock holder's priority: a FOREGROUND caller that arrives while a BACKGROUND
   caller's respawn is queued at the spawn admission waits on the lock for that
@@ -6084,10 +6092,12 @@ watchdog, which accumulates the pauses rather than restarting its clock (see
 counts and its per-class depth.
 
 **Timeout never abandons the request.** On `session/new` timeout
-`_send_and_await` does NOT pop the request: it re-registers a fresh future
-under the same id and marks it adopted (`_pending_requests.adopt(req_id)`; the
+`_send_and_await` does NOT pop the request: its wait is shielded, so the
+future stays registered under the same id, and it is marked adopted
+(`_pending_requests.adopt(req_id)`; the
 map is a `_PendingRequests` dict that records adopted ids and drops them on
-`pop`/`clear`). `create_session` hands that future and the gate permit to a
+`pop`/`clear`). For any method, an answer the reader already delivered when
+the wait times out is returned, not a timeout. `create_session` hands that future and the gate permit to a
 detached `StartCollector` and raises `AcpSessionStartTimeout(collector=...)` (a
 subclass of `AcpRequestTimeout`; `collector` is None when the request never
 reached the wire, in which case the permit is released on the spot). The
@@ -6125,10 +6135,11 @@ no-report ceiling and its `mcp_session_report()` is populated. Those frames are
 registration EVIDENCE: a session missing them was never proof that its servers
 were absent (see `mcp_session_report`), so what the earlier drop cost was the
 report and the ceiling, not the tools. Every other outcome drops the frames in the
-same `finally` that releases the permit. Two holders rather than one because
-`_mcp_init_progress` reads the in-flight buffer un-keyed, **by server name**: a
-collector-owned attempt's frames left there would be read as the NEXT
-session-start timeout's progress and hide the servers that never reported for it.
+same `finally` that releases the permit. `_mcp_init_progress` reads the in-flight
+buffer un-keyed, **by server name**, and while another init is open a
+collector-owned attempt's late frames are staged there too, so that text counts
+each live collector as a session init in flight: it says the reports are
+runtime-wide and withholds the "not in those servers" verdict.
 Both holders are bounded (`_INIT_NOTIFICATION_BUFFER_LIMIT`) and claim by the
 session id inside the frame, so no frame can reach two sessions.
 
@@ -6187,12 +6198,22 @@ so the note carries only the conclusion; what the count does not cover is
 documented here, not in the error line). The note is withheld when a roster
 member reported an init FAILURE: that member counts as reported, so it is not
 chased as silent, but it is named under `failed:` and the stall may be in it.
+It is withheld too while another start is in flight on the runtime (another open
+init scope, which opens when that start queues at the admission gate or when
+`probe_advertised_models` sends its ungated `session/new`, or a
+timed-out start's live `StartCollector`): the text then says `N session inits in
+flight, so these reports are runtime-wide`, and reports it cannot attribute do not
+clear the servers.
 One string for both start paths so the two messages cannot drift. With NO roster (an empty `mcpServers` array) the reports can only
 belong to the agent spec's own servers or a concurrent start, so that branch
 says `N MCP server report(s), roster unknown` and does not claim them as
-session-injected. The `failed:` and `awaiting authorization:` buckets are
-unchanged: an out-of-roster server is still named there, where naming it is the
-point. Pinned by
+session-injected. Each server is named in the bucket of its LAST frame, as the
+session's own report folds them, so a server that failed or asked for sign-in and
+then came up reads ready; frames of different sessions in the buffer (a frame
+with no session id counts as a source of its own) are folded apart and the worst
+state wins, so another start's ready frame never hides a
+failure; an out-of-roster server is still named under `failed:`
+or `awaiting authorization:`, where naming it is the point. Pinned by
 `test_session_start_timeout_diagnostics.py::test_a_complete_roster_says_the_stall_is_not_in_those_servers`.
 
 **A start that queued behind another one says so.** kiro-cli (2.26 and earlier)
@@ -6299,7 +6320,7 @@ Ergo and have the provider reject the turn.
 
 **One prompt's own rules** (`build_prompt_blocks`). The marker lands only where the path grammar matched: a URL's own path or a longer path that merely contains the same characters is left alone (one pass over the grammar's match spans, never a whole-text replace), while a local path quoted as a URL query value (`?src=/tmp/a.png`) is a path to the grammar and is rewritten like any other; and the shared path grammar refuses a name that merely begins with a picture's path (`/var/a.png.backup`, `/var/a.png~`, `/var/a.png/other`), so neither this builder nor the replay scrubber treats it as a picture -- nothing is read, rewritten or scrubbed for it; a period followed by a capital letter is sentence punctuation (`/var/a.png.Then`), so the path ends there and the picture is attached. A second distinct file with the same basename in one message gets `[image: filename.png (2)]`, and so on, so every block's marker is unique within the prompt. The same bytes under two names are one block, marked at both places with the first name: the digest of the file's bytes is compared before any cap is consulted, so a duplicate of an attached picture past the cap maps to that picture's block instead of being dropped. A `[image: ...]` or `[image not attached: ...]` token the user typed, in any case, is escaped with a backslash, so only a marker this builder wrote reads as an attachment; the replay scrubber's own `[image not carried into this context]` is left as it is. A kept-out picture written as a markdown image (`![alt](path)`, `![alt](<path>)` or `![alt](path "title")`) gets its note after the closing parenthesis, so the link stays intact. A typed marker is escaped even when the agent takes no images, since the text still reaches the model. One prompt inlines at most `MAX_PROMPT_IMAGE_BLOCKS` (20) images and `MAX_PROMPT_IMAGE_B64_BYTES` (12 MiB) of base64; a picture past either cap stays a path in the text, followed by `[image not attached: prompt image limit]`, exactly as one over the per-image cap (or one that cannot be rendered within the size caps) is followed by `[image not attached: image size limit]`, so neither the user nor the model takes a dropped picture as seen (the notes speak about images, so only bytes that sniff as a raster earn one -- a text file named like a picture stays plain text, and so does an oversize picture reached through a hardlink, which the bounded sniff refuses to read); each is logged, the pictures past the block cap tallied into one line, and a picture past the block cap is read only to tell a duplicate from a new one, never decoded. The byte cap is half of the images' share (three quarters) of the smallest backend request-body ceiling measured so far -- 32 MiB, bracketed by a replayed request of 30.4 MB of base64 that was accepted and one of 33.8 MB that was refused as improperly formed; the count is where the backend's many-image dimension rule begins, and each replayed image costs about 1,600 tokens on every later turn. Both caps bound one prompt alone; what the conversation's replayed history carries in total is not measured here.
 
-**Across one session's prompts** (`SentImageLedger`). The backend keeps every image block a session was sent and replays it on every later turn, so the same picture inlined twice is carried twice from then on. Text that names one picture on every cycle -- the work-ledger snapshot a nudge prepends, a nudge body, an envelope, a quoted reply -- would otherwise add one full-size block per turn until the replayed images pass the request ceiling and every turn of the session is refused. Each `AcpSessionHandle`, and each `AcpClient` for its current session, owns one ledger, but only on a harness in `ACP_BACKENDS_SENT_IMAGE_RECORD` (kiro, kas, codex, claude): the ones whose compaction, started by Crew or by the harness itself, sends a frame this client reads. A harness outside it (opencode, goose and pi, which compact on their own with no frame this client reads, and copilot, strands and deepseek, with no capture of one) keeps no ledger and inlines a named picture on every turn, so the model is never told it holds a picture a silent compaction dropped. The ledger is the sha256 of the file bytes of every picture its conversation holds. `build_prompt_blocks(..., sent_images=staging)` leaves a picture whose bytes the ledger holds as its path followed by `[image not attached: already sent earlier in this conversation]` (after the closing parenthesis of a markdown destination, as for the other notes; a typed copy of the note is escaped like any typed marker), and stages the digests it inlined on that prompt's staging. A staging is committed only when the backend answers that prompt: the handle commits on the `EVENT_COMPLETE` that carries the backend's own stop reason (a synthesized terminal -- timeout, unacked cancel, stall -- leaves `_last_stop_reason` empty and commits nothing), and the direct client commits in `_prompt_loop` when the response for the staged prompt's request id arrives. So a refused, timed-out or abandoned prompt inlines its pictures again on the retry. Each prompt takes its own staging (`SentImageLedger.staging()`, a `StagedImages`) on the event loop before its build is offloaded, and its answer commits only that staging. A `forget` also voids every staging taken before it, so a prompt answered after a compaction or a clear records nothing into the conversation that replaced it. A completed compaction forgets the whole ledger at every site that drops the context counts (`reset_after_compaction`); a confirmed native clear forgets it too, on the handle only when the clear is its own; the direct client also forgets it when its process state is reset or `new_conversation` replaces its session, and a new handle starts empty. A frame of the session's own that no turn reads forgets it as well, whatever the frame is, because it may have been a late compaction or clear: one the handle's pre-turn drain discards (a co-tenant's fanned-out frame is not the session's own), and a notification the direct client buffers while it waits on a request between turns (`_wait_for_response`, `wait_for_compaction`, `_drain_post_compaction_metadata`). A turn that ends normally leaves neither, so the record holds across ordinary turns. A backend in `ACP_BACKENDS_INLINE_COMPACTION` compacts inside the `/compact` turn, so both forget the ledger when they start a `/compact` prompt there; `command_drops_pictures` is the one predicate both read. No member runs `/clear` in its own prompt handler: kiro reports it with the clear status above, and the dashboard answers it on kas, claude and codex (`ACP_BACKENDS_LOCAL_CLEAR`). On claude the forget rides the native `compaction_update` ("Native adapter compaction lifecycle" below); on an adapter whose automatic compaction sends only `Compacting...` and no terminal, the direct client forgets the ledger when that notice arrives. The ledger holds at most `MAX_RECORDED_IMAGES` (100) digests; a picture committed past it gets no row, so naming it again inlines it again, and a held digest is never evicted. New bytes at the same path are a new picture and inline; the same bytes under another path are held. A pasted or typed path still inlines the first time. `None` (the default) keeps every prompt independent.
+**Across one session's prompts** (`SentImageLedger`). The backend keeps every image block a session was sent and replays it on every later turn, so the same picture inlined twice is carried twice from then on. Text that names one picture on every cycle -- the work-ledger snapshot a nudge prepends, a nudge body, an envelope, a quoted reply -- would otherwise add one full-size block per turn until the replayed images pass the request ceiling and every turn of the session is refused. Each `AcpSessionHandle`, and each `AcpClient` for its current session, owns one ledger, but only on a harness in `ACP_BACKENDS_SENT_IMAGE_RECORD` (kiro, kas, codex, claude): the ones whose compaction, started by Crew or by the harness itself, sends a frame this client reads. A harness outside it (opencode, goose and pi, which compact on their own with no frame this client reads, and copilot, strands and deepseek, with no capture of one) keeps no ledger and inlines a named picture on every turn, so the model is never told it holds a picture a silent compaction dropped. The ledger is the sha256 of the file bytes of every picture its conversation holds. `build_prompt_blocks(..., sent_images=staging)` leaves a picture whose bytes the ledger holds as its path followed by `[image not attached: already sent earlier in this conversation]` (after the closing parenthesis of a markdown destination, as for the other notes; a typed copy of the note is escaped like any typed marker), and stages the digests it inlined on that prompt's staging. A staging is committed only when the backend answers that prompt: the handle commits on the `EVENT_COMPLETE` that carries the backend's own stop reason (a synthesized terminal -- timeout, unacked cancel, stall -- leaves `_last_stop_reason` empty and commits nothing), and the direct client commits in `_prompt_loop` when the response for the staged prompt's request id arrives. So a refused, timed-out or abandoned prompt inlines its pictures again on the retry. Each prompt takes its own staging (`SentImageLedger.staging()`, a `StagedImages`) on the event loop before its build is offloaded, and its answer commits only that staging. A `forget` also voids every staging taken before it, so a prompt answered after a compaction or a clear records nothing into the conversation that replaced it. A completed compaction forgets the whole ledger at every site that drops the context counts (`reset_after_compaction`); a confirmed native clear forgets it too, on the handle only when the clear is its own; the direct client also forgets it when its process state is reset or `new_conversation` replaces its session, and a new handle starts empty. A frame of the session's own that no turn reads forgets it as well, because it may have been a late compaction or clear: one the handle's pre-turn drain discards, and a notification the direct client buffers while it waits on a request between turns (`_wait_for_response`, `wait_for_compaction`, `_drain_post_compaction_metadata`). A co-tenant's fanned-out frame is not the session's own, and the drain keeps the record across a frame that only reports session state (`_is_between_turn_state`), such as the command list and context usage KAS sends after every answer. A turn that ends normally leaves neither, so the record holds across ordinary turns. A backend in `ACP_BACKENDS_INLINE_COMPACTION` compacts inside the `/compact` turn, so both forget the ledger when they start a `/compact` prompt there; `command_drops_pictures` is the one predicate both read. No member runs `/clear` in its own prompt handler: kiro reports it with the clear status above, and the dashboard answers it on kas, claude and codex (`ACP_BACKENDS_LOCAL_CLEAR`). On claude the forget rides the native `compaction_update` ("Native adapter compaction lifecycle" below); on an adapter whose automatic compaction sends only `Compacting...` and no terminal, the direct client forgets the ledger when that notice arrives. The ledger holds at most `MAX_RECORDED_IMAGES` (100) digests; a picture committed past it gets no row, so naming it again inlines it again, and a held digest is never evicted. New bytes at the same path are a new picture and inline; the same bytes under another path are held. A pasted or typed path still inlines the first time. `None` (the default) keeps every prompt independent.
 
 Within a path run delimited by whitespace or punctuation -- ASCII punctuation
 outside a path, Unicode punctuation such as a dash or a bullet, the arrow blocks,
@@ -7875,7 +7896,12 @@ deletes the kiro-cli replay log (`agent_sdk/codex_transcripts.py`,
   that owns its runtime has already had it made (its delete is stored due now for the
   sweep and then the runtime is killed, so no delete is cut off mid-scan; a process the
   sandbox launched, or one whose entry cannot be stored, sends it from `destroy` before
-  the kill), and a persistent one keeps its record;
+  the kill; on a gateway whose sweep has run and serves another main backend
+  (`released_sessions.swept_elsewhere`), the delete is also sent before the kill and
+  the stored entry is dropped once it is answered, so only a delete that fails (one
+  that outlasts the teardown bound on a large store) or is cancelled leaves an entry
+  waiting for KAS to be selected again; before the first tick, or in a process with
+  no cleanup loop, only the entry is stored), and a persistent one keeps its record;
 - the subagent tombstone prune and `spawn_release`
   (`subagent_persistence._cleanup_session_files_sync` for `PROVIDER_LABEL_CODEX`);
 - the teardown of a session handle on the shared runtime
