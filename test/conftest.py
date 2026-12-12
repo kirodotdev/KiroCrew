@@ -403,6 +403,7 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_mcp_reinject_load_timed_out,
     _reset_seed_provenance,
     _reset_user_rate_limit_pause,
+    _reset_verdict_log,
     _stop_frame_recorder_a_test_left,
 )
 from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for pytest and importers

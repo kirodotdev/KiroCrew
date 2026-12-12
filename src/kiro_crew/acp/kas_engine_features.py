@@ -54,6 +54,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
+from kiro_crew import verdict_log
 from kiro_crew.mcp_cleanup import MCP_REGISTRY_TYPE
 from kiro_crew.mcp_oauth_projection import (
     CLIENT_SECRET_KEY,
@@ -218,6 +219,11 @@ def advertised_by(handle: object) -> frozenset[str]:
     return advertised(caps)
 
 
+#: The :mod:`kiro_crew.verdict_log` key of one server's oauth line:
+#: ``(OAUTH_VERDICT, agent_id, name)``. The projection ends it for a server it skips.
+OAUTH_VERDICT = "oauth"
+
+
 def carry_oauth(
     projected: dict[str, Any],
     *,
@@ -244,14 +250,19 @@ def carry_oauth(
     exchange the code with PKCE and no secret, so that client cannot finish a
     sign-in there, and its ``clientId`` would stop the engine's own registration
     for a server that offers it: the block is withheld whole, with one log line
-    naming the field, never its value.
+    naming the field, never its value. Every start projects the agent again, so
+    either line is said at INFO once while it stays the same.
     """
+    verdict = (OAUTH_VERDICT, agent_id, name)
     oauth = projected.pop("oauth", None)
     if not isinstance(oauth, Mapping):
+        verdict_log.end(logger, verdict)
         return
     if names_client_secret(oauth):
         if prereg_out is None or not sends_with_secret(oauth):
-            logger.info(
+            verdict_log.say(
+                logger,
+                verdict,
                 "agent %r: MCP server %r: its oauth block names a clientSecret, which this "
                 "backend cannot use, so the block is not sent",
                 agent_id,
@@ -263,13 +274,17 @@ def carry_oauth(
     kept, nested = wire_oauth(oauth, features)
     mode = oauth.get(OAUTH_MODE_KEY)
     if isinstance(mode, str) and mode and OAUTH_MODE_KEY not in kept:
-        logger.info(
+        verdict_log.say(
+            logger,
+            verdict,
             "agent %r: MCP server %r: oauth.mode %r is not sent: this engine does not "
             "take it, or its version is unknown",
             agent_id,
             name,
             mode[:40],
         )
+    else:
+        verdict_log.end(logger, verdict)
     if nested is not None:
         projected[OAUTH_SCOPES_KEY] = nested
     elif OAUTH_SCOPES_KEY in projected and wire_scopes(projected[OAUTH_SCOPES_KEY]) is None:

@@ -111,6 +111,24 @@ def _isolate_advertised_models_listener():
 
 
 @per_test_guard
+def _reset_verdict_log():
+    """No projection or autoApprove verdict said yet: ``kiro_crew.verdict_log`` says
+    each one at INFO once per process, so leftover state turns the next test's INFO
+    line into a DEBUG one."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.verdict_log")
+        if module is not None:
+            module._said.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_kas_secret_storage_unknown_kind_warnings():
     """No unknown engine key kind warned about yet: ``kas_secret_storage`` warns once
     per kind per process, so leftover state silences the next test's WARNING."""
