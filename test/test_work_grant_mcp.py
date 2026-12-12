@@ -384,11 +384,21 @@ async def test_closing_the_item_drops_the_grant(records, delivered):
     assert delivered == [(WORKER_KEY, "kas", "")]
 
 
-@pytest.mark.parametrize("key", [WORKER_KEY, f"dashboard_{WORKER_KEY}"])
-async def test_closing_the_item_of_an_archived_worker_drops_the_grant(key, records, delivered):
+@pytest.mark.parametrize(
+    ("key", "hist"),
+    [
+        (WORKER_KEY, f"dashboard:{WORKER_KEY}"),
+        (f"dashboard_{WORKER_KEY}", f"dashboard:{WORKER_KEY}"),
+        ("slack:1785370133.085469", "slack:1785370133.085469"),  # a channel-born worker
+        ("cron-1a2b3c4d", "cron:1a2b3c4d"),  # a cron-born one
+    ],
+)
+async def test_closing_the_item_of_an_archived_worker_drops_the_grant(
+    key, hist, records, delivered
+):
     """The worker's tab was archived before its item closed: the record still carries the
-    grant and a revive would restore it, so it is cleared with no slot; nothing to tell."""
-    hist = f"dashboard:{WORKER_KEY}"
+    grant and a revive would restore it, so it is cleared with no slot, under the key the
+    record is stored at; nothing to tell."""
     records.by_key[hist] = replace(records.by_key[WORKER_KEY], mcp_granted=("slack",))
     no_slots = SimpleNamespace(get_slot=lambda name: None)
 
