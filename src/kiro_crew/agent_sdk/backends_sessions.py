@@ -113,7 +113,7 @@ from kiro_crew.agent_sdk.backends import (
 ACP_BACKENDS_SESSION_SHARING = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_CODEX, ACP_BACKEND_KAS})
 
 # Backends a top-level DASHBOARD CHAT slot may share a runtime on, behind the
-# off-by-default ``chat_runtime_sharing`` feature preview. Deliberately SEPARATE
+# off-by-default ``runtime_fabric`` feature preview. Deliberately SEPARATE
 # from ``ACP_BACKENDS_SESSION_SHARING`` above (harness-parity H6): serving several
 # SUBAGENT sessions on one process does not establish that a top-level chat may
 # share one, because the two teardowns differ and it is the CHAT teardown whose

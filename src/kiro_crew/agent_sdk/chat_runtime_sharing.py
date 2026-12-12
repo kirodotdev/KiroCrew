@@ -1,4 +1,4 @@
-"""The ``chat_runtime_sharing`` feature preview, through the agent-backend boundary.
+"""Chat runtime sharing (it follows ``runtime_fabric``), through the agent-backend boundary.
 
 The readers are in :mod:`kiro_crew.acp.chat_runtime_sharing`. Application code (the
 dashboard's live-config applier, the inventory gauges, the gateway's principal and

@@ -998,7 +998,7 @@ OFF_CARD_SETS: Mapping[str, str] = {
     ),
     "ACP_BACKENDS_CHAT_RUNTIME_SHARING": (
         "whether a top-level dashboard chat slot may share one process with other "
-        "chat slots, behind the off-by-default chat_runtime_sharing feature preview. "
+        "chat slots, behind the off-by-default runtime_fabric feature preview. "
         "A reader choosing a harness loses nothing when it is out: their chat gets "
         "its own process, which is exactly what happens with the preview off, and "
         "its resume record is kept either way -- the gate exists so a backend whose "

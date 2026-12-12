@@ -1,6 +1,6 @@
 """A chat session on a SHARED runtime: how it leaves.
 
-Chat runtime sharing (the ``chat_runtime_sharing`` feature preview) places
+Chat runtime sharing (with the ``runtime_fabric`` feature preview on) places
 several dashboard chats on one KAS engine process. A provider built for that
 carries ``shared_runtime=True``, and its shutdown leaves the process rather than
 ending it, unless it held the last lease (:func:`shutdown_shared`). Its turns are

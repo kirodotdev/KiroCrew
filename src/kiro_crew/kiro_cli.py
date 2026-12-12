@@ -492,9 +492,9 @@ def note_tools_list_refusal() -> None:
 
     shortcut: a process already running keeps the list it started with. A warm-pool
     process is discarded at claim (:func:`spawned_before_tools_list_refusal`); a
-    process shared between chats (the ``chat_runtime_sharing`` preview) is not, so
+    process shared between chats (the ``runtime_fabric`` preview) is not, so
     a rebuilt conversation placed on one still defers. Upgrade by fencing that
-    placement on the same test when the preview leaves preview.
+    placement on the same test when the runtime fabric leaves preview.
     """
     global _tools_list_refused_at
     if _tools_list_refused_at is None:

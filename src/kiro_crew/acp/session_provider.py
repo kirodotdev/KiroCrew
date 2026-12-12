@@ -200,7 +200,7 @@ class AcpSessionProvider(LLMProvider):
         # A shared CHAT session's lease arrives here already taken: the chat start
         # decides whether to join a process before it spawns one, and that
         # decision IS the acquisition (``providers.chat_share``). With the
-        # ``chat_runtime_sharing`` preview off nothing is handed in and
+        # ``runtime_fabric`` preview off nothing is handed in and
         # ``acquire_runtime_lease`` takes the lease at registration, as before.
         self._runtime_lease: str | None = runtime_lease
         # Whether this session's runtime may be serving OTHER chat sessions, which
@@ -501,7 +501,7 @@ class AcpSessionProvider(LLMProvider):
 
     release_runtime_lease = _sp_lifecycle.release_runtime_lease
 
-    # A chat session on a SHARED runtime (``chat_runtime_sharing`` preview): the
+    # A chat session on a SHARED runtime (``runtime_fabric`` preview on): the
     # teardown that leaves the process (``acp/session_provider_shared.py``).
     _shutdown_shared = _sp_shared.shutdown_shared
 

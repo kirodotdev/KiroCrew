@@ -2,7 +2,7 @@
 
 Subagents already multiplex sessions onto their parent's process. This module
 extends the same demux to top-level dashboard chat slots, which otherwise spawn
-one process each. It is switched by the ``chat_runtime_sharing`` feature preview
+one process each. It follows the ``runtime_fabric`` feature preview
 (``dashboard.feature_previews``), off by default: with it off every start keeps
 its own process, exactly as before.
 

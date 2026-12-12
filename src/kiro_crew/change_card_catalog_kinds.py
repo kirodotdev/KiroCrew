@@ -282,7 +282,7 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
     {
         "agent.chat_turn_timeout_secs",
         # Whether one harness's chats may pool into one agent process while the
-        # sharing preview is on: process placement only, never what a chat can reach.
+        # runtime fabric is on: process placement only, never what a chat can reach.
         *(
             f"agent.chat_runtime_sharing_harnesses.{_name}"
             for _name in CHAT_RUNTIME_SHARING_HARNESSES

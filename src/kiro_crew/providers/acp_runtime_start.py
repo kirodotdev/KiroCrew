@@ -983,7 +983,7 @@ async def _start_kiro_runtime_impl(
                 _name_credential_mask(runtime, exc)
             raise
 
-    # Chat runtime sharing (the ``chat_runtime_sharing`` feature preview, off by
+    # Chat runtime sharing (with the ``runtime_fabric`` feature preview, off by
     # default): ``None`` means this start spawns its own process as before. A harness
     # shared only for chats had its placement resolved before this arm was chosen.
     from kiro_crew.providers.chat_share import ChatSharePlacement, resolve_chat_share

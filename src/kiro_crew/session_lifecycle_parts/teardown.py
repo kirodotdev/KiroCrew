@@ -445,7 +445,7 @@ async def reset(
             shutdown_error = exc
         platform_compat = self._deps.get_platform_compat()
         if pid:
-            # A shared chat runtime (``chat_runtime_sharing`` preview) outlives
+            # A shared chat runtime (``runtime_fabric`` preview) outlives
             # one session's shutdown by design: its co-tenants hold it and the
             # last to leave kills it. So a pid still held by anyone else is left
             # alone, and so are its children. Any other runtime is left alone only

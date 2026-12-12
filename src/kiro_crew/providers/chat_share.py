@@ -1,6 +1,6 @@
 """Chat runtime sharing on the AcpRuntime start path: where a chat session lands.
 
-Behind the ``chat_runtime_sharing`` feature preview (off by default). With it off,
+Behind the ``runtime_fabric`` feature preview (off by default). With it off,
 or for any start :func:`~kiro_crew.acp.chat_runtime_sharing.chat_sharing_ineligible_reason`
 refuses, :func:`resolve_chat_share` answers ``None`` and the start spawns its own
 process exactly as before.

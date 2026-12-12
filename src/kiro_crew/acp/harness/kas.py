@@ -507,7 +507,7 @@ class KasHarness(MembershipHarness):
         self.spawn_route_reason = ""
         # Whether the engine this spawn runs may host several chats
         # (``chat_runtime_sharing.engine_shares_chats``), asked only while the
-        # ``chat_runtime_sharing`` preview is on; ``None`` otherwise, which the
+        # ``runtime_fabric`` preview is on; ``None`` otherwise, which the
         # runtime reads as "not a sharing question". With the preview on, the
         # runtime publishes a process whose engine may not as closed to joins, so a
         # chat placed as shared before a fallback never lands on a queueing engine.

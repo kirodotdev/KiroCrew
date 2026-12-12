@@ -124,7 +124,7 @@ async def _end_started_provider(owner: Any, provider: Any) -> None:
     """End a provider whose start returned but which will not be registered.
 
     An unshared provider is hard-killed. A provider on a SHARED chat
-    runtime (``chat_runtime_sharing`` preview) is ended through its own shutdown:
+    runtime (``runtime_fabric`` preview) is ended through its own shutdown:
     co-tenants may be mid-turn on that process, so it evicts this session and
     kills only when it held the last lease. A Bot chat whose start already
     recorded app servers is ended through its shutdown too, so the teardown's
