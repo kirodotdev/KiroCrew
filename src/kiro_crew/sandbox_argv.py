@@ -534,17 +534,30 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         *app_manifest_targets(home),
     )
     kiro_agents_targets = tuple(dict.fromkeys(kiro_cli_targets))
-    # A hook file linked out of the hooks folder reaches a file in the person's own
-    # folders, so it rides the project files' field: sealed without refusing an
-    # operator exception that holds it.
+    # A hook file linked out of the hooks folder, or an agent spec linked out of the
+    # agents tree, reaches a file in the person's own folders, so it rides the project
+    # files' field: sealed without refusing an operator exception that holds it.
     # A link whose folder this user owns can be replaced after a chmod. No uid on
     # Windows: there only a writable folder counts.
     owner_uid = platform_compat.effective_uid()
+    # Call-time import, so the facade's census of this module's names is unchanged.
+    from kiro_crew.agent_spec_format import is_agent_spec_name
+
+    def replaceable(link: str) -> bool:
+        return _caller_can_rename(link, -1 if owner_uid is None else owner_uid)
+
     hook_files, hook_links, hook_way_folders = _linked_kiro_hook_files(
-        _resolved_kiro_hooks_targets(),
-        _resolution_entries,
-        lambda link: _caller_can_rename(link, -1 if owner_uid is None else owner_uid),
+        _resolved_kiro_hooks_targets(), _resolution_entries, replaceable
     )
+    spec_files, spec_links, spec_way_folders = _linked_kiro_hook_files(
+        _resolved_kiro_agents_targets(),
+        _resolution_entries,
+        replaceable,
+        is_scanned=is_agent_spec_name,
+    )
+    hook_files += spec_files
+    hook_links += spec_links
+    hook_way_folders += spec_way_folders
     project_targets = tuple(
         dict.fromkeys(
             t
