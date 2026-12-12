@@ -710,11 +710,11 @@ SHIPPED_PINS = [
     {
         "name": "aws-control",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-aws-control",
-        "commit": "2d1938e4aff72adf89df54ee0b166e513e3cfbe7",
-        "version": "0.1.8",
-        "treeSha256": "675195ded92aaa39bd9b347497ab6cd23dd7179658c164d966c74afae028734b",
-        "archiveSha256": "4e3361f3fc78ef6c1ab507fda3b3fa78e2aa21dd2d039dbc70e2263efb9891d8",
-        "minAppSdkLevel": 61,
+        "commit": "0ff30308e7f3ab1fe82e39c9e001f914e945d4f4",
+        "version": "0.1.10",
+        "treeSha256": "f7df323cfee28d5799ab5746345078ca3b18bfefafae942a93774b89404b86e3",
+        "archiveSha256": "90902764eaf3f6d5953b0e8f93993e13b61025ad341b4c868df055b81877bd01",
+        "minAppSdkLevel": 68,
         "legacyNav": {"route": "/aws-control", "icon": "Cloud"},
     },
     {
