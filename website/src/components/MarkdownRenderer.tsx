@@ -114,6 +114,7 @@ import { FormattedPayloadCard } from '../pages/chat/ToolDetails'
 import { isGenericLang, looksLikeMarkdown } from './markdown/markdownSniff'
 import { ALLOWED_TAGS, VERBATIM_CONTENT_TAGS, rehypeSanitize, remarkVerbatimUnknownTags } from './markdown/sanitize'
 import { rehypeMarkSvgWithoutWidth } from './markdown/markSvgWithoutWidth'
+import { directionProps, rehypeContentDirection } from './markdown/contentDirection'
 import { holdsSessionRef, rehypeMarkFencedCode, rehypeSessionRefPunctuation, rehypeSourcepos, rehypeStableRootKeys, rehypeUnwrapBlocks, remarkSoftBreaks, SESSION_REF_TRAILING } from './markdown/treeTransforms'
 import { GLOW_TAIL_CHARS, REVEAL_IDLE_SETTLE_MS, rehypeStreamingCaret, rehypeStreamingGlow, rehypeStreamingReveal } from './markdown/streamingEffects'
 import { deferIncompleteStreamingTable, holdPartialTableRow } from './markdown/streamingTable'
@@ -171,7 +172,7 @@ function MdAnchor(props: MdAnchorProps) {
   const claimed = href && override ? override({ href, children }) : null
   // `InsideLinkCtx`: a code span in the label renders as text, so the press
   // reaches the link instead of copying the label.
-  if (!claimed && isGuideLinkHref(href)) return <GoLink href={href as string}><InsideLinkCtx.Provider value="local">{children}</InsideLinkCtx.Provider></GoLink>
+  if (!claimed && isGuideLinkHref(href)) return <GoLink href={href as string} {...directionProps(props.node)}><InsideLinkCtx.Provider value="local">{children}</InsideLinkCtx.Provider></GoLink>
   return <MdAnchorBody {...props} />
 }
 
@@ -771,7 +772,7 @@ const MD_COMPONENTS = {
     // block-relative sourcepos does not map to a document line without the
     // block-offset dance — so these stay non-commentable rather than growing a
     // gutter that can't anchor.
-    const block = <CodeBlock code={codeStr} lang={lang} complete={true} {...sp(props.node)} />
+    const block = <CodeBlock code={codeStr} lang={lang} complete={true} data-sourcepos={sp(props.node)['data-sourcepos']} />
     return lang === 'plantuml' ? <PlantUmlBlock code={codeStr}>{block}</PlantUmlBlock> : block
   },
   pre({ children }) { return <>{children}</> },
@@ -1064,7 +1065,7 @@ const ParsedMarkdown = memo(function ParsedMarkdown({ text, sourcePos, glow, smo
   // Last, so it wraps the root shape every other plugin has finished producing:
   // an earlier position would let a later plugin read `div` where it expects the
   // block itself.
-  rehypePlugins = [...rehypePlugins, rehypeStableRootKeys]
+  rehypePlugins = [...rehypePlugins, rehypeContentDirection, rehypeStableRootKeys]
   return (
     <ReactMarkdown remarkPlugins={textPreviews ? (softBreaks ? REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS : REMARK_PLUGINS_TEXT_PREVIEWS) : (softBreaks ? REMARK_PLUGINS_WITH_BREAKS : REMARK_PLUGINS)} rehypePlugins={rehypePlugins} urlTransform={urlTransform} components={MD_COMPONENTS}>
       {text}
@@ -1604,7 +1605,7 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
 
   if (rawMode) {
     // The raw view is the message's content too: its source is what a message action reads.
-    return <pre data-message-body="" className="text-[13px] font-mono whitespace-pre-wrap break-words leading-relaxed text-muted">{content}</pre>
+    return <pre dir="auto" data-message-body="" className="text-[13px] font-mono whitespace-pre-wrap break-words leading-relaxed text-muted text-start [unicode-bidi:plaintext]">{content}</pre>
   }
 
   // Root class drives the per-char entrance keyframe (.ft-word descendants
