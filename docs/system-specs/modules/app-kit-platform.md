@@ -9964,9 +9964,13 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   and `execute_bash`; on kiro-cli, which runs `fs_read`, `grep`, `glob`, `code`,
   `introspect`, `todo_list` and `goal` inside the session's folder unasked,
   `execute_bash`, `fs_write`, `knowledge`, `use_aws`, `web_fetch`, `web_search` and
-  `use_subagent`. Any other harness, by its positive identity, refuses, as does a spec
-  that declares every built-in; the refusal is one "refused by task limits" row before a
-  session opens. The spec judged is the one the task runs: on kiro-cli an unattended
+  `use_subagent`. A cold claim whose selected harness is neither (Claude Code, Codex,
+  OpenCode, ...) is sent to KAS instead (`unattended_backend_override`, passed to the
+  launch plan, the judgment and `get_or_create` as one `backend_override`), so the
+  owner's `agent.acp_backend` keeps every chat and the task still runs; a live session
+  under the key is reused as it is, and any other harness it names, by its positive
+  identity, refuses, as does a spec that declares every built-in; the refusal is one
+  "refused by task limits" row before a session opens. The spec judged is the one the task runs: on kiro-cli an unattended
   task's own launch copy (`publish_app_agent_launch(..., unattended=True)`, a name of its
   own), which keeps only the MCP tools and servers the app declared
   (`agent_launch._declared_tools_only`), so the gateway's added

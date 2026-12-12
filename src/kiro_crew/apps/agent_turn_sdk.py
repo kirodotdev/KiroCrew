@@ -309,11 +309,30 @@ def _legacy_owner_denial(app: str, key: str) -> str | None:
     return None
 
 
-async def _turn_backend(sessions: Any, key: str) -> str | None:
-    """The backend the claim of *key* would run on (``apps.agent_launch.app_agent_turn_backend``)."""
+async def _turn_backend(sessions: Any, key: str, override: str | None = None) -> str | None:
+    """The backend the claim of *key* would run on (``apps.agent_launch.app_agent_turn_backend``).
+
+    *override* is the ``backend_override`` the claim is sent with (:func:`_unattended_backend`).
+    """
     from kiro_crew.apps.agent_launch import app_agent_turn_backend
 
-    return await app_agent_turn_backend(sessions, key)
+    return await app_agent_turn_backend(sessions, key, backend_override=override)
+
+
+async def _unattended_backend(sessions: Any, key: str) -> str | None:
+    """The backend an unattended task's claim of *key* is sent to, or None to keep its own.
+
+    A live session under *key* is reused as it is, judged by its own harness. A cold claim
+    on a harness whose permission requests are not known goes to KAS
+    (``agent_turn_unattended.unattended_backend_override``), so the task runs while every
+    chat stays on the owner's harness.
+    """
+    from kiro_crew.apps.agent_turn_unattended import unattended_backend_override
+
+    get_provider = getattr(sessions, "get_provider", None)
+    if callable(get_provider) and get_provider(key) is not None:
+        return None
+    return unattended_backend_override(await _turn_backend(sessions, key))
 
 
 def _launch_plan(
@@ -569,7 +588,13 @@ class AgentTurnSDK:
         return running
 
     async def _require_launch(
-        self, sessions: Any, key: str, agent: str, *, unattended: bool = False
+        self,
+        sessions: Any,
+        key: str,
+        agent: str,
+        *,
+        unattended: bool = False,
+        backend_override: str | None = None,
     ) -> str:
         """The launch copy a turn on the app's own *agent* runs as (``""`` off kiro-cli's).
 
@@ -586,12 +611,13 @@ class AgentTurnSDK:
         binding is touched; one running *agent* that the claimed-session check would
         refuse (started under the bare name) is reset, so the claim cold-starts. Raises
         :class:`AgentTurnRefused` after one SEL denial row when the turn cannot launch.
+        *backend_override* is the backend the claim is sent with, if any.
         """
         from kiro_crew.apps.agent_launch import bind_session_app_agent
 
         # The copy is kiro-cli's alone, so the backend the claim lands on decides it,
         # read as the palette path reads it; the claimed session is checked again.
-        backend = await _turn_backend(sessions, key)
+        backend = await _turn_backend(sessions, key, backend_override)
         # Only an unattended task names its own copy; every other turn asks as before.
         own_copy = {"unattended": True} if unattended else {}
         refusal, launch = await asyncio.to_thread(
@@ -720,14 +746,18 @@ class AgentTurnSDK:
         # also a ``config.agents`` key that Bot's session (resolve_crew_identity).
         from kiro_crew.session_map_selection import AppConversationRefused
 
+        unattended = bool(controls is not None and controls.unattended)
         async with _claim_lock(key):
+            # Judged, launched and claimed on one harness: KAS when the selected one's
+            # permission requests are not known.
+            override = await _unattended_backend(sessions, key) if unattended else None
             launch = await self._require_launch(
-                sessions, key, asked, unattended=bool(controls is not None and controls.unattended)
+                sessions, key, asked, unattended=unattended, backend_override=override
             )
             if controls is not None and controls.needs_spec:
                 # The spec a task's limits are judged by is the one this turn launches,
                 # read once its copy is published and while the key's claim is held.
-                harness = await _turn_backend(sessions, key) if controls.unattended else None
+                harness = await _turn_backend(sessions, key, override) if unattended else None
                 over_limits = await asyncio.to_thread(
                     controls.spec_refusal, asked, launch, harness=harness, at_launch=True
                 )
@@ -742,6 +772,7 @@ class AgentTurnSDK:
                     crew_agent="",
                     owning_app=self._app,
                     **({"app_launch_agent": launch} if launch else {}),
+                    **({"backend_override": override} if override is not None else {}),
                     **pool_options,
                 )
             except AppConversationRefused as exc:
