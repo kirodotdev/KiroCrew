@@ -144,6 +144,51 @@ async def test_d4_approve_resolves_decision() -> None:
     assert res.result == [True, False]
 
 
+async def test_d4_approve_emits_a_correlated_request_event() -> None:
+    seen = []
+
+    async def approve_fn(prompt: str, approval_id: str) -> bool:
+        seen.append((prompt, approval_id))
+        return True
+
+    script = (
+        'META = {"name": "a"}\n'
+        "async def workflow(ctx):\n"
+        "    return await ctx.approve('ship it?')\n"
+    )
+    res = await _runner({"approve": approve_fn}).run(script, run_id="wf_b", now=NOW)
+    assert res.ok, res.error
+    assert res.result is True
+    requests = [e for e in res.events if e.type == "approval_requested"]
+    assert len(requests) == 1
+    assert requests[0].data == {
+        "prompt": "ship it?",
+        "approval_id": seen[0][1],
+    }
+    assert seen[0][0] == "ship it?"
+    assert seen[0][1].startswith("wf:wf_b:approval:")
+
+
+async def test_d4_approve_caps_the_wait_below_the_run_ceiling() -> None:
+    seen = {}
+
+    async def approve_fn(prompt: str, approval_id: str, timeout_secs: int) -> bool:
+        seen["timeout_secs"] = timeout_secs
+        seen["prompt"] = prompt
+        return True
+
+    script = (
+        'META = {"name": "a"}\n'
+        "async def workflow(ctx):\n"
+        "    return await ctx.approve('x' * 5000)\n"
+    )
+    res = await _runner({"approve": approve_fn}).run(script, run_id="wf_c", now=NOW)
+    assert res.ok, res.error
+    assert 0 < seen["timeout_secs"] < 3600
+    assert len(seen["prompt"]) == 4001
+    assert seen["prompt"].endswith("…")
+
+
 # D5 — ctx.send_slack / ctx.send_message
 
 

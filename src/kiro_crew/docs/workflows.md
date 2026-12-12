@@ -52,6 +52,11 @@ servers, so even an empty step starts in seconds.
 | Recent runs | The newest runs first, with their status |
 | Cancel | The run stops |
 
+A workflow can pause for a decision. When its script calls `ctx.approve(...)`, the
+chat that started the run shows an approval card with the prompt. Approve returns
+true to the script; Reject, a timeout, or no open chat returns false. Trust and
+YOLO do not answer this card: it always asks the person.
+
 A run that ended without a usable return value still reports the agent payloads
 that did complete, plus a per-agent failure reason for each one that did not — so
 a partial failure is diagnosable rather than a bare error.

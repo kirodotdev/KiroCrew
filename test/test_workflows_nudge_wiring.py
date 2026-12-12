@@ -50,10 +50,14 @@ class FakeSessions:
         pass
 
 
-def _svc(authorizer=None) -> WorkflowService:
+def _svc(authorizer=None, approval_port=None) -> WorkflowService:
     # persist=False → no filesystem store; pool_agents=False → deterministic path.
     return WorkflowService(
-        sessions=FakeSessions(), persist=False, pool_agents=False, nudge_authorizer=authorizer
+        sessions=FakeSessions(),
+        persist=False,
+        pool_agents=False,
+        nudge_authorizer=authorizer,
+        approval_port=approval_port,
     )
 
 
@@ -595,6 +599,35 @@ async def test_unwired_primitive_rejected_at_validation_in_production_shape() ->
     result = svc.result(out["run_id"]) or {}
     types = [e.get("type") for e in result.get("events", [])]
     assert "run_failed" in types and "agent_started" not in types
+
+
+async def test_approval_port_is_wired_to_the_run_and_its_session() -> None:
+    """WIRING LAYER: with the gateway's approval port present, a workflow's
+    ``ctx.approve`` reaches it with the run id, the launching session, the
+    prompt and a run-unique approval id."""
+    calls = []
+
+    class ApprovalPort:
+        async def approve(self, prompt, *, approval_id, **kwargs):
+            calls.append({"prompt": prompt, "approval_id": approval_id, **kwargs})
+            return True
+
+    svc = _svc(approval_port=ApprovalPort())
+    out = await svc.start(
+        'META = {"name": "a"}\n'
+        "async def workflow(ctx):\n"
+        "    return await ctx.approve('deploy now?')\n",
+        session_key="dashboard:chat-1-9",
+    )
+    snap = await _wait_terminal(svc, out["run_id"])
+    assert snap["status"] == "finished", snap
+    assert (svc.result(out["run_id"]) or {}).get("result") is True
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["run_id"] == out["run_id"]
+    assert call["session_key"] == "dashboard:chat-1-9"
+    assert call["prompt"] == "deploy now?"
+    assert call["approval_id"].startswith(f"wf:{out['run_id']}:approval:")
 
 
 SHADOWED_CTX_SCRIPT = (

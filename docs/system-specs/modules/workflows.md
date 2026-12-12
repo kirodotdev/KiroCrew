@@ -443,11 +443,12 @@ async def set_session_mode(self, slot: str, mode: str) -> dict
 `ctx.nudge` is synchronous (it arms a loop and returns) and, like `phase`/`log`,
 returns a no-op context manager at runtime.
 
-**In the shipped gateway, `nudge` and the three session verbs are the wired
-ports.** `WorkflowService` builds `ports = {"nudge": _nudge}` and, when the
+**In the shipped gateway, `nudge`, `approve` and the three session verbs are the
+wired ports.** `WorkflowService` builds `ports = {"nudge": _nudge}` and, when the
 gateway injects a `session_port`, adds `open_session`, `send_to_session` and
-`set_session_mode` bound to the run id. A script referencing
-`ctx.cron`, `ctx.memory`, `ctx.learn`, `ctx.knowledge`, `ctx.approve`,
+`set_session_mode` bound to the run id. When it injects an `approval_port`, it
+adds `approve` bound to the run id and the run's originating session key. A
+script referencing `ctx.cron`, `ctx.memory`, `ctx.learn`, `ctx.knowledge`,
 `ctx.send_slack` or `ctx.send_message` is **rejected before exec** by the
 surface check (below) rather than crashing mid-run. The port plumbing and its
 tests (`test_workflows_native.py`) exist so a host can wire them.
@@ -547,6 +548,20 @@ event, so an unarmed nudge is never a silent no-op. Arm tasks are bucketed per r
 and drained before the terminal event, bounded at 10s, so outcome logs land inside
 the stream contract (terminal events last).
 
+`ctx.approve(prompt)` asks the person who launched the run. The runner emits an
+`approval_requested` event carrying the prompt and a run-unique approval id, then
+awaits the approval port. The gateway's port (`WorkflowApprovalPort` in
+`dashboard/workflow_session_port.py`) resolves the run's session key to the
+launching dashboard slot and calls `state.request_approval` with
+`source="workflow"`, `person_only=True`, and `is_background=False`. The card is
+a coordinator approval, so the dashboard's normal approve/reject route settles
+it; `person_only` keeps a trust or YOLO grant from answering on the person's
+behalf. A run with no live launching slot gets `False` rather than a card nobody
+can see. The wait is capped a few seconds below the run's remaining wall-clock
+ceiling, so an unanswered card returns `False` before the run times out. The
+decision is returned to the script as a boolean, and an expired wait
+answers `False`. Cancelling the run cancels the wait.
+
 ## Run event stream
 
 The event vocabulary is frozen in `workflows/__init__.py`; `events.py` builds
@@ -582,7 +597,7 @@ are allowed** so a journal stays forward-compatible.
 | `agent_finished` | `agent_id`, `result_summary`, `ok` | plus an optional `error` (bounded, redacted; empty when `ok`). `result_summary` is `str(result)[:120]`, empty when the result is `None`. `error` is deliberately **not** in `REQUIRED_DATA_KEYS` so journals from an older build still deserialize |
 | `log` | `message` | from `ctx.log()`, from authoring progress, from nudge outcomes, and from a `schema=` step's refused person-only directive (`agent a<N> "<label>": <refusal>`) |
 | `budget_update` | `spent`, `remaining` | **builder exists, nothing emits it** (see the Budget open question) |
-| `approval_requested` | `prompt`, `approval_id` | **builder exists, nothing emits it**; `ctx.approve` delegates straight to its port |
+| `approval_requested` | `prompt`, `approval_id` | from `ctx.approve`, emitted before the runner awaits the approval port. `approval_id` is `wf:<run_id>:approval:<n>` and is the same id the gateway card carries |
 | `run_finished` | `result`, `duration_s` | terminal. `result` is the script's return value; `duration_s` is host `time.monotonic()` elapsed |
 | `run_failed` | `error`, `where` | terminal. `where` is one of `author`, `validate`, `ceiling`, `exec`, `interrupted`. On a wall-clock `ceiling` the `error` text names the agent call(s) still running and how long the run had been silent (e.g. `run exceeded 3600s; agent a3 "compose" still running, no event for 3540s`), or `no agent call in flight` when the run was stuck in its own code |
 | `run_cancelled` | `reason` | terminal |
@@ -2475,7 +2490,7 @@ crashing.
 | D1 | `ctx.cron` reaches the cron port with the job name, cron expression and workflow name. | `test_workflows_native.py::test_d1_cron_port_invoked` | `runner.py`, `__init__.py` (`CronPort`) |
 | D2 | `ctx.nudge` reaches the nudge port with the run's originating `session_key` threaded through, plus a notify emitter so nudge outcomes surface in the run event stream. | `test_workflows_native.py::test_d2_nudge_port_invoked` | `runner.py` |
 | D3 | `ctx.memory.get/set` persist across a run through the memory port, and `ctx.learn.add` reaches the learn port with its default `scope="workspace"`. | `test_workflows_native.py::test_d3_memory_get_set_and_learn` | `runner.py`, `__init__.py` (`MemoryPort`, `LearnPort`) |
-| D4 | `ctx.approve` awaits the approval port and returns its boolean decision to the script. | `test_workflows_native.py::test_d4_approve_resolves_decision` | `runner.py` |
+| D4 | `ctx.approve` emits an `approval_requested` event with a run-unique id, awaits the approval port, passes that id to ports that accept it, and returns the boolean decision to the script. | `test_workflows_native.py::test_d4_approve_resolves_decision`, `test_workflows_native.py::test_d4_approve_emits_a_correlated_request_event`, `test_workflows_nudge_wiring.py::test_approval_port_is_wired_to_the_run_and_its_session` | `runner.py`, `service.py`, `dashboard/workflow_session_port.py` |
 | D5 | `ctx.send_slack` and `ctx.send_message` reach their ports in call order with the resolved target (`ctx.owner_dm` resolves to the run's owner) and text. | `test_workflows_native.py::test_d5_send_slack_and_message` | `runner.py` |
 | (all D) | An unwired port produces `run_failed` with the primitive's name in the error, not a `NotImplementedError` traceback. | `test_workflows_native.py::test_unwired_primitive_fails_cleanly` | `runner.py` |
 
