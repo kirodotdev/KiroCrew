@@ -760,12 +760,19 @@ class TestRestrictedServerIsNotReAdded:
         out = self._run(ACP_BACKEND_GOOSE, frozenset({MEMBER_DISPATCH_SERVER}))
         assert out == _base_servers()
 
+    def test_antigravity_withholds_until_per_call_deny_lands(self):
+        """#46691 flips Antigravity's declaration to PER_CALL; until it merges,
+        a narrowed member server stays withheld here (fail-closed)."""
+        out = self._run(ACP_BACKEND_ANTIGRAVITY, frozenset({MEMBER_DISPATCH_SERVER}))
+        assert out == _base_servers()
+
     def test_a_per_tool_deny_backend_keeps_its_mount(self):
         out = self._run(ACP_BACKEND_OPENCODE, frozenset({MEMBER_DISPATCH_SERVER}))
         assert [e["name"] for e in out][-1] == MEMBER_DISPATCH_SERVER
 
     @pytest.mark.parametrize(
-        "backend", [ACP_BACKEND_OPENCODE, ACP_BACKEND_GOOSE, ACP_BACKEND_CODEX]
+        "backend",
+        [ACP_BACKEND_OPENCODE, ACP_BACKEND_GOOSE, ACP_BACKEND_CODEX, ACP_BACKEND_ANTIGRAVITY],
     )
     def test_an_unhonoured_server_is_withheld_on_every_backend(self, backend):
         stub = _ClientStub()
@@ -797,6 +804,9 @@ class TestRestrictedServerIsNotReAdded:
         assert projection_for(ACP_BACKEND_GOOSE).per_tool_deny is PerToolDeny.WHOLE_SERVER
         assert projection_for(ACP_BACKEND_CODEX).per_tool_deny is PerToolDeny.PER_CALL
         assert projection_for(ACP_BACKEND_CLAUDE).per_tool_deny is PerToolDeny.SETTINGS_FILE
+        # Antigravity declares WHOLE_SERVER until #46691 (per-call deny) merges;
+        # this PR must merge after it, and this assertion flips with it.
+        assert projection_for(ACP_BACKEND_ANTIGRAVITY).per_tool_deny is PerToolDeny.WHOLE_SERVER
 
     def test_an_undeclared_backend_fails_closed(self):
         """``projection_for`` raises for a backend with no declaration, and an unknown
@@ -825,14 +835,26 @@ class TestDisabledServerIsNeverMounted:
 
     @pytest.mark.parametrize(
         "backend",
-        [ACP_BACKEND_OPENCODE, ACP_BACKEND_CODEX, ACP_BACKEND_CLAUDE, ACP_BACKEND_GOOSE],
+        [
+            ACP_BACKEND_OPENCODE,
+            ACP_BACKEND_CODEX,
+            ACP_BACKEND_CLAUDE,
+            ACP_BACKEND_GOOSE,
+            ACP_BACKEND_ANTIGRAVITY,
+        ],
     )
     def test_every_dispatch_backend_withholds(self, backend):
         assert self._run(backend, frozenset({MEMBER_DISPATCH_SERVER})) == _base_servers()
 
     @pytest.mark.parametrize(
         "backend",
-        [ACP_BACKEND_OPENCODE, ACP_BACKEND_CODEX, ACP_BACKEND_CLAUDE, ACP_BACKEND_GOOSE],
+        [
+            ACP_BACKEND_OPENCODE,
+            ACP_BACKEND_CODEX,
+            ACP_BACKEND_CLAUDE,
+            ACP_BACKEND_GOOSE,
+            ACP_BACKEND_ANTIGRAVITY,
+        ],
     )
     def test_another_disabled_server_does_not_withhold_this_one(self, backend):
         out = self._run(backend, frozenset({"some-third-party"}))
