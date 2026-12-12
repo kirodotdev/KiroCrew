@@ -1,12 +1,11 @@
 """A Feishu-started turn shows on its dashboard tab while it runs.
 
 A conversation started in Feishu has a dashboard tab bound to the same session,
-but the turn runs on the shared channel pipeline: the user's row and the reply
-used to be written together after the turn, so the tab had nothing for the whole
-turn. These pin the live view: the user's row lands at receipt, a tool step and
-the streamed text reach the tab while the turn runs, the reply follows the step,
-the user's row is never written twice, Feishu's own output is the same with or
-without a tab, and a restricted session writes and shows nothing.
+and the turn runs on the shared channel pipeline. These pin the live view: the
+user's row lands at receipt, a tool step and the streamed text reach the tab
+while the turn runs, the reply follows the step, the user's row is never
+written twice, Feishu's own output is the same with or without a tab, and a
+restricted session writes and shows nothing.
 """
 
 from __future__ import annotations
@@ -143,9 +142,7 @@ async def test_the_tab_shows_the_question_and_the_step_while_the_turn_runs(harne
 
     async def probe() -> None:
         key = holder["key"]
-        await async_wait_until(
-            lambda: any(r["role"] == "tool" for r in h.log.read_messages(key)), timeout=5
-        )
+        await async_wait_until(lambda: any(r["role"] == "tool" for r in h.log.read_messages(key)))
         seen["rows"] = [(r["role"], r["content"]) for r in h.log.read_messages(key)[2:]]
         seen["frames"] = list(h.frames)
 
