@@ -617,6 +617,7 @@ def main() -> None:
     cli_parser_admin.register_crew_bundle_parser(sub)
     cli_parser_gateway.register_logs_parser(sub)
     cli_parser_gateway.register_token_parser(sub)
+    cli_parser_gateway.register_grants_parser(sub)
     cli_parser_gateway.register_open_parser(sub)
     cli_parser_gateway.register_logout_parser(sub)
     cli_parser_gateway.register_status_parser(sub)
@@ -1388,6 +1389,10 @@ def main() -> None:
         from kiro_crew.cli_server import _token
 
         _token(args)
+    elif args.command == "grants":
+        from kiro_crew.cli_server import _grants
+
+        _grants(args)
     elif args.command == "connected-computer":
         from kiro_crew.connected_computers.cli import run as connected_computer_cmd
 

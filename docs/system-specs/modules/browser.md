@@ -2170,8 +2170,20 @@ port refuses every local target. Those two refusals return their own text
 (`url_gate.local_refusal_reason`), which says why and does not suggest listing
 the origin, since listing it cannot help; every other refusal returns the
 generic text that points at the setting. A listed name on an origin the gateway
-trusts as itself is refused too. The Preview tab frames only the loopback
-entries. The list is read fresh
+trusts as itself is refused too. Kiro's own Chromium is launched
+with `--host-resolver-rules` mapping each listed host name that resolves nowhere on
+the gateway's host to `127.0.0.1` (`supervisor.host_resolver_rules`); a name that
+resolves keeps its own answer. The running browser records the names it maps
+(`HarnessSupervisor.loopback_names`), and an op that judges a URL by them pins its
+helpers to that browser (`browser_ops.build_context`), so a restart mid-op refuses
+the op (`browser_restarted`). For
+a mapped name the gate allows only a listed `host:port`, pinned to `127.0.0.1` for
+`http_get`; any other port on it, and a name removed from the list since launch, is
+refused before the request and on landing. `navigate` and `tabs new` run that check
+again inside the op (`ops.refuse_before_open`), because the route checks the
+request before the browser is up. A change to the list's names restarts Kiro's
+Chromium (`config_watch`); the person's own Chrome or Edge gets no mapping. The Preview tab frames only the
+loopback entries. The list is read fresh
 per call and fails closed to empty. The agent cannot extend it: `config.json` is
 read-only inside the sandbox and `PUT /api/dashboard/config` does not accept the
 key. Link and history landings are checked again before a page read, input or

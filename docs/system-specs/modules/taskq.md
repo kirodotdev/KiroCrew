@@ -1190,8 +1190,10 @@ volume ROOT's drive type (`platform_compat.path_volume_is_remote`, which reports
 a UNC path and a mapped network drive alike as remote and asks about the root
 alone, so a disconnected drive costs no SMB round trip). A network mount gets
 `journal_mode=DELETE` and a warning in `TaskStore.warnings`. `sqlite_wal.enable_wal`
-asks the same detector for the other WAL stores (memory-skills-hooks, "No WAL on a
-network filesystem").
+asks the same detector for the other WAL stores, which move a file out of WAL on a
+positive network answer only (memory-skills-hooks, "No WAL on a network
+filesystem"). The detector reports the three answers; each caller decides the
+journal mode for each.
 
 **WAL needs a POSITIVE local answer; `None` is not `False`.** The detector has
 three answers and every failure gives the third — an unreadable `/proc/mounts`, a
@@ -1661,7 +1663,7 @@ than 366 days out, from a header or from the error text, is dropped and the
 status-based retry stands, rather than raising out of the adapter or parking
 the task on a wait that never ends) and `acp_provider`
 (reuses the ACP layer's own throttle / usage-limit / auth / 5xx patterns and
-`_is_transient_raw_error`, defined in `acp.transport_errors` and read through
+`_is_transient_raw_error`, defined in `acp.transport_errors_classification` and read through
 `acp.client`, so a third copy cannot drift; an `AcpError` tagged
 `sign_in_needed` or `auth_required` from its raw frame is `auth_failed` for every
 harness, without reading its wording) — and returns the

@@ -132,6 +132,9 @@ _OTHER_LINE_WRAPPERS = {
     ("service/inherited_env.py", "dropped_host_env_warning", "textwrap.wrap"): (
         "environment variable names, which hold no spaces"
     ),
+    ("cli_grants.py", "_described", "textwrap.wrap"): (
+        "a scope notice of a grant request, which is prose and names no path"
+    ),
 }
 
 

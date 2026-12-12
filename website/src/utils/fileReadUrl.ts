@@ -174,6 +174,14 @@ export function fileOfficeSlidesUrl(filePath: string): string {
   return fileDownloadUrl(filePath).replace('/api/file-download', '/api/file-office-slides')
 }
 
+/** Build the /api/file-office-deck URL — a .pptx / .ppt's bytes, served only
+ * after the deck's text passed the credential and exfiltration-URL screens, for
+ * the panel to draw in the browser. 403 `content_redacted` when a screen would
+ * change the text; see `src/kiro_crew/dashboard/handlers/office_deck.py`. */
+export function fileOfficeDeckUrl(filePath: string): string {
+  return fileDownloadUrl(filePath).replace('/api/file-download', '/api/file-office-deck')
+}
+
 /** Build the /api/file-office-slide URL — one rendered slide (PNG), 1-based.
  *
  * `n` and the deck's content `digest` (from the manifest) are appended AFTER

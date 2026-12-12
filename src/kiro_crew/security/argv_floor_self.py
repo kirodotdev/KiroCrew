@@ -78,6 +78,8 @@ from .shell_normalizer import (
 from .vocabulary import _KILL_BY_NAME_PROGRAMS, _SELF_NAME_RE
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from .shell_commands import ShellCommand
 
 # ── Self-protection floor (argv-structural, not a regex) ──
@@ -1297,20 +1299,15 @@ def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple
 
 
 # ── Self-protection subcommand floor (argv-structural) ──────────────────────
-# ``restart`` / ``update`` / ``gateway restart`` / ``cloud <destructive>`` each
-# run a privileged self-action. The regex tier matches these on raw text, which
-# the shell's own de-escaping defeats: ``kirocrew -\v restart`` (backslash escape
+# ``restart`` / ``update`` / ``gateway restart`` / ``cloud <destructive>`` /
+# ``grants approve|resume`` and the rest each run a privileged self-action. Shell
+# de-escaping defeats a raw-text match: ``kirocrew -\v restart`` (backslash escape
 # -> ``-v``), ``kirocrew \restart`` (escaped subcommand letter) and
 # ``kirocrew -\<newline>v restart`` (line continuation) all reach the shell as the
-# plain command but split a token in the raw string the regex sees. Matching on
-# the tokenized argv -- the same de-escaped, de-quoted view the kill/token floors
-# use (``_self_token_frames``) -- resolves every such spelling before the check.
-# The floor is a UNION with the regex tier, never a replacement: the regex still
-# catches a payload the tokenizer cannot see into (``bash -c "kirocrew restart"``)
-# and the ``python -m kiro_crew restart`` module form (``kiro.?crew`` + verb).
-_SELF_CLOUD_DESTRUCTIVE_VERBS: frozenset[str] = frozenset(
-    {"destroy", "stop", "start", "launch", "connect", "tunnel", "login", "logout"}
-)
+# plain command. Matching on the tokenized argv -- the same de-escaped, de-quoted
+# view the kill/token floors use (``_self_token_frames``) -- resolves every such
+# spelling, and these floors alone enforce them (``_SELF_PROTECTION_UNGATED_FLOOR_IDS``).
+# The per-verb predicates and their verb sets are in ``argv_floor_self_subcommand``.
 
 
 def _self_cli_operands(
@@ -1721,13 +1718,19 @@ def _self_subcommand_frames(text_lower: str) -> "list[list[str]]":
     return frames
 
 
-def _matches_self_subcommand(text_lower: str, spec: "tuple[object, ...]") -> bool:
+def _matches_self_subcommand(
+    text_lower: str,
+    spec: "tuple[object, ...]",
+    words_match: "Callable[[list[str]], bool] | None" = None,
+) -> bool:
     """True if the product CLI is invoked with leading operand words *spec*.
 
     Covers the direct form (``kirocrew`` as the argv program) and the module form
     (``python -m kiro_crew``), collecting operands after the CLI/module so the same
     shell de-escaping the regex tier cannot see is caught for both -- e.g.
     ``python -m kiro_crew -\\v restart``, which the interpreter-position regex misses.
+    With *words_match*, that callable decides instead, given every word the CLI
+    receives with its ``-`` words kept, for a grammar whose flags take values.
     """
     if not _self_floor_can_fire(text_lower):
         return False
@@ -1753,56 +1756,17 @@ def _matches_self_subcommand(text_lower: str, spec: "tuple[object, ...]") -> boo
                 command_disqualified=disqualified,
             ):
                 continue
-            if any(
-                _operands_lead_with(_self_cli_operands(tokens, prog_idx, glued_words=g), spec)
-                for g in (False, True)
-            ):
-                return True
+            for g in (False, True):
+                if words_match is None:
+                    hit = _operands_lead_with(
+                        _self_cli_operands(tokens, prog_idx, glued_words=g), spec
+                    )
+                else:
+                    words = _self_cli_operands(tokens, prog_idx, glued_words=g, keep_options=True)
+                    hit = words_match(words)
+                if hit:
+                    return True
     return False
-
-
-def _is_self_restart(text_lower: str) -> bool:
-    """``kirocrew restart`` behind any shell dressing of interposed flags."""
-    return _matches_self_subcommand(text_lower, ("restart",))
-
-
-def _is_self_update(text_lower: str) -> bool:
-    """``kirocrew update`` behind any shell dressing of interposed flags."""
-    return _matches_self_subcommand(text_lower, ("update",))
-
-
-def _is_self_gateway_restart(text_lower: str) -> bool:
-    """``kirocrew gateway restart`` behind any shell dressing of interposed flags."""
-    return _matches_self_subcommand(text_lower, ("gateway", "restart"))
-
-
-def _is_self_cloud_destructive(text_lower: str) -> bool:
-    """``kirocrew cloud <destructive>`` behind any shell dressing of interposed flags."""
-    return _matches_self_subcommand(text_lower, ("cloud", _SELF_CLOUD_DESTRUCTIVE_VERBS))
-
-
-def _is_self_stop(text_lower: str) -> bool:
-    """``kirocrew stop`` behind any shell dressing of interposed flags."""
-    return _matches_self_subcommand(text_lower, ("stop",))
-
-
-def _is_self_service_uninstall(text_lower: str) -> bool:
-    """``kirocrew service uninstall`` behind interposed shell dressing.
-
-    The ``service uninstall`` subcommand stops the gateway's service and removes it,
-    so it belongs with the stop family rather than the restart one.
-    """
-    return _matches_self_subcommand(text_lower, ("service", "uninstall"))
-
-
-def _is_self_skills_authority_retire(text_lower: str) -> bool:
-    """``kirocrew skills authority-retire`` behind interposed shell dressing."""
-    return _matches_self_subcommand(text_lower, ("skills", "authority-retire"))
-
-
-def _is_self_cron_remove(text_lower: str) -> bool:
-    """``kirocrew cron remove`` behind interposed shell dressing."""
-    return _matches_self_subcommand(text_lower, ("cron", "remove"))
 
 
 _DEV_MODE_CONFIRM_FLAG = "--confirm-out-of-install-root"

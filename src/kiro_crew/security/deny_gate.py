@@ -432,7 +432,7 @@ def _deny_segment_views(segment: str, emit_self: bool = True) -> tuple[str, ...]
 # ``print('<name>'); log('<verb>')``, which mints nothing.
 _INTERP_BINDING_RE = re.compile(r"\b([a-z_]\w*)\s*=\s*('[^']*'|\"[^\"]*\")")
 _INTERP_IDENT_RE = re.compile(r"\b[a-z_]\w*\b")
-_INTERP_ROW_NEEDS = "crew"  # every alternative of both rows needs it: without it, no copy is built
+_INTERP_ROW_NEEDS = "crew"  # every alternative of every row needs it: without it, no copy is built
 
 
 # ``"<name> %s" % "<verb>"`` -- printf-style formatting is the same evasion as adjacent
@@ -680,6 +680,7 @@ def _self_protection_floor_hit(
         ("self-protection-cloud", _argv._is_self_cloud_destructive),
         ("self-protection-skills-authority-retire", _argv._is_self_skills_authority_retire),
         ("self-protection-cron-remove", _argv._is_self_cron_remove),
+        ("self-protection-grants-approve", _argv._is_self_grants_approve),
     )
     # A Windows backslash path to the CLI (``.\kirocrew.exe restart``) is judged again with
     # those backslashes read as ``/``, only once the line as written refused nothing.
@@ -918,10 +919,10 @@ def is_denied(
     git_tar_pattern = _rules._SELF_PROTECTION_FLOOR_BY_ID.get("sandbox-escape-git-tar-self")
     regex_patterns = [p for p in regex_patterns if p != git_tar_pattern]
     # An interpreter CONCATENATES adjacent string literals, so ``'p'+'kill -f <name>'``
-    # is one command by the time it reaches the sink.  The two interpreter rules are
-    # therefore also matched against a copy with those joins collapsed.  Scoped to those
-    # two patterns on purpose: collapsing text for all the other rules would change
-    # inputs they were never measured against.
+    # is one command by the time it reaches the sink.  The interpreter rules
+    # (``_INTERPRETER_RULE_IDS``) are therefore also matched against a copy with those
+    # joins collapsed.  Scoped to those patterns on purpose: collapsing text for all the
+    # other rules would change inputs they were never measured against.
     collapsed = _collapse_percent_format(_rules._LITERAL_CONCAT_RE.sub("", lower))
     joined = _inline_interpreter_bindings(collapsed) if _INTERP_ROW_NEEDS in collapsed else lower
     if joined != lower:
@@ -929,8 +930,13 @@ def is_denied(
             if interpreter_pattern not in _rules._INTERPRETER_RULE_PATTERNS:
                 continue
             try:
-                # Never waived: both interpreter rules are self-guard rules.
-                if re.search(interpreter_pattern, joined, re.IGNORECASE):
+                # Never waived: every interpreter rule is a self-guard rule.  The grants
+                # row is matched in code; its pattern never matches as a regex.
+                if (
+                    _rules._grants_argv_hit(joined)
+                    if interpreter_pattern == _rules._GRANTS_ARGV_PATTERN
+                    else re.search(interpreter_pattern, joined, re.IGNORECASE)
+                ):
                     _emit_deny_event(tool_name, interpreter_pattern, lower)
                     return _reason(interpreter_pattern)
             except re.error:  # pragma: no cover - patterns are validated at load

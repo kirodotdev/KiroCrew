@@ -303,8 +303,8 @@ Read `references/security-and-governance.md` for the profiling commands.
 
 ## Security & Eval
 
-Read `references/security-and-governance.md` for the security, audit, secrets
-and eval commands.
+Read `references/security-and-governance.md` for security, audit, secrets,
+grants and eval commands.
 
 ## Governance Policy
 

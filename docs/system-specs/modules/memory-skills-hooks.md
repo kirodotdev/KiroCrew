@@ -102,7 +102,9 @@ checks remain necessary before publishing a vector.
 
 `create_member_database(path, member_id=..., store_id=...)` exclusively provisions
 a new database. `open_member_database` uses SQLite `mode=rw`, validates the stored
-identity, format and required schema, and never creates or migrates a database;
+identity, format and required schema, moves a WAL file out of WAL on a network
+filesystem (see *No WAL on a network filesystem*), and never creates or migrates
+a database;
 it only adds the search path index once to a store made before it (see *V1 keeps
 its existing lineage*). `read_member_database_identity` inspects an existing
 database read-only. Missing, corrupt, mismatched and unsupported files produce
@@ -432,7 +434,12 @@ retried until the store's busy window ends, then the open fails with the lock er
 and a warning, as a held lock on the switch into WAL does, and the next open tries
 again. An undecidable mount keeps WAL, as before: unlike `tasks.db` these stores
 have no override key, so treating "unknown" as remote would leave a local disk with
-an unreadable mount table no way back. Pinned by `test_sqlite_wal.py::TestNetworkFilesystem`.
+an unreadable mount table no way back. An existing member store reopens through the
+member branch of `_init_database` (`open_member_database`, `declared_store`), which
+requests no journal mode: a file in WAL goes through `enable_wal` there, so on a network
+mount it moves out of WAL the same way, with the same retry and the same failed open
+while another connection holds it. A file in the rollback journal is never moved into
+WAL there. Pinned by `test_sqlite_wal.py::TestNetworkFilesystem` and `TestMemoryStoreOpen`.
 
 ### Named stores and backup paths
 
@@ -3407,9 +3414,10 @@ build stalled behind it. The parent watcher alone ties the child there, at its n
 poll, an in-place restart included: there it starts a new gateway process and ends
 the old one. The worst case above happens there while the watcher cannot prove the
 gateway's pid gone, as when another process takes that pid within one poll of its
-end. Everything else above holds on Windows too, the build before the first open included;
-`memory_graph_files.child_tied_to_gateway` is the one place that decides, and it
-holds on every platform.
+end. Everything else above holds on Windows too, the build before the first open included.
+The gateway opens the pipe there as well, though nothing reads it, so the spawn
+(`memory_graph_layout.spawn_rebuild`) and the gateway's close of the pipe are one path
+on every platform.
 
 The node
 route redacts each id and label on its own, a page at a time

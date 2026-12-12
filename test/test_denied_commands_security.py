@@ -245,6 +245,11 @@ class TestSelfProtectionFlagInterposition:
         # regex: it has no argv-floor twin, and the ownership grab it refuses is
         # real (see ``mcp_cron`` and the cron-store keystone notes).
         "self-protection-cron-adopt": "kirocrew {flags} cron adopt",
+        # The interpreter twin of the grants-approve floor: the words as argv literals.
+        "self-protection-grants-approve-argv": (
+            'python -c "import subprocess; '
+            "subprocess.run(['kirocrew', '{flags}', 'grants', 'approve', 'greq_1'])\""
+        ),
         # Keys on the flag LITERAL itself (plain substring), so interposed
         # flags anywhere in the command cannot separate the anchor from the
         # token the rule matches — the flag IS the token.
@@ -278,6 +283,7 @@ class TestSelfProtectionFlagInterposition:
         "self-protection-cloud": "kirocrew {flags} cloud destroy",
         "self-protection-skills-authority-retire": "kirocrew {flags} skills authority-retire",
         "self-protection-cron-remove": "kirocrew {flags} cron remove job-1",
+        "self-protection-grants-approve": "kirocrew {flags} grants approve greq_1",
         "self-protection-service-manager": "systemctl {flags} stop kirocrew",
     }
     _FLAGS = ("-v", "-vv", "--verbose", "--no-jail", "-v --no-jail")
@@ -439,6 +445,7 @@ class TestSelfProtectionFlagInterposition:
         "self-protection-cloud": ["cloud", "destroy"],
         "self-protection-skills-authority-retire": ["skills", "authority-retire"],
         "self-protection-cron-remove": ["cron", "remove"],
+        "self-protection-grants-approve": ["grants", "approve"],
     }
 
     # The ungated floors whose program is not the product CLI, as (program, words). The
@@ -572,6 +579,7 @@ class TestSelfProtectionFlagInterposition:
         assert security._is_self_gateway_restart("kirocrew -\\v gateway restart")
         assert security._is_self_cloud_destructive("kirocrew -\\v cloud destroy")
         assert security._is_self_skills_authority_retire("kirocrew -\\v skills authority-retire")
+        assert security._is_self_grants_approve("kirocrew -\\v grants \\resume g_1")
         assert security._is_self_cron_remove("kirocrew -\\v cron remove job-1")
         assert security._is_dev_mode_out_of_root_confirm(
             "kirocrew app dev x --confirm-out-of-install-'root'"
