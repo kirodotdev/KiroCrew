@@ -13,6 +13,7 @@ import logging
 from collections.abc import Iterable, Iterator
 from typing import Any
 
+from kiro_crew import verdict_log
 from kiro_crew.acp.kas_hook_mcp import (
     McpToolNames,
     _bare_mcp_resources,
@@ -259,14 +260,19 @@ def withhold_hook_gated_auto_approval(
         mcp_servers=auto_approved_mcp_servers(policy),
         mcp_tool_names=mcp_tool_names if mcp_tool_names is not None else _cached_tool_names,
     )
+    # Every start projects the agent again: say the verdict once, again on a change.
+    verdict = ("hook coverage", agent_id)
     if not covered:
+        verdict_log.end(logger, verdict)
         return policy
     capabilities = sorted(c for c in covered if not c.startswith(HOOK_GATED_MCP_PREFIX))
     mcp_resources = sorted(
         c[len(HOOK_GATED_MCP_PREFIX) :] for c in covered if c.startswith(HOOK_GATED_MCP_PREFIX)
     )
     refs = [*capabilities, *(f"{_MCP_PREFIX}{r}" for r in mcp_resources)]
-    logger.info(
+    verdict_log.say(
+        logger,
+        verdict,
         "agent %r: not auto-approving %s on this backend -- a PreToolUse hook covers "
         "it, and an auto-approved call raises no permission request for it to run on",
         agent_id,

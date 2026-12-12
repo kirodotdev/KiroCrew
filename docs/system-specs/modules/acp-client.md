@@ -1980,6 +1980,38 @@ control that judges such a call regardless). It has been tested only at the
 transport level; do one live run on the target harness before turning it on.
 Pinned by `test_batch_write_guard.py` and `test_batch_guard_tokens.py`.
 
+**A projection verdict is logged at INFO once per gateway process.** Every KAS start
+projects the agent again, and every spec or skill-view build runs the `autoApprove`
+filter again, so the INFO lines that state those decisions would repeat on each one
+with nothing new in them. They all go through `kiro_crew.verdict_log.say`:
+
+| Line | Where | Keyed by |
+|---|---|---|
+| an owner-written `autoApprove` kept | `governance._audit_auto_approve_honoured` | server |
+| an authored `permissions` allow not relayed | `kas_permissions.merge_user_permissions` | agent, source, rule |
+| no KAS allow rule for a shell or filesystem grant | `kas_permissions.allowed_tools_to_permissions` | agent |
+| a write the batch guard keeps asking (above) | `batch_guard.withhold_write_auto_approval` | agent |
+| a capability a PreToolUse hook covers | `kas_hook_coverage.withhold_hook_gated_auto_approval` | agent |
+| a grant the governance ceiling withholds | `kas_agents._ceiling_permitted` | agent |
+| an MCP server not declared or withheld | `kas_agents_mcp_servers._project_mcp_servers` | agent, server |
+| a credential field not relayed | `kas_agents_mcp_servers._project_mcp_servers` | agent, server |
+| an `oauth` block or its `mode` not sent | `kas_engine_features.carry_oauth` | agent, server |
+
+A line is logged at INFO the first time its key is met and whenever its text for that
+key changes, and at DEBUG while it stays the same. While the logger's gate drops INFO
+(`agent.log_level` is WARNING by default) nothing is remembered, so the first start
+after the level is raised says each line. The outcome no line states ends the key
+(`verdict_log.end`: the allow travels, the guard is off, no hook covers anything, the
+server is declared, the ceiling governs the server or `mcp.honour_auto_approve` is
+off), so the line returns at INFO when the decision does. A server the projection
+skips (not declared, a registry pointer, a stubbed name) ends its credential-field and
+oauth keys too. A writer that declines the
+opt-in for its own map, or a read-only filter pass (`audit=False`), does not end the
+honoured line. The memo holds at most `verdict_log.MAX_KEYS` (1,024) keys and drops
+the oldest past that. Only the log line changes: every `_audit_permission_decision`
+call and every SEL row is still made on every start. Pinned by
+`test_start_verdict_log_once.py`.
+
 On KAS only, the same screen refuses a SHELL command whose batch holds a file
 write (`batch_guard.is_file_edit`: `fs_write`, `fs_append`, `str_replace`, by
 kiro-cli or KAS name, or kind `edit`) announced before it and still open
