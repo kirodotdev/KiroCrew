@@ -80,7 +80,7 @@ Owners work around this today with file queues and "keeper" workers that wake a 
 
 - **Workers dispatching.** A grant is held only by a slot running a conductor mode agent (`crew_mode.runs_crew_mode`). A worker never holds one.
 - **Reaching the owner's other sessions.** A grant reaches only sessions bound to the holder's own open items (§4). The crew-read routes (`search_chat_history(crew=)`, `list_sessions(crew=)`; `_authorize_crew_read`, `handlers_instances_crew_reads.py`) stay owner-turn only.
-- **Creating work items through a grant.** A grant admits `crew=` verbs on items the holder already has; it does not change who may create items.
+- **Creating work items through a grant.** A grant admits `crew=` verbs on items the holder already has; it does not change who may create items. The default scope has no `create`, so on a wake turn the holder cannot start a session for a new item. Conductors can still file a ledger item on any turn today (`work_ledger_record` has no turn-origin check); with the default scope that item has no way to reach a crew. An owner who ticks `create` accepts that an item filed from injected text can be dispatched.
 - **Retired-slot cleanup.** Closing a retired binding (`remote_dispatch_routes.py`) stays owner-turn only. A grant never reaches a retired slot.
 - **DM, incognito and temporary slots.** The DM-slot refusal (arm 3) and `ephemeral_caller` (arm 4) are never lifted by a grant.
 - **A third machine.** A remote lane never gets `crew=` to another crew through a passed grant (§6).
@@ -101,7 +101,7 @@ A grant is one in-memory record:
 | `holder` | The grantee's slot key **and** its slot instance token (§3). |
 | `parent` | `null` for an owner grant; the parent `grant_id` for a sub-grant (Phase 2). |
 | `crews` | The crew instance ids it covers, or `*` for every connected crew. |
-| `verbs` | A subset of `create`, `send`, `read`, `stop`, `close`. |
+| `verbs` | A subset of `create`, `send`, `read`, `stop`, `close`. The default is `send`, `read`, `stop`, `close`. `create` is never in the default: the owner must tick it on the card, and the card says it lets text the conductor reads start a new session. |
 | `item_scope` | `own_open` (default): any item open on the holder's own ledger at the time of use. Or `own_open_at_grant`: a fixed set of item ids, listed on the card, each still open at the time of use. |
 | `max_sessions` | Crew sessions the grant may have open at once, at most `MAX_CREW_SLOTS_PER_CALLER` (64). |
 | `expires_at` | Absolute time. Default 8 h, at most 24 h (the scoped-grant ceiling `activate_scoped` already holds). |
@@ -119,7 +119,9 @@ A new change-card kind, `dispatch.grant`. It can be raised only on a user-sent t
 
 When a `crew=` call is refused `crew_owner_unverifiable` or `owner_only` on a conductor mode slot with no grant, the refusal's hint says a grant would admit it and that the conductor may propose one on the next turn the owner sends. The conductor cannot raise the card on the wake itself, and Crew never raises one on its own.
 
-The card shows the grantee's title, key and instance token, its parent conductor (if any), and every scope field; for `own_open_at_grant` it lists the item ids. The owner may narrow any field before confirming; never widen past what was asked. Only one `dispatch.grant` card per grantee may be pending.
+The card shows the grantee's title, key and instance token, its parent conductor (if any), and every scope field; for `own_open_at_grant` it lists the item ids. The owner may narrow any field before confirming; never widen past what was asked. `create` is unticked on the card unless the conductor asked for it and the owner ticks it.
+
+**Re-propose cooldown.** A card the owner refused cannot be proposed again for the same grantee for 10 minutes. The proposal is refused with the time left; the owner can still open the card from the grant list (§7) at any time. Only one `dispatch.grant` card per grantee may be pending.
 
 **Apply.** The card is applied only when all of these hold, under the card store's apply step:
 
@@ -335,6 +337,8 @@ Exit criteria:
 - **Approver.** A card applied by an internal-auth request makes no grant. A Shared Crew teammate who passes `_is_owner_browser` is refused `owner_only` by `_is_host_owner_browser` and makes no grant. A non-owner channel dashboard user makes no grant. An apply whose scope differs from the displayed scope is refused `plan_mismatch`.
 - **Item fence, for each of `send`, `read`, `stop` and `close`:** a slot in the in-memory record with no item, a slot bound to a closed item, an open item outside the snapshot, a retired binding, and another conductor's item's slot are each refused `grant_item_out_of_scope` under the grant. The same calls on an owner-sent turn decide as on main.
 - **Item fence, for `create`:** a closed item, a bound item and an item outside the snapshot are refused.
+- **Default scope.** A card applied with the default verbs makes a grant without `create`; a `create` under it is refused, on a wake turn too.
+- **Re-propose cooldown.** A card refused by the owner cannot be proposed again for the same grantee for 10 minutes, and can after that.
 - A grantee slot closed and reopened under the same key is refused; so is a restored slot after a restart, and a card applied after the grantee was replaced (`grant_holder_replaced`).
 - A DM slot and an incognito or temporary slot are refused whatever they hold.
 - A grant at `max_sessions` refuses the next create `crew_dispatch_limit`.
@@ -373,7 +377,7 @@ The base rule is "a `crew=` call is the owner's own act, on a turn the owner sen
 
 | Threat | Mitigation |
 |---|---|
-| **Prompt injection.** Text a grantee reads (a worker report, a web page, a PR comment) steers it to dispatch. This is the main residual risk, and it is why the issue was refused as a config key. | The grant reaches only the current binding of the holder's own open items (no new items, no retired slots, no other ledger), the crews and verbs on the card, at most `max_sessions` at once, until `expires_at`. Every use is audited with the grant id, or refused. One revoke ends the tree. |
+| **Prompt injection.** Text a grantee reads (a worker report, a web page, a PR comment) steers it to dispatch. This is the main residual risk, and it is why the issue was refused as a config key. | The grant reaches only the current binding of the holder's own open items (no new items in the default scope, which has no `create`; no retired slots, no other ledger), the crews and verbs on the card, at most `max_sessions` at once, until `expires_at`. Every use is audited with the grant id, or refused. One revoke ends the tree. |
 | **Wrong approver.** A Shared Crew teammate or a channel user reaches the owner's dashboard. | The apply requires `_is_host_owner_browser` (`change_cards.py`), not only the generic card gate that admits teammates (`source_providers.py`). |
 | **Scope swapped between display and apply.** | The apply refuses a scope that differs from the displayed digest (`plan_mismatch`). |
 | **Slot replacement.** | The grant names the slot instance token; a replacement has another token. Each sub-grant edge depends on its parent's instance. |
@@ -388,7 +392,7 @@ The base rule is "a `crew=` call is the owner's own act, on a turn the owner sen
 
 ### Blast radius
 
-At most: the owner grant's `max_sessions` sessions, on the named crews, for the current bindings of open items the holder tree already has, until the earliest of expiry, revoke and restart. On a peer, at most the peer owner's ceiling, and for at most `lease` after the hub stops renewing. No item is created, no third machine is reached, no person's own session is touched.
+At most: the owner grant's `max_sessions` sessions, on the named crews, for the current bindings of open items the holder tree already has, until the earliest of expiry, revoke and restart. On a peer, at most the peer owner's ceiling, and for at most `lease` after the hub stops renewing. No item is created and, in the default scope, no session is started for a new item; no third machine is reached, no person's own session is touched.
 
 ### Fail closed
 
@@ -413,7 +417,7 @@ The grant covers that case as a narrower scope. A grant limited to `send`, `read
 What is new here:
 
 - Conductors that another session opened, not only the owner's own conductor-mode chat.
-- `create` for items on the conductor's own ledger, so a multi-item goal does not stall at the first new item.
+- `create` for items on the conductor's own ledger, so a multi-item goal does not stall at the first new item. It is not in the default scope: the owner ticks it on the card.
 - Sub-grants to lane conductors, and remote pass-through to crews on other hosts, each limited by the parent grant.
 
 If maintainers prefer, Phase 1 can ship alone and covers #38701 in full.
