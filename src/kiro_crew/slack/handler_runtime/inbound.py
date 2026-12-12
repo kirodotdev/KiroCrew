@@ -1042,23 +1042,14 @@ async def _route_linked_thread(
         )
         await slack.post_message(channel, "Not authorized.", reply_ts)
         return LinkedRoute.REFUSED
-    # A dashboard chat runs tools, so a shared user at the ``chat`` trust level
-    # (slack.shared_access.trust) never reaches it.
+    # The thread stays open to a shared user at the ``chat`` trust level
+    # (slack.shared_access.trust), but the linked chat runs tools: their message is
+    # not routed there and gets their own tool-less turn on the normal path.
     if is_shared_listed(user_id):
         from kiro_crew.config.sections_slack import SHARED_TRUST_CHAT
-        from kiro_crew.slack.shared_access import SHARED_LINKED_REFUSED_TEXT
 
         if shared_trust_of(user_id) == SHARED_TRUST_CHAT:
-            sel().log_api_access(
-                caller=user_id,
-                operation="slack.linked_thread",
-                outcome="denied",
-                source="slack",
-                resources=channel,
-                error="shared user at chat trust",
-            )
-            await slack.post_message(channel, SHARED_LINKED_REFUSED_TEXT, reply_ts)
-            return LinkedRoute.REFUSED
+            return LinkedRoute.UNROUTED
 
     # Let bang commands and the bare ``sessions`` keyword fall through to
     # normal handling. The predicate matches the keyword branches exactly

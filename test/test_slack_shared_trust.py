@@ -142,7 +142,7 @@ def _run(monkeypatch, sender, *, mode="auto", yolo=False, owner_trust=False, own
     monkeypatch.setattr(transport_dispatch, "_hydrate_conv_flags", lambda *a, **k: None)
     monkeypatch.setattr(transport_dispatch, "_thread_agents", {})
     monkeypatch.setattr(driver_module, "sel", lambda: MagicMock())
-    monkeypatch.setattr(events_queue, "is_yolo_mode", lambda: yolo)
+    monkeypatch.setattr("kiro_crew.slack.events.is_yolo_mode", lambda: yolo)
     monkeypatch.setattr(thread_trust, "sender_trusted", lambda *a, **k: own_trust)
     prov = _Prov()
     prompts: list = []
@@ -347,83 +347,25 @@ def test_a_chat_session_is_the_users_own_and_outside_the_slack_namespace():
     assert key != shared_chat_turn.chat_session_key(PAL, "C1", KEY_TS)
 
 
-def _chat_turn(monkeypatch, *, refuse=False):
-    """Run ``run_shared_chat_turn`` with the tool-less seam stubbed; returns what it built."""
-    seen: dict = {"acquire": {}, "posts": []}
+def test_a_chat_turn_goes_through_the_toolless_channel_pipeline(monkeypatch):
+    seen: list = []
 
-    async def _acquire(sessions, key, **kw):
-        seen["acquire"] = {"key": key, **kw}
-        return (MagicMock(), True, False), SimpleNamespace(stop_gen=0)
+    async def _drive(turn, *, sessions, ctx_builder):
+        seen.append(turn)
 
-    class _Driver:
-        def __init__(self, client, renderer, **kw):
-            seen["driver"] = kw
-            self.completion_observed = True
-
-        async def run(self, message):
-            seen["message"] = message
-            return "ok"
-
-    async def _unavailable(*a, **k):
-        if refuse:
-            raise shared_chat_turn.ToollessTurnUnavailable("no tool-less spec")
-
-    monkeypatch.setattr("kiro_crew.agent_sdk.spec_hooks.acquire_with_token", _acquire)
-    monkeypatch.setattr(shared_chat_turn, "TurnDriver", _Driver)
-    monkeypatch.setattr(shared_chat_turn, "_read_spec", AsyncMock(return_value=True))
-    monkeypatch.setattr(shared_chat_turn, "_work_dir", AsyncMock(return_value="/scratch/x"))
-    monkeypatch.setattr(shared_chat_turn, "_guest_spec_repair_count", lambda: 0)
-    monkeypatch.setattr(shared_chat_turn, "_refuse_before_spawn_unless_toolless", lambda *a: None)
-    monkeypatch.setattr(shared_chat_turn, "_refuse_unless_toolless", _unavailable)
-    monkeypatch.setattr(shared_chat_turn, "session_store_for_turn", AsyncMock(return_value="s"))
-
-    async def _embed(fn, *a, **k):
-        seen["build"] = k
-        return "PROMPT", None
-
-    monkeypatch.setattr(shared_chat_turn, "run_in_embed_pool", _embed)
-    renderer = MagicMock(
-        on_turn_start=AsyncMock(), release_held_text=AsyncMock(), close=AsyncMock()
-    )
-    renderer.turn_finalized = False
-    monkeypatch.setattr(shared_chat_turn, "SlackRenderer", MagicMock(return_value=renderer))
-    slack = MagicMock(post_message=AsyncMock())
-    sessions = MagicMock()
+    monkeypatch.setattr(shared_chat_turn, "drive_turn", _drive)
+    monkeypatch.setattr(shared_chat_turn, "SlackRenderer", MagicMock())
     asyncio.run(
         shared_chat_turn.run_shared_chat_turn(
-            slack,
-            sessions,
-            "C1",
-            "hi",
-            None,
-            KEY_TS,
-            FRIEND,
-            context_builder=SimpleNamespace(build_message=lambda *a, **k: None),
+            MagicMock(), MagicMock(), "C1", "hi", None, KEY_TS, FRIEND, context_builder=None
         )
     )
-    return seen, slack, sessions
-
-
-def test_a_chat_turn_runs_the_toolless_agent_with_minimal_context(monkeypatch):
-    seen, slack, sessions = _chat_turn(monkeypatch)
-    acquire = seen["acquire"]
-    assert acquire["key"] == shared_chat_turn.chat_session_key(FRIEND, "C1", KEY_TS)
-    assert acquire["agent"] == "kirocrew-guest" and acquire["crew_agent"] == ""
-    assert acquire["cwd"] == "/scratch/x"
-    kw = seen["driver"]
-    assert kw["deny_all_tools"] is True and kw["decider"] is None
-    assert kw["approval_mode"] == APPROVAL_INTERACTIVE
-    assert not kw.get("auto_approve_session") and not kw.get("auto_approve_tool")
-    assert seen["build"]["minimal_context"] is True and seen["build"]["blocks_reads"] is True
-    sessions.release.assert_called_once()
-
-
-def test_a_chat_turn_that_cannot_be_toolless_answers_with_the_note_and_runs_nothing(monkeypatch):
-    seen, slack, sessions = _chat_turn(monkeypatch, refuse=True)
-    assert "driver" not in seen
-    note = slack.post_message.await_args.args[1]
-    assert "Ask its owner" in note
-    sessions.release.assert_called_once()
+    (turn,) = seen
+    assert turn.session_key == shared_chat_turn.chat_session_key(FRIEND, "C1", KEY_TS)
+    assert turn.agent == "kirocrew-guest"
+    assert turn.deny_all_tools is True and turn.minimal_context is True
+    assert turn.approval_mode == APPROVAL_INTERACTIVE and turn.decider is None
+    assert turn.auto_approve_session is None and turn.honor_auto_approve is False
 
 
 # ── Native ladder (review-mode channels) ──
@@ -519,10 +461,8 @@ def test_a_chat_user_opens_no_code_channel_or_conductor_thread(monkeypatch, leve
 
 
 @pytest.mark.parametrize("level, routed", [("owner", True), ("prompt", True), ("chat", False)])
-def test_a_dashboard_linked_thread_refuses_only_a_chat_user(monkeypatch, level, routed):
+def test_a_linked_thread_sends_a_chat_user_to_their_own_turn(monkeypatch, level, routed):
     from unittest.mock import patch
-
-    from kiro_crew.slack.shared_access import SHARED_LINKED_REFUSED_TEXT
 
     _install(monkeypatch, trust=level)
     slot = MagicMock(key="slot1", linked_session_key="dash:1", _queue=[], running=True)
@@ -542,11 +482,12 @@ def test_a_dashboard_linked_thread_refuses_only_a_chat_user(monkeypatch, level, 
         outcome = asyncio.run(
             handler.route_linked_thread("hello", "slack:t1", FRIEND, "C1", slack, "t1")
         )
-    told = [c.args[1] for c in slack.post_message.await_args_list]
     if routed:
-        assert outcome is not handler.LinkedRoute.REFUSED and SHARED_LINKED_REFUSED_TEXT not in told
+        assert outcome is handler.LinkedRoute.ROUTED
     else:
-        assert outcome is handler.LinkedRoute.REFUSED and told == [SHARED_LINKED_REFUSED_TEXT]
+        # Not refused: the thread stays open, the message takes the tool-less turn.
+        assert outcome is handler.LinkedRoute.UNROUTED
+        slack.post_message.assert_not_awaited()
 
 
 def test_the_native_path_tells_a_chat_user_and_runs_nothing(monkeypatch):
@@ -597,7 +538,7 @@ def test_a_settings_write_keeps_the_trust_keys(monkeypatch):
     async def _run_write(fn, *a, **k):
         return fn(*a, **k)
 
-    import kiro_crew.config.loader_document as loader_document
+    import kiro_crew.config.loader as loader_document  # the facade: it writes every holder
     import kiro_crew.dashboard.chat_utils_awaits as awaits
     import kiro_crew.dashboard.handlers.core as core
 
@@ -619,4 +560,5 @@ def test_a_code_channels_opener_at_chat_level_drives_nothing(monkeypatch, level,
     channel = SimpleNamespace(opener=FRIEND, thread=False, channel_wide=False)
     conductor = SimpleNamespace(opener=PAL, thread=True, channel_wide=False)
     assert opener_admitted(channel, FRIEND) is admitted
-    assert opener_admitted(conductor, FRIEND) is admitted
+    # A Conductor thread admits every shared user, chat included.
+    assert opener_admitted(conductor, FRIEND) is True

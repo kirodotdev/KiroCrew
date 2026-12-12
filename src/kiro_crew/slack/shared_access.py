@@ -63,11 +63,6 @@ REASON_EMAIL_UNAVAILABLE = "email_lookup_unavailable"
 _EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s.]+(\.[^@\s.]+)+")
 
 
-#: What a shared user at the ``chat`` trust level is told in a thread linked to a dashboard chat.
-SHARED_LINKED_REFUSED_TEXT = (
-    "This thread runs one of the owner's chats with tools, which your chat-only access "
-    "does not cover. Start a new thread."
-)
 #: What a shared user at the ``chat`` trust level is told where a tool-less turn is not served.
 SHARED_CHAT_UNSERVED_TEXT = "This channel cannot answer a chat-only account. Ask the bot's owner."
 

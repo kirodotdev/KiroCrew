@@ -217,7 +217,7 @@ async def _answer_permission_request(
     # A shared user below the ``owner`` trust level (slack.shared_access.trust): the
     # call asks, whatever the hook verdict, the spawn rung, the approval mode or an
     # owner !yolo says. Only the person's own !trust grant (below) skips the prompt.
-    _asks = shared_trust_of(turn.user_id) not in (None, SHARED_TRUST_OWNER)
+    _asks = shared_trust_of(getattr(turn, "user_id", "")) not in (None, SHARED_TRUST_OWNER)
     tool_result = None
     if context_builder:
         from kiro_crew.wrapper_chain import effective_agent

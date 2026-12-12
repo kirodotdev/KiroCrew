@@ -484,9 +484,11 @@ with `slack.shared_access.trust` for everyone on the list and
   review-mode channel does not serve a `chat` user.
 
 Code channels, Conductor and Bot threads and threads linked to a dashboard chat
-run under their own approval settings (the channel's mode, the chat's picker),
-not under the shared user's level. A shared user at `owner` or `prompt` uses
-them as before; a `chat` user cannot open or use one and is told so.
+follow their own approval settings (the channel's mode, the chat's picker), not
+the shared user's level. A shared user at `owner` or `prompt` uses them as
+before. A `chat` user cannot open a code channel or start a Conductor thread;
+in a Conductor, Bot or linked thread their message gets their own tool-less
+answer instead of reaching that thread's chat.
 
 At every level the deny rules, sensitive-path checks and governance ceiling apply
 first, your session Trust does not cover a shared user, and a shared user cannot

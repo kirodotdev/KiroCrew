@@ -323,7 +323,7 @@ owner's choice, per person, and that the default asks.
 |---|---|
 | `owner` | Runs under the owner's approval mode: `agent.approval_mode` and an active owner `!yolo` cover it, as before this amendment. |
 | `prompt` | Every tool call needs approval, whatever the approval mode and whether or not `!yolo` is on. **The shared user answers their own prompt** (the decider is the requester's own, as for any shared-user prompt). The calls the hook gate would auto-approve by name (read-only calls, `auto_approve_tools` globs, the sub-agent spawn rung) ask too. Their own `!trust` still covers their own turns in that thread. Tools the agent spec pre-approves itself (`allowedTools`, which the harness runs without a permission request) are outside the ladder at every level, as they are for the owner. |
-| `chat` | No tools. The turn runs the tool-less guest agent (`deny_all_tools`) with `minimal_context`, in a session of its own that the owner and other people never share: the posture the WeChat and WeCom guest has. A backend that cannot run a tool-less turn answers with the refusal note. |
+| `chat` | No tools. The turn runs through the shared channel pipeline on the tool-less guest agent (`deny_all_tools`) with `minimal_context`, in a session of its own that the owner and other people never share: the posture the WeChat and WeCom guest has. A backend that cannot run a tool-less turn answers with the refusal note. |
 
 What does not change at any level: the owner's session Trust never covers a shared
 user, and a shared user cannot turn `!yolo` on or off or change the approval mode.
@@ -342,12 +342,14 @@ channel's approval mode, the chat's picker and Trust), not from the turn's
 sender. At `owner` and `prompt` this amendment leaves them as they are: shared
 users keep the access the 2026-11-20 amendment and
 `docs/decisions/2026-11-28-a-conductor-thread-admits-every-shared-slack-user.md`
-record, under those sessions' own approval settings. Only `chat`, a new level
-the owner opts a person into, closes them: `opener_of_request` records no opener
-and `opener_admitted` admits nobody at `chat` (no code channel or Conductor
-thread opens, and one the person opened earlier refuses their messages and card
-answers), and a message in a dashboard-linked thread is refused with a note to
-start a new thread.
+record, under those sessions' own approval settings. A `chat` user, a level
+the owner opts a person into, never drives a tooled session: `opener_of_request`
+records no opener for them (no code channel or Conductor thread opens), and
+`opener_admitted` refuses them as a code channel's opener (one they opened
+earlier refuses their messages and card answers). Conductor, Bot and
+dashboard-linked threads stay open to them, as the 2026-11-28 decision records:
+their message there is not routed to the thread's chat and gets their own
+tool-less turn instead.
 
 ### Trusted bots
 
