@@ -226,17 +226,27 @@ def kill_running_process(job_id: str) -> bool:
 
     def _escalate() -> None:
         time.sleep(_KILL_ESCALATION_GRACE_SECS)
-        if proc.poll() is None:
-            _kill_proc_group(proc)
+        # Not whether the leader is alive: a leader that died of the SIGTERM
+        # can leave a process it started running in its group, holding the
+        # output pipes open so communicate() waits out the run's own timeout.
+        # Until the run reaps the leader, its pid keeps the group's id from
+        # being reused, so the group is SIGKILLed by the id taken above.
+        if proc.returncode is None:
+            _kill_proc_group(proc, pgid=pgid)
 
     threading.Thread(target=_escalate, name=f"cron-cancel-{job_id}", daemon=True).start()
     logger.info("Cancel: sent SIGTERM to subprocess group of cron %s (pid %d)", job_id, proc.pid)
     return True
 
 
-def _kill_proc_group(proc: subprocess.Popen) -> None:
-    """Best-effort SIGKILL of a subprocess and its whole process group."""
-    pgid = _resolve_safe_pgid(proc)
+def _kill_proc_group(proc: subprocess.Popen, *, pgid: int | None = None) -> None:
+    """Best-effort SIGKILL of a subprocess and its whole process group.
+
+    *pgid* is the group's id as :func:`_resolve_safe_pgid` returned it earlier,
+    for a caller whose leader may have exited since; otherwise it is resolved here.
+    """
+    if pgid is None:
+        pgid = _resolve_safe_pgid(proc)
     if pgid is not None:
         try:
             os.killpg(pgid, signal.SIGKILL)
