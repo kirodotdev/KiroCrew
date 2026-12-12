@@ -50,6 +50,7 @@ if TYPE_CHECKING:
         redact_credentials,
         redact_exfiltration_urls,
         sel,
+        shared_trust_of,
         store_linked_thread_images,
         update_config_locked,
     )
@@ -1045,7 +1046,6 @@ async def _route_linked_thread(
     # trust level (slack.shared_access.trust), so only the ``owner`` level reaches it.
     if is_shared_listed(user_id):
         from kiro_crew.config.sections_slack import SHARED_TRUST_OWNER
-        from kiro_crew.slack.handler_runtime.access import shared_trust_of
         from kiro_crew.slack.shared_access import SHARED_LINKED_REFUSED_TEXT
 
         if shared_trust_of(user_id) != SHARED_TRUST_OWNER:

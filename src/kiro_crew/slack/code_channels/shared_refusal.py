@@ -129,8 +129,7 @@ def opener_of_request(sender: str) -> str | None:
     channel or Conductor thread is a session with its own approval settings, so only
     a shared user trusted to run under the owner's may open or keep driving one."""
     from kiro_crew.config.sections_slack import SHARED_TRUST_OWNER
-    from kiro_crew.slack.handler import is_shared_listed, is_shared_user
-    from kiro_crew.slack.handler_runtime.access import shared_trust_of
+    from kiro_crew.slack.handler import is_shared_listed, is_shared_user, shared_trust_of
 
     if not is_shared_listed(sender):
         return ""

@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import redaction_seams, running_bot_turns, runtime_death
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCELLED, is_user_worded_failure
-from kiro_crew.config.sections_slack import SHARED_TRUST_CHAT, SHARED_TRUST_PROMPT
+from kiro_crew.config.sections_slack import SHARED_TRUST_CHAT, SHARED_TRUST_OWNER
 from kiro_crew.context import session_store_for_turn
 from kiro_crew.dashboard.chat_utils import (
     expire_slack_options,
@@ -94,10 +94,10 @@ from kiro_crew.slack.handler import (
     maybe_apply_privacy_modifiers,
     maybe_handle_keyword_command,
     maybe_route_linked_thread,
+    shared_trust_of,
     shared_user_refused_for_session,
     track_background_task,
 )
-from kiro_crew.slack.handler_runtime.access import shared_trust_of
 from kiro_crew.slack.linked_thread_images import pictures_for_row
 from kiro_crew.slack.renderer import PARTIAL_TURN_MARKER
 from kiro_crew.slack.renderer import SlackApprovalDecider
@@ -576,7 +576,7 @@ async def handle_message_transport(
             start_priority=start_priority,
         )
         return
-    _shared_asks_every_call = _shared_trust == SHARED_TRUST_PROMPT
+    _shared_asks_every_call = _shared_trust not in (None, SHARED_TRUST_OWNER)
     if _shared_asks_every_call:
         approval_mode = APPROVAL_INTERACTIVE
 

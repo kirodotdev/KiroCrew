@@ -34,3 +34,17 @@ def _fresh_shared_session_marks(_floor_monkeypatch):
             ("_last_marks_write", None),
         ):
             _floor_monkeypatch.setattr(mod, name, fresh, raising=False)
+
+
+@per_test_guard
+def _reset_reported_trust_problems():
+    """Forget which ``slack.shared_access`` trust problems the config builder logged.
+
+    ``_build_shared_access`` logs each problem once per process, so a test that
+    builds a bad section would silence the same error in every later test.
+    """
+    from kiro_crew.config.section_builders import reset_reported_trust_problems
+
+    reset_reported_trust_problems()
+    yield
+    reset_reported_trust_problems()

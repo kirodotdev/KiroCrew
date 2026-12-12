@@ -934,6 +934,11 @@ def _build_slack_config(slack_data: dict) -> SlackConfig:
 _REPORTED_TRUST_PROBLEMS: set[str] = set()
 
 
+def reset_reported_trust_problems() -> None:
+    """Forget which trust-level problems were logged (tests: the per-test reset)."""
+    _REPORTED_TRUST_PROBLEMS.clear()
+
+
 def _build_shared_access(raw: object) -> SlackSharedAccessConfig:
     """``slack.shared_access``: switches on only for a literal ``true``, ids well-formed."""
     data = _safe_dict(raw)

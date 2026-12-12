@@ -16,7 +16,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from kiro_crew.config import section_builders
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.section_builders import _build_shared_access, _build_slack_config
 from kiro_crew.config.sections_slack import (
@@ -217,7 +216,6 @@ def test_the_owner_and_a_stranger_have_no_level():
 
 
 def test_a_bad_level_reads_as_prompt_and_is_reported_once(caplog):
-    section_builders._REPORTED_TRUST_PROBLEMS.clear()
     raw = {
         "enabled": True,
         "user_ids": [FRIEND],
@@ -561,3 +559,52 @@ def test_the_native_path_tells_a_chat_user_and_runs_nothing(monkeypatch):
     _install(monkeypatch, trust="prompt")
     assert not asyncio.run(shared_chat_turn.refused_on_native_path(slack, "C1", KEY_TS, FRIEND))
     assert not asyncio.run(shared_chat_turn.refused_on_native_path(slack, "C1", KEY_TS, OWNER))
+
+
+def test_every_native_entry_refuses_a_chat_user_before_anything_runs(monkeypatch):
+    _install(monkeypatch, trust="chat")
+    slack = MagicMock(post_message=AsyncMock())
+    sessions = MagicMock()
+    asyncio.run(handler.handle_message(slack, sessions, "C1", "run ls", None, KEY_TS, FRIEND))
+    slack.post_message.assert_awaited_once()
+    assert "chat-only" in slack.post_message.await_args.args[1]
+    sessions.get_or_create.assert_not_called()
+
+
+def test_native_chat_level_asks_too_if_it_is_ever_reached(monkeypatch):
+    _install(monkeypatch, trust="chat")
+    assert _native(monkeypatch, FRIEND, mode=APPROVAL_AUTO, yolo=True) == (False, True)
+
+
+def test_a_settings_write_keeps_the_trust_keys(monkeypatch):
+    from kiro_crew.dashboard import slack_shared_access
+
+    doc = {
+        "slack": {
+            "shared_access": {
+                "enabled": True,
+                "user_ids": [FRIEND],
+                "trust": "chat",
+                "trust_by_user": {FRIEND: "owner"},
+            }
+        }
+    }
+    seen: dict = {}
+
+    def _locked(path, mutate=None, **_k):
+        seen["doc"] = mutate(doc)
+
+    async def _run_write(fn, *a, **k):
+        return fn(*a, **k)
+
+    import kiro_crew.config.loader_document as loader_document
+    import kiro_crew.dashboard.chat_utils_awaits as awaits
+    import kiro_crew.dashboard.handlers.core as core
+
+    monkeypatch.setattr(loader_document, "update_config_locked", _locked)
+    monkeypatch.setattr(awaits, "run_config_write", _run_write)
+    monkeypatch.setattr(core, "_hot_apply_after_write", AsyncMock())
+    asyncio.run(slack_shared_access._commit(lambda section: section["user_ids"].append(PAL)))
+    section = seen["doc"]["slack"]["shared_access"]
+    assert section["trust"] == "chat" and section["trust_by_user"] == {FRIEND: "owner"}
+    assert section["user_ids"] == [FRIEND, PAL]

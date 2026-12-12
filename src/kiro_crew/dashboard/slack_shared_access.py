@@ -143,6 +143,9 @@ async def _commit(mutate_shared: Any) -> dict[str, Any]:
         # Kept as the owner wrote it: an edit here never drops it.
         if "verify_with_slack" in current:
             section["verify_with_slack"] = current.get("verify_with_slack") is True
+        for key in ("trust", "trust_by_user"):  # the trust level, as written
+            if key in current:
+                section[key] = current[key]
         mutate_shared(section)
         slack["shared_access"] = section
         doc["slack"] = slack

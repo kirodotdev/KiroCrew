@@ -174,7 +174,7 @@ async def refused_on_native_path(slack: Any, channel: str, reply_ts: str, user_i
     answered with :data:`SHARED_CHAT_UNSERVED_TEXT` and nothing runs.
     """
     from kiro_crew.config.sections_slack import SHARED_TRUST_CHAT
-    from kiro_crew.slack.handler_runtime.access import shared_trust_of
+    from kiro_crew.slack.handler import shared_trust_of
     from kiro_crew.slack.shared_access import SHARED_CHAT_UNSERVED_TEXT
 
     if shared_trust_of(user_id) != SHARED_TRUST_CHAT:

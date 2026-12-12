@@ -172,7 +172,6 @@ from kiro_crew.slack.sessions_view import (
 from kiro_crew.slack.shared_access import ADD_PEOPLE_TEXT, NOT_AUTHORIZED_TEXT
 from kiro_crew.slack.shared_access import install as install_shared_access
 from kiro_crew.slack.shared_access import prime_shared_user
-from kiro_crew.slack.shared_chat_turn import refused_on_native_path
 
 # The proxy-selecting subclass under the SDK client's name, which is this
 # module's patch surface for the Socket Mode client.
@@ -1774,9 +1773,6 @@ async def _route_message(
 
         t.add_done_callback(_on_transport_done)
         orch._handler_tasks.add(t)
-        return
-
-    if await refused_on_native_path(_slack, channel, thread_ts or msg_ts, sender_id):
         return
 
     try:

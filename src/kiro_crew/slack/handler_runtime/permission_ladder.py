@@ -73,6 +73,7 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
         run_in_tool_gate_pool,
         sel,
+        shared_trust_of,
         spec_pre_tool_refusal,
         spec_turn,
         steer_refusal_notice,
@@ -200,8 +201,7 @@ async def _answer_permission_request(
     answer = turn.answer
     task = turn.task
     from kiro_crew import mate_held_rules, person_ask
-    from kiro_crew.config.sections_slack import SHARED_TRUST_PROMPT
-    from kiro_crew.slack.handler_runtime.access import shared_trust_of
+    from kiro_crew.config.sections_slack import SHARED_TRUST_OWNER
 
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``),
     # or a call only a person may approve (``person_ask``): no rung
@@ -214,10 +214,10 @@ async def _answer_permission_request(
     # The security gate's verdict first, then the agent spec's own PreToolUse hooks
     # where Crew runs them (``channel_spec_hooks``): a refusal from either outranks
     # every approval below, the gate's own auto-approve included.
-    # slack.shared_access.trust = prompt: a shared user's call asks, whatever the
-    # hook verdict, the spawn rung, the approval mode or an owner !yolo says. Only
-    # the person's own !trust grant (below) skips the prompt.
-    _asks = shared_trust_of(turn.user_id) == SHARED_TRUST_PROMPT
+    # A shared user below the ``owner`` trust level (slack.shared_access.trust): the
+    # call asks, whatever the hook verdict, the spawn rung, the approval mode or an
+    # owner !yolo says. Only the person's own !trust grant (below) skips the prompt.
+    _asks = shared_trust_of(turn.user_id) not in (None, SHARED_TRUST_OWNER)
     tool_result = None
     if context_builder:
         from kiro_crew.wrapper_chain import effective_agent
