@@ -414,7 +414,7 @@ def test_a_persons_resume_is_not_paced_behind_workers(monkeypatch) -> None:
     rec = wr._Recovery(SimpleNamespace())
     order: list[str] = []
 
-    async def fake_resume(name: str, reason: str, detail: str) -> None:
+    async def fake_resume(name: str, reason: str, detail: str, *_picked: Any) -> None:
         order.append(name)
 
     monkeypatch.setattr(rec, "_resume", fake_resume)

@@ -338,8 +338,10 @@ def test_only_a_chat_a_person_started_skips_the_pacing(monkeypatch) -> None:
     order: list[tuple[str, bool]] = []
 
     async def fake_paced(self: Any, coro: Any, *, paced: bool = True) -> None:
-        order.append((coro.cr_frame.f_locals["target"], paced))
+        frame = coro.cr_frame.f_locals  # a due entry goes through ``_send_due``
+        order.append((frame.get("target", frame.get("name")), paced))
         coro.close()
+        rec.due.pop(order[-1][0], None)  # what the closed resume would have taken
 
     monkeypatch.setattr(wr._Recovery, "_paced", fake_paced)
     now = wr.time.monotonic()
