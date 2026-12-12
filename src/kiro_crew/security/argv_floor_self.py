@@ -539,6 +539,7 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
     )
     view = text_lower if cased is None or guarded else _heredoc_data_view(cased).lower()
     readings = _self_token_frames(view)
+    readings += _shell_normalizer._reader_readings(view)  # judged beside the others
     # PowerShell's reading of each source is judged BESIDE the bash one, never in its
     # place: bash runs ``$T = v`` as a command and ``[ $T = v ]`` as a test.
     for source, _tokens in _self_frames(view):
@@ -566,7 +567,8 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
             # missed it — the underscored import name is not a console-script spelling either,
             # so the regex tier could not see it.
             if not _is_self_program(token) and not _is_self_module_invocation(tokens, i):
-                continue
+                if not _shell_normalizer._is_quoted_self_program(token):
+                    continue
             # The name is an ARGUMENT of a command that treats arguments as data
             # (``echo <name> <verb>`` prints two words) -- a mention, not a mint.
             if disqualified is None:
@@ -620,7 +622,8 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
                 if depth <= 0 and _ends_argv(later):
                     break
                 depth = max(depth, 0)
-    return False
+    # A second read on its own copy of each frame; either one refuses.
+    return _shell_normalizer._unread_mint_in(view, [s for s, _ in _self_frames(view)])
 
 
 def _static_substitution_output(body: str) -> str:
