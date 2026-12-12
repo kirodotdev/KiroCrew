@@ -2655,6 +2655,7 @@
         "crew_api_scope_bots_read": "Ver os Bots que você marcar, com seus objetivos e relatórios",
         "crew_api_scope_artifacts_read": "Ler os próprios artefatos, suas versões e os comentários neles",
         "crew_api_scope_artifacts_write": "Criar, alterar e excluir os próprios artefatos, e comentá-los",
+        "crew_api_scope_github_run": "Fazer este computador executar os comandos gh que você aprovou para ele, com o seu login do GitHub. O App nunca recebe o seu token do GitHub",
         "aws_cli_heading": "Este app também pode executar comandos da AWS com seus perfis da AWS",
         "aws_cli_desc": "O {{productName}} executa para ele um conjunto fixo de comandos de S3, Cost Explorer, STS e marcação, e repassa só o nome do perfil. Nenhum desses comandos mostra suas chaves da AWS. Um comando pago, como armazenamento no S3 ou Cost Explorer, só é executado depois que você confirma esse serviço para essa conta da AWS.",
         "workflows_heading": "Workflows que este app executa em nome próprio",

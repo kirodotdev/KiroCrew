@@ -578,6 +578,7 @@ POST /v1/conversations
 POST /v1/conversations/{conversation_id}
 POST /v1/crew/artifacts
 POST /v1/crew/artifacts/{artifact_id}/comments
+POST /v1/crew/github/commands/{command_id}
 POST /v1/crew/owner/approvals/{approval_id}/decision
 POST /v1/crew/owner/grant-requests/{request_id}/decision
 POST /v1/crew/owner/grants/{grant_id}/resume

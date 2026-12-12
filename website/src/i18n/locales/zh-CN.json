@@ -2551,6 +2551,7 @@
         "crew_api_scope_bots_read": "查看你勾选的 Bot，以及它们的目标和报告",
         "crew_api_scope_artifacts_read": "读它自己的产物、产物的版本和评论",
         "crew_api_scope_artifacts_write": "创建、修改和删除它自己的产物，并在上面评论",
+        "crew_api_scope_github_run": "让这台电脑用你的 GitHub 登录，替它运行你批准的 gh 命令。App 拿不到你的 GitHub 令牌",
         "aws_cli_heading": "此应用还能用你的 AWS 配置文件运行 AWS 命令",
         "aws_cli_desc": "{{productName}} 代它只运行一组固定的 S3、Cost Explorer、STS 和标签命令，只传递配置文件名称。这些命令都不会输出 AWS 密钥。会产生费用的命令（如 S3 存储或 Cost Explorer）只有在你为该 AWS 账户确认此服务后才会运行。",
         "workflows_heading": "此应用以自身身份运行的工作流",

@@ -2497,6 +2497,7 @@
         "crew_api_scope_bots_read": "선택한 Bot과 그 목표, 보고서 보기",
         "crew_api_scope_artifacts_read": "앱 자신의 아티팩트와 그 버전, 달린 댓글 읽기",
         "crew_api_scope_artifacts_write": "앱 자신의 아티팩트 만들기, 바꾸기, 삭제하기, 댓글 달기",
+        "crew_api_scope_github_run": "승인한 gh 명령을 내 GitHub 로그인으로 이 컴퓨터에서 실행하게 하기. 앱은 내 GitHub 토큰을 받지 못함",
         "aws_cli_heading": "이 앱은 AWS 프로필로 AWS 명령도 실행할 수 있습니다",
         "aws_cli_desc": "{{productName}}이(가) 이 앱을 대신해 정해진 S3, Cost Explorer, STS, 태깅 명령만 실행하며 프로필 이름만 넘깁니다. 이 명령들은 AWS 키를 출력하지 않습니다. S3 저장소나 Cost Explorer처럼 비용이 드는 명령은 해당 AWS 계정에서 그 서비스를 확인한 뒤에만 실행됩니다.",
         "workflows_heading": "이 앱이 앱 자신으로 실행하는 워크플로",
