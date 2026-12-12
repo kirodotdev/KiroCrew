@@ -50,7 +50,9 @@ below Rust's, so it also refuses some entries Rust compiles and kiro-cli runs
 (``a***``, ``\\w{100}``): such an entry is named, never granted. A whole entry
 is matched against the whole command, so a top-level ``a|b`` grants exactly
 ``a`` or ``b``, never the wider prefix-or-suffix reading the Rust anchoring would
-give it.
+give it; as a deny, which must never read narrower than kiro-cli, such an entry
+is refused (:func:`parse_deny`, ``Pattern.top_level_alternates``), while a ``|``
+inside a group (``(a|b) .*``) reads alike in both and is read.
 
 Matching is a Thompson automaton walked one character at a time: linear in the
 command's length times the pattern's size, with a hard step budget on top, so no
@@ -191,18 +193,26 @@ class Pattern:
     ``npm run .*``). ``program`` is set for every other accepted entry: the
     automaton :func:`matches` walks. ``ascii_only`` marks an entry using a
     construct Rust reads by Unicode (``\\d \\w \\s \\b``, ``(?i)``): it matches only
-    an all-ASCII command. ``alternates`` marks an entry using alternation
-    (``a|b``, ``(a|b)``); a ``|`` in a class or escaped is a literal. ``spelled``
-    holds each character a ``\\x`` escape names (``\\x3b`` is ``;``), so a check
-    over the entry's text can count it as if written as itself.
+    an all-ASCII command. ``top_level_alternates`` marks an entry with a ``|``
+    outside every group (``a|b``, not ``(a|b)``); a ``|`` in a class or escaped is
+    a literal. ``writes_ungrantable`` marks an entry that writes one of
+    :data:`UNGRANTABLE_COMMAND_CHARS` as a character, in any branch: itself,
+    escaped (``\\|``), as a ``\\x`` escape (``\\x3b``), or as a character or range
+    end a class lists (``x[;a]y``, ``[^;]``). An alternation's ``|``, an assertion
+    such as ``$``, ``.``, a named class (``\\s``, ``[[:punct:]]``), the inside of a
+    range and a ``\\n`` or ``\\r`` escape write none. ``syntax_ungrantable`` marks
+    an entry whose text holds one of those characters as regex syntax: the ``|``
+    between branches at any depth, a ``$`` assertion other than the end anchor
+    taken off (``done($)``, ``done$$``), or a named group's ``<`` and ``>``.
     """
 
     segments: tuple[str, ...] | None = None
     program: tuple[tuple, ...] | None = None
     start: int = 0
     ascii_only: bool = False
-    alternates: bool = False
-    spelled: frozenset[str] = frozenset()
+    top_level_alternates: bool = False
+    writes_ungrantable: bool = False
+    syntax_ungrantable: bool = False
 
 
 def parse(raw: object) -> Pattern | None:
@@ -288,7 +298,8 @@ def _read_text(raw: str) -> Pattern | str:
     if segments is not None:
         if not any(segments) and len(segments) == 1:
             return "it matches only an empty command"
-        return Pattern(segments=segments)
+        writes = any(not UNGRANTABLE_COMMAND_CHARS.isdisjoint(seg) for seg in segments)
+        return Pattern(segments=segments, writes_ungrantable=writes)
     parser = _Parser(body)
     try:
         tree = parser.parse()
@@ -301,8 +312,9 @@ def _read_text(raw: str) -> Pattern | str:
         program=program,
         start=start,
         ascii_only=parser.ascii_only,
-        alternates=parser.alternates,
-        spelled=frozenset(parser.spelled),
+        top_level_alternates=parser.top_level_alternates,
+        writes_ungrantable=parser.writes_ungrantable,
+        syntax_ungrantable=parser.syntax_ungrantable,
     )
 
 
@@ -365,9 +377,10 @@ class _Parser:
         self.multi_line = False
         self.dot_newline = False
         self.ascii_only = False
-        self.alternates = False
+        self.top_level_alternates = False
+        self.writes_ungrantable = False
+        self.syntax_ungrantable = False
         self.group_names: set[str] = set()
-        self.spelled: set[str] = set()
 
     def parse(self) -> tuple:
         node = self._alternation()
@@ -384,7 +397,9 @@ class _Parser:
         while self._peek() == "|":
             self.pos += 1
             branches.append(self._concat())
-            self.alternates = True
+            self.syntax_ungrantable = True
+            if self.depth == 0:
+                self.top_level_alternates = True
         return branches[0] if len(branches) == 1 else ("alt", branches)
 
     def _concat(self) -> tuple:
@@ -464,8 +479,9 @@ class _Parser:
         if ch == "^":
             return ("assert", "line_start" if self.multi_line else "start")
         if ch == "$":
+            self.syntax_ungrantable = True
             return ("assert", "line_end" if self.multi_line else "end")
-        return ("set", self._literal(ch), 1)
+        return ("set", self._literal(self._written(ch)), 1)
 
     def _escaped_atom(self) -> tuple:
         """A class, an assertion or a literal spelled with ``\\`` at :attr:`pos`."""
@@ -495,6 +511,7 @@ class _Parser:
             elif self.text.startswith(("P<", "<"), self.pos):
                 self.pos += 2 if self._peek() == "P" else 1
                 self._group_name()
+                self.syntax_ungrantable = True
             elif self._peek() in ("=", "!"):
                 raise _Refused("a look-around")
             elif self._flags():
@@ -582,12 +599,17 @@ class _Parser:
         code = self.text[self.pos + 2 : self.pos + 4]
         if nxt == "x" and len(code) == 2 and set(code) <= _HEX_DIGITS and int(code, 16) < 0x80:
             self.pos += 4
-            self.spelled.add(chr(int(code, 16)))
-            return chr(int(code, 16))
+            return self._written(chr(int(code, 16)))
         if not nxt.isascii() or not nxt.isprintable() or nxt.isalnum() or nxt in "<>":
             raise _Refused(f"the escape \\{nxt}")
         self.pos += 2
-        return nxt
+        return self._written(nxt)
+
+    def _written(self, ch: str) -> str:
+        """*ch*, a character the entry writes (itself, punctuation escaped, a ``\\x``
+        escape, or listed in a class), noted in :attr:`writes_ungrantable`."""
+        self.writes_ungrantable = self.writes_ungrantable or ch in UNGRANTABLE_COMMAND_CHARS
+        return ch
 
     def _literal(self, ch: str) -> _CharSet:
         chars: frozenset[str] = frozenset(ch)
@@ -704,7 +726,7 @@ class _Parser:
                 raise _Refused(f"the escape \\{self._peek(1)} in a class")
             return self._escape()
         self.pos += 1
-        return ch
+        return self._written(ch)
 
 
 def _fold(
@@ -1222,22 +1244,24 @@ def _run(program: tuple[tuple, ...], start: int, command: str, end: int, budget:
 
 #: Spellings :func:`parse` reads narrower than kiro-cli's Rust engine does, which is
 #: safe for a grant and unsafe for a deny: the word boundaries ``\\<``, ``\\>`` and
-#: ``\\b{`` (literal text here). Plain substring tests, never a pattern. Alternation
-#: is the third (``Pattern.alternates``: ``\\Aa|b\\z`` is "starts with a or ends with
-#: b" in Rust, exactly ``a`` or ``b`` here); a ``|`` in a class or escaped is a
-#: literal in both. An ``ascii_only`` entry, the other narrower reading, is unknown
-#: for a command holding a non-ASCII character (:func:`denied_match`).
+#: ``\\b{`` (literal text here). Plain substring tests, never a pattern. Top-level
+#: alternation is the third (``Pattern.top_level_alternates``: ``\\Aa|b\\z`` is
+#: "starts with a or ends with b" in Rust, exactly ``a`` or ``b`` here); a ``|``
+#: inside a group (``(a|b) .*``) reads alike in both, as does one in a class or
+#: escaped, a literal. An ``ascii_only`` entry, the other narrower reading, is
+#: unknown for a command holding a non-ASCII character (:func:`denied_match`).
 _DENY_UNSAFE = ("\\<", "\\>", "\\b{")
 
 
 def parse_deny(raw: object) -> Pattern | None:
     """*raw* as a ``deniedCommands`` entry, or ``None`` when :func:`parse` cannot read
-    it as wide as kiro-cli does (:data:`_DENY_UNSAFE`, ``Pattern.alternates``), so
-    the caller treats it as unknown and grants nothing."""
+    it as wide as kiro-cli does (:data:`_DENY_UNSAFE`,
+    ``Pattern.top_level_alternates``), so the caller treats it as unknown and
+    grants nothing."""
     if not isinstance(raw, str) or any(piece in raw for piece in _DENY_UNSAFE):
         return None
     pattern = parse(raw)
-    return None if pattern is None or pattern.alternates else pattern
+    return None if pattern is None or pattern.top_level_alternates else pattern
 
 
 def denied_match(
@@ -1260,17 +1284,33 @@ def denied_match(
     refuses ``make clean now`` but not ``make cleanup``; the grant check reads every
     prefix, which only sends the call back to a prompt.
     """
+    if not plain_command(command):
+        return None
+    return denied_text_match(raw_patterns, command, word_bounded=word_bounded)
+
+
+def denied_text_match(
+    raw_patterns: object, text: object, *, word_bounded: bool = False
+) -> bool | None:
+    """:func:`denied_match` for any *text*, a chain or a redirect included: the same
+    read of the whole of it and of every leading piece, with no
+    :func:`plain_command` check, and ``None`` past :data:`MAX_COMMAND_LENGTH`. A
+    ``False`` says only that no entry names the text as written, never what a chain
+    or a substitution in it runs, so it is read only beside a judge that splits the
+    command (``kas_tool_view.unjudged_denies_for_command``)."""
     entries = list(raw_patterns) if isinstance(raw_patterns, (list, tuple)) else None
-    if not isinstance(command, str) or not plain_command(command) or entries is None:
+    if not isinstance(text, str) or not text or len(text) > MAX_COMMAND_LENGTH:
+        return None
+    if entries is None:
         return None
     parsed = [parse_deny(raw) for raw in entries]
-    judging = [p for p in parsed if p is not None and (command.isascii() or not p.ascii_only)]
+    judging = [p for p in parsed if p is not None and (text.isascii() or not p.ascii_only)]
     budget = [_MAX_MATCH_STEPS]
-    for end in range(len(command), 0, -1):
-        if word_bounded and end < len(command) and command[end] != " ":
+    for end in range(len(text), 0, -1):
+        if word_bounded and end < len(text) and text[end] != " ":
             continue
         for pattern in judging:
-            if _match(pattern, command, budget, end):
+            if _match(pattern, text, budget, end):
                 return True
             if budget[0] < 0:
                 return None
