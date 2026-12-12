@@ -2,7 +2,7 @@
 
 The enforcer-owned registries the governance model never reads from a policy or profile
 document: ``_ORDINAL_SCALES`` (each ordinal's strictness order) and ``_MATCHERS`` (the
-seven match strategies, extended only through ``register_matcher``). Beside them, the
+eight match strategies, extended only through ``register_matcher``). Beside them, the
 item normalization the ``path`` matcher applies (``_norm_item``) and the host the
 ``host`` matcher tests (``_url_host``). A new match strategy goes here.
 
@@ -83,6 +83,64 @@ def _match_command(item: str, pattern: str) -> bool:
     if isinstance(item, _UnmatchableCommand):
         return False
     return fnmatch.fnmatchcase(item, pattern)
+
+
+def _home() -> str:
+    """The ``HOME`` text the hook's shell reads for a leading ``~``: the variable itself.
+
+    Never ``expanduser`` or the passwd entry, which fill in a home the shell may
+    not use (dash leaves ``~`` as written when ``HOME`` is unset or empty).
+    """
+    return os.environ.get("HOME", "")
+
+
+#: The characters ``/bin/sh`` splits words on and never runs.
+SHELL_BLANKS = " \t\n"
+
+
+#: A ``HOME`` whose text can stand in a command unquoted and still name one
+#: absolute path: it starts with ``/``, does not end with ``/``, and holds only
+#: ASCII letters, digits, ``/``, ``.``, ``_`` and ``-``.
+_PLAIN_HOME = re.compile(r"/[A-Za-z0-9/._-]*[A-Za-z0-9._-]")
+
+
+def _expand_home(command: str, home: str) -> str:
+    """*command* with a leading ``~/`` as the home folder, when that names the same file.
+
+    ``/bin/sh`` reads ``~/`` as ``$HOME/``. The written-out command names the same
+    file only when *home* is :data:`_PLAIN_HOME`: unset, empty, relative or
+    ending in ``/`` it may expand otherwise or not at all, and any other
+    character (a blank, a quote, ``&``, ``;``, ``$``) would split the command
+    differently. Any other text is returned as written.
+    """
+    if not command.startswith("~/") or not _PLAIN_HOME.fullmatch(home):
+        return command
+    return home + command[1:]
+
+
+def _match_exact(item: str, pattern: str) -> bool:
+    """The whole item equals the pattern, character for character.
+
+    For a list that names one exact command, such as a script hook's: the item is
+    the string the hook's shell runs, so any added word, separator, newline or
+    substitution makes it a different string, and no side is ever respelled. On
+    POSIX the one rewrite is a leading ``~/`` on either side, read as ``$HOME/``
+    when ``HOME`` is a plain absolute path (:func:`_expand_home`), as ``/bin/sh``
+    reads it.
+    On Windows nothing is rewritten: ``cmd /c`` expands no ``~``, so the entry must
+    be written exactly as the hook's command is. Nothing is a glob here; ``*``,
+    ``?`` and ``[`` match only themselves.
+    """
+    if isinstance(item, _UnmatchableCommand):
+        return False
+    return item == pattern or _same_command(item, pattern, _home(), windows=os.name == "nt")
+
+
+def _same_command(item: str, pattern: str, home: str, *, windows: bool) -> bool:
+    """:func:`_match_exact`'s rule for one system, home folder given."""
+    if windows:
+        return item == pattern
+    return _expand_home(item, home) == _expand_home(pattern, home)
 
 
 def _match_denied_command(item: str, pattern: str) -> bool:
@@ -354,6 +412,7 @@ _MATCHERS: Dict[str, Callable[[str, str], bool]] = {
     "mcp": _match_mcp,
     "origin": _match_origin,
     "ip": _match_ip,
+    "exact": _match_exact,
 }
 
 _DEFAULT_MATCHER = "identifier"
