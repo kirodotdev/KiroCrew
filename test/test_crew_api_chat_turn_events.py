@@ -207,6 +207,60 @@ def test_a_record_still_unreadable_keeps_the_grants_owed_a_resync(log, store, cl
         _instance_read(log, grant, 1)
 
 
+def test_an_open_stream_resyncs_on_its_next_read_after_the_record_recovers(
+    log, store, clock
+) -> None:
+    grant = _grant(store, clock)["grant_id"]
+    assert _write()
+    # Opened before the outage, as an SSE stream or a long poll holds it.
+    stream = events._instance_stream(SimpleNamespace(instance=log), grant)
+    assert stream.read(grant, 1, 10)["events"] == []
+    _outage_turn(store)
+    with pytest.raises(Resync):
+        stream.read(grant, 1, 10)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovered", [False, True])
+async def test_a_clean_stop_leaves_a_grant_owed_a_resync_to_resync(
+    log, store, clock, recovered
+) -> None:
+    grant = _grant(store, clock)["grant_id"]
+    assert _write()
+    whole = store._path.read_bytes()
+    store._path.write_text("{not json", encoding="utf-8")
+    assert _write()
+    if recovered:
+        store._path.write_bytes(whole)
+    await events.close_event_waits(_shutdown_app(log))
+    store._path.write_bytes(whole)
+    turn_events._GRANTS_MISSED.clear()  # the next gateway starts with none in memory
+    with pytest.raises(Resync):
+        _next_gateway(log).events_after(grant, 1, 10)
+
+
+@pytest.mark.asyncio
+async def test_a_timed_out_drain_skips_the_settle_and_keeps_the_markers(
+    log, store, clock, monkeypatch
+) -> None:
+    grant = _grant(store, clock)["grant_id"]
+    assert _write()
+    _outage_turn(store)
+
+    async def timed_out() -> bool:
+        return False
+
+    def no_settle() -> bool:
+        raise AssertionError("a wedged write may still hold RETENTION_LOCK")
+
+    monkeypatch.setattr(turn_events, "drain_chat_turn_writes", timed_out)
+    monkeypatch.setattr(turn_events, "lose_missed_grant_lines", no_settle)
+    await events.close_event_waits(_shutdown_app(log))
+    assert log.closed
+    for key in (OWNER_STREAM, grant):
+        assert log._open_path(key).exists()
+
+
 def test_no_missed_turn_leaves_a_grants_cursor_whole(log, store, clock) -> None:
     grant = _grant(store, clock)["grant_id"]
     assert _write()

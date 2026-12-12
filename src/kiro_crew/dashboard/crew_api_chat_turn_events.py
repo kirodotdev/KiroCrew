@@ -43,8 +43,9 @@ and a row or task that cannot start, mark the owner's stream and every chat-list
 grant's lost (``EventLog.lost``); a write that finds the log already closed marks its
 recipients lost. While the grant record cannot be read, a turn's line reaches the
 owner's stream alone; the next read of the record that succeeds, before a turn's
-write or an instance-stream read (:func:`lose_missed_grant_lines`), marks every
-chat-list grant's stream lost, so their readers resync once. A clean stop with no
+write or any instance-stream read (:func:`lose_missed_grant_lines`), marks every
+chat-list grant's stream lost, so their readers resync once; the shutdown step keeps
+the open markers while that is still owed. A clean stop with no
 unwritten line leaves cursors whole.
 
 After stream preparation, a gateway that stops without that step (a crash, a kill)
@@ -280,25 +281,27 @@ def _lose_unwritten() -> None:
         log.lost(key)
 
 
-def lose_missed_grant_lines() -> None:
+def lose_missed_grant_lines() -> bool:
     """After a turn's line skipped the grants because the grant record could not be
     read, mark every chat-list grant's stream lost once the record reads again, so
     each of their readers is told ``410 resync_required`` once. Free while nothing
-    was missed. Never raises; a record still unreadable keeps the debt. Blocks.
+    was missed. Whether no grant is owed a resync any more. Never raises; a record
+    still unreadable keeps the debt. Blocks.
 
-    Run before each turn's write and before each instance-stream read, so a grant's
-    reader with an old cursor resyncs on its first read after the record recovers.
+    Run before each turn's write and before every instance-stream read, so a grant's
+    reader with an old cursor resyncs on its first read after the record recovers,
+    and by the shutdown step, which keeps the open markers while a debt is left.
     """
     from kiro_crew.dashboard import crew_api_instance_events as instance_events
     from kiro_crew.dashboard import local_authorization
 
     if not _GRANTS_MISSED.is_set():
-        return
+        return True
     # Held until the streams are marked, so a concurrent reader waits for them and a
     # miss recorded meanwhile (_missed) is not cleared with this one.
     with _MISSED_LOCK:
         if not _GRANTS_MISSED.is_set():
-            return
+            return True
         try:
             # Paused grants too: which were active while the record was unreadable is unknown.
             grants = local_authorization.gateway_local_authorization().chat_list_grants()
@@ -306,11 +309,12 @@ def lose_missed_grant_lines() -> None:
             logger.warning(
                 "Crew API missed grant lines: no grant could be read: %s", type(exc).__name__
             )
-            return
+            return False
         log = instance_events.gateway_instance_log()
         for key in grants:
             log.lost(key)
         _GRANTS_MISSED.clear()
+    return True
 
 
 def _missed() -> None:
