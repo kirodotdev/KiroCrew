@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isPermissionRefusal } from '../../../api/apiError'
@@ -8,6 +8,8 @@ import type { ChatSlot, CrewWorker } from '../../../types'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { Btn } from '../../../components/ui'
 import { SearchFilterBar } from '../../../components/SearchFilterBar'
+import { RadioChipGroup, radioChip } from '../../../components/RadioChipGroup'
+import { usePersistedString } from '../../../hooks/usePersistedString'
 import { safeGetSessionItem, safeSetSessionItem } from '../../../utils/safeStorage'
 import { useAppDispatch, useAppSelector, type RootState } from '../../../store'
 import { closeActivityPanel, openActivityPanel, resumeFromHistory, selectSidebarAutomationRunningKeys, selectSidebarWorkflowActiveKeys, switchSlot } from '../../../store/chatSlice'
@@ -36,6 +38,41 @@ export const crewWorkersQueryKey = (root: string) => ['crew-workers', root] as c
 
 /** Where the Done group's open/closed choice is kept (closed by default). */
 export const CREW_FINISHED_OPEN_KEY = 'mc-crew-workers-finished-open'
+
+/** Where the Board's worker sort is kept: one choice for every crew, per browser. */
+export const CREW_WORKER_SORT_KEY = 'mc-crew-workers-sort'
+
+/** How the Board orders workers that share a lead: the server's order, newest
+ *  created first, or oldest created first. */
+export type CrewWorkerSort = 'default' | 'newest' | 'oldest'
+
+const CREW_WORKER_SORTS: readonly CrewWorkerSort[] = ['default', 'newest', 'oldest']
+
+const CREW_WORKER_SORT_LABEL: Record<CrewWorkerSort, string> = {
+  default: 'commandCenter.workers_sort_default',
+  newest: 'commandCenter.workers_sort_newest',
+  oldest: 'commandCenter.workers_sort_oldest',
+}
+
+/** The stored sort; a missing or unknown value is `default`. */
+export function useCrewWorkerSort(): [CrewWorkerSort, (sort: CrewWorkerSort) => void] {
+  const [stored, setStored] = usePersistedString(CREW_WORKER_SORT_KEY, 'default')
+  const sort = CREW_WORKER_SORTS.find(s => s === stored) ?? 'default'
+  return [sort, setStored]
+}
+
+/** The Board's Default / Newest / Oldest choice. */
+export function CrewWorkerSortSwitch({ sort, onChange }: { sort: CrewWorkerSort; onChange: (sort: CrewWorkerSort) => void }) {
+  const { t } = useTranslation()
+  return <RadioChipGroup ariaLabel={t('commandCenter.workers_sort_label')} className="flex gap-1 rounded-lg border border-border bg-bg-hover/40 p-0.5" data-testid="crew-worker-sort">
+    {CREW_WORKER_SORTS.map(s => (
+      <button key={s} type="button" {...radioChip(sort === s)} data-testid={`crew-worker-sort-${s}`} onClick={() => onChange(s)}
+        className={`rounded-md px-2 py-1 text-[12px] font-medium transition-colors ${sort === s ? 'bg-bg-elevated text-text shadow-sm' : 'text-muted hover:text-text'}`}>
+        {t(CREW_WORKER_SORT_LABEL[s])}
+      </button>
+    ))}
+  </RadioChipGroup>
+}
 
 /** The search box shows from this many workers up: a shorter list is read at a glance. */
 export const CREW_WORKER_SEARCH_MIN = 6
@@ -303,9 +340,10 @@ export function CrewShowOlder({ root, omitted }: { root: string; omitted: number
 }
 
 /** The List's search box (from `CREW_WORKER_SEARCH_MIN` crew members up). */
-export function CrewWorkerSearch({ query, onChange }: { query: string; onChange: (query: string) => void }) {
+export function CrewWorkerSearch({ query, onChange, trailing }: { query: string; onChange: (query: string) => void; trailing?: ReactNode }) {
   const { t } = useTranslation()
-  return <div className="shrink-0" role="search">
+  return <div className="shrink-0 flex flex-wrap items-end">
+    <div className="min-w-[10rem] flex-1" role="search">
     <SearchFilterBar
       value={query}
       onChange={onChange}
@@ -323,6 +361,8 @@ export function CrewWorkerSearch({ query, onChange }: { query: string; onChange:
         }
       }}
     />
+    </div>
+    {trailing && <div className="shrink-0 px-3 pb-px pt-3">{trailing}</div>}
   </div>
 }
 

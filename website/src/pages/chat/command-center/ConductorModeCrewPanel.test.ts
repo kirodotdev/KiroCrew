@@ -337,6 +337,27 @@ describe('crewTree', () => {
     expect(lead.kids[0]).toMatchObject({ needsYou: 1, running: 1, size: 3 })
   })
 
+  it('orders siblings by creation time, newest or oldest, and keeps the list order for default', () => {
+    const at = (w: CrewWorker, created_at: number): CrewWorker => ({ ...w, created_at })
+    const list = [at(worker('a', root), 20), at(worker('b', root), 30), at(worker('c', root), 10), at(worker('a1', 'a'), 2), at(worker('a2', 'a'), 3)]
+    expect(flat(crewTree(list, root))).toEqual(['a@0', 'a1@1', 'a2@1', 'b@0', 'c@0'])
+    expect(flat(crewTree(list, root, 'default'))).toEqual(['a@0', 'a1@1', 'a2@1', 'b@0', 'c@0'])
+    expect(flat(crewTree(list, root, 'newest'))).toEqual(['b@0', 'a@0', 'a2@1', 'a1@1', 'c@0'])
+    expect(flat(crewTree(list, root, 'oldest'))).toEqual(['c@0', 'a@0', 'a1@1', 'a2@1', 'b@0'])
+  })
+
+  it('puts a member with no creation time after the dated ones in either order, in list order', () => {
+    const list = [worker('x', root), { ...worker('b', root), created_at: 5 }, { ...worker('z', root), created_at: 0 }, { ...worker('c', root), created_at: 9 }]
+    expect(flat(crewTree(list, root, 'newest'))).toEqual(['c@0', 'b@0', 'x@0', 'z@0'])
+    expect(flat(crewTree(list, root, 'oldest'))).toEqual(['b@0', 'c@0', 'x@0', 'z@0'])
+  })
+
+  it('does not reorder the list it is given', () => {
+    const list = [{ ...worker('a', root), created_at: 1 }, { ...worker('b', root), created_at: 2 }]
+    crewTree(list, root, 'newest')
+    expect(list.map(w => w.key)).toEqual(['a', 'b'])
+  })
+
   it('is cycle safe', () => {
     expect(flat(crewTree([worker('a', 'b'), worker('b', 'a')], root))).toEqual(['a@0', 'b@1'])
   })
