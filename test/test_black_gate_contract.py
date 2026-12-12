@@ -539,11 +539,92 @@ def test_a_black_pin_change_measures_the_whole_tree_and_catches_graduation(
         changed={"pyproject.toml"},
         unformatted=set(),
         baseline=["src/old.py"],
-        files=["pyproject.toml", "src/old.py"],
+        files=["src/old.py"],
     )
+    (tmp_path / "pyproject.toml").write_text(_pyproject(pin="2.0"), encoding="utf-8")
+    monkeypatch.setattr(gate, "_base_pyproject", lambda label: _pyproject(pin="1.0"))
     assert gate.main(argv) == 1
     assert calls == [gate.DEFAULT_TARGETS]
     assert "src/old.py" in capsys.readouterr().out
+
+
+def _pyproject(*, pin: str = "1.0", line_length: int = 100, other: str = "a==1") -> str:
+    return (
+        f'[dependency-groups]\ndev = [\n    "black=={pin}",\n    "{other}",\n]\n\n'
+        f"[tool.black]\nline-length = {line_length}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "reason"),
+    [
+        (_pyproject(), _pyproject(line_length=88), "the black pin or [tool.black] changed"),
+        (_pyproject(), _pyproject(pin="2.0"), "the black pin or [tool.black] changed"),
+        (None, _pyproject(), "pyproject.toml at the base could not be read"),
+        ("not = [toml", _pyproject(), "the black pin or [tool.black] changed"),
+    ],
+    ids=["black-table", "black-pin", "base-unreadable", "base-unparsable"],
+)
+def test_a_pyproject_edit_to_black_settings_measures_the_whole_tree(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    base: str | None,
+    head: str,
+    reason: str,
+) -> None:
+    calls, argv = _scoped_gate(
+        monkeypatch,
+        tmp_path,
+        changed={"src/a.py", "pyproject.toml"},
+        unformatted=set(),
+        baseline=[],
+        files=["src/a.py"],
+    )
+    (tmp_path / "pyproject.toml").write_text(head, encoding="utf-8")
+    monkeypatch.setattr(gate, "_base_pyproject", lambda label: base)
+    gate.main(argv)
+    assert calls == [gate.DEFAULT_TARGETS]
+    assert f"whole tree, {reason}" in capsys.readouterr().out
+
+
+def test_a_pyproject_edit_outside_black_settings_stays_scoped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A dev-dependency pin cannot change black's verdict; forcing the whole tree
+    # for one made backend-lint run ~20 min of black and time out on a hosted runner.
+    calls, argv = _scoped_gate(
+        monkeypatch,
+        tmp_path,
+        changed={"src/a.py", "pyproject.toml"},
+        unformatted=set(),
+        baseline=["src/old.py"],
+        files=["src/a.py", "src/old.py"],
+    )
+    (tmp_path / "pyproject.toml").write_text(_pyproject(other="segno==1.6.6"), encoding="utf-8")
+    monkeypatch.setattr(gate, "_base_pyproject", lambda label: _pyproject())
+    assert gate.main(argv) == 0
+    assert calls == [("src/a.py",)]
+
+
+def test_the_base_pyproject_is_read_at_the_scope_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[tuple[str, str]] = []
+
+    class _Scope:
+        @staticmethod
+        def base_ref(label: str, *, cwd: Path | None = None) -> str | None:
+            return "BASE" if label == "main...HEAD" else None
+
+        @staticmethod
+        def show_at(base: str, path: str, *, cwd: Path | None = None) -> str | None:
+            asked.append((base, path))
+            return "x = 1\n"
+
+    monkeypatch.setattr(gate, "_load_scope", lambda: _Scope)
+    assert gate._base_pyproject("main...HEAD") == "x = 1\n"
+    assert asked == [("BASE", "pyproject.toml")]
+    assert gate._base_pyproject("fake scope") is None
+    assert len(asked) == 1
 
 
 @pytest.mark.parametrize(
