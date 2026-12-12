@@ -5084,7 +5084,13 @@
         "auto_approve_expired_unattended_policy_body": "Если это неожиданно, обратись к своему администратору: политика организации держит автоодобрение выключенным. Циклов монитора всё ещё работает: {{loops}}; каждый проход, который рассчитывал на автоодобрение, теперь ждёт подтверждения инструмента. Сессии с собственным доверием это не затрагивает.",
         "resource_wake_budget_paused_title": "Подписка на ресурс приостановлена",
         "overnight_update_not_installed_title": "{{productName}} {{version}} не установился ночью",
-        "overnight_update_not_installed_body": "После ночного перезапуска осталась прежняя версия. Перезапусти {{productName}} вручную или обнови его в разделе Настройки › О программе."
+        "overnight_update_not_installed_body": "После ночного перезапуска осталась прежняя версия. Перезапусти {{productName}} вручную или обнови его в разделе Настройки › О программе.",
+        "slack_reply_not_delivered_title": "Ответ не отправлен в Slack",
+        "slack_reply_not_delivered_body": "Переподключи Slack в разделе Настройки. Ответ есть на панели.",
+        "slack_approval_not_posted_title": "Запрос на одобрение не отправлен в Slack",
+        "slack_approval_not_posted_body": "Ответь на него на панели, затем переподключи Slack в разделе Настройки.",
+        "slack_thread_not_tidied_title": "Ветка Slack не прибрана",
+        "slack_thread_not_tidied_body": "Переподключи Slack в разделе Настройки. Строка прогресса этого хода всё ещё в ветке Slack."
       },
       "notificationBanner": {
         "dismiss_notification": "Скрыть уведомление",

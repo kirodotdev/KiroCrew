@@ -4996,7 +4996,13 @@
         "auto_approve_expired_unattended_policy_body": "Contatta il tuo amministratore se ti sembra inatteso: una policy dell’organizzazione mantiene disattivata l’approvazione automatica. Cicli di monitor ancora in esecuzione: {{loops}}; ogni giro che dipendeva dall’approvazione automatica ora attende l’approvazione di uno strumento. Le sessioni con la propria fiducia concessa non sono interessate.",
         "resource_wake_budget_paused_title": "Un abbonamento a una risorsa è in pausa",
         "overnight_update_not_installed_title": "{{productName}} {{version}} non si è installato durante la notte",
-        "overnight_update_not_installed_body": "Il riavvio notturno è tornato sulla versione di prima. Riavvia {{productName}} manualmente, oppure aggiornalo da Impostazioni › Informazioni."
+        "overnight_update_not_installed_body": "Il riavvio notturno è tornato sulla versione di prima. Riavvia {{productName}} manualmente, oppure aggiornalo da Impostazioni › Informazioni.",
+        "slack_reply_not_delivered_title": "Risposta non pubblicata su Slack",
+        "slack_reply_not_delivered_body": "Riconnetti Slack in Impostazioni. La risposta è nella dashboard.",
+        "slack_approval_not_posted_title": "Richiesta di approvazione non pubblicata su Slack",
+        "slack_approval_not_posted_body": "Rispondi nella dashboard, poi riconnetti Slack in Impostazioni.",
+        "slack_thread_not_tidied_title": "Thread di Slack non riordinato",
+        "slack_thread_not_tidied_body": "Riconnetti Slack in Impostazioni. La riga di avanzamento del turno è ancora nel suo thread di Slack."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignora notifica",

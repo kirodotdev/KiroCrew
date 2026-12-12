@@ -4820,7 +4820,13 @@
         "auto_approve_expired_unattended_policy_body": "如果你认为这不符合预期，请联系你的管理员：组织策略让自动批准保持关闭。仍有 {{loops}} 个监控循环在运行，依赖自动批准的循环周期现在都在等待工具批准。被单独授予信任的会话不受影响。",
         "resource_wake_budget_paused_title": "资源订阅已暂停",
         "overnight_update_not_installed_title": "{{productName}} {{version}} 未能在夜间安装",
-        "overnight_update_not_installed_body": "夜间重启后仍是原来的版本。请手动重启 {{productName}}，或在设置 › 关于 中更新。"
+        "overnight_update_not_installed_body": "夜间重启后仍是原来的版本。请手动重启 {{productName}}，或在设置 › 关于 中更新。",
+        "slack_reply_not_delivered_title": "回复未发送到 Slack",
+        "slack_reply_not_delivered_body": "请在设置中重新连接 Slack。这条回复在仪表板中。",
+        "slack_approval_not_posted_title": "批准请求未发送到 Slack",
+        "slack_approval_not_posted_body": "请在仪表板中回答，然后在设置中重新连接 Slack。",
+        "slack_thread_not_tidied_title": "Slack 话题未整理",
+        "slack_thread_not_tidied_body": "请在设置中重新连接 Slack。本轮的进度行仍留在 Slack 话题中。"
       },
       "notificationBanner": {
         "dismiss_notification": "关闭通知",

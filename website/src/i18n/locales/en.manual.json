@@ -2634,7 +2634,13 @@
         "auto_approve_expired_unattended_policy_body": "Contact your administrator if this is unexpected: organization policy keeps auto-approve off. {{loops}} monitor loop(s) are still running, and any cycle that relied on it now waits for a tool approval. Sessions with their own trust are unaffected.",
         "resource_wake_budget_paused_title": "Resource subscription paused",
         "overnight_update_not_installed_title": "{{productName}} {{version}} was not installed overnight",
-        "overnight_update_not_installed_body": "The overnight restart came back on the version it left. Restart {{productName}} yourself, or update from Settings > About."
+        "overnight_update_not_installed_body": "The overnight restart came back on the version it left. Restart {{productName}} yourself, or update from Settings > About.",
+        "slack_reply_not_delivered_title": "Slack: reply not delivered",
+        "slack_reply_not_delivered_body": "Reconnect Slack in Settings. The reply is in the dashboard.",
+        "slack_approval_not_posted_title": "Slack: approval not posted",
+        "slack_approval_not_posted_body": "Answer it in the dashboard, then reconnect Slack in Settings.",
+        "slack_thread_not_tidied_title": "Slack: thread not tidied",
+        "slack_thread_not_tidied_body": "Reconnect Slack in Settings. The turn's progress line is still in its Slack thread."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",

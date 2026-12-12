@@ -4908,7 +4908,13 @@
         "auto_approve_expired_unattended_policy_body": "अगर तुम्हें यह अनपेक्षित लगे, तो अपने एडमिनिस्ट्रेटर से संपर्क करो: संगठन की नीति ऑटो-अप्रूव को बंद रखती है। चल रहे मॉनिटर लूप: {{loops}}; जो भी चक्र ऑटो-अप्रूव पर निर्भर था, वह अब टूल की मंज़ूरी का इंतज़ार कर रहा है। जिस सेशन को अपना ट्रस्ट मिला है, उस पर असर नहीं पड़ता।",
         "resource_wake_budget_paused_title": "एक संसाधन सदस्यता रुकी हुई है",
         "overnight_update_not_installed_title": "{{productName}} {{version}} रात में इंस्टॉल नहीं हुआ",
-        "overnight_update_not_installed_body": "रात में पुनः आरंभ होने के बाद भी पुराना संस्करण ही चल रहा है। {{productName}} को खुद पुनः आरंभ करो, या सेटिंग्स › परिचय से अपडेट करो।"
+        "overnight_update_not_installed_body": "रात में पुनः आरंभ होने के बाद भी पुराना संस्करण ही चल रहा है। {{productName}} को खुद पुनः आरंभ करो, या सेटिंग्स › परिचय से अपडेट करो।",
+        "slack_reply_not_delivered_title": "जवाब Slack पर नहीं पहुँचा",
+        "slack_reply_not_delivered_body": "सेटिंग्स में Slack फिर से कनेक्ट करो। जवाब डैशबोर्ड में है।",
+        "slack_approval_not_posted_title": "मंज़ूरी का अनुरोध Slack पर पोस्ट नहीं हुआ",
+        "slack_approval_not_posted_body": "डैशबोर्ड में इसका जवाब दो, फिर सेटिंग्स में Slack फिर से कनेक्ट करो।",
+        "slack_thread_not_tidied_title": "Slack थ्रेड साफ़ नहीं हुआ",
+        "slack_thread_not_tidied_body": "सेटिंग्स में Slack फिर से कनेक्ट करो। इस टर्न की प्रगति वाली पंक्ति अभी भी Slack थ्रेड में है।"
       },
       "notificationBanner": {
         "dismiss_notification": "सूचना हटाओ",

@@ -4908,7 +4908,13 @@
         "auto_approve_expired_unattended_policy_body": "Wende dich an deinen Administrator, wenn du das nicht erwartet hast: Eine Richtlinie der Organisation hält die automatische Genehmigung ausgeschaltet. {{loops}} Monitor-Schleife(n) laufen noch, und jeder Durchlauf, der darauf angewiesen war, wartet jetzt auf eine Tool-Freigabe. Sitzungen mit eigener Vertrauensfreigabe sind nicht betroffen.",
         "resource_wake_budget_paused_title": "Ein Ressourcenabo ist pausiert",
         "overnight_update_not_installed_title": "{{productName}} {{version}} wurde über Nacht nicht installiert",
-        "overnight_update_not_installed_body": "Der nächtliche Neustart kam mit der Version zurück, die vorher lief. Starte {{productName}} selbst neu oder aktualisiere es unter Einstellungen › Über."
+        "overnight_update_not_installed_body": "Der nächtliche Neustart kam mit der Version zurück, die vorher lief. Starte {{productName}} selbst neu oder aktualisiere es unter Einstellungen › Über.",
+        "slack_reply_not_delivered_title": "Slack: Antwort nicht zugestellt",
+        "slack_reply_not_delivered_body": "Verbinde Slack in den Einstellungen neu. Die Antwort steht im Dashboard.",
+        "slack_approval_not_posted_title": "Slack: Freigabe nicht gepostet",
+        "slack_approval_not_posted_body": "Beantworte die Anfrage im Dashboard und verbinde Slack dann in den Einstellungen neu.",
+        "slack_thread_not_tidied_title": "Slack: Thread nicht aufgeräumt",
+        "slack_thread_not_tidied_body": "Verbinde Slack in den Einstellungen neu. Die Fortschrittszeile des Durchlaufs steht noch im Slack-Thread."
       },
       "notificationBanner": {
         "dismiss_notification": "Benachrichtigung schließen",

@@ -4996,7 +4996,13 @@
         "auto_approve_expired_unattended_policy_body": "Contacta con tu administrador si esto no debería pasar: la política de la organización mantiene desactivada la aprobación automática. {{loops}} bucle(s) de monitor siguen en ejecución, y cualquier ciclo que dependía de la aprobación automática ahora espera una aprobación de herramienta. Las sesiones con su propia confianza concedida no se ven afectadas.",
         "resource_wake_budget_paused_title": "Una suscripción a un recurso está en pausa",
         "overnight_update_not_installed_title": "{{productName}} {{version}} no se instaló durante la noche",
-        "overnight_update_not_installed_body": "El reinicio nocturno volvió con la versión que tenía antes. Reinicia {{productName}} manualmente o actualízalo desde Configuración › Acerca de."
+        "overnight_update_not_installed_body": "El reinicio nocturno volvió con la versión que tenía antes. Reinicia {{productName}} manualmente o actualízalo desde Configuración › Acerca de.",
+        "slack_reply_not_delivered_title": "Respuesta no publicada en Slack",
+        "slack_reply_not_delivered_body": "Vuelve a conectar Slack en Configuración. La respuesta está en el panel.",
+        "slack_approval_not_posted_title": "Solicitud de aprobación no publicada en Slack",
+        "slack_approval_not_posted_body": "Respóndela en el panel y luego vuelve a conectar Slack en Configuración.",
+        "slack_thread_not_tidied_title": "Hilo de Slack sin ordenar",
+        "slack_thread_not_tidied_body": "Vuelve a conectar Slack en Configuración. La línea de progreso del turno sigue en su hilo de Slack."
       },
       "notificationBanner": {
         "dismiss_notification": "Descartar notificación",
