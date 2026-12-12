@@ -321,9 +321,17 @@ route `400`.
   `theme_install_denied` and nothing cloned, copied or unpacked (see `governance.md`).
 - **Preview**: the proposal stages the source into a private temp directory and runs
   `_validate_theme_dir(installing=True)` on that snapshot (`preview_theme_install`),
-  so a pack the install would refuse never becomes a card. The same effective-destination
-  resolver the install uses applies legacy `themes/custom` continuity before the card is
-  built. Under every possible destination's install lock, the preview records the resolved
+  so a pack the install would refuse never becomes a card. Whether a validated pack may be
+  promoted is one decision, `_promotion_refusal`, which the preview and `_do_install` both
+  call under every possible destination's install lock, so the two cannot disagree. It
+  resolves the effective destination (legacy `themes/custom` continuity included) and
+  refuses, in this order: a source that contains the themes directory (`400`; the install
+  also refuses it before staging, because its staging snapshot lives there), a source
+  that is the destination or lies inside it (`400`), a destination tree whose digest
+  cannot be taken (`400`), and a slug an editor-created `<slug>.json` record owns (`409`
+  `a custom theme named '<slug>' already exists`). The preview returns the refusal's
+  message as its error, so the proposal answers `400 invalid_theme` in the install route's
+  own words and no card is stored. Otherwise the preview records the resolved
   destination and its current tree digest (or an explicit `absent` marker). The live-tree
   digest opens files without following links, hashes in fixed-size chunks, and refuses a
   file or cumulative tree beyond the install validator's existing byte ceilings, so a
@@ -354,10 +362,16 @@ route `400`.
   file's path and bytes, plus the effective destination slug and the installed tree's digest
   (or `absent`), in the card's private context. `_do_install` stages and validates the source,
   then takes every lock for the destinations that pack can resolve to, re-runs the shared
-  effective-destination resolver, and compares both identities before promotion. A changed
+  `_promotion_refusal`, and compares both identities before promotion. A changed
   source, a legacy-continuity decision that now resolves elsewhere, or changed destination
   content is refused with `409` and `code: "changed_since_preview"`; nothing is promoted and
-  the installed packs are untouched. The card records the failure and offers a refresh. An
+  the installed packs are untouched. The card records the failure and offers a refresh.
+  That comparison is the press's own and stays in `_do_install`: a preview has no earlier
+  preview to differ from. So does the guard inside promotion that restores the destination
+  when the pinned source directory turns up in the displaced tree, since only a promotion
+  displaces one. A condition `_promotion_refusal` refuses that arises after the preview
+  (an editor theme saved under the slug, say) answers that refusal's own status and
+  message on the press, ahead of the comparison. An
   install that no card sent (Settings → Display → Install theme) carries no such record and
   is not compared.
 - **Selection**: the install never changes the selected theme. With **Select it after

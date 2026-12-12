@@ -1070,3 +1070,106 @@ def test_the_worker_promotes_only_the_snapshot_the_preview_recorded(tmp_path, mo
     assert (err, status) == (None, 200)
     assert theme is not None and theme["slug"] == "lcars"
     assert _tree(themes_root / "lcars") == _tree(src)
+
+
+# ── the preview refuses what the press would refuse ──
+#
+# Preview and install ask one helper, ``_promotion_refusal``, under the same
+# destination locks. Each case below is a refusal that helper makes: the preview
+# answers it as an error, so no card is built, and the install answers the same
+# words with its own status.
+
+
+def _editor_theme_owns_the_slug(themes_root: Path, tmp_path: Path) -> Path:
+    (themes_root / "lcars.json").write_text("{}", encoding="utf-8")
+    return _make_theme(tmp_path / "src")
+
+
+def _source_is_the_destination(themes_root: Path, tmp_path: Path) -> Path:
+    return _make_theme(themes_root).rename(themes_root / "lcars")
+
+
+def _source_is_inside_the_destination(themes_root: Path, tmp_path: Path) -> Path:
+    return _make_theme(themes_root / "lcars")
+
+
+def _source_holds_the_themes_directory(themes_root: Path, tmp_path: Path) -> Path:
+    for entry in _make_theme(tmp_path / "src").iterdir():
+        entry.rename(themes_root.parent / entry.name)
+    return themes_root.parent
+
+
+def _installed_pack_holds_a_link(themes_root: Path, tmp_path: Path) -> Path:
+    installed = _make_theme(themes_root).rename(themes_root / "lcars")
+    (installed / "link.json").symlink_to(installed / "theme.json")
+    return _make_theme(tmp_path / "src")
+
+
+@pytest.mark.parametrize(
+    "arrange,message,status",
+    [
+        pytest.param(
+            _editor_theme_owns_the_slug,
+            "a custom theme named 'lcars' already exists",
+            409,
+            id="editor-record",
+        ),
+        pytest.param(
+            _source_is_the_destination,
+            "source is already the installed theme directory",
+            400,
+            id="source-is-destination",
+        ),
+        pytest.param(
+            _source_is_inside_the_destination,
+            "source is inside the install destination 'lcars'"
+            " — installing would delete the source",
+            400,
+            id="source-inside-destination",
+        ),
+        pytest.param(
+            _source_holds_the_themes_directory,
+            "source directory must not contain the themes directory",
+            400,
+            id="source-holds-themes-directory",
+        ),
+        pytest.param(
+            _installed_pack_holds_a_link,
+            "theme snapshot contains a linked file at: link.json",
+            400,
+            id="unreadable-destination",
+        ),
+    ],
+)
+def test_the_preview_refuses_what_the_install_refuses(
+    tmp_path, monkeypatch, arrange, message, status
+):
+    themes_root = _isolate_themes(tmp_path, monkeypatch)
+    source = {"type": "local", "path": str(arrange(themes_root, tmp_path))}
+    before = _tree(tmp_path)
+
+    assert theme_handlers.preview_theme_install(source) == {"error": message}
+    assert theme_handlers._do_install("local", source) == (None, message, status)
+    assert _tree(tmp_path) == before
+    assert not list(themes_root.glob(".*")), "a refused install left residue"
+
+
+def test_a_pack_an_editor_theme_owns_never_becomes_a_card(tmp_path, monkeypatch):
+    source = {"source": {"type": "local", "path": str(_make_theme(tmp_path / "src"))}}
+    refusal = "a custom theme named 'lcars' already exists"
+    state = _State()
+
+    async def go(c):
+        # The record Settings → Display → New theme saves for a theme named "LCARS".
+        (tmp_path / "themes" / "lcars.json").write_text("{}", encoding="utf-8")
+        r = await _propose(c, source)
+        assert r.status == 400, await r.text()
+        assert await r.json() == {"error": refusal, "code": "invalid_theme"}
+        # Install Theme refuses the same pack in the same words.
+        r = await c.post("/api/themes/install", json=source, headers=OWNER)
+        assert r.status == 409, await r.text()
+        assert await r.json() == {"error": refusal}
+
+    _run(state, go, monkeypatch, tmp_path)
+    assert state._change_card_store.pending(None) == []
+    assert not (tmp_path / "themes" / "lcars").exists()

@@ -108,6 +108,7 @@ _PACK_ID = ("slug", "level", "digest")
 #: The destination snapshot keys a card preview records.
 _DESTINATION_ID = ("destination_slug", "destination_digest")
 _THEME_DESTINATION_ABSENT = "absent"
+_THEME_SOURCE_HOLDS_THEMES_DIR = "source directory must not contain the themes directory"
 
 
 def _read_listed_theme(path: Path, slug: str) -> Any:
@@ -572,7 +573,9 @@ def _path_is_at_or_under(path: Path, ancestor: Path) -> bool:
 
 
 def _source_containment_error(source: Path, destination: Path) -> str | None:
-    """Refuse a source promotion would displace and delete."""
+    """Refuse a source staging would copy into itself or promotion would delete."""
+    if _path_is_at_or_under(_themes_dir(), source):
+        return _THEME_SOURCE_HOLDS_THEMES_DIR
     if source.resolve() == destination.resolve():
         return "source is already the installed theme directory"
     if _path_is_at_or_under(source, destination):
@@ -684,6 +687,29 @@ def _installed_destination_identity(slug: str) -> str:
     return _theme_tree_digest(installed)
 
 
+def _promotion_refusal(
+    summary: dict[str, Any], source: Path
+) -> tuple[dict[str, str] | None, str, int]:
+    """Resolve a validated pack's destination, or say why promotion refuses it.
+
+    The one decision preview and install share, made holding every lock from
+    :func:`_theme_destination_lock_slugs`: ``(destination, "", 200)`` with the
+    slug and digest a card binds, or ``(None, error, status)``.
+    """
+    slug = _effective_theme_destination(summary, source)
+    error = _source_containment_error(source, _installed_theme_dir(slug))
+    if error is not None:
+        return None, error, 400
+    try:
+        digest = _installed_destination_identity(slug)
+    except ValueError as exc:
+        return None, str(exc), 400
+    # An editor-created record owns this slug; its create takes the same lock.
+    if (_themes_dir() / f"{slug}.json").exists():
+        return None, f"a custom theme named '{slug}' already exists", 409
+    return {"destination_slug": slug, "destination_digest": digest}, "", 200
+
+
 def _tree_contains_directory(root: Path, expected_stat: os.stat_result) -> bool:
     """Return whether *root* contains a directory matching *expected_stat*."""
     for dirpath, dirnames, _filenames in os.walk(root):
@@ -775,7 +801,7 @@ def _do_install(
         # by resolved path, so a case-variant spelling of the themes directory
         # on a case-insensitive filesystem is caught too.
         if _path_is_at_or_under(_themes_dir(), src):
-            return None, "source directory must not contain the themes directory", 400
+            return None, _THEME_SOURCE_HOLDS_THEMES_DIR, 400
         token = uuid.uuid4().hex[:12]
         stage = _themes_dir() / f".install-staging-{token}"
         try:
@@ -845,39 +871,19 @@ def _do_install(
 
         _source_displaced = "source directory moved into the install destination during the install"
 
-        # Resolve, compare, and promote under the locks for every directory this
-        # pack can target. Preview uses the same resolver, so the card binds both
-        # the bytes it installs and the destination tree those bytes replace.
+        # Decide and promote under every lock this pack's destinations take. The preview
+        # shares ``_promotion_refusal``; only the match against a preview is the press's own.
         with ExitStack() as locks:
             for lock_slug in _theme_destination_lock_slugs(summary):
                 locks.enter_context(_theme_install_lock(lock_slug))
-            slug = _effective_theme_destination(summary, containment_source)
-            dest = _installed_theme_dir(slug)
-            source_error = _source_containment_error(containment_source, dest)
-            if source_error is not None:
+            destination, refusal, status = _promotion_refusal(summary, containment_source)
+            if destination is None:
                 shutil.rmtree(stage, ignore_errors=True)
-                return None, source_error, 400
-            try:
-                destination_digest = _installed_destination_identity(slug)
-            except ValueError as exc:
-                shutil.rmtree(stage, ignore_errors=True)
-                return None, str(exc), 400
-            destination_now = {
-                "destination_slug": slug,
-                "destination_digest": destination_digest,
-            }
-            destination_changed = expect is not None and destination_now != {
-                key: expect.get(key) for key in _DESTINATION_ID
-            }
-            if destination_changed:
+                return None, refusal, status
+            if expect is not None and destination != {k: expect.get(k) for k in _DESTINATION_ID}:
                 shutil.rmtree(stage, ignore_errors=True)
                 return None, _THEME_CHANGED_SINCE_PREVIEW, 409
-
-            # An editor-created record owns this slug. This check and promotion
-            # share its install lock, so a create cannot race between them.
-            if (_themes_dir() / f"{slug}.json").exists():
-                shutil.rmtree(stage, ignore_errors=True)
-                return None, f"a custom theme named '{slug}' already exists", 409
+            slug = destination["destination_slug"]
             if not _swap_onto(slug):
                 return None, _source_displaced, 400
         return (
@@ -1199,13 +1205,11 @@ def preview_theme_install(source: Any) -> dict[str, Any]:
         with ExitStack() as locks:
             for lock_slug in _theme_destination_lock_slugs(summary):
                 locks.enter_context(_theme_install_lock(lock_slug))
-            destination_slug = _effective_theme_destination(summary, source_root)
-            installed = _installed_theme_dir(destination_slug)
-            source_error = _source_containment_error(source_root, installed)
-            if source_error is not None:
-                return {"error": source_error}
-            destination_digest = _installed_destination_identity(destination_slug)
-            replaces = destination_digest != _THEME_DESTINATION_ABSENT
+            destination, refusal, _status = _promotion_refusal(summary, source_root)
+            if destination is None:
+                return {"error": refusal}
+            installed = _installed_theme_dir(destination["destination_slug"])
+            replaces = destination["destination_digest"] != _THEME_DESTINATION_ABSENT
             diff = _diff_theme_files(installed, stage) if replaces else None
         out: dict[str, Any] = {
             "name": summary["name"],
@@ -1220,8 +1224,7 @@ def preview_theme_install(source: Any) -> dict[str, Any]:
             "bytes": total,
             "replaces": replaces,
             "digest": identity["digest"],
-            "destination_slug": destination_slug,
-            "destination_digest": destination_digest,
+            **destination,
         }
         if diff is not None:
             out["diff"] = diff
