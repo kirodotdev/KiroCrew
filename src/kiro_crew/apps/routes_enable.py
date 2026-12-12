@@ -409,6 +409,10 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             # call is queued after this handler returns, so a demotion could scrub in
             # between and the queued write would restore the dead url.
             resp["registration"] = reg.to_dict()
+            # A declared skill registration left out: the enable landed, so each is
+            # a warning the dashboard and the CLI show, not only a log line.
+            for line in reg.left_out:
+                resp.setdefault("warnings", []).append(_redact_warning(line))
             if backend:
                 resp["backend"] = backend.to_dict()
             # A native-Windows exec backend is refused with the same None as "no
