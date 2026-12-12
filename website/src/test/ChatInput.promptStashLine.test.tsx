@@ -45,6 +45,8 @@ describe('ChatInput prompt stash count button', () => {
     const input = screen.getByRole('textbox')
     const count = await screen.findByRole('button', { name: /^1 draft stashed\W+Restore stashed draft$/ })
     expect(count).toHaveAttribute('title', expect.stringContaining('Ctrl+S'))
+    // Underlined at rest: a phone has no hover to show it can be pressed.
+    expect(count.className.split(/\s+/)).toContain('underline')
     fireEvent.click(count)
     await waitFor(() => expect(input).toHaveValue('kept draft'))
     expect(input).toHaveFocus()

@@ -106,7 +106,8 @@ export default function PromptStashStatusLine({
                 : i18nT('components.promptStash.clear_others', { count: reclaimCount })}
             </button>
           )}
-          {/* The count is the way back to the drafts it counts: pressing it does what the chord does in an empty input. Plain text
+          {/* The count is the way back to the drafts it counts: pressing it does what the chord does in an empty input. Underlined
+              at rest, like Undo beside it: a phone has no hover to show that it can be pressed. Plain text
               beside the clear offer: that state always has a draft in the input (only a stash is refused at the budget), so the
               count could not restore there, and the row would hold a third button (max-two-buttons-per-row). */}
           {count > 0 && (onRestoreOrList && !reclaim ? (
@@ -118,7 +119,7 @@ export default function PromptStashStatusLine({
               // disabled button would drop that focus and its tooltip. The hook ignores the press while busy.
               aria-disabled={!canRestoreOrList}
               onClick={() => { if (canRestoreOrList) onRestoreOrList() }}
-              className={`shrink-0 select-none rounded px-1 -mx-1 text-[12px] tabular-nums hover:underline underline-offset-2 focus-visible:outline focus-visible:outline-2 aria-disabled:cursor-default aria-disabled:no-underline ${full ? 'text-warn' : 'text-muted'}`}
+              className={`shrink-0 select-none rounded px-1 -mx-1 text-[12px] tabular-nums underline underline-offset-2 focus-visible:outline focus-visible:outline-2 aria-disabled:cursor-default aria-disabled:no-underline ${full ? 'text-warn' : 'text-muted'}`}
             >
               {i18nT('components.promptStash.badge', { count })}
               <span className="sr-only">. {i18nT('components.promptStash.menu_restore')}</span>
