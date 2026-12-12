@@ -559,7 +559,10 @@ straight). `used_by` lists what still points at the template — each crew whose
 `kiro_agent` resolves it, the default agent (`agent.default_agent`, a TEMPLATE
 name; the top-level `default_agent` is a crew alias `load()` normalizes onto
 `agents`, and the template that crew runs is already counted as that crew, so
-a template merely sharing the alias is not "the default"), each schedule that DISPATCHES it
+a template merely sharing the alias is not "the default"), the conductor-mode agent
+(`agent.crew_mode_agent`, the template every chat switches to when conductor mode
+is turned on; the crew-mode migration checks that name only when the setting
+changes), each schedule that DISPATCHES it
 (through `cron.dispatched_agents_from_disk(loadable_only=True)`, the ONE walk
 that encodes the dispatch rule for both this guard and `kirocrew doctor`'s
 `job_agent_names_from_disk` wrapper — a multi-entry `agent_sequence` over a
@@ -573,8 +576,10 @@ fires and must not pin a template, while doctor reads every name on disk; one
 row per job), each chat folder whose `default_agent` pins it (what every new
 session filed there starts on), each webhook token whose `agent` pins it (its
 calls are refused once the agent is gone), each private copy forked from it —
-and is the same list the delete guard evaluates, so the tab shows before a
-delete what a refusal would say. Each holder in the tab's usage line is a link
+and is the same list the delete guard evaluates. The tab's usage line shows
+the crews, the default agent, schedules, chat folders, webhooks and private
+copies before a delete; a conductor-mode use is in `used_by` as well, but
+the tab shows it only in the refusal, as a row with an empty kind. Each holder in the tab's usage line is a link
 to where it is held (a crew or a private copy to that member's pane, the
 default to the Bots tab, a schedule to the Schedule page, a folder to the
 chat sidebar, a webhook to the Webhooks page — `referenceHref`), so clearing a
