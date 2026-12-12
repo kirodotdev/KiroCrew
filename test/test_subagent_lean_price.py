@@ -23,6 +23,7 @@ from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.agent_budget import LEAN_WEIGHT, PERSON_BURST_SLOTS, PRIORITY_CHILD, AgentBudget
 from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import finished
 
 #: The runtime fabric is on for these: they price claims on its budget (``conftest_limits_on``).
@@ -347,6 +348,9 @@ async def test_a_full_budget_never_ends_an_admitted_run_whose_start_turns_dedica
     monkeypatch.setattr(sel, "subagent_can_be_lean", lambda host, info: True)
     for module in (subagent_module, run_start):
         monkeypatch.setattr(module, "_DEDICATED_TOPUP_WAIT_SECS", 0.0, raising=False)
+    # The run's 1 s timeout reads the sub-agent module's clock: held still, so a slow
+    # runner cannot end the run before its start is priced.
+    ManualClock().install(monkeypatch, subagent_module)
     manager = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock())
     monkeypatch.setattr(manager, "_get_parent_runtime", lambda key: KAS_HOST)
     started: list[float] = []
@@ -429,6 +433,9 @@ async def test_a_borrowing_run_whose_start_turns_dedicated_takes_a_slot_of_its_o
     monkeypatch.setattr(sel, "subagent_can_be_lean", lambda host, info: False)
     for module in (subagent_module, run_start):
         monkeypatch.setattr(module, "_DEDICATED_TOPUP_WAIT_SECS", 0.0, raising=False)
+    # The run's 1 s timeout reads the sub-agent module's clock: held still, so a slow
+    # runner cannot end the run before its start is priced.
+    ManualClock().install(monkeypatch, subagent_module)
     await finished(budget.acquire(PARENT, priority=agent_budget.PRIORITY_PERSON), "person")
     manager = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock())
     monkeypatch.setattr(manager, "_get_parent_runtime", lambda key: KAS_HOST)
