@@ -4660,6 +4660,7 @@
         "all_tabs": "List all tabs",
         "close_panel": "Close panel",
         "close_tab": "Close tab",
+        "load_failed": "The side panel couldn't load. Check the connection to the gateway, then try again.",
         "menu_git": "Git",
         "open_in_editor": "Open in Editor",
         "open_side_panel_tab": "Open side panel tab",

@@ -28,7 +28,7 @@ import { getViewedThreadSlot, subscribeViewedThreadSlot } from '../lib/viewedThr
 import { useGuardedLeave } from '../components/NavigationLeaveGuard'
 import { ApiError, apiErrorCode } from '../api/apiError'
 import { i18nT } from '../i18n/t'
-import { GUIDE_FOUND_MAX_ATTEMPTS } from './useGuideStepTracker'
+import { GUIDE_FOUND_MAX_ATTEMPTS } from './findAttempts'
 import { TAB_ID } from '../api/tabId'
 import {
   GUIDE_PENDING_QUERY_KEY,
@@ -41,14 +41,32 @@ import {
   type GuideMissingDetail,
   type GuideOutcome,
 } from '../api/guide'
-import { currentGuideViewport, guideClaimPlacements, replanPlacementFor, resolveGuideActions, subscribeGuideViewport, type GuideStepPlan, type ResolvedGuideAction } from './guideActions'
-import { abortProbes, findReport } from './findByName'
-import { linkWalkableHere, resolveGuideLink } from './guideLinks'
+import type { GuideStepPlan, ResolvedGuideAction, resolveGuideActions as ResolveGuideActions } from './guideActions'
+import type { FindReport } from './findByName'
+import { loadGuideEngine, loadedGuideEngine, useGuideEngine, type GuideEngine } from './guideEngineLoader'
 import { announceGuideLinkNotice, registerGuideLinkOpener } from './guideLinkEvents'
 import { reportForError } from '../utils/errorReport'
 
+/**
+ * The loaded guide engine (`guideEngineLoader.ts`). No guide is shown before
+ * it lands, so every call below runs once it has; `abortProbes` alone can be
+ * pressed earlier, when there is no probe to stop.
+ */
+function engineNow(): GuideEngine {
+  const engine = loadedGuideEngine()
+  if (!engine) throw new Error('guide: the guide engine is not loaded')
+  return engine
+}
+const resolveGuideActions: typeof ResolveGuideActions = (...args) => engineNow().resolveGuideActions(...args)
+const guideClaimPlacements: GuideEngine['guideClaimPlacements'] = (...args) => engineNow().guideClaimPlacements(...args)
+const replanPlacementFor: GuideEngine['replanPlacementFor'] = (...args) => engineNow().replanPlacementFor(...args)
+const findReport: GuideEngine['findReport'] = (...args) => engineNow().findReport(...args)
+const abortProbes = (): void => loadedGuideEngine()?.abortProbes()
+const NO_VIEWPORT_CHANGE = () => () => undefined
+const DESKTOP_VIEWPORT = () => 'desktop' as const
+
 /** A `ui.find` step's search, as the gateway may hear it (`findReport`); undefined for any other step. */
-function findReportFor(step: GuideStepPlan | null): ReturnType<typeof findReport> | undefined {
+function findReportFor(step: GuideStepPlan | null): FindReport | undefined {
   const t = step?.target
   if (t?.kind === 'find') return findReport(t.query, t.key)
   if (t?.kind === 'find-container' && step?.complete.kind === 'reach') {
@@ -318,7 +336,9 @@ export function GuideProvider({ children }: { children: ReactNode }) {
     staleTime: 5_000,
   })
 
-  const guide = selectGuide(guides, viewedSlot)
+  // The guide engine loads with the first guide; until it lands none is shown.
+  const engine = useGuideEngine(guides.length > 0)
+  const guide = engine ? selectGuide(guides, viewedSlot) : null
   const here = { pathname: location.pathname, search: location.search }
   const resolvedHere = guide ? resolveGuideActions(guide.actions, guide.guide_id) : null
   const currentAction = resolvedHere?.ok && guide ? resolvedHere.actions[guide.action_index] ?? null : null
@@ -405,13 +425,27 @@ export function GuideProvider({ children }: { children: ReactNode }) {
   const openLink = useCallback((href: string, opts?: { replace?: boolean; waitForTab?: boolean }) => {
     const replace = opts?.replace === true
     const press = ++linkPress.current
-    const res = resolveGuideLink(href)
+    const locationKey = locationRef.current.key
+    const linkEngine = loadedGuideEngine()
+    if (!linkEngine) {
+      // A pending load belongs to this press and route entry, not a later draft.
+      loadGuideEngine().then(() => {
+        if (press !== linkPress.current || locationKey !== locationRef.current.key) return
+        openLinkRef.current(href, opts)
+      }, (err: unknown) => {
+        if (press !== linkPress.current || locationKey !== locationRef.current.key) return
+        announceGuideLinkNotice('refused', { report: reportForError(err) })
+        if (replace) guardedLeave(() => navigate('/', { replace: true }))
+      })
+      return
+    }
+    const res = linkEngine.resolveGuideLink(href)
     if (!res.ok) {
       announceGuideLinkNotice(res.reason)
       if (replace) navigate('/', { replace: true })
       return
     }
-    const here = linkWalkableHere(res)
+    const here = linkEngine.linkWalkableHere(res)
     if (!here.ok || busy) {
       guardedLeave(() => navigate(res.fallbackRoute, replace ? { replace: true } : undefined))
       return
@@ -750,7 +784,9 @@ export function GuideProvider({ children }: { children: ReactNode }) {
   // from here. Asked once per guide revision and placement; the gateway allows
   // it only at a step boundary both placements share, and a refusal changes
   // nothing (the step then shows its target missing, as before).
-  const viewport = useSyncExternalStore(subscribeGuideViewport, currentGuideViewport, currentGuideViewport)
+  const subscribeViewport = engine?.subscribeGuideViewport ?? NO_VIEWPORT_CHANGE
+  const readViewport = engine?.currentGuideViewport ?? DESKTOP_VIEWPORT
+  const viewport = useSyncExternalStore(subscribeViewport, readViewport, readViewport)
   const replanRef = useRef<Set<string>>(new Set())
   const replanTo = view?.ownedHere && !view.needsEnter && (view.guide.status === 'active' || view.guide.status === 'target_missing')
     ? replanPlacementFor(view.guide.actions[view.guide.action_index], viewport)

@@ -21,7 +21,7 @@ import ErrorNotice from '../components/ErrorNotice'
 import { i18nT } from '../i18n/t'
 import { GUIDE_TERMINAL_STATUSES, type Guide, type GuideStatus } from '../api/guide'
 import { useGuide } from './GuideContext'
-import { resolveGuideActions } from './guideActions'
+import { loadGuideEngine, useGuideEngine, useGuideEngineError } from './guideEngineLoader'
 import { useGuideTitleVars } from './useGuideTitleVars'
 import { useCardCorners } from '../cards/cardCorners'
 import GuideMateNote from './GuideMateNote'
@@ -147,8 +147,13 @@ export default function GuideOfferCard({ guideId, slotKey, recordedStatus = null
   const [cardRef, newerCardFollows] = useLaterGuideCard()
 
   const live = (slotKey && ctx?.guides.find(g => g.guide_id === guideId && g.slot_key === slotKey)) || null
+  // The engine that resolves a guide's actions loads with the first guide
+  // (guideEngineLoader.ts). A live guide waits for it, as a record waits for
+  // the first read of the store below.
+  const engine = useGuideEngine(!!live)
+  const engineError = useGuideEngineError()
   const offered = live?.status === 'offered' ? live : null
-  const resolved = useMemo(() => (offered ? resolveGuideActions(offered.actions) : null), [offered])
+  const resolved = useMemo(() => (offered && engine ? engine.resolveGuideActions(offered.actions) : null), [offered, engine])
   const titleVars = useGuideTitleVars(resolved?.ok ? resolved.actions[offered?.action_index ?? 0] ?? resolved.actions[0] : null)
   // A refused guide is the floating layer's to explain; the chat offers only
   // a guide the page can finish.
@@ -163,8 +168,8 @@ export default function GuideOfferCard({ guideId, slotKey, recordedStatus = null
 
   // A completed show-me guide can be walked again; one that saved a change
   // (a committed step) cannot, so it is never offered twice.
-  const replayable = !!live && live.status === 'completed' && (() => {
-    const r = resolveGuideActions(live.actions)
+  const replayable = !!live && !!engine && live.status === 'completed' && (() => {
+    const r = engine.resolveGuideActions(live.actions)
     return r.ok && r.actions.every(a => a.steps.every(st => st.complete.kind !== 'committed'))
   })()
 
@@ -179,6 +184,18 @@ export default function GuideOfferCard({ guideId, slotKey, recordedStatus = null
   }, [showLine])
 
   if (!ctx) return null
+  if (live && !engine) {
+    // No hand-off: this card sits beside the composer's unsent chat draft.
+    // The line names the fix; the import error (a chunk URL) is not for the reader.
+    return engineError ? (
+      <ErrorNotice
+        testId="guide-engine-error"
+        message={i18nT('components.guideLayer.engine_load_failed')}
+        askAgent={false}
+        actions={<Btn onClick={() => { void loadGuideEngine().catch(() => {}) }}>{i18nT('components.errorBoundary.try_again')}</Btn>}
+      />
+    ) : null
+  }
 
   if (!showOffer) {
     if (!showLine || !lineStatus) return null

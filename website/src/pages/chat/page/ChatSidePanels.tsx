@@ -12,7 +12,8 @@ import type { PullRequestLink } from '../../../utils/pullRequestLinks'
 import { shouldMountSidePanel, isSidePanelHidden, SIDE_PANEL_DOCK_TRANSITION, type SidePanelDockMotion } from '../sidePanelMount'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
 import type { PreviewActions } from '../../../components/chatHistorySearch/ChatHistoryPreview'
-import SidePanel, { type SidePanelLeadingTab, type SideTerminalAsk } from '../SidePanel'
+import type { SidePanelLeadingTab, SideTerminalAsk } from '../SidePanel'
+import SidePanel from '../LazySidePanel'
 import { lazyRetry } from '../../../components/lazyRetry'
 import { i18nT } from '../../../i18n/t'
 import { useLanguageGeneration } from '../../../i18n/useLanguageGeneration'
@@ -305,7 +306,7 @@ function ChatSidePanels({
                 // While it slides the panel keeps its size and only moves: its own
                 // layer (`will-change`) and containment let the browser move it
                 // without repainting or re-laying out its content each frame.
-                ? 'h-full relative overflow-hidden flex [&_[data-testid=side-panel-root]]:absolute [&_[data-testid=side-panel-root]]:inset-y-0 [&_[data-testid=side-panel-root]]:left-0 [&_[data-testid=side-panel-root]]:will-change-transform [&_[data-testid=side-panel-root]]:[contain:layout_paint]'
+                ? 'h-full relative overflow-hidden flex [&_[data-testid=side-panel-root]]:absolute [&_[data-testid=side-panel-root]]:inset-y-0 [&_[data-testid=side-panel-root]]:left-0 [&_[data-testid=side-panel-root]]:will-change-transform [&_[data-testid=side-panel-root]]:[contain:layout_paint] [&_[data-testid=side-panel-loading]]:absolute [&_[data-testid=side-panel-loading]]:inset-y-0 [&_[data-testid=side-panel-loading]]:left-0'
                 : sidePanelDock === 'bottom' ? 'w-full overflow-visible flex flex-col justify-end' : 'h-full overflow-visible flex justify-end'}
               style={!deskSlide && isSidePanelHidden(mountInput) ? { display: 'none' } : undefined}
               data-testid="side-panel-column"

@@ -76,6 +76,7 @@ REGEN = [
         "files": [
             "src/kiro_crew/docs/ui-index.generated.json",
             "website/src/uiLocations/guidePlans.gen.ts",
+            "website/src/uiLocations/guideIndex.gen.ts",
         ],
         "requires": ["website/scripts/gen-ui-index.mjs"],
         "inputs": [

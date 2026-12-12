@@ -3961,6 +3961,7 @@
       "error_moved": "This guide moved on in another tab. It is up to date here now, so try again.",
       "error_ended": "This guide has already ended.",
       "error_generic": "The guide couldn’t do that. Try again.",
+      "engine_load_failed": "This guide couldn’t load. Check the connection to the gateway, then try again.",
       "other_tab": "This guide is open in another tab, or was before this page reloaded. Take over to continue it here; any other tab stops.",
       "looking_for_control": "Looking for the control…",
       "target_missing": "The control isn’t on screen.",
