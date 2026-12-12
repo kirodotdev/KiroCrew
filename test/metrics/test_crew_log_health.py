@@ -114,14 +114,14 @@ def _points(reader, name):
 
 
 class _FakeWriter:
-    """The one shape the backlog reader touches: ``.stats().buffered``."""
+    """The one shape the backlog reader touches: ``.stats().buffered`` and ``.claimed``."""
 
-    def __init__(self, *, buffered=0) -> None:
+    def __init__(self, *, buffered=0, claimed=0) -> None:
         from kiro_crew.crew_log.writer import WriterStats
 
         self._stats = WriterStats(
             buffered=buffered,
-            claimed=0,
+            claimed=claimed,
             peak_buffered=buffered,
             dropped=0,
             overflowed=0,
@@ -515,6 +515,10 @@ class TestGauges:
             assert clh.read_writer_buffered() == 7
             points = _collect()[clh.GAUGE_WRITER_BUFFERED]
         assert [p.value for p in points] == [7]
+
+    def test_the_buffered_gauge_counts_a_claimed_batch(self):
+        with _install_writer(_FakeWriter(buffered=3, claimed=4)):
+            assert clh.read_writer_buffered() == 7
 
     def test_no_writer_is_absent_rather_than_zero(self):
         with _install_writer(None):
