@@ -316,6 +316,73 @@ def test_a_create_that_lost_the_race_leaves_the_winners_file(layout, monkeypatch
     assert json.loads((mates / "ada.json").read_text()) == edited
 
 
+def test_a_bound_name_refuses_where_only_if_absent_would_keep_the_file(
+    layout, monkeypatch, tmp_path
+):
+    """With both options the bound-name refusal comes first, and only_if_absent still
+    keeps a file at an unbound name."""
+    from kiro_crew import mate_config
+    from kiro_crew.config import loader as config_loader
+    from kiro_crew.memory_stores import MemberAlreadyExists
+
+    _user, mates, _checkout = layout
+    config = tmp_path / "config.json"
+    monkeypatch.setattr(config_loader, "config_path", lambda: config)
+    config.write_text(json.dumps({"agents": {"other": {"kiro_agent": "other"}}}))
+    real_publish = mate_config._publish_if_absent
+    real_atomic_write = mate_config.atomic_write
+    published: list[Path] = []
+    replaced: list[Path] = []
+
+    def _spy_publish(path: Path, text: str) -> bool:
+        published.append(Path(path))
+        return real_publish(path, text)
+
+    def _spy_atomic_write(path: Any, *args: Any, **kwargs: Any) -> Any:
+        replaced.append(Path(path))
+        return real_atomic_write(path, *args, **kwargs)
+
+    monkeypatch.setattr(mate_config, "_publish_if_absent", _spy_publish)
+    monkeypatch.setattr(mate_config, "atomic_write", _spy_atomic_write)
+    written = write_mate_config("ada", only_if_absent=True, unbound=True)
+    assert written == mate_config_path("ada") == mates / "ada.json"
+    assert json.loads(written.read_text())["name"] == "ada"
+    # The file went through the no-replace publish, never a replacing write.
+    assert published == [written]
+    assert written not in replaced
+
+    # A file that appears after the existence check is kept: the publish never replaces it.
+    planted = b'{"name": "cy", "prompt": "appeared after the check"}'
+
+    def _plant_then_publish(path: Path, text: str) -> bool:
+        Path(path).write_bytes(planted)
+        return real_publish(path, text)
+
+    monkeypatch.setattr(mate_config, "_publish_if_absent", _plant_then_publish)
+    assert write_mate_config("cy", only_if_absent=True, unbound=True) is None
+    assert (mates / "cy.json").read_bytes() == planted
+    monkeypatch.setattr(mate_config, "_publish_if_absent", real_publish)
+    monkeypatch.setattr(mate_config, "atomic_write", real_atomic_write)
+
+    edited = {"name": "ada", "prompt": "the owner's edit", "tools": ["fs_read"]}
+    _write(mates, "ada", edited)
+    kept = (mates / "ada.json").read_bytes()
+    assert write_mate_config("ada", only_if_absent=True, unbound=True) is None
+    assert (mates / "ada.json").read_bytes() == kept
+
+    config.write_text(
+        json.dumps({"agents": {"ada": {"kiro_agent": "ada"}, "bob": {"kiro_agent": "bob"}}})
+    )
+    with pytest.raises(MemberAlreadyExists):
+        write_mate_config("ada", only_if_absent=True, unbound=True)
+    assert (mates / "ada.json").read_bytes() == kept
+
+    # A bound name with no file is refused too, and nothing is written.
+    with pytest.raises(MemberAlreadyExists):
+        write_mate_config("bob", only_if_absent=True, unbound=True)
+    assert not (mates / "bob.json").exists()
+
+
 @pytest.mark.parametrize("text", ['{"agents": {"ada": ', '{"agents": []}'])
 def test_a_roster_that_cannot_be_read_refuses_the_write(text, layout, monkeypatch, tmp_path):
     """A config.json that cannot be read may bind the Bot, so its file is kept."""
