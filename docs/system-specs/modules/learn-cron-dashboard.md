@@ -8343,7 +8343,9 @@ The resume saves it and so records its digest. Why it is held and which goal
 popover buttons clear it (`model.UNVERIFIED_ROW_HOLD_DETAIL`) is the stop
 record's `detail`, the refused re-arm's reason (its "NOT armed" notice), and
 the in-band refusal `monitor_start` and `monitor_watch` answer with instead of a
-"requested" ack when their preflight reads such a loop. A held gated loop whose
+"requested" ack when their preflight reads such a loop. The goal popover's
+status line for a held loop says the same in short (`paused_unverified_row`):
+why it is paused, and to check the goal before pressing Play. A held gated loop whose
 gate recorded a re-armable outcome (the reading's `watch.outcome`) is replaceable
 there, so the preflight lets that arm through. A held structured
 watch's stop record names its own remedy instead (`UNVERIFIED_WATCH_HOLD_DETAIL`:

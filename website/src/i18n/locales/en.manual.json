@@ -1414,6 +1414,7 @@
       "waiting_on_person_hold": "Waiting on you · every open task needs your answer in this chat. Nudges resume when a worker reports back.",
       "paused_last_cycle_failed": "Paused · the last cycle could not run",
       "paused_interrupted_cycle": "Paused · a restart interrupted the last cycle. Play resumes the loop.",
+      "paused_unverified_row": "Paused · its saved record was changed outside the gateway. Check the goal, then press Play.",
       "paused_claim_unsaved": "Paused · its progress could not be saved. Play resumes the loop.",
       "paused_consecutive_failures": "Paused · several cycles in a row failed. Check this chat for the error, then press Play.",
       "paused_model_refused": "Paused · the model declined the last cycle. Change the goal or the model, then press Play.",
