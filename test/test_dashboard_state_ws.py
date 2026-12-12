@@ -874,6 +874,16 @@ class TestCompactCallbackWiring:
         cb = state.sessions.set_compact_callback.call_args[0][0]
         assert callable(cb)
 
+    def test_wire_registers_the_dashboard_seed_writer(self, state: DashboardState) -> None:
+        """Without this writer ``soft`` never rotates: the coordinator answers ``unavailable``."""
+        from kiro_crew.dashboard.compaction_seed import DashboardSeedWriter
+
+        state.wire_session_compact_callback()
+        state.sessions.set_compaction_seed_writer.assert_called_once()
+        writer = state.sessions.set_compaction_seed_writer.call_args[0][0]
+        assert isinstance(writer, DashboardSeedWriter)
+        assert writer._state is state
+
     @pytest.mark.asyncio
     async def test_callback_ignores_non_dashboard_keys(self, state: DashboardState) -> None:
         slot = state.get_or_create_slot("chat-1")
@@ -948,6 +958,279 @@ class TestCompactCallbackWiring:
         # Tagged kind="compaction" so the proactive notice does not shadow the
         # follow-up [OPTIONS:] backward scan (deriveFollowUpOptions).
         assert added.get("meta", {}).get("kind") == "compaction"
+
+    @pytest.mark.asyncio
+    async def test_rotation_notice_names_the_method_and_the_history_fate(
+        self, state: DashboardState
+    ) -> None:
+        """A ``soft`` rotation reaches the callback through the same
+        ``success=True`` call as an in-place summary, but the user now has a
+        different memory: the notice says which method ran and what became of the
+        history older than the carried tail, where the native line would have
+        called it a summary. A rotation IS a recycle to the outcome arm, so it
+        arrives as ``recycled`` too; ``method`` is read first, or the restart
+        wording would announce a failure the user never had."""
+        slot = state.get_or_create_slot("chat-1")
+        cb = self._captured_callback(state)
+
+        await cb("dashboard:chat-1", 70.0, success=True, outcome="recycled", method="soft")
+        await cb("dashboard:chat-1", 70.0, success=True, method="native")
+
+        soft, native = [m["content"] for m in slot.messages[-2:]]
+        # Screen vs memory, the restart lines' phrasing: the transcript on screen
+        # is untouched, so the notice says so before it speaks of what the agent
+        # still remembers. A bare "older history dropped" beside an intact
+        # transcript read as a deletion.
+        assert "The conversation above is still here" in soft
+        assert "remembers only the recent turns" in soft
+        assert "dropped" not in soft
+        assert "rotated (soft)" in soft and "earlier ones are gone from its memory" in soft
+        assert native == "\U0001f504 Auto-compacted at 70%."
+        assert soft.startswith("Auto-compacted at 70%.")
+        # Every shape stays a status notice for the frontend card: CompactionCard's
+        # STATUS_LEAD_RE strips the native line's 🔄 lead, the rotation line has no
+        # lead to strip, and none carries the failure wording its FAILED_LEAD_RE
+        # would read as an error.
+        for text in (soft, native):
+            assert "failed" not in text and "timed out" not in text
+        assert all(m.get("meta", {}).get("kind") == "compaction" for m in slot.messages[-2:])
+
+    @pytest.mark.asyncio
+    async def test_every_notice_a_rotation_posts_is_marked_and_a_native_one_is_not(
+        self, state: DashboardState
+    ) -> None:
+        """The successor's replay leaves a rotation's notices out while a rotation
+        method is configured; it finds them by this marker. A native notice
+        carries none, so it replays as before."""
+        from kiro_crew.session_compaction_methods import (
+            ROTATION_NOTICE_META_KEY,
+            is_rotation_notice,
+        )
+
+        slot = state.get_or_create_slot("chat-1")
+        cb = self._captured_callback(state)
+
+        await cb("dashboard:chat-1", 70.0, success=True, outcome="recycled", method="soft")
+        await cb("dashboard:chat-1", 70.0, success=False, outcome="cancelled", method="soft")
+        await cb("dashboard:chat-1", 70.0, success=False, method="soft")
+        await cb("dashboard:chat-1", 70.0, success=True, method="native")
+        await cb("dashboard:chat-1", 70.0, success=False, outcome="recycled", method="native")
+
+        marks = [m.get("meta", {}).get(ROTATION_NOTICE_META_KEY) for m in slot.messages[-5:]]
+        assert marks == ["soft", "soft", "soft", None, None]
+        assert all(m.get("meta", {}).get("kind") == "compaction" for m in slot.messages[-5:])
+        # The rows the dashboard writes are the rows the replay's predicate
+        # leaves out: the shape check and the writer cannot drift apart.
+        assert [is_rotation_notice(m) for m in slot.messages[-5:]] == [
+            True,
+            True,
+            True,
+            False,
+            False,
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_native_transcript_replays_as_main_does(self, state: DashboardState) -> None:
+        """A config that never sets ``soft`` writes only native notices, its
+        waiting notice included, and none carries the rotation marker. Its replay
+        is main's: every row admitted in order, the newest whole, nothing clipped."""
+        from kiro_crew import context as ctx
+        from kiro_crew.session_compaction_methods import ROTATION_NOTICE_META_KEY
+
+        slot = state.get_or_create_slot("chat-1")
+        cb = self._captured_callback(state)
+        slot.append("user", "earlier question")
+        slot.append("assistant", "y" * 40_000)
+        await cb(
+            "dashboard:chat-1",
+            70.0,
+            success=False,
+            outcome="waiting_for_subagents",
+            method="native",
+        )
+        await cb("dashboard:chat-1", 70.0, success=True, method="native")
+        rows = slot.messages[-4:]
+        assert [m.get("meta", {}).get(ROTATION_NOTICE_META_KEY) for m in rows] == [None] * 4
+
+        replay = ctx.build_session_replay(None, "dashboard:chat-1", pending_messages=rows)
+
+        main = "\n\n".join(f"{m['role'].title()}: {m['content']}" for m in rows)
+        assert replay == main.translate(ctx._MULTIBYTE_TABLE)
+
+    def _task_review_tab(self, state: DashboardState, monkeypatch, method: str | None):
+        """A task-review tab the dashboard really published, with the manager's
+        ``session.compaction_method`` pinned to *method* (``None`` leaves the
+        manager double without a config). Returns its key, slot, the
+        ``broadcast_context_usage`` spy and both callbacks."""
+        from types import SimpleNamespace
+
+        from kiro_crew import session_surface
+        from kiro_crew.dashboard.chat_utils_slots import _sync_dashboard_slots
+
+        monkeypatch.setattr(session_surface, "_dashboard_surfaced", frozenset())
+        monkeypatch.setattr(session_surface, "_dashboard_tabs", frozenset())
+        key = "taskrunner:task-7:chat:tok7"
+        slot = state.get_or_create_slot("task-review-tok7", linked_session_key=key)
+        _sync_dashboard_slots(state)
+        if method is not None:
+            state.sessions._cfg = SimpleNamespace(session=SimpleNamespace(compaction_method=method))
+        broadcast = MagicMock()
+        monkeypatch.setattr(state, "broadcast_context_usage", broadcast)
+        cb = self._captured_callback(state)
+        on_compacting = state.sessions.set_compacting_callback.call_args[0][0]
+        return key, slot, broadcast, cb, on_compacting
+
+    @pytest.mark.asyncio
+    async def test_with_soft_a_rotation_reaches_a_task_review_tab(
+        self, state: DashboardState, monkeypatch
+    ) -> None:
+        """A task-review tab is named ``task-review-<token>`` and linked to the
+        ``taskrunner:`` key minted for it, which no routing of that key spells.
+        The seed writer lets it rotate, so with ``soft`` set the rotation's
+        waiting, cancelled and rotated notices, the context-bar reset and the
+        compacting state reach the slot rotation eligibility found
+        (``compaction_tab_key``)."""
+        from kiro_crew.dashboard.compaction_seed import compaction_tab_key, supports_seed
+
+        key, slot, broadcast, cb, on_compacting = self._task_review_tab(state, monkeypatch, "soft")
+
+        assert supports_seed(state, key) is True
+        assert compaction_tab_key(state, key, rotation=True) == slot.key
+        on_compacting(key, True)
+        await cb(key, 70.0, success=False, outcome="waiting_for_subagents", method="soft")
+        await cb(key, 70.0, success=False, outcome="cancelled", method="soft")
+        await cb(key, 70.0, success=True, outcome="recycled", method="soft")
+
+        assert slot._compacting is True
+        waiting, cancelled, rotated = [m["content"] for m in slot.messages[-3:]]
+        assert "waiting for its sub-agents to finish before it rotates (soft)" in waiting
+        assert "before it rotated the session (soft)" in cancelled
+        assert "Session rotated (soft)" in rotated
+        broadcast.assert_called_once_with(slot.key, {"slot": slot.key, "pct": 0.0, "reset": True})
+
+    @pytest.mark.asyncio
+    async def test_a_rotation_keeps_its_task_review_tab_when_native_is_set_while_it_runs(
+        self, state: DashboardState, monkeypatch
+    ) -> None:
+        """``soft`` rotated the session, but the method was set back to ``native``
+        before the rotation ended. The rotated notice and the context-bar reset
+        still reach the task-review tab, because the callback names the method
+        that ran."""
+        key, slot, broadcast, cb, on_compacting = self._task_review_tab(state, monkeypatch, "soft")
+
+        on_compacting(key, True)
+        state.sessions._cfg.session.compaction_method = "native"
+        await cb(key, 70.0, success=True, outcome="recycled", method="soft")
+        on_compacting(key, False)
+
+        assert "Session rotated (soft)" in slot.messages[-1]["content"]
+        assert slot._compacting is False
+        broadcast.assert_called_once_with(slot.key, {"slot": slot.key, "pct": 0.0, "reset": True})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["native", None])
+    async def test_with_native_a_task_review_tab_reads_as_main_does(
+        self, state: DashboardState, monkeypatch, method: str | None
+    ) -> None:
+        """No rotation method is set, so both callbacks find the session's tab by
+        the routed slot key main uses (``dashboard_slot_key``), which names no slot
+        for a ``taskrunner:`` chat key. The task-review tab gets no notice, no
+        context-bar reset and no compacting state, as on main."""
+        from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+
+        key, slot, broadcast, cb, on_compacting = self._task_review_tab(state, monkeypatch, method)
+        before = len(slot.messages)
+
+        assert state.get_slot(dashboard_slot_key(key)) is None
+        on_compacting(key, True)
+        await cb(key, 70.0, success=True)
+
+        assert slot._compacting is False
+        assert len(slot.messages) == before
+        broadcast.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("changed_to", [None, "native"], ids=["same-method", "method-changed"])
+    async def test_a_native_fallback_clears_the_compacting_state_on_the_tab_it_marked(
+        self, state: DashboardState, monkeypatch, changed_to: str | None
+    ) -> None:
+        """``soft`` is set, but this compaction ran ``native`` (the rotation stepped
+        aside), so its notice is native's. The end clears the compacting state on
+        the task-review tab the start marked, also when ``session.compaction_method``
+        changed to ``native`` while the compaction ran."""
+        key, slot, _broadcast, cb, on_compacting = self._task_review_tab(state, monkeypatch, "soft")
+
+        on_compacting(key, True)
+        assert slot._compacting is True
+        await cb(key, 70.0, success=True, method="native")
+        if changed_to is not None:
+            state.sessions._cfg.session.compaction_method = changed_to
+        on_compacting(key, False)
+
+        assert slot._compacting is False
+        assert slot.messages[-1]["content"].startswith("\U0001f504 Auto-compacted at 70%")
+
+    @pytest.mark.asyncio
+    async def test_a_rotation_waiting_for_sub_agents_is_not_called_a_failure(
+        self, state: DashboardState
+    ) -> None:
+        """A rotation holds for sub-agents that share the process, as a failed
+        compaction's restart does, but nothing failed: its notice names the
+        rotation and has none of the failure wording."""
+        slot = state.get_or_create_slot("chat-1")
+        cb = self._captured_callback(state)
+
+        await cb(
+            "dashboard:chat-1",
+            70.0,
+            success=False,
+            outcome="waiting_for_subagents",
+            method="soft",
+        )
+        await cb(
+            "dashboard:chat-1",
+            70.0,
+            success=False,
+            outcome="waiting_for_subagents",
+            method="native",
+        )
+
+        rotation, restart = [m["content"] for m in slot.messages[-2:]]
+        assert "rotates (soft)" in rotation and "waiting for its sub-agents" in rotation
+        assert "failed" not in rotation
+        assert restart.startswith("⏸ Context reached 70%."), "the restart line is unchanged"
+
+    @pytest.mark.asyncio
+    async def test_a_stop_during_a_rotation_names_the_rotation_not_a_summary(
+        self, state: DashboardState
+    ) -> None:
+        """A forced Stop during a rotation's sub-agent wait settles cancelled. A
+        rotation condenses nothing, so its notice names the rotation and carries
+        the rotation marker; the native cancelled notice is unchanged."""
+        from kiro_crew.session_compaction_methods import ROTATION_NOTICE_META_KEY
+
+        slot = state.get_or_create_slot("chat-1")
+        cb = self._captured_callback(state)
+
+        await cb("dashboard:chat-1", 70.0, success=False, outcome="cancelled", method="soft")
+        await cb("dashboard:chat-1", 70.0, success=False, outcome="cancelled", method="native")
+
+        rotation, native = slot.messages[-2:]
+        assert rotation["content"] == (
+            "Stopped: Your forced Stop ended the compaction at 70% before it rotated the "
+            "session (soft), so the session was restarted. The conversation above is still "
+            "here, and the agent's next reply starts from a recent excerpt of it rather than "
+            "the whole thing."
+        )
+        assert "condensing" not in rotation["content"]
+        assert rotation["meta"][ROTATION_NOTICE_META_KEY] == "soft"
+        assert native["content"] == (
+            "⏹ Your forced Stop ended the compaction (condensing the conversation to free "
+            "space) that started at 70% of the context limit, so the session was restarted. "
+            "The conversation above is still here, and the agent's next reply starts from a "
+            "recent excerpt of it rather than the whole thing."
+        )
+        assert ROTATION_NOTICE_META_KEY not in native.get("meta", {})
 
     @pytest.mark.asyncio
     async def test_callback_rounds_pct_in_notice(self, state: DashboardState) -> None:

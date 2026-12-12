@@ -10352,6 +10352,7 @@
       },
       "compactionCard": {
         "after_turn": "Contexto em {{pct}}, acima do limite de compactação automática de {{limit}} — o chat será resumido ao fim deste turno",
+        "after_turn_rotation": "Contexto em {{pct}}, acima do limite de compactação automática de {{limit}} — o chat será compactado ao fim deste turno",
         "no_summary": "Concluído — sem resumo para mostrar",
         "summary_hint": "Resumo recolhido — expanda para ler",
         "title": "Contexto compactado"
@@ -17396,6 +17397,11 @@
         "turn_time_limit": "Tempo máximo por turno (segundos)",
         "turn_time_limit_hint": "Duração máxima de um turno: 300 a 86.400 s, padrão 14.400 s (4 h). Um turno interrompido mantém o trabalho já salvo; retome-o para continuar.",
         "failed_to_save_compaction_wait_budget": "Não foi possível salvar o tempo de espera da compactação",
+        "compaction_method": "Método de compactação",
+        "compaction_method_desc": "O que roda no limite de compactação automática. Soft não chama o modelo e só roda em chats do Painel; em outros lugares, roda Native. Antes de reiniciar, Soft espera até 10 minutos pelos subagentes em execução, segurando as novas mensagens, e depois para os que ainda estiverem em execução.",
+        "compaction_method_native": "Native (padrão) — resumir no lugar",
+        "compaction_method_soft": "Soft — rotacionar a sessão, manter turnos recentes",
+        "failed_to_save_compaction_method": "Falha ao salvar o método de compactação",
         "failed_to_save_turn_time_limit": "Não foi possível salvar o tempo máximo por turno",
         "kiro_account_hidden_model_link": "Gerenciar modelos do Kiro",
         "kiro_account_hidden_model_row": "Oculto por meio das suas configurações do app.kiro.dev",
