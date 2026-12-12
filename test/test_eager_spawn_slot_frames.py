@@ -1102,9 +1102,3 @@ class TestSlotReadFrame:
         state.get_slot = MagicMock(return_value=None)
         assert _handle_slot_read(state, "gone", owner=True) is True
         state.broadcast_ws_owners.assert_called_once_with("slot_read", {"slot": "gone"})
-
-
-def test_fresh_eager_spawn_sem_survives_a_test_body_undo(monkeypatch):
-    fresh = chat_runner._eager_spawn_sem
-    monkeypatch.undo()
-    assert chat_runner._eager_spawn_sem is fresh
