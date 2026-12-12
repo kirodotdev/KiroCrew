@@ -498,8 +498,13 @@ class _Backend:
         #: The start turn this run holds until its handshake is answered or it ends.
         self.slot = slot
         try:
+            # An argv list, never a shell: the server command the spec names, as KAS runs it.
             self.proc = subprocess.Popen(
-                argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None, **kwargs
+                argv,  # noqa: E501  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=None,
+                **kwargs,
             )
         except BaseException:
             self.release_slot()

@@ -249,6 +249,7 @@ async def test_a_turn_a_person_starts_after_an_idle_stop_dies_as_itself(tmp_path
     read = wr.open_item
 
     def _slow_read(*args, **kwargs):
+        # nosemgrep: kirocrew.test-sleep-as-barrier -- a slow read is the input, not a wait
         time.sleep(0.2)  # flake-ok: the item read in its thread lets the person's turn run
         return read(*args, **kwargs)
 

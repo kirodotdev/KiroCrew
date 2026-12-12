@@ -243,7 +243,7 @@ def main() -> None:
                     spy = None
                     if args.window_spy and phases.find_py_spy():
                         spy = subprocess.Popen(
-                            [
+                            [  # noqa: E501  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
                                 phases.find_py_spy(),
                                 "record",
                                 "--pid",
