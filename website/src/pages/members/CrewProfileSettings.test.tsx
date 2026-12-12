@@ -964,6 +964,48 @@ describe('CrewProfileSettings harness', () => {
     expect(within(options).queryByRole('radio', { name: 'claude-haiku-4' })).toBeNull()
   })
 
+  it.each([
+    // Its workers need settings the Settings harness cannot carry, so it runs on KAS.
+    ['worker_spec', 'codex'],
+    // Bots cannot run on the Settings harness, so it falls back.
+    ['fallback', 'claude'],
+    // The legacy member setting picks the member harness.
+    ['legacy', 'kiro'],
+  ])('lists the models of the harness an Inherited bot runs on (%s), not the install list', async (source, settings) => {
+    readout({ acp_backend: '', inherited_harness: 'kas', inherited_source: source, settings_harness: settings })
+    setup(member())
+    await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent(/^Inherited \(Kiro Agent\)$/))
+    await waitFor(() => expect(mockApi.harnessModels).toHaveBeenCalledWith('kas'))
+    expect(mockApi.harnessModels).not.toHaveBeenCalledWith(settings)
+    const options = open('model')
+    await within(options).findByRole('radio', { name: 'sonnet-cc' })
+    expect(within(options).queryByRole('radio', { name: 'claude-haiku-4' })).toBeNull()
+  })
+
+  it("says the list failed when the Inherited bot's own harness list cannot be read", async () => {
+    readout({ acp_backend: '', inherited_harness: 'kas', inherited_source: 'worker_spec', settings_harness: 'codex' })
+    mockApi.harnessModels.mockRejectedValue(new Error('down'))
+    setup(member())
+    expect(await screen.findByTestId('crew-profile-settings-models-error')).toBeInTheDocument()
+  })
+
+  it("lists an Inherited bot's own harness as is, never mapped like a pin", async () => {
+    // The legacy member setting runs the bot on deepseek itself; only a pin to it lands on KAS.
+    readout({ acp_backend: '', inherited_harness: 'deepseek', inherited_source: 'legacy', settings_harness: 'kiro', kas_pin_harnesses: ['deepseek'] })
+    setup(member())
+    await waitFor(() => expect(mockApi.harnessModels).toHaveBeenCalledWith('deepseek'))
+    expect(mockApi.harnessModels).not.toHaveBeenCalledWith('kas')
+  })
+
+  it('keeps the install list for an Inherited bot that follows Settings', async () => {
+    readout({ acp_backend: '', inherited_harness: 'kas', inherited_source: 'settings', settings_harness: 'kas' })
+    setup(member())
+    await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent(/^Inherited \(Kiro Agent\)$/))
+    const options = open('model')
+    expect(within(options).getByRole('radio', { name: 'claude-haiku-4' })).toBeInTheDocument()
+    expect(mockApi.harnessModels).not.toHaveBeenCalled()
+  })
+
   it('says so when the pinned harness cannot start, naming it', async () => {
     readout({ acp_backend: 'codex', harness: '', harness_error: 'crewmate_harness_unavailable: oncall cannot start' })
     setup(member())
