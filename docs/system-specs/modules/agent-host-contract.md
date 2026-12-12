@@ -574,7 +574,9 @@ spec itself via `--agent` and KAS receives it as a projected agent definition in
 `_meta`, so their refs resolve against the spec's own `mcpServers`, while a harness
 that Crew reaches only through the array it is sent is satisfied, as far as Crew
 can see, only by that array (a broker stub counts on either, since it arrives under
-the name it wraps). What the line CLAIMS about an unresolved ref is the same on
+the name it wraps). On codex a ref matches that array under codex's own spelling,
+each whitespace character folded to `_` as the mirror sends it, and the line still
+names the ref as the spec wrote it. What the line CLAIMS about an unresolved ref is the same on
 every backend, and it is only what the wire proves: its leading clause says the ref
 names no server in Crew's projection for the session, and its verdict is that Crew's
 projection delivers none of those servers, and the harness may mount a same-named
