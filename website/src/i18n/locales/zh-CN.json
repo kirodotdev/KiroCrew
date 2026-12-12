@@ -16615,6 +16615,7 @@
         "restart_action": "重启驱动",
         "verify_title": "检查能否正常工作",
         "verify_body": "{{productName}} 会列出你的窗口，读取一个窗口的控件并截一张图。检查不会点击或输入。",
+        "verify_body_native": "{{productName}} 会列出你的窗口、读取一个允许使用的窗口的控件，并为它拍一张照片，这张照片只用于测量，不会保存。在 Wayland 桌面上不拍照片。检查不会点击或输入。",
         "verify_action": "运行检查",
         "verify_running": "正在运行检查…",
         "ready_title": "Computer Use 已就绪",

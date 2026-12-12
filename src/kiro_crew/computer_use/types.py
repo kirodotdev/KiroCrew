@@ -604,8 +604,12 @@ OMITTED_BLANK_FRAME = "blank_frame"
 OMITTED_MINIMIZED = "minimized"
 OMITTED_CAPTURE_FAILED = "capture_failed"
 OMITTED_OBSCURED = "obscured"
+#: The one code stamped with no capture attempted: the session has no capture route.
+#: Stamped on every snapshot there, an image asked for or not.
+OMITTED_NO_CAPTURE_ROUTE = "no_capture_route"
 #: Each note says the tree is complete, which holds by construction: a truncated
-#: walk renders ``TRUNCATED_WINDOW_NOTE`` instead. The blank-frame note states
+#: walk renders ``TRUNCATED_WINDOW_NOTE``, or on a session with no capture route
+#: ``NO_CAPTURE_ROUTE_CUT_NOTE``, instead. The blank-frame note states
 #: only what the gate measured (a frame with no distinct pixels): the same frame
 #: comes from a swapchain surface, an empty window or a minimized one whose probe
 #: failed, so a cause would be a guess. None carries a path or pixel data, so the
@@ -623,11 +627,21 @@ OBSCURED_WINDOW_NOTE = (
     "Screenshot unavailable: another window covers part of this one, and X11 "
     "would return that window's pixels instead; the tree above is complete."
 )
+NO_CAPTURE_ROUTE_NOTE = (
+    "Screenshot unavailable: Kiro Crew has no verified way to capture this window on "
+    "this desktop session; the tree above is complete."
+)
+#: The same note after a walk that was cut off, which the tree's own line says.
+NO_CAPTURE_ROUTE_CUT_NOTE = (
+    "Screenshot unavailable: Kiro Crew has no verified way to capture this window on "
+    "this desktop session."
+)
 IMAGE_OMITTED_NOTES: dict[str, str] = {
     OMITTED_BLANK_FRAME: BLANK_FRAME_NOTE,
     OMITTED_MINIMIZED: MINIMIZED_WINDOW_NOTE,
     OMITTED_CAPTURE_FAILED: CAPTURE_FAILED_NOTE,
     OMITTED_OBSCURED: OBSCURED_WINDOW_NOTE,
+    OMITTED_NO_CAPTURE_ROUTE: NO_CAPTURE_ROUTE_NOTE,
 }
 #: ``computer_list_apps`` omits a refused app entirely, so a listing that does not
 #: say so reads as complete: a model shown an empty list told the user nothing was

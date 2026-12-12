@@ -6,7 +6,7 @@ created: 2026-12-07
 last-audited: 2026-12-12
 audited-at: 5e4b3f3ad0
 doc-pr: 48588
-implementation-prs: []
+implementation-prs: [51600, 51504]
 tracking-issues: [48560]
 supersedes: []
 superseded-by: []
@@ -19,9 +19,12 @@ superseded-by: []
 may share a pull request, and re-confirmed 2026-12-08 in
 [the re-confirmation on #48588](https://github.com/kirodotdev/KiroCrew/pull/48588#issuecomment-7534515540).
 Measured against main `5ab31056ad`, when nothing was built; since then the shared session facts
-and the Linux launch catalog have left `driver_runtime` ahead of X (Phase 2). The acceptance
-counts for PR F once this document is on main, since the First Principles lane reads the base.
-PR F sets `partial`, PR X lands under `partial`, and PR Y sets `implemented`.
+and the Linux launch catalog have left `driver_runtime` ahead of X (Phase 2), and #51504 adds
+F's Linux prerequisites behind `driver: native`: the Wayland classification, native Wayland
+windows from AT-SPI frames, the observe-only XWayland lane with no capture, and the desktop
+check. The acceptance counts for PR F once this document is on main, since the First Principles
+lane reads the base. PR F sets `partial`, PR X lands under `partial`, and PR Y sets
+`implemented`.
 
 ## Summary
 

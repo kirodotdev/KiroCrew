@@ -9,20 +9,29 @@ to time out, so nothing waits on the real clock. /proc trees are written under
 from __future__ import annotations
 
 import os
+import string
 from pathlib import Path
 from typing import Any
 
 import pytest
 from computer_use_x11_fake import DEFAULT_XRES_OPCODE, FakeDisplay, FakeXServer, connect_fake
 
-from kiro_crew.computer_use import atspi_tree, desktop_session
+from kiro_crew.computer_use import atspi_bus, desktop_peer, desktop_session
 from kiro_crew.computer_use import linux_session as ls
-from kiro_crew.computer_use import x11_windows
+from kiro_crew.computer_use import setup, x11_windows
 from kiro_crew.computer_use import x11_wire as xw
-from kiro_crew.computer_use.types import PLATFORM_LINUX, REFUSAL_UNSUPPORTED, ComputerUseError
+from kiro_crew.computer_use.linux_driver import LinuxBackend
+from kiro_crew.computer_use.types import (
+    DRIVER_AUTO,
+    DRIVER_UPSTREAM,
+    PLATFORM_LINUX,
+    REFUSAL_UNSUPPORTED,
+    ComputerUseError,
+)
+from kiro_crew.dashboard.handlers.computer_use_setup import MAX_TEXT
 
 X11_ENV = {"DISPLAY": ":97"}
-REACHABLE = atspi_tree.BusState(atspi_tree.BUS_REACHABLE, True, "running")
+REACHABLE = atspi_bus.BusState(atspi_bus.BUS_REACHABLE, True, "running")
 
 
 def _clock() -> float:
@@ -107,33 +116,159 @@ def _refusal(env: dict[str, str], opener: Any, proc_root: str, **kwargs: Any) ->
     return caught.value
 
 
+def _never(*_args: Any, **_kwargs: Any) -> Any:
+    pytest.fail("the environment alone should have refused this session")
+
+
+#: A /proc that does not exist: an environment refusal comes before any /proc read.
+NO_PROC = "/nonexistent-proc-root"
+
+
+def _env_verdict(env: dict[str, str]) -> ls.SessionVerdict:
+    """The verdict *env* alone gives: :func:`ls.connect` refuses before it connects."""
+    return _refusal(env, _never, NO_PROC).verdict
+
+
 # ---------------------------------------------------------------------------
 # The environment alone
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "env",
-    [
-        {"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"},
-        {"WAYLAND_DISPLAY": "wayland-0"},
-        {"XDG_SESSION_TYPE": "Wayland", "DISPLAY": ":0"},
-    ],
-)
-def test_a_wayland_session_is_unsupported(env: dict[str, str]) -> None:
-    verdict = ls.classify_env(env)
-    assert verdict is not None
-    assert (verdict.supported, verdict.code, verdict.kind) == (
+@pytest.mark.parametrize("env", [{"WAYLAND_DISPLAY": "wayland-0"}, {"XDG_SESSION_TYPE": "wayland"}])
+def test_a_wayland_session_with_no_display_has_no_x_server_to_connect(
+    env: dict[str, str],
+) -> None:
+    verdict = _env_verdict(env)
+    assert (verdict.supported, verdict.code, verdict.kind, verdict.route) == (
         False,
         ls.CODE_UNSUPPORTED_SESSION,
         desktop_session.KIND_WAYLAND,
+        ls.ROUTE_WA,
     )
     assert verdict.reason == ls.R_WAYLAND
 
 
+@pytest.mark.parametrize(
+    "env",
+    [
+        pytest.param({"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":97"}, id="wayland-display"),
+        pytest.param({"XDG_SESSION_TYPE": "Wayland", "DISPLAY": ":97"}, id="session-type"),
+    ],
+)
+def test_a_wayland_session_with_a_local_display_connects_as_route_wx(env: dict[str, str]) -> None:
+    # W alone proves wx, so neither Xwayland check runs: /proc is never read and
+    # the server is never asked for XWAYLAND. The owner proof still runs.
+    with FakeXServer(display=FakeDisplay()) as server:
+        sess = _connect(env, _Opener(server), NO_PROC)
+        with sess:
+            assert (sess.route, sess.display) == (ls.ROUTE_WX, ":97")
+        asked = [r.name() for r in server.requests if r.opcode == xw.OP_QUERY_EXTENSION]
+    assert xw.EXT_XWAYLAND not in asked
+    assert xw.EXT_XRES in asked
+
+
+def test_every_wayland_text_leads_with_the_one_limitation() -> None:
+    # One sentence for every compositor; only a session with an X server of its
+    # own gets the nested-X sentence, and only Xwayland is named as Xwayland.
+    reasons = (
+        ls.R_WAYLAND,
+        ls.R_WAYLAND_DISPLAY.format(display=":0"),
+        ls.R_XWAYLAND.format(display=":0"),
+    )
+    assert all(reason.startswith(ls.LIMIT_WAYLAND) for reason in reasons)
+    assert "XDG_SESSION_TYPE=wayland" in ls.R_WAYLAND_DISPLAY
+    assert "WAYLAND_DISPLAY" not in ls.R_WAYLAND + ls.R_XWAYLAND
+
+
+def test_the_auto_pointer_holds_only_while_linux_auto_is_the_downloaded_driver() -> None:
+    # The pointer is true only while Linux auto selects the open-source driver,
+    # which drives Xwayland apps; a session with no DISPLAY gets none, since that
+    # driver refuses it too.
+    pointing = [
+        text
+        for text in (ls.R_WAYLAND, ls.R_WAYLAND_DISPLAY, ls.R_XWAYLAND)
+        if "driver to auto" in text
+    ]
+    assert pointing == [ls.R_WAYLAND_DISPLAY, ls.R_XWAYLAND]
+    assert setup.effective_driver(PLATFORM_LINUX, DRIVER_AUTO) == DRIVER_UPSTREAM
+
+
+def _fields(text: str) -> set[str]:
+    return {field for _, field, _, _ in string.Formatter().parse(text) if field}
+
+
+def test_every_setup_text_fits_the_dashboard_cap() -> None:
+    # The Setup card and dialog cut a string past MAX_TEXT with no mark, while
+    # `kirocrew computer setup` prints it whole, so every R_* and LIMIT_* text is
+    # formatted with the longest value each placeholder takes. DISPLAY comes from
+    # the environment and every text repeats it through _shown: the 4096-character
+    # ones hold only because that helper cuts them, escapes included.
+    displays = (
+        ":0",
+        ":1023.7",
+        "unix:999999999.999999999",
+        "d" * 64,
+        "\U0001f600" * 4096,
+        "d" * 4096,
+    )
+    error_names = [*xw.ERROR_NAMES.values(), "error 255"]
+    # Every text an OwnerUnprovable carries, read from x11_windows so a new one is
+    # measured too, and the X-Resource refusal at its longest error name.
+    owner_texts = {
+        name: value
+        for name, value in vars(x11_windows).items()
+        if name.startswith("ERR_") and isinstance(value, str)
+    }
+    assert {"ERR_NO_XRES", "ERR_OLD_XRES", "ERR_OWN_PID"} <= set(owner_texts)
+    owner_details = [ls._OWNER_DETAIL_REFUSED.format(name=max(error_names, key=len))]
+    for name, text in owner_texts.items():
+        unknown = _fields(text) - {"major", "minor"}
+        assert not unknown, f"{name}: give {sorted(unknown)} its longest value in this test"
+        owner_details.append(text.format(major=0xFFFF, minor=0xFFFF))
+    longest: dict[str, object] = {
+        # X11AuthError.reason, which x11_wire cuts.
+        "reason": "r" * xw._MAX_REASON_CHARS,
+        "secs": xw.REQUEST_TIMEOUT_SECS,
+        "detail": max(owner_details, key=len),
+        # type(exc).__name__, which _shown cuts too.
+        "error": ls._shown("E" * 4096),
+        # Why desktop_peer refused a display or bus: one of its fixed phrases.
+        "why": max(
+            (
+                desktop_peer.REFUSED_SANDBOXED,
+                desktop_peer.REFUSED_UNKNOWN,
+                desktop_peer.REFUSED_UNREACHABLE,
+            ),
+            key=len,
+        ),
+    }
+    texts = {
+        name: value
+        for name, value in vars(ls).items()
+        if name.startswith(("R_", "LIMIT_")) and isinstance(value, str)
+    }
+    assert {"R_WAYLAND_DISPLAY", "R_XWAYLAND", "R_AUTH", "LIMIT_FOREGROUND_INPUT"} <= set(texts)
+    for name, text in texts.items():
+        unknown = _fields(text) - {"display", *longest}
+        assert not unknown, f"{name}: give {sorted(unknown)} its longest value in this test"
+        for raw in displays:
+            formatted = text.format(display=ls._shown(raw), **longest)
+            assert len(formatted) <= MAX_TEXT, (name, len(raw), len(formatted))
+    # The session line beside them: the display and the vendor, which x11_wire cuts.
+    for kind in (desktop_session.KIND_X11, desktop_session.KIND_WAYLAND):
+        verdict = ls.SessionVerdict(
+            supported=True,
+            code="",
+            kind=kind,
+            reason="",
+            display=displays[-1],
+            vendor="v" * xw._MAX_REASON_CHARS,
+        )
+        assert len(ls._detail(verdict)) <= MAX_TEXT
+
+
 def test_no_display_is_no_desktop_session() -> None:
-    verdict = ls.classify_env({"XDG_SESSION_TYPE": "x11"})
-    assert verdict is not None
+    verdict = _env_verdict({"XDG_SESSION_TYPE": "x11"})
     assert (verdict.code, verdict.kind, verdict.reason) == (
         ls.CODE_NO_DESKTOP_SESSION,
         desktop_session.KIND_NONE,
@@ -141,42 +276,148 @@ def test_no_display_is_no_desktop_session() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    ("display", "code", "template"),
-    [
-        ("localhost:0", ls.CODE_UNSUPPORTED_SESSION, ls.R_TCP),
-        ("10.0.0.5:10.0", ls.CODE_UNSUPPORTED_SESSION, ls.R_TCP),
-        ("/private/tmp/launch-abc/org.xquartz:0", ls.CODE_UNSUPPORTED_SESSION, ls.R_PATH),
-        ("not-a-display", ls.CODE_NO_DESKTOP_SESSION, ls.R_MALFORMED),
-        (":x", ls.CODE_NO_DESKTOP_SESSION, ls.R_MALFORMED),
-    ],
-)
+NOT_LOCAL = [
+    pytest.param("localhost:0", ls.CODE_UNSUPPORTED_SESSION, ls.R_TCP, id="tcp-host"),
+    pytest.param("10.0.0.5:10.0", ls.CODE_UNSUPPORTED_SESSION, ls.R_TCP, id="tcp-address"),
+    pytest.param(
+        "/private/tmp/launch-abc/org.xquartz:0", ls.CODE_UNSUPPORTED_SESSION, ls.R_PATH, id="path"
+    ),
+    pytest.param("not-a-display", ls.CODE_NO_DESKTOP_SESSION, ls.R_MALFORMED, id="no-colon"),
+    pytest.param(":x", ls.CODE_NO_DESKTOP_SESSION, ls.R_MALFORMED, id="no-number"),
+]
+
+
+@pytest.mark.parametrize(("display", "code", "template"), NOT_LOCAL)
 def test_a_display_that_is_not_local_is_refused_by_kind(
     display: str, code: str, template: str
 ) -> None:
-    verdict = ls.classify_env({"DISPLAY": display})
-    assert verdict is not None
+    verdict = _env_verdict({"DISPLAY": display})
     assert verdict.code == code
     assert verdict.reason == template.format(display=display)
 
 
+@pytest.mark.parametrize(
+    "signal", [{"WAYLAND_DISPLAY": "wayland-0"}, {"XDG_SESSION_TYPE": "wayland"}]
+)
+@pytest.mark.parametrize(("display", "code", "template"), NOT_LOCAL)
+def test_a_wayland_session_with_a_display_that_is_not_local_gets_the_x11_refusal(
+    signal: dict[str, str], display: str, code: str, template: str
+) -> None:
+    # Restarting without the Wayland variables would only lead to this same refusal,
+    # so the nested-X text, which says to, is never what such a DISPLAY gets.
+    env = {**signal, "DISPLAY": display}
+    verdict = _env_verdict(env)
+    assert (verdict.code, verdict.reason, verdict.route) == (
+        code,
+        template.format(display=display),
+        ls.ROUTE_NONE,
+    )
+    if code == ls.CODE_UNSUPPORTED_SESSION:
+        assert verdict.kind == desktop_session.KIND_WAYLAND
+    assert ls.env_route(env) is None
+    opened = _Opener(error=AssertionError("the X server was opened"))
+    asked: list[Any] = []
+    found = ls.classify(
+        env,
+        deadline=1e9,  # flake-ok: a deadline on the frozen _clock, never a real wait
+        clock=_clock,
+        proc_root=NO_PROC,
+        uid=None,
+        open_display=opened,
+        bus_state=lambda env, **_kw: asked.append(env) or REACHABLE,
+    )
+    assert (found.code, found.reason, opened.calls, asked) == (code, verdict.reason, 0, [])
+
+
 @pytest.mark.parametrize("display", [":0", ":97.0", "unix:1"])
-def test_a_local_display_goes_on_to_connect(display: str) -> None:
-    assert ls.classify_env({"DISPLAY": display, "XDG_SESSION_TYPE": "x11"}) is None
+def test_a_local_display_goes_on_to_connect(tmp_path: Path, display: str) -> None:
+    opener = _Opener(error=xw.X11ConnectError("nothing is listening"))
+    refused = _refusal(
+        {"DISPLAY": display, "XDG_SESSION_TYPE": "x11"}, opener, _empty_proc(tmp_path)
+    )
+    assert opener.calls == 1
+    assert refused.verdict.reason == ls.R_UNREACHABLE.format(display=display)
 
 
-def test_a_display_a_refusal_repeats_is_cut_to_printable_ascii() -> None:
+def test_a_display_a_refusal_repeats_is_escaped_and_cut_with_a_mark() -> None:
     raw = "host\x1b[31m:0" + "x" * 200
-    verdict = ls.classify_env({"DISPLAY": raw})
-    assert verdict is not None
-    assert "\x1b" not in verdict.reason
-    assert "x" * 100 not in verdict.reason
+    verdict = _env_verdict({"DISPLAY": raw})
+    shown = "host\\x1b[31m:0" + "x" * 47 + "..."
+    assert len(shown) == ls._MAX_SHOWN_CHARS
+    assert verdict.reason == ls.R_TCP.format(display=shown)
+
+
+@pytest.mark.parametrize(
+    ("display", "template", "shown"),
+    [
+        # A DISPLAY read from a file saved with CRLF line ends.
+        pytest.param(":0\r", ls.R_MALFORMED, ":0\\r", id="carriage-return"),
+        pytest.param(":0\u200b", ls.R_MALFORMED, ":0\\u200b", id="zero-width-space"),
+        pytest.param("\xe9:0", ls.R_TCP, "\\xe9:0", id="non-ascii-host"),
+        pytest.param("a\\b:0", ls.R_TCP, "a\\\\b:0", id="backslash"),
+    ],
+)
+def test_a_refusal_shows_the_display_it_refused(display: str, template: str, shown: str) -> None:
+    # Dropping the character would show ":0" in a text that refuses it and then
+    # asks for a DISPLAY such as :0.
+    verdict = _env_verdict({"DISPLAY": display})
+    assert verdict.reason == template.format(display=shown)
+
+
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        pytest.param("d" * 64, "d" * 64, id="at-the-cap"),
+        pytest.param("d" * 65, "d" * 61 + "...", id="past-the-cap"),
+        pytest.param("\U0001f600" * 6, "\\U0001f600" * 6, id="escapes-within-the-cap"),
+        pytest.param("\xe9" * 40, "\\xe9" * 15 + "...", id="a-cut-never-splits-an-escape"),
+    ],
+)
+def test_shown_keeps_the_cap_and_marks_a_cut(raw: str, shown: str) -> None:
+    assert ls._shown(raw) == shown
+    assert len(shown) <= ls._MAX_SHOWN_CHARS
+
+
+@pytest.mark.parametrize(
+    ("env", "route"),
+    [
+        pytest.param({"WAYLAND_DISPLAY": "wayland-0"}, ls.ROUTE_WA, id="wayland-display-only"),
+        pytest.param({"XDG_SESSION_TYPE": "wayland"}, ls.ROUTE_WA, id="session-type-only"),
+        pytest.param(
+            {"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"}, ls.ROUTE_WX, id="with-display"
+        ),
+        pytest.param(
+            {"XDG_SESSION_TYPE": "wayland", "DISPLAY": "unix:1"}, ls.ROUTE_WX, id="session-type"
+        ),
+        # Only the X server can tell plain X11 from Xwayland with no Wayland variable.
+        pytest.param({"DISPLAY": ":0"}, None, id="x11"),
+        pytest.param({}, None, id="nothing"),
+    ],
+)
+def test_env_route_is_what_the_environment_alone_proves(
+    env: dict[str, str], route: ls.Route | None
+) -> None:
+    assert ls.env_route(env) == route
+
+
+def test_the_wayland_text_names_the_one_step_the_guide_gives() -> None:
+    # A wa session reads windows but sends no raw input: its text, which the Setup
+    # card lists, ends with the step that lifts that, and the guide names the same.
+    assert ls.R_WAYLAND.startswith(ls.LIMIT_WAYLAND + " ")
+    step = ls.R_WAYLAND[len(ls.LIMIT_WAYLAND) + 1 :]
+    assert step.startswith("Log in with an X11 session")
+    guide = (Path(ls.__file__).parents[1] / "docs" / "computer-use.md").read_text(encoding="utf-8")
+    entry = guide.split("**The built-in Linux driver says this is a Wayland desktop.**", 1)[1]
+    entry = " ".join(entry.split("\n\n", 1)[0].split())
+    no_display = [sentence for sentence in entry.split(". ") if "no `DISPLAY`" in sentence]
+    assert no_display
+    words = step.rstrip(".").lower()
+    assert all(words in sentence.lower() for sentence in no_display)
 
 
 def test_refusal_text_formats_only_unsupported_sessions() -> None:
-    wayland = ls.classify_env({"WAYLAND_DISPLAY": "wayland-0"})
-    none = ls.classify_env({})
-    assert wayland is not None and none is not None
+    wayland = _env_verdict({"WAYLAND_DISPLAY": "wayland-0"})
+    none = _env_verdict({})
     assert ls.refusal_text(wayland) == REFUSAL_UNSUPPORTED.format(
         platform=PLATFORM_LINUX, reason=ls.R_WAYLAND
     )
@@ -263,21 +504,40 @@ def test_an_environment_refusal_never_connects(tmp_path: Path) -> None:
     assert opener.calls == 0
 
 
-def test_a_running_xwayland_refuses_before_connecting(tmp_path: Path) -> None:
+def test_a_running_xwayland_is_route_wx_before_the_server_is_asked(tmp_path: Path) -> None:
     root = _proc(tmp_path, ("812", b"/usr/bin/Xwayland\0:97\0"))
-    opener = _Opener(error=AssertionError("connected"))
-    refused = _refusal(X11_ENV, opener, root)
-    assert refused.verdict.kind == desktop_session.KIND_WAYLAND
-    assert refused.verdict.reason == ls.R_XWAYLAND.format(display=":97")
-    assert opener.calls == 0
+    with FakeXServer(display=FakeDisplay()) as server:
+        sess = _connect(X11_ENV, _Opener(server), root)
+        with sess:
+            assert sess.route == ls.ROUTE_WX
+        asked = [r.name() for r in server.requests if r.opcode == xw.OP_QUERY_EXTENSION]
+    assert xw.EXT_XWAYLAND not in asked
 
 
-def test_the_xwayland_extension_refuses_and_closes(tmp_path: Path) -> None:
+def test_the_xwayland_extension_is_route_wx(tmp_path: Path) -> None:
     with FakeXServer(display=FakeDisplay(xwayland=True)) as server:
         opener = _Opener(server)
+        sess = _connect(X11_ENV, opener, _empty_proc(tmp_path))
+        with sess:
+            assert sess.route == ls.ROUTE_WX
+        assert opener.conns[0].closed
+
+
+def test_plain_x11_is_route_x(tmp_path: Path) -> None:
+    with FakeXServer(display=FakeDisplay()) as server:
+        with _connect(X11_ENV, _Opener(server), _empty_proc(tmp_path)) as sess:
+            assert sess.route == ls.ROUTE_X
+
+
+def test_an_unprovable_owner_on_xwayland_refuses_as_route_wx(tmp_path: Path) -> None:
+    with FakeXServer(display=FakeDisplay(xwayland=True, xres=False)) as server:
+        opener = _Opener(server)
         refused = _refusal(X11_ENV, opener, _empty_proc(tmp_path))
-        assert refused.code == ls.CODE_UNSUPPORTED_SESSION
-        assert refused.verdict.reason == ls.R_XWAYLAND.format(display=":97")
+        assert (refused.code, refused.verdict.kind, refused.verdict.route) == (
+            ls.CODE_UNSUPPORTED_SESSION,
+            desktop_session.KIND_WAYLAND,
+            ls.ROUTE_WX,
+        )
         assert opener.conns[0].closed
 
 
@@ -295,8 +555,8 @@ def test_an_xwayland_started_by_the_connection_is_caught(tmp_path: Path) -> None
             (started / "cmdline").write_bytes(b"Xwayland\0:97\0")
             return conn
 
-        refused = _refusal(X11_ENV, opener, root)
-        assert refused.verdict.kind == desktop_session.KIND_WAYLAND
+        with _connect(X11_ENV, opener, root) as sess:
+            assert sess.route == ls.ROUTE_WX
         assert inner.conns[0].closed
 
 
@@ -316,6 +576,8 @@ def test_an_unprovable_owner_refuses_and_closes(
         refused = _refusal(X11_ENV, opener, _empty_proc(tmp_path))
         assert refused.code == ls.CODE_UNSUPPORTED_SESSION
         assert refused.verdict.kind == desktop_session.KIND_X11
+        # Neither Wayland signal held, so the route is plain X11, refused all the same.
+        assert refused.verdict.route == ls.ROUTE_X
         assert refused.verdict.reason == ls.R_OWNER.format(display=":97", detail=detail)
         assert opener.conns[0].closed
 
@@ -326,6 +588,10 @@ def test_an_unprovable_owner_refuses_and_closes(
         (xw.X11ConnectError("nothing is listening"), ls.R_UNREACHABLE.format(display=":97")),
         (xw.X11ConnectionLost("reset"), ls.R_UNREACHABLE.format(display=":97")),
         (xw.X11ForeignSocket("another user's"), ls.R_FOREIGN_SOCKET.format(display=":97")),
+        (
+            xw.X11RefusedSocket("not used", desktop_peer.REFUSED_SANDBOXED),
+            ls.R_REFUSED_SOCKET.format(display=":97", why=desktop_peer.REFUSED_SANDBOXED),
+        ),
         (
             xw.X11AuthError("No protocol specified"),
             ls.R_AUTH.format(display=":97", reason="No protocol specified"),
@@ -363,6 +629,8 @@ def test_a_failure_after_connecting_refuses_and_closes(
     stub = _StubConn(error)
     refused = _refusal(X11_ENV, lambda env, *, deadline, clock: stub, _empty_proc(tmp_path))
     assert refused.code == code
+    # The XWAYLAND question itself failed, so the route was never proven plain X11.
+    assert refused.verdict.route == ls.ROUTE_NONE
     assert stub.closed
 
 
@@ -384,12 +652,18 @@ def test_connect_reads_the_cookie_only_through_open_display(tmp_path: Path) -> N
 
 
 class _Bus:
-    def __init__(self, state: atspi_tree.BusState | BaseException) -> None:
+    def __init__(self, state: atspi_bus.BusState | BaseException) -> None:
         self.state = state
         self.calls = 0
+        self.proc_roots: list[str] = []
+        self.x_conns: list[Any] = []
 
-    def __call__(self, env: Any, *, uid: Any, deadline: float, clock: Any) -> atspi_tree.BusState:
+    def __call__(
+        self, env: Any, *, uid: Any, deadline: float, clock: Any, proc_root: str, x_conn: Any = None
+    ) -> atspi_bus.BusState:
         self.calls += 1
+        self.proc_roots.append(proc_root)
+        self.x_conns.append(x_conn)
         if isinstance(self.state, BaseException):
             raise self.state
         return self.state
@@ -409,15 +683,21 @@ def _classify(env: dict[str, str], opener: Any, proc_root: str, bus: Any) -> ls.
 
 def test_classify_reports_a_supported_session(tmp_path: Path) -> None:
     bus = _Bus(REACHABLE)
+    proc_root = _empty_proc(tmp_path)
     with FakeXServer(display=FakeDisplay()) as server:
         opener = _Opener(server)
-        verdict = _classify(X11_ENV, opener, _empty_proc(tmp_path), bus)
+        verdict = _classify(X11_ENV, opener, proc_root, bus)
         assert opener.conns[0].closed
+    # The probe reads the root window through the status read's own connection,
+    # and the /proc scan through its /proc.
+    assert bus.x_conns == [opener.conns[0]]
+    assert bus.proc_roots == [proc_root]
     assert verdict == ls.SessionVerdict(
         supported=True,
         code="",
         kind=desktop_session.KIND_X11,
         reason="",
+        route=ls.ROUTE_X,
         display=":97",
         vendor="Fake X Server",
         atspi=desktop_session.ATSPI_REACHABLE,
@@ -437,24 +717,46 @@ def test_classify_records_a_missing_xtest(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "state",
     [
-        atspi_tree.BusState(atspi_tree.BUS_NOT_RUNNING, None, "not running"),
-        atspi_tree.BusState(atspi_tree.BUS_ACTIVATABLE, None, "starts on first use"),
-        atspi_tree.BusState(atspi_tree.BUS_NO_SESSION, None, "no session bus"),
+        atspi_bus.BusState(atspi_bus.BUS_NOT_RUNNING, None, "not running"),
+        atspi_bus.BusState(atspi_bus.BUS_ACTIVATABLE, None, "starts on first use"),
+        atspi_bus.BusState(atspi_bus.BUS_NO_SESSION, None, "no session bus"),
         RuntimeError("broken"),
     ],
 )
 def test_classify_refuses_without_the_accessibility_bus(
-    tmp_path: Path, state: atspi_tree.BusState | BaseException
+    tmp_path: Path, state: atspi_bus.BusState | BaseException
 ) -> None:
     with FakeXServer(display=FakeDisplay()) as server:
         verdict = _classify(X11_ENV, _Opener(server), _empty_proc(tmp_path), _Bus(state))
-    assert (verdict.supported, verdict.code, verdict.reason) == (
+    assert (verdict.supported, verdict.code, verdict.reason, verdict.route) == (
         False,
         ls.CODE_UNSUPPORTED_SESSION,
         ls.R_ATSPI,
+        ls.ROUTE_X,
     )
     assert verdict.atspi == desktop_session.ATSPI_MISSING
     assert verdict.vendor == "Fake X Server"
+
+
+def test_classify_names_an_accessibility_bus_that_was_refused(tmp_path: Path) -> None:
+    refused = atspi_bus.BusState(atspi_bus.BUS_REFUSED, None, desktop_peer.REFUSED_UNKNOWN)
+    with FakeXServer(display=FakeDisplay()) as server:
+        verdict = _classify(X11_ENV, _Opener(server), _empty_proc(tmp_path), _Bus(refused))
+    assert (verdict.supported, verdict.code, verdict.reason) == (
+        False,
+        ls.CODE_UNSUPPORTED_SESSION,
+        ls.R_ATSPI_REFUSED.format(why=desktop_peer.REFUSED_UNKNOWN),
+    )
+    assert verdict.atspi == desktop_session.ATSPI_MISSING
+
+
+def test_a_search_that_refused_every_display_says_so(tmp_path: Path) -> None:
+    found = desktop_session.DiscoveredEnv({}, desktop_peer.REFUSED_SANDBOXED)
+    verdict = _refusal(found, _never, NO_PROC).verdict
+    assert verdict.code == ls.CODE_NO_DESKTOP_SESSION
+    assert verdict.reason == ls.R_DISPLAY_REFUSED.format(why=desktop_peer.REFUSED_SANDBOXED)
+    # A plain environment with no display says only that.
+    assert _env_verdict({}).reason == ls.R_NO_DISPLAY
 
 
 def test_classify_never_touches_x_when_the_environment_refuses(tmp_path: Path) -> None:
@@ -529,11 +831,12 @@ def test_a_supported_session_reports_its_capabilities(tmp_path: Path) -> None:
         "foreground_input": True,
         "window_capture": True,
     }
-    assert info.limitations == ()
+    # The foreground_input claim reaches the operator as what it does to their desktop.
+    assert info.limitations == (ls.LIMIT_FOREGROUND_INPUT,)
 
 
 def test_a_supported_session_names_what_it_lacks(tmp_path: Path) -> None:
-    off = atspi_tree.BusState(atspi_tree.BUS_REACHABLE, False, "running")
+    off = atspi_bus.BusState(atspi_bus.BUS_REACHABLE, False, "running")
     with FakeXServer(display=FakeDisplay(xtest=False)) as server:
         info = _info(
             X11_ENV,
@@ -551,9 +854,9 @@ def test_a_supported_session_names_what_it_lacks(tmp_path: Path) -> None:
     [
         ({}, desktop_session.KIND_NONE, ls.R_NO_DISPLAY),
         (
-            {"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"},
+            {"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": "remote:0"},
             desktop_session.KIND_WAYLAND,
-            ls.R_WAYLAND,
+            ls.R_TCP.format(display="remote:0"),
         ),
         (
             {"DISPLAY": "remote:0"},
@@ -585,8 +888,153 @@ def test_xwayland_reports_a_wayland_kind(tmp_path: Path) -> None:
             open_display=_Opener(server),
             bus_state=_Bus(REACHABLE),
         )
-    assert info.kind == desktop_session.KIND_WAYLAND
+    assert (info.supported, info.kind) == (True, desktop_session.KIND_WAYLAND)
+    assert dict(info.capabilities) == {**desktop_session.NO_CAPS, "observe_tree": True}
     assert info.limitations == (ls.R_XWAYLAND.format(display=":97"),)
+
+
+@pytest.mark.parametrize("env", [{"WAYLAND_DISPLAY": "wayland-0"}, {"XDG_SESSION_TYPE": "wayland"}])
+def test_wayland_with_a_display_is_supported_without_touching_the_x_server(
+    tmp_path: Path, env: dict[str, str]
+) -> None:
+    # Route wx by W: the bus alone decides, the X server is never opened, and the
+    # session claims the tree alone, with no capture and no input of either kind.
+    env = {**env, "DISPLAY": ":0"}
+    bus = _Bus(REACHABLE)
+    opener = _Opener(error=AssertionError("connected"))
+    info = _info(env, proc_root=_empty_proc(tmp_path), open_display=opener, bus_state=bus)
+    assert (info.supported, info.kind) == (True, desktop_session.KIND_WAYLAND)
+    assert dict(info.capabilities) == {**desktop_session.NO_CAPS, "observe_tree": True}
+    assert info.capabilities["window_capture"] is False
+    assert info.limitations == (ls.R_WAYLAND_DISPLAY.format(display=":0"),)
+    assert (opener.calls, bus.calls) == (0, 1)
+    assert bus.x_conns == [None], "a status read under W never hands the probe an X connection"
+
+
+@pytest.mark.parametrize("route", [ls.ROUTE_WX, ls.ROUTE_WA, ls.ROUTE_NONE])
+def test_no_route_but_plain_x11_ever_claims_raw_input(route: ls.Route) -> None:
+    # Even a supported verdict claims no input and no capture off plain X11: on W
+    # or XW the driver sends no raw input at all, and only wa and wx read a tree.
+    verdict = ls.SessionVerdict(
+        supported=True,
+        code="",
+        kind=desktop_session.KIND_WAYLAND,
+        reason="",
+        route=route,
+        atspi=desktop_session.ATSPI_REACHABLE,
+        xtest=True,
+    )
+    caps = ls.capabilities(verdict)
+    assert caps == {
+        **desktop_session.NO_CAPS,
+        "observe_tree": route in (ls.ROUTE_WA, ls.ROUTE_WX),
+    }
+    assert caps["foreground_input"] is False and caps["background_input"] is False
+
+
+@pytest.mark.parametrize("env", [{"WAYLAND_DISPLAY": "wayland-0"}, {"XDG_SESSION_TYPE": "wayland"}])
+def test_wayland_with_no_x_server_is_supported_once_the_bus_answers(
+    tmp_path: Path, env: dict[str, str]
+) -> None:
+    # Route wa has no X server to ask, so the AT-SPI bus alone decides, and the
+    # session claims the tree and nothing else.
+    off = atspi_bus.BusState(atspi_bus.BUS_REACHABLE, False, "running")
+    bus = _Bus(off)
+    opener = _Opener(error=AssertionError("connected"))
+    proc_root = _empty_proc(tmp_path)
+    verdict = _classify(env, opener, proc_root, bus)
+    assert (verdict.supported, verdict.code, verdict.kind, verdict.route) == (
+        True,
+        "",
+        desktop_session.KIND_WAYLAND,
+        ls.ROUTE_WA,
+    )
+    assert (verdict.atspi, verdict.atspi_enabled) == (desktop_session.ATSPI_REACHABLE, False)
+    info = _info(env, proc_root=proc_root, open_display=opener, bus_state=bus)
+    assert (info.supported, info.kind, info.detail) == (
+        True,
+        desktop_session.KIND_WAYLAND,
+        "Wayland session",
+    )
+    assert dict(info.capabilities) == {**desktop_session.NO_CAPS, "observe_tree": True}
+    assert info.limitations == (ls.R_WAYLAND, ls.LIMIT_ATSPI_OFF)
+    assert (opener.calls, bus.calls) == (0, 2)
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        atspi_bus.BusState(atspi_bus.BUS_NOT_RUNNING, None, "not running"),
+        RuntimeError("bus probe fault"),
+    ],
+)
+def test_wayland_with_no_x_server_and_no_bus_is_unsupported(
+    tmp_path: Path, state: atspi_bus.BusState | BaseException
+) -> None:
+    info = _info(
+        {"WAYLAND_DISPLAY": "wayland-0"},
+        proc_root=_empty_proc(tmp_path),
+        open_display=_Opener(error=AssertionError("connected")),
+        bus_state=_Bus(state),
+    )
+    assert (info.supported, info.kind, info.atspi) == (
+        False,
+        desktop_session.KIND_WAYLAND,
+        desktop_session.ATSPI_MISSING,
+    )
+    assert dict(info.capabilities) == dict(desktop_session.NO_CAPS)
+    assert info.limitations == (ls.R_ATSPI,)
+
+
+def test_only_plain_x11_with_xtest_claims_foreground_input() -> None:
+    def claimed(xtest: bool) -> dict[str, bool]:
+        return ls.capabilities(
+            ls.SessionVerdict(
+                supported=True,
+                code="",
+                kind=desktop_session.KIND_X11,
+                reason="",
+                route=ls.ROUTE_X,
+                xtest=xtest,
+            )
+        )
+
+    assert claimed(True) == {
+        "observe_tree": True,
+        "screenshot": True,
+        "background_input": True,
+        "foreground_input": True,
+        "window_capture": True,
+    }
+    assert claimed(False)["foreground_input"] is False
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"},
+        {"XDG_SESSION_TYPE": "wayland", "DISPLAY": ":0"},
+        {"WAYLAND_DISPLAY": "wayland-0"},
+    ],
+)
+def test_a_status_read_on_wayland_never_reaches_the_x_socket(
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, str]
+) -> None:
+    # The driver's own status read, with the real classifier and the real
+    # opener: a connect could start an on-demand Xwayland. Only the bus probe is
+    # a stub, so no test reaches a session bus of the host.
+    def reached(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("a status read on Wayland reached the X server")
+
+    def classify(env: Any, **kwargs: Any) -> ls.SessionVerdict:
+        missing = atspi_bus.BusState(atspi_bus.BUS_NOT_RUNNING, None, "not running")
+        return ls.classify(env, bus_state=_Bus(missing), **kwargs)
+
+    monkeypatch.setattr(xw, "read_cookie", reached)
+    monkeypatch.setattr(xw, "connect_socket", reached)
+    status = LinuxBackend(env=env, clock=_clock, classify=classify).status()
+    # The bus alone decides on wa and wx, and here it is not running.
+    assert (status.supported, status.reason) == (False, ls.R_ATSPI)
 
 
 def test_the_environment_is_only_read(tmp_path: Path) -> None:

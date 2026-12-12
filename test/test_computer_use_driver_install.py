@@ -68,6 +68,8 @@ class TestEnvFence:
         "DISPLAY": ":1",
         "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1/bus",
         "LC_ALL": "C.UTF-8",
+        "GTK_A11Y": "atspi",
+        "NO_AT_BRIDGE": "1",
         "AWS_SECRET_ACCESS_KEY": "s3cret",
         "AWS_PROFILE": "prod",
         "GITHUB_TOKEN": "ghp_x",
@@ -83,11 +85,21 @@ class TestEnvFence:
         "KIROCREW_INTERNAL_SECRET": "abc",
     }
 
+    def test_a_bridge_off_value_of_a_toolkit_switch_never_reaches_the_driver(
+        self, tmp_path: Path
+    ) -> None:
+        base = {**self.BASE, "GTK_A11Y": "none", "GNOME_ACCESSIBILITY": "0"}
+        env = denv.driver_env(base, tmp_path, case_insensitive=False)
+        assert not {"GTK_A11Y", "GNOME_ACCESSIBILITY", "NO_AT_BRIDGE"} & set(env)
+        assert env["DISPLAY"] == self.BASE["DISPLAY"]
+
     def test_allowlist_keeps_only_desktop_basics(self, tmp_path: Path) -> None:
         env = denv.driver_env(self.BASE, tmp_path, case_insensitive=False)
-        for kept in ("PATH", "HOME", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "LC_ALL"):
+        for kept in ("PATH", "HOME", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "LC_ALL", "GTK_A11Y"):
             assert env[kept] == self.BASE[kept]
         for dropped in (
+            # Only ever turns an accessibility bridge off.
+            "NO_AT_BRIDGE",
             "AWS_SECRET_ACCESS_KEY",
             "AWS_PROFILE",
             "GITHUB_TOKEN",

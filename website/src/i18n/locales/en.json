@@ -8273,6 +8273,7 @@
         "restart_action": "Restart driver",
         "verify_title": "Check that it works",
         "verify_body": "{{productName}} lists your windows, reads one window’s controls and takes one picture. The check does not click or type.",
+        "verify_body_native": "{{productName}} lists your windows, reads the controls of one window it may use and takes one picture of it, which is only measured and never kept. On a Wayland desktop it takes no picture. The check does not click or type.",
         "verify_action": "Run check",
         "verify_running": "Running the check…",
         "ready_title": "Computer Use is ready",

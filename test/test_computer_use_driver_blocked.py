@@ -297,7 +297,7 @@ def test_our_own_handshake_timeout_kill_is_not_read_as_a_block(tmp_path: Path) -
         sup.stop()
 
 
-def test_a_linux_launch_gets_the_fixed_system_path_not_the_gateways(
+def test_a_linux_launch_gets_the_system_path_and_never_the_bridge_off_switch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from kiro_crew.computer_use import launch_linux
@@ -306,9 +306,12 @@ def test_a_linux_launch_gets_the_fixed_system_path_not_the_gateways(
     seen: list[dict] = []
     monkeypatch.setattr(launch_linux, "spawn_detached", lambda target, env: seen.append(dict(env)))
     monkeypatch.setenv("PATH", "/opt/agent-writable/bin:/usr/bin")
+    monkeypatch.setenv("NO_AT_BRIDGE", "1")
     backend = cua_backend.CuaBackend(supervisor=object(), home=Path("/nonexistent"), os_id=OS_LINUX)  # type: ignore[arg-type]
     backend._launch_functions()["spawn"](object())
-    assert seen and seen[0]["PATH"] == launch_linux.SYSTEM_PATH
+    assert [(env["PATH"], "NO_AT_BRIDGE" in env) for env in seen] == [
+        (launch_linux.SYSTEM_PATH, False)
+    ]
 
 
 @pytest.mark.parametrize(

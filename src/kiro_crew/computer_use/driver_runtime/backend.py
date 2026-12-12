@@ -47,7 +47,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.computer_use import desktop_env, desktop_session, floors, keymap
+from kiro_crew.computer_use import desktop_session, floors, keymap
 from kiro_crew.computer_use.backend import ComputerUseBackend, run_launch
 from kiro_crew.computer_use.driver_runtime import install as install_mod
 from kiro_crew.computer_use.driver_runtime import session as session_mod
@@ -658,10 +658,7 @@ class CuaBackend(ComputerUseBackend):
                 "resolve": launch_linux.resolve_target,
                 "identity": launch_linux.target_identity,
                 "spawn": lambda target: launch_linux.spawn_detached(
-                    # A fixed system PATH, never the gateway's: a bare name inside a
-                    # root-owned launcher must not resolve to a file the agent wrote.
-                    target,
-                    {**desktop_env.desktop_env(os.environ), "PATH": launch_linux.SYSTEM_PATH},
+                    target, launch_linux.spawn_env(os.environ)
                 ),
             }
         from kiro_crew.computer_use import launch_windows

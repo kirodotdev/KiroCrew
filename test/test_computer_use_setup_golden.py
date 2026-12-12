@@ -8,7 +8,9 @@ Nothing is read from this host's desktop.
 
 The golden was recorded from the integration base with the same facts, so moving
 the session facts out of ``driver_runtime`` changes no document. A deliberate
-change to the setup document edits the golden in the same commit.
+change to the setup document edits the golden in the same commit. The golden
+names the downloaded driver's pin by :data:`PIN_TOKEN`, and the comparison reads
+the pin from ``pin.DRIVER_VERSION``, so a routine pin bump needs no re-record.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ import pytest
 from computer_use_x11_fake import FakeDisplay, FakeXServer, connect_fake
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import atspi_tree, desktop_session, enable_state
+from kiro_crew.computer_use import atspi_bus, desktop_session, enable_state
 from kiro_crew.computer_use import linux_session as ls
 from kiro_crew.computer_use import setup, windows_desktop
 from kiro_crew.computer_use.driver_runtime import install as install_mod
@@ -39,6 +41,8 @@ from kiro_crew.computer_use.types import (
 )
 
 GOLDEN = Path(__file__).parent / "fixtures" / "computer_use_setup_golden.json"
+#: Where the golden holds ``pin.DRIVER_VERSION``: :func:`read_golden` puts the pin back.
+PIN_TOKEN = "<pin.DRIVER_VERSION>"
 SHA = "cd" * 32
 OWN_PID = 4242
 CONSOLE_UID = 501
@@ -110,8 +114,8 @@ def _native_linux_session(original: Any, proc_root: str) -> Any:
             uid=None,
             own_pid=OWN_PID,
             open_display=open_display,
-            bus_state=lambda env, **_kw: atspi_tree.BusState(
-                atspi_tree.BUS_REACHABLE, True, "running"
+            bus_state=lambda env, **_kw: atspi_bus.BusState(
+                atspi_bus.BUS_REACHABLE, True, "running"
             ),
         )
     finally:
@@ -147,6 +151,8 @@ def capture(
         for name, value in fact.items():
             monkeypatch.setenv(name, value)
     monkeypatch.setattr(upstream_session, "_uinput_writable", lambda: False)
+    # A case with no DISPLAY asks the user manager for the desktop: it names none here.
+    monkeypatch.setattr(platform_compat, "_user_manager_desktop_session", lambda: {})
     monkeypatch.setattr(
         ls,
         "setup_session_info",
@@ -171,8 +177,19 @@ def capture(
     return setup.get_setup_status(home)
 
 
+def _with_pin(value: Any) -> Any:
+    """*value* with every :data:`PIN_TOKEN` string replaced by the module's pin."""
+    if value == PIN_TOKEN:
+        return pin.DRIVER_VERSION
+    if isinstance(value, dict):
+        return {key: _with_pin(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_with_pin(item) for item in value]
+    return value
+
+
 def read_golden() -> dict[str, Any]:
-    loaded = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    loaded = _with_pin(json.loads(GOLDEN.read_text(encoding="utf-8")))
     assert isinstance(loaded, dict)
     return loaded
 
@@ -192,3 +209,22 @@ def test_the_setup_document_matches_the_golden(
 
 def test_the_golden_holds_exactly_the_cases() -> None:
     assert sorted(read_golden()) == sorted(_key(*case) for case in _cases())
+
+
+def test_the_golden_names_the_driver_pin_only_by_its_token() -> None:
+    text = GOLDEN.read_text(encoding="utf-8")
+    assert PIN_TOKEN in text
+    assert f'"{pin.DRIVER_VERSION}"' not in text
+
+
+def test_a_driver_pin_bump_needs_no_re_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The pin as a release bumps it: the module constant and setup's import of it.
+    bumped = pin.DRIVER_VERSION + ".1"
+    monkeypatch.setattr(pin, "DRIVER_VERSION", bumped)
+    monkeypatch.setattr(setup, "DRIVER_VERSION", bumped)
+    case = (PLATFORM_LINUX, DRIVER_UPSTREAM, "desktop", "installed")
+    doc = capture(monkeypatch, tmp_path, *case)
+    assert doc["driver"]["version"] == bumped
+    assert doc == read_golden()[_key(*case)]

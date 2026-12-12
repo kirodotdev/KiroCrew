@@ -26,12 +26,16 @@ setup dialog walks you through what this computer needs, one step at a time:
 3. **The desktop session check**, with the open-source driver on Windows and
    Linux. On macOS the built-in driver needs no setup step; its two privacy
    permissions show on the Setup card (see [macOS](#macos)).
-4. **Verify**, with the open-source driver. Kiro Crew lists your windows, reads
-   one window's controls and takes one picture. The check never clicks or types.
-5. **Ready.** With the open-source driver, the dialog says Ready only after the
-   check passed. With the built-in driver, Ready means Computer Use is on and
-   Kiro Crew runs in a desktop session it supports. On macOS its two permissions
-   show on the Setup card. No desktop check runs yet.
+4. **Verify**, with the open-source driver and with the built-in Linux driver.
+   Kiro Crew lists your windows, reads one window's controls and takes one
+   picture. The check never clicks or types. The built-in Linux driver checks only
+   a window it may use and keeps no picture (see
+   [The built-in Linux driver](#the-built-in-linux-driver)).
+5. **Ready.** With the open-source driver and the built-in Linux driver, the
+   dialog says Ready only after the check passed. With the built-in macOS and
+   Windows drivers, Ready means Computer Use is on and Kiro Crew runs in a desktop
+   session it supports. On macOS its two permissions show on the Setup card. No
+   desktop check runs there yet.
 
 The dialog keeps its place on the gateway, so you can close it at any point and
 pick up where you left off. If an agent's computer-use call was refused because
@@ -42,7 +46,9 @@ The **Setup** card on the same Settings page shows the state at a glance: whethe
 Computer Use is on, the driver and its version, each permission, the desktop
 session, and anything that works differently on this computer. It offers one
 button for whatever is missing, **Restart driver** when the driver is installed,
-and a folded **Diagnostics** list to include when you report a problem.
+**Run check** once Computer Use is ready or after a failed check (with the
+open-source driver and the built-in Linux driver), and a folded **Diagnostics**
+list to include when you report a problem.
 
 To turn Computer Use off again, use the **Enable Computer Use** switch at the top
 of the page. Nothing else turns it on or off, and an agent cannot.
@@ -158,9 +164,60 @@ Kiro Crew also has its own Linux driver. It is off unless you choose it: set
 `"driver": "native"` in `computer_use.json` in Kiro Crew's data folder. The
 setting `auto` keeps the open-source driver.
 
-The built-in driver works only on an X11 desktop session. On a Wayland desktop,
-including apps that run under XWayland, it refuses every call and says why; use
-the open-source driver there. It also needs the accessibility (AT-SPI) bus.
+The built-in driver drives an X11 desktop session, and it always needs the
+accessibility (AT-SPI) bus. It treats the session as Wayland when
+`WAYLAND_DISPLAY` is set, when `XDG_SESSION_TYPE` is `wayland`, or when the X
+server is XWayland. On a Wayland desktop, on any compositor, the built-in driver
+only observes: it never sends keystrokes or clicks at a point and never captures
+a window. The agent sees each app's windows and controls, and clicks a button,
+types into a text field, sets a value, scrolls and performs an action by
+addressing the control. Clicking a text field gives it keyboard focus, which can
+bring its window to the front, and the result says so. A click or drag at a
+point, a middle click, a right click on a control that has no menu, a key press
+and typing outside a text field are refused, and a requested screenshot is
+answered with a note that the tree is complete. The Setup card shows reading the
+window as the one capability.
+
+- With no `DISPLAY` set, it reads native Wayland windows through the
+  accessibility bus alone, and the Setup card says to log in with an X11 session
+  for keystrokes, clicks at a point and window capture. The desktop's own shell,
+  such as the GNOME top bar or the Plasma panels, is not listed, as on X11.
+- With `DISPLAY` set, or on XWayland, it lists the apps that run under XWayland
+  and the native Wayland windows together. An XWayland app that
+  publishes no accessibility tree, such as a Tk, Java or Wine app, is still
+  listed, and reading it says it has no tree, since nothing else reaches it
+  there. For screenshots of XWayland apps, set the driver back to `auto` to use
+  the open-source driver. If you run an X server of its own (such as Xvfb) inside
+  a Wayland session, start Kiro Crew without the Wayland variables to drive that
+  X server with input; this does not help on XWayland, which Kiro Crew recognises
+  without them.
+
+A `DISPLAY` that names an X server over the network or by a socket path is
+refused as on an X11 desktop, because Kiro Crew does not use such a server.
+
+When Kiro Crew runs as a service (the installed Linux service, or a systemd user
+unit), it does not inherit `DISPLAY` or `XAUTHORITY` from your desktop login. The
+built-in driver then looks for your desktop itself: the display your login
+exported to your systemd user manager, or else an X server running as your own
+user, such as Xorg, XWayland, Xvfb, a VNC server or a DCV session. It never uses
+another user's X server, and with several of your own it picks `:1`, then `:0`.
+It takes the X cookie from `XAUTHORITY`, a DCV session's cookie file,
+`~/.Xauthority` or the file your X server was started with, and it never changes
+Kiro Crew's own environment. A display found this way is treated like one Kiro
+Crew was started with, so on XWayland it only observes. On a Wayland desktop it
+also takes the Wayland display your login exported, and an app it launches gets
+your runtime folder (`/run/user/<uid>`) with it, so the app opens on that desktop.
+To use another display, start Kiro Crew with `DISPLAY` set.
+
+The built-in driver finds the accessibility bus the same way when Kiro Crew was
+started over SSH or as a service and its environment names none. It asks the
+session bus in your runtime folder (`/run/user/<uid>/bus`), then the bus address
+your own desktop programs were started with, then the address the accessibility
+bus publishes on your X display. From your programs it keeps only that address,
+and only from programs running as your own user. It never changes Kiro Crew's
+own environment and never logs what it read.
+
+On an X11 desktop:
 
 - Reading an app's controls, clicking a button, typing into a text field and
   setting a value go through the accessibility bus. Your pointer does not
@@ -197,6 +254,31 @@ the open-source driver there. It also needs the accessibility (AT-SPI) bus.
 
 If the driver cannot be used at all, every computer-use tool returns a "not
 supported on this platform" refusal that says why.
+
+#### The desktop check
+
+With the built-in Linux driver, setup says Ready only after a desktop check
+passed on this desktop. Choose **Run check** in the setup dialog. Kiro Crew
+lists your windows and picks the first one it may use, so Kiro Crew's own window
+and any app you blocked for Computer Use are skipped. If that window publishes no
+controls (some apps, such as Tk, Java or Wine programs, publish none), it tries
+the next one, up to four windows. It reads the window's
+controls and takes one picture of it, which it only measures: the picture must
+have a size and show more than one colour, and it is never saved or shown. On an
+X11 desktop it picks the window nearest the front, and takes no picture of one
+that another window covers, the one showing Kiro Crew included, or one that
+shows a password field, so the check fails: move the window into view, or close
+the password dialog, then check again. On a Wayland desktop no picture is taken,
+and the check passes on the controls alone. The check never clicks, types or
+moves your pointer.
+
+Kiro Crew remembers the result in `computer-use/desktop-check.json` in its data
+folder, for this desktop (the kind of session, the X server, the display and
+your user) and this version of Kiro Crew. The agent cannot change that file, so
+it cannot make the check pass. When you change display or session, or update
+Kiro Crew, setup asks for the check again. If the check fails, the dialog names
+why, for example that no window it may use is open or that a window's controls
+could not be read. Fix that, then choose **Check again**.
 
 ## Keep the screen awake while it drives
 
@@ -279,11 +361,40 @@ stop the click, and Kiro Crew keeps running.
 **Linux says no desktop session was found.** Start Kiro Crew from inside your
 graphical session, so it sees `DISPLAY` or `WAYLAND_DISPLAY` and the
 accessibility bus. A gateway started over SSH or from a system service has
-neither.
+neither. The built-in Linux driver then looks for a desktop you are logged in to,
+or an X server running as your own user, and for the accessibility bus your
+desktop's programs use; when it finds none, log in to your desktop first, then
+choose **Check again**.
 
-**The built-in Linux driver says this is a Wayland session.** Log in with an X11
-session (on the login screen, pick one such as "GNOME on Xorg"), or set the
-driver back to `auto`.
+**The built-in Linux driver says this is a Wayland desktop.** It does not send
+keystrokes or clicks at a point or capture a window on a Wayland desktop. It still
+reads windows and acts on their controls. On a session with no `DISPLAY`, log in
+with an X11 session for keystrokes, clicks at a point and window capture. With
+`DISPLAY` set, or on XWayland, set the driver back to `auto` to use the
+open-source driver, which captures XWayland apps, or log in with an X11 session.
+If the display it names is an X server of its own, such as Xvfb, start Kiro Crew
+without `WAYLAND_DISPLAY` and `XDG_SESSION_TYPE=wayland`.
+
+**The built-in Linux driver says it sends no raw input on this Wayland desktop.**
+On a Wayland desktop, XWayland apps included, only controls the agent addresses
+by their element are acted on. Ask it to click the button or type into the field
+itself, rather than at a point or with a key press.
+
+**The built-in Linux driver says an XWayland app publishes no accessibility
+tree.** Tk, Java without its accessibility bridge and Wine apps publish none, and
+on a Wayland desktop the built-in driver reaches a window only through its tree.
+Log in with an X11 session, where Kiro Crew can click such a window at a point,
+or set the driver back to `auto` to use the open-source driver, which captures
+XWayland apps.
+
+**The built-in Linux driver says an app was started with `NO_AT_BRIDGE` set.**
+That environment variable, set to `1`, turns off the accessibility bridge of
+apps that read it, such as GTK 3 apps, so their controls cannot be read. A shell,
+a script or a launcher may have set it. The driver names it when the app
+publishes no tree and its environment holds it; it cannot prove that it is the
+cause. Close the app, then start it again without the variable, or ask the agent
+to launch it. An app Kiro Crew launches never gets the variable, even when Kiro
+Crew itself was started with it, so its controls can be read.
 
 **Setup keeps failing.** **Reset setup** removes the driver Kiro Crew installed
 and starts the walk over. It does not remove any permission you granted.

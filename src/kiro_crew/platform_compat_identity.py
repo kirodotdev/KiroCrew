@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ctypes.util
 import enum
+import errno
 import hashlib
 import os
 import re
@@ -23,7 +24,7 @@ import sys
 import time
 from ctypes import wintypes
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 from kiro_crew.platform_compat_native import (
     _SUBPROCESS_NO_WINDOW,
@@ -358,6 +359,274 @@ def process_mount_namespaces_match_without_user_namespaces(
     except (OSError, ValueError):
         return None
     return None
+
+
+class UserNamespaceRelation(enum.Enum):
+    """Where a process's user namespace sits against the calling process's own."""
+
+    #: The very namespace this process runs in.
+    SAME = "same"
+    #: Nested below this process's namespace, at any depth.
+    DESCENDANT = "descendant"
+    #: Neither: an ancestor of this process's namespace, or one on another branch.
+    OUTSIDE = "outside"
+    #: Not opened, and its uid map reads byte for byte as this process's own: this
+    #: namespace, for a process the kernel does not let this one read. Another reads so
+    #: too where this namespace maps one id to itself and it maps that id the same way,
+    #: or where a writer holding ``CAP_SETUID`` over this namespace copied its map.
+    SAME_MAP = "same-map"
+
+
+# Named by the path callers import it from, as ProcessIdentitySource is.
+UserNamespaceRelation.__module__ = "kiro_crew.platform_compat"
+
+
+#: ``NS_GET_PARENT``, ``_IO(0xb7, 0x2)``: the ioctl that opens a namespace's parent.
+_NS_GET_PARENT = 0xB702
+#: User namespaces walked up from a process's own at most. The kernel nests 32.
+USER_NAMESPACE_WALK_LIMIT = 32
+#: Bytes of a uid map read at most. The kernel writes at most 340 lines of 33.
+_UID_MAP_READ_LIMIT = 16384
+#: The count of the one extent the initial user namespace maps: every uid there is.
+_EVERY_UID = 4294967295
+
+
+def _pin_process(pid: int) -> tuple[int, str] | None:
+    """A pidfd for *pid* (``-1`` where the kernel has no ``pidfd_open``) and its start id.
+
+    ``None`` when *pid* is no live process, or its pidfd or start id cannot be read.
+    """
+    # Imported here: a module-level binding would become a name the facade serves.
+    from kiro_crew import _process_group_supervisor
+
+    try:
+        fd = _process_group_supervisor._pidfd_open(pid)
+    except ProcessLookupError:
+        return None
+    except OSError as exc:
+        if exc.errno != errno.ENOSYS:
+            return None
+        fd = -1
+    start = get_process_start_id(pid)
+    if start is None:
+        if fd >= 0:
+            os.close(fd)
+        return None
+    return fd, start
+
+
+def _pin_by_pidfd(pid: int, pidfd: int) -> tuple[int, str] | None:
+    """A pin of *pid* through *pidfd*, a pidfd already taken of the process to read.
+
+    The pin holds its own copy of *pidfd*, which :func:`_still_pinned` closes. ``None``
+    when the copy or the start id cannot be had.
+    """
+    try:
+        fd = os.dup(pidfd)
+    except OSError:
+        return None
+    start = get_process_start_id(pid)
+    if start is None:
+        os.close(fd)
+        return None
+    return fd, start
+
+
+def _still_pinned(pid: int, pin: tuple[int, str]) -> bool:
+    """Whether *pid* is still the process *pin* was taken of. Closes the pidfd."""
+    # Imported here: a module-level binding would become a name the facade serves.
+    from kiro_crew import _process_group_supervisor
+
+    fd, start = pin
+    try:
+        if fd >= 0:
+            _process_group_supervisor._pidfd_send_signal(fd, 0)
+    except OSError:
+        return False
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    return get_process_start_id(pid) == start
+
+
+def _own_user_namespace() -> tuple[int, int]:
+    """The identity of this process's own user namespace: its device and inode.
+
+    ``FileNotFoundError`` on a kernel built without user namespaces.
+    """
+    info = os.stat("/proc/self/ns/user")
+    return info.st_dev, info.st_ino
+
+
+def _open_user_namespace(pid: int) -> int:
+    """A descriptor for the user namespace of *pid*; ``OSError`` when it cannot be opened."""
+    return os.open(f"/proc/{pid}/ns/user", os.O_RDONLY | os.O_CLOEXEC)
+
+
+def _namespace_id(fd: int) -> tuple[int, int]:
+    """The identity of the namespace open at *fd*: its device and inode."""
+    info = os.fstat(fd)
+    return info.st_dev, info.st_ino
+
+
+def _namespace_parent(fd: int) -> int:
+    """A new descriptor for the parent of the user namespace open at *fd*.
+
+    Raises ``PermissionError`` at the root, and where the parent lies outside the
+    calling process's own namespace and the ones below it.
+    """
+    import fcntl  # Linux only: the one caller has checked the platform.
+
+    return int(fcntl.ioctl(fd, _NS_GET_PARENT))
+
+
+def _walk_user_namespaces(fd: int, own: tuple[int, int]) -> UserNamespaceRelation | None:
+    """Where the user namespace open at *fd* sits against *own*, walking up its parents."""
+    if _namespace_id(fd) == own:
+        return UserNamespaceRelation.SAME
+    opened: list[int] = []
+    try:
+        current = fd
+        for _level in range(USER_NAMESPACE_WALK_LIMIT):
+            try:
+                current = _namespace_parent(current)
+            except PermissionError:
+                return UserNamespaceRelation.OUTSIDE
+            opened.append(current)
+            if _namespace_id(current) == own:
+                return UserNamespaceRelation.DESCENDANT
+        return None
+    finally:
+        for parent in opened:
+            os.close(parent)
+
+
+def _read_uid_map(which: str) -> bytes | None:
+    """``/proc/<which>/uid_map`` as this process reads it, or ``None`` when unreadable.
+
+    The kernel opens it with no ptrace check of its own and shows the map of that
+    process's credentials' namespace, with each lower id as this process's namespace
+    numbers it, or as its parent does when the map is of this process's own namespace
+    and that namespace has a parent (so below the initial namespace
+    ``/proc/self/uid_map`` reads in the parent's numbering). A ``/proc`` mounted with
+    ``hidepid=`` puts every entry of a process this one may not ptrace out of reach of a
+    reader outside the mount's ``gid=`` group, and there the map reads as ``None``.
+    """
+    # Imported here: a module-level binding would become a name the facade serves.
+    from kiro_crew.bounded_read import bounded_read
+
+    try:
+        with open(f"/proc/{which}/uid_map", "rb") as fh:
+            data = bounded_read(fh, _UID_MAP_READ_LIMIT + 1)
+    except OSError:
+        return None
+    return data if len(data) <= _UID_MAP_READ_LIMIT else None
+
+
+def _maps_every_uid(data: bytes) -> bool:
+    """Whether uid map *data* is exactly one extent counting every uid."""
+    fields = data.split()
+    return (
+        data.count(b"\n") == 1
+        and data.endswith(b"\n")
+        and len(fields) == 3
+        and all(field.isdigit() for field in fields)
+        and int(fields[2]) == _EVERY_UID
+    )
+
+
+def _unopened_relation(pid: int) -> UserNamespaceRelation | None:
+    """Where *pid*'s user namespace sits when the kernel refused to open it for us.
+
+    A refusal alone proves nothing: a process whose namespace is below ours is
+    refused too once its memory belongs to a namespace above it, as an exec of a
+    binary it cannot read leaves it. So only its uid map decides, in two shapes. One
+    byte for byte as ours is :attr:`UserNamespaceRelation.SAME_MAP`: our namespace,
+    for a process that is not dumpable or holds capabilities we lack. One extent of
+    every uid is :attr:`UserNamespaceRelation.OUTSIDE`: the initial namespace, as a
+    process inside a container sees it. A namespace below ours shows neither unless
+    ours maps one uid to itself, or a writer holding ``CAP_SETUID`` over ours gave it,
+    or one between it and ours, more than one of our uids: without that capability a
+    map is one uid with count 1, which is all the sandbox writes. Any other map, or
+    none, is ``None``.
+    """
+    theirs = _read_uid_map(str(pid))
+    if not theirs:
+        return None
+    if theirs == _read_uid_map("self"):
+        return UserNamespaceRelation.SAME_MAP
+    if _maps_every_uid(theirs):
+        return UserNamespaceRelation.OUTSIDE
+    return None
+
+
+def user_namespace_relation(
+    pid: int,
+    *,
+    pidfd: int | None = None,
+    proof: Callable[[int], bool] | None = None,
+) -> UserNamespaceRelation | None:
+    """Where live Linux process *pid*'s user namespace sits against this process's own.
+
+    The walk follows ``NS_GET_PARENT`` up from *pid*'s namespace, at most
+    :data:`USER_NAMESPACE_WALK_LIMIT` levels. The kernel refuses the step past the
+    root and out of this process's own namespace and the ones below it, so a refused
+    step ends the walk as :attr:`UserNamespaceRelation.OUTSIDE`: from inside a
+    namespace, its own parent is never reachable. On a kernel built without user
+    namespaces (no ``/proc/self/ns/user``) every process shares one, so a live *pid*
+    is :attr:`UserNamespaceRelation.SAME`.
+
+    *pid* is pinned for the reads: by a pidfd where the kernel has ``pidfd_open``, and
+    by its start id read before and after either way, so a process that ends or a pid
+    reused meanwhile reads as unknown. A caller that already holds a pidfd of the
+    process it means passes it as *pidfd* (it stays the caller's to close), and the
+    pin is that pidfd: the number *pid* then reads as that process or as unknown, never
+    as another that took the number. *proof*, when given, is asked inside the pin
+    whether the process at *pid* is the one the caller means; ``False`` is unknown.
+    ``None`` is unknown: off Linux, for a pid that is no live process, for any read
+    that fails, for a kernel without ``NS_GET_PARENT``, and for a walk past the limit.
+    A caller that gates on the answer decides what unknown means.
+
+    The kernel opens another process's namespace only for a caller allowed to ptrace
+    it: an unprivileged process can open a dumpable process of its own uid in its own
+    namespace, one holding no capabilities beyond its own, and any of its uid's whose
+    memory belongs to a namespace its uid made below its own.
+    When the open fails with ``EACCES`` or ``EPERM``, *pid*'s uid map is read inside
+    the same pin instead (:func:`_unopened_relation`): a map as ours is
+    :attr:`UserNamespaceRelation.SAME_MAP`, the initial namespace's is ``OUTSIDE``, and
+    every other map is unknown. Any other failure of the open is unknown.
+    """
+    if not IS_LINUX or isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return None
+    pin = _pin_process(pid) if pidfd is None else _pin_by_pidfd(pid, pidfd)
+    if pin is None:
+        return None
+    relation: UserNamespaceRelation | None = None
+    try:
+        if proof is not None and not proof(pid):
+            relation = None
+        else:
+            try:
+                own = _own_user_namespace()
+            except FileNotFoundError:
+                relation = UserNamespaceRelation.SAME
+            else:
+                try:
+                    fd = _open_user_namespace(pid)
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EPERM):
+                        raise
+                    relation = _unopened_relation(pid)
+                else:
+                    try:
+                        relation = _walk_user_namespaces(fd, own)
+                    finally:
+                        os.close(fd)
+    except OSError:
+        relation = None
+    finally:
+        pinned = _still_pinned(pid, pin)
+    return relation if pinned else None
 
 
 def process_is_sandboxed(pid: int) -> bool | None:
@@ -989,14 +1258,16 @@ def effective_uid() -> int | None:
 _UCRED_FORMAT = "=iII"
 
 
-def unix_socket_peer_uid(sock: socket.socket) -> int | None:
-    """The effective uid of the process at the other end of a connected unix socket.
+def unix_socket_peer_credentials(sock: socket.socket) -> tuple[int, int] | None:
+    """``(pid, uid)`` of the process at the other end of a connected unix socket.
 
     Linux only: ``SO_PEERCRED`` reports the credentials the kernel recorded when the
-    peer connected or started listening, which the peer cannot forge. ``None`` where
-    the OS does not say: another platform (OpenBSD's ``SO_PEERCRED`` has another
-    layout), or a read that failed or came back short. A caller that gates on the
-    uid decides what ``None`` means.
+    peer connected or started listening, which the peer cannot change. The pid is the
+    one that process had then, as this process's pid namespace numbers it (``0`` when
+    it has no number here), and it can have ended since. ``None`` where the OS does
+    not say: another platform (OpenBSD's ``SO_PEERCRED`` has another layout), or a
+    read that failed or came back short. A caller that gates on the credentials
+    decides what ``None`` means.
     """
     option = getattr(socket, "SO_PEERCRED", None)
     if not IS_LINUX or option is None:
@@ -1008,8 +1279,48 @@ def unix_socket_peer_uid(sock: socket.socket) -> int | None:
         return None
     if len(raw) != size:
         return None
-    _pid, uid, _gid = struct.unpack(_UCRED_FORMAT, raw)
-    return int(uid)
+    pid, uid, _gid = struct.unpack(_UCRED_FORMAT, raw)
+    return int(pid), int(uid)
+
+
+#: ``SO_PEERPIDFD`` (Linux 6.5) where the option has its generic number; the
+#: architectures that number socket options their own way are left out.
+_SO_PEERPIDFD = 77
+_SO_PEERPIDFD_OTHER_NUMBERING = frozenset({"parisc", "parisc64", "sparc", "sparc64"})
+
+
+def unix_socket_peer_pidfd(sock: socket.socket) -> int | None:
+    """A pidfd for the process that listened on the unix socket *sock* is connected to.
+
+    Linux only: ``SO_PEERPIDFD`` opens the process the kernel recorded when the peer
+    connected or started listening, so the descriptor names that process even after
+    its pid number is taken by another, and the caller closes it. ``-1`` where the
+    kernel has no such option (before Linux 6.5) or the architecture numbers it
+    another way. ``None`` where it cannot be had: that process has ended, any other
+    failed read, and every other platform.
+    """
+    if not IS_LINUX:
+        return None
+    if os.uname().machine in _SO_PEERPIDFD_OTHER_NUMBERING:
+        return -1
+    size = struct.calcsize("=i")
+    try:
+        raw = sock.getsockopt(socket.SOL_SOCKET, _SO_PEERPIDFD, size)
+    except OSError as exc:
+        return -1 if exc.errno == errno.ENOPROTOOPT else None
+    if len(raw) != size:
+        return None
+    (fd,) = struct.unpack("=i", raw)
+    return int(fd) if fd >= 0 else None
+
+
+def unix_socket_peer_uid(sock: socket.socket) -> int | None:
+    """The effective uid of the process at the other end of a connected unix socket.
+
+    The uid of :func:`unix_socket_peer_credentials`, ``None`` where that is.
+    """
+    credentials = unix_socket_peer_credentials(sock)
+    return None if credentials is None else credentials[1]
 
 
 #: Seconds before the ``ps`` start-time probe is abandoned. Only the BSD leg

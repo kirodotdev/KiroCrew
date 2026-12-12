@@ -17061,6 +17061,7 @@
         "restart_action": "Treiber neu starten",
         "verify_title": "Prüfen, ob es funktioniert",
         "verify_body": "{{productName}} listet deine Fenster auf, liest die Bedienelemente eines Fensters und nimmt ein Bild auf. Die Prüfung klickt und tippt nicht.",
+        "verify_body_native": "{{productName}} listet deine Fenster auf, liest die Bedienelemente eines Fensters, das es verwenden darf, und nimmt ein Bild davon auf, das nur vermessen und nie gespeichert wird. Auf einem Wayland-Desktop nimmt es kein Bild auf. Die Prüfung klickt und tippt nicht.",
         "verify_action": "Prüfung starten",
         "verify_running": "Prüfung läuft…",
         "ready_title": "Computer Use ist bereit",

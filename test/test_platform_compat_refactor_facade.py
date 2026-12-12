@@ -267,7 +267,13 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _windows_process_handle_identity process_matches process_image_name
         _win_process_image_name process_argv process_argv_matches_exact process_argv_fingerprint
         linux_process_name process_cgroups_match process_command_line process_owner_uid
-        effective_uid _UCRED_FORMAT unix_socket_peer_uid _START_TIME_PS_TIMEOUT
+        UserNamespaceRelation _NS_GET_PARENT USER_NAMESPACE_WALK_LIMIT _pin_process
+        _pin_by_pidfd _still_pinned _open_user_namespace _namespace_id _namespace_parent
+        _walk_user_namespaces user_namespace_relation _UID_MAP_READ_LIMIT _EVERY_UID
+        _read_uid_map _maps_every_uid _unopened_relation _own_user_namespace
+        effective_uid _UCRED_FORMAT unix_socket_peer_credentials _SO_PEERPIDFD
+        _SO_PEERPIDFD_OTHER_NUMBERING unix_socket_peer_pidfd unix_socket_peer_uid
+        _START_TIME_PS_TIMEOUT
         _process_lstart process_start_time
         process_start_id_for_source _OWN_START_TIME _linux_boot_id _own_identity_token
         process_incarnation_id own_process_start_time
@@ -793,7 +799,7 @@ def test_a_patched_effective_ids_flag_reaches_the_writability_check(
 #: rendered path is one callers import, and it resolves to the very class.
 _FACADE_NAMED_CLASSES: dict[str, tuple[str, ...]] = {
     "kiro_crew.platform_compat_proctable": ("_DarwinLibprocUnavailable",),
-    "kiro_crew.platform_compat_identity": ("ProcessIdentitySource",),
+    "kiro_crew.platform_compat_identity": ("ProcessIdentitySource", "UserNamespaceRelation"),
     "kiro_crew.platform_compat_descendants": (
         "_ProcessStartOrder",
         "WindowsCleanupCapacityError",
