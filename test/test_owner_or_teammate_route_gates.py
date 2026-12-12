@@ -364,6 +364,7 @@ FOLLOWUP_OWNER_DATA: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/voice/config"),
         ("PUT", "/api/voice/config"),
         ("POST", "/api/voice/synthesize"),
+        ("POST", "/api/voice/summarize"),
         ("GET", "/api/config/stt"),
         ("PUT", "/api/config/stt"),
         ("POST", "/api/stt/transcribe"),

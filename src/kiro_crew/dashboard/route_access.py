@@ -469,4 +469,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # teammate, never another dashboard session).
     ("GET", "/api/notifications/dnd"): RouteAccess("notifications.dnd.read", UNSTABLE),
     ("PUT", "/api/notifications/dnd"): RouteAccess("notifications.dnd.change", UNSTABLE),
+    # Owner or admitted teammate (dashboard/chat_voice.py, ``voice.summarize``): a model
+    # call on the owner's background session that answers the text to speak.
+    ("POST", "/api/voice/summarize"): RouteAccess("voice.summarize", UNSTABLE),
 }

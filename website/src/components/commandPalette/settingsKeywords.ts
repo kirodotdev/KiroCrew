@@ -496,6 +496,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'voice.use-a-key-to-start-dictation': ['dictation shortcut', 'turn off the dictation key', 'option key asks for microphone', 'keyboard dictation'],
   'voice.voice': ['voice choice', 'pick a voice', 'speaker voice', 'tts voice'],
   'voice.voice-2': ['read aloud voice', 'narrator voice', 'polly voice'],
+  'voice.what-to-speak': ['speak a summary', 'summary mode', 'read a short version', 'speak the full reply', 'summarize replies aloud', 'shorter read aloud'],
 }
 
 /**
