@@ -23,7 +23,12 @@ from typing import Any, Literal, overload
 
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.agent_sdk import agent_specs
-from kiro_crew.atomic_write import atomic_write, discard_replacement, stage_replacement
+from kiro_crew.atomic_write import (
+    atomic_write,
+    discard_replacement,
+    rename_with_retry,
+    stage_replacement,
+)
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.user_json import copy_json_document
@@ -677,7 +682,7 @@ def _create_exclusive(path: Path, text: str) -> None:
     then the directory synced, and on any failure the name it created removed only
     while it still holds that file. Unlike a rename or a link it is not atomic for a
     reader, so the caller holds the owner lock every crewmate file writer takes. Not
-    reached on Windows, whose publish is ``os.rename``.
+    reached on Windows, whose publish is ``os.rename`` (through ``rename_with_retry``).
     """
     dir_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
     try:
@@ -691,7 +696,8 @@ def _create_exclusive(path: Path, text: str) -> None:
 def _publish_noreplace(staged: Path, path: Path, text: str) -> None:
     """Move *staged* (holding *text*) onto the absent *path*, never replacing an entry there.
 
-    On Windows ``os.rename`` refuses an existing destination (``FileExistsError``),
+    On Windows ``os.rename`` (through ``rename_with_retry``, which retries a sharing
+    violation and never a ``FileExistsError``) refuses an existing destination,
     so it is the no-replace publish there. Elsewhere it is an atomic no-replace
     rename where the platform has one, else a hard link of the staged file, and on a
     filesystem without hard links an exclusive create of *path*
@@ -699,7 +705,7 @@ def _publish_noreplace(staged: Path, path: Path, text: str) -> None:
     ``FileExistsError``.
     """
     if platform_compat.IS_WINDOWS:
-        os.rename(staged, path)
+        rename_with_retry(staged, path)
         return
     try:
         dir_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))

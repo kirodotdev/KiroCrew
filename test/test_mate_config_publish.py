@@ -76,8 +76,12 @@ def test_an_entry_that_appears_before_the_publish_is_kept(
     assert target.read_bytes() == b'{"owner": "someone else"}'
 
 
-def _windows_rename(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
-    """Windows' publish on this host: ``os.rename`` with its refusal of an existing name."""
+def _windows_rename(
+    monkeypatch: pytest.MonkeyPatch, sharing_violations: int = 0
+) -> list[tuple[str, str]]:
+    """Windows' publish on this host: ``os.rename`` with its refusal of an existing name,
+    the first *sharing_violations* calls failing as a sharing violation (``PermissionError``).
+    """
     import os
 
     calls: list[tuple[str, str]] = []
@@ -85,6 +89,8 @@ def _windows_rename(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 
     def rename(src: object, dst: object, *a: object, **k: object) -> None:
         calls.append((str(src), str(dst)))
+        if len(calls) <= sharing_violations:
+            raise PermissionError(13, "The process cannot access the file: it is in use")
         if os.path.lexists(str(dst)):
             raise FileExistsError(17, "Cannot create a file when that file already exists")
         real_rename(src, dst, *a, **k)
@@ -126,6 +132,41 @@ def test_on_windows_an_entry_that_appears_before_the_publish_is_kept(
 
     assert mate_config.write_mate_config("Ana", only_if_absent=True) is None
     assert [dst for _src, dst in calls] == [str(target)]
+    assert target.read_bytes() == b'{"owner": "someone else"}'
+    assert [p.name for p in target.parent.iterdir()] == [target.name]
+
+
+def test_on_windows_the_publish_retries_a_sharing_violation(
+    kiro: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Another process holding the staged file open fails the rename with a sharing
+    # violation; the publish retries it and the file is written.
+    calls = _windows_rename(monkeypatch, sharing_violations=2)
+
+    path = mate_config.write_mate_config("Ana", only_if_absent=True)
+
+    assert path == mate_config.mate_config_path("Ana")
+    assert [dst for _src, dst in calls] == [str(path)] * 3
+    assert json.loads(path.read_text(encoding="utf-8")) == mate_config.minimal_mate_spec("Ana")
+    assert [p.name for p in path.parent.iterdir()] == [path.name]
+
+
+def test_on_windows_a_retried_publish_still_keeps_an_entry_that_appeared(
+    kiro: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = mate_config.mate_config_path("Ana")
+    real_stage = mate_config._stage_spec
+
+    def stage_then_race(path: Path, text: str) -> str:
+        staged = real_stage(path, text)
+        target.write_bytes(b'{"owner": "someone else"}')
+        return staged
+
+    monkeypatch.setattr(mate_config, "_stage_spec", stage_then_race)
+    calls = _windows_rename(monkeypatch, sharing_violations=1)
+
+    assert mate_config.write_mate_config("Ana", only_if_absent=True) is None
+    assert [dst for _src, dst in calls] == [str(target)] * 2
     assert target.read_bytes() == b'{"owner": "someone else"}'
     assert [p.name for p in target.parent.iterdir()] == [target.name]
 

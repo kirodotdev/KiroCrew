@@ -6180,7 +6180,8 @@ can hold grants and launchable MCP servers. It calls
 `write_mate_config(name, only_if_absent=True)`, which makes `write_mate_spec`
 check under the owners lock it already holds that no file is at the path and
 write nothing when one is. The file is staged and then moved onto the path: on
-Windows with `os.rename`, which refuses an existing destination, and elsewhere with
+Windows with `os.rename` (through `atomic_write.rename_with_retry`), which refuses an
+existing destination, and elsewhere with
 `platform_compat.rename_noreplace`, or a hard link of the staged file where the
 platform has no atomic no-replace rename; where `os.link` is refused too (`EPERM`,
 `ENOTSUP`, `EOPNOTSUPP`, `EXDEV`, `ENOSYS`, `EMLINK`) it falls back to an exclusive

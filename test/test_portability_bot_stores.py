@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from conftest import make_dir_link, requires_symlinks
-from kiro_crew import pinned_fs
+from kiro_crew import pinned_fs, platform_compat
 from kiro_crew import portability_bot_stores as stores
 from kiro_crew.agent_panel import panel_dir
 from kiro_crew.artifact_store import dashboard_package as dp
@@ -1524,3 +1524,60 @@ def test_an_unpinnable_publish_that_fails_leaves_nothing(
     with pytest.raises(ValueError):
         stores._publish_file(b"x" * 16, staged, root, ("members", "briefing.md"))
     assert not os.path.lexists(root / "members" / "briefing.md")
+
+
+def _windows_dir_rename(mp: pytest.MonkeyPatch, sharing_violations: int) -> list[str]:
+    """Windows' directory rename on this host: ``os.rename`` refuses an existing name, and the
+    first *sharing_violations* calls fail as a sharing violation (``PermissionError``)."""
+    calls: list[str] = []
+    real_rename = os.rename
+
+    def rename(src: object, dst: object, *a: object, **k: object) -> None:
+        calls.append(str(dst))
+        if len(calls) <= sharing_violations:
+            raise PermissionError(13, "The process cannot access the file: it is in use")
+        if os.path.lexists(str(dst)):
+            raise FileExistsError(17, "Cannot create a file when that file already exists")
+        real_rename(src, dst, *a, **k)
+
+    mp.setattr(platform_compat, "IS_WINDOWS", True)
+    mp.setattr(os, "rename", rename)
+    mp.setattr(stores, "_pinned_dir", _unpinned)
+    return calls
+
+
+def _staged_store(tmp_path: Path) -> tuple[Path, Path]:
+    stage = tmp_path / "stage"
+    (stage / SLUG).mkdir(parents=True)
+    (stage / SLUG / "briefing.md").write_bytes(b"ours")
+    root = tmp_path / "home"
+    (root / "members").mkdir(parents=True)
+    return stage, root
+
+
+def test_an_unpinnable_store_publish_retries_a_sharing_violation(
+    tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _windows_dir_rename(_floor_monkeypatch, sharing_violations=2)
+    stage, root = _staged_store(tmp_path)
+
+    stores._rename_noreplace(stage, (SLUG,), root, ("members", SLUG))
+
+    assert (root / "members" / SLUG / "briefing.md").read_bytes() == b"ours"
+    assert calls == [str(root / "members" / SLUG)] * 3
+
+
+def test_an_unpinnable_store_publish_never_replaces_an_existing_store(
+    tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _windows_dir_rename(_floor_monkeypatch, sharing_violations=1)
+    stage, root = _staged_store(tmp_path)
+    (root / "members" / SLUG).mkdir()
+    (root / "members" / SLUG / "briefing.md").write_bytes(b"theirs")
+
+    with pytest.raises(FileExistsError):
+        stores._rename_noreplace(stage, (SLUG,), root, ("members", SLUG))
+
+    assert (root / "members" / SLUG / "briefing.md").read_bytes() == b"theirs"
+    assert (stage / SLUG / "briefing.md").read_bytes() == b"ours"
+    assert len(calls) == 2

@@ -92,7 +92,7 @@ from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import pinned_fs, platform_compat, portability_bot_types
-from kiro_crew.atomic_write import atomic_write, atomic_write_at
+from kiro_crew.atomic_write import atomic_write, atomic_write_at, rename_with_retry
 from kiro_crew.members import BRIEFING_FILE_NAME, MEMBERS_DIR_NAME
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.portability_bot_stores_retained import (
@@ -333,14 +333,15 @@ def _rename_noreplace(
     A destination that exists, or appears, raises :class:`FileExistsError`; no
     other step raises it. On any failure after the first rename the sibling is
     removed, so nothing is published. Where the platform cannot pin a directory
-    (Windows) ``os.rename`` already refuses an existing destination.
+    (Windows) ``os.rename`` (through ``rename_with_retry``) already refuses an
+    existing destination.
     """
     with (
         _pinned_dir(src_root, src_parts[:-1]) as src_fd,
         _pinned_dir(dst_root, dst_parts[:-1]) as dst_fd,
     ):
         if src_fd is None or dst_fd is None:
-            os.rename(src_root.joinpath(*src_parts), dst_root.joinpath(*dst_parts))
+            rename_with_retry(src_root.joinpath(*src_parts), dst_root.joinpath(*dst_parts))
             return
         sibling = f".{dst_parts[-1]}.publish-{secrets.token_hex(8)}"
         try:

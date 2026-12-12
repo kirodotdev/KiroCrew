@@ -1531,8 +1531,8 @@ vetted on the way in. What the code does
   grant tools and start servers with no person action. The import never reads an
   archive member as a crewmate file and writes only the minimal file
   (`mate_config.write_mate_config(name, only_if_absent=True)`) for a safe imported
-  name, published on Windows with `os.rename` (which refuses an existing
-  destination) and elsewhere with `platform_compat.rename_noreplace` (a hard link
+  name, published on Windows with `os.rename` through `atomic_write.rename_with_retry`
+  (which refuses an existing destination) and elsewhere with `platform_compat.rename_noreplace` (a hard link
   where the platform has no atomic no-replace rename), leaving an existing file byte for byte. A Bot whose exporting host had added
   abilities is reported `starting_abilities_only` ([crew-mode](crew-mode.md)).
 - **An older release never applies the Bot stores.** The export writes a Bot's

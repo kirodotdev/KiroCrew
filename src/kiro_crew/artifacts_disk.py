@@ -42,6 +42,7 @@ from kiro_crew.artifact_store.model import (
     ArtifactValidationError,
 )
 from kiro_crew.artifact_store.rules import _validate_slug, slugify
+from kiro_crew.bounded_read import bounded_read
 from kiro_crew.constants import ARTIFACT_MAX_CONTENT_BYTES
 from kiro_crew.owner_only_files import GROUP_OTHER_BITS as _GROUP_OTHER_BITS
 from kiro_crew.owner_only_files import mkdirs_owner_only as _mkdirs_owner_only
@@ -609,7 +610,7 @@ def _read_store_text_at_most(path: Path, max_bytes: int) -> str:
         raise ArtifactError(reason)
     fd = _open_pinned_for_read(path)
     with os.fdopen(fd, "rb") as fh:
-        data = fh.read(max_bytes + 1)
+        data = bounded_read(fh, max_bytes + 1)
     if len(data) > max_bytes:
         raise ValueError(f"store file is over {max_bytes} bytes: {path}")
     return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read()
