@@ -289,7 +289,8 @@ def on_shared_process(runtime: Any) -> bool:
 
 
 def record_toggled(on: bool) -> None:
-    """The preview moved to *on* (any writer: Settings, CLI, a hand edit)."""
+    """The stored ``runtime_fabric`` preview moved to *on* (any writer: Settings, CLI, a
+    hand edit); sharing follows it from the next gateway start."""
     emit_counter(TOGGLED, {"state": "on" if on else "off"})
 
 

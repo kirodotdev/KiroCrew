@@ -241,6 +241,27 @@ def test_a_flip_of_the_retired_preview_counts_nothing(rec):
     assert _named(rec, crs.TOGGLED) == []
 
 
+def _fabric_cfg(on: bool):
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.edition_locks import RUNTIME_FABRIC
+
+    cfg = KiroCrewConfig()
+    cfg.dashboard.feature_previews = {RUNTIME_FABRIC: on}
+    return cfg
+
+
+def test_a_flip_of_the_stored_runtime_fabric_preview_counts_once_each_way(rec):
+    """The stored switch changed, though sharing follows it only from the next gateway
+    start: each flip counts once, and an unchanged value counts nothing."""
+    from kiro_crew.config.live import ConfigChange
+
+    apply = _toggle_applier()
+    changed = frozenset({"dashboard.feature_previews.runtime_fabric"})
+    for old, new in ((False, True), (True, True), (True, False)):
+        apply(ConfigChange(old=_fabric_cfg(old), new=_fabric_cfg(new), changed=changed))
+    assert _named(rec, crs.TOGGLED) == [{"state": "on"}, {"state": "off"}]
+
+
 # -- placement --------------------------------------------------------------------
 
 

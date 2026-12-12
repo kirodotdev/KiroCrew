@@ -373,15 +373,16 @@ def _register_config_watch(
         await stale_wake.sync_job(getattr(state, "crons", None))
 
     def _count_chat_runtime_sharing_toggle(change: ConfigChange) -> None:
-        # Adoption telemetry: one count per on/off flip of the preview, from
-        # whichever writer flipped it. A synthesized change has no old document.
+        # Adoption telemetry: one count per on/off flip of the stored runtime_fabric
+        # preview, which sharing follows from the next gateway start, from whichever
+        # writer flipped it. A synthesized change has no old document.
         if change.old is None or not change.touched("dashboard.feature_previews"):
             return
-        from kiro_crew.agent_sdk.chat_runtime_sharing import chat_runtime_sharing_enabled
+        from kiro_crew.edition_locks import RUNTIME_FABRIC, preview_on
         from kiro_crew.metrics.chat_runtime_share import record_toggled
 
-        after = chat_runtime_sharing_enabled(change.new)
-        if chat_runtime_sharing_enabled(change.old) != after:
+        after = preview_on(RUNTIME_FABRIC, change.new)
+        if preview_on(RUNTIME_FABRIC, change.old) != after:
             record_toggled(after)
 
     def _push_app_settings(change: ConfigChange) -> None:

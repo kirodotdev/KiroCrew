@@ -598,7 +598,7 @@ length are bucket attributes, because the preset takes no histograms.
 
 The chat runtime sharing group (`src/kiro_crew/metrics/chat_runtime_share.py`)
 answers whether the `runtime_fabric` preview, which chat runtime sharing follows, is ready to be on by default:
-who turned it on, what it saved, whether a shared chat's turn starts later, and
+who changed the setting (it takes effect at the next gateway start), what it saved, whether a shared chat's turn starts later, and
 how many chats one crash takes down. Adoption is
 `kirocrew.inventory.config.toggle{key=preview_chat_runtime_sharing}`. `tenants` is
 the chat lease count on the process (`0` / `1` / `2` / `3` / `4-7` / `8-10` /
