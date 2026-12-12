@@ -294,5 +294,8 @@
  * Level 92 adds the backend SDK's `check_mcp_tool_arguments`, the gateway's own check of
  * an MCP tool call's arguments, and `record_tool_invocation` on the audit writer, the tool
  * row for a call to the app's own MCP server; a page gains nothing at that level.
+ * Level 93 adds `permissions.skills: "own"` and the backend routes under
+ * `/api/apps/{name}/skills`, through which an app writes skills of its own that wait for
+ * the owner's approval; the trust prompt names it.
  */
-export const APP_SDK_LEVEL = 92
+export const APP_SDK_LEVEL = 93

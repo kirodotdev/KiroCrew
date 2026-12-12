@@ -345,6 +345,10 @@ def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
             continue
         if getattr(new, flag) and not (old and getattr(old, flag)):
             return "permission_widening"
+    # ``skills`` is not an on/off flag (its one granting value is ``"own"``), so it is
+    # read here, as ``update_consent.widened_permissions`` reads it.
+    if new.skills == "own" and not (old and old.skills == "own"):
+        return "permission_widening"
     # The chats its page may open, too: no prefix, folder, agent or memory mode the
     # wheel copy does not declare.
     launch = new.chatLaunch

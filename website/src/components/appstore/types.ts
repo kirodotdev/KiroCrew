@@ -125,7 +125,7 @@ export type RegistryApp = {
     // global shortcuts, tray). A UX gate only — the marker is client-side.
     requiresDesktopApp?: boolean }
   manifest?: {
-    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; pods?: boolean; hostData?: string[] }
+    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; skills?: string; sandboxedChildren?: boolean; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; pods?: boolean; hostData?: string[] }
     mcpServers?: Record<string, McpServerView>
     platform?: { requiresDesktopApp?: boolean }
     /** The manifest `agentTools` block, as written: the install card lists its tools. */
@@ -325,6 +325,8 @@ export type InstalledApp = StagedGrantRows & {
       webhookSource?: boolean
       /** `permissions.mcpInventory` (apps/mcp_inventory_sdk.py). */
       mcpInventory?: boolean
+      /** `permissions.skills`: `"own"` when it writes skills of its own (apps/app_owned_skills.py). */
+      skills?: string
       /** Long-lived sandboxed children of its own (apps/backend_sdk/children.py). */
       sandboxedChildren?: boolean
       /** The gh commands the gateway runs for it (apps/github_cli_commands.py). */

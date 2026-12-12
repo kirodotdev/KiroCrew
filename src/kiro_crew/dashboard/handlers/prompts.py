@@ -131,6 +131,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CODE_PENDING_SKILL_NOT_FOUND,
         _CODE_PENDING_SKILL_UNREADABLE,
         _CODE_SCRIPT_VALIDATION_FAILED,
+        _dismiss_listed,
         api_skill_pending_approve,
         api_skill_pending_detail,
         api_skill_pending_dismiss,

@@ -306,6 +306,10 @@ def register_app_routes(app: web.Application) -> None:
     from kiro_crew.apps.own_artifacts_routes import register_own_artifact_routes
 
     register_own_artifact_routes(app)
+    # The skills an app writes for the person (``permissions.skills: "own"``).
+    from kiro_crew.apps.app_owned_skills_routes import register_app_owned_skill_routes
+
+    register_app_owned_skill_routes(app)
     # The owner's edits of the pages the app's own agent may browse.
     from kiro_crew.apps.browser_sites_routes import register_browser_sites_routes
 

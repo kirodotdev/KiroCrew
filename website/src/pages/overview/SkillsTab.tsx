@@ -875,6 +875,10 @@ interface PendingSkill {
   /** Server-computed verdict for the bundled scripts (issue #10861): lets the
    *  card warn BEFORE the click that Approve cannot succeed as-is. */
   script_validation?: SkillScriptValidation
+  /** 'app' for a skill an installed app wrote (`permissions.skills: "own"`); its
+   *  slug is `app~<app>~<slug>` and `app` names the app. Absent for auto-skills. */
+  source?: string
+  app?: string
 }
 interface AuditRelatedSkill {
   target: string
@@ -1022,6 +1026,11 @@ function PendingCandidateRow({ p, autoOpen, approveRefusal, approving = false, m
               /* A generated skill that does not exist yet: approving it adds a
                  skill, where an update changes one that is already live. */
               <Badge variant="ok" className="ml-2 text-[10px] px-1.5 py-[1px] font-bold font-body">{i18nT('pages.overview.skillsTab.new_candidate')}</Badge>
+            )}
+            {p.source === 'app' && p.app && (
+              /* Written by an installed app, not generated from a session: the
+                 owner reviews whose words these are before they reach an agent. */
+              <span className="ml-2 text-[10px] px-1.5 py-[1px] rounded-full bg-bg-elevated text-muted border border-border font-bold">{i18nT('pages.overview.skillsTab.from_app', { app: p.app })}</span>
             )}
             {p.has_scripts && (
               /* Plain badge: the always-requires-review explanation renders as

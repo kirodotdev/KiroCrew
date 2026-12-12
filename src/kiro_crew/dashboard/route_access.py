@@ -103,6 +103,15 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("DELETE", "/api/apps/{name}/artifacts/{slug}"): RouteAccess(
         "apps.artifacts.delete_own", UNSTABLE
     ),
+    # The app's own token only, with permissions.skills "own" and the owner's enable
+    # (apps/app_owned_skills_routes.py); a create or a changed body waits for the owner.
+    ("GET", "/api/apps/{name}/skills"): RouteAccess("apps.skills.list_own", UNSTABLE),
+    ("POST", "/api/apps/{name}/skills"): RouteAccess("apps.skills.create_own", UNSTABLE),
+    ("PUT", "/api/apps/{name}/skills/{slug}"): RouteAccess("apps.skills.update_own", UNSTABLE),
+    ("DELETE", "/api/apps/{name}/skills/{slug}"): RouteAccess("apps.skills.delete_own", UNSTABLE),
+    ("POST", "/api/apps/{name}/skills/{slug}/enabled"): RouteAccess(
+        "apps.skills.set_enabled_own", UNSTABLE
+    ),
     # Owner dashboard only (apps/browser_recipes_routes.py); only narrows the approvals.
     ("POST", "/api/browser/recipe-watch-off"): RouteAccess(
         "apps.browser_recipes.watch_off", UNSTABLE

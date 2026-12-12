@@ -47,6 +47,7 @@ def list_grant_errors(permissions: Any) -> list[str]:
             if permissions.bad_harness_requirements
             else harness_requirements_errors(permissions.harnessRequirements)
         ),
+        *(['permissions.skills must be "own" when present'] if permissions.bad_skills else []),
         *(
             ["permissions.browserRecipes must be an array of recipes"]
             if permissions.bad_browser_recipes

@@ -298,7 +298,8 @@ def cron_permission_error(manifest: AppManifest) -> str:
 #:   verbs ``uninstall`` (whose ``uninstall/preview`` child is covered by the segment),
 #:   ``update``, ``enable``, ``disable``, ``open``, ``dev``, ``migrate-cleanup``,
 #:   ``bot-grants``; ``apps/owner_ceilings_routes.py`` -- ``owner-ceilings``
-#: * ``apps/routes_kiro.py`` -- ``kiro``; ``apps/own_artifacts_routes.py`` -- ``artifacts``
+#: * ``apps/routes_kiro.py`` -- ``kiro``; ``apps/own_artifacts_routes.py`` -- ``artifacts``;
+#:   ``apps/app_owned_skills_routes.py`` -- ``skills``
 #: * ``dashboard/routes/system.py`` -- ``token``
 #: * ``apps/job_routes.py`` -- ``_jobs``
 #: * ``apps/sel_routes.py`` -- ``_sel``
@@ -325,6 +326,7 @@ CORE_APP_ROUTE_SEGMENTS = frozenset(
         "migrate-cleanup",
         "open",
         "owner-ceilings",
+        "skills",
         "token",
         "uninstall",
         "update",
@@ -763,6 +765,14 @@ class AppManifest:
         # UI overlay validation
         errors.extend(self.ui.frame_source_errors())
         errors.extend(self.permissions.list_errors())
+        if self.permissions.skills == "own" and any(
+            Path(str(p)).name == "user" for p in self.skills
+        ):
+            # ``<skills>/<app>/user/`` is the namespace the app's own skills live in
+            # (``apps/app_owned_skills.py``); a packaged skill linked there would hide it.
+            errors.append(
+                'a packaged skill may not be named "user" when permissions.skills is "own"'
+            )
         seen_overlay_ids: set[str] = set()
         for overlay in self.ui.overlays:
             if not overlay.id:

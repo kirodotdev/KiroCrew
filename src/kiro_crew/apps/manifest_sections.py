@@ -903,6 +903,14 @@ class Permissions:
     harnessRequirements: list[str] = field(default_factory=list)  # noqa: N815
     #: ``harnessRequirements`` present but not a list of strings. Not serialized.
     bad_harness_requirements: bool = False
+    #: ``"own"``: may create, update, turn off and delete skills in its own namespace
+    #: ``<skills>/<app>/user/`` through ``/api/apps/{name}/skills``
+    #: (``apps/app_owned_skills.py``); each new or changed body waits for the owner's
+    #: approval in the pending-skill queue. ``""`` grants nothing. Shown at the trust
+    #: prompt and held on an update that adds it.
+    skills: str = ""
+    #: ``skills`` present but neither ``"own"`` nor empty. Not serialized.
+    bad_skills: bool = False
     # WS cross-app visibility opt-in: app names (or ["*"]) allowed to use
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
@@ -984,6 +992,8 @@ class Permissions:
             d["hostData"] = list(self.hostData)
         if self.harnessRequirements:
             d["harnessRequirements"] = list(self.harnessRequirements)
+        if self.skills:
+            d["skills"] = self.skills
         if self.exposeToApps:
             d["exposeToApps"] = self.exposeToApps
         return d
@@ -1076,6 +1086,10 @@ class Permissions:
             bad_host_data=not host_ok,
             harnessRequirements=list(raw_reqs) if reqs_ok else [],  # noqa: N815
             bad_harness_requirements=not reqs_ok,
+            # Only the literal "own" grants; any other present value grants nothing
+            # and is refused at validation.
+            skills="own" if data.get("skills") == "own" else "",
+            bad_skills=data.get("skills") not in (None, "", "own"),
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
         )
 

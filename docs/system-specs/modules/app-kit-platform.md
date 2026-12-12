@@ -2138,6 +2138,117 @@ Writer: `apps/bridges_skills.py::_register_skills`, `_deregister_skills`,
 clear, `skill_live_loaders.py` (each `SkillsLoader` tracks itself there). Shim:
 `platform_compat.symlink_or_junction` / `is_link_or_junction` / `unlink_link_or_junction`.
 
+### 5.3 An app writes skills of its own, held for the owner (seam level 93)
+
+An app whose manifest declares `permissions.skills: "own"` may create, update, turn
+off and delete text-only skills in one namespace of its own,
+`<skills>/<app>/user/<slug>`, through app-token routes; nothing it writes reaches an
+agent until the owner approves it. The packaged skills of 5.2 are untouched: they
+stay the manifest's, linked by `bridges_skills`, and a packaged skill named `user` is
+refused at validation for an app declaring this permission (it would be linked over
+the namespace). Whatever the manifest says, `_register_skills` never replaces a real
+`<app>/user/` directory with a packaged `user` skill: an update that drops the
+permission (a narrowing, so no consent) and ships one is skipped and logged, never
+allowed to delete what the owner approved.
+
+**The permission.** `Permissions.skills` (`apps/manifest_sections.py`) is `"own"` only
+for the literal string `"own"`; any other present value grants nothing and sets
+`bad_skills`, which `permission_list_errors` refuses (`permissions.skills must be
+"own" when present`). It is shown at the trust prompt (`TrustAppModal`,
+`trust-skills-own`; `official_catalog` discloses it before install), named in
+`format_permissions_summary`, and `update_consent.widened_permissions` and
+`builtin_adoption_checks` hold an update that turns it on. The grant is read on every
+call (`app_owned_skills.grant_refusal`): the live manifest declares it, then
+`host_exec_grants.host_exec_granted` (the owner's enable), failing closed.
+
+**The routes** (`apps/app_owned_skills_routes.py`), in the app's own namespace
+(`token_auth_app_scope._app_owns_path`, so no `permissions.api` entry; `skills` is in
+`CORE_APP_ROUTE_SEGMENTS` and its frontend mirror):
+
+| Method | Path | Body | Answer |
+|---|---|---|---|
+| `GET` | `/api/apps/{name}/skills` | | `{skills: [entry]}` |
+| `POST` | `/api/apps/{name}/skills` | `{slug, content}` | `201` entry |
+| `PUT` | `/api/apps/{name}/skills/{slug}` | `{content, base_hash}` | entry |
+| `POST` | `/api/apps/{name}/skills/{slug}/enabled` | `{enabled}` | entry |
+| `DELETE` | `/api/apps/{name}/skills/{slug}` | | `{deleted: true, slug}` |
+
+An entry is `{slug, name, description, triggers, status, live, enabled, hash,
+liveHash, updatedAt}`: `status` is `pending` (a candidate waits), `dismissed` (the
+owner dismissed the last candidate; cleared by the app's next write) or `live`;
+`hash` is the sha256 of the head body (the candidate when one waits, else the live
+body) and is the `base_hash` the next `PUT` must send; `liveHash` is the approved
+body's, or `null`; `updatedAt` is when the candidate was written, else when the owner
+dismissed it, else when the live body last changed on disk. One caller is admitted: an app token whose verified claim
+(`artifacts_parts.route_plumbing.creating_app`) is exactly `{name}`. The owner's
+dashboard and the internal secret get `404`. Another app's token is first refused
+`403 app_permission_not_declared` by the `permissions.api` scope gate
+(`token_auth_app_scope`), which runs before any route; one that declared the path gets the
+handler's `404`. The app is then
+refused `403 skills_permission_required` without the grant. Refusals carry
+`{code, error}`: `invalid_slug`, `invalid_json`, `content_required`,
+`content_not_encodable`, `base_hash_required`, `enabled_required` (400);
+`app_skill_not_found` (404); `app_skill_exists`, `hash_mismatch`,
+`app_skill_not_live`, `namespace_unavailable`, `app_skill_has_nested` (the owner keeps
+skills of their own inside the folder; nothing is removed) (409); `content_too_large` (413);
+`frontmatter_required`, `unsupported_frontmatter_key`, `skill_name_mismatch`,
+`description_required`, `content_not_markdown`, `skill_content_has_credentials` (422); `app_skill_limit`
+(429). Every decision writes one SEL row, operation `apps.skills.<list|create|update|
+set_enabled|delete>`, caller `app:<name>`, the slug only when it is one (a create's
+from its body). The request body is read to its end, bounded at three times the content
+cap plus 4 KiB (ASCII-escaped JSON spells a 4-byte character in 12 bytes).
+
+**What an app may write.** A slug matches `[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?`; a
+`SKILL.md` of at most 100,000 UTF-8 bytes, starting with frontmatter that carries
+`name` (equal to the slug), `description` and optionally `triggers`, nothing else (an
+`always` key would put it in every turn), and a Markdown body (one the loader would
+skip as HTML is `content_not_markdown`). No scripts and no other file. Text a
+credential redaction (`SkillsLoader._redact_text`) would change is refused, so the
+bytes the owner reviews, the bytes promoted and the hash the app holds are one. An app
+holds at most 100 skills with a live or pending body.
+
+**Layout and approval.** Under `<skills>/<app>/user/`: `<slug>/SKILL.md` is the live
+body; `.disabled/<slug>.md` the approved body while the app has turned it off;
+`.pending/<slug>.md` and `.json` the candidate and its record; `.dismissed/<slug>.json`
+the dismissed candidate's hash. Discovery skips dot directories, so only live, turned-on
+bodies are in the catalog. A create or a changed body is staged; until approval an
+update leaves the approved body live, and an update back to it drops the candidate.
+Turning off needs no approval (it only removes context). The candidates join the owner's
+queue (`dashboard/handlers/prompts_skill_pending.py`): `GET /api/skills/-/pending` adds
+each installed app's rows, `slug` `app~<app>~<slug>` (`~` is in no auto-skill slug or
+app name), `source: "app"`, `app`, `kind` `new` or `update`; the detail adds the
+redacted body and, for an update, the live body and a unified diff; approve and dismiss
+dispatch on the id under `_SKILL_WRITE_LOCK`, approve compares `content_sha256` with the
+candidate (409 `pending_skill_changed`) and re-checks the content contract (refusal
+`invalid_candidate` for a candidate that reached the folder another way), and neither
+runs the auto-skill lifecycle bound. The staged notice names the app ("Written by the
+app <app>"), the kind and the redacted description. A candidate folder of a name with no install record is not listed. The Skills tab
+badges such a row "From <app>".
+
+**No link is followed.** The skills root is writable from the sandbox, so `<app>`,
+`user` and each state folder must be real directories (`namespace_unavailable`
+otherwise); state files are read with `O_NOFOLLOW | O_NONBLOCK` and `fstat` and written
+through a pinned parent where the platform can pin; live bodies go through the
+loader's own pinned `create_skill` / `update_skill` / `delete_skill`.
+
+**Loading and lifecycle.** A live skill's catalog key is `<app>/user/<slug>`, so an
+app agent's `skill://…/skills/<app>/*/SKILL.md` mapping covers it (fnmatch's `*`
+crosses `/`), and `_hidden_by_app` withholds it while the app is disabled, as its
+packaged skills. `_deregister_skills` keeps `user/` (a real directory). An uninstall,
+once committed, moves `<app>/user/` to `<skills>/.app-skill-backups/<app>-<UTC stamp>/`
+(`manager_uninstall._back_up_own_skills`), best-effort and logged with one SEL row. Only
+a folder the store wrote moves (it holds a `.pending`, `.disabled` or `.dismissed`
+folder, since every app write stages a candidate first); a person's own skill at that
+path stays.
+
+Not in this level: an owner's per-app "trust" that auto-approves, and a
+`skills.changed` event to the app (the app reads `GET` instead).
+
+Writers: `apps/app_owned_skills.py`, `apps/app_owned_skills_routes.py`,
+`dashboard/handlers/prompts_skill_pending.py`, `apps/manager_uninstall.py`,
+`apps/bridges_skills.py`, `dashboard/server_runtime/skill_learning.py`. Pinned by
+`test/test_app_owned_skills.py`.
+
 ## 6. App window entries: discovery, nested routes
 
 An app may ship standalone HTML windows (a separate Vite bundle loaded by a shell
@@ -9414,7 +9525,9 @@ grant (§60).
 level 92 adds the backend SDK's `check_mcp_tool_arguments`, the gateway's own check of an
 MCP tool call's arguments with no coercion first, and the audit writer's
 `record_tool_invocation`, the tool row for a call to an app's own MCP server, written only
-under the name the gateway gave the app (§40).
+under the name the gateway gave the app (§40);
+level 93 adds `permissions.skills: "own"` and the routes under `/api/apps/{name}/skills`,
+an app's own text-only skills, each new or changed body held for the owner's approval (§5.3).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75 and 89, and levels 48, 62, 68, 69, 77, 81 and 87 have one name each, levels 70, 71 and 82 one keyword each and level 92 one name and one audit writer method, so an app that needs one

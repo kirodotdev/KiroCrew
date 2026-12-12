@@ -101,6 +101,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   webhookSource?: boolean
   /** The app declares `permissions.mcpInventory`: it sees your MCP server and tool names and may probe one you turned on. */
   mcpInventory?: boolean
+  /** The app declares `permissions.skills: "own"`: it writes skills of its own that wait for your approval. */
+  skills?: string
   /** The app declares `permissions.sandboxedChildren`: it runs long-lived sandboxed programs of its own. */
   sandboxedChildren?: boolean
   /** The `permissions.githubCli` commands: the `gh` commands the gateway runs for it with your gh login. */
@@ -1141,6 +1143,18 @@ export default function TrustAppModal({
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.mcp_inventory_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: skills the app writes for the person, each held for approval. */}
+          {app.skills === 'own' && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-skills-own">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Wrench size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.skills_own_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.skills_own_desc')}
               </p>
             </div>
           )}

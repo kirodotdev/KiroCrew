@@ -97,6 +97,7 @@ _NOT_PERMISSIONS = (
     "bad_aws_cli",
     "bad_host_data",
     "bad_harness_requirements",
+    "bad_skills",
 )
 #: ``permissions.memory`` from narrowest to widest.
 _MEMORY_RANK = {"": 0, "app-scoped": 1, "shared": 2}
@@ -169,6 +170,9 @@ def widened_permissions(old: Any, new: Any) -> list[str]:
         old_rank = _MEMORY_RANK.get(old_memory) if isinstance(old_memory, str) else None
         if new_rank is None or old_rank is None or new_rank > old_rank:
             widened.append("memory")
+    # ``skills`` has one granting value, ``"own"``; anything else grants nothing.
+    if _get(new, "skills") == "own" and (old is None or _get(old, "skills") != "own"):
+        widened.append("skills")
     return widened
 
 

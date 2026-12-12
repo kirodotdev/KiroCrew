@@ -126,6 +126,8 @@ interface AppPermissions {
   webhookSource?: boolean
   /** `permissions.mcpInventory`: the person's MCP server and tool names, and a probe. */
   mcpInventory?: boolean
+  /** `permissions.skills`: `"own"` when it writes skills of its own, each held for approval. */
+  skills?: string
   /** `permissions.slack`: its own messages in the Slack channels the owner set up. */
   slack?: boolean
   /** `permissions.pods`: a pinned pod's API, and its sign-in link for the owner. */
