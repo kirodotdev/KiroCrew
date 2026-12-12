@@ -1,0 +1,633 @@
+---
+title: Learn my writing style, an opt-in and owner-only profile that makes a Bot's drafts for its owner sound like the owner
+status: draft
+author: jingchaodev, with Kiro Crew
+created: 2026-12-11
+last-audited: 2026-12-11
+audited-at: 6bb3124e41
+doc-pr:
+implementation-prs: []
+tracking-issues: []
+supersedes: []
+superseded-by: []
+---
+
+# RFC: Learn My Writing Style
+
+**Status:** `draft`. Nothing is built. Acceptance is requested from a
+maintainer. The status moves to `accepted` when one records it in section 12
+with the date. Every claim about the code was read at main `6bb3124e41`. This
+document lands before any code because the change reads a person's own sent
+messages into a stored profile, adds a record format on users' machines and a
+new use of a Gmail grant, and the First Principles lane reads that decision from
+the base branch. No issue was filed for it. The nearest open work is
+[#45301](https://github.com/kirodotdev/KiroCrew/issues/45301) (Memory Sources,
+`tier:T4`, parked) and its draft design,
+[#45376](https://github.com/kirodotdev/KiroCrew/pull/45376). Section 6 says how
+this differs.
+
+## 1. Summary
+
+Each Bot gets a **Learn my writing style** switch in the Bot editor. It is off
+by default, and only the machine owner turns it on. When the owner presses
+**Learn now**, the gateway reads only messages the owner sent, from the sources
+the owner picked:
+
+- the owner's rows in up to 3 tracked Slack channels, by the owner-only rule
+  that `read_slack_history` already applies;
+- the owner's sent mail, through the read-only Gmail connection, when Kiro Crew
+  holds that connection's sign-in.
+
+A model turn with no tools turns those messages into a short profile of how the
+owner writes: at most 2,000 characters, with at most 3 examples of 40 to 280
+characters each. The owner reads the proposal in the Bot editor, then saves,
+edits or discards it. Nothing is used until the owner saves it.
+
+When the Bot drafts text the owner will send under their own name, it passes the
+draft to a new tool, `restyle_as_owner`. The gateway rewrites the draft with the
+saved profile, in another turn with no tools, and returns only the rewritten
+text. The profile is never placed in a Bot's conversation, transcript, change
+card or memory, and the gateway refuses an answer that copies its text. The
+tool answers only in the Bot's own dashboard chat with its owner, in a turn the
+owner sent, while no channel is linked to the chat, on a Crew one person uses. If the draft card that
+[RFC #39060](https://github.com/kirodotdev/KiroCrew/pull/39060) proposes is
+accepted, the card also gets a **Rewrite in my style** button that runs the same
+rewrite.
+
+## 2. Motivation
+
+### 2.1 What main does today
+
+| Part | What it does | Why it does not cover this |
+|---|---|---|
+| A Bot's Soul (`read_member_soul` in `members_parts/prompt_layers.py`; the Bot editor's Soul section, `CrewSoulCard.tsx`) | Who the Bot is and how it talks, in the owner's words, at most 4,000 characters (`MEMBER_SOUL_MAX_CHARS`). With **This Soul sets how it talks** on, the Bot's turns leave out the reply style from Settings ([decision of 2026-12-06](../decisions/2026-12-06-a-bots-own-soul-sets-how-it-talks-over-the-reply-style.md)) | It is the Bot's own voice, not the owner's. `build_member_section` (`context_assembly/member.py`) adds it outside the desk layers, so the Bot's delegates and ordinary chats on its store carry it too |
+| `read_slack_history` (`mcp_tools/messaging.py`; route `api_slack_history` in `dashboard/messaging_api/slack_workspace.py`) | Reads up to 100 recent messages of a tracked channel or one of its threads per call, through `fetch_history` on the gateway's own Slack client (`slack/client.py`: "The newest *limit* messages no bot posted"). A row has text only when `is_allowed_user` admits its sender, and `is_allowed_user` is `is_owner` | It reads only channels the owner tracked, never another person's DMs: "The gateway uses no user token" (`slack-manifest.yaml`) |
+| The Gmail connection (`connections/registry.json`, slug `gmail`) | Requests `gmail.readonly` only. Its server offers `search_threads`, `get_thread` and `get_message` ([Gmail MCP reference](https://developers.google.com/workspace/gmail/api/reference/mcp)) | By default the agent harness holds the grant, and Kiro Crew never does ([connections](../system-specs/modules/connections.md)). With the `crew_oauth` Feature Preview on and a chat backend whose sessions reach Crew's sign-in through a bridge, Kiro Crew holds it in its vault (`owns` and `holds_grant` in `connections/crew_oauth.py`). Today only the proxy that serves a bridged session's approved calls uses it (`crew_oauth_proxy.py`) |
+| A Bot's desk (`_desk_withheld` in `context_assembly/member_gates.py`) | The Bot's own dashboard chat, where its desk layers ride | `!bot` joins a Slack thread to that chat (`slack/bot_chat.py`): each Slack message runs there with `_directive_channel_origin=True`, and the chat's replies are mirrored into the thread. Text placed in that conversation can therefore reach a channel |
+| Background turns (`background_turn` in `llm_helpers_parts/background_turns.py`) | A turn on the background agent, `kirocrew-lite`, whose spec is checked to declare no tools before it reads text Kiro Crew did not write (`_lite_spec_unconfirmed`), on a backend that mounts what the spec names. A backend outside `ACP_BACKENDS_HONOR_ZERO_TOOL_BAN` (`agent_sdk/backends_mcp.py`), such as Codex, can still use tools from its own configuration. Consolidation runs on the stateless key `CONSOLIDATE_KEY` with `fresh_conversation`, so each job starts on an empty conversation. An in-place swap keeps a persistent provider's record of the retired conversation, so a member pass deletes that record itself (`_fresh_member_conversation`). `cleanup_session` (`providers/acp_lifecycle.py`) deletes a record by id for Kiro CLI, KAS, Claude Code, Codex and OpenCode, and reports no outcome | Nothing asks it about how the owner writes |
+| A Bot's manual anchors (`memory/preferences.md` and `memory/projects.md` in its store) and memory recall (`memory_recall`) | Owner-edited text in the Bot's essentials, and facts on request | Both reach every turn on the Bot's store, and sandboxed code can read the store (`memory_stores` is in `_CREW_READONLY_LEAVES`, `sandbox_leaves.py`) |
+
+A search of `src/kiro_crew`, `website/src` and `docs` for `writing style`,
+`writing_style`, `in my voice` and `style profile` finds nothing that records
+how the owner writes.
+
+### 2.2 The problem
+
+When an owner asks a Bot for a draft, such as a reply to a customer or a note to
+a team, the draft reads like the Bot. The owner rewrites it before sending.
+Owners who care write their style into the Bot by hand today, in its Soul, its
+permanent rules or a skill, and each place has a cost. A Soul with its voice
+switch on makes the Bot itself talk like the owner. The rules and the Soul ride
+the Bot's delegates and ordinary chats too. A hand-written note also goes
+stale, and nothing refreshes it from what the owner sent since.
+
+The owner's sent messages are the best source of how they write, but they are
+private. Reading them needs the owner's choice, a place to keep the result that
+only the owner can read, and a rule that keeps the result out of every other
+person's chat. A conversation is the wrong place for that result: whatever a
+conversation holds, a later turn in it can repeat, a Bot's own chat can be
+joined from Slack, and a chat transcript is a file sandboxed code can read.
+
+## 3. Goals
+
+- Each Bot has its own switch, off by default. Only the machine owner turns it
+  on, in the Bot editor.
+- Learning runs only when the owner presses Learn now. It reads only messages
+  the owner sent, only from the sources the owner picked. Its proposal waits,
+  unused, until the owner saves or discards it.
+- The profile is short: one text of at most 2,000 characters and at most 3
+  examples of 40 to 280 characters. No other text from the messages is kept.
+- The owner reads, edits and deletes the profile in the Bot editor.
+- The gateway never places the profile in a Bot's conversation, transcript,
+  change card or memory. A Bot gets only a rewritten draft, only in its own
+  dashboard chat with its owner, in a turn the owner sent, while no channel is
+  linked to the chat, on a Crew one person uses.
+- Sampled text and the profile reach only turns that hold no tools, framed as
+  data, on a conversation that ends with the turn, on a harness whose record of
+  it Kiro Crew deletes.
+
+## 4. Non-goals
+
+- Any code in this PR. The phases in section 7 start only if this is accepted.
+- Reading on a schedule or unattended: from a cron job, a Heartbeat wake, a
+  worker or a Bot's own turn.
+- Reading anyone else's messages, or the owner's Slack DMs (section 11,
+  question 4).
+- Gmail when Kiro Crew does not hold its sign-in (section 11, question 1).
+- Background harnesses other than Kiro CLI, KAS, Claude Code and OpenCode
+  (section 11, question 10).
+- Learning facts about the owner's work into memory. That is Memory Sources
+  (section 6).
+- Changing how a Bot talks to its owner. Its Soul and the reply style decide
+  that, as the 2026-12-06 decision records, and this RFC leaves that decision as
+  it is.
+- Sending. The rewrite returns text. It sends nothing and changes no approval.
+  RFC #39060 proposes the card before a send.
+- Shared Crews, channel turns (Slack, Discord and the others), and app or API
+  turns.
+- Learning from the owner's edits on a draft card, and one profile shared by
+  several Bots (section 11, questions 2 and 5).
+- Training or tuning a model on the owner's messages, or keeping embeddings of
+  them.
+
+## 5. Design
+
+```mermaid
+sequenceDiagram
+    participant O as Owner
+    participant G as Gateway
+    participant M as Turn with no tools
+    participant B as Bot, in its own chat
+    O->>G: Learn now (Bot editor)
+    G->>G: read the owner's Slack rows and sent mail, cut quotes
+    G->>M: samples, framed as data
+    M-->>G: proposed profile and examples
+    G->>O: the proposal in the editor
+    O->>G: Save
+    O->>B: "Draft a reply to Sam" (a turn the owner sends)
+    B->>G: restyle_as_owner(draft)
+    G->>M: saved profile and the draft, framed as data
+    M-->>G: the draft in the owner's style
+    G-->>B: the rewritten text only, after the echo check
+    B-->>O: the draft
+```
+
+### 5.1 The switch and the record
+
+One new record per Bot, `member-records/member-writing-style/<slug>.json`,
+beside the Soul's `member-soul/<slug>.json`. Every value below is synthetic:
+
+```json
+{
+  "member": "release-helper",
+  "member_id": "release-helper",
+  "slug": "release-helper",
+  "enabled": true,
+  "sources": {"slack_channels": ["C0123ABC456"], "gmail": true},
+  "profile": "Short, friendly emails. Opens with \"Hi <first name>,\" and puts the ask in the first sentence. ...",
+  "examples": ["Hi <name>, can we move the review to Thursday? The draft needs one more pass."],
+  "learned": {"at": "2026-12-11T19:00:00Z", "slack_messages": 42, "gmail_messages": 18},
+  "pending": null
+}
+```
+
+- `member-records` is in `_CREW_HIDDEN_LEAVES` (`sandbox_leaves.py`), so no
+  sandboxed process can read or write it. No agent can turn a switch on, pick a
+  source, start learning, read a profile or write one. The new kind joins
+  `RECORD_KINDS` (`member_records.py`), whose test pins the list.
+- It is read by name, as the Soul is (`read_member_soul`): a record whose
+  `member_id` and `member` both differ from the Bot reads as none. A file that
+  cannot be read or parsed is logged and reads as none.
+- Caps: `profile` at most 2,000 characters, at most 3 `examples` of 40 to 280
+  characters each, and at most 3 `sources.slack_channels`. A value outside a cap
+  is refused with 400, never cut. An example of at least 40 characters is one
+  the echo check of 5.5 can always see.
+- `pending` holds a proposal until the owner saves or discards it (5.3). Only a
+  saved profile is used. `learned` holds the time and the two counts of the
+  last run. No message id, sender, subject or other text is stored.
+
+The owner routes are `GET`, `PUT` and `DELETE /api/members/{slug}/writing-style`.
+They refuse an app token as the Soul's routes do (`members_soul.py`), the request
+names the exact Bot, and a slug two Bots share is refused. They admit only the
+machine owner, `is_host_owner_dashboard_request`
+(`dashboard/handlers/source_providers.py`), which is stricter than the Soul
+routes: those take `require_owner_dashboard_request`, which also admits a Shared
+Crew teammate (`is_owner_dashboard_request`). `PUT` replaces the record and
+`DELETE` removes it. Each write is a SEL row with the Bot's slug and the counts,
+never the text.
+
+### 5.2 The Writing style section
+
+The Bot editor gets a **Writing style** section after the Soul section, with its
+own Save, as the Soul section has:
+
+- **Learn my writing style**: a switch, off by default. Its help says in one
+  sentence what Learn now reads, and that nothing is read until the owner
+  presses it.
+- **Sources**: each tracked Slack channel as a checkbox, all off at first and at
+  most 3 on, and **Gmail sent mail**, which can be turned on only while Kiro
+  Crew owns the Gmail sign-in. Otherwise the row says that Gmail needs the
+  Crew-owned sign-in, and links its Feature Previews row.
+- **Profile**: the saved text and examples, editable, with their limits shown.
+  An owner may also write a profile by hand with every source off.
+- **Learn now**: starts one run (5.3). The section then shows the proposal, its
+  examples as ticked rows and the two counts, with **Save** and **Discard**.
+  The owner may edit the text before Save.
+- **Delete**: removes the record (switch, sources, profile, examples and any
+  proposal) after one confirm.
+
+The section is shown only to the machine owner. On a Shared Crew it says that
+writing style works only on a Crew one person uses, and the switch cannot be
+turned on (5.4).
+
+### 5.3 Learning
+
+`POST /api/members/{slug}/writing-style/learn` starts a run. It is gated as the
+`PUT` is, and it also refuses when the switch is off, the Crew is shared (5.4,
+condition 4), memory writes are off (`memory_writes_off_key`, or
+`capabilities.memory_writes` denies them), no source is on, or a run for that
+Bot is already going. A learned profile is learned data, so the switches that
+stop every automatic memory write stop it too. The owner's own edit is a
+person's write and stays allowed, as a Soul save does.
+
+A run has four steps, all in the gateway:
+
+1. **Slack.** For each channel the owner picked, the gateway reads the newest
+   100 messages no bot posted with its own Slack client (`fetch_history`), after
+   the checks `api_slack_history` makes: the channel is tracked, the channels
+   policy admits it, and its workspace is allowed. It keeps only the rows whose
+   sender `is_allowed_user` admits, which is the owner, and drops a row under 20
+   characters or one that opens with a mention of the Kiro Crew bot. Slack's
+   escapes (`&gt;`, `&lt;`, `&amp;`) are decoded before step 3, so a quoted line
+   is seen as one.
+2. **Gmail**, only while Kiro Crew owns the Gmail sign-in and holds its grant
+   (`owns("gmail")` and `holds_grant("gmail")`). The gateway calls the Gmail
+   server with `access_token("gmail")`: `search_threads` with the query
+   `in:sent newer_than:180d` and `view` `THREAD_VIEW_METADATA_ONLY`, which
+   returns message ids, senders and labels with no subject or snippet, then
+   `get_message` with `messageFormat` `PLAIN_TEXT` on at most 20 messages
+   labeled `SENT`. Only the `plaintextBody` field reaches step 3; the subject
+   and the recipients do not. Each call is audited as the proxy audits its
+   calls: the tool name and the outcome, never the arguments.
+3. **Cleaning, in code.** One fixed table of reply markers, each with a test
+   fixture, cuts other people's words out of a sample before any model sees it:
+   a line that starts with `>`; everything from the first reply header on,
+   where a header is an "On ... wrote:" line in English or in a language of the
+   dashboard's own catalogs, `-----Original Message-----`, a `From:` line
+   followed within 3 lines by a `Sent:` or `Date:` line, a line of 20 or more
+   underscores, or a forwarding header; and everything after a `-- ` signature
+   line. A sample left under 20 characters is dropped. Every sample then passes
+   `redact_via_context` (`platform/context.py`), and a sample that trips
+   `security.contains_injection()` is dropped.
+4. **Extraction.** One `background_turn` on the background agent, which mounts
+   no tools, on a new stateless key added to `_STATELESS_KEYS`
+   (`session_parts/policy.py`) beside `CONSOLIDATE_KEY`, with
+   `fresh_conversation`. It runs only while the background backend is Kiro
+   CLI, KAS, Claude Code or OpenCode: each is in
+   `ACP_BACKENDS_HONOR_ZERO_TOOL_BAN`, and each keeps a record Kiro Crew deletes
+   by id (`cleanup_session`). On any other backend the route refuses the run with
+   `writing_style_backend`. The samples go in framed as data, with fence markers
+   neutralized. The turn returns a profile and at most 3 examples, each a line
+   the owner wrote, with names, numbers and links replaced by placeholders. The
+   gateway checks the caps, refuses a profile or an example that trips
+   `security.contains_injection()`, redacts both, and stores them as `pending`
+   with the two counts.
+
+The gateway enforces the caps itself: at most 3 channels of 100 messages and 20
+emails per run. The samples live in the gateway's memory, and in the one
+background conversation, for the length of the run. When the turn ends, the
+gateway retires that conversation and deletes its native record by id itself,
+as `_fresh_member_conversation` does, because an in-place swap keeps a
+persistent provider's record. On KAS the delete is scheduled in the engine's
+record-retirement sweep (`kas_record_retirement`). `_fresh_member_conversation`
+answers False when it cannot empty the conversation. The gateway then refuses
+every run and rewrite on the key with `writing_style_unavailable`, and each
+later call tries the fresh conversation again before it runs, so no turn runs
+on an old conversation. No Bot chat row, change card or memory item is written
+from the samples.
+
+**Save** moves `pending` into the saved profile, without the examples the owner
+unticked. **Discard** deletes `pending`. The next Learn now replaces it.
+
+### 5.4 Who may use the profile
+
+A rewrite (5.5) runs only when all of these hold at the time of the call:
+
+1. The Bot's switch is on and a profile is saved.
+2. The caller is the Bot in its own chat. The route refuses any other caller
+   with `not_a_crewmate`, as `api_member_self_propose`
+   (`dashboard/handlers/member_self.py`) refuses one today.
+3. The turn is one the owner sent in the dashboard. The route's operation joins
+   `_USER_TURN_OPERATIONS`, so `_resolve_agent_caller`
+   (`dashboard/handlers/guide.py`) refuses a turn that came from a messaging
+   channel, a `!bot` thread included, and refuses a turn the person did not
+   send with `not_user_turn`: a wake, a cron or app message, a `session_send`, a
+   sub-agent result, or a turn that some other text was steered into. Unlike
+   `api_member_self_propose`, the route does not pass `own_goal`, so the Bot's
+   own wakes get no exception.
+4. The Crew is one person's. `crew_is_shared` (`shared_crew/memory_changes.py`)
+   answers false when it cannot read the mode, because it only decides a
+   notice. This check uses a variant that lets the read error through, and an
+   error refuses the call.
+5. No other person wrote in the session: `others_wrote`
+   (`shared_crew/attribution.py`), which reads the authors the server stamped,
+   answers false.
+6. No channel is linked to the chat, so nothing it answers is mirrored
+   anywhere: `sessions.get_mirror_link(effective_session_key(slot))` answers
+   none. That is the channel-neutral check `bot_chat_target` makes
+   (`slack/bot_chat.py`), and it covers a Slack thread or a Discord
+   conversation joined with `!bot` and a mirror to any other channel. It holds
+   at the time of the call: a link made later can seed the new thread with
+   recent turns, the rewritten draft among them.
+7. The turn is not temporary (`blocks_reads`), as a temporary turn already
+   withholds the briefing layer.
+
+On a Shared Crew a teammate can open a Bot's chat (`api_member_thread` in
+`dashboard/handlers/members_thread.py` admits one through `_teammate_admitted`),
+and Shared Crew has no per-session write rules. Condition 4 is why the profile
+stays off there.
+
+### 5.5 Drafting under the owner's name
+
+`restyle_as_owner` is a new tool on `kirocrew-mate`. It takes the draft (`text`,
+at most 10,000 characters) and what it is (`kind`: `email`, `slack` or
+`other`), and posts them to a new route,
+`POST /api/member/self/writing-style/restyle`, which checks 5.4 first. These
+refusals carry no profile text:
+
+| Code | When |
+|---|---|
+| `writing_style_off` | the switch is off, or no profile is saved |
+| `writing_style_shared` | the Crew is shared, the mode cannot be read, or another person wrote in the session |
+| `writing_style_linked` | a channel is linked to the chat |
+| `writing_style_backend` | the background backend is not Kiro CLI, KAS, Claude Code or OpenCode (5.3) |
+| `writing_style_unavailable` | the key's last fresh conversation could not be started (5.3) |
+| `writing_style_private_turn` | a temporary turn |
+| `writing_style_unsafe` | the draft trips `security.contains_injection()` |
+| `writing_style_echo` | the answer repeats the profile or an example (below) |
+| the route's existing codes | conditions 2 and 3 |
+
+The rewrite is one `background_turn` on the background agent, which mounts no
+tools, on the same stateless key with `fresh_conversation`, on the same four
+backends. As after a run, the gateway deletes the retired conversation's
+native record by id when the turn ends. The profile and the
+examples go in as data, and so does the draft. The turn is asked to rewrite the
+draft in the owner's style, to keep every fact, name, number, link and
+recipient in it, to add none, and to return only the message.
+
+Before the answer goes back, the gateway folds case and spaces in the answer,
+the draft, the profile and each example, and refuses an answer that holds any
+run of 40 characters from the profile or an example that the draft did not
+already hold. Every example has at least 40 characters, so a full copy of one
+that the draft did not hold is caught. The check stops a copy, not a paraphrase: a turn told to
+disguise the text can still carry the gist of the owner's reviewed lines into
+the owner's own chat. It can also refuse a correct rewrite that reuses a stock
+phrase of 40 or more characters from an example. On any refusal the Bot keeps
+its own draft.
+
+The tool then returns only the rewritten text. The Bot's transcript holds the
+draft and the answer, and the echo check keeps the profile's own text out of
+both. While the switch is on and a profile is saved, the Bot's desk carries one
+line that names the tool and says to use it only for text the owner sends under
+their own name. The line holds no profile text. The Bot's own words around the
+draft keep its Soul and the reply style.
+
+The draft leaves Kiro Crew as it does today: the owner copies it, or the Bot
+calls a send tool the owner connected. The Gmail connection cannot send, or even
+save a draft, under its read-only grant (the entry's `gotcha_copy`).
+
+### 5.6 The draft card
+
+RFC [#39060](https://github.com/kirodotdev/KiroCrew/pull/39060) proposes a draft
+card before a listed send tool runs: the text is editable, with Send and Cancel.
+The two fit without changing each other. A draft the Bot rewrote reaches the
+card in the owner's style, and the card is where the owner reads and fixes it
+before it goes. Nothing here changes who may press Send, the Send token or any
+refusal.
+
+If #39060 is accepted, Phase 3 adds **Rewrite in my style** under the card's
+text box while the switch is on and a profile is saved. It runs the rewrite of
+5.5 on the box's text through a route only the machine owner may call, with the
+same checks on the answer, and puts the answer in the box for the owner to
+edit. No agent takes part, so the card offers it even when the Bot did not call
+the tool. An edit the owner makes on the card is not learned (section 11,
+question 5).
+
+### 5.7 Delete, Bot delete and export
+
+- **Delete** in the section removes the record. Switching off keeps the
+  profile, unused, until the owner deletes it or turns the switch on again.
+- **Deleting a Bot** removes its record. A Bot's rules and goals records stay
+  after a delete today ("The goal record itself stays, like the rules file
+  beside it", `_remove_goal_check_ins` in
+  `dashboard/agent_admin/crew_removal.py`), but this record holds text from the
+  owner's private messages, so it does not outlive the Bot. As with the goal
+  check-ins, a slug another live Bot still uses keeps its record
+  (`_member_slug_is_claimed`).
+- **A `.crewmate` export** never reads the record, as it never reads memory
+  (`crewmate_bundle_export.py`: "Nothing private leaves").
+
+## 6. How this differs from Memory Sources
+
+Issue [#45301](https://github.com/kirodotdev/KiroCrew/issues/45301) asks for
+memory to learn from the owner's Slack DMs and sent email on a schedule. Its
+draft design, [#45376](https://github.com/kirodotdev/KiroCrew/pull/45376),
+reads connector windows into the consolidation extractor. The two may read some
+of the same mail, for different ends:
+
+| | Memory Sources (#45301, #45376) | This RFC |
+|---|---|---|
+| What it learns | facts, lessons and episodes about the owner's work | how the owner writes, as one short profile |
+| Whose words it reads | every conversation the owner is part of, other people's words included | only messages the owner sent, with quoted replies cut out |
+| When it reads | on a schedule, from the gateway | only when the owner presses Learn now, from the gateway |
+| Where the result lives | the memory store, as items with their source | one record per Bot that only the gateway reads, beside its Soul |
+| Where it is used | memory recall and injection, in any turn | only to rewrite a draft the Bot hands over in its own chat with its owner |
+| Consent | a record per source, confirmed after a dry run | a switch per Bot, and the owner's Save after each run |
+
+Neither depends on the other, and they can land in either order. A style
+profile is not kept as memory, because recall returns memory in any turn and
+would carry the owner's words into the chats this RFC keeps them out of. If
+Memory Sources lands, a later revision may read sent mail through a source's
+dry-run contract.
+
+## 7. Migration plan
+
+Each phase is one pull request and can be dropped on its own. Each updates the
+specs it touches in the same pull request: `context-management.md` (the desk
+line), `memory-skills-hooks.md`, `connections.md` (the new use of the Gmail
+grant) and the user guide `crew-members.md`.
+
+**Phase 1: the record, the section and the rewrite.** The `member-writing-style`
+kind, its owner routes, the Writing style section without Learn now, the
+stateless background key, the `restyle_as_owner` tool, its route and its turn,
+the desk line, the Bot delete step and the export exclusion. The new key joins
+each place that names `CONSOLIDATE_KEY` or `_consolidate` by value: the reset
+after a spec repair (`repair_lite_spec`), `platform/governance_profiles.py`,
+`sel.py` and `messaging/link.py`. A hand-written profile works with every
+source off. Exit criteria:
+
+- A Bot with no record reads as off, and the tool answers `writing_style_off`.
+- The owner routes refuse an app token as the Soul routes do, a Shared Crew
+  teammate who passes `is_owner_dashboard_request`, and a value outside a cap
+  with 400.
+- With a profile saved, the tool returns a rewritten draft in a dashboard turn
+  the owner sent in the Bot's own chat.
+- It runs no rewrite, each with its code, from a wake, a cron job's run, a
+  `session_send`, a sub-agent result, a turn from a `!bot` Slack thread, a
+  dashboard turn in a chat linked to a Slack thread and in one mirrored to
+  another channel, a worker, a delegate, a temporary turn, a Shared Crew, a
+  mode read that raises inside the check, a session where `others_wrote` is
+  true, and a background backend other than Kiro CLI, KAS, Claude Code and
+  OpenCode, Codex and Goose included.
+- A draft that trips `security.contains_injection()` is refused before the
+  turn, and an answer that repeats 40 characters of the profile or of an
+  example that the draft did not hold is refused.
+- No built prompt of the Bot holds profile or example text, in any of those
+  turns (asserted on the built prompts).
+- After a rewrite on Kiro CLI, KAS (once its sweep has run), Claude Code and
+  OpenCode, the retired conversation's native record is gone, and the next turn
+  on the key starts with no profile or draft text. When the fresh conversation
+  cannot be started, the next call answers `writing_style_unavailable`.
+- Deleting the Bot removes the record, and a new Bot of the same name reads
+  none. The `.crewmate` export plan of a Bot with a profile holds none of its
+  text.
+
+**Phase 2: learning.** Learn now, its route, the Slack and Gmail reads, the
+cleaning table, the extraction turn and the proposal in the section. Exit
+criteria:
+
+- The route refuses each case in 5.3 and starts nothing.
+- With a fixture channel that holds the owner's rows and another person's, the
+  other person's text never reaches the extraction prompt (asserted on the
+  prompt).
+- Gmail is read only while `owns("gmail")` and `holds_grant("gmail")` both
+  hold. With one fixture per row of the cleaning table, Gmail's and Outlook's
+  reply headers and a non-English one included, no quoted text reaches the
+  prompt (asserted on the prompt).
+- The extraction turn's agent mounts no tools (asserted on its spec), the run
+  is refused on any backend other than the four the rewrite criterion names,
+  and after a run on each of those four the retired conversation's native
+  record is gone.
+- Save stores the ticked examples only, Discard removes the proposal, and the
+  record holds no sample text.
+- On a real machine, with a test Slack channel tracked and a test Gmail account
+  that holds synthetic sent mail, the proposal shows a profile and examples
+  taken only from the owner's own lines.
+
+**Phase 3: the draft card button.** Blocked on the acceptance of #39060 and its
+Phase 1. Exit criteria: with a profile saved, the card shows **Rewrite in my
+style** and puts the rewritten text in the box; with none, the card shows
+nothing new.
+
+## 8. Backward compatibility
+
+Additive. While the switch is off, as it is on every Bot until its owner turns
+it on, no prompt line, route answer, record or setting changes. Each Bot's
+`kirocrew-mate` tool list gains `restyle_as_owner`, which answers
+`writing_style_off` until then. The one new desk line appears only while a
+Bot's switch is on and a profile is saved. The record is a new file format on
+users' machines, which is one reason this goes RFC-first. Taking the feature
+out later means deleting `member-records/member-writing-style/`, which no other
+code reads.
+
+## 9. Security considerations
+
+### 9.1 One class: a copy of the owner's private text
+
+The security findings of the design review were all one class: a copy of the
+owner's private text (a sample, the profile or an example) reaching a reader
+other than the owner. These are its sites, each with its control or its stated residual:
+
+| Site | Control | Residual |
+|---|---|---|
+| The record, `member-records/member-writing-style/` | Hidden from every sandboxed process, behind routes only the machine owner may call (5.1) | None |
+| A change card's parameters in `change_cards.json`, which agents can read | No card carries the text: the proposal waits in the record and shows in the editor (5.3) | None |
+| The Bot's conversation and chat transcript | The gateway places no sample or profile there, and the Bot gets only the rewritten draft (5.5) | What the rewrite's answer carries, next row |
+| The rewrite's answer | The draft is screened first, and an answer that copies 40 characters of the profile or an example the draft did not hold is refused (5.5) | A paraphrase can carry the gist into the owner's own chat. A correct rewrite that reuses a stock phrase is refused too |
+| The background conversation | A stateless key of its own and a fresh conversation for each turn, and the gateway deletes the retired record by id; a conversation that cannot be emptied refuses further turns (5.3) | The record exists where the harness keeps its sessions for the length of the turn, and on KAS until its sweep runs. `cleanup_session` reports no outcome, so a delete that fails leaves the record to the harness's own cleanup |
+| An in-place swap on a persistent provider, such as Claude Code | The same delete by id, as `_fresh_member_conversation` does | None beyond the row above |
+| A harness whose record Kiro Crew does not delete by id, or one that runs tools whatever the spec says (Goose, DeepSeek, Pi, Strands, Codex) | Both turns run only on Kiro CLI, KAS, Claude Code and OpenCode (5.3) | None; section 11, question 10 |
+| A channel mirror of the Bot's chat: `!bot` on Slack or Discord, or a mirror to another channel | No rewrite while `get_mirror_link` names a link (5.4, condition 6) | A link made later can seed the thread with recent turns, the rewritten draft among them |
+| A wake, a cron turn, a channel turn or a steered turn in the Bot's chat | No rewrite outside a dashboard turn the owner sent (5.4, condition 3) | None |
+| A Shared Crew teammate | Off on a Shared Crew, with the mode read fail-closed, and in a session another person wrote in (5.4, conditions 4 and 5) | None |
+| Other people's words quoted in sent mail | The cleaning table cuts them in code before any model sees the text (5.3) | A header form the table does not know lets quoted text through. The owner sees each example before Save |
+| Text an HTML-only body hid | Only `plaintextBody` is read, and the injection screen and a turn with no tools hold (5.3) | `PLAIN_TEXT` can turn hidden HTML text into plain text |
+| The model provider | None beyond the provider's own terms | The samples and the profile go to it in background turns, as consolidation sends chat transcripts today |
+| A `.crewmate` export, a Bot delete | The export never reads the record, and a Bot delete removes it (5.7) | None |
+
+A new site of this class is narrowed out of the first phases, as the row for
+other harnesses is, rather than met with a new mechanism.
+
+### 9.2 Consent, input and audit
+
+- **Consent.** The switch, the sources, the profile and any proposal live in a
+  record no sandboxed process can read or write, behind routes only the machine
+  owner may call. Learning starts only from the owner's press. No agent tool,
+  change card kind or CLI command can start a run or write a profile.
+- **Untrusted input.** Samples reach only a turn that mounts no tools, framed as
+  data, so a planted instruction can at most shape the proposal, which the owner
+  reads before Save. A sample, a profile or an example that trips
+  `security.contains_injection()` is dropped or refused. The rewrite turn mounts
+  no tools either, its draft is screened first, and its answer passes the echo
+  check.
+- **The Gmail grant.** With the `crew_oauth` Feature Preview on, the gateway
+  uses the owner's Gmail grant for this read only after the owner's press,
+  under `gmail.readonly`, and audits each call. Without it, Gmail is not
+  offered.
+- **What stays.** The record keeps one text of at most 2,000 characters, at
+  most 3 examples, any proposal, a time and two counts.
+- **Audit.** Each run, save, edit, delete and rewrite is a SEL row with the
+  Bot's slug, the outcome and the counts, never the text.
+
+## 10. Alternatives considered
+
+- **A profile block at the Bot's desk.** A desk conversation can be joined from
+  Slack with `!bot`, and a copy in a conversation's history outlives a
+  switch-off, a Delete or the Crew becoming shared. The rewrite keeps the
+  profile out of every conversation instead.
+- **A tool that returns the profile to the Bot.** It has the same history
+  problem.
+- **Learning in the Bot's own chat**, with the Bot reading through its own
+  tools. Each tool result lands in the chat's transcript, which sandboxed code
+  can read; a card's parameters land in `change_cards.json`, which is visible to
+  the agent too (`dashboard/change_cards.py`); and planted text in a quoted
+  reply would reach a turn that holds all the Bot's tools.
+- **The extraction and the rewrite on the shared `_bg` key.** There
+  `fresh_conversation` applies only on a backend that swaps conversations in
+  place, so samples could stay in a conversation that later jobs reuse.
+- **A Memory Sources output kind.** Memory Sources reads other people's words
+  by design, runs unattended, and writes items that recall returns in any turn.
+- **A third manual anchor in the Bot's memory store**
+  (`memory/writing-style.md`), or a `pref.*` fact. Both reach every turn on the
+  Bot's store.
+- **The Soul.** It is the Bot's own voice. With its switch on the Bot itself
+  would talk like the owner, and the Soul rides delegates and ordinary chats.
+- **The owner's own Slack connection** (slug `slack` in
+  `connections/registry.json`, whose user scopes reach DMs). It returns other
+  people's messages. Section 11, question 4.
+- **Learning on a schedule.** An unattended read of private mail needs a
+  consent model of its own, as #45376 designs.
+
+## 11. Open questions
+
+Each names the default this document takes if a maintainer does not rule
+otherwise.
+
+1. **Gmail without the Crew-owned sign-in.** By default the harness holds the
+   Gmail grant, and the gateway cannot call the server. Options: wait for the
+   Crew-owned sign-in to leave preview; a background turn on a service agent
+   that mounts only `search_threads` and `get_message`, if a probe shows such an
+   agent can use the owner's grant; or a read in the Bot's own chat, with the
+   costs section 10 names. Default: Gmail is offered only while Kiro Crew owns
+   the sign-in.
+2. **One profile per Bot or per owner.** One per Bot lets a Bot that writes
+   email keep an email profile. One per owner saves learning twice. Default: per
+   Bot.
+3. **Shared Crews.** Default: off on a Shared Crew, until Shared Crew has
+   per-session write rules.
+4. **Slack DMs.** They are reachable only through the owner's own Slack
+   connection, whose results carry other people's messages. Default: not in
+   this design.
+5. **Learning from draft-card edits.** An edit the owner makes on a #39060 card
+   shows what the profile missed. Default: not learned. The owner refreshes the
+   profile with Learn now.
+6. **A Feature Preview.** Default: none, because each Bot's switch is off by
+   default.
+7. **A governance scope**, such as `capabilities.writing_style`. Default: none.
+   Each read keeps its own gates, and `capabilities.memory_writes` stops a run.
+8. **Rewrites outside the owner's dashboard turns**, such as a Slack DM the
+   owner sends the Bot, or a Heartbeat wake that prepares a draft for the owner
+   to read later. Default: refused (5.4).
+9. **Examples in the rewrite.** They help the rewrite match the owner's voice,
+   and the echo check keeps their text out of its answer. Leaving them out of
+   the rewrite would remove even a paraphrase of them. Default: they go in.
+10. **Other background harnesses.** Goose, DeepSeek, Pi and Strands honor a spec
+    with no tools, but Kiro Crew does not delete their retired records by id
+    today, and Codex runs tools from its own configuration. Default: both turns
+    are refused on them (`writing_style_backend`) until each has a delete by id
+    and honors the ban.
+
+## 12. Acceptance
+
+Not accepted. A maintainer records acceptance here, with the date and a link to
+the comment, and the status moves to `accepted`.
