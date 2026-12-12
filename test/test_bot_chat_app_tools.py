@@ -272,6 +272,28 @@ def test_array_host_projection_carries_it_for_the_conductor_only(world, monkeypa
     assert tools._MOUNTED == {}
 
 
+def test_the_mimocode_mirror_hands_a_bot_chat_its_app_servers(world, monkeypatch):
+    """mimocode is in ``ACP_BACKENDS_MATE_WORKER_KIT``, so the allocation owes its Bot
+    chat no "harness without app tools" notice; its mirror must then pass
+    ``bot_app_tools_carried`` so the array it hands the session carries the app server.
+    Drop that argument from ``mimocode_projection`` and the server is missing."""
+    from kiro_crew.acp import session_mcp
+    from kiro_crew.acp_backends import ACP_BACKEND_MIMOCODE, ACP_BACKENDS_MATE_WORKER_KIT
+    from kiro_crew.providers.mirrors.mimocode import MimoCodeMirror
+
+    assert ACP_BACKEND_MIMOCODE in ACP_BACKENDS_MATE_WORKER_KIT
+    monkeypatch.setattr(
+        session_mcp, "_session_spec_and_snapshot_for", lambda agent, wd, **_kw: (dict(BASE), None)
+    )
+
+    def names(agent: str) -> set:
+        params = MimoCodeMirror().session_projection(agent, session_key=KEY).params
+        return {e.get("name") for e in params["mcpServers"]}
+
+    assert f"{APP}:team" in names("kirocrew-mate-conductor")
+    assert f"{APP}:team" not in names("kiro_default")
+
+
 def test_the_manifest_declares_the_tools_scope():
     from kiro_crew.apps.manifest_sections import Permissions
 
