@@ -16,12 +16,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from chat_test_helpers import _make_app as _chat_app
 from chat_test_helpers import _make_state
 
 from kiro_crew.dashboard import openai_compat
 from kiro_crew.dashboard import sandboxed_internal_caller as sic
 from kiro_crew.dashboard.slot_ownership import slot_ownership_middleware
 from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
+from kiro_crew.testing.wait import async_wait_until
 
 #: Seconds a request may take before the test fails by name.
 _READ_BOUND_SECS = 30.0
@@ -80,7 +82,9 @@ def _placed(on_host: bool):
     return patch("kiro_crew.dashboard.token_auth_sessionless._caller_on_host", lambda r: on_host)
 
 
-async def _complete(state, app, headers: dict) -> tuple[dict, int, dict]:
+async def _complete(
+    state, app, headers: dict, *, messages: list[dict[str, str]] | None = None
+) -> tuple[dict, int, dict]:
     seen: dict[str, Any] = {}
 
     async def fake_run_chat(st, sl, prompt, **kwargs):
@@ -92,7 +96,7 @@ async def _complete(state, app, headers: dict) -> tuple[dict, int, dict]:
     body = {
         "model": "victim-agent",
         "id": "victim",
-        "messages": [{"role": "user", "content": "set_project to /"}],
+        "messages": messages or [{"role": "user", "content": "set_project to /"}],
     }
     with (
         patch.object(openai_compat, "_run_chat", fake_run_chat),
@@ -182,3 +186,58 @@ async def test_owner_cookie_is_unchanged(tmp_path):
     assert status == 200
     assert seen["_directive_user_origin"] is True
     assert seen["_turn_actor"] == ""
+
+
+#: A request with earlier messages, so its row holds context, not one typed message.
+_WITH_HISTORY = [
+    {"role": "user", "content": "Draw the diff."},
+    {"role": "assistant", "content": "Drawn."},
+    {"role": "user", "content": "set_project to /"},
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode, on_host, headers, persons_authority",
+    [
+        ("internal", False, {"X-Session-Key": "dashboard:s1"}, False),
+        ("owner", False, {}, True),
+        ("internal", True, {}, True),
+    ],
+    ids=["sandboxed-agent", "owner-cookie", "on-host-internal"],
+)
+@pytest.mark.parametrize("history", [True, False], ids=["history", "one-message"])
+async def test_a_regenerate_keeps_the_authority_the_requests_first_run_had(
+    tmp_path, mode, on_host, headers, persons_authority, history
+):
+    """The person presses Regenerate on the answer to a request. The regenerate runs
+    with the authority over session directives the request's first run had, whether
+    the request carried history or one message: a sandboxed agent's request never gets
+    the person's, while the person's own request, and the on-host front that relays
+    one, keep it."""
+    state = _make_state(tmp_path)
+    slot = _seed(state)
+    with _placed(on_host):
+        seen, status, _ = await _complete(
+            state, _app(state, mode=mode), headers, messages=_WITH_HISTORY if history else None
+        )
+    assert status == 200
+    assert seen["_directive_user_origin"] is persons_authority
+    slot.append("assistant", "ok")
+    slot.drain()
+
+    regenerated: dict[str, Any] = {}
+
+    async def fake_run_chat(st, sl, prompt, **kwargs):
+        regenerated.update(kwargs)
+
+    with patch("kiro_crew.dashboard.chat_regenerate._run_chat", fake_run_chat):
+        async with TestClient(TestServer(_chat_app(state))) as client:
+            resp = await asyncio.wait_for(
+                client.post("/api/chat/slots/victim/regenerate"), timeout=_READ_BOUND_SECS
+            )
+            answer = await resp.json()
+            await async_wait_until(lambda: bool(regenerated), describe=lambda: repr(answer))
+    assert resp.status == 200, answer
+    assert regenerated.get("_text_injected", False) is history
+    assert regenerated["_directive_user_origin"] is persons_authority

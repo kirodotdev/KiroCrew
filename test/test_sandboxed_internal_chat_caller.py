@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from chat_test_helpers import _make_app as _chat_app
 from chat_test_helpers import _make_state
 
 from kiro_crew.dashboard import sandboxed_internal_caller as sic
@@ -179,6 +180,109 @@ async def test_owner_cookie_send_is_untouched(tmp_path):
     with patch("kiro_crew.dashboard.token_auth_sessionless._caller_on_host", probe):
         seen, _ = await _send(state, _app(state, mode="owner"), {})
     assert seen["_directive_user_origin"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode, headers, persons_authority",
+    [("internal", {"X-Session-Key": "dashboard:other"}, False), ("owner", {}, True)],
+    ids=["sandboxed-agent", "owner-cookie"],
+)
+async def test_a_regenerate_keeps_the_authority_the_sends_first_run_had(
+    tmp_path, mode, headers, persons_authority
+):
+    """The person presses Regenerate on the answer to a send. A sandboxed agent's send
+    ran with no authority over session directives, and its regenerate gets none of the
+    person's; the person's own send keeps theirs."""
+    state = _make_state(tmp_path)
+    slot = _seed(state)
+    with _placed(False):
+        seen, _ = await _send(state, _app(state, mode=mode), headers)
+    assert seen["_directive_user_origin"] is persons_authority
+    await async_wait_until(
+        lambda: slot.task is None or slot.task.done(), describe=lambda: "turn still running"
+    )
+    slot.append("assistant", "ok")
+    slot.drain()
+
+    regenerated: dict[str, Any] = {}
+
+    async def fake_run_chat(st, sl, prompt, **kwargs):
+        regenerated.update(kwargs)
+
+    with patch("kiro_crew.dashboard.chat_regenerate._run_chat", fake_run_chat):
+        async with TestClient(TestServer(_chat_app(state))) as client:
+            resp = await asyncio.wait_for(
+                client.post("/api/chat/slots/s1/regenerate"), timeout=_READ_BOUND_SECS
+            )
+            answer = await resp.json()
+            await async_wait_until(lambda: bool(regenerated), describe=lambda: repr(answer))
+    assert resp.status == 200, answer
+    assert regenerated["_directive_user_origin"] is persons_authority
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edited", [False, True], ids=["as-queued", "person-edited"])
+async def test_a_regenerate_of_a_queued_agent_send_keeps_its_drained_runs_authority(
+    tmp_path, monkeypatch, edited
+):
+    """A sandboxed agent's send queued on a busy slot drains with no authority over
+    session directives, and so does a regenerate of its answer. When the person edits
+    that queued card, the words are theirs: it drains with their authority, which the
+    regenerate keeps, though the row still names the agent."""
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat_api.prompt_queue import api_chat_slot_queue_edit
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    state.broadcast_ws = MagicMock()
+    state.subagents = None
+    slot = _seed(state)
+    slot.task = asyncio.get_running_loop().create_future()
+    with _placed(False):
+        _, (status, body) = await _send(
+            state, _app(state, mode="internal"), {"X-Session-Key": "dashboard:other"}, "agent text"
+        )
+    assert (status, body.get("queued")) == (200, True), body
+    if edited:
+        app = _chat_app(state)
+        app.router.add_patch("/api/chat/slots/{slot}/queue/{queue_id}", api_chat_slot_queue_edit)
+        async with TestClient(TestServer(app)) as client:
+            resp = await asyncio.wait_for(
+                client.patch(
+                    f"/api/chat/slots/s1/queue/{body['queue_id']}",
+                    json={"content": "the person's own words"},
+                ),
+                timeout=_READ_BOUND_SECS,
+            )
+            assert resp.status == 200, await resp.text()
+    slot.task.cancel()
+    slot.task = None
+    drained = MagicMock(return_value=MagicMock())
+    with (
+        patch.object(chat_runner, "spawn_guarded_turn", return_value=MagicMock()),
+        patch.object(chat_runner, "_run_chat", drained),
+    ):
+        assert await chat_runner._start_next_queued_turn(state, slot) is True
+    slot.task = None
+    assert drained.call_args.kwargs["_directive_user_origin"] is edited
+    slot.append("assistant", "ok")
+    slot.drain()
+
+    regenerated: dict[str, Any] = {}
+
+    async def fake_run_chat(st, sl, prompt, **kwargs):
+        regenerated.update(kwargs)
+
+    with patch("kiro_crew.dashboard.chat_regenerate._run_chat", fake_run_chat):
+        async with TestClient(TestServer(_chat_app(state))) as client:
+            resp = await asyncio.wait_for(
+                client.post("/api/chat/slots/s1/regenerate"), timeout=_READ_BOUND_SECS
+            )
+            answer = await resp.json()
+            await async_wait_until(lambda: bool(regenerated), describe=lambda: repr(answer))
+    assert resp.status == 200, answer
+    assert regenerated["_directive_user_origin"] is edited
 
 
 @pytest.mark.asyncio
