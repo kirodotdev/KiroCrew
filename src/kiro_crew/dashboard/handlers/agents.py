@@ -258,6 +258,7 @@ from kiro_crew.dashboard.agent_admin.default_agent import (  # noqa: F401
     _BackgroundOnlyTemplate,
     _default_template_ineligible_reason,
     _installed_template_alias,
+    _InternalTemplate,
     _is_app_registered,
     _set_default_template,
     _spec_lock_or_unlocked_read,
