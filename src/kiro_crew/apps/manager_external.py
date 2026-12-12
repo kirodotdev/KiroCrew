@@ -406,54 +406,61 @@ def register_external_app(
         meta_path = dest / INSTALLED_META_FILENAME
         prior_meta_text = meta_path.read_text(encoding="utf-8") if meta_path.is_file() else None
         manifest_text = json.dumps(manifest_data, indent=2) + "\n" if manifest_data else ""
-        try:
-            if manifest_data:
-                # Narrowing first: the new set is a subset of the old one, so
-                # it is safe beside either manifest.
-                _write_approved_grants(name, approved_grants)
-            if manifest_data and (widened_session_approval or widened_grants):
-                # Disable (or hold back) first when adding a grant so the new
-                # manifest is never live beside metadata that authorizes it.
-                _write_installed(name, meta)
-                atomic_write(manifest_path, manifest_text)
-            else:
-                # Remove the grant durably before clearing pending consent.
-                if manifest_data:
-                    atomic_write(manifest_path, manifest_text)
-                _write_installed(name, meta)
-        except (OSError, ValueError) as exc:
-            rollback_errors: list[str] = []
-            try:
-                # The set first, exactly as it was before this registration.
-                if manifest_data:
-                    _restore_approved_grants(name, prior_grants_text)
-                # A widening write that turned the app off recorded a disable; the
-                # rollback puts the record back, so it puts that mark back too.
-                protected_app_state.set_owner_disabled(name, prior_owner_disabled)
-                if prior_meta_text is not None:
-                    atomic_write(meta_path, prior_meta_text)
-                else:
-                    _write_installed(name, existing)
-            except OSError as rollback_exc:
-                rollback_errors.append(f"metadata rollback failed: {rollback_exc}")
-            try:
-                if manifest_data:
-                    if prior_manifest_text is None:
-                        manifest_path.unlink(missing_ok=True)
-                    else:
-                        atomic_write(manifest_path, prior_manifest_text)
-            except OSError as rollback_exc:
-                rollback_errors.append(f"manifest rollback failed: {rollback_exc}")
-            detail = f"failed to persist external registration: {exc}"
-            if rollback_errors:
-                detail += f" ({'; '.join(rollback_errors)})"
-            return AppResult(ok=False, name=name, error=detail)
-        finally:
-            # A refresh asked for by the first write may read the record before the
-            # manifest (or its rollback) lands; ask once more now both are final.
-            from kiro_crew.apps.hidden_sessions import request_hiding_refresh
+        # Deferred: keeps the Crew API grant code off the facade's import path.
+        from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
 
-            request_hiding_refresh()
+        # The writes below can roll back, so the App's Crew API grant is changed only
+        # once they have all landed.
+        with crew_api_grant.held_until_commit(name):
+            try:
+                if manifest_data:
+                    # Narrowing first: the new set is a subset of the old one, so
+                    # it is safe beside either manifest.
+                    _write_approved_grants(name, approved_grants)
+                if manifest_data and (widened_session_approval or widened_grants):
+                    # Disable (or hold back) first when adding a grant so the new
+                    # manifest is never live beside metadata that authorizes it.
+                    _write_installed(name, meta)
+                    atomic_write(manifest_path, manifest_text)
+                else:
+                    # Remove the grant durably before clearing pending consent.
+                    if manifest_data:
+                        atomic_write(manifest_path, manifest_text)
+                    _write_installed(name, meta)
+            except (OSError, ValueError) as exc:
+                rollback_errors: list[str] = []
+                try:
+                    # The set first, exactly as it was before this registration.
+                    if manifest_data:
+                        _restore_approved_grants(name, prior_grants_text)
+                    # A widening write that turned the app off recorded a disable; the
+                    # rollback puts the record back, so it puts that mark back too.
+                    protected_app_state.set_owner_disabled(name, prior_owner_disabled)
+                    if prior_meta_text is not None:
+                        atomic_write(meta_path, prior_meta_text)
+                    else:
+                        _write_installed(name, existing)
+                except OSError as rollback_exc:
+                    rollback_errors.append(f"metadata rollback failed: {rollback_exc}")
+                try:
+                    if manifest_data:
+                        if prior_manifest_text is None:
+                            manifest_path.unlink(missing_ok=True)
+                        else:
+                            atomic_write(manifest_path, prior_manifest_text)
+                except OSError as rollback_exc:
+                    rollback_errors.append(f"manifest rollback failed: {rollback_exc}")
+                detail = f"failed to persist external registration: {exc}"
+                if rollback_errors:
+                    detail += f" ({'; '.join(rollback_errors)})"
+                return AppResult(ok=False, name=name, error=detail)
+            finally:
+                # A refresh asked for by the first write may read the record before the
+                # manifest (or its rollback) lands; ask once more now both are final.
+                from kiro_crew.apps.hidden_sessions import request_hiding_refresh
+
+                request_hiding_refresh()
+        crew_api_grant.after_record_write(name, meta.enabled)
     else:
         # New registration. Ticked Bots that an earlier install under this name left
         # behind go first; if they cannot be removed, nothing is registered.

@@ -1992,6 +1992,14 @@
       "guidable": true
     },
     {
+      "id": "developer.let-installed-apps-chat-with-your-bots",
+      "label": "Let installed Apps chat with your Bots",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.let-installed-apps-chat-with-your-bots",
+      "hint": "Apps can use only the Bots you tick on each App's page. Turn this switch off to stop every App's access at once.",
+      "guidable": true
+    },
+    {
       "id": "developer.mark-out-of-date-dashboard-fields",
       "label": "Mark out-of-date Dashboard fields",
       "tab": "developer",

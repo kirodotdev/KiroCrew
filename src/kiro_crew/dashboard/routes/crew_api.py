@@ -140,6 +140,9 @@ def register(app: web.Application) -> None:
     app.router.add_post("/v1/responses", api_responses)
     # One store for the four response routes: the records and the running turns.
     app[STORE_KEY] = ResponseStore()
+    # Background app updates stop ended grants through the same live-turn store.
+    if (state := app.get("state")) is not None:
+        state._crew_api_response_store = app[STORE_KEY]
     app.router.add_get("/v1/responses/{response_id}", api_response_read)
     app.router.add_get("/v1/responses/{response_id}/input_items", api_response_input_items)
     app.router.add_post("/v1/responses/{response_id}/cancel", api_response_cancel)
