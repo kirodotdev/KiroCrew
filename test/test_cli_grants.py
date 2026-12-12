@@ -973,13 +973,13 @@ def test_an_audit_log_that_cannot_be_written_does_not_change_the_refusal(
 # -- the command line -----------------------------------------------------------------
 
 
-def test_the_command_has_the_four_verbs_of_this_slice_and_no_other(capsys) -> None:
+def test_the_command_has_its_eight_verbs_and_no_other(capsys) -> None:
     with pytest.raises(SystemExit):
         _parse("--help")
     listed = capsys.readouterr().out
-    for verb in ("requests", "show", "approve", "deny"):
+    for verb in ("requests", "show", "approve", "deny", "list", "pause", "resume", "revoke"):
         assert verb in listed
-    for verb in ("list", "pause", "resume", "revoke"):
+    for verb in ("update", "narrow", "decisions", "delete"):
         with pytest.raises(SystemExit) as stopped:
             _parse(verb, "grt_x")
         assert stopped.value.code == 2
