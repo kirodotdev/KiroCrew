@@ -43,8 +43,9 @@ _GH_AUDIT_CALLER = "core:app-registry"
 _GH_PROBE_TIMEOUT = 20
 
 # GitHub's own name rules: an account is 1-39 alphanumerics or single inner
-# hyphens; a repository is 1-100 of letters, digits, ``.``, ``_`` and ``-``.
-_GH_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\Z")
+# hyphens, and an Enterprise Managed User adds one ``_<shortcode>`` suffix
+# (``jdoe_acme``); a repository is 1-100 of letters, digits, ``.``, ``_`` and ``-``.
+_GH_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:_[A-Za-z0-9]{1,20})?\Z")
 _GH_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}\Z")
 _GH_URL_PATH_RE = re.compile(r"/([^/]+)/([^/]+)/?")
 
