@@ -1636,7 +1636,7 @@ class TestDispositionViolationsBlockTheVerdict:
         assert proc.returncode == 0, proc.stderr
         assert outputs["status_state"] == "failure"
         assert outputs["label"] == "readiness: action required"
-        assert outputs["description"] == "1 blocking readiness item(s)"
+        assert outputs["description"] == "1 blocking readiness item(s): disposition rule"
         assert "disposition rule:" in _lane_log(proc)
 
     def test_every_violation_is_counted_separately(self, runner: Runner):
@@ -1646,7 +1646,8 @@ class TestDispositionViolationsBlockTheVerdict:
         )
         assert proc.returncode == 0, proc.stderr
         assert outputs["status_state"] == "failure"
-        assert outputs["description"] == "2 blocking readiness item(s)"
+        # Both are counted; the name they share is given once.
+        assert outputs["description"] == "2 blocking readiness item(s): disposition rule"
 
     def test_a_clean_evaluation_leaves_the_verdict_green(self, runner: Runner):
         # The ordinary case: the gate ran, found nothing, and must contribute
@@ -1677,7 +1678,7 @@ class TestDispositionViolationsBlockTheVerdict:
         )
         assert proc.returncode == 0, proc.stderr
         assert outputs["status_state"] == "failure"
-        assert outputs["description"] == "1 blocking readiness item(s)"
+        assert outputs["description"] == "1 blocking readiness item(s): disposition rule"
 
 
 def _review(login: str, state: str, commit_id: str) -> dict:
@@ -1701,8 +1702,31 @@ class TestAChangesRequestedReviewOnThisHeadBlocks:
         assert proc.returncode == 0, proc.stderr
         assert outputs["status_state"] == "failure"
         assert outputs["label"] == "readiness: action required"
-        assert outputs["description"] == "1 blocking readiness item(s)"
+        # The status line names the hold; the advice after the colon stays
+        # in the run summary.
+        assert outputs["description"] == (
+            "1 blocking readiness item(s): changes requested by @alice on this head"
+        )
         assert "changes requested by @alice on this head" in _lane_log(proc)
+
+    def test_a_long_list_of_blockers_is_capped_inside_the_status_limit(self, runner: Runner):
+        """The commit-status description is cut at 140 characters, so the
+        names stop when their budget is spent and the rest are counted."""
+        sha = runner.env["SHA"]
+        self._reviews(
+            runner,
+            [
+                _review("alice", "CHANGES_REQUESTED", sha),
+                _review("bob", "CHANGES_REQUESTED", sha),
+                _review("carol", "CHANGES_REQUESTED", sha),
+            ],
+        )
+        proc, outputs = runner.evaluate()
+        assert proc.returncode == 0, proc.stderr
+        assert outputs["description"] == (
+            "3 blocking readiness item(s): changes requested by @alice on this head (+2 more)"
+        )
+        assert len(outputs["description"]) <= 140
 
     def test_a_commit_pushed_after_the_review_clears_it(self, runner: Runner):
         self._reviews(runner, [_review("alice", "CHANGES_REQUESTED", _OLD_HEAD)])
