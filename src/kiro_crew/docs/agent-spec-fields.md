@@ -207,8 +207,14 @@ Four cases, and the difference between them is the whole answer:
   `translated`, `no-channel`, `withheld`); and `AgentConfigMirror.rulings` is
   abstract, so a new backend cannot inherit silence.
 - **`pi` has no mirror, so its spec fields have no field-by-field ruling.**
-  Its broker stubs reach the session, but the spec's own `mcpServers` and per-tool
-  deny set are not projected. `model` still reaches it through
+  Its broker stubs reach the session; the spec's own `mcpServers` reach a
+  crewmate's sessions, and any other session takes only Crew's control plane from
+  them (`_broker_only_spec_mounts`). Its per-tool deny set is not projected, so a
+  spec server with a switched-off tool is withheld whole, and so is a pooled stub
+  in a Bot chat or a crewmate's worker session; pooled stubs on any other pi
+  session are not narrowed (see "Not covered" below). Its card
+  names `autoApprove`, `permissions.defaultMode`, `availableModels` and `hooks` as
+  not sent. `model` still reaches it through
   `session/set_config_option` (`agent_sdk/backends_models.py`,
   `ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION`), and `prompt` arrives as ordinary
   context text. `registry.py` records this as `broker-only`: `MIRRORS` contains

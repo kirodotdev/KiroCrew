@@ -353,9 +353,14 @@ def test_an_unreadable_rulings_read_is_told_apart_from_a_kind_with_no_rulings() 
     for backend, declared in PROJECTIONS.items():
         if declared.kind is ProjectionKind.MIRROR:
             continue
-        # A broker-only harness is handed no spec, so it rules autoApprove and hooks.
+        # A broker-only harness is handed no spec, so it rules what no route carries.
         expected = (
-            {"auto_approve": "withheld", "hooks": "withheld"}
+            {
+                "auto_approve": "withheld",
+                "permission_mode": "withheld",
+                "model_allowlist": "withheld",
+                "hooks": "withheld",
+            }
             if declared.kind is ProjectionKind.BROKER_ONLY
             else {}
         )
@@ -558,15 +563,17 @@ def test_a_kind_with_no_mirror_carries_no_per_concern_ruling() -> None:
     A ``native`` harness reads the spec itself and an ``external`` projection lives
     outside this folder; neither has rulings to read, and inventing a list for them
     would be the card claiming a loss where there is none. A ``broker-only``
-    harness is the one exception, for ``autoApprove`` and ``hooks``: it is handed no
-    spec, so those losses are facts (see the broker-only test below).
+    harness is the one exception, for the fields no route carries to it: it is
+    handed no spec, so those losses are facts (see the broker-only test below).
     """
     for backend, declared in PROJECTIONS.items():
         if declared.kind is ProjectionKind.MIRROR:
             continue
         ability = mcp_mod.ability_for(backend)
         broker_only = declared.kind is ProjectionKind.BROKER_ONLY
-        expected = ("auto_approve", "hooks") if broker_only else ()
+        expected = (
+            ("auto_approve", "permission_mode", "model_allowlist", "hooks") if broker_only else ()
+        )
         assert ability.withheld == expected, backend
         assert ability.no_channel == (), backend
         # A broker-only launch still narrows what it hands over, so it declares a reach.
@@ -703,8 +710,9 @@ def test_a_broker_only_harness_lists_spec_auto_approve_and_hooks_as_not_applied(
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_PI
 
-    assert mcp_mod.ability_for(ACP_BACKEND_PI).withheld == ("auto_approve", "hooks")
-    assert mcp_mod.ability_payload(ACP_BACKEND_PI)["ineffective"] == ["auto_approve", "hooks"]
+    four = ("auto_approve", "permission_mode", "model_allowlist", "hooks")
+    assert mcp_mod.ability_for(ACP_BACKEND_PI).withheld == four
+    assert mcp_mod.ability_payload(ACP_BACKEND_PI)["ineffective"] == list(four)
     for backend, declared in PROJECTIONS.items():
         if declared.kind in (ProjectionKind.NATIVE, ProjectionKind.EXTERNAL):
             assert mcp_mod.ability_payload(backend)["ineffective"] == [], backend

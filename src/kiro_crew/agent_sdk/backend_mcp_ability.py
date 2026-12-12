@@ -283,8 +283,9 @@ def _dispositions(backend: str) -> Mapping[str, str] | None:
 
     Empty for every kind but ``mirror``: a mirror is what performs the projection, so
     it is the only kind that can answer per concern. One exception, a ``broker-only``
-    harness (pi): no mirror hands it the spec, so ``autoApprove`` is ruled
-    ``withheld``, and so is ``hooks`` unless Crew's turn loop fires that field there
+    harness (pi): no mirror hands it the spec, so ``autoApprove``,
+    ``permissions.defaultMode`` and ``availableModels`` are ruled ``withheld``, and so
+    is ``hooks`` unless Crew's turn loop fires that field there
     (:func:`_broker_only_dispositions`).
 
     ``None`` is the third answer and it is not the same as ``{}``: the rulings could
@@ -311,13 +312,16 @@ def _dispositions(backend: str) -> Mapping[str, str] | None:
 def _broker_only_dispositions(backend: str) -> Dict[str, str]:
     """The rulings an unmirrored *backend* still has: a broker-only one's spec losses.
 
-    A ``broker-only`` projection is handed no agent spec, so two spec fields reach
+    A ``broker-only`` projection is handed no agent spec, so these spec fields reach
     the harness by no route, and an empty map would tell the card and the
     session-start notice the opposite:
 
     * ``autoApprove``: no approval value is projected, and pi's gate extension
       (``agent_sdk/gate_extensions/pi``) asks Crew for every call, so a saved
       auto-approval does not take effect -- the same ruling every mirror makes;
+    * ``permissions.defaultMode`` and ``availableModels``: no definition is
+      projected in any shape, so neither reaches the harness -- the same ruling
+      the strands, deepseek and copilot mirrors make;
     * ``hooks``: nothing runs the field unless Crew fires it itself
       (``ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS``).
 
@@ -331,7 +335,11 @@ def _broker_only_dispositions(backend: str) -> Dict[str, str]:
     if declared is None or declared.kind is not ProjectionKind.BROKER_ONLY:
         return {}
     withheld = str(Disposition.WITHHELD.value)
-    ruled = {concern_id(Concern.AUTO_APPROVE): withheld}
+    ruled = {
+        concern_id(Concern.AUTO_APPROVE): withheld,
+        concern_id(Concern.PERMISSION_MODE): withheld,
+        concern_id(Concern.MODEL_ALLOWLIST): withheld,
+    }
     if backend not in ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS:
         ruled[concern_id(Concern.HOOKS)] = withheld
     return ruled
