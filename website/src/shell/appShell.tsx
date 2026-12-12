@@ -11,6 +11,8 @@ import { switchSlot, selectActiveSlotProject, stageToMainComposer, setPendingInp
 import { setNavIntentHandler as setArtifactNavIntentHandler } from '../utils/artifactPopout'
 import { setNavIntentHandler as setAppNavIntentHandler } from '../utils/appPopout'
 import { setNavIntentHandler as setFileNavIntentHandler } from '../utils/filePopout'
+import { bannerClickIntent, setNotificationClickHandler } from '../lib/notificationClick'
+import { safeInternalUrl } from '../components/notifications/notifMeta'
 import { appPopoutRouteOf } from '../utils/appPopoutRoute'
 import type { NavIntent } from '../utils/popoutController'
 import {
@@ -473,7 +475,13 @@ export function useAppShell() {
     const unsetArtifact = setArtifactNavIntentHandler(perform)
     const unsetApp = setAppNavIntentHandler(perform)
     const unsetFile = setFileNavIntentHandler(perform)
-    return () => { unsetArtifact(); unsetApp(); unsetFile() }
+    // A click on an OS notification banner means the same thing: open the session
+    // it is about (or the note's deep link), through the same leave check.
+    const unsetBanner = setNotificationClickHandler((target) => {
+      const intent = bannerClickIntent(target, safeInternalUrl)
+      if (intent) perform(intent)
+    })
+    return () => { unsetArtifact(); unsetApp(); unsetFile(); unsetBanner() }
   }, [isPopout, isEmbed, navigate, dispatch, mayLeaveForNavigation, appStore])
 
   // Publish the router navigator and the current page's leave answer for the

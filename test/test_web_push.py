@@ -512,6 +512,21 @@ def test_web_push_payload_replaces_an_oversized_deep_link():
     assert short["notification"]["navigate"] == "/chat/x"
 
 
+def test_web_push_payload_carries_the_session_slot_for_the_click():
+    """A note about a session sends its slot key, so the worker can open that
+    session on a click. A note with no slot, or a slot over budget, sends none."""
+    from kiro_crew.dashboard.state_parts.dashboard_services import _web_push_payload
+
+    note = {"ts": "t", "title": "Hi", "body": "b"}
+    with_slot = _web_push_payload({**note, "slot": "cron-ce535d7e"})["notification"]
+    assert with_slot["data"]["slot"] == "cron-ce535d7e"
+    assert with_slot["navigate"] == "/"
+    assert "slot" not in _web_push_payload(note)["notification"]["data"]
+    assert "slot" not in _web_push_payload({**note, "slot": ""})["notification"]["data"]
+    assert "slot" not in _web_push_payload({**note, "slot": "s" * 500})["notification"]["data"]
+    assert "slot" not in _web_push_payload({**note, "slot": 7})["notification"]["data"]
+
+
 def test_web_push_payload_worst_case_fits_the_push_limit():
     """Every field at its maximum, in characters that JSON escapes to 6 bytes
     or UTF-8 encodes to 3, still encrypts under the 4096 byte Web Push
@@ -531,6 +546,7 @@ def test_web_push_payload_worst_case_fits_the_push_limit():
                 # Just under the replacement threshold, so it is kept as is.
                 "url": "/" + "%" * 383,
                 "channel": filler * 2000,
+                "slot": "s" * 128,
                 "group_key": filler * 2000,
             }
         )
@@ -570,6 +586,7 @@ def test_web_push_payload_worst_case_keyed_note_fits_the_push_limit():
                 # Just under the replacement threshold, so it is kept as is.
                 "url": "/" + "%" * 383,
                 "channel": filler * 2000,
+                "slot": "s" * 128,
                 "group_key": filler * 2000,
                 "source": "system",
                 "key": note_key,

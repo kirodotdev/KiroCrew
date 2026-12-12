@@ -58,6 +58,7 @@ import { installPageZoomSuppression } from './utils/pageZoom'
 import { installStaleShellHeal } from './lib/staleShellHeal'
 import { installScrollReveal } from './lib/scrollReveal'
 import { installSwConnectedProbe } from './lib/swConnectedProbe'
+import { installSwNotificationClick } from './lib/notificationClick'
 import { captureSafeReload, reloadKeepingSafe } from './lib/safeReload'
 import { failedChunkUrl, runningEntryScript, settleReloadBudget, takeReload, watchChunkLoaded } from './lib/preloadReloadBudget'
 import { captureUrlToken } from './lib/urlToken'
@@ -113,6 +114,8 @@ installScrollReveal()
 // Answer the service worker's push probe from the live connection state, so a
 // push is shown as an OS banner unless this tab is actually receiving notes.
 installSwConnectedProbe(() => store.getState().dashboard.connected)
+// Open the session a clicked OS banner is about (the worker posts it here).
+installSwNotificationClick()
 // A crash-recovery reload must not reopen the chat that crashed it. Read (and
 // strip) `?safe=1` before the router sees the URL. See lib/safeReload.ts.
 captureSafeReload()
