@@ -32,7 +32,9 @@ class _World:
         self.prepare_gate: asyncio.Event | None = None
         rec = self.rec
 
-        async def fake_resume(name: str, reason: str, detail: str, picked: Any = None) -> None:
+        async def fake_resume(
+            name: str, reason: str, detail: str, picked: Any = None, saved: Any = None
+        ) -> None:
             if reason == "stopped":
                 self.told.append(name)
                 return
@@ -48,7 +50,7 @@ class _World:
             rec.due[name] = (now - 10 + i, "restart", "")
 
     def stop(self, name: str) -> bool:
-        return self.rec.stop_waits(self.rec.state._slots[name], False)
+        return self.rec.stop_waits(self.rec.state._slots[name], False) is not None
 
     async def drain(self) -> None:
         await finished(self.rec._run(), "rec._run()")

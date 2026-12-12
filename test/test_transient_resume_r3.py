@@ -339,7 +339,7 @@ def test_a_wait_a_persons_turn_replaced_writes_no_row(monkeypatch, rung, how) ->
     slot._turns_started += 1
     slot.append("assistant", "done, here it is", "msg msg-a")
     if how == "idle_stop":
-        assert wr.stop_held(state, slot) is True
+        assert asyncio.run(wr.stop_held(state, slot)) is True
     else:
         _close(monkeypatch, state, slot, refused=False)
     assert _rows(slot, GIVE_UP) == 0 and not is_turn_interrupted(slot.messages)

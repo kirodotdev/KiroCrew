@@ -202,33 +202,34 @@ def _why_not(rec: Any, name: str, slot: Any, wait: Wait) -> str:
     )
 
 
-def _settle(rec: Any, name: str, slot: Any, wait: Wait, why: str) -> None:
+def _settle(rec: Any, name: str, slot: Any, wait: Wait, why: str) -> asyncio.Task[bool] | None:
     """End a wait that does not dispatch: the give-up row unless a person's turn or a
     Stop already ended it, and the bell when no person acted."""
     from types import SimpleNamespace
 
     from kiro_crew.dashboard import worker_recovery as wr
-    from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
     from kiro_crew.dashboard.chat_runner import _ring_turn_died
 
     if rec.chat_waits.get(name) is wait:
         del rec.chat_waits[name]
     if why == "moved":
-        return
+        return None
     row = _pending_row(slot.messages)  # this wait's row, or a person's turn replaced it
     if row is None or _try_of(row) != wait.tries:
-        return
+        return None
     _row(slot, wait.throttled, True)
     # On disk now, not at the next 5 s flush: a start read from disk must see the wait end.
+    saved = None
     with contextlib.suppress(RuntimeError):  # no loop (a sync caller): the next flush writes it
-        loop = asyncio.get_running_loop()
-        wr._track(rec.state, loop.create_task(save_slot_off_loop(rec.state, slot)))
+        saved = asyncio.get_running_loop().create_task(wr.save_now(rec.state, slot))
+        wr._track(rec.state, saved)
     if why == "unattended":
         bell = SimpleNamespace(
             state=rec.state, slot=slot, session_key=cu.effective_session_key(slot)
         )
         _ring_turn_died(bell, "chat_stopped_error")  # type: ignore[arg-type]
     rec.state.push_slots_update()
+    return saved
 
 
 def resume_body(attempt: int) -> str:
@@ -316,13 +317,14 @@ def close(state: Any, slot: Any) -> None:
         stop(rec, slot)
 
 
-def stop(rec: Any, slot: Any) -> bool:
-    """A Stop on the idle chat drops its pending resume; whether there was one."""
+def stop(rec: Any, slot: Any) -> asyncio.Task[bool] | bool:
+    """A Stop on the idle chat drops its pending resume; whether there was one, or the
+    save of the row that ends it."""
     wait = rec.chat_waits.get(slot.key)
-    if wait is not None:
-        rec.due.pop(slot.key, None)
-        _settle(rec, slot.key, slot, wait, "held")
-    return wait is not None
+    if wait is None:
+        return False
+    rec.due.pop(slot.key, None)
+    return _settle(rec, slot.key, slot, wait, "held") or True
 
 
 async def reschedule_after_start(state: Any, names: list[tuple[str, str]]) -> None:

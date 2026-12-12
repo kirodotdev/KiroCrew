@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import itertools
 import logging
 import math
@@ -77,6 +78,11 @@ RESUME_WAKE_AT_SECS = 20 * 60.0
 
 #: The state attribute holding this gateway's :class:`_Recovery`.
 _ATTR = "_worker_recovery"
+#: A Stop whose save did not land (``stop_held`` answers ``False``): what its answer says.
+STOP_NOT_SAVED = (
+    "The worker is stopped, but the Stop is not saved yet. It is saved again shortly; "
+    "a restart before then resumes the worker."
+)
 #: ``transient_resume.REASON``: an unbound chat's entry on the schedule.
 _CHAT_REASON = "transient"
 #: The ``via`` on a resume's ``dashboard_continue`` audit line.
@@ -310,21 +316,24 @@ class _Recovery:
         logger.info("worker recovery: resume of %s in %.0fs (%s)", name, delay, reason)
         self._ensure_running()
 
-    def stop_waits(self, slot: Any, held: bool) -> bool:
+    def stop_waits(self, slot: Any, held: bool) -> asyncio.Future[bool] | None:
         """A Stop on the idle chat: drop every wait of *slot* (*held*: its held retry was
         dropped) and tell the Stop once, through ``_resume`` with reason ``stopped``.
-        Whether *slot* had a wait."""
+        ``None`` when *slot* had no wait, else whether the row it marks was saved."""
         name = slot.key
         self.holds.pop(name, None)
         if self.due.pop(name, None) is None and name not in self.signed_out and not held:
-            return False
+            return None
         self.signed_out.discard(name)
         self.stop_turns[name] = getattr(slot, "_turns_started", 0)
+        saved: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         task = asyncio.get_running_loop().create_task(
-            self._resume(name, "stopped", _last_error_text(slot))
+            self._resume(name, "stopped", _last_error_text(slot), None, saved)
         )
         _track(self.state, task)
-        return True
+        # Its tell may end before any mark (no dead turn to mark): nothing to save.
+        task.add_done_callback(functools.partial(_answer, saved, True))
+        return saved
 
     def hold(self, name: str, until: float) -> None:
         self.holds[name] = until
@@ -464,7 +473,12 @@ class _Recovery:
 
     @_never_escapes
     async def _resume(
-        self, name: str, reason: str, detail: str, picked: tuple[float, str, str] | None = None
+        self,
+        name: str,
+        reason: str,
+        detail: str,
+        picked: tuple[float, str, str] | None = None,
+        saved: asyncio.Future[bool] | None = None,
     ) -> None:
         from kiro_crew.dashboard import chat_handlers as _ch
         from kiro_crew.dashboard import transient_resume
@@ -498,7 +512,7 @@ class _Recovery:
 
             note = "chat_stopped_signed_out" if reason == "signed_out" else "chat_stopped_error"
             bell = SimpleNamespace(state=state, slot=slot, session_key=session_key)
-            return await self._stopped(bell, note, found, reason, detail)
+            return await self._stopped(bell, note, found, reason, detail, saved)
         conductor_key, item_id, item = found
         if not _conductor_live(state, conductor_key):
             await self._file_gone_conductor(session_key, conductor_key, item_id, item)
@@ -672,16 +686,24 @@ class _Recovery:
         if not filed:  # a miss: ``_missed`` reads whether the item still waits for it
             raise RuntimeError(f"the gone conductor's report on {item_id} was not recorded")
 
-    async def _stopped(self, turn: Any, note: str, found: Any, reason: str, detail: str) -> None:
+    async def _stopped(
+        self,
+        turn: Any,
+        note: str,
+        found: Any,
+        reason: str,
+        detail: str,
+        saved: asyncio.Future[bool] | None = None,
+    ) -> None:
         """Switched off, or a Stop ended it: the bell, and a ``blocked`` report for each death. A live death is
         new by construction; a restart's replay is new only when a turn opened after the
         item's off report (``_opened_since``), so two restarts over one death file one."""
-        from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
         from kiro_crew.dashboard.chat_runner import _ring_turn_died
 
         if reason == "stopped" and (rows := _dead_rows(turn.slot)):  # on disk before the tell
             rows[0]["meta"]["recovery_stop_told"] = True  # the row ``_resume`` reads
-            await save_slot_off_loop(self.state, turn.slot)
+            # The Stop answers here, once the save returned, before the bell and report.
+            _answer(saved, await save_now(self.state, turn.slot))
         _ring_turn_died(turn, note)  # type: ignore[arg-type]
         if not _conductor_live(self.state, found[0]):  # found: (conductor_key, item_id, item)
             return await self._file_gone_conductor(turn.session_key, *found)
@@ -888,17 +910,39 @@ def _stopped_since_hold(on_stop: Callable[[], bool], slot: Any) -> bool:
     return True
 
 
-def stop_held(state: Any, slot: Any) -> bool:
+def _answer(saved: asyncio.Future[bool] | None, landed: bool, *_done: Any) -> None:
+    if saved is not None and not saved.done():
+        saved.set_result(landed)
+
+
+async def save_now(state: Any, slot: Any) -> bool:
+    """Save *slot* now; whether it landed. A failure keeps main's best effort: the slot
+    is marked dirty, so the periodic flush writes it again."""
+    from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
+
+    try:
+        return await save_slot_off_loop(state, slot, best_effort=False)
+    except Exception as exc:  # noqa: BLE001 - see the docstring
+        slot._dirty = True
+        logger.warning(
+            "worker recovery: %s not saved (%s); the flush retries", slot.key, type(exc).__name__
+        )
+        return False
+
+
+async def stop_held(state: Any, slot: Any) -> bool | None:
     """A person's Stop on a slot whose retry is held (the slot is idle): drop that
-    retry and end the ladder as a Stop in the turn does. Whether one was dropped."""
+    retry and end the ladder as a Stop in the turn does. ``None`` when nothing was
+    dropped, else whether the row that carries the Stop is on disk (answered after it)."""
     from kiro_crew.dashboard import transient_resume
 
     rec = getattr(state, _ATTR, None)
-    if rec is not None and transient_resume.stop(rec, slot):
-        return True  # an unbound chat's pending resume
+    if rec is not None and (settled := transient_resume.stop(rec, slot)):
+        return True if settled is True else await settled  # an unbound chat's pending resume
     on_stop = rec.held_stops.pop(slot.key, None) if rec else None
     dropped = on_stop is not None and _stopped_since_hold(lambda: on_stop(True), slot)
-    return rec is not None and rec.stop_waits(slot, dropped) or dropped
+    saved = rec.stop_waits(slot, dropped) if rec is not None else None
+    return await saved if saved is not None else (True if dropped else None)
 
 
 async def hold_instead_of_sleep(
