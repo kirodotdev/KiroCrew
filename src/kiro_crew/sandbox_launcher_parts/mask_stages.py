@@ -878,6 +878,33 @@ def _sealed_mounts_under(launch, container):
     return sorted(((n, below) for n, below in held if below is not None), key=lambda h: len(h[1]))
 
 
+def _exposed_parents_below(container, copies, file_names):
+    """The folders, relative to the mask *container*, that the exposed copies in it are written in.
+
+    :func:`restore_exposed_files` writes each copy at its own name once the masks are placed,
+    so a copy whose parent sits strictly below *container* lands in the container's stand-in
+    and finds its folder only when the stand-in was given it. A copy directly in *container*
+    needs none. A folder that is, or passes through, a name in *file_names* (where a copy or
+    a file mask goes) is left out, and so is one with an empty, ``.`` or ``..`` part, so no
+    folder is ever made where a file is expected. Lexical, by the prefix the window filter
+    compares, so it reads nothing.
+    """
+    root = container.rstrip("/")
+    files = {name.rstrip("/") for name in file_names}
+    parents = []
+    for copy in copies:
+        parent = os.path.dirname(copy)
+        if not parent.startswith(root + "/"):
+            continue
+        parts = parent[len(root) + 1 :].split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            continue
+        if any("/".join([root, *parts[: i + 1]]) in files for i in range(len(parts))):
+            continue
+        parents.append("/".join(parts))
+    return list(dict.fromkeys(parents))
+
+
 def _make_sealed_mount_points(launch, container, stand_in):
     """Create, in *container*'s fresh stand-in, the directory each held sealed mask goes on.
 
@@ -928,6 +955,14 @@ def mask_sensitive(launch):
     # Every spelling the containment rule compares, read before the first mount below.
     for _path in (*launch.sensitive_dirs, launch.ssh_dir):
         _mask_spelling(launch, _path)
+    # The copies ``restore_exposed_files`` writes, and every name a copy or a file mask
+    # goes on, for the folders each stand-in is given below.
+    _copies = [src for src, _filename in launch.expose_files if src in launch.expose_data]
+    _file_names = [
+        *(src for src, _filename in launch.expose_files),
+        *launch.sensitive_files,
+        *(f for f, _dev, _ino in launch.fail_closed_file_masks),
+    ]
     for d in _mask_order(launch):
         # Two kinds of mask root, one loop. A root the producer VOUCHED FOR
         # (``sensitive_dir_ids``) must be the same directory here: a same-UID process
@@ -990,6 +1025,10 @@ def mask_sensitive(launch):
             _register_stand_in(launch, _per_dir_id, _mask_fd)
             for p in _windows:
                 os.makedirs(os.path.join(_path_text(per_dir_empty), os.path.relpath(p, d)))
+            # A copy below this mask is written into this stand-in, so the folders it sits
+            # in are made here too, as the windows' are; one a window already made is kept.
+            for _parent in _exposed_parents_below(d, _copies, _file_names):
+                os.makedirs(os.path.join(_path_text(per_dir_empty), _parent), exist_ok=True)
             _make_sealed_mount_points(launch, d, _path_text(per_dir_empty))
             _mount_or_die(
                 launch, per_dir_empty, target, _MS_BIND, "hiding credential directory %s" % d
