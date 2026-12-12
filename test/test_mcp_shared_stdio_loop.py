@@ -261,6 +261,11 @@ class TestStdioLoopBusyQueue:
             assert started.wait(timeout=5.0)
             harness.send(_tools_call(802, "fast"))
             spy.wait_read("the queued call 802", _request_frame(802))
+            # Read is not taken: on Windows the stdin pump reads ahead of the loop. The
+            # loop takes one frame at a time, so the answer to a ping sent behind 802
+            # shows 802 was queued while the slow call ran, before its clock jumps.
+            harness.send(_PING)
+            assert harness.wait_for(_answered(harness, 7))
             release.set()
             assert harness.wait_for(lambda: any(r[0] == 802 for r in harness.responses))
             late = next(r for r in harness.responses if r[0] == 802)
@@ -288,6 +293,11 @@ class TestStdioLoopBusyQueue:
             assert started.wait(timeout=5.0)
             harness.send(_tools_call(802, "fast"))
             spy.wait_read("the queued call 802", _request_frame(802))
+            # Read is not taken: on Windows the stdin pump reads ahead of the loop. The
+            # loop takes one frame at a time, so the answer to a ping sent behind 802
+            # shows 802 was queued while the slow call ran, before its clock jumps.
+            harness.send(_PING)
+            assert harness.wait_for(_answered(harness, 7))
             release.set()
             assert harness.wait_for(lambda: any(r[0] == 802 for r in harness.responses))
             harness.send(_tools_call(803, "after"))
