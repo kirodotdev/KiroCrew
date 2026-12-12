@@ -4249,8 +4249,10 @@ prompts read finished tasks through `goal_reminder.finished_tasks`, which lists
 the thread's own ledger through the Crew board's reader
 (`work_ledger_board.closed_items` on `session_ledger.ledger_key(slot_key)`; the
 goal reminder does not import the store itself), keeps the
-items closed (`is_terminal`) inside the window by `closed_at`, at most 30, each
-`{title, state, summary}` scrubbed; a thread with no ledger lists none, and the
+items closed (`is_terminal`) inside the window by `closed_at`, each
+`{title, state, summary}` scrubbed; the prompt lists the newest 30 and, when
+there were more, how many the Bot closed in the period; a thread with no
+ledger lists none, and the
 prompt then asks the Bot to summarise from its own work log and say so in
 the report. A record written while short-term goals existed still carries
 `short_term` and `last_crewmate_change`: `_normalize` reads past them and the
