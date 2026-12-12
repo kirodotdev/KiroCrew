@@ -531,11 +531,12 @@ worker while it waits (a due resume, a held throttle retry, the sign-in wait) go
 loop picks it (its time set to infinity, so it is not picked twice) through the pace sleep
 and the resume's own reads, until its dispatch takes it (`_Recovery._claim`, in
 `prepare_dispatch` or before the signed-out queue start), so a Stop at any of those points
-finds it. One window is left: a Stop after the claim, while `prepare_dispatch` awaits the
-resume's trace write (`_trace`), finds no entry and does not stop that resume; the claim
-stays before the trace so that no try is counted for a resume a Stop dropped: every wait of the slot is dropped and the Stop is
-told at once through `_resume` with reason `stopped`, unless a newer turn began first
-(that turn's death tells itself). A told Stop marks the dead turn's newest row with meta
+finds it: every wait of the slot is dropped and the Stop is told at once through `_resume`
+with reason `stopped`, unless a newer turn began first (that turn's death tells itself).
+With the switch on, one window is left: a Stop after the claim, while `prepare_dispatch`
+awaits the resume's trace write (`_trace`), finds no entry and does not stop that resume.
+The claim stays before the trace so that no try is counted for a resume a Stop dropped.
+A told Stop marks the dead turn's newest row with meta
 after its newest turn opener (`meta.recovery_stop_told`, set in `_Recovery._stopped` and
 saved with `save_slot_off_loop` before the bell), and it is read at one place, `_resume`,
 for every reason: a turn whose rows after its opener carry the mark sends nothing and
