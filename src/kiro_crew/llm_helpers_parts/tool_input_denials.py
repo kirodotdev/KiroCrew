@@ -343,6 +343,7 @@ def _first_tool_input_denial(
     exempt_command: str | None = None,
     command_rules: bool = True,
     path_rule: bool = True,
+    prose: "frozenset[str]" = frozenset(),
 ) -> tuple[str, str, str] | None:
     """Return the first tool_input denial among *strings*, or ``None``.
 
@@ -367,7 +368,9 @@ def _first_tool_input_denial(
     not a command line. The 20 KiB ceiling bounds the command matchers, which
     this path never runs, so it uses the 256 KiB
     :data:`~kiro_crew.security.MAX_SCANNABLE_SOURCE_BODY_CHARS` instead.
-    ``path_rule=False`` is its mirror: every tier but the path tier, for the
+    *prose* names the strings the caller proved are a document body of a
+    non-shell call (``tool_approval``): the always-on root/home rm floor does not
+    read them, every other tier does. ``path_rule=False`` is its mirror: every tier but the path tier, for the
     strings of a proven web fetch that are never opened as a file
     (``platform.tool_paths.FETCH_PATH_FREE_FIELDS``).
 
@@ -410,7 +413,7 @@ def _first_tool_input_denial(
         _input_bash = is_sensitive_bash_command(s, enabled_ids=enabled_ids)
         if _input_bash:
             return ("bash", _input_bash, s)
-        _input_deny = is_denied(s, denied_regexes=denied_regexes)
+        _input_deny = is_denied(s, denied_regexes=denied_regexes, rm_floor=s not in prose)
         if _input_deny:
             return ("regex", _input_deny, s)
     return None

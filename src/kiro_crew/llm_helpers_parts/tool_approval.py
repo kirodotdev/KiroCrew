@@ -52,6 +52,7 @@ from kiro_crew.llm_helpers_parts.tool_input_denials import (
 )
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR
 from kiro_crew.platform.tool_paths import (
+    DOCUMENT_BODY_KEYS,
     FETCH_PATH_FREE_FIELDS,
 )
 from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS as _WRITE_PLANE_KINDS
@@ -525,6 +526,29 @@ def tool_input_screen(
             else []
         )
 
+    # The always-on root/home rm floor has no override, so it judges shell command
+    # lines only: a document body (``content``, ``text``, ...) of a Kiro Crew
+    # server's own tool (``artifact_save``), called with params and identity the
+    # client established, is prose that may quote ``rm -rf /``. A third-party MCP
+    # tool may execute what it calls ``content``, so it keeps the floor, and so
+    # does a body value the call also passes in another field. Every other tier,
+    # the rows included, still reads it.
+    _prose_strings: frozenset[str] = frozenset()
+    if (
+        is_kirocrew_server(_body_field_server)
+        and not getattr(event, "is_shell", False)
+        and getattr(event, "raw_params_trusted", False)
+        and getattr(event, "mcp_identity_trusted", False)
+    ):
+        # the call's own arguments, unwrapped from a ``{tool_id, arguments}`` envelope
+        _params = (
+            _trusted_mcp_params if isinstance(_trusted_mcp_params, dict) else event.raw_tool_params
+        )
+        if isinstance(_params, dict):
+            _rest, _bodies = split_document_bodies(_params, DOCUMENT_BODY_KEYS)
+            _other = set(command_shaped_strings(_rest, body_keys=frozenset()))
+            _prose_strings = frozenset(body for body in _bodies if body not in _other)
+
     def _scan_off_loop() -> tuple[str, str, str, str] | None:
         # One worker hop for the title and the whole tool_input loop. Both are
         # regex-heavy over agent-supplied text; on the event loop a ~9 KB shell
@@ -604,7 +628,10 @@ def tool_input_screen(
             )
         if input_strings:
             input_hit = _first_tool_input_denial(
-                input_strings, _denied_regexes, exempt_command=_path_tier_exempt(event)
+                input_strings,
+                _denied_regexes,
+                exempt_command=_path_tier_exempt(event),
+                prose=_prose_strings,
             )
             if input_hit is not None:
                 if input_hit[0] == "oversize" and size_params is not None:
