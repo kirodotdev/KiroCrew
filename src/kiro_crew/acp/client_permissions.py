@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import acp_tool_gate, mediated_request_capability, permission_floor
@@ -815,6 +816,19 @@ def _unclassified_tool_call(self: AcpClient, event: AcpEvent) -> bool:
     )
 
 
+def _spec_denied_match(denied: set[tuple[str, str]], server: str, tool: str) -> bool:
+    """True when (server, tool) is switched off, honouring glob patterns.
+
+    disabledTools entries may be patterns such as ``spawn_*``; an exact-tuple
+    check would let a matching concrete tool (``spawn_run``) run. The concrete
+    tool name comes from the trusted _meta.mcp identity, so pattern-matching
+    it here is fail-closed for both refusal and tripwire.
+    """
+    return any(
+        denied_server == server and fnmatchcase(tool, pattern) for denied_server, pattern in denied
+    )
+
+
 def _tripwire_spec_disabled_tool(self: AcpClient, result: AcpEvent) -> None:
     """Make a switched-off tool that RAN loud, whatever let it run.
 
@@ -843,7 +857,7 @@ def _tripwire_spec_disabled_tool(self: AcpClient, result: AcpEvent) -> None:
         tool = mcp_tools.get(cid) if isinstance(mcp_tools, dict) else None
     if not (isinstance(server, str) and server and isinstance(tool, str) and tool):
         return
-    if (server, tool) not in self._spec_denied_tools:
+    if not _spec_denied_match(self._spec_denied_tools, server, tool):
         return
     logger.warning(
         "session MCP: a call to %r on %r COMPLETED although the agent spec switches it off; "
@@ -1390,9 +1404,11 @@ async def _deny_spec_disabled_tool(self: AcpClient, event: AcpEvent) -> bool:
     if not self._spec_denied_tools:
         return False
     identity = _identified_mcp_call(event)
-    if identity is None or identity not in self._spec_denied_tools:
+    if identity is None:
         return False
     server, tool = identity
+    if not _spec_denied_match(self._spec_denied_tools, server, tool):
+        return False
     logger.warning(
         "codex session MCP: refusing %r on %r -- the agent spec's disabledTools "
         "switches it off, and this transport has no wire channel for that "

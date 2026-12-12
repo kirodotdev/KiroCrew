@@ -731,3 +731,13 @@ def test_a_harness_crew_fires_all_but_pre_tool_use_for_names_only_that_on_its_ca
     for backend in sorted(set(PROJECTIONS) - observer_only):
         listed = mcp_mod.ability_payload(backend)["ineffective"]
         assert mcp_mod.HOOKS_PRE_TOOL_USE_CARD_ID not in listed, backend
+
+
+def test_spec_denied_match_honours_glob_patterns():
+    from kiro_crew.acp.client_permissions import _spec_denied_match
+
+    denied = {("kirocrew-core", "spawn_*"), ("kirocrew-dashboard", "session_send")}
+    assert _spec_denied_match(denied, "kirocrew-core", "spawn_run")
+    assert _spec_denied_match(denied, "kirocrew-dashboard", "session_send")
+    assert not _spec_denied_match(denied, "kirocrew-core", "session_read_message")
+    assert not _spec_denied_match(denied, "other-server", "spawn_run")
