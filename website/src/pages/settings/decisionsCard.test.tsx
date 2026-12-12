@@ -981,8 +981,14 @@ describe('Decisions preview card', () => {
         fireEvent.change(budgetBox(), { target: { value: typed } })
         fireEvent.blur(budgetBox())
       }
-      await new Promise(resolve => setTimeout(resolve, 20))
-      expect(ceiling).not.toHaveBeenCalled()
+      // A value it CAN read, last: once its save is out, any earlier blur that saved
+      // would already be on record, so the barrier is this call rather than a timer.
+      fireEvent.change(budgetBox(), { target: { value: '5000' } })
+      fireEvent.blur(budgetBox())
+      await waitFor(() => {
+        expect(ceiling).toHaveBeenCalled()
+      })
+      expect(ceiling.mock.calls).toEqual([[5000]])
     })
 
     it('takes an explicit 0, which is how prior turns are handed back', async () => {
@@ -1190,6 +1196,10 @@ describe('Decisions preview card', () => {
         expect(screen.queryByRole('button', { name: 'Save key' })).toBeNull()
       }, HOSTED_KEY_DRAWS)
       release()
+      // The DELETE settling closes the question; wait for that, not past it.
+      await waitFor(() => {
+        expect(screen.queryByText(/cannot be undone/i)).toBeNull()
+      }, HOSTED_KEY_DRAWS)
     })
   })
 
