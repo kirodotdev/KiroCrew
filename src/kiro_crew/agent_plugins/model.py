@@ -53,6 +53,11 @@ class Manifest:
     #: Namespace -> raw value. Values are kept unvalidated: §8.1 forbids a client
     #: from validating a namespace it does not implement.
     extensions: dict[str, object] = field(default_factory=dict)
+    #: 1.1.0 only (§5.4); always ``None`` for a 1.0.0 manifest, where these are
+    #: unknown fields.
+    display_name: str | None = None
+    privacy_policy_url: str | None = None
+    terms_of_service_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -79,6 +84,8 @@ class StdioServer:
     env: dict[str, str] = field(default_factory=dict)
     cwd: str | None = None
     type: Literal["stdio"] = "stdio"
+    #: The entry's 1.1.0 ``extensions`` (§7.2.1, §8.1), kept unvalidated.
+    extensions: dict[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -89,6 +96,8 @@ class RemoteServer:
     type: Literal["streamable-http", "sse"]
     url: str
     headers: dict[str, str] = field(default_factory=dict)
+    #: The entry's 1.1.0 ``extensions`` (§7.2.1, §8.1), kept unvalidated.
+    extensions: dict[str, object] = field(default_factory=dict)
 
 
 McpServer = StdioServer | RemoteServer

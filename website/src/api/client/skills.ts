@@ -40,6 +40,8 @@ export interface AgentPluginRecord {
   legacy_power: boolean
   loaded: boolean
   version: string | null
+  /** The 1.1.0 `displayName`, or null when there is none to show. */
+  display_name: string | null
   description: string | null
   servers: { name: string; type: string; command?: string; url?: string }[]
   skills: { name: string; description: string }[]
