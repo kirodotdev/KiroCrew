@@ -42,6 +42,7 @@ import glob
 import logging
 import os
 import re
+import stat
 import threading
 import time
 from pathlib import Path
@@ -169,10 +170,24 @@ def write(path: Path, record: str) -> None:
     The one writer of the record (the heartbeat and a copy start through
     :func:`publish`, a clean stop directly), so a kill mid-write leaves the old
     record or the new one, never an empty or half one. Blocking: off the loop.
+
+    The record keeps its mode, as main's in-place ``write_text`` did: the temp file
+    is born at that mode under the umask (never wider), then set to it exactly. An
+    absent record gets ``0o666`` under the umask, as ``write_text`` gives. On Windows
+    ``os.stat`` reports only the read-only flag, ``os.open`` carries it and
+    ``fchmod_safe`` is a no-op.
     """
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        tmp.write_text(record, encoding="utf-8")
+        try:
+            mode: Optional[int] = stat.S_IMODE(os.stat(path).st_mode)
+        except FileNotFoundError:
+            mode = None
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            if mode is not None:
+                platform_compat.fchmod_safe(handle.fileno(), mode)
+            handle.write(record)
         replace_with_retry(tmp, path)
     except OSError:
         with contextlib.suppress(OSError):

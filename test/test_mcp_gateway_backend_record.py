@@ -623,3 +623,68 @@ def test_pool_publishes_each_backends_spawn_identity_across_all_three_sets() -> 
     pool._exclusive["t"] = private  # type: ignore[assignment]
     with patch.object(platform_compat, "get_process_start_id", side_effect=AssertionError):
         assert pool.live_backend_identities() == [(p1, "a"), (p2, "b"), (p3, None)]
+
+
+@contextlib.contextmanager
+def _umask(mask: int):
+    old = os.umask(mask)
+    try:
+        yield
+    finally:
+        os.umask(old)
+
+
+def _mode(path: Path) -> int:
+    return os.stat(path).st_mode & 0o777
+
+
+@posix_only
+@pytest.mark.parametrize("mask", [0o022, 0o077])
+@pytest.mark.parametrize("start", [None, 0o640, 0o600, 0o604, 0o444])
+def test_write_leaves_the_mode_main_left_and_the_temp_never_wider(
+    tmp_path: Path, monkeypatch, mask: int, start: int | None
+) -> None:
+    """Main rewrote the record in place, so an existing record kept its mode and an
+    absent one got ``0o666`` under the umask. The rename must land the same mode,
+    and the temp file must never be more readable than that on the way."""
+    record = tmp_path / "gw.sock.backends"
+    if start is not None:
+        record.write_text("old\n")
+        os.chmod(record, start)
+    want = (0o666 & ~mask) if start is None else start
+    seen: list[int] = []
+    real_fchmod, real_replace = platform_compat.fchmod_safe, backend_record.replace_with_retry
+
+    def fchmod_spy(fd: int, mode: int) -> None:
+        seen.append(os.fstat(fd).st_mode & 0o777)
+        real_fchmod(fd, mode)
+
+    def replace_spy(src: Path, dst: Path) -> None:
+        seen.append(_mode(src))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(platform_compat, "fchmod_safe", fchmod_spy)
+    monkeypatch.setattr(backend_record, "replace_with_retry", replace_spy)
+    with _umask(mask):
+        backend_record.write(record, "new\n")
+    assert _mode(record) == want
+    assert record.read_text() == "new\n"
+    assert seen and all(m & ~want == 0 for m in seen), (oct(want), [oct(m) for m in seen])
+
+
+@posix_only
+def test_write_through_a_symlinked_record_keeps_the_target_mode(tmp_path: Path) -> None:
+    target = tmp_path / "real.backends"
+    target.write_text("old\n")
+    os.chmod(target, 0o640)
+    link = tmp_path / "gw.sock.backends"
+    link.symlink_to(target)
+    with _umask(0o022):
+        backend_record.write(link, "new\n")
+    assert _mode(link) == 0o640
+
+
+def test_write_into_a_missing_directory_raises_and_leaves_no_temp(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        backend_record.write(tmp_path / "gone" / "gw.sock.backends", "new\n")
+    assert not (tmp_path / "gone").exists()
