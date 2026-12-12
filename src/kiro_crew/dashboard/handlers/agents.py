@@ -1764,27 +1764,12 @@ def _pin_entitlement_backend(
 ) -> str:
     """The harness whose live catalog may judge a crew's model pin.
 
-    A Crew bot's own harness pin decides first and may raise (see
-    ``crewmate_harness.pinned_entitlement_backend``). With no pin, the answer is
-    always the Bot's own route: the resolved ``agent.member_acp_backend``, which
-    is what the Bot's DM slot (``member-<slug>``) runs on and what the editor's
-    Inherited option shows. It is never ``agent.acp_backend`` (a Kiro CLI install
-    runs its Bots on KAS). Returning that route (not ``None``) keeps the evidence
-    on the Bot's own namespace: a provider from an unrelated harness can neither
-    admit nor reject the pin, and when no provider for that route is live the
-    catalog is unknown (fail-open) rather than judged by another harness's ids.
+    One rule, owned by ``crewmate_harness.crew_model_pin_backend``: the Bot's own
+    harness pin (which may raise), else the Bot route ``agent.member_acp_backend``.
     """
-    from kiro_crew.crewmate_harness import pinned_entitlement_backend as pin_backend
+    from kiro_crew.crewmate_harness import crew_model_pin_backend
 
-    if (pinned := pin_backend(cfg, crew, acp_backend, for_workers=for_workers)) is not None:
-        return pinned
-    # The Bot's own route, the harness the editor's Inherited shows
-    # (``crewmate_harness.crewmate_inherited_source``): never the install's
-    # ``agent.acp_backend``, which a Bot does not run on (a Kiro CLI install runs
-    # its Bots on KAS).
-    from kiro_crew.acp_backends import resolve_selected_backend
-
-    return resolve_selected_backend(getattr(cfg.agent, "member_acp_backend", ""))
+    return crew_model_pin_backend(cfg, crew, acp_backend, for_workers=for_workers)
 
 
 async def _revalidate_crew_pin(

@@ -753,3 +753,164 @@ def test_a_model_pin_is_resolved_for_the_configured_backend(world, monkeypatch):
     monkeypatch.setattr(acp_driver, "resolve_usable_model", fake)
     assert _run(world)["model_pin_unavailable"]["status"] == dp.OK
     assert seen and set(seen) == {"codex"}
+
+
+# Neutral ids: the registry knows none of them.
+_PAIR_ROWS = ["pairtest-model-7[low]", "pairtest-model-7[max]"]
+
+
+def _lists(monkeypatch, by_backend: dict[str, list[str]]) -> None:
+    """Serve each harness's cached advertised list by its registry namespace."""
+    from kiro_crew import model_registry
+    from kiro_crew.agent_sdk.backends import model_registry_namespace
+
+    lists = {model_registry_namespace(b): rows for b, rows in by_backend.items()}
+    assert len(lists) == len(by_backend), "each harness here needs its own namespace"
+    monkeypatch.setattr(model_registry, "advertised_models", lambda ns: list(lists.get(ns, [])))
+
+
+def _bot(
+    world: dict[str, Any], model: str, harness: str = "codex", member_id: str = "mem-reviewer"
+) -> None:
+    """A crew row named ``reviewer``; a Bot carries a member id, other crew rows none."""
+    from kiro_crew.config.loader import KiroCrewAgentConfig
+
+    world["cfg"].agents["reviewer"] = KiroCrewAgentConfig(
+        member_id=member_id, kiro_agent="kirocrew", acp_backend=harness, model=model
+    )
+
+
+@pytest.mark.parametrize(
+    "pin",
+    [
+        pytest.param("pairtest-model-7[max]", id="advertised-row"),
+        pytest.param("pairtest-model-7", id="bare-model-of-a-pair-row"),
+    ],
+)
+def test_a_bot_pin_its_own_harness_serves_is_ok(world, monkeypatch, pin):
+    _lists(monkeypatch, {"kas": ["model-a", "auto"], "codex": _PAIR_ROWS})
+    _bot(world, pin)
+
+    f = _run(world)["model_pin_unavailable"]
+
+    assert f["status"] == dp.OK, f
+    assert "fix" not in f
+
+
+def test_a_bot_pin_its_own_harness_does_not_serve_is_a_problem(world, monkeypatch):
+    _lists(monkeypatch, {"kas": ["model-a", "auto"], "codex": _PAIR_ROWS})
+    _bot(world, "pairtest-model-9")
+
+    f = _run(world)["model_pin_unavailable"]
+
+    assert f["status"] == dp.PROBLEM
+    assert f["evidence"]["pins"] == [
+        {"holder": "reviewer", "kind": "member", "model": "pairtest-model-9"}
+    ]
+    assert f["fix"] == {
+        "card": {
+            "kind": "crewmate.update",
+            "params": {"name": "reviewer", "fields": {"model": "auto"}},
+        }
+    }
+
+
+def test_an_unpinned_bot_is_judged_on_the_bot_route(world, monkeypatch):
+    world["cfg"].agent.acp_backend = "codex"
+    world["cfg"].agent.member_acp_backend = "kas"
+    _lists(monkeypatch, {"kas": ["model-a", "auto"], "codex": _PAIR_ROWS})
+    _bot(world, "model-a", harness="")
+
+    assert _run(world)["model_pin_unavailable"]["status"] == dp.OK
+
+
+def test_a_bot_pin_with_no_list_for_its_harness_is_skipped(world, monkeypatch):
+    _lists(monkeypatch, {"kas": ["model-a", "auto"], "codex": []})
+    _bot(world, "pairtest-model-9")
+
+    f = _run(world)["model_pin_unavailable"]
+
+    assert f["status"] == dp.OK
+    assert "1 pin(s) on a Bot's or crew's own harness could not be checked" in f["summary"], f
+
+
+def test_a_bot_pinned_to_a_harness_that_cannot_start_is_skipped(world, monkeypatch):
+    from kiro_crew import crewmate_harness
+
+    def _cannot_start(config, crew, acp_backend, *, for_workers=False):
+        raise crewmate_harness.CrewmateHarnessUnavailable(crew, "codex")
+
+    _lists(monkeypatch, {"kas": ["model-a", "auto"], "codex": _PAIR_ROWS})
+    monkeypatch.setattr(crewmate_harness, "pinned_entitlement_backend", _cannot_start)
+    _bot(world, "pairtest-model-9")
+
+    f = _run(world)["model_pin_unavailable"]
+
+    assert f["status"] == dp.OK
+    assert "1 pin(s) on a Bot's or crew's own harness could not be checked" in f["summary"], f
+
+
+@pytest.mark.parametrize(
+    ("pin", "status"),
+    [
+        pytest.param("pairtest-model-9", dp.PROBLEM, id="bot-pin-unserved"),
+        pytest.param("pairtest-model-7", dp.OK, id="bot-pin-served"),
+    ],
+)
+def test_no_default_list_neither_hides_nor_invents_a_bot_verdict(world, monkeypatch, pin, status):
+    _lists(monkeypatch, {"kas": [], "codex": _PAIR_ROWS})
+    _bot(world, pin)
+
+    f = _run(world)["model_pin_unavailable"]
+
+    assert f["status"] == status
+    if status == dp.PROBLEM:
+        # The count is of the list that judged the pin, the Bot harness's.
+        assert f["evidence"]["available_count"] == len(_PAIR_ROWS)
+
+
+def test_no_default_list_says_which_pins_went_unchecked(world, monkeypatch):
+    _lists(monkeypatch, {"kas": [], "codex": _PAIR_ROWS})
+    world["cfg"].agent.model = "model-a"
+    _bot(world, "pairtest-model-7")
+
+    f = _run(world)["model_pin_unavailable"]
+
+    assert f["status"] == dp.UNKNOWN
+    assert f["summary"].startswith(
+        "1 pinned model(s) checked are ones this account can run; 1 other"
+    ), f
+
+
+@pytest.mark.parametrize(
+    ("pin", "status"),
+    [
+        pytest.param("pairtest-model-7[max]", dp.OK, id="default-harness-row"),
+        pytest.param("model-a", dp.PROBLEM, id="member-route-only-row"),
+    ],
+)
+def test_a_crew_row_with_no_member_id_is_judged_on_the_default_harness(
+    world, monkeypatch, pin, status
+):
+    # Its chats start on agent.acp_backend, not on the Bot route.
+    world["cfg"].agent.acp_backend = "codex"
+    world["cfg"].agent.member_acp_backend = "kas"
+    _lists(monkeypatch, {"kas": ["model-a", "auto"], "codex": _PAIR_ROWS})
+    _bot(world, pin, harness="", member_id="")
+
+    assert _run(world)["model_pin_unavailable"]["status"] == status
+
+
+def test_an_unchecked_crew_row_on_the_default_harness_is_not_counted_as_a_bot_pin(
+    world, monkeypatch
+):
+    from kiro_crew.config.loader import KiroCrewAgentConfig
+
+    _lists(monkeypatch, {"kas": [], "codex": _PAIR_ROWS})
+    _bot(world, "pairtest-model-7")
+    world["cfg"].agents["plain"] = KiroCrewAgentConfig(kiro_agent="kirocrew", model="whatever-x")
+
+    f = _run(world)["model_pin_unavailable"]
+
+    assert f["status"] == dp.UNKNOWN, f
+    assert "1 other pin(s) cannot be checked" in f["summary"], f
