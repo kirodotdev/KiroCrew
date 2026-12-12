@@ -43,9 +43,14 @@ An endpoint-only keyboard change of at least 80 CSS px gets a 200 ms
 non-bouncing Framer Motion tween. Small native animation steps continue directly;
 reduced motion and width changes apply the new height immediately. Round height
 to whole CSS pixels so it matches the scroller's clientHeight.
-With the keyboard open, reserve 20 CSS px below the shared viewport. Keep that
-clearance through a delayed native layout expansion, then release it with the
-closing transition so both composer and transcript stay aligned.
+With the keyboard open in portrait, reserve 20 CSS px below the shared viewport.
+Use screen orientation, not the keyboard-reduced viewport shape, to remove that
+clearance in landscape. Remove clearance on blur even if the page stays shorter
+after rotation; include that 20 px change in the closing tween so both composer
+and transcript stay aligned. Track viewport width changes separately from pane
+width changes, since rotation events can arrive in different frames. After blur,
+follow the page height and refresh the resting viewport height; an old landscape
+visual viewport must not keep a closed portrait chat half-height.
 
 The context disables extra composer padding inside this viewport. A later shell
 resize cannot double-lift it or change the list's height independently. The virtualizer retains ownership of scrolling: following
