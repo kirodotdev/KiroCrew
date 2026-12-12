@@ -8910,6 +8910,8 @@
       }
     },
     "appDetailStartup": {
+      "denied_hint": "Resuelve lo que impide ejecutar esta aplicación, luego apruébala en un terminal fuera del panel, en el equipo que aloja {{productName}}, y selecciona Comprobar de nuevo.",
+      "unsafe_name_hint": "Este nombre de aplicación no puede mostrarse en un comando para copiar; revisa la aplicación en un terminal fuera del panel, en el equipo que aloja {{productName}}, antes de aprobar su inicio.",
       "title": "Ejecutar al cargar el panel",
       "on": "Activado",
       "needs_approval": "Requiere aprobación",

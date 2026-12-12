@@ -8910,6 +8910,8 @@
       }
     },
     "appDetailStartup": {
+      "denied_hint": "Résous ce qui empêche cette application de s’exécuter, puis approuve-la dans un terminal extérieur au tableau de bord sur la machine qui héberge {{productName}} et sélectionne « Vérifier à nouveau ».",
+      "unsafe_name_hint": "Ce nom d’application ne peut pas figurer dans une commande à copier ; examine l’application dans un terminal extérieur au tableau de bord sur la machine qui héberge {{productName}} avant d’approuver son démarrage.",
       "title": "Exécuter au chargement du tableau de bord",
       "on": "Activé",
       "needs_approval": "Approbation requise",

@@ -8570,6 +8570,8 @@
       }
     },
     "appDetailStartup": {
+      "denied_hint": "解决此应用无法运行这一问题后，在运行 {{productName}} 的机器上使用仪表板以外的终端批准应用，然后选择“重新检查”。",
+      "unsafe_name_hint": "此应用名称无法显示在可复制的命令中；批准启动前，在运行 {{productName}} 的机器上使用仪表板以外的终端检查应用。",
       "title": "加载仪表板时运行",
       "on": "已开启",
       "needs_approval": "需要批准",
