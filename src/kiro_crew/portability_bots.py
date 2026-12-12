@@ -1,6 +1,7 @@
 """The instance import's per-Bot restore: the steps `portability.apply_import_zip` runs.
 
-An instance import keeps every Bot whole or says what is missing. The work is split
+An instance import keeps every Bot whole or says what is missing (per Bot for the
+first ``MAX_BOT_ROWS`` by name, then as a count). The work is split
 by store into the ``portability_bot_*`` units, and this module runs them in order:
 
 1. :func:`before_import`, before the mode branch, reads the archive's binding files as
@@ -14,7 +15,8 @@ by store into the ``portability_bot_*`` units, and this module runs them in orde
    itself, add-only.
 3. :func:`merge_roster_step`, in a Merge right after the named-store merge, keeps the
    archive Bots that are already here (an install merging its own export) and adds the
-   ones that are free, on a destination that kept its own config.
+   ones that are free, on a destination that kept its own config, unless the locked
+   write judges no Bot (``portability_bot_roster.merge_roster``), when it skips them all.
 4. :func:`prepare_bots` loads the destination config once, derives each imported
    Bot's DM-thread slot from it, and judges each Bot's binding with the rebuild's
    own ladder (``portability_bot_bindings.binding_ladder``);
@@ -110,9 +112,11 @@ class RosterStep:
     ``names`` is ``None`` only when this import installed the whole config (Replace,
     or a Merge into an install that had none): every agent of that config is
     imported. Otherwise the Merge decided the roster Bot by Bot (:attr:`added`).
-    ``kept`` names the archive Bots the Merge found already here (also in
-    ``names``); their roster part is ``kept``. ``slugs`` holds the archive slug of
-    each skipped Bot, for its summary row.
+    ``kept`` names the archive Bots the Merge kept as already here (also in
+    ``names``; none when its locked write judged no Bot); their roster part is
+    ``kept`` once :func:`prepare_bots` resolves them (else ``store_not_owned`` or
+    ``unreadable_record``). ``slugs`` holds the archive slug of
+    each skipped Bot.
     """
 
     names: list[str] | None = None
@@ -122,7 +126,16 @@ class RosterStep:
 
     @property
     def added(self) -> bool:
-        """Whether the Merge added the Bots to a config it kept (``names`` is set)."""
+        """Whether the roster step decided the Bots (``names`` is set).
+
+        Then :func:`prepare_bots` sets ``PreparedBots.roster_status``, the roster status
+        of a Bot no roster row names, to ``added``, not ``imported``; a kept Bot that
+        :func:`portability_bot_roster.imported_bots` resolves has its own ``kept`` row,
+        one it cannot resolve a ``store_not_owned`` or ``unreadable_record`` one. It is set
+        in a Merge that kept this install's ``config.json``, and in one whose archive
+        config did not install (:func:`_rejected_step`: no name, every Bot
+        ``config_rejected``).
+        """
         return self.names is not None
 
 
@@ -174,8 +187,7 @@ class PreparedBots:
     ``withheld`` maps each imported
     Bot this install did not have, whose member thread the archive carries and whose
     binding verdict (``portability_bot_bindings.binding_ladder``) neither keeps nor
-    rebuilds it, to that verdict's reason: its transcript is not installed, so its
-    thread opens fresh instead of on a binding that is not its own.
+    rebuilds it, to that verdict's reason: its transcript is not installed.
     ``reserved_slugs`` holds the slugs this install's own config gave the reserved
     names before the import (``PreImport.reserved_slugs``), less every slug a Bot uses
     (an imported one, one of the installed config, or one this install had): their
@@ -358,7 +370,8 @@ def merge_roster_step(
 
     When the destination kept its own ``config.json`` (`_merge_settings` named it in
     ``settings_kept``), ``portability_bot_roster.merge_roster`` keeps the archive Bots
-    that are already here and adds the ones that are free, and only those are
+    that are already here and adds the ones that are free (unless its locked write
+    judges no Bot, when it skips them all), and only those are
     imported. When *config_installed* (this Merge installed the archive's config
     into an install that had none), that config is the roster and all of it is
     imported. Otherwise no Bot is imported: when the archive carried a config
@@ -446,8 +459,11 @@ def prepare_bots(mc: Path, step: RosterStep | None, pre: PreImport | None = None
     *step* is the Merge's roster step, or ``None`` for a Replace: then every agent of
     the installed config is imported. The installed config is loaded here, once, and
     kept on the result for every later step. When it cannot be read, the names are
-    the step's, or for a Replace the archive config's (*pre*), so every Bot still gets
-    a row. Never raises: a failure becomes a skipped roster row with reason
+    the step's, or when the import installed the whole config (a Replace, or a Merge
+    into an install with none: ``step.names`` is ``None``) the archive config's
+    (*pre*), so every Bot is still reported (a summary row for the first
+    ``MAX_BOT_ROWS`` by name, the rest counted). Never raises: a failure becomes a
+    skipped roster row with reason
     ``unreadable_record`` for each Bot it covers.
     """
     step = step if step is not None else RosterStep()
@@ -546,10 +562,9 @@ def _withheld_threads(
     *verdicts* holds the binding verdict (``portability_bot_bindings.binding_ladder``,
     the ladder the rebuild runs) of every Bot whose thread the archive carries.
     *withheld* maps Bot name -> why its archive thread is withheld. A Bot whose slug
-    is in ``owned_slugs`` is never listed: a self-restore puts back the transcript it
-    lost, as the install held it. Any other whose thread the archive carries is listed
-    unless its verdict is ``kept`` or rebuilt; one whose verdict cannot be computed is
-    listed with ``unreadable_record``, so no thread opens on a binding nobody checked.
+    is in ``owned_slugs`` is never listed. Any other whose thread the archive carries is
+    listed unless its verdict is ``kept`` or rebuilt; one whose verdict cannot be
+    computed is listed with ``unreadable_record``.
     """
     owned = prepared.owned_slugs
     withheld: dict[str, str] = {}
@@ -603,7 +618,8 @@ def allowed_member_stems(
     """The `_merge_sessions` predicate: a member-thread stem of an imported Bot slot.
 
     A Bot in ``PreparedBots.withheld`` is left out: its binding will not be rebuilt,
-    so its transcript is withheld (and listed as orphaned) and the thread opens fresh.
+    so its transcript is withheld (and listed as orphaned, unless a transcript of that
+    stem is already here).
     A stem of a reserved Bot's slug (``PreparedBots.reserved_slugs``) is accepted: the
     chat merge installs it as any chat, when its file name is free.
     ``None`` (a memory-only import, which prepares no Bots) answers ``None``, which
@@ -729,7 +745,8 @@ def _row(
     when that config could not be read, so it is known only when ``True``).
     """
     row: dict[str, Any] = {"bot": _clip(name), "slug": _clip(slug)}
-    # Every part, so a Bot that is not whole shows which: ``none`` where no unit reported.
+    # Every part, so a Bot that is not whole shows which: ``none`` where no unit reported
+    # (the roster part: the roster status, ``added`` or ``imported``).
     for part in PARTS:
         row[part] = _part_status(outcomes, part, roster if part == "roster" else "none")
     row["part_reasons"] = {part: _part_reason(outcomes, part) for part in PARTS}
@@ -994,8 +1011,10 @@ def _ability_notices(
 ) -> dict[str, list[str]]:
     """``crewmate_file_notices``: Bot name -> its crewmate-file notices.
 
-    *written* names the Bots whose minimal crewmate file this import wrote: only they
-    arrived without the abilities their exported file had.
+    *written* names the Bots that run on the minimal crewmate file after the import
+    (:func:`_minimal_file_bots`): only they get ``starting_abilities_only``, for an
+    exported file with additions (*customised*). A Bot whose crewmate part is
+    ``not_written`` gets that part's status instead.
     """
     try:
         return portability_bot_crewmates.crewmate_file_notices(
@@ -1079,7 +1098,7 @@ def _refuses(parts: Iterable[PartOutcome]) -> bool:
     A part that is not whole does, except a ``roster`` ``skipped`` whose reason is in
     ``NOT_ADDED_REASONS``: the roster step chose not to add that archive Bot, through
     no failure of the import, as a Merge keeps this install's ``config.json``. Its row
-    and its items line still say so.
+    and its items line still say so (past ``MAX_BOT_ROWS`` a Bot is only counted).
     """
     return any(
         not o.whole and not (o.part == "roster" and o.reason in NOT_ADDED_REASONS) for o in parts

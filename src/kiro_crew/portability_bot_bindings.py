@@ -10,8 +10,10 @@ input: it is read, bounded and without following a link, only so that one which
 disagrees with the derived values can VETO the rebuild. It can never authorise one.
 
 :func:`orphan_transcripts` lists the archive's member-thread transcripts that match
-no imported Bot's slot, which the import withholds instead of installing where no
-Bot could open them.
+the slot of no Bot whose thread the import installs (a withheld Bot's included),
+which the import withholds instead of installing where no Bot could open them. It
+leaves out one this data home already holds under the same stem (nothing was lost)
+and a reserved Bot's (the chat merge judges it like any chat).
 
 The orchestration (``portability_bots``) calls every function here; each answers
 per Bot and never raises for one Bot's failure.
@@ -415,8 +417,7 @@ def rebuild_bindings(
        is not in *owned_slugs* (``None``: every slug is), the binding belongs to the
        other Bot that had that slug before the import, ``held_by_other_bot``;
        otherwise ``kept`` when it names this Bot with this slot key (whatever the
-       transcript's origin, so a restore onto the install that made the archive
-       keeps the Bot whole), else ``binding_exists_unusable``. Either way the file
+       transcript's origin), else ``binding_exists_unusable``. Either way the file
        is left byte-for-byte as it is. The same holds for a file that appears after a
        reused *verdicts* entry was judged: it is checked again just before the write.
     2. No transcript at the slot (stem :func:`member_stem` of its slot key) at all:
@@ -484,7 +485,10 @@ def orphan_transcripts(
     listing: dict[str, os.DirEntry] | None = None,
     passthrough_slugs: Collection[str] = (),
 ) -> list[dict]:
-    """The archive's member-thread transcripts that match no imported Bot's slot.
+    """The archive's member-thread transcripts that match the slot of no Bot in *bots*.
+
+    The import passes the Bots whose member thread it installs, so a withheld Bot's
+    transcript is listed.
 
     One row per such ``sessions/`` transcript, in name order, with its ``slug``
     and ``generation`` (empty for a V1 slot) as the stem spells them, clipped, and

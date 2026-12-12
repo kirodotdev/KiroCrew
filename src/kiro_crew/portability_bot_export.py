@@ -287,8 +287,10 @@ def _live_binding_is(mc_real: str, package: str, binding: str) -> bool:
     binding (a record of another kind, which the scan does not list; a live pointer,
     ``ArtifactStore._is_live_pointer``) and the ones the scan binds but the gate
     refuses (a retained version of another kind, a copy with provenance, a forged
-    empty value or slug), so the export never carries a package the import refuses
-    for its metadata. The gate's file rules (every version file bound, ``current.html``
+    empty value or slug), so a package this check passes is never one the import
+    refuses for its metadata (a record that pins its own package carries it
+    unchecked, :func:`_carried_package`, and the import judges it). The gate's file
+    rules (every version file bound, ``current.html``
     equal to the highest version, no extra files, the pinned page) are the import's
     alone, so a package carried here can still be refused for its files, which the
     import reports (``older_pages_not_restored``). A record that passes is bound to

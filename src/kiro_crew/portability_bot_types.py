@@ -5,9 +5,10 @@ binding, its crewmate file, its dashboard and its briefing) and reports one
 :class:`PartOutcome` per part. The statuses, reasons and notices below are the
 closed vocabulary of the import summary (the Portability tab's per-Bot lines come
 in a follow-up); nothing else
-may appear in a row. Every function here is pure (``raw_entry_slug`` reads only the
-slug rule of ``kiro_crew.members``; :func:`read_fd_at_most` reads only the descriptor
-it is given).
+may appear in a row. Every function here is pure but :func:`crewmate_file_state` and
+its helper ``_read_crewmate_file``, which read the crewmate file at a Bot's name
+(``raw_entry_slug`` reads only the slug rule of ``kiro_crew.members``;
+:func:`read_fd_at_most` reads only the descriptor it is given).
 """
 
 from __future__ import annotations
@@ -36,9 +37,9 @@ def is_reserved_bot_name(name: object) -> bool:
     :data:`RESERVED_DEFAULT_MEMBER` and the mate service agent names
     (``agent_files.is_mate_service_agent``), the one reserved-name rule. Like
     ``default``, no step exports, adds, keeps or reports one: it has no summary row.
-    The first crewmate every gateway creates (``agent_files.ASSISTANT_MEMBER_NAME``,
-    ``mate``) is an ordinary Bot here, the one a destination has included: an
-    import never replaces or adopts it.
+    The first crewmate (``agent_files.ASSISTANT_MEMBER_NAME``, ``mate``) is an ordinary
+    Bot here: the import has no rule of its own for it, so a Merge judges an archive
+    ``mate`` as any other name and a Replace installs the archive's config as given.
     """
     from kiro_crew.agent_files import is_mate_service_agent
 
@@ -98,7 +99,8 @@ NOTICES: tuple[str, ...] = (
 )
 
 #: The roster reasons for an archive Bot a Merge chose not to add. Such a Bot keeps its
-#: row and its line, and does not mark the import refused (``refused_merges``).
+#: row and its line (among the first 200 Bots by name; past them every Bot is only
+#: counted), and does not mark the import refused (``refused_merges``).
 NOT_ADDED_REASONS: frozenset[str] = frozenset(
     {
         "name_taken",
@@ -135,7 +137,7 @@ MAX_RECORD_BYTES = 8 * 1024 * 1024
 
 @dataclass(frozen=True)
 class ImportedBot:
-    """One Bot of the roster the import installed, with its derived DM-thread slot."""
+    """One Bot the import installed or kept, resolved, with its derived DM-thread slot."""
 
     name: str
     slug: str

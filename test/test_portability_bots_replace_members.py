@@ -1,9 +1,10 @@
 """An instance Replace never installs an archive's ``members/`` tree.
 
 ``portability_bots.INSTANCE_REPLACE_COMPONENTS`` leaves the ``members`` component out of
-``_do_replace``, as it leaves out ``artifacts`` and ``uploads``: every Bot folder here
-stays byte-for-byte, and a Bot's folder files arrive only from ``bot-members/<slug>/``
-through the checked Bot stores. No export writes a ``members/`` tree, so the archive
+``_do_replace``, as it leaves out ``artifacts`` and ``uploads``: every file already in
+a Bot folder here stays byte-for-byte, and a Bot's folder files arrive only from
+``bot-members/<slug>/``, add-only, through the checked Bot stores (Atlas's folder
+gains its dashboard). No export writes a ``members/`` tree, so the archive
 here is hand-built: a real export with ``members/`` members added to it.
 """
 

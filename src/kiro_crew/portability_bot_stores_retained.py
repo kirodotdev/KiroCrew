@@ -4,7 +4,9 @@ A Bot's dashboard record keeps up to ``instance.MAX_RETAINED_VERSIONS`` earlier
 versions under ``members/<slug>/dashboard/versions/``, and ``instance.rollback`` to
 one serves the gateway-owned page snapshot its pin names. The snapshots live in
 ``crew-panels/``, which an export never carries, so once the record is in place the
-import rebuilds each missing one from the carried package, through the same judge the
+import rebuilds each missing one whose pin names the carried package (any other
+missing one is counted for the ``older_pages_not_restored`` notice), through the same
+judge the
 current page gets (``portability_bot_stores._owned_package``, which requires the
 package's LIVE version, and the pinned one, to be bound to this Bot, and checks the
 pinned page against its digest) and the same uniqueness check

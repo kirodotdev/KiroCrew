@@ -644,7 +644,8 @@ def _merge_sessions(
     An archive without a ``sessions/`` tree records nothing.
 
     With *member_stem_allowed*, a member's DM-thread transcript is installed only when
-    the predicate accepts its stem (an imported Bot's slot); any other is withheld, counted in
+    the predicate accepts its stem (an imported Bot's slot; a stem whose slug is a reserved
+    Bot's installs as any chat); any other is withheld, counted in
     ``sessions_member_withheld`` unless already here. ``None`` judges it like any other chat.
     *sessions_listing* is the import's one ``sessions/`` listing. Returns the stems installed.
     """

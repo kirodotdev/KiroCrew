@@ -1886,7 +1886,8 @@ rebuild it on the destination. `portability_bot_export.export_bots(mc_real)` rea
 Bot manifest fields. The roster is each `config.json` `agents` entry except a
 reserved name (`portability_bot_types.is_reserved_bot_name`: `default` and the
 mate service agent names; the assistant crewmate `mate`, `ASSISTANT_MEMBER_NAME`, is
-an ordinary Bot), its slug `members.member_slug(name, config)`
+an ordinary Bot), its slug `members.member_slug(name, config)`; an entry whose slug
+cannot be derived, and a later one that derives a slug already listed, are left out
 (`portability_bot_export.roster`). Per Bot
 `portability_bot_export.iter_bot_store_files`, called from `_build_export_zip` and
 `_measure_nonsession_footprint` at the same point after the trees, yields through the
@@ -1948,8 +1949,9 @@ summary are byte-identical to one built without the Bot work.
   `dashboard`) to `_do_replace`, so an instance import never clears this install's
   `artifacts/`, `uploads/` or Bot folders under `members/`, and never installs a
   `members/` tree an archive carries (no export writes one; a hand-built one is ignored).
-  Every Bot folder here stays byte-for-byte, and a Bot's folder files arrive only from
-  `bot-members/<slug>/`, add-only through the checked Bot stores. The CLI snapshot
+  Every file already in a Bot folder here stays byte-for-byte, and a Bot's folder files
+  arrive only from `bot-members/<slug>/`, add-only through the checked Bot stores. The
+  CLI snapshot
   restore (`snapshot_restore`) keeps its own whole-tree Replace of `members/`. The
   `dashboard` component (`folders.json`, `tags.json`, `tag_boards.json`,
   `recent_projects.json`) is left out: this install's tags, tag boards and recents stay as
@@ -1969,14 +1971,25 @@ summary are byte-identical to one built without the Bot work.
   (`portability_bot_roster.same_bot`: the name matches exactly, and its `member_id`
   and `memory_store`, read by `portability_bot_types.raw_entry_identity` with the
   loader defaults `""` and `"default"`, equal the entry's; a version-1 Bot matches
-  with an empty `member_id` on both sides) gets roster status `kept`,
-  which is whole: nothing is written for it, and it is an imported Bot for every
+  with an empty `member_id` on both sides) is kept when the locked mutation judges it
+  (two cases judge none, below): nothing is written for it. Once `prepare_bots`
+  resolves it (else its roster row is `store_not_owned` or `unreadable_record`, as for
+  any Bot the roster step names, below), its roster status is `kept`, which is whole,
+  and it is an imported Bot for every
   later step, built from the DESTINATION entry, so a DM transcript this install lost
   is restored and its stores and crewmate file follow the same add-only rules. A
-  name match that is not the same Bot is `name_taken`, whatever the destination Bot
-  looks like: nothing of the destination changes (no entry replaced, no store entry
+  name match that is not the same Bot is skipped whatever the destination Bot looks
+  like, with `foreign_owner` (checked first) when the crewmate file at that name is on
+  record for another data home and no user-level agent file declares the name, else
+  with `_candidate_reason`'s first reason: `name_taken`, unless the archive entry does
+  not validate (`config_rejected`) or has no `member_id` (`no_member_id`, checked before
+  its store, workspace and other fields). When the locked write judges no Bot (two
+  cases, below), it is skipped `write_failed` or `config_rejected` instead. Nothing of
+  the destination changes (no entry replaced, no store entry
   dropped, no workspace reused, no `release_for_create` for that name), and the
-  archive Bot's member thread is withheld and listed in `bot_transcripts_orphaned`.
+  archive Bot's member thread is withheld. It is listed in `bot_transcripts_orphaned`
+  unless this install already holds a transcript under its stem, within the list's
+  200-row cap ([history](history.md)).
   Any other archive Bot is
   added only when its `memory_store` is in the created set and its name (exact and
   case-folded), slug, non-empty `member_id`, store and non-default workspace name
@@ -1984,7 +1997,7 @@ summary are byte-identical to one built without the Bot work.
   to what a create path sets: `kiro_agent` is the Bot's own name, `approval_mode`,
   `acp_backend`, `model`, `worker_model`, `reasoning_effort`,
   `worker_reasoning_effort` and `dynamic_capabilities` are not copied (this install's defaults apply), and every other
-  field must validate as an `AgentConfig` field of the right type, else the Bot is
+  field must validate as a `KiroCrewAgentConfig` field of the right type, else the Bot is
   `config_rejected`. Its store entry is cut back the same way by
   `portability_bot_roster.merged_store_entry`: `owner_member` is the Bot's name,
   `owner_member_id` must equal its `member_id`, `memory_version` must be 2 and every
@@ -2002,19 +2015,35 @@ summary are byte-identical to one built without the Bot work.
   empty workspace directory made for a Bot that did not end up added is removed
   after the mutation. When `update_config_locked` raises, `merge_roster` re-reads
   `config.json`, and Bots whose entries landed as written stay added (their
-  workspace kept). A skipped Bot carries its reason: `name_taken`,
+  workspace kept). Two cases judge no Bot. Then none is kept or added, every archive
+  Bot is skipped (even one that is the same Bot as an entry here), and the import
+  counts as refused, since neither reason is in `NOT_ADDED_REASONS`: (a) it raises
+  before the mutation runs (the lock cannot be taken, for one), with `write_failed`
+  for an `OSError`, else `config_rejected`; (b) under the lock no `config.json` exists
+  (a symlink there counts, even a dangling one), or its `agents`, `memory_stores` or
+  `workspaces` value is neither an object nor null, with `config_rejected`. An absent
+  or null section reads as empty, and the Bots are judged as usual. A skipped Bot
+  carries its reason: `name_taken`,
   `slug_taken`, `member_id_taken`, `store_taken`, `store_not_carried`,
   `workspace_taken`, `config_rejected`, `write_failed`, `no_member_id` (a V1 Bot),
   `held_by_other_bot` (a crewmate file at the name that is not the Bot's own by the
-  rule below, `portability_bot_crewmates.crewmate_name_held`), `foreign_owner` (a
+  rule below, or any file there when the owner record cannot be read,
+  `portability_bot_crewmates.crewmate_name_held`), `foreign_owner` (a
   crewmate file whose owner record names another data home,
   `mate_config.crewmate_file_foreign`) or `user_agent_named` (a user-level agent file
   at the name); the user-agent and crewmate-file scans run once, before the config
-  lock, and a scan or check that fails for one name rejects only that Bot
-  (`config_rejected`), so an added Bot never resolves to a
-  crewmate file the import did not write. In a Replace, of an existing crewmate
-  file at the name of a Bot this install did not have as the same Bot, only a minimal
-  file counts as the imported Bot's own; the first crewmate's boot-time file is not
+  lock. A scan that fails for one name, or a roster check that raises for it, rejects
+  only that Bot (`config_rejected`; a failed scan counts only when `_candidate_reason`
+  finds no earlier reason, and a same Bot is kept whatever its scan gave), so a Bot is
+  not added onto grants already at its name when the
+  scans run (a kept minimal file grants nothing; a file written at the name after the
+  scans is left alone, judged by the own-file rule below, and the added Bot runs on it).
+  In a Replace, an existing crewmate file at
+  the name of a Bot this install did not have as the same Bot counts as the imported
+  Bot's own only when it is minimal, or when this install had no `config.json` before
+  the import and the owner record names this data home; never when the record names
+  another data home or cannot be read ([crew-mode](crew-mode.md) has the table); the
+  first crewmate's boot-time file is not
   minimal on a host whose user-level Kiro MCP config names servers the default agent
   keeps, so there the
   archive's `mate` is held ([crew-mode](crew-mode.md)). A Replace installs the archive config as
@@ -2027,8 +2056,14 @@ summary are byte-identical to one built without the Bot work.
   `config.json` imports no Bots. A Merge whose archive `config.json` failed to
   install reports every archive Bot with roster `skipped` and `config_rejected`.
 - After the mode branch the destination config is read once and passed to every
-  later step, and `RosterStep.added` is derived from the step's names. Every config
-  read a Bot step makes is `portability_bots._installed_config()`: the document built
+  later step, and `RosterStep.added` is derived from the step's names. The roster's
+  locked mutation gets the document `update_config_locked` reads
+  (`read_config_for_update`, after it resolves a symlink at `config.json`); the roster
+  write's re-read (`_landed`) and `portability_bots._destination_document` take
+  `config.json` as a document (`portability_bot_export.read_config_document`, a
+  no-follow open, so a symlink there reads as no document). None of these builds the
+  config or runs its write-back. Every config view a Bot step builds is
+  `portability_bots._installed_config()`: the document built
   with the loader's two pure stages (`loader_pipeline.read_config_document`, then
   `build_config`), never `KiroCrewConfig.load`, whose write-back
   (`loader_pipeline.persist_write_back`) would migrate an unmigrated `config.json` on
@@ -2045,14 +2080,17 @@ summary are byte-identical to one built without the Bot work.
   live config); its write-back declines while `update_config_locked` holds the config
   lock, so it cannot change the file. The roster merge's own locked write is then the
   only `config.json` write a Bot step makes: the added Bots' `agents`, `memory_stores`
-  and `workspaces` entries, plus the `meta` stamp and the retired-key drop every
-  `update_config_locked` write of the base file carries.
+  and `workspaces` entries, plus what every `update_config_locked` write of the base
+  file carries: the `meta` stamp, the retired-key drop, and the drop of each
+  `slack.channels.<id>.shared_agent` that names another agent.
   `prepare_bots(mc, step, pre)` resolves each imported Bot's
   slot (`portability_bot_roster.imported_bots`) and derives `owned_slugs`: the slugs
-  of Bots this install already had as the same Bot (`portability_bots.was_here`, the
+  of the Bots it resolved (its imported Bots) that this install already had as the same
+  Bot (`portability_bots.was_here`, the
   same-Bot rule against the `PreImport` roster, version-1 Bots included, in both
   modes). When the installed config cannot be read it falls back to the
-  step's or the archive config's names, so every Bot still gets a row. A Bot whose
+  step's or the archive config's names, so every Bot is still reported (a row for each
+  of the first 200 by name, the rest counted). A Bot whose
   store this install does not own is reported `store_not_owned`, and any other
   failure for one Bot becomes a row with `unreadable_record`, never an exception.
 - After the chats merge, `restore_bots` runs each part once for all Bots inside one
@@ -2066,14 +2104,16 @@ summary are byte-identical to one built without the Bot work.
   orphan transcript list. The stores, crewmate and binding steps take `owned_slugs`:
   an entry already at a Bot's path (its dashboard, briefing or binding) counts as
   that Bot's own only when its slug is owned, and a crewmate file only by
-  `portability_bot_crewmates.restore_crewmate_files`'s own-file rule: its slug is
-  owned; or the file is
+  `portability_bot_crewmates.restore_crewmate_files`'s own-file rule, never when its
+  owner record names another data home (`foreign_owner`) or cannot be read
+  (`write_failed`): its slug is owned; or the file is
   minimal (`portability_bot_types.is_minimal_crewmate_file`, read through
   `crewmate_file_state`: `name` is the Bot's and every other key holds the empty value
   of its own type (`""`, `[]` or `{}`), so the boot
   migration's shorter file counts too; it grants nothing whoever wrote it); or
-  `mate_config.crewmate_file_on_record` names this data home AND this install had no
-  `config.json` before the import (`fresh_home`). A Bot whose name a user-level agent
+  the owner record already names this data home (`mate_config.crewmate_file_recorded_here`,
+  a pure read) AND this install had no `config.json` before the import (`fresh_home`). A
+  Bot whose name a user-level agent
   file declares gets no crewmate file: its part is `not_needed` with
   `user_agent_named` when its slug is owned or the home is fresh (the fresh-home case
   with the notice `runs_on_user_agent`), and `not_written` with `user_agent_named`
@@ -2088,8 +2128,9 @@ summary are byte-identical to one built without the Bot work.
   `apply_import_zip`: a failure of the whole step sets `bots_failed` to the
   exception class name, and appends `bots` to `refused_merges`.
 
-The summary gains `summary.bots`: at most `MAX_BOT_ROWS` (200) rows; Bots past that
-are only counted, in `bots_more`. One
+The summary gains `summary.bots`: at most `MAX_BOT_ROWS` (200) rows; Bots past that,
+by name, are only counted, in `bots_more` and one `items` line with that count, and
+get no row, notice or line of their own. One
 per imported, kept or skipped Bot, each with `part_reasons` (part to reason),
 `in_roster` (true when the loaded config actually holds this import's name for
 the Bot; false on every row when the installed config cannot be read), `bot`, `slug`, `roster`, `binding`,
@@ -2100,8 +2141,8 @@ not-whole status (`skipped`, `not_rebuilt`, `not_written`, `not_restored`,
 missing. The import appends `bots` to `refused_merges` only for a Bot that is not
 whole for a cause other than not being added (`portability_bots._refuses`): a part
 other than `roster` is not whole, or `roster` is `skipped` with a reason outside
-`portability_bot_types.NOT_ADDED_REASONS` (`config_rejected`, `unreadable_record`,
-`write_failed`, or none); `bots_failed` still appends it. An archive Bot the roster
+`portability_bot_types.NOT_ADDED_REASONS` (`config_rejected`, `store_not_owned`,
+`unreadable_record`, `write_failed`, or none); `bots_failed` still appends it. An archive Bot the roster
 step chose not to add (`name_taken`, `slug_taken`, `member_id_taken`, `store_taken`,
 `store_not_carried`, `workspace_taken`, `no_member_id`, `held_by_other_bot`,
 `foreign_owner` or `user_agent_named`) keeps its row and its line, as a Merge that
@@ -2114,8 +2155,9 @@ or when the Bot is new to this install and the crewmate file it kept is minimal
 that kind for the slug after the import; `runs_on_user_agent` for a Bot new here,
 accepted only because this install had no `config.json`, that runs on the user-level
 agent file of its name (`restore_crewmate_files(notices=...)`, see
-[crew-mode](crew-mode.md)); `older_pages_not_restored` when some retained version of
-the Bot's dashboard pins a page the import could not rebuild, so a rollback to it shows
+[crew-mode](crew-mode.md)); `older_pages_not_restored` when the record's current page
+is in place (or it runs its template) and some retained version of the Bot's dashboard
+pins a page the import could not rebuild, so a rollback to it shows
 the template page (`install_bot_stores(notices=...)`, see
 [dashboard instances](dashboard-instances.md))) adds one `items` line, does not make
 the Bot not whole and does not touch `refused_merges`; the steps' notices reach the

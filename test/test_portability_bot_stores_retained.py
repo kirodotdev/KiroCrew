@@ -429,7 +429,7 @@ def _without(archive: Path, dst: Path, name: str, slug: str) -> Path:
 
 
 @pytest.mark.parametrize("mode", ["replace", "self_restore"])
-def test_a_template_bot_whose_carried_package_was_rebound_imports_restored_with_the_notice(
+def test_a_template_bot_whose_carried_package_was_rebound_imports_with_the_notice(
     homes: Homes, tmp_path: Path, store_notices: dict[str, list[str]], mode: str
 ) -> None:
     homes.use("a")

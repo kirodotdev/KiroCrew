@@ -474,7 +474,7 @@ must be a dashboard artifact that is not live-backed, its
 Anything else (a missing version, an edited package, one bound to another Bot, a
 digest that does not match) writes no snapshot and reports `page_not_rebuilt`; the
 reader then serves the template copy, as it does for any record whose snapshot is
-missing, and the Bot is listed as not whole in the import summary.
+missing.
 
 Every retained version gets its page back too, so `instance.rollback` to one serves the
 page it served on the source. Once the record is in place (and, for a record that pins a

@@ -597,6 +597,106 @@ def test_a_refused_write_reports_every_bot_and_never_raises(home, monkeypatch):
     assert _reasons(result) == {"Nova": "write_failed"}
 
 
+@pytest.mark.parametrize(
+    ("error", "reason"), [(OSError, "write_failed"), (RuntimeError, "config_rejected")]
+)
+def test_a_write_refused_before_the_mutation_keeps_no_bot(home, monkeypatch, error, reason):
+    def refuse(*_a, **_kw):
+        raise error("the config lock cannot be taken")
+
+    monkeypatch.setattr("kiro_crew.config.loader.update_config_locked", refuse)
+    before = (home / "config.json").read_bytes()
+
+    result = roster.merge_roster(
+        _archive(
+            Atlas=(_bot("atlas", "atlas-mem", "member-atlas"), _store("atlas")),
+            ATLAS=(_bot("atlas3", "atlas3-mem", "member-atlas3"), _store("atlas3")),
+            Nova=(_bot("nova", "nova-mem", "member-nova"), _store("nova")),
+        ),
+        home,
+        stores_added=_carry(home, "nova-mem", "atlas3-mem"),
+    )
+
+    # The same Bot, a Bot whose name is taken and a free Bot: the mutation judged none.
+    assert (result.kept, result.added) == ([], [])
+    assert _reasons(result) == {"Atlas": reason, "ATLAS": reason, "Nova": reason}
+    assert (home / "config.json").read_bytes() == before
+
+
+# With config.json gone there is no entry here, so no same Bot: that case pins only that nothing is added. The
+# workspaces-list case pins the same Bot.
+@pytest.mark.parametrize("damage", ["gone", "workspaces_not_an_object"])
+def test_a_config_the_mutation_cannot_use_keeps_no_bot(home, damage):
+    target = home / "config.json"
+    if damage == "gone":
+        target.unlink()
+    else:
+        doc = json.loads(target.read_text(encoding="utf-8"))
+        doc["workspaces"] = []
+        target.write_text(json.dumps(doc), encoding="utf-8")
+    before = target.read_bytes() if target.exists() else None
+
+    result = roster.merge_roster(
+        _archive(
+            Atlas=(_bot("atlas", "atlas-mem", "member-atlas"), _store("atlas")),
+            Nova=(_bot("nova", "nova-mem", "member-nova"), _store("nova")),
+        ),
+        home,
+        stores_added=_carry(home, "nova-mem"),
+    )
+
+    assert (result.kept, result.added) == ([], [])
+    assert _reasons(result) == {"Atlas": "config_rejected", "Nova": "config_rejected"}
+    assert (target.read_bytes() if target.exists() else None) == before
+
+
+@pytest.mark.parametrize("section", ["workspaces", "memory_stores"])
+def test_a_null_section_reads_as_empty_and_the_bots_are_judged(home, monkeypatch, section):
+    monkeypatch.setattr(crew_teams, "release_for_create", lambda _name: None)
+    target = home / "config.json"
+    doc = json.loads(target.read_text(encoding="utf-8"))
+    doc[section] = None
+    target.write_text(json.dumps(doc), encoding="utf-8")
+
+    result = roster.merge_roster(
+        _archive(
+            Atlas=(_bot("atlas", "atlas-mem", "member-atlas"), _store("atlas")),
+            Nova=(_bot("nova", "nova-mem", "member-nova"), _store("nova")),
+        ),
+        home,
+        stores_added=_carry(home, "nova-mem"),
+    )
+
+    # A null section is not a value that is not an object: it reads as empty, as an absent one does.
+    assert (result.kept, result.added, result.skipped) == (["Atlas"], ["Nova"], [])
+
+
+def test_a_kept_bot_whose_store_does_not_resolve_is_not_reported_kept(home):
+    # merge_roster keeps the same Bot, but prepare_bots reports a kept Bot's roster row as kept
+    # only once imported_bots resolves it: with a null memory_stores its store is not owned here.
+    from kiro_crew import portability_bots
+
+    target = home / "config.json"
+    doc = json.loads(target.read_text(encoding="utf-8"))
+    doc["memory_stores"] = None
+    target.write_text(json.dumps(doc), encoding="utf-8")
+    _invalidate_config_cache()
+
+    merged = roster.merge_roster(
+        _archive(Atlas=(_bot("atlas", "atlas-mem", "member-atlas"), _store("atlas"))),
+        home,
+        stores_added=set(),
+    )
+    assert merged.kept == ["Atlas"]
+
+    step = portability_bots.RosterStep(names=list(merged.kept), kept=list(merged.kept))
+    prepared = portability_bots.prepare_bots(home, step)
+
+    rows = [(o.part, o.status, o.reason) for o in prepared.outcomes if o.bot == "Atlas"]
+    assert rows == [("roster", "skipped", "store_not_owned")]
+    assert [b.name for b in prepared.bots] == []
+
+
 def test_a_write_that_lands_and_then_raises_reports_the_bots_that_landed(home, monkeypatch):
     real_update = update_config_locked
 

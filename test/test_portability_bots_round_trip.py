@@ -1,4 +1,4 @@
-"""An instance export and import keep every Bot whole, end to end (spec kc-37418 U9).
+"""An instance export and import keep each Bot whole or say what is missing (kc-37418 U9).
 
 Each test builds real Bots on a source home through the create path (a private
 version-2 store, its own workspace, its crewmate file), gives them a DM transcript
@@ -800,7 +800,7 @@ async def test_an_installs_own_used_first_crewmate_is_kept_and_reported(
 ) -> None:
     # A45: a ``mate`` someone used here (its chat and binding) is another Bot of that
     # name: Merge reports name_taken and Replace held_by_other_bot, as for any Bot,
-    # and the destination's mate is left byte-for-byte.
+    # and the destination mate's binding, chat and crewmate file are left byte-for-byte.
     _mate_a, _board, archive = await _used_mate(homes, tmp_path)
     mc = homes.use("b")
     mate_b = boot_first_crewmate()

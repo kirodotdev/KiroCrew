@@ -142,9 +142,10 @@ REFUSED_META_FIELDS: tuple[str, ...] = ("source_path", "source_root", "source_co
 
 #: The one value each :data:`REFUSED_META_FIELDS` entry may hold, the empty value
 #: ``records.encode_meta`` writes for an artifact that is no live pointer. Matched by
-#: type as well as value: ``records.decode_meta`` turns ANY present value into a string
-#: (``str(0)`` is ``"0"``, a path), so a falsy ``0``, ``false``, ``[]`` or ``{}`` is as
-#: much a pointer as a real path.
+#: type as well as value: ``records.decode_meta`` turns a present ``source_path`` or
+#: ``source_root`` into a string (``str(0)`` is ``"0"``, a path) and ``source_copy_only``
+#: into a bool, so a falsy ``0``, ``false``, ``[]`` or ``{}`` in a path field is as much a
+#: pointer as a real path, and the raw value must be the empty one of its type.
 REFUSED_META_EMPTY: dict[str, str | bool] = {
     "source_path": "",
     "source_root": "",
@@ -575,8 +576,9 @@ def admitted_package_meta(raw: object, meta_path: Path, package: str) -> Artifac
     * ``records.decode_meta`` decodes it (any failure, one nested past the decoder's
       limit included, refuses) and its ``slug`` is *package*, the directory it is in;
     * each :data:`REFUSED_META_FIELDS` key is absent or holds exactly the store's own
-      empty value of its type (:data:`REFUSED_META_EMPTY`: the decoder stringifies any
-      other value, so ``0`` or ``[]`` would still be a live pointer), and the decoded
+      empty value of its type (:data:`REFUSED_META_EMPTY`: the decoder turns any other
+      ``source_path`` or ``source_root`` value into a non-empty string, so ``0`` or
+      ``[]`` there would still be a live pointer), and the decoded
       fields are empty too, so neither a live pointer nor a copy with provenance passes;
     * ``kind`` and EVERY ``version_kinds`` value are ``dashboard_package.DASHBOARD_KIND``.
     """
@@ -971,7 +973,9 @@ class BoundIndex:
     One ``dashboard_package.scan_bound_dashboards`` of the destination store, the scan
     ``dashboard_package.resolve_bound_slug`` answers one binding from, kept for every
     Bot of the import. A record that cannot be read, a library over the cap, or a
-    scan that raises leaves every answer unproven (:meth:`refusal`). The packages this
+    scan that raises leaves an answer unproven (:meth:`refusal` gives
+    ``unreadable_record``) unless the scan already read two packages bound to that
+    Bot (``another_package_of_this_bot``). The packages this
     import publishes are each bound to its own Bot, whose answer was already given, so
     the index is not read again.
     """
@@ -1227,8 +1231,9 @@ def _judge_here(
     """The decision for a record whose pinned ``artifacts/<P>`` is already here.
 
     Only this Bot's own package (:func:`_owned_package`) lets the record install; one
-    that is no bound dashboard is ``artifact_rejected``, and any other package an
-    unowned slug pins is ``held_by_other_bot``. Its page is rebuilt from it only when
+    that is no bound dashboard is ``artifact_rejected``, one whose record cannot be read
+    is ``unreadable_record``, and any other package an unowned slug pins is
+    ``held_by_other_bot``. Its page is rebuilt from it only when
     it passes the gate and no other package here is bound to the Bot
     (:meth:`BoundIndex.refusal`); otherwise that is the page's reason.
     """
@@ -1355,7 +1360,9 @@ def _install_dashboard(
     A record that fails to install or does not read back takes the package this
     import published back into the stage (:data:`ROLLED_BACK_RECORD`, then, only once
     the record moved, :data:`ROLLED_BACK_PACKAGE`), so no package nobody's record pins
-    is left behind; the part is then ``not_restored``.
+    is left behind; the part is then ``not_restored``, or ``page_not_rebuilt`` /
+    ``unreadable_record`` when the record cannot be moved back. A record that appeared
+    at the name meanwhile is reported as a store already here (:func:`_present`).
 
     Once the record is in place (and, for a record that pins a package, its page),
     the retained versions' pages are brought back from the carried package
@@ -1541,9 +1548,12 @@ def install_bot_stores(
     """Install every imported Bot's dashboard and briefing stores; one row per part.
 
     Add-only in both import modes: a store the destination has is never written
-    over. It is reported ``kept`` when the entry is this Bot's own -- *owned_slugs* is
-    ``None`` or holds the Bot's slug -- and ``not_restored`` / ``held_by_other_bot``
-    otherwise. The same rule decides whether the page is rebuilt from an
+    over. When the entry is this Bot's own -- *owned_slugs* is ``None`` or holds the
+    Bot's slug -- a dashboard store is reported as its
+    record decides (:func:`_restore_kept_records_artifact`): ``kept``, ``restored``,
+    ``page_not_rebuilt`` with a reason, or ``not_restored`` / ``unreadable_record``.
+    Otherwise either is ``not_restored`` / ``held_by_other_bot``. The same rule
+    decides whether the page is rebuilt from an
     ``artifacts/<P>`` the destination already has. Each store is all or nothing.
     Never raises for one Bot: a failure is that Bot's row.
 

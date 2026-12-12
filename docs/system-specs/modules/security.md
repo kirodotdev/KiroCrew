@@ -1506,7 +1506,11 @@ disposition in `sandbox.py`, no `security.paths` list and no `is_sensitive_path`
 answer differs, and the export's `_open_verified` still refuses every sensitive path.
 The archive is untrusted input, so each Bot store is either carried through a narrow
 allowlist or regenerated on the destination from `config.json`, which is itself
-vetted on the way in. What the code does
+vetted on the way in. Below, "a Merge" is a Merge into an install that keeps its own
+`config.json`. A Merge into an install with none installs the archive's `config.json`
+and, when that write lands, imports every Bot of it as a Replace does, with none of the
+roster checks below (`portability_bots.merge_roster_step`); when it does not land, no
+Bot is imported and each is `config_rejected`. What the code does
 ([config: Bots in a whole-install export and import](config.md#bots-in-a-whole-install-export-and-import)):
 
 - **Bindings are regenerated, never carried.** `member-records/` is on the sensitive
@@ -1517,9 +1521,7 @@ vetted on the way in. What the code does
   most 4 KiB per file and 1,000 files; a link or an oversize file is never read): a claim whose `member_id`, `member`, `slug`, `slot_key` or
   `memory_store` differs from the derived binding refuses the rebuild with
   `archive_binding_disagrees`. A forged binding therefore cannot point a Bot's thread
-  at another member's store: the Bot's archive thread is withheld and the thread
-  opens fresh. One ladder (`portability_bot_bindings.binding_ladder`) decides both the binding and whether the
-  thread is installed.
+  at another member's store. One ladder (`portability_bot_bindings.binding_ladder`) decides the binding.
 - **Page snapshots (`crew-panels/`) are regenerated, never carried.** The page in force
   is rebuilt from the carried artifact only when its digest matches the pin and it is
   bound to that Bot, through the same writer a live apply uses
@@ -1547,8 +1549,9 @@ vetted on the way in. What the code does
   `members/`, which an earlier release's Replace clears as a whole tree. An instance
   Replace never installs an archive's `members/` tree either:
   `portability_bots.INSTANCE_REPLACE_COMPONENTS` leaves out `members` as it leaves out
-  `artifacts` and `uploads`, so every `members/<slug>/` here stays byte for byte and a
-  Bot's folder files arrive only from `bot-members/<slug>/` through the checked stores
+  `artifacts` and `uploads`, so every file already in a `members/<slug>/` here stays
+  byte for byte, and a Bot's folder files arrive only from `bot-members/<slug>/`,
+  add-only, through the checked stores
   (a forged dashboard record under `members/` is never installed; the CLI snapshot
   restore still replaces `members/` whole). The directory
   is the Bot's own agent-writable space, so everything else stays behind. `activity.jsonl` is excluded
@@ -1563,19 +1566,30 @@ vetted on the way in. What the code does
   `worker_reasoning_effort` and `dynamic_capabilities` are never copied, so the archive cannot choose a looser
   approval mode, another harness, a model or added capabilities; this install's
   defaults apply.
-  Every other field must validate as an `AgentConfig` field of the right type, or the
+  Every other field must validate as a `KiroCrewAgentConfig` field of the right type, or the
   Bot is not added (`config_rejected`). Its store entry is cut back the same way
   (`merged_store_entry`): `owner_member` is forced to the Bot's name,
   `owner_member_id` must equal its `member_id` and `memory_version` must be 2, so an
   archive cannot hand an added Bot a store another member owns. A reserved name
   (`is_reserved_bot_name`: `default` and the mate service agent names) is never treated as a Bot, on
   export or import, and its binding is never touched; the assistant crewmate `mate`
-  is an ordinary Bot. A destination Bot is never replaced: in a Merge an archive Bot
-  whose name is taken is skipped `name_taken`, whatever the destination Bot looks
-  like, and nothing of the destination changes (no entry, store entry, workspace or
-  team membership); its member thread is withheld and orphaned. A Replace installs
-  the archive config as given, and an existing crewmate file at a new Bot's name
-  counts as its own only when it is minimal.
+  is an ordinary Bot. In a Merge a destination Bot is never replaced: an archive Bot
+  whose name a Bot here holds that is not the same Bot (a same Bot is kept) is
+  skipped, whatever that Bot looks like. Its reason
+  is `foreign_owner` when the crewmate file at that name is on record for another data
+  home and no user-level agent file declares the name (checked first), else the first
+  reason the roster checks find: `name_taken`, unless the archive entry does not
+  validate (`config_rejected`) or has no `member_id` (`no_member_id`, checked before its
+  store, workspace and other fields). If the locked config write judges no Bot (two
+  cases, which [config](config.md) lists), every archive Bot, a same Bot included, is
+  skipped `write_failed` or `config_rejected` instead, and the import counts as
+  refused. Nothing of the
+  destination changes (no entry, store entry, workspace or
+  team membership); its member thread is withheld, and listed as orphaned (within
+  the list's 200-row cap) unless a transcript of its stem is already here. A Replace
+  installs
+  the archive config as given; an existing crewmate file at a Bot's name counts as
+  its own only by the own-file rule below.
 - **One Bot never gets two packages.** The stores publish package, then record, then
   page, and move back what was published when the record's read-back fails. An
   `artifacts/<P>/` here is this Bot's only when both its live and its pinned version
@@ -1589,31 +1603,51 @@ vetted on the way in. What the code does
   binding of every package here, and another package already bound to this same Bot
   is `another_package_of_this_bot`, so an archive cannot bind a second page to a Bot
   or take over another Bot's package.
-- **An added Bot never resolves to a crewmate file the import did not write.** A
-  Merge skips an archive Bot whose name already holds a crewmate file that is not
-  its own (`crewmate_name_held`, `held_by_other_bot`), a crewmate file whose owner
-  record names another data home (`mate_config.crewmate_file_foreign`,
-  `foreign_owner`, checked up front) or a user-level agent file (`user_agent_named`);
-  these scans run once, before the config lock. A Replace reports such a foreign file
-  `not_written` / `foreign_owner`, and an unreadable owner record makes an existing
-  file `held_by_other_bot`. An existing crewmate file is the Bot's own only by
-  the own-file rule of `restore_crewmate_files`, and never when another data home
-  owns it: an owned slug, a
+- **A Merge checks each Bot it would add for grants the import did not write.** A
+  Merge skips an archive Bot it would add whose name already holds a crewmate file
+  that is not its own (`crewmate_name_held`, `held_by_other_bot`, also when the owner
+  record cannot be read), a crewmate file whose owner record names another data home
+  (`mate_config.crewmate_file_foreign`, `foreign_owner`, checked up front) or a
+  user-level agent file (`user_agent_named`); these scans run once, before the config
+  lock, so a file written at the name after them is not caught: the crewmate step leaves
+  it byte for byte and judges it by the own-file rule below (a file with additions is
+  `not_written`), and the added Bot runs on it. An
+  existing crewmate file is the Bot's own only by the own-file rule of
+  `restore_crewmate_files`, and never when another data home owns it: an owned slug, a
   minimal file (`is_minimal_crewmate_file`: every key but `name` holds the empty
-  value of its own type; it grants
-  nothing), or a file on record for this data home when this install had no
-  `config.json` before the import (`fresh_home`). A file with additions another Bot
-  of this data home was given is never adopted, because it carries that Bot's
-  grants.
+  value of its own type; it grants nothing), or a file the owner record already names
+  this data home for (`crewmate_file_recorded_here`) when this install had no
+  `config.json` before the import (`fresh_home`). Outside
+  such a fresh data home, a file with additions another Bot of this data home was
+  given is never adopted, because it carries that Bot's grants.
+- **A Bot imported with the archive's roster runs on the file at its name.** A
+  Replace and a Merge into an install with no `config.json` put every Bot of the
+  archive's config in the roster with no crewmate scan, and a Merge's scan never stops
+  its same Bot. When the crewmate file at its
+  name is not its own, the file is left byte for byte and the part is `not_written`
+  (`held_by_other_bot` or `foreign_owner`), and when the owner record cannot be read
+  the write fails (`not_written` / `write_failed`): either way a Bot with a file there
+  runs on that file and its grants, and the import reports it not whole. A user-level
+  agent file of its name wins over any crewmate file (`user_agent_named`).
+  [crew-mode](crew-mode.md) has these cases in one table. All of this is for a Bot
+  whose `kiro_agent` is its own name. A Bot whose installed `kiro_agent` names another
+  agent gets no crewmate file and no check (`not_needed`, whole): it runs on whatever that
+  agent name resolves to here, with that file's grants. A Replace and a Merge into an
+  install with no `config.json` install such an entry as the archive gives it; a Merge
+  that keeps this install's `config.json` adds a Bot only as its own agent
+  (`merged_entry` forces `kiro_agent` to its name), and a same Bot it keeps stays on
+  this install's entry.
 - **An entry already here is adopted only by the Bot that owned it.** Before the
   mode branch `before_import` records this install's own Bots, and `prepare_bots`
   derives `owned_slugs` from them by the same-Bot rule (`raw_entry_identity`: same
   name, same `member_id` and same `memory_store`; a version-1 Bot matches with an
-  empty `member_id` on both sides, but is still never given a new binding). A dashboard, briefing,
-  crewmate file or binding already at a Bot's path counts as that Bot's own only
-  when its slug is owned; one that belonged to a different Bot is left untouched
-  and the part is reported `held_by_other_bot`, so an archive Bot that takes a
-  freed slug or name never inherits another Bot's page, abilities or DM thread.
+  empty `member_id` on both sides, but is still never given a new binding). A dashboard,
+  briefing or binding already at a Bot's path counts as that Bot's own only when its
+  slug is owned, and a crewmate file only by the own-file rule; one that belonged to a
+  different Bot is left untouched and the part is reported `held_by_other_bot`, so an
+  archive Bot that takes a freed slug or name never inherits another Bot's page or DM
+  thread. Its crewmate file is another matter: a Bot imported with the archive's
+  roster runs on the file at its name, or at the agent name its entry gives (above).
 
 Each store installs add-only: built in the Bot's stage, a random owner-only
 `.bot-stage-<32 hex>` directory made by exclusive mkdir in the import's private

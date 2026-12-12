@@ -6188,32 +6188,73 @@ platform has no atomic no-replace rename; where `os.link` is refused too (`EPERM
 create of the final path, a write and an fsync (`pinned_fs.write_new_file_pinned`),
 all under the owners lock, so a file that appears after the check
 is not replaced either: an existing file (this instance's or another's) stays byte
-for byte. An existing file counts as the Bot's own (`kept`) only by
-the own-file rule of `portability_bot_crewmates.restore_crewmate_files`: its slug is
-in `owned_slugs` (the Bots this install had as the same
-Bot before the import); or the file is minimal
-(`portability_bot_types.is_minimal_crewmate_file`, read through `crewmate_file_state`:
-`name` is the Bot's and every other key holds the empty value of its own type, so the boot migration's shorter
-file counts as well as `mate_config.minimal_mate_spec`; it grants nothing whoever
-wrote it); or
-`mate_config.crewmate_file_on_record` names this data home AND this install had no
-`config.json` before the import (`fresh_home`), so a backup restored into a fresh data home on the same
-machine keeps its own file. A file whose owner record names another data home
-(`mate_config.crewmate_file_foreign`) is never own or free: a Merge skips the Bot up
-front with roster reason `foreign_owner`, and a Replace reports `crewmate_file`
-`not_written` / `foreign_owner`. An unreadable owner record makes an existing file
-`held_by_other_bot` (`crewmate_file_held`). Any other existing file is `not_written`
-with `held_by_other_bot`. That includes the first crewmate's boot-time file on a host
-whose user-level Kiro MCP config names servers the default agent keeps: the boot migration
-seeds it from the default agent, which carries those servers
+for byte. Whether a file already at an imported Bot's name counts as the Bot's own
+(`kept`) is the own-file rule of `portability_bot_crewmates.restore_crewmate_files`. A
+file whose owner record names another data home (`mate_config.crewmate_file_foreign`)
+is never own or free, minimal or not. A user-level agent file of the Bot's name is
+checked first and decides the part on its own (below). Otherwise an owner record that
+cannot be read fails the write before the path is checked (`write_mate_config` reads
+the record first), so the part is `not_written` / `write_failed` whether or not a file
+is there. With a readable record, a file is the Bot's own when its slug is in
+`owned_slugs` (the Bots this install had as the same Bot before the import); or when
+the file is minimal (`portability_bot_types.is_minimal_crewmate_file`, read through
+`crewmate_file_state`: `name` is the Bot's and every other key holds the empty value
+of its own type, so the boot migration's shorter file counts as well as
+`mate_config.minimal_mate_spec`; it grants nothing whoever wrote it); or when the
+owner record already names this data home (`mate_config.crewmate_file_recorded_here`,
+a pure read, unlike `crewmate_file_on_record`, which would record a file the
+just-installed roster binds) AND this install had no `config.json` before the import
+(`fresh_home`), so a backup restored into a fresh data home on the same machine keeps
+its own file. Any other existing file is `not_written` with `held_by_other_bot`. That
+includes the first crewmate's boot-time file on a host whose user-level Kiro MCP
+config names servers the default agent keeps: the boot migration seeds it from the
+default agent, which carries those servers
 (`mate_config_migration._default_template_file`), so it is not minimal and a Replace
-onto such a fresh install reports the archive's `mate` held, while on a host with none
-the seeded file is minimal and `kept`. A Merge does not add an archive Bot whose name holds a
-crewmate file that is not its own by the same rule (`crewmate_name_held`, roster
-`held_by_other_bot`). A Replace installs the archive config as given and rewrites
-nothing in it: a Bot whose crewmate file is held by another Bot is reported
-`crewmate_file` `not_written` / `held_by_other_bot`; the Bot runs on an agent file
-this import did not write, and its `items` line says the crewmate file was not written.
+onto such a newly booted install (it has a `config.json`, so the archive's `mate`
+lands as a Bot not here as the same Bot) reports the archive's `mate` held, while on a
+host with none the seeded file is minimal and `kept`. A Merge that keeps this
+install's `config.json` judges a Bot it would add by the same rule before it adds it
+(`crewmate_name_held`, where an owner record that cannot be read counts as
+`held_by_other_bot`) and does not add a Bot whose name is held; the scan runs for
+every archive name, but what it finds never stops the same Bot. A Replace
+installs the archive config as given and rewrites nothing in it, and a Merge into an
+install with no `config.json` installs the archive's (`merge_roster_step` then imports
+its whole roster; when that install fails, no Bot is imported and each is
+`config_rejected`); neither runs that scan. In the table a fresh data home had no
+`config.json` before the import; the same Bot was here before it (`owned_slugs`); a
+Bot not here as the same Bot lands in an install that has a `config.json` but not this
+Bot (another Bot of that name may be there); and a Bot new here lands in an install
+whose `config.json` lacks the name. Each cell is the `crewmate_file` status / reason
+of an archive Bot whose `kiro_agent` is its name; in the "Merge, Bot new here" column
+it follows the Merge's roster row, "added", or is that row, "skipped" with its
+reason. `test_portability_bots_crewmate_table.py` runs the import for every cell and
+checks that this table says the same:
+
+| At the Bot's name before the import | Fresh data home (Replace or Merge) | Same Bot here (Replace or Merge) | Replace, Bot not here as the same Bot | Merge, Bot new here |
+|---|---|---|---|---|
+| no file, owner record readable | `written` | `written` | `written` | added, `written` |
+| minimal file, no owner entry or one for this data home | `kept` | `kept` | `kept` | added, `kept` |
+| file with additions, no owner entry | `not_written` / `held_by_other_bot` | `kept` | `not_written` / `held_by_other_bot` | skipped `held_by_other_bot` |
+| file with additions, owner entry for this data home | `kept` | `kept` | `not_written` / `held_by_other_bot` | skipped `held_by_other_bot` |
+| any file, owner entry for another data home | `not_written` / `foreign_owner` | `not_written` / `foreign_owner` | `not_written` / `foreign_owner` | skipped `foreign_owner` |
+| any file, owner record unreadable | `not_written` / `write_failed` | `not_written` / `write_failed` | `not_written` / `write_failed` | skipped `held_by_other_bot` |
+| no file, owner record unreadable | `not_written` / `write_failed` | `not_written` / `write_failed` | `not_written` / `write_failed` | added, `not_written` / `write_failed` |
+| user-level agent file of that name | `not_needed` / `user_agent_named`, notice `runs_on_user_agent` | `not_needed` / `user_agent_named` | `not_written` / `user_agent_named` | skipped `user_agent_named` |
+
+Every `not_written` cell puts `bots` in `refused_merges` and gives the Bot an `items`
+line saying its crewmate file was not written (for the first 200 Bots by name; the
+rest are only counted, [config](config.md)); a skipped Bot does not refuse the
+import (`NOT_ADDED_REASONS`). The file at the Bot's name is left byte for byte in
+every cell but `written`. Where the part is `not_written` for a reason other than
+`user_agent_named` and a crewmate file is at the name, the Bot is in the installed
+roster as its own agent and resolves to that file, so it runs with that file's grants.
+A Replace and a Merge into an install with no `config.json` keep an archive entry whose
+`kiro_agent` names another agent as given, so no cell applies to that Bot: its part is
+`not_needed`, whole, and it runs on whatever that agent name resolves to
+([security](security.md#bots-in-an-instance-export-and-import)). A Merge that keeps
+this install's `config.json` adds such a Bot as its own agent (`merged_entry`), so it
+is a Bot whose `kiro_agent` is its name and the Merge column applies; a same Bot it
+keeps stays on this install's entry.
 The owner record is read by `mate_config._read_owners` through
 `_read_owner_bytes` (a pinned parent, a no-follow open of a regular file only, without
 blocking, at most `MAX_OWNERS_BYTES`) and decoded as strict UTF-8. The import decides
@@ -6246,8 +6287,12 @@ new Bot runs on the user-level agent of its name rather than on a file from the
 archive; the notice names no file, because the declaring spec may be `<name>.md` or a
 file of another stem. Any other Bot of that name is `not_written` with
 `user_agent_named`, and a Merge that keeps this install's `config.json` does not add
-such a Bot (`crewmate_name_held`, roster `user_agent_named`); nothing is refused or
-renamed on a Replace. The
+such a Bot: one whose name is free here is skipped `user_agent_named`
+(`crewmate_name_held`) unless an earlier roster check finds another reason, and one
+whose name an entry here holds gets the taken name's reason (`name_taken`, unless its
+entry has no `member_id` or does not validate; [config](config.md) lists them, and the
+two cases that judge no Bot). A Replace keeps such a Bot in the roster and reports it
+not whole, and nothing is renamed. The
 export lists the Bots whose crewmate file was not minimal
 (`crewmate_files_customised`), and the import's
 `portability_bot_crewmates.crewmate_file_notices` gives each of them whose file THIS

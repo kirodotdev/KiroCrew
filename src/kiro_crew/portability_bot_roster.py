@@ -4,17 +4,26 @@ Two steps. :func:`merge_roster` runs in a Merge into an install that already has
 ``config.json``, right after the named-store merge: it keeps each archive Bot that is
 the same Bot as a destination entry (an install merging its own export), adds each
 archive Bot whose identity, private memory store and own workspace are all free here,
-and names every other one with the reason it was skipped. :func:`imported_bots` then
+and names every other one with the reason it was skipped (a write that judges no Bot
+skips them all, see :func:`merge_roster`). :func:`imported_bots` then
 derives, for each Bot the import installed or kept (by either mode), the DM-thread
-slot the later steps need, through the dashboard's own slot rule.
+slot the later steps need, through the dashboard's own slot rule; a Bot it cannot
+resolve gets a roster row ``store_not_owned`` or ``unreadable_record`` instead.
 
-The archive config is untrusted input. Nothing here copies a value from it into a
-path, an added ``agents`` entry carries only fields that validate as
+The archive config is untrusted input. A value from it reaches a path only after a
+check: each agent name and ``member_id`` is a single file name
+(``archive_config_vetting.config_document_refusal``, before this module sees the
+config), which the up-front crewmate and user-level agent scans rely on when they
+look up files at a Bot's name; a store or workspace name is joined to a folder only
+after :func:`_candidate_reason` validates it. An added ``agents`` entry carries only
+fields that validate as
 ``KiroCrewAgentConfig`` fields of their declared type (:func:`merged_entry`), an
 added ``memory_stores`` entry only ``MemoryStoreConfig`` ones
 (:func:`merged_store_entry`), and the roster write is add-only: three new keys per Bot (its ``agents`` entry, its
 ``memory_stores`` entry and its ``workspaces`` entry), never a change to a key the
-destination already has.
+destination already has beyond what :func:`update_config_locked` does to every
+``config.json`` it writes (it stamps ``meta``, and drops retired section keys and
+stale shared channel agents).
 """
 
 from __future__ import annotations
@@ -62,7 +71,9 @@ class RosterMerge:
     """What :func:`merge_roster` did: the Bot names it added or kept, and one row per skip.
 
     ``kept`` names each archive Bot that is the same Bot as a destination entry
-    (:func:`same_bot`); its destination entry is left as it is.
+    (:func:`same_bot`) when the mutation judged the Bots; its destination entry is left
+    as it is. When it judged none (:func:`merge_roster`'s last paragraph), ``kept`` and
+    ``added`` are empty and every archive Bot has a skip row.
     """
 
     added: list[str] = field(default_factory=list)
@@ -75,7 +86,7 @@ def _skip(name: str, reason: str) -> PartOutcome:
 
 
 def _section(data: dict, key: str) -> dict | None:
-    """The raw ``data[key]`` table, ``{}`` when absent, ``None`` when it is not an object."""
+    """The raw ``data[key]`` table: ``{}`` when absent or null, ``None`` for any other non-object."""
     value = data.get(key)
     if value is None:
         return {}
@@ -281,14 +292,15 @@ def merge_roster(
     stores_added: Collection[str],
     teams_installed: bool = False,
 ) -> RosterMerge:
-    """Keep each same archive Bot and add each free one, in ONE locked config write.
+    """Decide every archive Bot's roster outcome in ONE locked config write.
 
     *archive_config* is the vetted archive ``config.json`` object; *mc* the data
     home; *stores_added* the names of the stores THIS import's named-store merge
     created under ``mc / memory_stores``. The reserved ``default`` agent is never a
     Bot and is not considered. An archive Bot that is the same Bot as the destination
-    entry of its name (:func:`same_bot`) is ``kept``: nothing is written for it, and
-    the import goes on as for a Bot it brought. Any other Bot is added only when its name (exact
+    entry of its name (:func:`same_bot`) is ``kept`` when the mutation judges it (see
+    the last paragraph): nothing is written for it, and the import goes on as for a Bot
+    it brought. Any other Bot is added only when its name (exact
     and case-folded), its slug, its non-empty ``member_id``, its non-default memory
     store (config entry, and the directory is one *stores_added* names) and its
     non-default workspace name are all free here, and no file the import did not
@@ -296,8 +308,8 @@ def merge_roster(
     another data home is skipped first, with ``foreign_owner``, and one whose name
     has a user-level agent file or another crewmate file that is not this data
     home's is skipped (``portability_bot_crewmates.crewmate_name_held``). Those
-    scans run once per name, before the config lock is taken (the mutation can run
-    again); every config condition is checked against the document as read under
+    scans run once per name, before the config lock is taken; every config condition
+    is checked against the document as read under
     the config lock, so a concurrent create wins and the archive Bot is skipped. A Bot whose workspace directory under the
     data home already exists is skipped with ``workspace_taken``: a folder already
     here is never adopted. For each Bot that passed every check, the mutation adds a
@@ -314,11 +326,26 @@ def merge_roster(
     directory the mutation made for a Bot that was not added.
 
     A destination entry is never replaced: an archive Bot whose name is taken by
-    another Bot is skipped with ``name_taken`` whatever that Bot looks like, and
-    nothing of the destination Bot changes (no entry, no store entry, no team
+    another Bot is skipped whatever that Bot looks like. Its reason is
+    ``foreign_owner`` when the up-front scan found the crewmate file at that name on
+    record for another data home (checked first; a user-level agent of the name makes
+    the scan answer ``user_agent_named`` instead), else :func:`_candidate_reason`'s
+    first reason: ``name_taken``, unless the entry does not validate
+    (``config_rejected``) or has no ``member_id`` (``no_member_id``, checked before its
+    store, workspace and other fields). When the mutation judges no Bot (the last
+    paragraph), it is skipped ``write_failed`` or ``config_rejected`` instead. In every
+    case nothing of the destination Bot changes (no entry, no store entry, no team
     membership).
 
-    Never raises: a refused write skips every Bot it would have added.
+    Never raises: a refused write skips every Bot it would have added. Two cases judge
+    no Bot. Then none is kept or added, every archive Bot is skipped (even one that is
+    the same Bot as an entry here), and the import counts as refused (neither reason is
+    in ``NOT_ADDED_REASONS``): :func:`update_config_locked` raises before the mutation
+    runs (the lock cannot be taken, for one), with ``write_failed`` for an ``OSError``,
+    else ``config_rejected``; or the mutation finds no ``config.json`` (a symlink counts,
+    even a dangling one), or its ``agents``, ``memory_stores`` or ``workspaces`` value
+    neither an object nor null, with ``config_rejected``. An absent or null section
+    reads as empty.
     """
     from kiro_crew import crew_teams
     from kiro_crew.config.loader import _invalidate_config_cache, update_config_locked
@@ -342,7 +369,7 @@ def merge_roster(
     target = mc / "config.json"
     stores_root = mc / MEMORY_STORES_DIR_NAME
     names = [n for n in archive_agents if isinstance(n, str) and not is_reserved_bot_name(n)]
-    # The user-agent and crewmate-file scans, once: the mutation below can run again.
+    # The user-agent and crewmate-file scans, once per name, before the config lock.
     # The user-agent scan reads the spec pins of this install's config view, never
     # the live config through the loader, whose write-back would rewrite config.json.
     pins = _destination_pins()
@@ -353,7 +380,7 @@ def merge_roster(
     skipped: dict[str, PartOutcome] = {}
     # Workspace directories the mutation made that were not there before it, by Bot.
     made: dict[str, Path] = {}
-    # What the last run of the mutation wrote per added Bot, to tell after a raised
+    # What the mutation wrote per added Bot, to tell after a raised
     # write whether it landed: (agents entry, store name, store entry, workspace).
     wrote: dict[str, tuple[dict, str, dict, str]] = {}
 
@@ -519,8 +546,9 @@ def _landed(mc: Path, wrote: Mapping[str, tuple[dict, str, dict, str]]) -> froze
 def _settle_added(added: Collection[str], made: Mapping[str, Path]) -> None:
     """After the roster write: drop the workspace directories it did not use.
 
-    A directory in *made* belongs to a Bot the write did not add (the write failed
-    or the mutation ran again without it) unless that Bot is in *added*; it is
+    A directory in *made* belongs to a Bot the write did not add (the write failed,
+    or the mutation made it and then skipped the Bot ``write_failed`` because the
+    crew-teams release was unavailable) unless that Bot is in *added*; it is
     removed when it is still empty, and left where it is otherwise.
     """
     for name, directory in made.items():

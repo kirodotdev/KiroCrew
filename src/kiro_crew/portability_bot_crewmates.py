@@ -28,7 +28,8 @@ of the import's own config view, never the live config through the loader.
 A Bot the exporting host listed in ``crewmate_files_customised`` had abilities
 added to its file that this import does not carry. When this import wrote the
 minimal file for it, its summary row carries the notice ``starting_abilities_only``
-(:func:`crewmate_file_notices`); a file already here keeps what it has.
+(:func:`crewmate_file_notices`; rows go to the first 200 Bots by name, the rest are
+only counted); a file already here keeps what it has.
 """
 
 from __future__ import annotations
@@ -52,7 +53,8 @@ PART = "crewmate_file"
 
 #: The notice a Bot whose exported crewmate file had added abilities gets.
 NOTICE_STARTING_ABILITIES_ONLY = "starting_abilities_only"
-#: The notice a Bot new here gets when it runs on the user-level agent of its name.
+#: The notice a Bot gets when the import accepts it only because this data home had no
+#: ``config.json`` before it (*fresh_home*), and it runs on the user-level agent of its name.
 NOTICE_RUNS_ON_USER_AGENT = "runs_on_user_agent"
 
 #: What makes an existing crewmate file a Bot's own (:func:`_own_claim`).
@@ -183,8 +185,10 @@ def crewmate_name_held(
 
     ``user_agent_named`` when a user-level agent declares *name* (read with the spec
     *pins* given, ``mate_config.user_agent_named``), else :func:`crewmate_file_held`.
-    ``""`` when neither holds the name. The caller has established that no Bot of
-    *name* is in the roster. A Merge adds a Bot as running as its own agent
+    ``""`` when neither holds the name. ``merge_roster`` asks it for every archive name
+    before the config lock, uses ``foreign_owner`` for any name that is not the same
+    Bot, and any other answer only when the roster checks find no earlier reason. A
+    Merge adds a Bot as running as its own agent
     (``kiro_agent`` is its name), so with either one here it would run with grants the
     import never wrote.
     """
@@ -263,12 +267,14 @@ def crewmate_file_notices(
     bots: Sequence[ImportedBot], customised: Iterable[str], *, written: Collection[str]
 ) -> dict[str, list[str]]:
     """The crewmate-file notices per imported Bot name: ``starting_abilities_only``
-    for each Bot the archive lists in ``crewmate_files_customised`` whose minimal file
-    this import wrote (its name is in *written*).
+    for each Bot the archive lists in ``crewmate_files_customised`` that runs on the
+    minimal file after the import (its name is in *written*, the caller's
+    ``portability_bots._minimal_file_bots``: each Bot whose minimal file this import
+    wrote, and each Bot new here whose kept file the crewmate step judged minimal).
 
-    A Bot whose file was already here lost nothing to the import, so it gets no
-    notice. Archive names that match no imported Bot are ignored, and a Bot with no
-    notice is absent from the map.
+    A kept file of a Bot this install already had is that Bot's own, so the import
+    took nothing from it and it gets no notice. Archive names that match no imported
+    Bot are ignored, and a Bot with no notice is absent from the map.
     """
     listed = {name for name in customised if isinstance(name, str)}
     return {

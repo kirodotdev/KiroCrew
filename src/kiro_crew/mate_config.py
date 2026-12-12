@@ -364,7 +364,8 @@ def write_mate_config(
     own ``~/.kiro/settings/mcp.json`` servers nor a template's prompt, servers,
     skills or limits reach it. Atomic at ``0o600``; an existing crewmate file is
     replaced, unless *only_if_absent* is set: then an existing file is kept as it
-    is and ``None`` returned (:func:`write_mate_spec`).
+    is and ``None`` returned, though a file another instance wrote still raises
+    :class:`ForeignMateFileError` (:func:`write_mate_spec`).
     """
     path = write_mate_spec(
         mate_id, minimal_mate_spec(mate_id), only_if_absent=only_if_absent, unbound=unbound

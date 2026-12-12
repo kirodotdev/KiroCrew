@@ -1552,20 +1552,16 @@ member-thread stem built from the imported Bots
 `portability_bot_bindings.member_stem(slot_key)` is installed as any chat is, and
 every other member-thread transcript is withheld, in Merge and in Replace alike. A
 withheld one is counted in `sessions_member_withheld`, unless this install already
-holds that stem (`portability_bots.member_thread_withheld(allowed, stem)` is false
-for it): then it counts as already here, in `sessions_skipped_existing`. Which
-of an imported Bot's own stems are allowed is decided by the binding ladder below,
-run once before `_merge_sessions` (`portability_bot_bindings.binding_ladder`, with
-no installed stems yet): a Bot that was NOT on this install before gets its archive
-thread only when the verdict is `kept` or `rebuilt` (`REBUILD`). Any other verdict
-withholds the thread and lists it as an orphan, so the Bot's thread opens fresh
-(empty) and answers 200, never 409, even for a forged binding. A self-restore (a Bot
-this install already had) still restores its transcript. A withheld one is listed in
+holds that stem (`_merge_sessions` checks this after
+`portability_bots.member_thread_withheld(allowed, stem)` says the stem is withheld):
+then it counts as already here, in `sessions_skipped_existing`. A Bot that was NOT on this install before gets its archive
+thread only when the verdict is `kept` or `rebuilt` (`REBUILD`). A withheld one is listed in
 `bot_transcripts_orphaned` with its slug, generation and the names of the destination
-Bots whose slug it carries, so a transcript can neither land under a destination Bot's
-key nor leave a thread that answers 409 `member_binding_missing`. A withheld
+Bots whose slug it carries. A withheld
 transcript this install already holds under the same stem lost nothing and is not
-listed (`orphan_transcripts(..., mc=...)`). Other chats are
+listed (`orphan_transcripts(..., mc=...)`). The summary lists the first
+`MAX_ORPHAN_ROWS` (200) in transcript name order and counts the rest in
+`bot_transcripts_orphaned_more`. Other chats are
 judged exactly as above. A reserved name (`portability_bot_types.is_reserved_bot_name`:
 `default` and the mate service agent names; the assistant crewmate `mate` is an ordinary Bot) is never a Bot: its
 member-thread transcripts are imported exactly as any chat is (installed when the
@@ -1573,7 +1569,8 @@ file name is free), never withheld, orphaned or counted
 (`PreparedBots.reserved_slugs`, `orphan_transcripts(..., passthrough_slugs=...)`),
 and its binding is never touched. Reserved slugs are `PreImport.reserved_slugs`, filled in by `before_import` from this install's PRE-IMPORT config (`_destination_reserved_slugs`; `default`'s slug is always reserved, unless a non-reserved Bot uses it, since the loader seeds `default` even when the document lists no agents or this install has no readable `config.json`), minus every slug a Bot uses. The slugs of archive Bots the roster step skipped, and of any non-reserved archive entry, are left out of the reserved set, so a skipped Bot's thread at a reserved slug is withheld. An archive Bot skipped `name_taken` in a
 Merge is not imported, so its member thread is withheld and listed in
-`bot_transcripts_orphaned`. The verdicts the
+`bot_transcripts_orphaned`, unless a transcript of its stem is already here
+(above). The verdicts the
 ladder reaches here (`portability_bot_bindings.binding_ladder`) are passed on to
 `rebuild_bindings(verdicts=...)`. The archive's `sessions/` listing is taken once
 (`portability_bot_bindings.sessions_listing`, kept in `PreImport.sessions`) and
@@ -1585,9 +1582,9 @@ The binding is then rebuilt, never copied (`portability_bot_bindings.rebuild_bin
 by the same one ladder the chat merge consulted (`binding_ladder`; status `REBUILD`
 means every check passed and the rebuild writes the binding). Every verdict judged
 before the chat merge that `rebuild_bindings` reuses is judged again when the Bot's
-thread did not land and none is here: a binding file here still decides first
-(`kept`), and otherwise no binding is needed (`not_needed`). An imported Bot here includes one the Merge `kept` as the same Bot already on this
-install, so a DM transcript this install lost is restored beside its binding. For each
+thread did not land and none is here: a binding file here still decides first,
+and otherwise no binding is needed (`not_needed`). An imported Bot here includes one the Merge `kept` as the same Bot already on this
+install (once `prepare_bots` resolves it, see [config](config.md)). For each
 imported Bot the checks run in this order:
 
 1. A binding file for the slug already here decides first and is left byte for byte.
