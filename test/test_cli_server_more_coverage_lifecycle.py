@@ -64,7 +64,8 @@ class TestStopViaService:
         assert capsys.readouterr().out.splitlines() == [
             "✅ Stopped kirocrew service.",
             "   An enabled service starts again at the next boot or login.",
-            "   To keep it stopped, remove it: kirocrew service uninstall",
+            "   To keep it stopped and installed: kirocrew service disable",
+            "   To remove it:                     kirocrew service uninstall",
         ]
 
     def test_a_refused_service_stop_exits_1_without_signalling(

@@ -129,7 +129,7 @@ class TestMacOSControlPaths:
             return MagicMock(returncode=113, stdout="", stderr="Could not find service")
 
         with (
-            patch.object(svc_macos, "_bootout", return_value=False),
+            patch.object(svc_macos, "_bootout_each", return_value=([], [])),
             patch("kiro_crew.service.macos.subprocess.run", side_effect=_print),
         ):
             assert svc_macos.uninstall() == user
@@ -148,7 +148,7 @@ class TestMacOSControlPaths:
             assert svc_macos.uninstall() == svc_macos._legacy_domains()[0]
 
     def test_uninstall_of_an_agent_never_loaded_succeeds(self, tmp_path, monkeypatch):
-        """False from _bootout also means nothing was loaded: that is a clean
+        """Nothing accepted by _bootout_each also means nothing was loaded: that is a clean
         uninstall, not a failure."""
         from kiro_crew.service import macos as svc_macos
 
@@ -159,7 +159,7 @@ class TestMacOSControlPaths:
 
         absent = MagicMock(returncode=113, stdout="", stderr="Could not find service")
         with (
-            patch.object(svc_macos, "_bootout", return_value=False),
+            patch.object(svc_macos, "_bootout_each", return_value=([], [])),
             patch("kiro_crew.service.macos.subprocess.run", return_value=absent),
         ):
             assert svc_macos.uninstall() is None
@@ -175,7 +175,7 @@ class TestMacOSControlPaths:
         monkeypatch.setattr(svc_macos, "PLIST_PATH", plist_path)
         monkeypatch.setattr(svc_macos, "LIVE_PROGRAM", tmp_path / "kirocrew-live")
         with (
-            patch.object(svc_macos, "_bootout", return_value=True),
+            patch.object(svc_macos, "_bootout_each", return_value=(["gui/501"], [])),
             patch("kiro_crew.service.macos.subprocess.run") as run,
         ):
             assert svc_macos.uninstall() is None
@@ -266,6 +266,7 @@ class TestMacOSControlPaths:
         plist_path = tmp_path / "agent.plist"
         plist_path.write_text("<plist/>")
         monkeypatch.setattr(svc_macos, "PLIST_PATH", plist_path)
+        monkeypatch.setattr(svc_macos, "_BOOTOUT_SETTLE_SECS", 0.0)
         ok = MagicMock(returncode=0, stdout="", stderr="")
         with patch("kiro_crew.service.macos.subprocess.run", return_value=ok) as run:
             assert svc_macos.stop() is True

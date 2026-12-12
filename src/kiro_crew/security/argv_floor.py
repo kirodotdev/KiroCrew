@@ -400,6 +400,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SYSTEMCTL_VALUE_LONG_OPTIONS,
         _SYSTEMCTL_VALUE_SHORTS,
         _is_launchctl_option_group,
+        _is_self_service_disable,
         _is_self_service_manager_stop,
         _launchctl_takes_gateway_down,
         _names_gateway_unit,

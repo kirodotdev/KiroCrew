@@ -676,6 +676,7 @@ def _self_protection_floor_hit(
         ("self-protection-gateway-restart", _argv._is_self_gateway_restart),
         ("self-protection-stop", _argv._is_self_stop),
         ("self-protection-service-uninstall", _argv._is_self_service_uninstall),
+        ("self-protection-service-disable", _argv._is_self_service_disable),
         ("self-protection-service-manager", _argv._is_self_service_manager_stop),
         ("self-protection-cloud", _argv._is_self_cloud_destructive),
         ("self-protection-skills-authority-retire", _argv._is_self_skills_authority_retire),

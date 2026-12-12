@@ -5,8 +5,9 @@ did not choose: any restart, an update's re-exec, a crash, a watchdog or OOM kil
 host reboot, a stop the service manager sends on its own. Only a stop the user chose
 ends them. This module is the store both kinds share:
 
-* **The user-stop mark.** Every stop the user chooses (``kirocrew stop``, the desktop
-  Quit, Ctrl+C on a foreground gateway, ``POST /api/shutdown`` with ``user_stop``)
+* **The user-stop mark.** Every stop the user chooses (``kirocrew stop``,
+  ``kirocrew service disable``, the desktop Quit, Ctrl+C on a foreground gateway,
+  ``POST /api/shutdown`` with ``user_stop``)
   calls :func:`mark_user_stop` before the process goes. No other exit writes it.
 * **The boot verdict.** :func:`boot_verdict` runs once per process image: with a mark
   present it deletes the mark and every record and answers ``"user_stop"``; without
@@ -408,6 +409,24 @@ def port_in_this_home(port: int) -> bool:
         from kiro_crew.port_resolution import _gateway_owns_port
 
         return bool(_gateway_owns_port(int(port)))
+    except Exception:
+        return False
+
+
+def port_is_the_service(port: int) -> bool:
+    """Whether the gateway this home records for *port* is the one the service runs.
+
+    :func:`port_in_this_home` proves the mark reaches a gateway of this home; this
+    adds that the service ``disable`` stops is that same process (or its launcher),
+    so a foreground gateway of this home cannot stand in for a service on another
+    data home. Never raises; anything unproven is False.
+    """
+    try:
+        from kiro_crew.instances import run_marker
+        from kiro_crew.service import gateway_identity
+
+        pid = run_marker.read_pid(int(port))
+        return pid is not None and gateway_identity.service_runs_pid(pid)
     except Exception:
         return False
 
