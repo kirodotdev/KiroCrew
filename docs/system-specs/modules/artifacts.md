@@ -652,7 +652,13 @@ rename-safe membership id, tolerant-loaded for legacy meta.json.
 `~/.kiro/crew/artifact_folders.json` — create/rename/reparent (cycle- and
 depth-guarded, `MAX_FOLDER_DEPTH` 20)/reorder/delete, breadcrumb, item counts,
 and id-or-path resolution with mkdir -p semantics (`resolve_path`, all-or-nothing
-rollback). `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
+rollback). A folder name may hold `/` (`UI/UX`), and its breadcrumb is the path the
+folder list shows: where the name-by-name walk misses before creating anything,
+`resolve_path` carries on from the longest run of leading segments that is a listed
+folder path (compared segment by segment, case-insensitive), and the MCP folder
+tools' `_resolve_artifact_folder_id` takes the folder whose listed `path` has the
+same segments. The walk runs first, so a path that resolves name by name resolves
+the same way. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
 with a `parent` path refuse what their create would refuse before they mkdir -p, so
 a refused field, slug, color or depth leaves no folder behind (a slug that a concurrent
 save claims between the check and the create is refused after it): the save asks
@@ -3111,7 +3117,12 @@ session as untouched: storage can then be older than what the composer holds.
 source_path dedup-bump paths), content-carrying PATCH (Save / Snapshot /
 MCP update / revert — metadata-only PATCHes do NOT emit), delete
 (`deleted: true`), relocate, and pull-latest (when the pull actually landed a
-new snapshot). The Crew API's `POST`, content-carrying `PATCH` and `DELETE` on
+new snapshot). A folder delete with `delete_contents=true` sends the deleted
+frame for each artifact it destroyed (`deleted_artifact_slugs`; none for one it
+kept), and every folder delete pushes a `refresh` frame of kind
+`artifact_folders`, which re-reads only `['artifacts']` and
+`['artifact-folders']` (`NARROW_KINDS` in `serverState.ts`), so the folder leaves
+every open library too. The Crew API's `POST`, content-carrying `PATCH` and `DELETE` on
 `/v1/crew/artifacts` emit the same event under the same rules. Fire-and-forget.
 A Crew API change does not run the dashboard PATCH's `auto_sync` push: content an app
 wrote reaches a published copy only through a snapshot the owner's own surfaces take.
