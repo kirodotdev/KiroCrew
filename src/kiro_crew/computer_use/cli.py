@@ -214,7 +214,12 @@ def _cmd_doctor(*, as_json: bool) -> None:
         return
 
     print(f"Platform:      {report['platform']}")
-    if report["supported"]:
+    if report["supported"] and report["reason"]:
+        # Supported with a reason is a setup state (a session with no desktop, a
+        # driver not installed yet): every call refuses with that reason, so a bare
+        # "yes" would say the opposite of what the next call does.
+        print(f"Supported:     yes, but no call runs until this is fixed: {report['reason']}")
+    elif report["supported"]:
         print("Supported:     yes")
     else:
         print(f"Supported:     no — {report['reason']}")

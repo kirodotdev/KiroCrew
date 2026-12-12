@@ -203,8 +203,10 @@ def test_the_facade_keeps_the_turn_loop_and_its_re_exports() -> None:
     assert sorted(n for n in defined_here if getattr(dispatch, n).__module__ != FACADE) == []
     re_exported = {
         "consume_reinjection",
+        "driver_reinjection_landed",
         "driver_turn_landed",
         "rearm_reinjection",
+        "reinjection_landed",
         "rollback_skill_bodies",
         "stop_reason_landed",
     }

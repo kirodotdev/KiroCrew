@@ -11,6 +11,7 @@ the real turn, or vice versa.
 """
 
 import re
+from collections.abc import Iterator, Sequence
 
 from kiro_crew.agent_switch_command import switch_announcement
 from kiro_crew.constants import (
@@ -295,3 +296,78 @@ def is_speech_row(role: object, content: object, meta: object, *, variants: obje
         and content.startswith(WORKFLOW_COMPLETION_PREFIX)
         and WORKFLOW_COMPLETION_HEADER_RE.match(content) is not None
     )
+
+
+#: The roles of the rows a turn writes as it runs; notice and status rows are not
+#: among them.
+TURN_ROW_ROLES = frozenset(
+    {
+        "user",
+        "assistant",
+        "nudge",
+        "subagent",
+        "inject",
+        "tool",
+        "tool_call",
+        "tool_result",
+        "error",
+    }
+)
+
+
+def is_file_changes_row(m: dict) -> bool:
+    """True for the row a turn's file changes ride on when it wrote no reply.
+
+    ``chat_turn/file_changes._attach_file_changes`` writes it: an assistant row with
+    no text whose ``meta.file_changes`` lists the files. It is no reply.
+    """
+    meta = m.get("meta")
+    return (
+        m.get("role") == "assistant"
+        and not m.get("content")
+        and isinstance(meta, dict)
+        and isinstance(meta.get("file_changes"), list)
+    )
+
+
+def is_turn_row(m: dict) -> bool:
+    """True for a row a turn writes as it runs, not a notice or status row."""
+    role = m.get("role")
+    meta = m.get("meta")
+    return role in TURN_ROW_ROLES and not is_system_notice(
+        role, meta if isinstance(meta, dict) else {}
+    )
+
+
+def newest_first_past_file_changes_row(messages: Sequence[dict]) -> Iterator[dict]:
+    """*messages* newest-first, without a file-changes row that follows an error row.
+
+    The row a turn's file changes ride on (:func:`is_file_changes_row`) comes after
+    the turn's error row when the turn ended on one, with only notice or status rows
+    between. A scan for the row a turn ended on reads past it to that error row.
+    After any other turn row (a tool row of an agent-started turn, which writes no
+    opener) it is that later turn's quiet ending and is kept.
+    """
+    held: dict | None = None
+    between: list[dict] = []
+    for m in reversed(messages):
+        if held is None:
+            if is_file_changes_row(m):
+                held = m
+            else:
+                yield m
+            continue
+        if not is_turn_row(m):
+            between.append(m)
+            continue
+        if m.get("role") != "error":
+            yield held
+        yield from between
+        held, between = None, []
+        if is_file_changes_row(m):
+            held = m
+        else:
+            yield m
+    if held is not None:
+        yield held
+    yield from between

@@ -341,6 +341,11 @@ with no row here.
    * - ``ACP_BACKENDS_TOOL_SILENCE_TIMER``
      - driver-internal (whether the session handle gives each non-shell tool call
        its own silence bound, read once per dispatched call)
+   * - ``ACP_BACKENDS_SPAWN_CALL_RECEIPTS``
+     - semantic question (``SessionCapabilities.reports_spawn_call_receipts``:
+       whether ``mark-collected`` holds a brokered ``spawn_sub_agents`` reply's
+       relayed mark for the parent; the shared ACP parser reads the set to note
+       that call's report)
    * - ``ACP_BACKENDS_DIRECT_CLIENT_CHILD_CALLS_MARKED``,
        ``ACP_BACKENDS_SHARED_RUNTIME_CHILD_CALLS_MARKED``
      - driver-internal (whether that transport's permission events say
@@ -1557,6 +1562,7 @@ from kiro_crew.agent_sdk.backends_routing import (  # noqa: E402,F401 - re-expor
     ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL,
     ACP_BACKENDS_SHARED_RUNTIME_CHILD_CALLS_MARKED,
     ACP_BACKENDS_SIDE_READONLY,
+    ACP_BACKENDS_SPAWN_CALL_RECEIPTS,
     ACP_BACKENDS_TOOL_SILENCE_TIMER,
     KNOWN_LIMITATIONS,
     KnownLimitation,

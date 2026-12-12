@@ -111,7 +111,8 @@ param-by-param (name, kind, default) and for async-ness by
 `now` is fixed for the whole run on purpose. `time`, `random`, `uuid` and
 `datetime` are unreachable inside a script (see Sandbox), so `ctx.now` is the only
 clock in script scope, which is what keeps the deterministic call order (and thus
-the resume prefix) stable. The event journal's `ts` is separate: the runner stamps
+the resume prefix) stable; a rerun that replays a prefix keeps the prior run's
+`now` (see Resume and restart-subtree). The event journal's `ts` is separate: the runner stamps
 each event from a HOST wall clock (`host_now_iso`, real UTC) so the journal records
 when each event actually happened, while `ctx.now` stays fixed for the script. The
 runner also uses `time.monotonic()` in **host** code for the wall-clock guard and
@@ -120,7 +121,11 @@ workflow gains no new time capability.
 
 `_RunContext` also exposes `agent_results` (`call_index -> result` for calls
 already settled in this run). It is in `validate.CORE_CTX_SURFACE`, so a script may
-read it.
+read it. A value `ctx.agent()` returns is the script's own deep copy of the stored
+result, so editing it in place does not change the result stored for that call, what
+a rerun replays, or the record of the run a rerun came from. Two cases hand over the
+stored value itself: a result that cannot be copied (one nested hundreds of levels
+deep), and a value read from `agent_results`.
 
 `owner_dm` doubles as the audit `runner` identity: the SEL records use `owner_dm or
 run_id`.
@@ -171,7 +176,8 @@ Semantics, from `runner._RunContext.agent`:
   makes a post-mortem impossible: `"agent returned no result"`, `"no schema-valid
   result after bounded re-asks"`, and an exception rendered by
   `describe_agent_error` (type + message, redacted then truncated to
-  `MAX_AGENT_ERROR_CHARS` = 500, no traceback).
+  `MAX_AGENT_ERROR_CHARS` = 500, no traceback; a message that cannot be printed
+  reads `<unprintable>`).
 
 `label`, `phase`, `schema`, `model`, `agent`, `effort`, `cwd`, `session` and
 `nudge` are all passed to the injected `agent_fn` in one `opts` dict, and `backend`
@@ -514,7 +520,11 @@ untouched. On top of those verbs the port adds only:
   run with `replay_before > 0` (`rerun@N` with N > 0, or a restart that replays
   finished calls), `open_session` and `send_to_session` raise a `RuntimeError`
   naming the verb ("refused on a rerun that replays earlier calls") before any
-  port call, and the refusal is logged on the run's event stream. The run record
+  port call. The refusal is logged on the run's event stream; these lines are
+  capped per run at the failed-task lines' limit, counted apart from them, the
+  last saying further refusals are not logged. A refused call leaves after one
+  loop turn, so a script that retries it in a loop cannot hold the event loop or
+  flood the stream. The run record
   keeps no per-call proof of which sessions were opened or which messages were
   delivered, so replaying them could either send a message twice or report an
   undelivered one as sent. A fresh run, a rerun from call 0 and an edited rerun
@@ -665,6 +675,16 @@ Static rejections:
   (`save_definition`, `update_definition`, `promote_run_definition` and the
   workflow save/update change card) checks only `save_errors`, so it saves such a
   script, and the reply carries them as `warnings` with a log line.
+- **Module-level `class` statements** (`_class_statement_errors`): a `class`
+  statement compiles, but building a class at run time needs the
+  `__build_class__` builtin, which the sandbox namespace does not have. At module
+  level the statement always runs, so such a script would pass every other check
+  and die at `exec` with `NameError`. `validate` reports each one with its name
+  and line and keeps it in `ValidationResult.compile_errors` with the
+  compile-stage errors: a run refuses it and authoring regenerates the script; a
+  save path keeps saving it and returns it as a warning. A `class` statement
+  inside a function or a branch fails only when that path runs, and is not
+  reported.
 - **DSL-contract misuse** (`_DslContractVisitor`). These are structurally legal
   Python, so the security pass and the name pass both wave them through; only a
   contract-aware pass catches them. A type checker would too, but mypy is not
@@ -793,6 +813,7 @@ None-guard, and `validate` rejects the inline unguarded dereference.
 | Schema re-asks | `schema.DEFAULT_SCHEMA_RETRIES` | 2 | result is `None` |
 | Tracked runs in memory | `registry.DEFAULT_MAX_RUNS` | 200 | oldest **terminal** run evicted; a running run is never evicted |
 | Persisted agent-error text | `runner.MAX_AGENT_ERROR_CHARS` | 500 | truncated after redaction |
+| Persisted run-error text | `runner.MAX_RUN_ERROR_CHARS` | 2000 | the script's or the author's exception, redacted then cut; a repr that raises is stored as `<Type>(<unprintable>)` |
 
 `clamp_run_timeout(value, default=...)` is the one door to the wall-clock ceiling.
 `None`, non-numeric, and non-positive input fall back to the default, so a bad or
@@ -1503,6 +1524,13 @@ the record as `agent_fingerprints`. Each one lands with its call's result at the
 per-call checkpoint (`RunRegistry.record_agent_result`), so a run a gateway restart
 interrupted can still be restarted with replay. A record without fingerprints
 replays nothing: every call of its rerun runs live.
+
+The run's `ctx.now` persists with it too: `RunHandle.now`, written to the record as
+`now`. A rerun that replays (`replay_before > 0`) runs with the prior run's `now`,
+so a prompt built from `ctx.now` keeps its fingerprint and the kept calls replay;
+every call of that rerun, live or replayed, sees the prior run's date. A rerun from
+call 0, an edited rerun, and a rerun of a record stored without `now` take a fresh
+stamp.
 
 `WorkflowService.rerun_subtree(run_id, from_index, source=None)` drives it from the
 stored handle. If `source` is supplied and differs from the stored script, the

@@ -67,8 +67,13 @@ from kiro_crew.acp.client_timeouts import (
 )
 from kiro_crew.acp.harness import process_adapter_for
 from kiro_crew.acp.harness.base import HarnessReadBack, SpawnContext, SpawnPlan
-from kiro_crew.acp.install_removed import AcpInstallRemoved, is_own_install_removed
+from kiro_crew.acp.install_removed import (
+    AcpInstallRemoved,
+    is_own_install_removed,
+    restart_available,
+)
 from kiro_crew.acp.launch import LaunchRequest, launch
+from kiro_crew.acp.launch_child_stop import admitted_until_resume
 from kiro_crew.acp.no_model_provider import AcpNoModelProvider
 from kiro_crew.acp.pi_mcp_registration import verify_registration
 from kiro_crew.acp.scope_not_admitted import AcpScopeNotAdmitted
@@ -78,6 +83,7 @@ from kiro_crew.acp.stderr_tail import safe_stderr_tail
 from kiro_crew.acp.transport_errors import (
     AcpAuthRequired,
     AcpError,
+    AcpHeldProjectConfig,
     AcpProcessDied,
     AcpTimeoutError,
     AcpToolGateUnroutable,
@@ -302,17 +308,33 @@ async def _spawn(self: AcpClient) -> None:
         # and which keeps the facts its turn-time code reads back. The
         # environment and home fields are the shared context's; no per-process
         # host reads them.
-        plan = await adapter.resolve_spawn(
-            SpawnContext(
-                agent=self._agent,
-                work_dir=self._work_dir,
-                model=self._model,
-                environ=dict(os.environ),
-                home=Path(os.path.expanduser("~")),
-                sandbox_mode=self._sandbox_mode,
-                session=self,
+        # A held opencode / MiMo folder whose project config would RUN code
+        # (.opencode/plugin|tool, MiMo equivalents) refuses the spawn until the owner's
+        # per-folder yes -- there is no mask (it hid the repo's own tracked files from the
+        # agent's git). Surface it as a user-worded session error so the reason reaches a
+        # chat audience (Slack / Telegram key on user_worded, not transient): the dashboard
+        # turn-admission arm turns this into the project-config card plus "turn it on and
+        # send again", and cron / channel / task report the reason rather than hanging.
+        from kiro_crew.agent_sdk.project_config_gate import ProjectConfigConsentRequired
+
+        try:
+            plan = await adapter.resolve_spawn(
+                SpawnContext(
+                    agent=self._agent,
+                    work_dir=self._work_dir,
+                    model=self._model,
+                    environ=dict(os.environ),
+                    home=Path(os.path.expanduser("~")),
+                    sandbox_mode=self._sandbox_mode,
+                    session=self,
+                )
             )
-        )
+        except ProjectConfigConsentRequired as exc:
+            # A dedicated non-retryable AcpError subclass, not a plain AcpError: the hold
+            # is deterministic, so ensure_ready must refuse once, not run the whole spawn
+            # (preflight, version probe, digest, git scan) a second time. The cause stays
+            # ProjectConfigConsentRequired so the dashboard card path reads it.
+            raise AcpHeldProjectConfig(str(exc), transient=False, user_worded=True) from exc
     else:
         # Pin ONE reading of the environment for both the search and the
         # message that reports it. The previous code resolved against the live
@@ -579,7 +601,11 @@ async def _spawn(self: AcpClient) -> None:
             lambda: asyncio.get_running_loop().run_in_executor(
                 subprocess_executor(),
                 functools.partial(
-                    finish_suspended_spawn, self._process, self._pid, label=_spawn_label
+                    finish_suspended_spawn,
+                    self._process,
+                    self._pid,
+                    label=_spawn_label,
+                    before_resume=functools.partial(admitted_until_resume, self),
                 ),
             )
         )
@@ -1447,6 +1473,15 @@ async def ensure_ready(self: AcpClient) -> None:
                 await self._cleanup_failed_live_spawn()
                 self._reset_state()
                 raise
+            except AcpHeldProjectConfig:
+                # The folder is held and its config would run code: a respawn reaches the
+                # same resolve_spawn decision and refuses identically. Fail fast with the
+                # user-worded reason instead of paying a second preflight / probe / digest
+                # / git scan. Before the generic handler, which would retry it once.
+                _startup_outcome = "project_config_held"
+                await self._cleanup_failed_live_spawn()
+                self._reset_state()
+                raise
             except (AcpTimeoutError, AcpError, OSError) as exc:
                 # A sandbox that refused to initialize is DETERMINISTIC, so
                 # the second attempt below would rebuild the same profile on
@@ -1518,7 +1553,9 @@ async def ensure_ready(self: AcpClient) -> None:
                     _startup_outcome = "install_removed"
                     await self._cleanup_failed_live_spawn()
                     self._reset_state()
-                    raise AcpInstallRemoved(sys.executable) from exc
+                    raise AcpInstallRemoved(
+                        sys.executable, can_restart=await restart_available()
+                    ) from exc
                 else:
                     # Read the ring BEFORE the cleanup below clears it: a
                     # startup that died with a throttled registration on its

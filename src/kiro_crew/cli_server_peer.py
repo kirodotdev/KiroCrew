@@ -224,8 +224,8 @@ def _owner_verified_secret_urlopen(
        is this principal (``SO_PEERCRED``/``LOCAL_PEERCRED`` via
        :func:`check_peer_is_self`) AND the gateway recorded for this port.
        By default every failure on this arm is raised and never retried over
-       TCP. A caller that passes ``tcp_after_stale_socket=True`` (only the
-       ``kirocrew token`` mint) opts in to one exception: a socket file that
+       TCP. A caller that passes ``tcp_after_stale_socket=True`` (the
+       ``kirocrew token`` mint and the ``kirocrew grants`` commands) opts in to one exception: a socket file that
        refuses or has vanished at connect() (:func:`stale_socket_refused`, as a
        crashed gateway leaves it) fails before the hook runs and before any
        byte is written, so it falls through to item 2. A socket that connects

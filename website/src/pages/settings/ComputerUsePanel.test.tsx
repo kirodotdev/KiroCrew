@@ -212,6 +212,36 @@ describe('ComputerUsePanel', () => {
     )
   })
 
+  it('shows Keep the screen awake off by default', async () => {
+    await renderPanel(snapshot({ keep_screen_awake: false }))
+    await openMore()
+    const toggle = await screen.findByRole('switch', { name: /keep the screen awake/i })
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    // The screen-lock trade-off is visible text, not only a hover tip.
+    expect(screen.getByText(/also stops the screen saver and screen lock/i)).toBeInTheDocument()
+  })
+
+  it('saves { keep_screen_awake: true } when Keep the screen awake is turned on', async () => {
+    await renderPanel(snapshot({ keep_screen_awake: false }))
+    await openMore()
+    fireEvent.click(await screen.findByRole('switch', { name: /keep the screen awake/i }))
+    await waitFor(() =>
+      expect(api.saveComputerUseConfig).toHaveBeenCalledWith({ keep_screen_awake: true }),
+    )
+  })
+
+  it('locks Keep the screen awake when a policy forbids it', async () => {
+    await renderPanel(snapshot({ keep_screen_awake: false, keep_screen_awake_locked_by_policy: true }))
+    await openMore()
+    const toggle = await screen.findByRole('switch', { name: /keep the screen awake/i })
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+    const note = screen.getByTestId('keep-screen-awake-locked-note')
+    expect(within(note).getByTestId('locked-by-policy-badge')).toBeInTheDocument()
+    expect(toggle).toHaveAttribute('aria-describedby', expect.stringContaining('keep-screen-awake-locked-note'))
+    fireEvent.click(toggle)
+    expect(api.saveComputerUseConfig).not.toHaveBeenCalled()
+  })
+
   it('reads the setup card again after the enable switch changes', async () => {
     await renderPanel()
     const card = await screen.findByTestId('cu-setup-status')
@@ -277,9 +307,9 @@ describe('ComputerUsePanel', () => {
     // working feature or implies the toggle is inert.
     //
     // What it says instead is the operator-visible divergence: Windows has no
-    // per-process input, so a keystroke takes their keyboard focus and a coordinate
-    // click moves their real cursor. Nothing else on this panel would tell them, and
-    // it is their own machine.
+    // per-process input, so a keystroke takes their keyboard focus and a click the
+    // agent names as a real-cursor click moves their real cursor. Nothing else on this
+    // panel would tell them, and it is their own machine.
     await renderPanel(snapshot({ supported: true, platform: 'windows' }))
     // findByText, not getByText: the badge shows the macOS-only FALLBACK until the
     // config query resolves, then flips. A synchronous read would latch the pre-load
@@ -300,6 +330,10 @@ describe('ComputerUsePanel', () => {
     await renderPanel(snapshot({ supported: true, enabled: true, platform: 'windows' }))
     await openMore()
     expect(await screen.findByText(/keystrokes take your keyboard focus/i)).toBeInTheDocument()
+    // A coordinate click presses the control under the point or is refused, and only a
+    // click the agent names as a real-cursor click moves the cursor.
+    expect(screen.getByText(/presses the control under the point or is refused/i)).toBeInTheDocument()
+    expect(screen.getByText(/real cursor moves only when the agent asks/i)).toBeInTheDocument()
   })
 
   it('does NOT show the Windows takeover sentence on macOS', async () => {

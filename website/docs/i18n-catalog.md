@@ -60,6 +60,13 @@ they typed). The consequence for `i18nT()`: a call in RENDER position re-resolve
 but a value baked into a `useMemo` whose deps exclude the language does not. Put
 such a lookup behind a getter or a function, never inside the memoized value.
 
+`i18nT()` caches its answers for the active language (`src/i18n/t.ts`): a call
+without values, and a call whose values are all strings, finite numbers or
+booleans, keyed by the key and those values (`count` and `context` included).
+A call with any other value (an object, a function, NaN) goes to i18next
+uncached. The cache is dropped on a language change, on any catalog change, and
+whole once it holds 5000 entries.
+
 ### Settings registry labels
 
 `scripts/settingsExtract.ts` resolves translated setting labels to English for
@@ -254,6 +261,10 @@ If a value's part of speech is not obvious from the key, **put it in the key**.
 
 ## No reassurance lines
 
+This is one case of the wider rule in
+[frontend-conventions § UI copy](frontend-conventions.md#ui-copy-show-dont-describe),
+which also caps an English value at 40 words.
+
 **Every line must tell the reader something the control, title or state does
 not.** A sentence like "Nothing is sent until you press send", "Nothing changes
 until you install" or "Nothing is created until you confirm" fails that test: the
@@ -414,7 +425,9 @@ English, and names its copy with `NotificationPayload.i18n`, which `noteText`
 keys under `components.notifications.systemNote`. Give a new producer an entry in
 both maps (when the body is the user's own text, as for `heartbeat_result`, the title
 map alone plus its branch in `noteText`, which shows the stored body), keys in
-`en.manual.json` whose English matches the note's, and the eleven translations. The spec is `docs/system-specs/modules/app-notifications.md`
+`en.manual.json` whose English matches the note's, and the eleven translations; a body
+that repeats a transcript row's sentence maps to that row's `pages.chat.gatewayNotice`
+key instead of a second copy. The spec is `docs/system-specs/modules/app-notifications.md`
 § Localized copy.
 
 A Discover editorial card's curator copy follows it too: the published editorial

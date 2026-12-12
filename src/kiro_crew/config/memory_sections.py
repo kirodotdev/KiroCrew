@@ -29,6 +29,9 @@ HISTORY_IDLE_HOURS_MIN = 0.5
 #: Any other stored value, ``shadow`` included, reads as the default (``kind_routing_mode_from``).
 KIND_ROUTING_MODES = ("off", "enforce")
 
+#: ``memory.pref_kind_routing`` values; :mod:`kiro_crew.memory_pref_kind_routing` says what each does.
+PREF_KIND_ROUTING_MODES = ("off", "shadow", "enforce")
+
 #: Longest ``memory.extraction_instructions`` kept on load; the rest is dropped so one
 #: pasted page cannot crowd the transcript out of the consolidation prompt.
 EXTRACTION_INSTRUCTIONS_MAX_CHARS = 2000
@@ -73,6 +76,8 @@ LESSON_TOPIC_INDEX_MODES = ("off", "shadow", "enforce")
 #: ``memory.inject_lessons_per_turn`` values. ``shadow`` sends nothing and records
 #: what ``enforce`` would send (``context_assembly.store_admission.turn_lessons_block``).
 INJECT_LESSONS_PER_TURN_MODES = ("off", "shadow", "enforce")
+#: ``memory.lesson_triggers`` values; :mod:`kiro_crew.lesson_triggers` says what each does.
+LESSON_TRIGGERS_MODES = ("off", "shadow", "enforce")
 
 #: ``memory.dream`` values; :mod:`kiro_crew.memory_dream` says what each does.
 DREAM_MODES = ("off", "propose")
@@ -605,6 +610,22 @@ class MemoryConfig:
             enum=list(KIND_ROUTING_MODES),
         ),
     )
+    pref_kind_routing: str = field(
+        default="off",
+        metadata=_meta(
+            "Preference Kind Routing",
+            "Whether consolidation's pref.* and user.* facts get the same state check "
+            "as project.* ones, so the status of tracked work is not stored as a fact "
+            "about you. 'off' (default) keeps today's prompt and writes. 'shadow' "
+            "writes every fact as before and, in one small extra model call after "
+            "the writes, only counts within fixed size caps which ones would be "
+            "skipped. 'enforce' tells consolidation that pref.* and user.* are only "
+            "for your own preferences and who you are, and skips a state item. Facts "
+            "you save yourself, the preferences file and stored facts are never "
+            "changed.",
+            enum=list(PREF_KIND_ROUTING_MODES),
+        ),
+    )
     extraction_instructions: str = field(
         default="",
         metadata=_meta(
@@ -809,6 +830,18 @@ class MemoryConfig:
             enum=list(INJECT_LESSONS_PER_TURN_MODES),
         ),
     )
+    lesson_triggers: str = field(
+        default="off",
+        metadata=_meta(
+            "Lesson Triggers",
+            "Check a lesson that carries a trigger (a tool name and an argument "
+            "pattern) at the tool call it is about. 'shadow' shows nothing and "
+            "records each match for the shadow report. 'enforce' shows the lesson "
+            "once per session at a matching call. 'off' (default) skips the check. "
+            "A trigger never refuses or allows a call; a PreToolUse hook refuses one.",
+            enum=list(LESSON_TRIGGERS_MODES),
+        ),
+    )
     inject_activity: bool = field(
         default=True,
         metadata=_meta(
@@ -891,6 +924,13 @@ def kind_routing_mode_from(raw: object) -> str:
     if isinstance(raw, str) and raw in KIND_ROUTING_MODES:
         return raw
     return str(field_default(MemoryConfig, "kind_routing"))
+
+
+def pref_kind_routing_mode_from(raw: object) -> str:
+    """A stored ``memory.pref_kind_routing``, or the field default for anything unknown."""
+    if isinstance(raw, str) and raw in PREF_KIND_ROUTING_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "pref_kind_routing"))
 
 
 def extraction_instructions_from(raw: object) -> str:
@@ -994,6 +1034,13 @@ def inject_lessons_per_turn_mode_from(raw: object) -> str:
     if isinstance(raw, str) and raw in INJECT_LESSONS_PER_TURN_MODES:
         return raw
     return str(field_default(MemoryConfig, "inject_lessons_per_turn"))
+
+
+def lesson_triggers_mode_from(raw: object) -> str:
+    """A stored ``memory.lesson_triggers``, or the field default for anything unknown."""
+    if isinstance(raw, str) and raw in LESSON_TRIGGERS_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "lesson_triggers"))
 
 
 def dream_mode_from(raw: object) -> str:

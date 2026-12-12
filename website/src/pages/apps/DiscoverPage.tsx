@@ -41,6 +41,7 @@ import { useConnected } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import { i18nT } from '../../i18n/t'
 import { compareText } from '../../i18n/format'
+import { compareRecentlyUpdated } from '../../components/appstore/updatedOrder'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
 import ErrorBoundary from '../../components/ErrorBoundary'
@@ -52,6 +53,7 @@ import { cardDataKey } from './cardDataKey'
 import {
   registryListingFailureMessage, registryRefreshFailureMessage,
 } from '../../components/appstore/registryRefreshMessage'
+import { getRegistryFetchNoticeFooter } from '../../components/appstore/registryFetchNoticeFooter'
 
 /**
  * Which app in a featured card has an action in flight, or null.
@@ -133,7 +135,7 @@ const UPDATES_PATH = '/apps/-/updates'
 
 type DiscoverTab = 'featured' | 'updates'
 /** All apps order: usage with explore picks (default), or an explicit sort. */
-type SortKey = 'recommended' | 'name' | 'category'
+type SortKey = 'recommended' | 'name' | 'category' | 'updated'
 
 /** URL → sub-tab. Anything that is not the Updates path is Featured — `/apps`
  *  is the default mount and stays the canonical Featured URL. */
@@ -323,6 +325,10 @@ function DiscoverPageBody() {
     registryListingFailureMessage(registryFetchFailures ?? []),
   ].filter(Boolean).join('\n')
   const showFetchNotice = fetchNotice !== '' && fetchNotice !== dismissedFetchNotice
+  // An edition's own line under the notice (registryFetchNoticeFooter), inside it
+  // so it closes and returns with it. None in the stock build.
+  const fetchNoticeFooter = getRegistryFetchNoticeFooter()
+  const FetchNoticeFooter = fetchNoticeFooter?.component
   const handleRefresh = async () => {
     if (refreshing || !connected) return
     setRefreshing(true)
@@ -413,7 +419,9 @@ function DiscoverPageBody() {
     if (sort === 'recommended' && !query.trim()) return rankByUsage(list, { seed, scores: usageScores, compare: compareText })
     return list.sort((a, b) => sort === 'category'
       ? compareText(categoryFor(a.tags), categoryFor(b.tags)) || compareText(a.displayName, b.displayName)
-      : compareText(a.displayName, b.displayName))
+      : sort === 'updated'
+        ? compareRecentlyUpdated(a, b)
+        : compareText(a.displayName, b.displayName))
   }, [categoryBrowse, installedBrowse, installedOnly, sort, query, seed, usageScores])
 
   /* Editorial placements survive category picks, but not a search or source
@@ -564,6 +572,11 @@ function DiscoverPageBody() {
             onDismiss={() => setDismissedFetchNotice(fetchNotice)}
             className="mb-4 animate-rise"
             testId="registry-fetch-notice"
+            footer={fetchNoticeFooter && FetchNoticeFooter ? (
+              <ErrorBoundary scope={`registry-fetch-notice-footer:${fetchNoticeFooter.id}`} fallback={null}>
+                <FetchNoticeFooter failures={registryFetchFailures ?? []} />
+              </ErrorBoundary>
+            ) : undefined}
           />
         )}
         <StatusNotice
@@ -816,8 +829,8 @@ function DiscoverPageBody() {
                   <span className="flex items-center gap-1.5">
                     <span>{i18nT('pages.appsPage.sort')}</span>
                     <SimpleSelect
-                      options={['recommended', 'name', 'category']}
-                      optionLabels={[i18nT('pages.appsPage.recommended'), i18nT('pages.appsPage.name'), i18nT('pages.appsPage.category')]}
+                      options={['recommended', 'name', 'category', 'updated']}
+                      optionLabels={[i18nT('pages.appsPage.recommended'), i18nT('pages.appsPage.name'), i18nT('pages.appsPage.category'), i18nT('pages.appsPage.recently_updated')]}
                       value={sort}
                       onChange={v => setSort(v as SortKey)}
                       // The trigger hugs the picked label, so the list must not

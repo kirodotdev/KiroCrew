@@ -296,6 +296,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_steering_advertised": ("data", False, "", ""),
     "_steering_request_ready": ("function", False, "a6632a57e602", "client_turn_control"),
     "_steering_turn_req": ("data", False, "", ""),
+    "_steering_request_text_map": ("annotation", False, "", ""),
+    "_steering_request_texts": ("function", False, "b0bcca61ff86", "client_turn_control"),
     "_steering_waiters": ("function", False, "425ee0793b31", "client_turn_control"),
     "_steers_accepted": ("annotation", False, "", ""),
     "_steers_held": ("annotation", False, "", ""),

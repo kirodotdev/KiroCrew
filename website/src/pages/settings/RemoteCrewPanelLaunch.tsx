@@ -28,6 +28,7 @@ import {
 import { Card, Btn, Badge } from '../../components/ui'
 import { BUILTIN_PROVISIONER_ID } from '../../utils/remoteCrew'
 import ErrorNotice from '../../components/ErrorNotice'
+import ErrorDetails from '../../components/ErrorDetails'
 import type { ErrorReport } from '../../utils/errorReport'
 import { RawTunnelError } from './remoteCrewTunnelError'
 import { copyToClipboard } from '../../utils/clipboard'
@@ -686,6 +687,7 @@ export function PrereqRow({
   ok,
   pending,
   stale,
+  attention,
   title,
   detail,
   command,
@@ -697,6 +699,7 @@ export function PrereqRow({
   error,
   failure,
   failureDetail,
+  failureOutput,
   failureReport,
   steps,
   commandNote,
@@ -709,6 +712,8 @@ export function PrereqRow({
   /** The profile or Region changed since this verdict: its mark is greyed,
    *  while its text and actions stay readable and live. */
   stale?: boolean
+  /** Passed, but `detail` says something needs fixing: a warning mark replaces the tick. */
+  attention?: boolean
   title: string
   detail: string
   command?: string
@@ -724,12 +729,17 @@ export function PrereqRow({
    *  Shown in place of `detail`, through ErrorNotice, because it is the
    *  outcome of something that failed rather than status text. */
   failure?: string
-  /** The tool's own output behind `failure` (the AWS CLI's error line), when
+  /** The tool's own output behind `failure` (why the gateway refused a CLI), when
    *  `failure` is a plain-language sentence written about it. Rendered under
    *  the sentence, smaller and monospace, so the step to take leads and the
    *  raw text reads as a detail. It stays the notice's `message`, so the agent
    *  hand-off carries the CLI's own words. */
   failureDetail?: string
+  /** The tool's own output behind `failure` when a reader seldom needs it (the
+   *  AWS CLI's error under a cause the gateway named): folded behind Details,
+   *  under the steps. Pass a `failureReport` carrying it, so the agent hand-off
+   *  keeps the CLI's own words. */
+  failureOutput?: string
   /** What the hand-off on `failure`'s notice carries, when it is more than
    *  the text on screen. */
   failureReport?: ErrorReport
@@ -740,10 +750,11 @@ export function PrereqRow({
   /** Under `command`: where it runs and what it changes. */
   commandNote?: string
 }) {
+  const warn = attention && ok === true && !pending && !stale
   return (
     <li className="flex items-start gap-3 py-2.5 border-b border-border last:border-b-0">
-      <span className={`mt-0.5 w-[18px] h-[18px] shrink-0 grid place-items-center rounded-full ${pending ? 'border border-border-strong text-muted' : ok === null ? 'border border-border-strong' : stale ? 'bg-border-strong text-muted' : ok ? 'bg-ok text-ok-fg' : 'bg-danger text-danger-fg'}`}>
-        {pending ? <RefreshCw size={11} className="animate-spin" /> : ok === null ? null : ok ? <Check size={11} /> : <X size={11} />}
+      <span className={`mt-0.5 w-[18px] h-[18px] shrink-0 grid place-items-center rounded-full ${pending ? 'border border-border-strong text-muted' : ok === null ? 'border border-border-strong' : stale ? 'bg-border-strong text-muted' : warn ? 'bg-warn text-warn-fg' : ok ? 'bg-ok text-ok-fg' : 'bg-danger text-danger-fg'}`}>
+        {pending ? <RefreshCw size={11} className="animate-spin" /> : ok === null ? null : warn ? <AlertTriangle size={11} /> : ok ? <Check size={11} /> : <X size={11} />}
       </span>
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-medium text-text-strong">{title}</div>
@@ -768,6 +779,7 @@ export function PrereqRow({
               <ErrorNotice variant="inline" showIcon={false} messageClassName="whitespace-pre-wrap" message={failure} report={failureReport} askAgent />
             )}
             <RowSteps steps={steps} />
+            <ErrorDetails details={failureOutput} className="mt-1" />
           </div>
         ) : (
           <>

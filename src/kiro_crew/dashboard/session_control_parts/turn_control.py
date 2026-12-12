@@ -771,7 +771,16 @@ async def close_target(
             )
 
     try:
-        await close_slot(state, slot, slot_key, pre_pop_check=_reassert_closeable)
+        # ``closed_by_self`` comes from the caller the gate above already resolved,
+        # never from the request: it records that the close ended the caller's own
+        # turn, so ``session_status`` can read the finished worker as ``closed``.
+        await close_slot(
+            state,
+            slot,
+            slot_key,
+            pre_pop_check=_reassert_closeable,
+            closed_by_self=slot_key == caller_key,
+        )
     except SlotCloseError as exc:
         # The close path already rolled back every partial step and logged the
         # cause; re-raise it as the surface's own error so the caller sees the

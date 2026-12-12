@@ -79,7 +79,7 @@ describe('KiroAccountStatusLine', () => {
     kasLoginStatus.mockResolvedValue({ ...SIGNED_IN, authenticated: false, provider: '', identity: '' })
     kasLoginSources.mockResolvedValue({
       active: 'kiro_cli', kiro_cli_harness: true, relay_runs_on_kiro_cli: relay,
-      kiro_crew: { stored: false }, kiro_cli: { stored: true, usable: true },
+      kiro_crew: { stored: false }, kiro_cli: { stored: true },
     } as unknown as Awaited<ReturnType<typeof api.kasLoginSources>>)
     const { queryClient } = renderWithProviders(<KiroAccountStatusLine />)
     // Before the sources answer the line already reads "Not signed in": wait for it.

@@ -1253,8 +1253,9 @@ _WRITE_PROTECTED_HOME_PATHS += [
     # forger reads the same spec it does.
     #
     # ``alias_record._write`` opens the path directly via ``atomic_write`` and does not route
-    # through this gate, so both record writes still work; only the agent's own file-edit
-    # tool is refused.
+    # through this gate, so both record writes still work; the agent's own file-edit tool is
+    # refused here, and a sandboxed shell meets the read-only seal
+    # (``sandbox._CREW_READONLY_LEAVES``).
     f"{prefix}/connections-tool-aliases.json"
     for prefix in _CREW_HOME_PREFIXES
 ]
@@ -1315,8 +1316,8 @@ _WRITE_PROTECTED_HOME_PATHS += [
     # dashboard file viewer lists ``app-sources`` as a browsable root
     # (``apps.builtins.file_explorer.server``), knowledge indexing walks it, and
     # reading an installed app's code is how anyone debugs one. Classifying it
-    # read+write sensitive would break those. Shell writes sit on the same footing
-    # as ``config.json``'s, with the file-edit tool gate as the enforcement point.
+    # read+write sensitive would break those. Shell writes are refused by the OS
+    # sandbox, which seals the root read-only (``sandbox._CREW_READONLY_LEAVES``).
     #
     # The gateway's own installer is unaffected: ``_clone_build_app`` clones,
     # builds and prunes through direct Python/subprocess calls, which are not

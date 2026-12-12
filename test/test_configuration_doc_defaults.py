@@ -55,6 +55,7 @@ SECTION_CLASS: dict[str, str] = {
     "session": "SessionConfig",
     "task_runner": "TaskRunnerConfig",
     "messaging": "MessagingConfig",
+    "cron": "CronConfig",
     "cron_history": "CronHistoryConfig",
     "memory": "MemoryConfig",
     "knowledge": "KnowledgeConfig",

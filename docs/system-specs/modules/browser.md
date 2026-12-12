@@ -32,7 +32,7 @@ agent turn ──MCP browser(op, args)──▶ ops ──▶ supervisor.call(<h
 
 | Part | Where |
 |---|---|
-| Driver install, environment fence, browser discovery, relay, supervisor, helper worker, status and install routes | the `browser_harness` package: `env.py`, `install.py`, `build_deps.py`, `chromium.py`, `discover.py`, `relay.py`, `supervisor.py`, `helper_worker.py`; `dashboard/handlers/browser_harness_status.py` |
+| Driver install, environment fence, browser discovery, relay, supervisor, helper worker, status and install routes | the `browser_harness` package: `env.py`, `install.py`, `build_deps.py`, `chromium.py`, `discover.py`, `relay.py`, `supervisor.py`, `chromium_stderr.py`, `helper_worker.py`; `dashboard/handlers/browser_harness_status.py` |
 | Screencast, adaptive ladder, takeover input, the live hub, the card's routes and the `browser_live` event | `screencast.py`, `takeover.py`, `live_hub.py` in that package; `dashboard/handlers/browser_live.py` |
 | The `browser` MCP tool's ops, the snapshot walker and the op route that also drives the card | `mcp_tools/browser.py`, `ops.py`, `snapshot_walker.js` in that package; `dashboard/handlers/browser_ops.py` |
 | An app page's media buttons on its own agent's tab | `media.py` in that package; `dashboard/handlers/browser_media.py` |
@@ -154,6 +154,12 @@ carrying `PYTEST_CURRENT_TEST`, `CI`, `KIROCREW_E2E_EPHEMERAL` or
 pytest and CI, such as the GUI user test's `gateway --test-mode`; any value but
 empty/`0`/`false`/`no`/`off`); there is no config key. `KIROCREW_SKIP_MODEL_DOWNLOAD`
 does not skip it: a real cloud microVM gateway sets that.
+
+**Test.** `POST /api/browser/test` connects with a bounded wait
+(`TEST_WAIT_SECS`), then counts the agent's tabs through the daemon. Its `ok` is
+true only when the browser is connected AND that count answered (zero tabs
+included); a count that fails answers `ok: false`, `tabs: null` and the error in
+`detail`, which Settings shows.
 
 **Repair after an update.** The venv links to the interpreter that built it. A
 packaged runtime that keeps each release in its own directory can remove that
@@ -332,7 +338,12 @@ caller waits for the first), reports `status()` (`installed`, `version`,
 `connected|waiting_allow|disconnected|error`, `detail`, `agent_tabs`, `chromium`
 `{version, platform, build, present, executable}`),
 and stops all of it in `stop()`. `waiting_allow` has no deadline because the
-connection is what keeps Chrome's Allow sheet on screen. The gateway stops the
+connection is what keeps Chrome's Allow sheet on screen. When the relay's last
+daemon websocket closes while the relay is open (a keepalive ping timeout after a
+long idle or a host sleep closes it with 1011, and the daemon's CDP client does not
+reconnect), the session reads `disconnected` with a detail saying so, and the next
+`ensure()` starts a fresh session once, as Disconnect then Test does; a daemon that
+connects again before then keeps its session. The gateway stops the
 supervisor on shutdown, before an in-place restart's exec, and before the hard
 exit of a graceful shutdown that ran out of time (`server_runtime/browser_lifecycle.py`,
 registered with `pre_exec_stops`; the cleanup hook unregisters it once its own
@@ -371,13 +382,21 @@ Chromium's own to judge. The gateway also
 reclaims a stray daemon from a previous life at startup, then runs the startup
 auto-install (see the driver section).
 
+Each child stop writes one record, so a process that outlived a stop can be matched
+to it: `child stop: what=browser_child pid=… outcome=… waited=…s` after
+`_stop_process`, and `what=browser_daemon` with the pid from the ping reply when
+`_shutdown_stray_daemon`'s grace loop ends. `outcome` is `exited`, `still_running`
+(still answering, or its pid still exists, for the daemon), or `error:<class>` when
+the reap raised. The record is DEBUG, and WARNING for `still_running`. It reports the
+child only, never its descendants, and carries no command line or path.
+
 ### The browser
 
 | Host | Browser | First run |
 |---|---|---|
 | macOS, Linux desktop, Windows with Chrome | the user's Chrome | enable `chrome://inspect/#remote-debugging` once, then Allow |
 | Windows without Chrome | Edge | same |
-| Server, no display, remote gateway | Kiro's Chromium, `--headless=new --user-agent=<windowed string> --remote-debugging-pipe --user-data-dir=<data-home>/browser-profile` (`--remote-debugging-port=0` on Windows only) | none |
+| Server, no display, remote gateway | Kiro's Chromium, `--headless=new --disable-gpu --user-agent=<windowed string> --remote-debugging-pipe --user-data-dir=<data-home>/browser-profile` (`--remote-debugging-port=0` on Windows only) | none |
 | Chrome's `RemoteDebuggingAllowed` policy is off | Kiro's Chromium | none |
 | Windows without Chrome, Edge's own `RemoteDebuggingAllowed` policy (`SOFTWARE\Policies\Microsoft\Edge`) is off | Kiro's Chromium, with a window | none |
 
@@ -495,9 +514,25 @@ A Kiro's Chromium that exits before its debugging port opens, or before the
 daemon answers, fails the start at once
 with `Kiro's Chromium exited with code <n>`. On macOS and Linux its stderr goes
 to a pipe of the gateway's own, drained for the browser's whole life (only the
-newest 4 KiB kept, in memory), and its last stderr lines follow, redacted, so a
-missing shared library is named by the loader's own report rather than by a
-60 s `the Harness daemon did not start in time`. On Windows stderr is discarded.
+oldest 4 KiB and the newest 4 KiB kept, in memory; `chromium_stderr.py`), and
+its last stderr lines
+follow, redacted, so a missing shared library is named by the loader's own
+report rather than by a 60 s `the Harness daemon did not start in time`. When
+the newest bytes had to drop the start of the stream, the first `FATAL:` lines
+from the oldest bytes are quoted ahead of the tail, after a `...`, since
+Chromium writes its cause first and a register and stack dump longer than the
+tail buffer after it (its `ERROR:` lines are not quoted from there: every start
+writes a few, and the start failures it reports at that level write no dump, so
+they stay in the tail); every kept line, both buffers,
+is judged by the stderr publication policy (`acp/stderr_tail.py`) before any is
+quoted, so a credential anywhere in them withholds the whole excerpt. A quoted
+`No usable sandbox` (Chromium's zygote got no sandbox, typically on a host whose
+kernel restricts unprivileged user namespaces) carries a conditional remedy: an
+AppArmor profile the operator attaches to Kiro's Chromium's own executable path,
+as Chromium's documentation describes, rather than `--no-sandbox`; the
+user-facing steps are in
+[troubleshooting](../../../src/kiro_crew/docs/troubleshooting.md#kiros-chromium-exits-at-once-on-linux).
+On Windows stderr is discarded.
 
 Chrome 144+ asks "Allow remote debugging?" once per connection. The supervisor's
 `waiting_allow` state never times out that prompt; the live card shows the one
@@ -716,7 +751,12 @@ which reads the bare `https://host` origin that URL would sign in (a console's A
 host). Then that origin is signed for itself (`SignInGuard._sign_page_request`) when
 the request is the tab's main frame's, the caller's URL gate passes both the page and
 the named origin, and the origin passes the same checks as above. The provider gets
-`target.reason` `page_request` and an empty sign-in URL. Each (context, host) is asked
+`target.reason` `page_request` and an empty sign-in URL. Its `target.start_url` is the
+URL on that origin the request was redirected from (path, no query; kept from the
+tab's `Network.requestWillBeSent`, matched by the paused request's `networkId`, at
+most 64 kept per guard and 2,048 characters each) when the caller's URL gate passes
+it, else empty: an API gateway host serves under a path and answers its root with a
+403 that redirects nowhere. Each (context, host) is asked
 at most once per window, signed or not, and one at a time. The guard re-opens nothing
 for it; a sign that lands while the agent's `navigate` runs re-runs that navigate
 (below, bounded), and otherwise the page's own retry carries the new cookie. A sign
@@ -1149,7 +1189,7 @@ bind and again after the op, a popup that chat has not claimed yet becomes its
 current tab (`follow_popup`, `switch_tab` with `activate=False`), and the op's
 answer carries `popup: {target_id, url, title, hint}`, with `url` and `title`
 left out when the navigate gate refuses the address, and capped at 2048 and 300
-characters (the live hub's page caps) when it admits it. After a `click` or
+characters by the popup answer's own caps when it admits them. After a `click` or
 `press_key` (`POPUP_LATE_OPS`), a popup the first look after the op missed (a
 `window.open` after a fetch) gets `POPUP_LATE_READS` (3) more looks,
 `POPUP_LATE_POLL_S` (0.15 s) apart, stopping when one is found or the person
@@ -1464,7 +1504,7 @@ the intentional 404 (no recording) stays quiet.
 | State | Shows |
 |---|---|
 | Waiting for Allow | which browser, the one step, no timeout |
-| Live | address, live dot, which browser, Take over, frame, current action (no step list: the side panel's big view lists the steps) |
+| Live | address, a Copy URL control, live dot, which browser, Take over, frame, current action (no step list: the side panel's big view lists the steps). Copy URL sits inside the address pill and counts as part of the pill, so the header still holds two controls (Take over and the overflow menu). The live hub keeps the URL through the browser operation's 4096-character URL bound, and Copy URL copies that complete value as the gateway sent it (already scrubbed) through `useCopyAck`, which resets when the page changes. A refused copy shows an `ErrorNotice` under the header with the full scrubbed address to select by hand |
 | Hover | "Click to take over" |
 | In control | grown card, accent border, "You are in control", Hand back (Esc), a menu with Expand and Open in Chrome (loopback dashboards only) |
 | Done | one line: thumbnail, step count, duration, Open live (tab still open) or Open in Chrome, Replay; "tab closed" once it is gone |
@@ -1842,7 +1882,7 @@ the last navigate or snapshot.
 | `dialog` | reports the page's open JavaScript dialog (kind, text, default answer) and, with `action` `accept` or `dismiss`, answers it (`text` goes to a prompt on accept only) |
 | `ask` | a quick ask the person answers on the live card; served by the route (`dashboard/handlers/browser_ask.run_ask`), and `run_op` refuses it |
 | `reflex` | a loop of the ops above over a closed move set, judged by the decision seam, in `step`, `realtime` or `virtual_time` mode; `not_available` when it is off ("The fast loop" below) |
-| `js`, `cdp`, `http_get` | Harness's own helpers, called as they are (`browser_harness/raw_ops.py`, reached from `ops.py` by a call-time import; the owner's decision `docs/decisions/2026-11-19-the-browser-tool-runs-harness-js-cdp-and-http-get.md`). `js {expression, target_id?}` evaluates the expression in the bound tab, or in `target_id`, which must be one of the caller's tabs (`agent_targets`) or an out-of-process iframe whose `Target.getTargets` `parentId` chain reaches one of them (`raw_ops._frames_of`) and that is still in the browser, else `not_agent_tab`; that target's own URL must pass the navigate gate (empty or `about:blank` passes), before the script and again after it (a value read from a target that moved is withheld), else `url_blocked`, since the committed-URL checks judge only the bound tab and a background tab or popup can have moved; `bad_expression` past `TEXT_CAP`. `cdp {method, params?}` sends one `Domain.method` (`bad_method`) on the bound tab's session: it takes no session id (`session_id` or `params.sessionId` is `not_agent_tab`, since no ledger says whose tab a session is on), a `params.targetId` must be one of the caller's tabs (`not_agent_tab`), and `params` may not carry the helper's own argument names (`bad_params`); a method that hands the browser a path on this computer (`DOM.setFileInputFiles`, `Input.dispatchDragEvent`, `Network.loadNetworkResource`, `Page.setDownloadBehavior`, `Browser.setDownloadBehavior`, and the tunnels `Target.sendMessageToTarget` and `Target.exposeDevToolsProtocol`, whose inner commands this list never sees) is `local_path`, since the browser runs outside the agent's sandbox and `upload` is the checked way to give a page a file. `http_get {url, headers?, timeout?}` fetches a public http(s) URL with no browser and answers a redirect as `{status, location}` without following it: the navigate gate reads its `url` in the shim and the route (`browser_sites.browser_call_url`, so an app slot's sites hold it too) and `ctx.url_allowed` once more (`url_blocked`); at most 32 headers with no line break (`bad_headers`); `timeout` is capped at 15 s, under the route's 20 s budget. All three are acting ops (`op_classes._ACT_OPS`), so the shim's hand-back wait holds them and a site's `read` grant never covers them. `js`, `cdp` and `http_get` ask a person on their own card every call, whatever the agent's spec auto-approves, except on a person's dashboard slot that trusts all tools or that a live YOLO reaches (`browser_card_ask.trusts_all_tools`, the permission path's own `_slot_is_trusted` and `is_yolo_active` with `yolo_reaches`; the owner's decision `docs/decisions/2026-12-07-browser-steps-need-no-card-under-yolo-or-trust-all-tools.md`), and `js` also in the current tab of a host that slot holds an `act` grant for (`browser_card_ask.site_grant_host`, re-checked against the bound tab's real host, `trust_scope_changed`), never on an app's slot or in a Dashboard card's turn (`card_send.card_turn_seen`, the turn's live mark or the request's arrival mark, as the permission path's `_card_turn`) (the owner's decision `docs/decisions/2026-11-25-browser-js-runs-with-no-card-under-yolo-trust-or-site-trust.md`). The op route opens an Allow / Deny agent ask on the caller's dashboard slot and answers `needs_approval` with its `ask_id`, the tool parks on that ask (`mcp_tools/browser._CardWait`) and posts the call again with `approval`, and the route runs it only on an Allow given for that same session and call digest, spending the answer (`dashboard/handlers/browser_card_ask.py`; `approval_mismatch`, `not_allowed`; `needs_person` with no dashboard slot or window, or for a Crew Mode worker). The card shows the whole call (the script, the method and its params, or the address with its query and headers), refused past 500 characters (`too_long_for_card`), and the Allow choice says what the step can do (Security, "Agent runs its own script or CDP command"), and no site grant names `cdp` or `http_get` (`op_classes.card_only`), nor a `js` that names a `target_id`. Each writes one SEL `api_access` row (`operation=browser.<op>`, outcome `invoked`; `method=` for `cdp`, `url=` cut to scheme, host and path for `http_get`), never the expression, params, headers or result. The result is `{result}`: JSON text (a string as it is) redacted for credentials and exfiltration URLs and fence-neutralized whole, then cut at `READ_CONTENT_CAP`, with `truncated` and `total` past it; the shim puts it between the untrusted-page fences. A `js` or `cdp` reply past Harness's own 64 KiB IPC line fails as Harness's error. The pre- and post-op committed-URL checks below run as for any op, so a `cdp` `Page.navigate` that lands off the gate is blanked |
+| `js`, `cdp`, `http_get` | Harness's own helpers, called as they are (`browser_harness/raw_ops.py`, reached from `ops.py` by a call-time import; the owner's decision `docs/decisions/2026-11-19-the-browser-tool-runs-harness-js-cdp-and-http-get.md`). `js {expression, target_id?}` evaluates the expression in the bound tab, or in `target_id`, which must be one of the caller's tabs (`agent_targets`) or an out-of-process iframe whose `Target.getTargets` `parentId` chain reaches one of them (`raw_ops._frames_of`) and that is still in the browser, else `not_agent_tab`; that target's own URL must pass the navigate gate (empty or `about:blank` passes), before the script and again after it (a value read from a target that moved is withheld), else `url_blocked`, since the committed-URL checks judge only the bound tab and a background tab or popup can have moved; `bad_expression` past `TEXT_CAP`. `cdp {method, params?}` sends one `Domain.method` (`bad_method`) on the bound tab's session: it takes no session id (`session_id` or `params.sessionId` is `not_agent_tab`, since no ledger says whose tab a session is on), a `params.targetId` must be one of the caller's tabs (`not_agent_tab`), and `params` may not carry the helper's own argument names (`bad_params`); a method that hands the browser a path on this computer (`DOM.setFileInputFiles`, `Input.dispatchDragEvent`, `Network.loadNetworkResource`, `Page.setDownloadBehavior`, `Browser.setDownloadBehavior`, and the tunnels `Target.sendMessageToTarget` and `Target.exposeDevToolsProtocol`, whose inner commands this list never sees) is `local_path`, since the browser runs outside the agent's sandbox and `upload` is the checked way to give a page a file. `http_get {url, headers?, timeout?}` fetches a public http(s) URL with no browser and answers a redirect as `{status, location}` without following it: the navigate gate reads its `url` in the shim and the route (`browser_sites.browser_call_url`, so an app slot's sites hold it too) and `ctx.url_allowed` once more (`url_blocked`); at most 32 headers with no line break (`bad_headers`); `timeout` is capped at 15 s, under the route's 20 s budget. All three are acting ops (`op_classes._ACT_OPS`), so the shim's hand-back wait holds them and a site's `read` grant never covers them. `js`, `cdp` and `http_get` ask a person on their own card every call, whatever the agent's spec auto-approves, except on a person's dashboard slot that trusts all tools or that a live YOLO reaches (`browser_card_ask.trusts_all_tools`, the permission path's own `_slot_is_trusted` and `is_yolo_active` with `yolo_reaches`; the owner's decision `docs/decisions/2026-12-07-browser-steps-need-no-card-under-yolo-or-trust-all-tools.md`), and `js` also in the current tab of a host that slot holds an `act` grant for (`browser_card_ask.site_grant_host`, re-checked against the bound tab's real host, `trust_scope_changed`), never on an app's slot or in a Dashboard card's turn (`card_send.card_turn_seen`, the turn's live mark or the request's arrival mark, as the permission path's `_card_turn`) (the owner's decision `docs/decisions/2026-11-25-browser-js-runs-with-no-card-under-yolo-trust-or-site-trust.md`). A current-tab `js` card on a person's slot, where the Trust menu would offer one (`browser_card_ask._trust_host`: not in a Dashboard card's turn, not when an operator `hooks.confirm_tools` pattern names the `browser` tool, not on an app's slot), offers the same third choice the `upload` card does (`trust_label`, with `trust_notice(host, "js")` under it), which runs the script like Allow and, once it ran past the tab's re-check on that host, stores the same `act` grant (`approved_trust_host`, `grant_site`; owner decision 2026-12-11). A `js` that names a `target_id`, `cdp` and `http_get` never offer it. The op route opens an Allow / Deny agent ask on the caller's dashboard slot and answers `needs_approval` with its `ask_id`, the tool parks on that ask (`mcp_tools/browser._CardWait`) and posts the call again with `approval`, and the route runs it only on an Allow given for that same session and call digest, spending the answer (`dashboard/handlers/browser_card_ask.py`; `approval_mismatch`, `not_allowed`; `needs_person` with no dashboard slot or window, or for a Crew Mode worker). A message the person types in chat while the card waits retires it (`composer`, or `queued` when the message waits for the turn to end): that is not a Deny, nothing is run, and the tool tells the agent the person replied in chat, to read the message and call the step again for a new card (`mcp_tools/browser._CHAT_REPLY_TEXT`), the same split `ask_question` makes. The same holds for an `upload` card. The card draws no answer box: its question carries `choicesOnly` (`browser_card_ask.CHOICES_ONLY`), which only the gateway sets, since `validate_ask_user_question` rebuilds an agent's own `ask_question` payload without it, and `QuestionCard` then draws no text input and drops a restored draft's words. Words posted to the ask some other way (an older tab, an app, a direct answer post) run nothing either: `take_approval` refuses them `typed_answer` with the words in `answer` (any pick that is not Allow, the site-trust choice or Deny), and the tool hands the agent those words instead of a Deny (`mcp_tools/browser._typed_answer`, `_TYPED_ANSWER_TEXT`), so typed text never runs a step or stores a site grant. The card shows the whole call (the script, the method and its params, or the address with its query and headers), refused past 500 characters (`too_long_for_card`), and the Allow choice says what the step can do (Security, "Agent runs its own script or CDP command"), and no site grant names `cdp` or `http_get` (`op_classes.card_only`), nor a `js` that names a `target_id`. Each writes one SEL `api_access` row (`operation=browser.<op>`, outcome `invoked`; `method=` for `cdp`, `url=` cut to scheme, host and path for `http_get`), never the expression, params, headers or result. The result is `{result}`: JSON text (a string as it is) redacted for credentials and exfiltration URLs and fence-neutralized whole, then cut at `READ_CONTENT_CAP`, with `truncated` and `total` past it; the shim puts it between the untrusted-page fences. A `js` or `cdp` reply past Harness's own 64 KiB IPC line fails as Harness's error. The pre- and post-op committed-URL checks below run as for any op, so a `cdp` `Page.navigate` that lands off the gate is blanked |
 | `iframe_target` | `{url_substr}` (`browser_harness/raw_ops.py`): Harness's `iframe_target`, held to the caller. It lists the browser's targets with `Target.getTargets` (through the worker's `cdp` helper) and answers the first `iframe` target whose URL contains `url_substr` and whose `parentId` chain, through other iframes, reaches one of the caller's tabs (`agent_targets`): `{target_id, url}` (the URL cut to scheme, host and path), or `target_id: null`. A frame of the person's own tabs is never answered, nor a frame whose URL the navigate gate refuses. A same-site frame has no target of its own (the snapshot's frame refs reach it). A read op (`op_classes.READ_ONLY_OPS`); `bad_url_substr` past 2,048 characters |
 | `set_appearance`, `resize` | `{scheme: light \| dark \| reset}` and `{width, height}` or `{reset: true}` (`browser_harness/emulation.py`; the owner's decision `docs/decisions/2026-11-23-the-browser-tool-sets-dark-mode-and-viewport-size.md`). `set_appearance` sets `prefers-color-scheme` with `Emulation.setEmulatedMedia` (`reset` sends no features); `resize` sets the viewport in CSS pixels with `Emulation.setDeviceMetricsOverride` (`deviceScaleFactor` 0, `mobile` false), width 320 to 3,840 and height 240 to 2,160 whole numbers, and `reset` alone sends `Emulation.clearDeviceMetricsOverride` (`bad_scheme`, `bad_size`). The bound tab (`current_tab`) must be in `agent_targets`, else `not_agent_tab`. Neither goes through Harness: Chrome keeps an Emulation override per CDP session and a reset from another session leaves it (checked on Chromium 154), and Harness attaches a new session on every `switch_tab` without detaching the old one, so the route's `OpContext.emulate` sends on the relay's own session of the tab (`CdpRelay.emulate`, through `_GatedRelay`, which asks the ceiling first), the one every set and reset of that tab share. Closing the tab, which a chat's end does, drops every override with that session; the person's own tabs have no such session. Host class `read` (`op_classes._OPEN_OPS`, beside `scroll`): they press, type and send nothing, but the page's own script may react, so they are not `READ_ONLY_OPS` and the hand-back wait holds them. Not in `_PAGE_TARGETED_OPS`: they name no ref or point, so after a popup they run on the new tab like `navigate` |
 
@@ -2130,8 +2170,20 @@ port refuses every local target. Those two refusals return their own text
 (`url_gate.local_refusal_reason`), which says why and does not suggest listing
 the origin, since listing it cannot help; every other refusal returns the
 generic text that points at the setting. A listed name on an origin the gateway
-trusts as itself is refused too. The Preview tab frames only the loopback
-entries. The list is read fresh
+trusts as itself is refused too. Kiro's own Chromium is launched
+with `--host-resolver-rules` mapping each listed host name that resolves nowhere on
+the gateway's host to `127.0.0.1` (`supervisor.host_resolver_rules`); a name that
+resolves keeps its own answer. The running browser records the names it maps
+(`HarnessSupervisor.loopback_names`), and an op that judges a URL by them pins its
+helpers to that browser (`browser_ops.build_context`), so a restart mid-op refuses
+the op (`browser_restarted`). For
+a mapped name the gate allows only a listed `host:port`, pinned to `127.0.0.1` for
+`http_get`; any other port on it, and a name removed from the list since launch, is
+refused before the request and on landing. `navigate` and `tabs new` run that check
+again inside the op (`ops.refuse_before_open`), because the route checks the
+request before the browser is up. A change to the list's names restarts Kiro's
+Chromium (`config_watch`); the person's own Chrome or Edge gets no mapping. The Preview tab frames only the
+loopback entries. The list is read fresh
 per call and fails closed to empty. The agent cannot extend it: `config.json` is
 read-only inside the sandbox and `PUT /api/dashboard/config` does not accept the
 key. Link and history landings are checked again before a page read, input or

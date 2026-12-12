@@ -25,6 +25,27 @@ from kiro_crew.computer_use.types import (
     SnapshotRequest,
 )
 
+#: The property ids ``UIAutomationClient.h`` (Windows SDK) gives each name the driver
+#: defines.
+_SDK_PROPERTY_IDS = {
+    "UIA_BoundingRectanglePropertyId": 30001,
+    "UIA_ControlTypePropertyId": 30003,
+    "UIA_NamePropertyId": 30005,
+    "UIA_HasKeyboardFocusPropertyId": 30008,
+    "UIA_IsEnabledPropertyId": 30010,
+    "UIA_IsControlElementPropertyId": 30016,
+    "UIA_IsPasswordPropertyId": 30019,
+    "UIA_IsExpandCollapsePatternAvailablePropertyId": 30028,
+    "UIA_IsInvokePatternAvailablePropertyId": 30031,
+    "UIA_IsScrollPatternAvailablePropertyId": 30034,
+    "UIA_IsSelectionItemPatternAvailablePropertyId": 30036,
+    "UIA_IsTogglePatternAvailablePropertyId": 30041,
+    "UIA_ValueValuePropertyId": 30045,
+    "UIA_ValueIsReadOnlyPropertyId": 30046,
+    "UIA_ExpandCollapseExpandCollapseStatePropertyId": 30070,
+    "UIA_SelectionItemIsSelectedPropertyId": 30079,
+}
+
 
 class TestLocalFrame:
     """UIA returns [left, top, WIDTH, HEIGHT], verified against GetWindowRect."""
@@ -317,6 +338,23 @@ class TestAdvertisedActions:
             monkeypatch, S.windows_ffi.UIA_IsExpandCollapsePatternAvailablePropertyId
         )
         assert actions == (S.WINDOWS_ACTION_EXPAND, S.WINDOWS_ACTION_COLLAPSE)
+
+    def test_every_property_id_is_the_windows_sdk_value(self) -> None:
+        """Each ``UIA_*PropertyId`` the driver defines, against ``UIAutomationClient.h``.
+
+        The tests above patch ``cached_prop`` keyed on the module's own constant, so a
+        wrong id passes them all while the real walk reads some other property. A wrong
+        id still answers ``S_OK``: 30026 is ``ItemStatus``, a string, and reading it in
+        place of 30028 advertises ``expand`` on no element.
+        """
+        from kiro_crew.computer_use import windows_ffi_com
+
+        defined = {
+            name: value
+            for name, value in vars(windows_ffi_com).items()
+            if name.startswith("UIA_") and name.endswith("PropertyId")
+        }
+        assert defined == _SDK_PROPERTY_IDS
 
     def test_an_element_with_no_patterns_advertises_nothing(self, monkeypatch) -> None:
         assert self._available(monkeypatch) == ()

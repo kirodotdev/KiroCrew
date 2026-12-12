@@ -55,6 +55,17 @@ describe('ChatSteeringListView', () => {
     expect(review).toHaveTextContent('Loaded by the agent harness')
   })
 
+  it('says project steering is off in a chat with no project, unless Project rows came anyway', () => {
+    const notice = "Project steering isn't loaded: this chat has no project."
+    const globalOnly: ChatSteering = { provider: 'codex', files: [data.files[0]] }
+    const { rerender } = render(<ChatSteeringListView data={globalOnly} noProject />)
+    expect(screen.getByText(notice)).toBeInTheDocument()
+    rerender(<ChatSteeringListView data={data} noProject />)
+    expect(screen.queryByText(notice)).toBeNull()
+    rerender(<ChatSteeringListView data={globalOnly} />)
+    expect(screen.queryByText(notice)).toBeNull()
+  })
+
   it('shows an empty state instead of an empty list', () => {
     render(<ChatSteeringListView data={{ provider: 'kas', files: [] }} />)
     expect(screen.queryByRole('list')).toBeNull()
@@ -63,6 +74,21 @@ describe('ChatSteeringListView', () => {
 })
 
 describe('ChatSteeringList', () => {
+  it('takes the no-project notice from the chat\'s own project', async () => {
+    steeringMock.mockResolvedValue({ provider: 'codex', files: [] })
+    const store = createTestStore()
+    store.dispatch(sseSlots([{ key: 'chat-1', messages: 0, running: false, project: '' }] as never))
+    renderWithProviders(<ChatSteeringList slot="chat-1" />, { store })
+    await screen.findByText(/this chat has no project/)
+    act(() => {
+      store.dispatch(updateSlot({ key: 'chat-1', project: '/p/one' }))
+    })
+    // The new project re-keys the read: wait for the list it answers, not the gap before it.
+    await vi.waitFor(() => expect(steeringMock).toHaveBeenCalledTimes(2))
+    await screen.findByText('No steering files apply to this chat.')
+    expect(screen.queryByText(/this chat has no project/)).toBeNull()
+  })
+
   it('reads the list again when the chat moves to another project', async () => {
     steeringMock.mockResolvedValue({ provider: 'codex', files: [] })
     const store = createTestStore()

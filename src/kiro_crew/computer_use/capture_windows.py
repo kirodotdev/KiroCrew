@@ -105,9 +105,10 @@ _PIXEL_OFFSET_HALF = 4
 #: the model a blank rectangle it would then reason about as if it were the window.
 _MIN_DISTINCT_PIXELS = 2
 
-#: GDI+ ``PixelFormat32bppARGB``. Named rather than left as a magic literal: it is
-#: the format the scaled bitmap is allocated in before the downscale draw.
-_PIXELFORMAT_32BPP_ARGB = 0x00021808
+#: GDI+ ``PixelFormat24bppRGB`` (``8 | (24 << 8) | PixelFormatGDI``), the format the
+#: scaled bitmap is allocated in before the downscale draw. The frame is encoded as a
+#: JPEG, which carries no alpha, so the scaled copy needs none.
+_PIXELFORMAT_24BPP_RGB = 0x00021808
 
 _dir_lock = threading.Lock()
 _dir_ready = False
@@ -683,7 +684,7 @@ def _encode_jpeg(
             scaled = ctypes.c_void_p()
             if (
                 gdiplus.GdipCreateBitmapFromScan0(
-                    target_w, target_h, 0, _PIXELFORMAT_32BPP_ARGB, None, ctypes.byref(scaled)
+                    target_w, target_h, 0, _PIXELFORMAT_24BPP_RGB, None, ctypes.byref(scaled)
                 )
                 != _GDIP_OK
             ):
@@ -697,7 +698,7 @@ def _encode_jpeg(
                     gdiplus.GdipDeleteGraphics(graphics)
                     graphics = None
                     # The DRAW's status decides, not just the context's. A freshly
-                    # allocated ``Scan0`` bitmap is fully transparent, so committing to
+                    # allocated ``Scan0`` bitmap holds no picture, so committing to
                     # it after a failed draw encodes a BLANK image and reports it as a
                     # successful screenshot — the same "worse than no image" failure
                     # the blank-frame gate exists to prevent, arriving after that gate

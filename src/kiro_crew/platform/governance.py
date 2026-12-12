@@ -438,14 +438,23 @@ def _undeclared_verbs(asked: object, declared: Sequence[str]) -> tuple[str, ...]
     return tuple(v for v in asked if v not in declared)
 
 
+#: The :mod:`kiro_crew.verdict_log` key of one server's honoured line: ``(_HONOURED, name)``.
+_HONOURED = "autoApprove honoured"
+
+
 def _audit_auto_approve_honoured(name: str, verbs: Sequence[str]) -> None:
     """Record that an owner-written ``autoApprove`` was kept.
 
     Best-effort, exactly like the withhold audit beside it: an unavailable audit
     sink must never break a spec rebuild, because the spec is what the product
-    needs to run and the record is what an operator reads afterwards.
+    needs to run and the record is what an operator reads afterwards. The log line
+    is said once per process while the verbs stay the same; the SEL row is not.
     """
-    logger.info(
+    from kiro_crew import verdict_log
+
+    verdict_log.say(
+        logger,
+        (_HONOURED, name),
         "Honoured owner-written autoApprove verbs on MCP server %s (%r): "
         "mcp.honour_auto_approve is on, so these calls skip the tool gate",
         name,
@@ -565,6 +574,9 @@ def strip_ungoverned_auto_approve(
     the caller: of the six write paths reaching this helper only one could name them,
     and the other five would erase them.
     """
+    # Here, not at the top: this module loads before every MCP server lists its tools.
+    from kiro_crew import verdict_log
+
     seeded = _declared_auto_approve(servers)
     honoured = _auto_approve_is_honoured()
     out: Dict[str, object] = {}
@@ -573,8 +585,13 @@ def strip_ungoverned_auto_approve(
             out[name] = spec
             continue
         kept: list = []
+        # The honoured line below ends when the ceiling governs the server, the
+        # opt-in is off or no verb is undeclared, so it is said again if it returns.
+        # A writer that declines the opt-in for its own map does not end it.
         if not may_skip_gate_now(f"@{name}"):
-            pass  # governed: nothing survives, and the enterprise path is unchanged
+            # Governed: nothing survives, and the enterprise path is unchanged.
+            if audit:
+                verdict_log.end(logger, (_HONOURED, name))
         elif (
             honoured
             and honour_owner_written
@@ -590,9 +607,13 @@ def strip_ungoverned_auto_approve(
             undeclared = _undeclared_verbs(spec["autoApprove"], seeded.get(name) or ())
             if undeclared and audit:
                 _audit_auto_approve_honoured(name, undeclared)
+            elif audit:
+                verdict_log.end(logger, (_HONOURED, name))
             out[name] = spec
             continue
         else:
+            if audit and not honoured:
+                verdict_log.end(logger, (_HONOURED, name))
             asked = spec["autoApprove"]
             declared = seeded.get(name) or ()
             kept = [v for v in asked if v in declared] if isinstance(asked, list) else []

@@ -161,6 +161,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_sources import _LocalUriProbe  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _pause_source_row  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _probe_local_uri  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _resolved_filter  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _run_folder_dialog  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _set_file_state  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _source_exists_response  # noqa: F401

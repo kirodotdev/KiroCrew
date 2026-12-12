@@ -389,7 +389,7 @@ it adds:
 | `[Skill: name]` bodies, `[Relevant skills for this message]` | trigger matching | see below |
 | `[Learned corrections — relevant to this message …]` | vector `turn_lessons` | `memory.inject_lessons_per_turn` `enforce` (`off` by default; `shadow` sends nothing and records the choice in the injection receipt), `lessons` group, not temporary or minimal; up to 3 lessons / 2,000 chars the session has not been shown |
 | `[Hook context:]` | `hooks.on_message` returning `HOOK_INJECT_CONTEXT` | matching hook |
-| `[CURRENT USER] <name>` | the sender's display name (for example WeCom `allowed_users[].name`) | a channel turn that carries a display name. On a dashboard turn a person typed on a Shared Crew (`memory_changes.crew_is_shared`), one line saying a stored fact about a person may be about someone else (`speaker.TURN_NOTE`) sits where this line goes |
+| `[CURRENT USER] <name>` | the sender's display name (for example WeCom `allowed_users[].name`) | a channel turn that carries a display name, and a dashboard turn that runs a Slack message the linked-thread route handed over, where the line is `<name> (Slack id <id>, <role>)` (`slack/sender_label.py`). On a dashboard turn a person typed on a Shared Crew (`memory_changes.crew_is_shared`), one line saying a stored fact about a person may be about someone else (`speaker.TURN_NOTE`) sits where this line goes |
 | `[Task checklist — automatic recovery]` | `todo_recovery_prompt`, prepended to the message by `dashboard/chat_turn/prompt_assembly.py`; task text inside the untrusted TODO fence | a cold start without provider history, or a recovery still pending; it settles on the provider's first event. Never on a harness that keeps its checklist itself (`SessionCapabilities.keeps_own_checklist`, claude), which has no `todo_list` tool |
 | `[Task checklist — person edited]` | `todo_sync_prompt`, prepended the same way | a warm turn with person edits not yet stated to the agent; marked stated on the provider's first event. Never on a harness that keeps its checklist itself, as above |
 | `[REPLY FORMAT RULES]` + guidance | `_interactive_guidance` | interactive sessions, in every built message. At the wire, on a harness whose compaction Kiro Crew sees (kiro, kas, codex, claude), a chat with a crew member included: once per engine conversation, and again after anything that can drop it. Everywhere else: every message |
@@ -608,7 +608,9 @@ answer through `messaging.dispatch.ChannelTurns`; `test/test_reinjection_gate.py
 pins that per module. The flag is also kept in the session map
 (`session_map.COMPACTED_FLAG`) until a turn lands, so a restart or resume before
 then does not lose it: that resume's slim prompt carries the list below too, and
-a fresh start drops the copy. `build_message` then
+a fresh start drops the copy. "Lands" is the same verdict that keeps the flag
+clear: `rearm_reinjection` settles the copy for a turn that consumed the flag,
+landed and saw no backend compaction, so the copies never disagree. `build_message` then
 re-adds, once:
 
 1. the memory activity index and the `[Memory tools]` line;
@@ -699,8 +701,21 @@ re-adds, once:
     sub-agent run or a session opened with `session_create` is still told what its
     parent withheld. Nothing when nothing was withheld.
 
-If that turn does not land (cancelled, refused, errored), `rearm_reinjection` puts
-the flag back, so the context is never lost to a failed turn. A minimal-context turn
+If that turn does not land (cancelled, stalled, refused, errored, no completion),
+`rearm_reinjection` puts the flag back, so the context is never lost to a failed
+turn. A turn the backend cut at its token or step cap (`max_tokens`,
+`max_turn_requests`) did land: the backend keeps it, so the channel, cron and
+heartbeat loops pass `reinjection_landed` (or `driver_reinjection_landed`) to the
+re-arm, and no second copy goes out. The dashboard re-arms on the same verdict
+(`prompt_assembly._copy_landed`): a turn it counts as landed (`_turn_lands`) keeps
+the copy owed unless its completion arrived with a kept stop; an empty-response
+give-up counts against it only when it left the prompt unanswered (no tool, thought
+or shown text), and a turn whose next session will not hold its prompt (a discarded
+conversation, a reset before a real `end_turn`) keeps it owed. The
+task runner keeps its success verdict: a capped turn ends its step as failed,
+with no further attempt on that session. That verdict is the
+re-arm's only; `stop_reason_landed` still gates `note_turn_landed` and the other
+settles. A minimal-context turn
 gets back only the agent contract and the reply-style preferences; the critical
 rules, the scope notice, memory index, skills index, lessons, steering resources, folder steering,
 member section and work ledger stay withheld

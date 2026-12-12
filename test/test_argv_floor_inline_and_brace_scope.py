@@ -889,6 +889,18 @@ class TestInlinePayloadNamesTheMintSurface:
                 "records MCP launch approvals; the key only keys their env digests under a"
                 " purpose-derived key; returns None"
             ),
+            # The cron approval record (``cron_service.auto_vouch``): the key only keys
+            # MACs of job records under a purpose-derived key, kept in a masked leaf.
+            "publish_store": "writes the cron store and its approval record; returns None",
+            "strip_unvouched_jobs": "drops unrecorded cron grants; returns job ids",
+            "strip_unvouched_records": "drops unrecorded cron grants; returns job ids",
+            "vouch_loaded_jobs": "records loaded cron jobs' MACs; returns None",
+            # ``crew_api_chat_turn_events``: the key only keys the HMAC that names a chat
+            # (``crew_api_chat_rows.id_key``), the id ``GET /v1/crew/chats`` already lists.
+            "announce_restored": (
+                "writes a held chat.turn.completed line of ids to the instance streams;"
+                " returns None"
+            ),
         }
         misses = []
         for mod in seeds:

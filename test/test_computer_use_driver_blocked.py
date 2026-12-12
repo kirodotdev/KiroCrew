@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.computer_use import setup
+from kiro_crew.computer_use import desktop_session, setup
+from kiro_crew.computer_use.driver_runtime import backend as upstream_backend
 from kiro_crew.computer_use.driver_runtime import install as install_mod
 from kiro_crew.computer_use.driver_runtime import session as session_mod
 from kiro_crew.computer_use.driver_runtime import supervisor as sup_mod
@@ -29,7 +30,7 @@ SHA = "ab" * 32
 INSTALLED = install_mod.InstallState(installed=True, version="0.47.8", binary_sha256=SHA)
 MISSING = install_mod.InstallState(installed=False, detail="not installed")
 X11 = session_mod.detect_linux({"DISPLAY": ":1", "DBUS_SESSION_BUS_ADDRESS": "x"}, uinput=False)
-WIN = session_mod.detect_windows(1)
+WIN = desktop_session.detect_windows(1)
 VERIFIED = {"verify": {"ok": True, "binary_sha256": SHA}}
 
 
@@ -252,8 +253,8 @@ def test_an_install_outcome_is_never_written_to_the_setup_file(
         install_mod.InstallError(install_mod.STAGE_VERIFYING, "sha256 mismatch"),
     ]
     _fail_installs_with(monkeypatch, outcomes)
-    monkeypatch.setattr(install_mod, "current_os", lambda: OS_LINUX)
-    monkeypatch.setattr(session_mod, "detect", lambda: X11)
+    monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_LINUX)
+    monkeypatch.setattr(upstream_backend, "detect_session", lambda platform: X11)
     monkeypatch.setattr(setup, "asset_for", lambda os_id: object())
     for _ in range(2):
         setup.run_setup_action("install", tmp_path)
@@ -299,15 +300,15 @@ def test_our_own_handshake_timeout_kill_is_not_read_as_a_block(tmp_path: Path) -
 def test_a_linux_launch_gets_the_fixed_system_path_not_the_gateways(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from kiro_crew.computer_use import launch_linux
     from kiro_crew.computer_use.driver_runtime import backend as cua_backend
-    from kiro_crew.computer_use.driver_runtime import linux_apps
 
     seen: list[dict] = []
-    monkeypatch.setattr(linux_apps, "spawn_detached", lambda target, env: seen.append(dict(env)))
+    monkeypatch.setattr(launch_linux, "spawn_detached", lambda target, env: seen.append(dict(env)))
     monkeypatch.setenv("PATH", "/opt/agent-writable/bin:/usr/bin")
     backend = cua_backend.CuaBackend(supervisor=object(), home=Path("/nonexistent"), os_id=OS_LINUX)  # type: ignore[arg-type]
     backend._launch_functions()["spawn"](object())
-    assert seen and seen[0]["PATH"] == linux_apps.SYSTEM_PATH
+    assert seen and seen[0]["PATH"] == launch_linux.SYSTEM_PATH
 
 
 @pytest.mark.parametrize(
@@ -394,7 +395,7 @@ def test_a_keystone_saved_with_a_byte_order_mark_still_changes_driver(
     assert saved == [{"driver": "auto", "allowed_apps": ["Calculator"]}]
 
 
-_NO_CONSOLE = session_mod.detect_windows(0)
+_NO_CONSOLE = desktop_session.detect_windows(0)
 
 
 @pytest.mark.parametrize(

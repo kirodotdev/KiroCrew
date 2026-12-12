@@ -19,7 +19,7 @@ import { CopyCommand } from '../../components/agentHarness/CopyCommand'
 import { parseErrorCode, parseErrorField, reportForError, type ErrorReport } from '../../utils/errorReport'
 import { i18nT } from '../../i18n/t'
 import {
-  awsCliRefusalCopy, awsCliRefusalReport, awsCredentialCauseCopy, credentialHelperMissingSentence, envCredentialsSentence, pluginMissingSteps, pluginRefusalCopy, pluginRefusalReport,
+  awsCliRefusalCopy, awsCliRefusalReport, awsCredentialCauseCopy, credentialHelperMissingSentence, envCredentialsSentence, pluginLeftOffSentence, pluginMissingSteps, pluginRefusalCopy, pluginRefusalReport,
 } from './remoteCrewPluginRefusal'
 import { PRICE_REGION, PRICING_CALCULATOR_URL, SIZE_TIERS, X86_TIERS, type SizeTier } from './remoteCrewPanelModel'
 import { PrereqRow, SizeCard } from './RemoteCrewPanelLaunch'
@@ -72,12 +72,34 @@ export function PrereqCard({
   // same refused file back, so the plugin row says why it was refused instead.
   const pluginRefusal = preflight ? pluginRefusalCopy(preflight) : null
   const pluginMissing = preflight ? pluginMissingSteps(preflight) : null
+  const pluginLeftOff = preflight ? pluginLeftOffSentence(preflight) : null
   // The same for an `aws` CLI the gateway found and refused: the credentials row
   // says why, instead of the CLI's "not found" error and its install link.
   const cliRefusal = preflight ? awsCliRefusalCopy(preflight) : null
   // A cause the gateway named (no CLI, no such profile, a Region not enabled) leads the
-  // credentials row in plain words, with the CLI's own text under it.
+  // credentials row in plain words.
   const credentialCause = preflight ? awsCredentialCauseCopy(preflight, checkedRegion) : null
+  // That cause, a credential helper the CLI cannot find, or env credentials, as the
+  // sentence that leads the row; '' when none applies (the CLI's text leads then).
+  const credentialsSentence = !preflight || (preflight.reachable && preflight.account) || cliRefusal
+    ? ''
+    : credentialCause
+      ? credentialCause.failure
+      : preflight.credential_helper_missing
+        ? credentialHelperMissingSentence(preflight.credential_helper_missing)
+        : preflight.env_credentials ? envCredentialsSentence() : ''
+  // Under such a sentence the CLI's own text is seldom needed: it folds behind
+  // Details (#32095), and the hand-off still carries it.
+  const credentialsOutput = (credentialsSentence && preflight?.detail) || undefined
+  const credentialsReport: ErrorReport | undefined = credentialsOutput ? {
+    id: 'remote-crew-credentials',
+    at: Date.now(),
+    source: 'system',
+    message: credentialsSentence,
+    detail: credentialsOutput,
+    endpoint: '/api/cloud/preflight',
+    route: window.location.pathname,
+  } : undefined
   // The service calls run with the profile's credentials, so when those did not
   // resolve none of them ran: the rows say so instead of blaming a permission.
   // A call that ran and failed is an error, so it goes through `failure`.
@@ -206,24 +228,10 @@ export function PrereqCard({
               ? undefined
               : cliRefusal
                 ? cliRefusal.failure
-              : credentialCause
-                ? credentialCause.failure
-              : preflight.credential_helper_missing
-                // The helper's name is the actionable part, so the sentence
-                // leads; the CLI's own error sits under it (failureDetail)
-                // for anything the sentence misses.
-                ? credentialHelperMissingSentence(preflight.credential_helper_missing)
-              : preflight.env_credentials
-                ? envCredentialsSentence()
-                : (preflight.detail || i18nT('pages.settings.remoteCrewPanel.credentials_bad'))}
-            failureDetail={preflight.reachable && preflight.account
-              ? undefined
-              : cliRefusal
-                ? cliRefusal.failureDetail
-                : credentialCause
-                  ? preflight.detail || undefined
-                : ((preflight.credential_helper_missing || preflight.env_credentials) && preflight.detail) || undefined}
-            failureReport={cliRefusal ? awsCliRefusalReport(preflight, cliRefusal) : undefined}
+                : credentialsSentence || preflight.detail || i18nT('pages.settings.remoteCrewPanel.credentials_bad')}
+            failureDetail={cliRefusal?.failureDetail}
+            failureOutput={credentialsOutput}
+            failureReport={cliRefusal ? awsCliRefusalReport(preflight, cliRefusal) : credentialsReport}
             steps={cliRefusal?.steps ?? credentialCause?.steps}
             onRecheck={runCheck}
             rechecking={preflightQuery.isFetching}
@@ -234,9 +242,10 @@ export function PrereqCard({
           <PrereqRow
             ok={preflight.session_manager_plugin}
             stale={checkStale}
+            attention={pluginLeftOff !== null}
             title={i18nT('pages.settings.remoteCrewPanel.plugin')}
             detail={preflight.session_manager_plugin
-              ? i18nT('pages.settings.remoteCrewPanel.plugin_ok')
+              ? pluginLeftOff ?? i18nT('pages.settings.remoteCrewPanel.plugin_ok')
               : i18nT('pages.settings.remoteCrewPanel.plugin_missing')}
             failure={pluginRefusal?.failure}
             failureDetail={pluginRefusal?.failureDetail}

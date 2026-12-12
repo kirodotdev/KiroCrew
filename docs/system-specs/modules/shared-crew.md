@@ -1750,6 +1750,10 @@ uses the manager's off-loop queued stop under its refill hold, and a finished
 A chat turn's work carries its accepted prompt and author as its payload
 (`admission_entry.CHAT_PROMPT_PAYLOAD_KEY`, `CHAT_AUTHOR_PAYLOAD_KEY`) until it ends;
 reconciliation reads it before the terminal write clears it and hands it to the note.
+When that read fails (`TaskStoreUnavailable`, or a stored value that is not JSON),
+the work still ends, its note carries no prompt, and
+`admission_settle.reconcile_payload` logs one WARNING naming the work id and the
+error class; work with no stored payload logs nothing.
 Notes wait until the startup restore has built its slots
 (`host_hooks.mark_sessions_restored`). A session no slot holds is opened from disk,
 so a session the crash left without an open-tab record can be opened; when it never

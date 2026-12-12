@@ -99,5 +99,7 @@ def test_resolution_failure_fails_closed(
     monkeypatch.setattr(gp, "resolve_active_scope", _raise)
     with scoped_context(replace(current_context(), governance=None)):
         assert _typed() is not None
-        assert _typed("rm -rf /") is not None
+        # A failure fails the pin-only rows closed, and turns no built-in row on:
+        # every built-in ships off.
+        assert _typed("rm -rf /") is None
         assert _typed("ada credentials update") is None

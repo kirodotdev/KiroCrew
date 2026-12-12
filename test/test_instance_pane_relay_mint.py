@@ -61,8 +61,11 @@ class _ConnectedForward:
         if self._remote_version == "":
             return False, {"code": "capability_peer_too_old"}
         reply = {"version": self._remote_version}
-        if self._relay_protocol:
+        if self._relay_protocol is True:
             reply["pane_relay_protocol"] = PANE_RELAY_PROTOCOL
+        elif self._relay_protocol is not False:
+            # Any other value is what the remote reports, verbatim.
+            reply["pane_relay_protocol"] = self._relay_protocol
         return True, reply
 
     def status(self, instance_id):
@@ -237,6 +240,73 @@ def test_mint_refused_for_a_remote_on_another_version(tmp_path, monkeypatch, rem
 
     assert status == 409, body
     assert body.get("code") == "pane_relay_remote_unsupported"
+    assert not body.get("capability")
+
+
+# One Insider release reports two spellings: the desktop app's bundled gateway the
+# tag's ("0.16.0-rc.1"), the CLI wheel the PEP 440 one the release workflow gives
+# it ("0.16.0rc1"). The mint reads both as that one release, in either direction.
+@pytest.mark.parametrize(
+    ("hub_version", "remote_version"),
+    [("0.16.0-rc.1", "0.16.0rc1"), ("0.16.0rc1", "0.16.0-rc.1")],
+)
+def test_the_desktop_and_wheel_spellings_of_one_release_mint(
+    tmp_path, monkeypatch, hub_version, remote_version
+):
+    import kiro_crew
+
+    monkeypatch.setattr(kiro_crew, "__version__", hub_version)
+    status, body = _mint(_state(remote_version=remote_version), monkeypatch, tmp_path)
+
+    assert status == 200, body
+    assert body.get("capability")
+
+
+@pytest.mark.parametrize(
+    ("hub_version", "remote_version"),
+    [
+        ("0.16.0-rc.1", "0.16.0rc2"),  # another RC of the same base
+        ("0.16.0rc2", "0.16.0-rc.1"),
+        ("0.16.0-rc.1", "0.16.1rc1"),  # another patch
+        ("0.16.0-rc.1", "0.17.0rc1"),  # another base
+        ("0.16.0-rc.1", "0.16.0"),  # an RC against its stable
+        ("0.16.0", "0.16.0rc1"),
+        ("0.16.0-rc.1", "0.16.0-insider.1"),  # two desktop spellings must be equal
+        ("0.16.0-rc.1", ""),  # the remote's version could not be read
+    ],
+)
+def test_a_remote_on_another_release_is_still_refused(
+    tmp_path, monkeypatch, hub_version, remote_version
+):
+    import kiro_crew
+
+    monkeypatch.setattr(kiro_crew, "__version__", hub_version)
+    status, body, events = _mint_capturing_audit(
+        _state(remote_version=remote_version), monkeypatch, tmp_path
+    )
+
+    assert status == 409, body
+    assert body.get("code") == "pane_relay_remote_unsupported"
+    assert body.get("error") == "the remote crew runs another version; update it to use the relay"
+    assert not body.get("capability")
+    assert ("denied", "remote version") in [(o, k.get("error")) for o, k in events], events
+
+
+@pytest.mark.parametrize("relay_protocol", [False, "other"])
+def test_the_spelling_pair_without_this_hubs_relay_protocol_is_refused(
+    tmp_path, monkeypatch, relay_protocol
+):
+    import kiro_crew
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_PROTOCOL
+
+    if relay_protocol == "other":
+        relay_protocol = PANE_RELAY_PROTOCOL + 1
+    monkeypatch.setattr(kiro_crew, "__version__", "0.16.0-rc.1")
+    status, body = _mint(
+        _state(remote_version="0.16.0rc1", relay_protocol=relay_protocol), monkeypatch, tmp_path
+    )
+
+    assert status == 409 and body.get("code") == "pane_relay_remote_unsupported", body
     assert not body.get("capability")
 
 

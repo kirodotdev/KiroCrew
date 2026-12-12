@@ -130,8 +130,10 @@ from kiro_crew.messaging.renderer import (
 from kiro_crew.messaging.script_hooks import ScriptHookTurn
 from kiro_crew.messaging.session_resume import persisted_session_agent, resumed_bot_allocation
 from kiro_crew.messaging.turn_bracket import consume_reinjection  # noqa: F401 (re-exported)
+from kiro_crew.messaging.turn_bracket import driver_reinjection_landed  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import driver_turn_landed  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import rearm_reinjection  # noqa: F401 (re-exported)
+from kiro_crew.messaging.turn_bracket import reinjection_landed  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import rollback_skill_bodies  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import stop_reason_landed  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import TurnBracket, typed_text_span
@@ -529,6 +531,7 @@ class ChannelTurns:
         monitor: MonitorWake | None = None,
         skill_trigger_text: str | None = None,
         quick_prompts: bool = True,
+        honor_auto_approve: bool = True,
     ) -> TurnOutcome:
         """Answer *text* from *asker*, rendering into *renderer*.
 
@@ -542,6 +545,8 @@ class ChannelTurns:
         *text*: a turn Kiro Crew generated names the words its sender wrote.
         *quick_prompts* off sends a leading quick-prompt token as written: a
         tapped chat option passes it, because the model wrote that label.
+        *honor_auto_approve* is :attr:`ChannelTurn.honor_auto_approve`: off for a
+        sender the channel admits but does not treat as its owner.
 
         Every classified ending returns a :class:`TurnOutcome`. Once the turn body
         is entered only ``CancelledError`` propagates, after the turn is finalized --
@@ -582,6 +587,7 @@ class ChannelTurns:
             monitor=monitor,
             skill_trigger_text=skill_trigger_text,
             quick_prompts=quick_prompts,
+            honor_auto_approve=honor_auto_approve,
         )
 
     def _opens_crew_log(self, asker: Asker) -> bool:

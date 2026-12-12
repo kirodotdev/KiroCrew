@@ -1090,6 +1090,21 @@ def generate_app_secret() -> str:
     return os.urandom(32).hex()
 
 
+def app_token_mintable(app_name: str) -> bool:
+    """Whether a token minted for *app_name* now would be honoured: the owner-enable
+    marker stands and the app's install record says it is installed and on
+    (``apps.manager.app_token_cutoff``, the check every app-token request makes).
+
+    A removed folder, a disabled record or a record that cannot be read refuses. Only
+    reads, so a read error refuses this one mint and changes nothing on disk.
+    """
+    # circular import: apps.manager imports write_app_secret from token_auth
+    from kiro_crew.apps.host_exec_grants import host_exec_granted
+    from kiro_crew.apps.manager import app_token_cutoff
+
+    return host_exec_granted(app_name) and app_token_cutoff(app_name) is not None
+
+
 def validate_app_secret(app_name: str, provided_secret: str) -> bool:
     """Validate an app secret for an app the owner enabled through the gateway.
 
@@ -1098,9 +1113,11 @@ def validate_app_secret(app_name: str, provided_secret: str) -> bool:
     gateway writes, on an owner-authenticated enable or owner registration
     (dashboard-token-auth, "Who can mint one"), and every disable and uninstall
     revokes. Files under the agent-writable
-    ``apps/{app_name}/`` (``installed.json``, ``app.json``) are never enough. With the
-    marker present, the secret is compared in constant time against the gateway's
-    own record (:func:`read_app_secret`), which no sandbox can read.
+    ``apps/{app_name}/`` (``installed.json``, ``app.json``) are never enough. The marker
+    is not enough either: :func:`app_token_mintable` also asks the install record
+    whether the app is installed and on, as every request with the token will. With
+    both, the secret is compared in constant time against the gateway's own record
+    (:func:`read_app_secret`), which no sandbox can read.
 
     An app named after a local owner subject (``local-app`` / ``local-startup``) is
     refused whatever its marker: its token's subject would be the owner's. Those
@@ -1108,13 +1125,12 @@ def validate_app_secret(app_name: str, provided_secret: str) -> bool:
     before the reservation can carry one.
     """
     # circular import: apps.manager imports write_app_secret from token_auth
-    from kiro_crew.apps.host_exec_grants import host_exec_granted
     from kiro_crew.shared_crew.owner import LOCAL_BOOTSTRAP_SUBJECTS
 
     if (
         not provided_secret
         or app_name in LOCAL_BOOTSTRAP_SUBJECTS
-        or not host_exec_granted(app_name)
+        or not app_token_mintable(app_name)
     ):
         return False
     stored = read_app_secret(app_name)
@@ -1208,16 +1224,16 @@ def issue_in_process_app_token(app_name: str) -> str:
     ``AppContext.app_token`` calls this for an app's hooks, which hold no secret to
     exchange: the gateway built that context for this app alone, so the context is the
     proof of identity. The gate is the one :func:`validate_app_secret` applies first,
-    the owner-enable marker, so a hook task that outlives a disable gets nothing. The
+    :func:`app_token_mintable`, so a hook task that outlives a disable or a removed
+    folder gets nothing. The
     token is the one the exchange route issues. Reads a sealed record, so never call it
     on the event loop. A local owner subject is refused as :func:`validate_app_secret`
     refuses it.
     """
     # circular import: apps.manager imports write_app_secret from token_auth
-    from kiro_crew.apps.host_exec_grants import host_exec_granted
     from kiro_crew.shared_crew.owner import LOCAL_BOOTSTRAP_SUBJECTS
 
-    if not app_name or app_name in LOCAL_BOOTSTRAP_SUBJECTS or not host_exec_granted(app_name):
+    if not app_name or app_name in LOCAL_BOOTSTRAP_SUBJECTS or not app_token_mintable(app_name):
         _sel_fn().log_api_access(
             caller=app_name or "unknown",
             operation="app_token_exchange",

@@ -20,6 +20,7 @@ import { shallowEqual } from 'react-redux'
 import { CREW_CLOSED_PAGE, crewWorkersGapMs, readCrewWorkers, showOlderCrewWorkers } from '../../../lib/crewWorkersPoll'
 import { crewModeRoot, crewRootOf, runsCrewMode } from '../../../lib/crewMode'
 import ConductorModeCrewPanel from './ConductorModeCrewPanel'
+import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 
 /** The status labels, keyed by the wire value `GET .../crew-workers` sends. */
 export const CREW_WORKER_STATUS_KEY: Record<CrewWorker['status'], string> = {
@@ -126,6 +127,12 @@ export function crewWorkersRuntimePushKey(state: RootState, root: string): strin
 }
 
 const pendingRefresh = new Map<string, ReturnType<typeof setTimeout>>()
+/** Test seam: no re-read waiting to run, as at load. */
+function __resetPendingRefreshForTests(): void {
+  for (const timer of pendingRefresh.values()) clearTimeout(timer)
+  pendingRefresh.clear()
+}
+registerModuleStateReset(__resetPendingRefreshForTests)
 
 /** Re-read *root*'s worker list and work board whenever its crew moves in the slot
  *  store: the session tree's lineage push, a conductor's `crew_work` push, a worker's

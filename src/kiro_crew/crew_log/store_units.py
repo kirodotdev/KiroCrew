@@ -863,6 +863,21 @@ def unit_opened_session_key(kind: str, unit_id: str) -> "str | None":
     return key if isinstance(key, str) else ""
 
 
+def unit_opened_minted(kind: str, unit_id: str) -> "bool | None":
+    """Whether *unit_id*'s own ``session/opened`` records ``minted: true``.
+
+    The opener's statement that the engine minted this id for this unit's own
+    ``session/new`` (``kas_record_retirement``). Read from the same line as
+    :func:`unit_opened_session_key`, written once and never rewritten. False when the
+    opening landed without it; None is "cannot prove", the refusals :func:`unit_opening`
+    lists.
+    """
+    landed, data = _opening_data(kind, unit_id)
+    if data is None:
+        return False if landed else None
+    return data.get("minted") is True
+
+
 def unit_opened_parent(kind: str, unit_id: str) -> "str | None":
     """The creator slot *unit_id*'s own ``session/opened`` names as its ``parent``.
 

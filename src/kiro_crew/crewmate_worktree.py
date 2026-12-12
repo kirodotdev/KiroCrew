@@ -971,10 +971,10 @@ def make_run_worktree(cwd: str, run_id: str, allowed_roots: list[str]) -> RunWor
     where the no-follow walk down to the new folder starts. Made again for the same
     run id, a worktree the repository registers at that exact place is reused.
     Raises :class:`WorktreeRefused` with a plain reason: no repository (or a bare
-    one), a repository the edition works in place, a checkout filter, no parent
-    folder, no allowed root, the place taken by something else, no HEAD, a folder
-    on the way that cannot be opened, or a failed ``worktree add`` (which leaves no
-    folder, registration or ref behind). Blocks; callers run it off the loop.
+    one), a repository the edition works in place or lays out per worker, a checkout filter,
+    no parent folder, no allowed root, the place taken by something else, no HEAD, a folder
+    on the way that cannot be opened, or a failed ``worktree add`` (which leaves no folder,
+    registration or ref behind). Blocks; callers run it off the loop.
     """
     from kiro_crew.pinned_fs import PinnedPathRefusal
 
@@ -988,6 +988,8 @@ def make_run_worktree(cwd: str, run_id: str, allowed_roots: list[str]) -> RunWor
         raise WorktreeRefused(
             f"isolate: this edition works {repo} in place, so it gets no worktree"
         )
+    if _worker_subpath(repo) is not None:
+        raise WorktreeRefused(f"isolate: this edition lays out each worker's worktree of {repo}")
     offending = wt._checkout_filter(repo)
     if offending:
         raise WorktreeRefused(f"isolate: {repo} configures a checkout filter ({offending})")
@@ -1190,7 +1192,10 @@ def _in_folder(path: str, name: str) -> bool:
 
 
 def remove_crewmate_worktrees(
-    workspace_dir: str, slug: str, live_workers: Collection[str] | None = None
+    workspace_dir: str,
+    slug: str,
+    live_workers: Collection[str] | None = None,
+    keep_shared: Collection[str] = (),
 ) -> tuple[list[str], list[str]]:
     """Remove crewmate *slug*'s worktrees, its workers' included; ``(removed, kept)``.
 
@@ -1205,8 +1210,9 @@ def remove_crewmate_worktrees(
     still running): theirs are kept, and nothing else in their folders is unlinked
     or removed, since a clean worktree is no proof that nothing runs in it.
     ``None`` means that cannot be told (a process with no slot map), and keeps
-    every worker's own folder that way. Every kept one is listed in ``kept``.
-    Branches stay, and the repository's own checkout is never touched. A link
+    every worker's own folder that way. A shared worktree in *keep_shared* (real
+    paths) stays too: a session may still resume into it. Every kept one is listed
+    in ``kept``. Branches stay, and the repository's own checkout is never touched. A link
     where the folder should be is not followed.
     """
     wt = _wt()
@@ -1246,7 +1252,8 @@ def remove_crewmate_worktrees(
             with contextlib.suppress(OSError):
                 os.rmdir(item.path)
             continue
-        _remove_one(wt, item.path, removed, kept, _shared_keep_reason)
+        held = os.path.realpath(item.path) in keep_shared
+        _remove_one(wt, item.path, removed, kept, _held_shared if held else _shared_keep_reason)
     with contextlib.suppress(OSError):
         os.rmdir(root)  # only once empty; rmdir never follows a link
     return removed, kept
@@ -1375,6 +1382,11 @@ def _shared_keep_reason(wt, repo: str, dest: str) -> str:
     return ""
 
 
+def _held_shared(_wt, _repo: str, _dest: str) -> str:
+    """Bot deletion's *keep_reason* for a shared worktree a session may still resume into."""
+    return "a session may still resume into it"
+
+
 def _bot_deletion_keep_reason(live: set[str] | None, folder: str) -> _KeepReason:
     """Bot deletion's *keep_reason* for the worker folder *folder*, given the *live* folder names.
 
@@ -1464,12 +1476,15 @@ def _release(repo: str, dest: str) -> None:
 
 
 def remove_for_member(
-    name: str, config, live_workers: Collection[str] | None = None
+    name: str,
+    config,
+    live_workers: Collection[str] | None = None,
+    keep_shared: Collection[str] = (),
 ) -> tuple[list[str], list[str]] | None:
     """Remove the worktrees of crewmate *name* (its record read from *config*). Best-effort.
 
     Called when the crewmate is deleted; never raises, so it cannot block that.
-    *live_workers* is as :func:`remove_crewmate_worktrees` takes it. Returns
+    *live_workers* and *keep_shared* are as :func:`remove_crewmate_worktrees` takes them. Returns
     ``(removed, kept)`` as that does, or ``None`` when the worktrees could not be
     looked at at all.
     """
@@ -1482,7 +1497,7 @@ def remove_for_member(
     try:
         workspace = str(loader.workspace_dir_for(getattr(record, "workspace", "") or None))
         removed, kept = remove_crewmate_worktrees(
-            workspace, member_slug(name, config), live_workers
+            workspace, member_slug(name, config), live_workers, keep_shared
         )
     except Exception:  # noqa: BLE001 - never blocks the crewmate's removal
         logger.warning("worktrees of %s were not removed", name, exc_info=True)

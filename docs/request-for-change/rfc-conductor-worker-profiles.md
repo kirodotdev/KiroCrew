@@ -15,7 +15,10 @@ revision: 2
 
 # RFC: Conductor worker guidance and repo conductor rules
 
-**Status:** draft. Nothing built; this document changes no code. It answers
+**Status:** draft. v0 ships behind the default-off
+`conductor_worker_guidance` Feature Preview (Settings > Developer > Feature
+previews); with it off, nothing here is read and Kiro Crew behaves as before.
+It answers
 [#47375](https://github.com/kirodotdev/KiroCrew/issues/47375); acceptance
 requested from a maintainer. Every claim was checked at `origin/main`
 `4132a6d9d1f`. Citations name a file and a symbol.

@@ -162,6 +162,15 @@ def register_security_parser(sub: _Commands) -> None:
     sec_sub = sec_parser.add_subparsers(dest="sec_action")
     sec_sub.add_parser("audit", help="Scan conversation history for suspicious tool usage")
     sec_sub.add_parser("deny-list", help="Show active deny patterns")
+    ports_parser = sec_sub.add_parser(
+        "ssh-ports",
+        help="List the loopback ports that are tunnels to other machines (owner only)",
+    )
+    ports_sub = ports_parser.add_subparsers(dest="ssh_ports_action")
+    ports_sub.add_parser("list", help="Show the listed ports")
+    for _verb, _what in (("add", "List"), ("remove", "Stop listing")):
+        _p = ports_sub.add_parser(_verb, help=f"{_what} a loopback tunnel port")
+        _p.add_argument("port", help="Port number, 1-65535, not 22")
     sel_parser = sec_sub.add_parser("events", help="Show recent security event log entries")
     sel_parser.add_argument(
         "-n",
@@ -328,6 +337,12 @@ Examples:
         dest="use_operator_credentials",
         action="store_true",
         help="Run every arm as you, with your own kiro-cli and Claude Code sign-ins (risky)",
+    )
+    run.add_argument(
+        "--keep-run-logs",
+        dest="keep_run_logs",
+        action="store_true",
+        help="Also keep each run's kiro-cli logs and sessions, usage rows and gateway log, redacted",
     )
     run.add_argument(
         "--check",
@@ -540,6 +555,19 @@ def register_pod_parser(sub: _Commands) -> None:
         action="store_true",
         help="Provision (venv + SPA dist) if needed before bringing the pod up",
     )
+    pod_up.add_argument(
+        "--checkout",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Boot this checkout instead of the one the worktree name resolves to. "
+            "PATH is resolved once to its real path (every link followed), and that "
+            "path is the one pinned and booted; a path that does not resolve to a "
+            "directory refuses. The pin is written under the pod's lock, and a pod "
+            "already pinned to another checkout, or whose pin cannot be read, "
+            "refuses and nothing is started"
+        ),
+    )
     pod_up.add_argument("--ttl", default="2h", help="Token TTL (default: 2h)")
     pod_up.add_argument(
         "--no-token",
@@ -678,8 +706,49 @@ def register_pod_parser(sub: _Commands) -> None:
             "refuses, and nothing is stopped"
         ),
     )
+    pod_down.add_argument(
+        "--expect-missing",
+        dest="expect_missing",
+        action="store_true",
+        help=(
+            "With --expect-checkout, also refuse unless nothing is at that path (a link "
+            "there counts as present). Checked under the same lock, after the pin "
+            "compare and before anything is stopped; without --expect-checkout it is a "
+            "usage error"
+        ),
+    )
+    pod_down.add_argument(
+        "--json",
+        action="store_true",
+        help=(
+            "Print one {name, outcome, pin, checkout, was_up, had_home, refused, error} "
+            "object. outcome is stopped, reclaimed, handed_over or failed, and the exit "
+            "status is 0 only for stopped and reclaimed; every failed stop is failed, "
+            "a refusal names its guard in refused"
+        ),
+    )
     pod_ls = pod_sub.add_parser("ls", help="List running pods")
     pod_ls.add_argument("--json", action="store_true", help="Emit rows as JSON")
+    pod_ls.add_argument(
+        "--orphans",
+        action="store_true",
+        help=(
+            "With --json, print {pods, orphans}: pods is the usual row array and "
+            "orphans lists every pod HOME left with no pod ({name, home, age, "
+            "unused}, age in seconds since its last activity or null). Without "
+            "--json the orphans are always listed"
+        ),
+    )
+    pod_ls.add_argument(
+        "--usage",
+        action="store_true",
+        help=(
+            "With --json, add usage to each pod row: on Linux the unit's MemoryCurrent, "
+            "MemoryMax, CPUUsageNSec, TasksCurrent and InvocationID from one "
+            "service-manager query; null where there is no such readout (macOS, "
+            "Windows, or a query that fails). Without --usage no row carries it"
+        ),
+    )
     pod_prune = pod_sub.add_parser(
         "prune", help="Reclaim orphaned pod HOMEs in bulk (the N-at-once `pod down`)"
     )

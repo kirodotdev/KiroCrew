@@ -1070,6 +1070,31 @@ jobs:
                  caption, helper line or tooltip the diff ADDS or CHANGES is a
                  finding when the label, icon, heading or placement already
                  says it; quote the line and name what already says it.
+               - Show, don't describe (website/docs/frontend-conventions.md,
+                 "UI copy: show, don't describe"). Review helper text the
+                 diff ADDS or CHANGES (descriptions, hints, subtitles,
+                 captions, empty-state and status lines). FIRST set aside
+                 what must stay visible, and never flag it: an error and its
+                 fix step; each consequence the user must know before
+                 acting (a cost, data that leaves the machine, a required
+                 restart, an action that cannot be undone); a lock and who
+                 controls it; copy a recorded decision in docs/decisions/
+                 pins. Of the rest, each of these is a finding:
+                 - a line that describes what the feature is or does
+                 - a subtitle that restates its heading or lists the
+                   controls below it
+                 - a line that repeats a state the control already shows
+                   to every reader
+                 - a line about internals (storage, sync, background work,
+                   config keys)
+                 - a sentence that tells the user where to go to turn
+                   something on, when the control could sit there instead
+                 - more than one visible sentence of optional detail on one
+                   row
+                 - a button label that wraps onto two lines (shorten it and
+                   keep its object, or change the layout)
+                 Optional detail a user wants once belongs in an InfoTip
+                 (`hint`).
                - No reassurance lines: a sentence of the shape "Nothing is
                  sent / saved / created / changes until you <act>" is a
                  finding wherever the diff adds or changes it. The control

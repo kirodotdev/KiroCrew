@@ -511,12 +511,16 @@ class BrowserCredentialTarget:
     own navigate was sent to a sign-in host) or ``"renew"`` (the page sent itself
     there, for example when the site's own sign-in ran out) or ``"page_request"``
     (a page's own request named another origin, through the optional
-    ``page_request_origin``).
+    ``page_request_origin``). ``start_url``, only with ``"page_request"``, is
+    the page on that origin the sign-in was sent from (``https://host/path``, no
+    query), or ``""``: start the sign-in there rather than at the origin's root, which
+    an API host behind a gateway answers with a 403 that redirects nowhere.
     """
 
     kind: str
     headless: bool
     reason: str
+    start_url: str = ""
 
 
 class BrowserCredentialProvider(Protocol):
@@ -600,7 +604,9 @@ class BrowserCredentialProvider(Protocol):
     fetch it. The gateway then signs that origin only when it passes every check
     above plus the caller's URL gate, whichever page named it. It then calls
     ``sign_in_for_origin`` with ``target.reason == "page_request"`` and an EMPTY
-    *sign_in_url*: start the sign-in at *origin* itself. With this method present,
+    *sign_in_url*: start the sign-in at *origin* itself, or at ``target.start_url``
+    when it is not empty (the URL on *origin* that request was redirected from, path
+    and no query). With this method present,
     the gateway also signs a host the tab's main frame moved to by itself, and
     calls ``sign_in_for_origin`` with ``target.reason == "page_request"`` and the
     URL whenever a script sent the tab to the sign-in host itself, or a host in

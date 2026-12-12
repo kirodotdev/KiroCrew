@@ -1,3 +1,5 @@
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
+
 /**
  * Which crewmates have already had their side panel put on the Dashboard tab in
  * THIS page load.
@@ -31,3 +33,4 @@ export function claimDashboardOnLoad(member: string, slot: string): boolean {
 export function resetDashboardOnLoad(): void {
   opened.clear()
 }
+registerModuleStateReset(resetDashboardOnLoad)

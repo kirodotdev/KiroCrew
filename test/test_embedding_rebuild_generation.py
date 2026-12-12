@@ -204,6 +204,61 @@ async def test_apply_leaves_a_store_that_cannot_open_deferred(rebuild_home, monk
     assert repair["pending_vectors"] == 0
 
 
+@pytest.mark.asyncio
+async def test_status_after_a_restart_reads_rebuilt_closed_stores_from_their_files(
+    rebuild_home, monkeypatch
+):
+    home = rebuild_home
+    for store in home.late:
+        await asyncio.to_thread(store.close)
+    await finished(
+        asyncio.to_thread(
+            memory._apply_embedding_model,
+            home.global_store,
+            str(home.model),
+            asyncio.get_running_loop(),
+        ),
+        "the embedding model apply",
+    )
+    # A restart: the apply rebuilt both named stores and nothing has opened them since.
+    for name in ("legacy", "member-late"):
+        await asyncio.to_thread(context._vector_stores.pop(name).close)
+    state = SimpleNamespace(
+        context_builder=SimpleNamespace(memory=SimpleNamespace(vector_store=home.global_store))
+    )
+    generation = emb.embedding_rebuild_generation()
+    repair = memory._embedding_repair_status(state, generation)
+    assert (repair["deferred_stores"], repair["pending_invalidation"]) == (0, 0)
+    assert repair["pending_vectors"] == 0
+    assert memory._embedding_repair_status(state, "another request")["deferred_stores"] == 2
+
+    from kiro_crew import memory_startup
+    from kiro_crew._sqlite_compat import sqlite3
+
+    legacy = home.root / "memory_stores" / "legacy" / "memory.db"
+
+    def edit_legacy(sql, *args):
+        with sqlite3.connect(str(legacy)) as db:
+            db.execute(sql, args)
+        db.close()
+
+    for relation in ("semantic_memory", "episodic_memories"):
+        edit_legacy(f"UPDATE {relation} SET embedding = NULL WHERE is_deleted = 0")
+        assert memory._embedding_repair_status(state, generation)["deferred_stores"] == 1
+        edit_legacy(f"UPDATE {relation} SET embedding = ?", struct.pack("2f", 0, 1))
+        assert memory._embedding_repair_status(state, generation)["deferred_stores"] == 0
+    edit_legacy("UPDATE semantic_memory SET embedding = NULL, is_deleted = 1")
+    assert memory._embedding_repair_status(state, generation)["deferred_stores"] == 0
+    edit_legacy("UPDATE memory_meta SET value = 'other' WHERE key = 'embedding_space_sig'")
+    assert memory._embedding_repair_status(state, generation)["deferred_stores"] == 1
+    monkeypatch.setattr(
+        memory_startup,
+        "memory_store_startup_error",
+        lambda store="default": "restore failed" if store == "member-late" else "",
+    )
+    assert memory._embedding_repair_status(state, generation)["deferred_stores"] == 2
+
+
 @pytest.mark.parametrize("private", [False, True])
 def test_episode_backfill_does_not_attach_old_body_vector(rebuild_home, monkeypatch, private):
     from concurrent.futures import ThreadPoolExecutor

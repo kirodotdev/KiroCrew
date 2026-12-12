@@ -15,7 +15,7 @@ import math
 import os
 from typing import TYPE_CHECKING, Any, Optional
 
-from kiro_crew import platform_compat
+from kiro_crew import opt2_pycache, platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint
 from kiro_crew.env import pinned_gateway_spec_path
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
@@ -99,6 +99,9 @@ def _pong_payload() -> dict[str, Any]:
         # The gateway PATH part this daemon folds launch approvals against, so
         # a gateway pinned to another part replaces it instead of adopting it.
         "gateway_path": pinned_gateway_spec_path(),
+        # The chat servers' launch form this daemon's spawn check expects, so a
+        # gateway that decided the other form replaces it instead of adopting it.
+        "opt2_launch": opt2_pycache.launch_decision(),
     }
 
 

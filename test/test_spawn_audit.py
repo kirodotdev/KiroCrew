@@ -1,14 +1,19 @@
 """Subprocess-spawn audit.
 
-Every subprocess spawn in ``src/kiro_crew`` must be either
+Every subprocess spawn in ``src/kiro_crew`` must be one of
 
 * routed through the sandbox chokepoint (its enclosing function calls
   ``sandboxed_spawn_argv``, ``wrap_argv``, or the regression-pinned async
   adapter around ``sandboxed_spawn_argv``), so the spawned process gets
-  OS-level filesystem isolation and a credential-scrubbed environment, or
+  OS-level filesystem isolation and a credential-scrubbed environment,
 * explicitly listed in ``BENIGN_SPAWNS`` below, the union of
   ``spawn_audit_helpers.BENIGN_PACKAGE_SPAWNS`` and ``spawn_audit_app_spawns.BENIGN_APP_SPAWNS``,
-  as a spawn whose command, arguments, and working directory are NOT agent-influenced.
+  as a spawn whose command, arguments, and working directory are NOT agent-influenced, or
+* listed in ``CALLER_CONFINEMENT_SPAWNS`` below, as an app SDK start that runs in the
+  calling process and starts the caller's own interpreter at that process's own
+  confinement. Such a start is neither routed nor claimed not agent-influenced, and no
+  ``src/kiro_crew`` module calls it: its name is in ``_SPAWN_NAMES``, so a call site of
+  it is an unrouted spawn that must be routed or listed on its own.
 
 This test is a regression tripwire: adding a NEW unrouted spawn makes it fail
 until the author either routes the spawn through the chokepoint or, having
@@ -25,8 +30,8 @@ fetches (``source_providers._run_json``) — are routed through
 ``sandboxed_spawn_argv`` and MUST stay routed (see
 ``test_agent_influenced_sites_are_routed``).
 
-The remaining unrouted spawns, the rows of those two tables, are pre-existing and fall into these
-groups, none of which is the finding's agent-influenced-spawn vector:
+The remaining unrouted spawns, the rows of the two ``BENIGN_SPAWNS`` tables, are pre-existing and
+fall into these groups, none of which is the finding's agent-influenced-spawn vector:
 
 * Operator-invoked CLI / setup / doctor / self-update (fixed argv against our
   own install: git pull, pip, npm, kiro-cli/kirocrew update,
@@ -168,16 +173,22 @@ _SPAWN_NAMES = {
     # platform_compat's timeout-kills-the-tree run; its call sites must stay visible.
     "run_killing_tree_on_timeout",
     "stdlib_run_killing_tree_on_timeout",
+    # The backend SDK's own-interpreter start; a call site of it must stay visible.
+    "spawn_python",
 }
 
 # Tokens whose presence anywhere in the enclosing function marks the spawn as
 # routed through the sandbox chokepoint. ``_prepare_sandboxed_spawn`` is the
 # prerequisite flow's async adapter; the dedicated regression test below pins
 # it to ``sandboxed_spawn_argv`` so this indirection cannot weaken the gate.
+# ``redeem_sandboxed_plan`` is the backend SDK's ``spawn_limited``: it starts only
+# a plan ``sandboxed_argv_async`` issued from the chokepoint's own answer, which
+# ``test_the_limited_spawn_only_redeems_a_chokepoint_plan`` pins.
 _ROUTED_TOKENS = (
     "sandboxed_spawn_argv",
     "wrap_argv",
     "_prepare_sandboxed_spawn",
+    "redeem_sandboxed_plan",
 )
 
 # Token marking a routed function as also applying a kernel resource ceiling
@@ -245,6 +256,21 @@ PREEXEC_EXEMPT: frozenset[str] = frozenset(
 # ``apps/builtins/`` goes in ``spawn_audit_app_spawns.BENIGN_APP_SPAWNS``, any
 # other in ``spawn_audit_helpers.BENIGN_PACKAGE_SPAWNS``.
 BENIGN_SPAWNS: frozenset[str] = BENIGN_PACKAGE_SPAWNS | BENIGN_APP_SPAWNS
+
+# Caller-confinement spawns, kept apart from ``BENIGN_SPAWNS`` because a row here is
+# not a claim that the child's command is not agent-influenced. Rule: an app SDK start
+# that runs in the calling process and starts the caller's own interpreter at that
+# process's own confinement; neither routed nor claimed not agent-influenced; no
+# src/kiro_crew module calls it; a call site becomes an unrouted spawn through
+# _SPAWN_NAMES and must be routed or listed on its own. Keyed by
+# ``<relpath>::<enclosing function>``.
+CALLER_CONFINEMENT_SPAWNS: frozenset[str] = frozenset(
+    {
+        # ``sys.executable -I -c <bootstrap>`` through ``sandbox.create_subprocess_limited``;
+        # the bootstrap runs only a file whose SHA-256 the caller pinned.
+        "apps/backend_sdk/python_spawn.py::spawn_python",
+    }
+)
 
 
 # First-party fixed-argv spawn sites: every call site in ``src/kiro_crew`` that
@@ -645,6 +671,7 @@ _CGROUP_TOKENS = (
     "cgroup_scope_argv",
     "sandboxed_spawn_argv",
     "_prepare_sandboxed_spawn",
+    "redeem_sandboxed_plan",
 )
 
 
@@ -707,7 +734,7 @@ def test_every_spawn_is_routed_or_allowlisted(part: int):
     census part per test keeps each test's work a bounded share of the tree; a new
     unrouted spawn is visible in the part that holds its file."""
     unrouted = _collect_unrouted_spawns(part)
-    unexpected = unrouted - BENIGN_SPAWNS
+    unexpected = unrouted - BENIGN_SPAWNS - CALLER_CONFINEMENT_SPAWNS
     assert not unexpected, (
         "New unrouted subprocess spawn(s) found in src/kiro_crew:\n  "
         + "\n  ".join(sorted(unexpected))
@@ -752,16 +779,46 @@ def test_prerequisite_async_adapter_keeps_sandbox_chokepoint():
     assert "asyncio.to_thread" in owner_source or "run_in_executor" in owner_source
 
 
+def test_the_limited_spawn_only_redeems_a_chokepoint_plan():
+    """``redeem_sandboxed_plan`` counts as routed only while a plan comes from one place.
+
+    The backend SDK's ``spawn_limited`` starts what ``redeem_sandboxed_plan`` hands
+    back, and only ``issue_sandboxed_plan`` fills that registry. So the one function
+    that calls ``issue_sandboxed_plan`` must be ``sandboxed_argv_async``, and it must
+    call the chokepoint itself: then the token in a spawning function still means the
+    argv came out of ``sandboxed_spawn_argv``.
+    """
+
+    def calls_issuer(node: ast.AST) -> bool:
+        func = node.func if isinstance(node, ast.Call) else None
+        return (isinstance(func, ast.Attribute) and func.attr == "issue_sandboxed_plan") or (
+            isinstance(func, ast.Name) and func.id == "issue_sandboxed_plan"
+        )
+
+    issuers: dict[str, str] = {}
+    for path, source in candidate_sources(require_all=("issue_sandboxed_plan(",)):
+        tree = ast.parse(source, str(path))
+        for func in ast.walk(tree):
+            if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                calls_issuer(node) for node in ast.walk(func)
+            ):
+                key = f"{path.relative_to(_SRC_ROOT).as_posix()}::{func.name}"
+                issuers[key] = ast.get_source_segment(source, func) or ""
+    assert list(issuers) == ["apps/backend_sdk/spawn.py::sandboxed_argv_async"]
+    assert "sandbox.sandboxed_spawn_argv_async(" in issuers[next(iter(issuers))]
+
+
 def test_benign_allowlist_has_no_stale_entries():
-    """Every BENIGN_SPAWNS entry must still name a real unrouted spawn, so the
-    allowlist cannot silently accumulate dead exemptions (e.g. after a spawn is
-    later routed through the chokepoint). A stale entry is visible only to the whole
-    census, read here from the parts' caches."""
+    """Every BENIGN_SPAWNS and CALLER_CONFINEMENT_SPAWNS entry must still name a real
+    unrouted spawn, so neither table keeps a dead exemption unnoticed (e.g. after a
+    spawn is later routed through the chokepoint), and no key is in both. A stale entry
+    is visible only to the whole census, read here from the parts' caches."""
+    assert not BENIGN_SPAWNS & CALLER_CONFINEMENT_SPAWNS
     unrouted = _collect_unrouted_spawns()
-    stale = BENIGN_SPAWNS - unrouted
+    stale = (BENIGN_SPAWNS | CALLER_CONFINEMENT_SPAWNS) - unrouted
     assert not stale, (
-        "Stale BENIGN_SPAWNS entries (no longer an unrouted spawn — remove "
-        "them or they mask future regressions):\n  " + "\n  ".join(sorted(stale))
+        "Stale BENIGN_SPAWNS or CALLER_CONFINEMENT_SPAWNS entries (no longer an unrouted "
+        "spawn; remove them or they mask future regressions):\n  " + "\n  ".join(sorted(stale))
     )
 
 

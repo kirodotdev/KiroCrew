@@ -20,6 +20,7 @@ import { inUntrustedContent } from './guideMarkers'
 import { GUIDE_OBSERVABLE_IDS } from '../uiLocations/guidePlans.gen'
 import { registeredCopies } from '../uiLocations/targetRegistry'
 import { isAutoSiteId, UI_AUTO_BUILD_DIGEST } from '../uiLocations/autoBuild'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type LiveTargetStatus =
   /** Exactly one copy is displayed, enabled and inside the viewport. */
@@ -147,6 +148,7 @@ export function liveTarget(id: string): LiveTarget {
 // ── reveal scopes ──
 
 const scopes = new Map<string, Map<symbol, boolean>>()
+registerModuleStateReset(() => scopes.clear())
 
 /** A scope owner says whether its container is open. One entry per mounted owner. */
 export function reportScope(id: string, owner: symbol, open: boolean): void {
