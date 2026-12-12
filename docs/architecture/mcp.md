@@ -943,7 +943,8 @@ is stdio.
   platform's environment does: `${SystemRoot}`, `${env:Path}` and `${SYSTEMROOT}`
   all resolve. Every lookup against `_placeholder_source_env()` goes through
   `rewriter_env._placeholder_value` (the declared-env expander, the remote-probe
-  headers and the session-start unset notice), so they agree. A credential-filtered
+  headers and the session-start unset notice), so they agree; the notice's kiro-cli
+  half looks a name up in `_child_env_names` by the same rule. A credential-filtered
   name is absent from the view in every spelling and still misses, and only that
   miss is logged as credential-filtered. POSIX names stay case-sensitive.
 - A stdio server's `command`, `args` and `env` values have their home and
@@ -966,7 +967,8 @@ is stdio.
   entry out. "Not set" is judged against the environment that expands the server:
   a spec server kiro-cli starts itself against the names the launch tail put in
   the kiro-cli child's environment (`agent.env` and the scrub included, recorded
-  as `_child_env_names`), every other one against `_placeholder_source_env()`,
+  as `_child_env_names`, matched in any letter case on Windows through
+  `_placeholder_value`), every other one against `_placeholder_source_env()`,
   which the routed and session-array paths expand from. That view is the gateway's
   environment with the configured `agent.env` map laid over it, the precedence
   the kiro-cli child gets, then the same secret, credential and scrub filters, so
