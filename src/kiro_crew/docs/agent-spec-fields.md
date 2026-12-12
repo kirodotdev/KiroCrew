@@ -207,8 +207,14 @@ Four cases, and the difference between them is the whole answer:
   `translated`, `no-channel`, `withheld`); and `AgentConfigMirror.rulings` is
   abstract, so a new backend cannot inherit silence.
 - **`pi` has no mirror, so its spec fields have no field-by-field ruling.**
-  Its broker stubs reach the session, but the spec's own `mcpServers` and per-tool
-  deny set are not projected. `model` still reaches it through
+  Its broker stubs reach the session; the spec's own `mcpServers` reach a
+  crewmate's sessions, and any other session takes only Crew's control plane from
+  them (`_broker_only_spec_mounts`). Its per-tool deny set is not projected, so a
+  spec server with a switched-off tool is withheld whole, and so is a pooled stub
+  in a Bot chat or a crewmate's worker session; pooled stubs on any other pi
+  session are not narrowed (see "Not covered" below). Its card
+  names `autoApprove`, `permissions.defaultMode`, `availableModels` and `hooks` as
+  not sent. `model` still reaches it through
   `session/set_config_option` (`agent_sdk/backends_models.py`,
   `ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION`), and `prompt` arrives as ordinary
   context text. `registry.py` records this as `broker-only`: `MIRRORS` contains
@@ -528,8 +534,8 @@ call.
 How far a per-tool MCP restriction survives is declared separately, as
 `per_tool_deny` on the projection record (`registry.py`, `PerToolDeny`):
 `settings-file` on `claude`, `opencode` and `mimocode`, `per-call` on `codex`, and
-`whole-server` on `goose`, `deepseek`, `copilot`, `strands` and
-`antigravity`. This declaration tells you which form to expect before a session
+`whole-server` on `goose`, `deepseek`, `copilot`, `strands`, `antigravity` and
+`pi`. This declaration tells you which form to expect before a session
 runs; it is not itself the enforcement.
 
 ### What this means for a spec author
@@ -547,13 +553,13 @@ is the part worth knowing before you switch:
   server widens to that server's siblings on every mirrored harness. If that matters,
   the restriction has to be `disabledTools`, not a narrow `tools` ref.
 - **A per-tool restriction can cost the whole server on `goose`, `deepseek`,
-  `codex`, `copilot`, `strands` and `antigravity`.**
+  `codex`, `copilot`, `strands`, `antigravity` and `pi`.**
   `per_tool_deny` on the projection record says which of three forms you get
   BEFORE a session runs. `settings-file` on `claude`, `opencode` and `mimocode` keeps the
   server mounted and the harness refuses the tool; on `opencode`, a lower config
   source that already names the tool can outrank Crew's rule, and that server is
-  withheld. `whole-server` on `goose`, `deepseek`, `copilot`, `strands` and
-  `antigravity` drops the server. `per-call` on `codex` keeps the control
+  withheld. `whole-server` on `goose`, `deepseek`, `copilot`, `strands`,
+  `antigravity` and `pi` drops the server. `per-call` on `codex` keeps the control
   plane mounted and refuses its tool calls; a narrowed third-party server is
   withheld whole because codex can approve a `readOnlyHint` tool internally.
 - **A whole-server exclusion travels as the server's absence.** An

@@ -174,11 +174,15 @@ class McpProjection:
     tracking: str = ""
     #: ``external`` only: the dotted module path holding the projection.
     projection: str = ""
-    #: ``mirror`` only: how far this backend honours a per-TOOL MCP restriction.
-    #: Required there and refused elsewhere, because a mirror is what performs the
-    #: projection and so is the only kind that can answer -- a ``native`` backend
-    #: reads the spec itself, and an ``external`` projection's answer belongs with
-    #: its own module when that moves into this folder (RFC section 5).
+    #: ``mirror`` and ``broker-only``: how far this backend honours a per-TOOL MCP
+    #: restriction. Required on a mirror, which performs the projection. Required
+    #: as ``whole-server`` on ``broker-only``, whose launch still narrows the servers
+    #: it hands the harness and has one way to: a narrowed server is withheld whole,
+    #: control plane included (``_broker_only_spec_mounts``, reached through
+    #: ``_mirrorless_member_mounts``, which checks the kind).
+    #: Refused elsewhere -- a ``native`` backend reads the spec itself, and an
+    #: ``external`` projection's answer belongs with its own module when that moves
+    #: into this folder (RFC section 5).
     per_tool_deny: PerToolDeny | None = None
 
     def __post_init__(self) -> None:
@@ -220,8 +224,21 @@ class McpProjection:
                 "(per_tool_deny) — leaving it unsaid puts a reader back to inferring "
                 "it from source, which is the state this record replaced"
             )
-        if self.kind is not ProjectionKind.MIRROR and self.per_tool_deny is not None:
-            raise ValueError("per_tool_deny is only meaningful for a mirror projection")
+        if (
+            self.kind is ProjectionKind.BROKER_ONLY
+            and self.per_tool_deny is not PerToolDeny.WHOLE_SERVER
+        ):
+            raise ValueError(
+                "a broker-only projection withholds a server with a switched-off tool "
+                "whole, so it must declare per_tool_deny=whole-server"
+            )
+        if (
+            self.kind not in (ProjectionKind.MIRROR, ProjectionKind.BROKER_ONLY)
+            and self.per_tool_deny is not None
+        ):
+            raise ValueError(
+                "per_tool_deny is only meaningful for a mirror or broker-only projection"
+            )
 
 
 #: Backends whose spec projection lives in this folder.
@@ -353,6 +370,7 @@ PROJECTIONS: dict[str, McpProjection] = {
             "that name's tools"
         ),
         tracking="docs/request-for-change/rfc-agent-config-mirror.md#5-migration",
+        per_tool_deny=PerToolDeny.WHOLE_SERVER,
     ),
     ACP_BACKEND_GOOSE: McpProjection(
         kind=ProjectionKind.MIRROR,
