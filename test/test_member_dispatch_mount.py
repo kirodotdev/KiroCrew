@@ -761,8 +761,9 @@ class TestRestrictedServerIsNotReAdded:
         assert out == _base_servers()
 
     def test_antigravity_withholds_until_per_call_deny_lands(self):
-        """#46691 flips Antigravity's declaration to PER_CALL; until it merges,
-        a narrowed member server stays withheld here (fail-closed)."""
+        """Antigravity declares whole-server deny until the per-call deny
+        channel lands; until then a narrowed member server stays withheld
+        here (fail-closed)."""
         out = self._run(ACP_BACKEND_ANTIGRAVITY, frozenset({MEMBER_DISPATCH_SERVER}))
         assert out == _base_servers()
 
@@ -804,8 +805,8 @@ class TestRestrictedServerIsNotReAdded:
         assert projection_for(ACP_BACKEND_GOOSE).per_tool_deny is PerToolDeny.WHOLE_SERVER
         assert projection_for(ACP_BACKEND_CODEX).per_tool_deny is PerToolDeny.PER_CALL
         assert projection_for(ACP_BACKEND_CLAUDE).per_tool_deny is PerToolDeny.SETTINGS_FILE
-        # Antigravity declares WHOLE_SERVER until #46691 (per-call deny) merges;
-        # this PR must merge after it, and this assertion flips with it.
+        # Antigravity declares WHOLE_SERVER until the per-call deny channel
+        # lands; this PR must merge after that lands, and this assertion flips with it.
         assert projection_for(ACP_BACKEND_ANTIGRAVITY).per_tool_deny is PerToolDeny.WHOLE_SERVER
 
     def test_an_undeclared_backend_fails_closed(self):
