@@ -499,6 +499,29 @@ describe('ThinkingTipController', () => {
     rerender(<Wrap><ThinkingTipController running={false} {...props} /></Wrap>)
     await waitFor(() => expect(row).toBeNull())
   })
+
+  it('keeps the Split View chord off the tip while Split View is off', async () => {
+    const SPLIT: ExploratoryTip = { id: 'e01-split-view', body: '**Two chats?** Turn on **Split View**.', requires: [], shortcut: 'split-view' }
+    for (const on of [false, true]) {
+      mockApi({ tips: [SPLIT] })
+      vi.spyOn(api, 'kirocrewConfig').mockResolvedValue({ dashboard: { session_grid: on } } as Awaited<ReturnType<typeof api.kirocrewConfig>>)
+      let row: ThinkingTipRowFn | null = null
+      const onChange = (next: SetStateAction<ThinkingTipRowFn | null>) => { row = typeof next === 'function' ? next(row) : next }
+      const Wrap = wrapper()
+      const props = { slotKey: 's1', localKey: 's1', blocked: false, turnId: null, projectDir: null, splitSend: true, onChange }
+      const { unmount } = render(<Wrap><ThinkingTipController running {...props} /></Wrap>)
+      await pastDelay()
+      await waitFor(() => expect(row).not.toBeNull(), CHAIN_TIMEOUT)
+      // The config read lands after the tip; wait for the row that matches it.
+      await waitFor(() => {
+        const drawn = render(<>{row!(<span>Thinking…</span>)}</>)
+        const has = !!drawn.queryByTestId('thinking-tip-shortcut')
+        drawn.unmount()
+        expect(has).toBe(on)
+      }, CHAIN_TIMEOUT)
+      unmount()
+    }
+  })
 })
 
 describe('useThinkingTipEnv', () => {

@@ -43,6 +43,8 @@ REQUIREMENT_KEYS: frozenset[str] = frozenset(
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _BODY_MAX_CHARS = 160
+#: A shortcut action id: a registry id or one of the dashboard's own aliases.
+_SHORTCUT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
 
 def _clean(raw: object) -> dict[str, object] | None:
@@ -67,7 +69,20 @@ def _clean(raw: object) -> dict[str, object] | None:
         return None
     if not isinstance(source, str) or not source.startswith("https://"):
         return None
-    return {"id": tip_id, "body": body, "requires": list(requires), "source": source}
+    tip: dict[str, object] = {
+        "id": tip_id,
+        "body": body,
+        "requires": list(requires),
+        "source": source,
+    }
+    # Optional: the shortcut action whose live chord the dashboard shows after
+    # the body. A malformed value drops the tip like any other bad field.
+    shortcut = raw.get("shortcut")
+    if shortcut is not None:
+        if not isinstance(shortcut, str) or not _SHORTCUT_RE.fullmatch(shortcut):
+            return None
+        tip["shortcut"] = shortcut
+    return tip
 
 
 @functools.lru_cache(maxsize=1)

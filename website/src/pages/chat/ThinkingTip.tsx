@@ -35,6 +35,8 @@ export interface ExploratoryTip {
   body: string
   /** What the dashboard must have for the tip to be usable here. */
   requires: string[]
+  /** The shortcut action whose live chord is shown after the body. */
+  shortcut?: string
 }
 
 /** True when every requirement is in `env`. An unknown key is never in `env`,
@@ -100,8 +102,16 @@ export function useThinkingTipEnv({ projectDir, localSession, splitSend }: {
     queryFn: () => api.kirocrewConfig(),
     select: (cfg: { dashboard?: { command_bar_enabled?: boolean } }) => cfg.dashboard?.command_bar_enabled !== false,
   })
+  // Whether Split View is on: its chord does nothing while it is off. Not a
+  // requirement (the tip is how a user finds the setting), only a fact for the chord.
+  const { data: splitView } = useQuery({
+    queryKey: ['kirocrewConfig'],
+    queryFn: () => api.kirocrewConfig(),
+    select: (cfg: { dashboard?: { session_grid?: boolean } }) => cfg.dashboard?.session_grid === true,
+  })
   return useMemo(() => {
     const env = new Set<string>()
+    if (splitView === true) env.add('split_view')
     // A phone gets every tip whose controls it has; the desktop-only ones
     // (Split View, the Terminal rail) stay off. Focus mode has its own key: a
     // touch screen at desktop width does not offer it either.
@@ -117,7 +127,7 @@ export function useThinkingTipEnv({ projectDir, localSession, splitSend }: {
     if (microphone) env.add('microphone')
     if (clientSpeechAvailable()) env.add('speech_playback')
     return env
-  }, [mobile, focusMode, splitSend, terminal, terminalPoppedOut, commandBar, localSession, projectDir, microphone])
+  }, [mobile, focusMode, splitView, splitSend, terminal, terminalPoppedOut, commandBar, localSession, projectDir, microphone])
 }
 
 /** Whether this browser can record, read from the lazily loaded recorder
@@ -298,7 +308,13 @@ export function ThinkingTipController({ running, slotKey, localKey, blocked, tur
 }) {
   const runsHere = useSlotRunsHere(localKey)
   const env = useThinkingTipEnv({ projectDir, localSession: !!localKey && runsHere === true, splitSend })
-  const { tip, onShown, dismiss, dismissError, loadError } = useThinkingTip(running, slotKey, blocked, env, turnId)
+  const { tip: picked, onShown, dismiss, dismissError, loadError } = useThinkingTip(running, slotKey, blocked, env, turnId)
+  // The Split View chord does nothing while Split View is off, so it is not shown then.
+  const splitView = env.has('split_view')
+  const tip = useMemo(
+    () => (picked && picked.shortcut === 'split-view' && !splitView ? { ...picked, shortcut: undefined } : picked),
+    [picked, splitView],
+  )
   useEffect(() => {
     // A function value, so it is wrapped: a bare one would be read as an updater.
     onChange(() => tip || loadError

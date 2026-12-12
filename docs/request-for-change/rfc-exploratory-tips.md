@@ -77,7 +77,7 @@ If reading the tips fails with an error other than 404, the row shows a short in
 
 ### The tips
 
-The list is its own file, `src/kiro_crew/data/tips_exploratory.json`, separate from `tips_curated.json`. Each entry has an id, one line of copy, a `requires` list and a docs link. Copy is split into plain, bold and code runs and is never parsed as HTML or markdown.
+The list is its own file, `src/kiro_crew/data/tips_exploratory.json`, separate from `tips_curated.json`. Each entry has an id, one line of copy, a `requires` list and a docs link. An entry may also name a `shortcut` action. The dashboard draws that action's live chord as keycaps after the copy, and draws none when shortcuts are off or the action is unbound, so copy never spells a chord. Copy is split into plain, bold and code runs and is never parsed as HTML or markdown.
 
 | Id | What it teaches | Requires |
 |---|---|---|

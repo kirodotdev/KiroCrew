@@ -107,7 +107,13 @@ async def test_the_route_lists_the_bank_without_dismissed_tips(tmp_path: Path) -
     ids = [t["id"] for t in body["tips"]]
     assert first not in ids
     assert ids == [i for i in _bank_ids() if i != first]
-    assert set(body["tips"][0]) == {"id", "body", "requires"}
+    assert set(body["tips"][0]) <= {"id", "body", "requires", "shortcut"}
+    # The shortcut a tip names reaches the dashboard, which draws its chord.
+    shipped = {t["id"]: t.get("shortcut") for t in load_exploratory_tips()}
+    assert {t["id"]: t.get("shortcut") for t in body["tips"]} == {
+        i: s for i, s in shipped.items() if i != first
+    }
+    assert any(shipped.values())
 
 
 @pytest.mark.asyncio
@@ -228,3 +234,18 @@ async def test_a_read_waits_for_a_dismissal_save_to_finish(tmp_path: Path) -> No
         cache.state.dismissed.remove(tip_id)
     body = await read
     assert tip_id in [t["id"] for t in body["tips"]]
+
+
+def test_shortcut_is_optional_and_must_be_an_action_id() -> None:
+    base = {
+        "id": "e99-x",
+        "body": "Open **X**.",
+        "requires": [],
+        "source": "https://example.com/x",
+    }
+    assert "shortcut" not in (_clean(base) or {"shortcut": 1})
+    assert (_clean({**base, "shortcut": "toggle-terminal"}) or {}).get(
+        "shortcut"
+    ) == "toggle-terminal"
+    for bad in ("", "Ctrl+K", 5, ["a"], "x" * 65):
+        assert _clean({**base, "shortcut": bad}) is None
