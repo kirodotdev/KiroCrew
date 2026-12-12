@@ -10,7 +10,9 @@ the app started), so it covers everything the product runs on the host, in
 * ``warm_pool``: runtimes started ahead of a chat (``session.pool_size``).
 * ``other_agents``: runtimes still spawning, companion runtimes and task runtimes.
 * ``mcp_gateway``: the MCP gateway daemon and the shared servers under it.
-* ``gateway``: this process alone. The local embedding model is loaded here.
+* ``gateway``: this process, and, when it runs from a desktop bundle, that
+  bundle's app executable when it launched this process as Node (``-e``, the
+  launchd service launcher). The local embedding model is loaded here.
 * ``gateway_helpers``: everything else this process started (app backends, Dev
   Fleet tunnels, worker interpreters).
 * ``desktop``: the desktop shell, when this gateway runs from a desktop bundle.
@@ -27,9 +29,11 @@ pages included), the resident set elsewhere. Without a parent map (Windows) the
 roots are measured as whole trees and the two categories that need the map, the
 gateway's helpers and the desktop shell, are reported as unmeasured.
 
-A process is named by its executable's base name only, and no command line is
-ever read here: argv can carry tokens. Finding and verifying the MCP gateway
-daemon is ``daemon_control``'s job, and this module asks it.
+A process is named by its executable's base name only. No command line is read
+here, since argv can carry tokens, except the gateway's parent's, where only the
+first argument is looked at, to tell the launchd launcher from the app. Finding
+and verifying the MCP gateway daemon is ``daemon_control``'s job, and this
+module asks it.
 """
 
 from __future__ import annotations
@@ -46,6 +50,7 @@ from kiro_crew.platform_compat import (
     BUNDLED_BACKEND_DIST_DIRNAME,
     is_bundled_interpreter,
     linux_process_name,
+    process_argv,
     process_executable_path,
 )
 
@@ -187,6 +192,26 @@ def _known_pids(children: Mapping[int, Sequence[int]]) -> set[int]:
     return known
 
 
+def _app_launcher(
+    children: Mapping[int, Sequence[int]],
+    gateway_pid: int,
+    executable: Callable[[int], Optional[str]],
+    desktop: Optional[Callable[[str], bool]],
+    argv: Callable[[int], Optional[list[str]]],
+) -> tuple[int, ...]:
+    if desktop is None:
+        return ()
+    for pid, kids in children.items():
+        if gateway_pid in kids:
+            exe = executable(pid)
+            if exe and desktop(exe):
+                args = argv(pid)
+                if args is not None and args[1:2] == ["-e"]:
+                    return (pid,)
+            return ()
+    return ()
+
+
 def attribute(
     roots: Roots,
     children: Mapping[int, Sequence[int]],
@@ -194,6 +219,7 @@ def attribute(
     gateway_pid: int,
     executable: Callable[[int], Optional[str]] = process_executable_path,
     desktop: Optional[Callable[[str], bool]] = None,
+    argv: Callable[[int], Optional[list[str]]] = process_argv,
 ) -> dict[str, list[int]]:
     """Which processes each category owns, every pid in at most one category.
 
@@ -202,6 +228,7 @@ def attribute(
     """
     known = _known_pids(children)
     taken: set[int] = set()
+    launcher = _app_launcher(children, gateway_pid, executable, desktop, argv)
 
     def claim(starts: Iterable[int], *, descend: bool = True) -> list[int]:
         owned: list[int] = []
@@ -221,7 +248,7 @@ def attribute(
         "warm_pool": claim(roots.warm_pool),
         "other_agents": claim(roots.other_agents),
         "mcp_gateway": claim(roots.mcp_gateway),
-        "gateway": claim((gateway_pid,), descend=False),
+        "gateway": claim((gateway_pid, *launcher), descend=False),
         "gateway_helpers": claim(children.get(gateway_pid, ())),
     }
     shell: list[int] = []
@@ -274,6 +301,7 @@ def build(
     name: Callable[[int], Optional[str]] = process_name,
     executable: Callable[[int], Optional[str]] = process_executable_path,
     desktop: Optional[Callable[[str], bool]] = None,
+    argv: Callable[[int], Optional[list[str]]] = process_argv,
     host_mb: Optional[float] = None,
 ) -> dict[str, object]:
     """The breakdown payload. BLOCKING: reads every attributed process.
@@ -287,7 +315,12 @@ def build(
     partial = False
     if children is not None:
         groups = attribute(
-            roots, children, gateway_pid=gateway_pid, executable=executable, desktop=desktop
+            roots,
+            children,
+            gateway_pid=gateway_pid,
+            executable=executable,
+            desktop=desktop,
+            argv=argv,
         )
         for category in CATEGORY_ORDER:
             pids = groups.get(category, [])
