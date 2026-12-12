@@ -22,6 +22,12 @@ import pytest
 
 from kiro_crew import context
 from kiro_crew.context import build_cancelled_turn_preamble
+from kiro_crew.context_assembly.cancelled_turn_rows import CANCELLED_TURN_MAX_ROWS
+from kiro_crew.dashboard.system_notices import (
+    SESSION_RELOAD_KIND,
+    SESSION_RELOAD_READY_TEXT,
+    SYSTEM_NOTICE_KINDS,
+)
 from kiro_crew.history import ConversationLog
 
 KEY = "dashboard:stopped-turn"
@@ -123,11 +129,11 @@ def test_the_read_stops_at_the_stopped_request(tmp_path: Path) -> None:
 def test_the_read_is_bounded(tmp_path: Path) -> None:
     log = ConversationLog(base_dir=tmp_path)
     log.append(KEY, "user", REQUEST)
-    for i in range(context._CANCELLED_TURN_MAX_ROWS + 50):
+    for i in range(CANCELLED_TURN_MAX_ROWS + 50):
         log.append(KEY, "tool", f"step {i}")
     log.append(KEY, "system", STOP)
 
-    assert len(_rows(log)) == context._CANCELLED_TURN_MAX_ROWS
+    assert len(_rows(log)) == CANCELLED_TURN_MAX_ROWS
     assert build_cancelled_turn_preamble(log, KEY) == ""
 
 
@@ -336,3 +342,160 @@ def test_a_cron_turn_that_ran_after_an_older_marker_names_no_older_request(
 
     assert build_cancelled_turn_preamble(log, KEY) == ""
     assert build_cancelled_turn_preamble(log, KEY, newest_request=True) == ""
+
+
+def _local_command(log: ConversationLog, command: str) -> None:
+    log.append(KEY, "user", command)
+    log.append(KEY, "assistant", f"{command} answered here", extra_meta={"localCommand": True})
+
+
+@pytest.mark.parametrize("command", ["/prompts", "/goal"])
+@pytest.mark.parametrize("then_continue", [False, True])
+def test_a_locally_answered_command_after_the_stop_keeps_the_stopped_request(
+    tmp_path: Path, command: str, then_continue: bool
+) -> None:
+    # The dashboard answers the command itself, so the model never saw it: the
+    # marker still bounds the stopped turn, whose request is restored.
+    log = ConversationLog(base_dir=tmp_path)
+    log.append(KEY, "user", EARLIER)
+    log.append(KEY, "assistant", EARLIER_ANSWER)
+    log.append(KEY, "user", REQUEST)
+    _tool_turn(log, 2)
+    log.append(KEY, "system", STOP)
+    _local_command(log, command)
+    if then_continue:
+        log.append(KEY, "user", "continue")
+
+    result = build_cancelled_turn_preamble(log, KEY)
+
+    assert f"Cancelled user request:\n{REQUEST}\n" in result
+    assert f"Cancelled user request:\n{command}" not in result
+    if not then_continue:
+        result = build_cancelled_turn_preamble(log, KEY, newest_request=True)
+        assert f"Cancelled user request:\n{REQUEST}\n" in result
+
+
+@pytest.mark.parametrize("older_marker", [False, True])
+def test_a_local_command_after_a_channel_stop_keeps_the_stopped_request(
+    tmp_path: Path, older_marker: bool
+) -> None:
+    # A channel Stop writes no marker: the stopped turn is the newest one that
+    # ran, and the command answered after it is left out of the rows.
+    log = ConversationLog(base_dir=tmp_path)
+    if older_marker:
+        _older_dashboard_stop(log, 0)
+    log.append(KEY, "user", REQUEST)
+    _tool_turn(log, 1)
+    _local_command(log, "/prompts")
+
+    for newest_request in (False, True):
+        result = build_cancelled_turn_preamble(log, KEY, newest_request=newest_request)
+
+        assert f"Cancelled user request:\n{REQUEST}\n" in result
+        assert "/prompts" not in result
+    assert all(row["content"] != "/prompts" for row in _rows(log))
+
+
+def test_a_model_turn_after_a_local_command_still_opens_the_stopped_turn(
+    tmp_path: Path,
+) -> None:
+    log = ConversationLog(base_dir=tmp_path)
+    _older_dashboard_stop(log, 0)
+    _local_command(log, "/prompts")
+    log.append(KEY, "user", REQUEST)
+    _tool_turn(log, 1)
+
+    result = build_cancelled_turn_preamble(log, KEY)
+
+    assert f"Cancelled user request:\n{REQUEST}\n" in result
+    assert "an older stopped request" not in result
+
+
+def _stopped_dashboard_turn(tmp_path: Path) -> ConversationLog:
+    log = ConversationLog(base_dir=tmp_path)
+    log.append(KEY, "user", EARLIER)
+    log.append(KEY, "assistant", EARLIER_ANSWER)
+    log.append(KEY, "user", REQUEST)
+    _tool_turn(log, 2)
+    log.append(KEY, "system", STOP)
+    return log
+
+
+@pytest.mark.parametrize(
+    "notice", ["Conversation compacted: the billing work so far", "Error: Compaction failed."]
+)
+def test_a_compact_after_the_stop_keeps_the_stopped_request(tmp_path: Path, notice: str) -> None:
+    # A supported /compact answers with a compaction notice, not a model turn,
+    # so the marker still bounds the stopped turn.
+    log = _stopped_dashboard_turn(tmp_path)
+    log.append(KEY, "user", "/compact")
+    log.append(KEY, "assistant", notice, extra_meta={"kind": "compaction"})
+
+    result = build_cancelled_turn_preamble(log, KEY)
+
+    assert f"Cancelled user request:\n{REQUEST}\n" in result
+    assert "Cancelled user request:\n/compact" not in result
+    assert notice not in result
+
+
+def test_a_reload_after_the_stop_keeps_the_stopped_request(tmp_path: Path) -> None:
+    # The reload's notices are no model turn, so a local command answered before
+    # the reload is still left out and the marker bounds the stopped turn.
+    log = _stopped_dashboard_turn(tmp_path)
+    _local_command(log, "/prompts")
+    for text in ("Session reloaded.", SESSION_RELOAD_READY_TEXT):
+        log.append(KEY, "assistant", text, extra_meta={"kind": SESSION_RELOAD_KIND})
+
+    result = build_cancelled_turn_preamble(log, KEY)
+
+    assert f"Cancelled user request:\n{REQUEST}\n" in result
+    assert "Cancelled user request:\n/prompts" not in result
+    assert SESSION_RELOAD_READY_TEXT not in result
+
+
+def test_a_compaction_notice_inside_the_stopped_turn_keeps_its_request(tmp_path: Path) -> None:
+    # Auto-compaction can report before the turn's first reply; the request it
+    # follows is the person's, not a locally answered command.
+    log = ConversationLog(base_dir=tmp_path)
+    log.append(KEY, "user", EARLIER)
+    log.append(KEY, "assistant", EARLIER_ANSWER)
+    log.append(KEY, "user", REQUEST)
+    log.append(KEY, "assistant", "Conversation compacted.", extra_meta={"kind": "compaction"})
+    log.append(KEY, "system", STOP)
+
+    for newest_request in (False, True):
+        result = build_cancelled_turn_preamble(log, KEY, newest_request=newest_request)
+
+        assert f"Cancelled user request:\n{REQUEST}\n" in result
+
+
+@pytest.mark.parametrize("kind", sorted(SYSTEM_NOTICE_KINDS))
+def test_a_notice_after_a_local_command_keeps_the_stopped_request(
+    tmp_path: Path, kind: str
+) -> None:
+    # A Task Runner notice, a switch or a memory change can land at any moment;
+    # it is no model turn, so the command before it is still left out.
+    log = _stopped_dashboard_turn(tmp_path)
+    _local_command(log, "/prompts")
+    log.append(KEY, "assistant", "a notice about the session", extra_meta={"kind": kind})
+
+    result = build_cancelled_turn_preamble(log, KEY)
+
+    assert f"Cancelled user request:\n{REQUEST}\n" in result
+    assert "Cancelled user request:\n/prompts" not in result
+
+
+@pytest.mark.parametrize("kind", sorted(SYSTEM_NOTICE_KINDS))
+def test_a_notice_after_a_queued_request_keeps_the_stopped_request(
+    tmp_path: Path, kind: str
+) -> None:
+    # A request saved after the Stop that has not run yet leaves the marker as
+    # this Stop's, and a notice after it is no run of its own.
+    log = _stopped_dashboard_turn(tmp_path)
+    log.append(KEY, "user", "the queued request")
+    log.append(KEY, "assistant", "a notice about the session", extra_meta={"kind": kind})
+
+    result = build_cancelled_turn_preamble(log, KEY)
+
+    assert f"Cancelled user request:\n{REQUEST}\n" in result
+    assert "Cancelled user request:\nthe queued request" not in result

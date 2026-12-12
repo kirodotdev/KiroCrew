@@ -475,16 +475,25 @@ the backend's state.
 
 **`context.build_cancelled_turn_preamble`** scans backwards for a `stop_event`
 marker, takes the user message that opened the turn plus any assistant text in
-between, caps each at 2000 characters, and renders the block below. It reads at
-least the newest 20 rows, and further back (at most `_CANCELLED_TURN_MAX_ROWS`,
-1000) until they hold the stopped turn's opener, so a turn whose tool calls wrote
-many rows still reaches its request. When a wake opened the stopped turn (a `nudge`
-or `subagent` row), the read starts at it and names no earlier request, which was
-already answered. A turn opener newer than the newest marker opens the stopped turn
-when its own run (an `assistant` or `tool` row) follows it, since a channel Stop
-writes no marker and the marker is then an older Stop's; an opener with nothing
-after it, such as a report saved after the Stop or a queued row, leaves the marker
-as this Stop's. An `inject` row that does not continue a request (a cron delivery,
+between, caps each at 2000 characters, and renders the block below. Its row read,
+`context_assembly/cancelled_turn_rows.py`, keeps at least the newest 20 rows, and
+further back (at most `CANCELLED_TURN_MAX_ROWS`, 1000) until they hold the stopped
+turn's opener, so a turn whose tool calls wrote many rows still reaches its request.
+When a wake opened the stopped turn (a `nudge` or `subagent` row), the read starts
+at it and names no earlier request, which was already answered. A turn opener newer
+than the newest marker opens the stopped turn when its own run (an `assistant` or
+`tool` row) follows it, since a channel Stop writes no marker and the marker is then
+an older Stop's; an opener with nothing after it, such as a report saved after the
+Stop or a queued row, leaves the marker as this Stop's. A `user` row whose only
+reply is a locally answered command's (`meta.localCommand`, which
+`_append_command_reply` writes) is neither an opener nor a run, since the model
+never saw it, and the command's rows are left out of the rows the restore reads. A
+dashboard notice about the session (`meta.kind` in
+`system_notice_kinds.SYSTEM_NOTICE_KINDS`: a compaction, a session reload or switch,
+a memory change, a Task Runner notice) is no run either and is left out too, so a
+`/compact`, a reload or a notice after the Stop still leaves the marker as this
+Stop's. A locally answered reply that carries no `meta.localCommand` mark still
+reads as a run. An `inject` row that does not continue a request (a cron delivery,
 not a recovery or replay) is not read as an opener, and the read keeps to the newest
 20 rows past it:
 
