@@ -217,8 +217,8 @@ def open_member_database(
     """Open a canonically admitted member store without creating or migrating it.
 
     A store made before ``memory_schema.MEMBER_FTS_PATH_INDEX_SQL`` gains that index
-    once, and one made before incarnation tokens gains their table once. A file in
-    WAL on a network filesystem moves out of WAL, as in ``sqlite_wal.enable_wal``.
+    once, and one made before incarnation tokens gains their table once. The file
+    keeps its journal mode.
     """
     store = _member_store(path, member_id=member_id, store_id=store_id, **vector_options)
     store.init()
