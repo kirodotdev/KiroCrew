@@ -880,8 +880,8 @@ async def _section_marker(slot: Any, session_key: str, args: dict[str, Any]) -> 
         # so both surfaces name the same condition.
         raise _DirectiveDenied(
             f"Error: this turn already holds {_MAX_DEFERRED_NOTES} deferred rows "
-            "(deferred_notes_full); the section break was not queued. Markers "
-            "separate turns — draw one at the seam rather than several per turn."
+            "(deferred_notes_full); the section end was not queued. A section end "
+            "separates turns — record one at the seam rather than several per turn."
         )
 
     slot._deferred_notes.append(
