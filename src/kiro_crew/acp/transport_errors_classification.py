@@ -9,8 +9,9 @@ child's stderr. ``transport_errors`` words its user-facing message and tags its
 exceptions from these same patterns, so the message, the tags and the retry decision
 are always taken from one reading of the same text.
 
-``kiro_crew.acp.transport_errors`` re-exports every name defined here and stays the
-import path callers use.
+``kiro_crew.acp.transport_errors`` is a mirror facade over this module
+(:mod:`kiro_crew._facade_mirror`) and stays the import path callers use: it binds every
+name defined here, and a patch of one through it reaches this module's code too.
 """
 
 from __future__ import annotations

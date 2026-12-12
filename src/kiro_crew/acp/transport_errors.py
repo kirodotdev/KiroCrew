@@ -3,9 +3,10 @@
 Defines ``AcpError`` and its subclasses, and turns what a harness reports -- a JSON-RPC
 error frame, its stderr, a compaction-failure payload -- into the exception, the
 retry verdict and the user-facing message both ACP transports raise. The patterns
-and the retry verdict are module-level in ``transport_errors_classification``, which
-this module re-exports, so the message a user reads and the retry decision the
-transports make are always taken from one reading of the same text.
+and the retry verdict are module-level in ``transport_errors_classification``, so the
+message a user reads and the retry decision the transports make are always taken from
+one reading of the same text. This module is a mirror facade over that module and
+``transport_errors_model`` (:mod:`kiro_crew._facade_mirror`).
 
 ``kiro_crew.acp.client`` re-exports every name defined here.
 """
@@ -14,11 +15,13 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import importlib as _importlib
 import logging
 import re
-from typing import Any, Sequence
+import sys as _sys
+from typing import TYPE_CHECKING, Any, Sequence
 
-from kiro_crew import kiro_cli
+from kiro_crew import _facade_mirror, kiro_cli
 from kiro_crew.acp.compaction_errors import (  # noqa: F401 - re-exported via this module's facade
     _COMPACTION_DETAIL_KEYS,
     _COMPACTION_DETAIL_MAX_CHARS,
@@ -1580,3 +1583,17 @@ def _raise_acp_error(
         err.transient = False
     err.session_unknown = frame_is_unknown_session(error)
     raise err
+
+
+# A write of a name the owners share with this module, made here or forwarded here from
+# ``kiro_crew.acp.client``, reaches every owner binding it (test_transport_errors_facade).
+_OWNERS = ("kiro_crew.acp.transport_errors_model", "kiro_crew.acp.transport_errors_classification")
+for _owner in _OWNERS:
+    _importlib.import_module(_owner)
+_EXPORTS: dict[str, str] = {}
+_EXPORTS.update(_facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded=()).served)
+_sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
+__all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
+
+if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.acp.transport_errors_model import _RE_KAS_INVALID_MODEL_TYPE  # noqa: F401

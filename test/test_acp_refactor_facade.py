@@ -45,7 +45,6 @@ from kiro_crew.acp import (
     runtime_process_tree,
     runtime_start,
     transport_errors,
-    transport_errors_classification,
     transport_framing,
 )
 from kiro_crew.acp.harness import claude as claude_harness
@@ -66,7 +65,6 @@ _OWNERS: dict[str, ModuleType] = {
     for m in (
         transport_framing,
         transport_errors,
-        transport_errors_classification,
         runtime_models,
         runtime_process_tree,
         runtime_start,
@@ -482,8 +480,7 @@ def test_an_import_a_test_reaches_through_the_facade_follows_its_reader() -> Non
     the binding moved with its reader and the facade forwards to it."""
     assert acp_client._EXPORTS["corroborate_launcher_refusal"] == transport_errors.__name__
     assert acp_client.corroborate_launcher_refusal is sandbox.corroborate_launcher_refusal
-    classifier = transport_errors_classification.__name__
-    assert acp_client._EXPORTS["is_credential_propagation_delay"] == classifier
+    assert acp_client._EXPORTS["is_credential_propagation_delay"] == transport_errors.__name__
     assert acp_client.is_credential_propagation_delay is is_credential_propagation_delay
 
 
@@ -1509,7 +1506,6 @@ def test_the_owners_depend_on_each_other_one_way() -> None:
     hosts = {claude_harness, opencode_harness, goose_harness, pi_harness, deepseek_harness}
     expected = {
         (errors, runtime_models.__name__),
-        (errors, transport_errors_classification.__name__),
         (the_launch, errors),
         (the_launch, framing),
         (deepseek_harness.__name__, pi_harness.__name__),
