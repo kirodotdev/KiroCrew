@@ -159,7 +159,7 @@ def test_a_stop_while_a_resume_after_the_sign_in_is_back_is_prepared_drops_it(mo
         world = _World(monkeypatch, [])
         world.rec.state._slots["a"] = _slot("a")
         world.rec.signed_out.add("a")
-        world.rec.canary = "z"  # a canary that is no longer parked: the sign-in is back
+        world.rec.canary = "z"  # a canary that is not parked: the sign-in is back
         world.prepare_gate = asyncio.Event()
         loop = asyncio.ensure_future(world.rec._run())
         await asyncio.wait_for(world.prepared.wait(), 30)
