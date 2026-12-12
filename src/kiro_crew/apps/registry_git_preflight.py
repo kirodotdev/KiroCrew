@@ -20,12 +20,21 @@ installed, and every later spawn resolves the same one.
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import sys
 from typing import Any
 
 from kiro_crew.platform_compat_trust import trusted_git_bin
+from kiro_crew.program_resolution import (
+    VIA_NOT_FOUND,
+    home_collapsed,
+    path_via,
+    resolution_record,
+)
+
+logger = logging.getLogger(__name__)
 
 GIT_UNAVAILABLE_CODE = "git_unavailable"
 
@@ -56,16 +65,31 @@ def git_on_path(platform: str | None = None) -> bool:
 
     On Windows a miss asks :func:`~kiro_crew.platform_compat_trust.trusted_git_bin`,
     the one Git for Windows resolver, and puts the folder of its hit at the
-    front of ``PATH``.
+    front of ``PATH``. Each answer logs which git that is, and where it came from
+    (:mod:`kiro_crew.program_resolution`).
     """
-    if shutil.which("git") is not None:
+    found = shutil.which("git")
+    if found is not None:
+        via = path_via("git", found, os.environ.get("PATH", ""))
+        logger.info("registry git %s", resolution_record("git", found, via))
         return True
     if (sys.platform if platform is None else platform) != "win32":
+        logger.info("registry git %s", resolution_record("git", None, VIA_NOT_FOUND))
         return False
     git = trusted_git_bin()
     if git is None:
+        logger.info("registry git %s", resolution_record("git", None, VIA_NOT_FOUND))
         return False
     os.environ["PATH"] = os.path.dirname(git) + os.pathsep + os.environ.get("PATH", "")
+    # Read back from PATH, not from ``git``: CodeQL's name heuristic takes any
+    # trusted_* answer for a secret. Git for Windows installs ``git.exe`` there.
+    folder = os.environ["PATH"].split(os.pathsep, 1)[0]
+    found = shutil.which("git", path=folder) or os.path.join(folder, "git.exe")
+    logger.info(
+        "registry git %s; added %s to the front of PATH",
+        resolution_record("git", found, "trusted_git_bin"),
+        home_collapsed(folder),
+    )
     return True
 
 

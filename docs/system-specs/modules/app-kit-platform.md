@@ -11054,7 +11054,11 @@ the front of the process `PATH`, which is what lets that Retry, and the git spaw
 after it, find it. That `PATH` change is deliberate and process-wide: every child
 the gateway spawns afterwards inherits it. A git outside those folders (a per-user
 install, or one on another drive) is found only once the gateway restarts with
-the new `PATH`. Pin-follow is deferred to the first release that bumps a pin.
+the new `PATH`. Each `git_on_path` answer logs one INFO line
+(`program_resolution.resolution_record`, home folder written `~`): the git found
+on `PATH` with `via=path[<index>]`, the `trusted_git_bin` hit with
+`via=trusted_git_bin` and the folder it put at the front of `PATH`, or
+`via=not_found`. Pin-follow is deferred to the first release that bumps a pin.
 
 **An adopted former built-in renders its own bundle at its legacy route.** When the
 gateway's `/api/apps` row carries `adoption.state === 'adopted'` with a `legacyNav`

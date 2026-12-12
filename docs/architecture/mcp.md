@@ -2629,6 +2629,16 @@ any server starts. A server may still detach a process by
 asking for `CREATE_BREAKAWAY_FROM_JOB`, and a host that cannot make the job
 starts the server without it. Pinned by `test/test_kas_env_shim.py`.
 
+Each of the two records the lookup before it starts anything, with
+`kas_env_shim.windows_child_resolution` (the same scan, plus which entry
+matched) formatted by `program_resolution.resolution_record`:
+`resolved program: command=<as given> path=<file> via=<how>`, where `via` is
+`path[<index>]`, `given` or `not_found` (path `-`). The launcher prints it on
+its stderr as `kirocrew: MCP server resolved program: ...`, the stream its
+unstartable line uses; the fallback logs it at INFO as `fallback: ...`. A miss
+is recorded before the refusal. The line carries no arguments or env values,
+and the home folder is written `~`. Pinned by `test/test_program_resolution.py`.
+
 ### Stub argument transport
 
 Generated overlays carry backend arguments as a base64url-encoded UTF-8 JSON
