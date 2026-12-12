@@ -805,7 +805,10 @@ MCP_MATE_SCHEMAS: dict[str, ToolSchema] = {
     ),
     "save_notes": ToolSchema(
         tool_name="save_notes",
-        fields=[FieldSpec("text", str, required=True, max_len=_goals.NOTES_MAX_CHARS)],
+        # Not ``required=True``: a required string refuses one that sanitizes to
+        # nothing, and an empty text is how the notes are cleared. The server
+        # refuses a call without the key (``mcp_mate._call_tool_inner``).
+        fields=[FieldSpec("text", str, max_len=_goals.NOTES_MAX_CHARS)],
     ),
     "memory_list": ToolSchema(
         tool_name="memory_list",
