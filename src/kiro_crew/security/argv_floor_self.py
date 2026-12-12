@@ -22,6 +22,7 @@ shared name vocabulary below it, and imports no other part of the argv floor.
 
 from __future__ import annotations
 
+import functools
 import re
 import shlex
 from typing import TYPE_CHECKING, NamedTuple
@@ -30,6 +31,7 @@ from typing import TYPE_CHECKING, NamedTuple
 # the reader module rather than bound here at import: the facade mirrors a patch
 # onto the owning module's namespace, so a name bound into THIS namespace would
 # keep resolving the unpatched object and the instrument would count nothing.
+from . import inline_payload as _inline_payload
 from . import shell_normalizer as _shell_normalizer
 from .argv_floor_self_python import (  # noqa: F401  (served under these names from here too)
     _PYTHON_ACCEPTED_NAMES,
@@ -75,12 +77,48 @@ from .shell_normalizer import (
     _substitution_bodies,
     _substitution_depth_delta,
 )
+from .shell_normalizer_escapes import reads_escapes
 from .vocabulary import _KILL_BY_NAME_PROGRAMS, _SELF_NAME_RE
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from .shell_commands import ShellCommand
+
+
+def reads_quoted_separators(predicate: "Callable[..., bool]") -> "Callable[..., bool]":
+    """*predicate* judged on the text as given, then on the text with quoted separators masked.
+
+    The masked reading keeps a quoted ``;``, ``&``, ``|`` or newline as data
+    (``X='1;echo' <cmd>`` is one assignment, not two commands), so it refuses argv the
+    first reading cuts apart. Like ``_git_tar_read``, it masks the WHOLE command once
+    with the ssh floor's ``_mask_quoted_separators``, so quotes pair across the whole
+    line; each double-quoted ``$( )`` or backtick body is masked on its own, as the
+    command line bash runs it as (``_masked_script``), and :func:`_self_tokens`
+    restores each separator inside its word. A text the
+    mask leaves unchanged is judged once. The first reading is judged first, so nothing
+    it refuses is allowed.
+    """
+
+    @functools.wraps(predicate)
+    def wrapper(text_lower: str, *args: object, **kwargs: object) -> bool:
+        if predicate(text_lower, *args, **kwargs):
+            return True
+        if _shell_normalizer._MASK_SEPARATORS.get():
+            return False
+        flag = _shell_normalizer._MASK_SEPARATORS.set(True)
+        try:
+            masked = _shell_normalizer._masked_script(text_lower)
+            if masked == text_lower:
+                return False
+            if isinstance(raw := kwargs.get("raw_text"), str):
+                kwargs["raw_text"] = _shell_normalizer._masked_script(raw)
+            return bool(predicate(masked, *args, **kwargs))
+        finally:
+            _shell_normalizer._MASK_SEPARATORS.reset(flag)
+
+    return wrapper
+
 
 # ── Self-protection floor (argv-structural, not a regex) ──
 # The two self-protection rules below are enforced by TOKENIZING the command
@@ -261,7 +299,7 @@ def _quoted_assignment_scripts(text_lower: str) -> "list[str]":
     from .shell_commands import _CALL_VIEWS  # local: the facade serves every module name
 
     memo = _CALL_VIEWS.get()
-    key = ("quoted_assignment_scripts", text_lower)
+    key = ("quoted_assignment_scripts", text_lower, _shell_normalizer._MASK_SEPARATORS.get())
     if memo is not None and key in memo:
         return list(memo[key])
     n = _shell_normalizer
@@ -294,7 +332,8 @@ def _self_frames(
     from .shell_commands import _CALL_VIEWS  # local: the facade serves every module name
 
     memo = _CALL_VIEWS.get()
-    key = ("self_frames", text_lower, literal_single_quotes)
+    masked = _shell_normalizer._MASK_SEPARATORS.get()
+    key = ("self_frames", text_lower, literal_single_quotes, masked)
     frames = None if memo is None else memo.get(key)
     if frames is None:
         frames = _shell_payload_walk(text_lower, literal_single_quotes=literal_single_quotes)
@@ -436,7 +475,7 @@ def _shell_payload_sources(text_lower: str) -> "list[str]":
 _SELF_FLOOR_NAME_HINT_RE = re.compile(r"kiro[-._]?crew")
 
 
-_SELF_FLOOR_MACHINERY_RE = re.compile(r"[?*\[\]{}$`~]|\\x[0-9a-f]|\\0?[0-7]{1,3}")
+_SELF_FLOOR_MACHINERY_RE = re.compile(r"[?*\[\]{}$`~]|\\x[0-9a-f]|\\0?[0-7]{1,3}|\\u")
 
 
 _SELF_FLOOR_QUOTE_JUNK_RE = re.compile(r"[\"'\\\\]")
@@ -468,7 +507,7 @@ def _self_floor_can_fire(text_lower: str) -> bool:
     return bool(_INLINE_DYNAMIC_EXEC_RE.search(stripped))
 
 
-def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bool:
+def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) -> bool:
     """True if *text_lower* invokes the ``kirocrew token`` credential mint.
 
     The mint prints a signed dashboard access URL, so it is the escalation path
@@ -484,6 +523,16 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
     argv whose PROGRAM is the CLI, and ``kirocrew doctor | grep token`` puts the
     word in ``grep``'s argv, not the CLI's.
     """
+    # CPython NFKC-normalizes identifiers, so ``import \uff4biro_crew.cli`` imports the
+    # product: judge the text as Python reads its names too. The reading is a different
+    # string only when it holds a non-ASCII name character, so ASCII verdicts are unchanged.
+    # The reading is judged by this undecorated body: ``_is_credential_mint`` reads the
+    # escapes once, so a reading whose names fold into a new escape gets no extra rounds.
+    read_text = _inline_payload.identifier_view(text_lower)
+    if read_text != text_lower:
+        read_raw = _inline_payload.identifier_view(raw_text) if raw_text is not None else None
+        if _credential_mint_reading(read_text, raw_text=read_raw):
+            return True
     # Perf short-circuit: the tokenize-and-descend below is the deny
     # scan's dominant cost, and it cannot produce a hit when the gate says the
     # input carries neither a self name nor the machinery to synthesize one.
@@ -621,6 +670,9 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
                     break
                 depth = max(depth, 0)
     return False
+
+
+_is_credential_mint = reads_escapes(reads_quoted_separators(_credential_mint_reading))
 
 
 def _static_substitution_output(body: str) -> str:
@@ -1076,6 +1128,8 @@ def _bare_kill_raw_bodies(source: str) -> "list[str]":
     return bodies
 
 
+@reads_escapes
+@reads_quoted_separators
 def _is_self_kill(text_lower: str, *, raw_text: "str | None" = None) -> bool:
     """True if *text_lower* terminates a Kiro Crew process.
 
@@ -1718,6 +1772,7 @@ def _self_subcommand_frames(text_lower: str) -> "list[list[str]]":
     return frames
 
 
+@reads_quoted_separators
 def _matches_self_subcommand(
     text_lower: str,
     spec: "tuple[object, ...]",
