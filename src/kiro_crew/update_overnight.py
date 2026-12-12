@@ -752,6 +752,7 @@ async def settle_last_night(state: Any) -> str:
                 f"Kiro Crew {lost} was not installed overnight",
                 "The overnight restart came back on the version it left. Restart Kiro Crew "
                 "yourself, or update from Settings > About.",
+                i18n={"id": "overnight_update_not_installed", "params": {"version": lost}},
             )
         except Exception:
             logger.debug("overnight update: bell entry failed", exc_info=True)

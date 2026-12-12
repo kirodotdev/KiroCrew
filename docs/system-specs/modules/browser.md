@@ -1189,7 +1189,7 @@ bind and again after the op, a popup that chat has not claimed yet becomes its
 current tab (`follow_popup`, `switch_tab` with `activate=False`), and the op's
 answer carries `popup: {target_id, url, title, hint}`, with `url` and `title`
 left out when the navigate gate refuses the address, and capped at 2048 and 300
-characters (the live hub's page caps) when it admits it. After a `click` or
+characters by the popup answer's own caps when it admits them. After a `click` or
 `press_key` (`POPUP_LATE_OPS`), a popup the first look after the op missed (a
 `window.open` after a fetch) gets `POPUP_LATE_READS` (3) more looks,
 `POPUP_LATE_POLL_S` (0.15 s) apart, stopping when one is found or the person
@@ -1504,7 +1504,7 @@ the intentional 404 (no recording) stays quiet.
 | State | Shows |
 |---|---|
 | Waiting for Allow | which browser, the one step, no timeout |
-| Live | address, live dot, which browser, Take over, frame, current action (no step list: the side panel's big view lists the steps) |
+| Live | address, a Copy URL control, live dot, which browser, Take over, frame, current action (no step list: the side panel's big view lists the steps). Copy URL sits inside the address pill and counts as part of the pill, so the header still holds two controls (Take over and the overflow menu). The live hub keeps the URL through the browser operation's 4096-character URL bound, and Copy URL copies that complete value as the gateway sent it (already scrubbed) through `useCopyAck`, which resets when the page changes. A refused copy shows an `ErrorNotice` under the header with the full scrubbed address to select by hand |
 | Hover | "Click to take over" |
 | In control | grown card, accent border, "You are in control", Hand back (Esc), a menu with Expand and Open in Chrome (loopback dashboards only) |
 | Done | one line: thumbnail, step count, duration, Open live (tab still open) or Open in Chrome, Replay; "tab closed" once it is gone |

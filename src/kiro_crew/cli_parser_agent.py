@@ -174,7 +174,7 @@ Tool permission prompt (same keys as kiro-cli chat):
         help="Wall-clock cap (exit 4); default 6 hours, 0 turns it off",
     )
     headless.add_argument(
-        "--budget", type=float, default=0, metavar="CREDITS", help="Kiro credit cap (exit 5)"
+        "--budget", type=float, default=None, metavar="CREDITS", help="Kiro credit cap (exit 5)"
     )
     headless.add_argument(
         "--json", action="store_true", help="Print the result as one JSON object (also with -m)"
@@ -185,6 +185,14 @@ Tool permission prompt (same keys as kiro-cli chat):
         action="store_true",
         help="On a done run, stop the chat's automation but leave it open, so a later "
         "--continue-slot run can send it the next turn",
+    )
+    headless.add_argument(
+        "--detach",
+        action="store_true",
+        help="Start the run, wait until its first turn has started, print the chat and exit 0. "
+        "The run then belongs to the gateway, like a chat opened in the dashboard: nothing "
+        "stops it when the CLI exits, and you stop it from the dashboard. Takes no "
+        "--until-done, --idle-grace, --timeout, --budget, --keep-open or --continue-slot",
     )
     headless.add_argument(
         "--continue-slot",

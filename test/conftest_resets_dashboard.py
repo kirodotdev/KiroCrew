@@ -32,8 +32,29 @@ def _no_full_chat_lapse_timers():
 
 
 @per_test_guard
+def _forget_open_mcp_questions():
+    """Clear ``full_chat_waits._OPEN_QUESTIONS`` before and after each test.
+
+    It holds each slot's open MCP-question futures, so one test's unresolved ask
+    would set a later test's ``needs_full_chat`` on a slot it reached again.
+    """
+
+    def clear():
+        waits = sys.modules.get("kiro_crew.dashboard.full_chat_waits")
+        held = getattr(waits, "_OPEN_QUESTIONS", None)
+        if held is not None:
+            held.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _forget_chat_turn_event_writes():
-    """Start and end each test with no chat-turn completion write held (``crew_api_chat_turn_events``).
+    """Start and end each test with no chat-turn completion write or held end (``crew_api_chat_turn_events``).
 
     A turn that reaches ``_end_turn_tail`` leaves its write task in these module sets
     until it finishes. A task an earlier test left belongs to that test's closed loop, so
@@ -47,6 +68,8 @@ def _forget_chat_turn_event_writes():
             module._PENDING_WRITES.clear()
             module._OPEN_TASKS.clear()
             module._NEWEST.clear()
+            module._DETACHED_ENDS.clear()
+            module._GRANTS_MISSED.clear()
 
     clear()
     try:

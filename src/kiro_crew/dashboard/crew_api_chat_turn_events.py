@@ -18,7 +18,10 @@ list's filter then decides with the same row the list is built from
 chat the list leaves out: no closed or replaced chat, no incognito or temporary chat,
 no channel chat, no chat an app owns, no chat a ``POST /v1/responses`` turn runs in
 (that turn has its own ``turn.completed`` on its conversation stream), and on Shared
-Crew no chat another person made.
+Crew no chat another person made. A turn that ends while a close has its chat out of
+``state._slots`` is held; if the close fails and puts the chat back, every restore
+point calls ``slot_lifecycle._emit_archived_rows``, which writes the held end
+(:func:`announce_restored`), so the chat back in the list has every turn end it had.
 
 The event holds ids only: ``chat``, the chat list's ``chat_`` id; ``turn``, the turn's
 crew-log turn number, which a restart does not change; and ``result``, one of
@@ -38,7 +41,12 @@ still pending, it keeps every open marker, so the next gateway tells those strea
 readers to resync; a cancelled wait keeps them the same way. A failed recipient read,
 and a row or task that cannot start, mark the owner's stream and every chat-list
 grant's lost (``EventLog.lost``); a write that finds the log already closed marks its
-recipients lost. A clean stop with no unwritten line leaves cursors whole.
+recipients lost. While the grant record cannot be read, a turn's line reaches the
+owner's stream alone; the next read of the record that succeeds, before a turn's
+write or any instance-stream read (:func:`lose_missed_grant_lines`), marks every
+chat-list grant's stream lost, so their readers resync once; the shutdown step keeps
+the open markers while that is still owed. A clean stop with no
+unwritten line leaves cursors whole.
 
 After stream preparation, a gateway that stops without that step (a crash, a kill)
 before a turn's line leaves its readers to resync: :func:`open_chat_turn_streams`
@@ -53,7 +61,9 @@ those readers ``410 resync_required``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import threading
 import weakref
 from typing import TYPE_CHECKING, Any, Final
 
@@ -62,9 +72,21 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: Set while a finished turn's line may have missed a chat-list grant because the
+#: grant record could not be read; cleared once :func:`lose_missed_grant_lines` has
+#: marked every chat-list grant's stream lost. In memory only: a restart meanwhile
+#: is covered by the open markers.
+_GRANTS_MISSED = threading.Event()
+_MISSED_LOCK = threading.Lock()
+
 #: Each gateway's newest write, which the next one waits for: the lines keep the order
 #: the turns ended in. Keyed weakly, so a state that is gone keeps nothing here.
 _NEWEST: weakref.WeakKeyDictionary[Any, asyncio.Task[None]] = weakref.WeakKeyDictionary()
+
+#: The end of a turn whose chat a close had taken out of the registry, with the state
+#: it ended in: written if that close fails and puts the chat back. Keyed weakly, so a
+#: chat that never comes back keeps nothing here.
+_DETACHED_ENDS: weakref.WeakKeyDictionary[Any, tuple[Any, int, str]] = weakref.WeakKeyDictionary()
 
 #: Keep stream preparation alive until its completion callback releases it.
 _OPEN_TASKS: set[asyncio.Task[None]] = set()
@@ -102,7 +124,10 @@ def _recipients(owner_id: str, row: dict[str, Any], slot: Any) -> _Recipients | 
     except Exception as exc:  # noqa: BLE001 - the owner's stream is still written
         # A grant record that cannot be read lists no chat to any grant either.
         logger.warning("Crew API chat turn event: no grant could be read: %s", type(exc).__name__)
+        _missed()
         grants = []
+    else:
+        lose_missed_grant_lines()
     keys = (instance_events.OWNER_STREAM, *grants)
     # shortcut: a crash before either preparation path marks a stream is not detected;
     # prepare before the turn starts if that earlier window must also be covered.
@@ -188,8 +213,11 @@ def publish_chat_turn_end(
     coro = None
     try:
         # On the loop, where the slot changes: the row the chat list would build.
-        # Closing removes the slot before cancelling its turn; no reader lists it.
+        # Closing removes the slot before cancelling its turn; no reader lists it. If
+        # the close fails, the chat comes back and the end is written then.
         if state._slots.get(slot.key) is not slot:
+            with contextlib.suppress(TypeError):  # a slot with no weak reference holds nothing
+                _DETACHED_ENDS[slot] = (state, turn, result)
             return None
         row = state.serialize_slot(slot)
         owner_id = str(getattr(state, "owner_id", "") or "")
@@ -220,14 +248,23 @@ def publish_chat_turn_end(
     return task
 
 
+def announce_restored(slot: _ChatSlot) -> None:
+    """Write the turn end a chat missed while a close that failed had it out of the
+    registry, now that the chat is back under its key. Never raises."""
+    held = _DETACHED_ENDS.pop(slot, None)
+    if held is not None:
+        state, turn, result = held
+        publish_chat_turn_end(state, slot, turn, result)
+
+
 def _lose_unwritten() -> None:
     """A running gateway could not start or route a finished turn's line: mark every
     possible reader lost. Blocks.
 
-    shortcut: when the grant record cannot be read either, only the owner's stream is
-    marked; a grant cannot be verified then (its credential reads the same record),
-    so it reads nothing meanwhile, and after the record recovers it misses this one
-    turn. Upgrade if grant ids move to a record that fails independently.
+    When the grant record cannot be read either, only the owner's stream is marked
+    now; a grant cannot be verified then (its credential reads the same record), so
+    it reads nothing meanwhile, and :func:`lose_missed_grant_lines` marks the grants'
+    streams once the record reads again.
     """
     from kiro_crew.dashboard import crew_api_instance_events as instance_events
     from kiro_crew.dashboard import local_authorization
@@ -237,10 +274,53 @@ def _lose_unwritten() -> None:
         grants = local_authorization.gateway_local_authorization().chat_list_grants()
     except Exception as exc:  # noqa: BLE001 - still record the owner's loss
         logger.warning("Crew API chat turn loss: no grant could be read: %s", type(exc).__name__)
+        _missed()
         grants = []
     log = instance_events.gateway_instance_log()
     for key in (instance_events.OWNER_STREAM, *grants):
         log.lost(key)
+
+
+def lose_missed_grant_lines() -> bool:
+    """After a turn's line skipped the grants because the grant record could not be
+    read, mark every chat-list grant's stream lost once the record reads again, so
+    each of their readers is told ``410 resync_required`` once. Free while nothing
+    was missed. Whether no grant is owed a resync any more. Never raises; a record
+    still unreadable keeps the debt. Blocks.
+
+    Run before each turn's write and before every instance-stream read, so a grant's
+    reader with an old cursor resyncs on its first read after the record recovers,
+    and by the shutdown step, which keeps the open markers while a debt is left.
+    """
+    from kiro_crew.dashboard import crew_api_instance_events as instance_events
+    from kiro_crew.dashboard import local_authorization
+
+    if not _GRANTS_MISSED.is_set():
+        return True
+    # Held until the streams are marked, so a concurrent reader waits for them and a
+    # miss recorded meanwhile (_missed) is not cleared with this one.
+    with _MISSED_LOCK:
+        if not _GRANTS_MISSED.is_set():
+            return True
+        try:
+            # Paused grants too: which were active while the record was unreadable is unknown.
+            grants = local_authorization.gateway_local_authorization().chat_list_grants()
+        except Exception as exc:  # noqa: BLE001 - kept for the next read
+            logger.warning(
+                "Crew API missed grant lines: no grant could be read: %s", type(exc).__name__
+            )
+            return False
+        log = instance_events.gateway_instance_log()
+        for key in grants:
+            log.lost(key)
+        _GRANTS_MISSED.clear()
+    return True
+
+
+def _missed() -> None:
+    """Record that a turn's line skipped the grants: the grant record could not be read."""
+    with _MISSED_LOCK:
+        _GRANTS_MISSED.set()
 
 
 async def drain_chat_turn_writes() -> bool:
@@ -299,4 +379,10 @@ async def open_chat_turn_streams(_app: Any) -> None:
     task.add_done_callback(_opened)
 
 
-__all__ = ["drain_chat_turn_writes", "open_chat_turn_streams", "publish_chat_turn_end"]
+__all__ = [
+    "announce_restored",
+    "drain_chat_turn_writes",
+    "lose_missed_grant_lines",
+    "open_chat_turn_streams",
+    "publish_chat_turn_end",
+]

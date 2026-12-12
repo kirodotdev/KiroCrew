@@ -601,7 +601,7 @@ def _session_spec_and_snapshot_for(
     The array is where an array-backed host gets its MCP servers, so this is the
     read that applies :func:`_project_mcp_trusted` to them. Crew-fired spec hooks
     apply the same verdict through :func:`trusted_project_agent_spec`; the
-    unresolved-ref diagnostic on every host keeps the plain resolution.
+    unresolved-ref diagnostic keeps the plain resolution, except on KAS (``user_level_ref_spec``).
     *default_crew_servers* is :func:`session_mcp_projection`'s.
     """
     spec, snapshot = _agent_spec_and_snapshot_for(

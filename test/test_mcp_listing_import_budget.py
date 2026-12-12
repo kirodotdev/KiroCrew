@@ -296,14 +296,23 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: and 386 + 1 = 387 for ``mcp-dashboard``, measured on the merged tree. The other
 #: servers had no room left there, so each rose by that one file too: ``mcp-cron`` 388,
 #: ``mcp-guide`` 382, ``mcp-mate`` 386, ``mcp-work`` 383, ``mcp-panel`` 459.
+#: Raised by 1 for ``mcp-core`` (531 to 532) and ``mcp-dashboard`` (385 to 386): the
+#: credential plan's NFKC and joined readings live in the new owner
+#: ``security.redaction_structured.readings``, which ``redaction_structured.compat`` imports;
+#: the module count rose by that one file, which imports only ``string``, ``unicodedata`` and
+#: ``kiro_crew.default_ignorable``. The other servers had room.
+#: At the top-up onto main 5766c726589 both raises hold: 536 + 1 = 537 for ``mcp-core``
+#: and 387 + 1 = 388 for ``mcp-dashboard``, measured on the merged tree. The other
+#: servers had no room left there, so each rose by that one file too: ``mcp-cron`` 389,
+#: ``mcp-guide`` 383, ``mcp-mate`` 387, ``mcp-work`` 384, ``mcp-panel`` 460.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 536,
-    "mcp-cron": 388,
-    "mcp-guide": 382,
-    "mcp-mate": 386,
-    "mcp-work": 383,
-    "mcp-panel": 459,
-    "mcp-dashboard": 387,
+    "mcp-core": 537,
+    "mcp-cron": 389,
+    "mcp-guide": 383,
+    "mcp-mate": 387,
+    "mcp-work": 384,
+    "mcp-panel": 460,
+    "mcp-dashboard": 388,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

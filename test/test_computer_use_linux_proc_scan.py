@@ -15,8 +15,8 @@ from typing import Any
 
 import pytest
 
+from kiro_crew.computer_use import desktop_session
 from kiro_crew.computer_use import linux_session as ls
-from kiro_crew.computer_use.driver_runtime import session as session_mod
 
 
 def _proc(tmp_path: Path, *entries: tuple[str, bytes | None, bytes]) -> str:
@@ -126,6 +126,6 @@ def test_connect_refuses_a_display_whose_scan_did_not_finish(tmp_path: Path) -> 
         )
     refused = caught.value
     assert refused.code == ls.CODE_UNSUPPORTED_SESSION
-    assert refused.verdict.kind == session_mod.KIND_X11
+    assert refused.verdict.kind == desktop_session.KIND_X11
     assert refused.verdict.reason == ls.R_PROC_SCAN.format(display=":97")
     assert opened == []

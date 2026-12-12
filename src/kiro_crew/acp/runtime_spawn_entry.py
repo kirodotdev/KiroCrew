@@ -147,12 +147,16 @@ async def _spawn_admitted_repairing_kas_extract(self: AcpRuntime) -> None:
 
     A start whose kiro-cli exits with ``failed to canonicalize KAS server path``
     found its unpacked engine incomplete, and kiro-cli fails that way on every respawn
-    until the directory is moved (:mod:`kiro_crew.acp.kas_extract_repair`). When the
+    until the directory is moved (:mod:`kiro_crew.acp.kas_extract_repair`). The
+    kiro-cli start a failed engine start falls back to
+    (:func:`_fell_back_from_preview_bundle`) reads the same extract and takes the
+    same repair. When the
     guards allow, the directory is moved aside and a local-workspace handle starts once
     more, through the same :meth:`_revive_after_failed_start` the re-derive retry uses.
-    A remote-workspace handle propagates the first error because its relay is closed.
-    When they do not, or the second start fails the same way, the original error propagates
-    with :attr:`_kas_extract_broken_message` set, which the provider turns into one
+    A remote-workspace handle propagates the failing start's error because its relay is
+    closed. When they do not, or the second start fails the same way, the failing start's
+    error (on a fallback, the relay start's) propagates with
+    :attr:`_kas_extract_broken_message` set, which the provider turns into one
     message naming the directory and the command, and the broken extract is recorded so
     the warm pool stops respawning against it. Every other failure propagates untouched.
     """
@@ -162,11 +166,24 @@ async def _spawn_admitted_repairing_kas_extract(self: AcpRuntime) -> None:
         return
     except AcpRuntimeError as first:
         server_path = self._broken_kas_server_path()
-        if server_path is None:
-            if not await _fell_back_from_preview_bundle(self, first):
-                raise
-            return
         failure: AcpRuntimeError = first
+        relay_fallback = ""
+        if server_path is None:
+            # Read before the fallback: its respawn re-resolves the route.
+            reason = getattr(getattr(self, "_harness", None), "spawn_route_reason", "")
+            try:
+                fell_back = await _fell_back_from_preview_bundle(self, first)
+            except AcpRuntimeError as relay_failure:
+                # The fallback start runs on kiro-cli's relay, which reads the same
+                # extract: a broken one there takes the same repair.
+                server_path = self._broken_kas_server_path()
+                if server_path is None:
+                    raise
+                failure, relay_fallback = relay_failure, reason
+            else:
+                if not fell_back:
+                    raise
+                return
     verdict = await asyncio.to_thread(kas_extract_repair.repair, server_path)
     if verdict.retry:
         if getattr(self, "_remote_workspace", None):
@@ -178,6 +195,8 @@ async def _spawn_admitted_repairing_kas_extract(self: AcpRuntime) -> None:
             raise failure
         try:
             await self._spawn_admitted_rederiving_once()
+            if relay_fallback:
+                _note_relay_fallback(self, relay_fallback)
             return
         except AcpRuntimeError as second:
             again = self._broken_kas_server_path()
@@ -329,12 +348,24 @@ async def _fell_back_from_preview_bundle(runtime: AcpRuntime, failure: AcpRuntim
     ):
         return False
     await runtime._spawn_admitted_rederiving_once()
-    # The notice names kiro-cli, so it is set only when the respawn ran on the relay.
+    _note_relay_fallback(runtime, reason)
+    return True
+
+
+def _note_relay_fallback(runtime: AcpRuntime, reason: str) -> None:
+    """Set the build default's chat notice once its fallback start is up on the relay.
+
+    *reason* is the route reason of the start that fell back, read before the respawn
+    re-resolved the route. The notice names kiro-cli, so it is set only when the
+    respawn ran on the relay, whether at once or after the extract repair.
+    """
+    from kiro_crew.acp import kas_build_default, kas_route
+
+    harness = getattr(runtime, "_harness", None)
     respawned = getattr(harness, "spawn_route", None)
     on_relay = respawned is not None and not getattr(respawned, "bundle", True)
     if reason == kas_route.REASON_BUILD_DEFAULT and harness is not None and on_relay:
         harness.engine_fallback_notice = kas_build_default.ENGINE_FALLBACK_NOTICE
-    return True
 
 
 async def _spawn_admitted_rederiving_once(self: AcpRuntime) -> None:

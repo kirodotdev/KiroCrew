@@ -3,8 +3,8 @@ title: Computer Use runs only its own drivers (Linux auto goes native, then the 
 status: accepted
 author: bolichen97
 created: 2026-12-07
-last-audited: 2026-12-08
-audited-at: 5ab31056ad
+last-audited: 2026-12-12
+audited-at: 5e4b3f3ad0
 doc-pr: 48588
 implementation-prs: []
 tracking-issues: [48560]
@@ -18,9 +18,10 @@ superseded-by: []
 [the sign-off on #48588](https://github.com/kirodotdev/KiroCrew/pull/48588#issuecomment-7489554553), as written. Amended 2026-12-08 so prerequisites
 may share a pull request, and re-confirmed 2026-12-08 in
 [the re-confirmation on #48588](https://github.com/kirodotdev/KiroCrew/pull/48588#issuecomment-7534515540).
-Measured against main `5ab31056ad`; nothing is built. The acceptance counts for PR F once this
-document is on main, since the First Principles lane reads the base. PR F sets
-`partial`, PR X lands under `partial`, and PR Y sets `implemented`.
+Measured against main `5ab31056ad`, when nothing was built; since then the shared session facts
+and the Linux launch catalog have left `driver_runtime` ahead of X (Phase 2). The acceptance
+counts for PR F once this document is on main, since the First Principles lane reads the base.
+PR F sets `partial`, PR X lands under `partial`, and PR Y sets `implemented`.
 
 ## Summary
 
@@ -82,9 +83,10 @@ Paths are under `src/kiro_crew/` unless they start with `src/`, `test/` or `webs
   fence (`_CREW_SECRET_LEAVES`, `security/paths_lists.py`), the read-only seal and a
   foreign-child withhold (`_CREW_READONLY_LEAVES`, `_CREW_CHILD_WITHHELD_LEAVES`,
   `sandbox_leaves.py`), and three precreate and delegated-guard rows in `sandbox_precreate.py`.
-- **Shared facts in the wrong module.** Setup reads every OS's session from `detect` in
-  `driver_runtime/session.py`, whose kinds are the wire set `_SESSION_KINDS`
-  (`dashboard/handlers/computer_use_setup.py`). `floors.check_launch_query` and
+- **Shared facts in the wrong module.** At `5ab31056ad` setup read every OS's session from
+  `detect` in `driver_runtime/session.py`, whose kinds are the wire set `_SESSION_KINDS`
+  (`dashboard/handlers/computer_use_setup.py`); that `detect` and the Linux launch catalog have
+  since moved out of `driver_runtime` (Phase 2). `floors.check_launch_query` and
   `floors.representative_window` have no product caller but the downloaded driver's backend.
 
 ### Problems
@@ -163,10 +165,12 @@ restart, through N and N+1. Under `auto` an installed tree stays on disk, sealed
 - **The fallback.** Dropping only `upstream` from `DRIVER_CHOICES` would read it as `auto` by
   accident, so X deletes the reader: each OS runs its one driver whatever the file holds. Old
   files keep the key (the PUT and Apply preserve it, a test pins both); the spec retires the name.
-- **`detect()` keeps its kinds.** X moves `detect` to `computer_use/desktop_session.py` and the
-  Linux launch catalog to `computer_use/launch_linux.py`, then deletes the old copies; until X
-  the native Linux driver imports both from where they are on main. `_SESSION_KINDS` (`x11`,
-  `wayland`, `windows_interactive`, `session0`, `aqua`, `none`) does not change.
+- **`detect()` keeps its kinds.** The shared facts left `driver_runtime` ahead of X:
+  `detect(platform, linux=...)` is in `computer_use/desktop_session.py` and the Linux launch
+  catalog in `computer_use/launch_linux.py`. Only the downloaded driver's own claim stays
+  (`detect_session` in `driver_runtime/backend.py`, over `detect_linux`), and X deletes it with
+  the package. `_SESSION_KINDS` (`x11`, `wayland`, `windows_interactive`, `session0`, `aqua`,
+  `none`) does not change.
 - **Setup actions.** `install`, `restart_driver` and `use_builtin_driver` leave `setup.ACTIONS`,
   `SETUP_ACTIONS`, the website and locales. `verify` stays as the native check, `not_applicable`
   where none exists; `reset` forgets only the check record. The setup document drops the
@@ -358,9 +362,10 @@ Neither changes a default and this RFC licenses neither; the spec records each w
   is pushed to or closed here.
 - **#40207** carries remote Computer Use. Its head of 2026-12-08 describes Linux as main has it,
   keys its `auto` rule on `detect()` in `driver_runtime/session.py` answering `none`, and adds
-  `remote` to `DRIVER_CHOICES`. F changes the Linux answers; X moves `detect()` with its kinds,
-  `none` included, and retires the key. This RFC decides nothing for remote; open question 1
-  holds a suggestion, and #40207 owns the rule.
+  `remote` to `DRIVER_CHOICES`. F changes the Linux answers; that `detect()` is now
+  `desktop_session.detect(platform, linux=...)` with its kinds, `none` included, and X retires
+  the key. This RFC decides nothing for remote; open question 1 holds a suggestion, and #40207
+  owns the rule.
 
 ## Open questions
 

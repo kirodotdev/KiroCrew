@@ -261,10 +261,10 @@ def section_marker(name: str, args: dict[str, Any]) -> str:
         {
             "label": args.get("label", "") or "",
         },
-        "Section break requested. If this turn is user-facing, it is recorded at "
+        "Section end requested. If this turn is user-facing, it is recorded at "
         "the end of this turn, after this turn's closing message — but this tool "
         "does not apply it, so do not assume it was recorded. The dashboard does "
-        "not show section breaks yet, so do not tell the user one appeared. It "
+        "not show section ends yet, so do not tell the user one appeared. It "
         "changes only the transcript — no model context is dropped.",
     )
 

@@ -28,9 +28,8 @@ from typing import Any
 
 from kiro_crew import platform_compat
 from kiro_crew.bounded_read import bounded_read
-from kiro_crew.computer_use import atspi_tree
+from kiro_crew.computer_use import atspi_tree, desktop_session
 from kiro_crew.computer_use import x11_wire as xw
-from kiro_crew.computer_use.driver_runtime import session as session_mod
 from kiro_crew.computer_use.types import PLATFORM_LINUX, REFUSAL_UNSUPPORTED, ComputerUseError
 from kiro_crew.computer_use.x11_windows import OwnerUnprovable, prove_owner_channel
 
@@ -144,7 +143,7 @@ class SessionVerdict:
     reason: str
     display: str = ""
     vendor: str = ""
-    atspi: str = session_mod.ATSPI_NOT_APPLICABLE
+    atspi: str = desktop_session.ATSPI_NOT_APPLICABLE
     atspi_enabled: bool | None = None
     xtest: bool = False
 
@@ -192,7 +191,7 @@ def _no_desktop(reason: str, display: str = "") -> SessionVerdict:
     return SessionVerdict(
         supported=False,
         code=CODE_NO_DESKTOP_SESSION,
-        kind=session_mod.KIND_NONE,
+        kind=desktop_session.KIND_NONE,
         reason=reason,
         display=display,
     )
@@ -211,7 +210,7 @@ def _unsupported(reason: str, *, kind: str, display: str = "", **found: Any) -> 
 
 def _xwayland_verdict(raw: str) -> SessionVerdict:
     return _unsupported(
-        R_XWAYLAND.format(display=_shown(raw)), kind=session_mod.KIND_WAYLAND, display=raw
+        R_XWAYLAND.format(display=_shown(raw)), kind=desktop_session.KIND_WAYLAND, display=raw
     )
 
 
@@ -224,7 +223,7 @@ def classify_env(env: Mapping[str, str]) -> SessionVerdict | None:
     """The refusal the environment alone gives, or ``None`` to go on and connect."""
     raw = env.get("DISPLAY", "")
     if env.get("WAYLAND_DISPLAY", "") or env.get("XDG_SESSION_TYPE", "").lower() == "wayland":
-        return _unsupported(R_WAYLAND, kind=session_mod.KIND_WAYLAND, display=raw)
+        return _unsupported(R_WAYLAND, kind=desktop_session.KIND_WAYLAND, display=raw)
     if not raw:
         return _no_desktop(R_NO_DISPLAY)
     try:
@@ -232,10 +231,12 @@ def classify_env(env: Mapping[str, str]) -> SessionVerdict | None:
     except xw.X11DisplayError as exc:
         shown = _shown(raw)
         if exc.kind == xw.DISPLAY_TCP:
-            return _unsupported(R_TCP.format(display=shown), kind=session_mod.KIND_X11, display=raw)
+            return _unsupported(
+                R_TCP.format(display=shown), kind=desktop_session.KIND_X11, display=raw
+            )
         if exc.kind == xw.DISPLAY_PATH:
             return _unsupported(
-                R_PATH.format(display=shown), kind=session_mod.KIND_X11, display=raw
+                R_PATH.format(display=shown), kind=desktop_session.KIND_X11, display=raw
             )
         return _no_desktop(R_MALFORMED.format(display=shown), raw)
     return None
@@ -324,7 +325,9 @@ def _refuse_xwayland(
         )
     except ProcScanIncomplete:
         reason = R_PROC_SCAN.format(display=_shown(raw))
-        raise SessionRefused(_unsupported(reason, kind=session_mod.KIND_X11, display=raw)) from None
+        raise SessionRefused(
+            _unsupported(reason, kind=desktop_session.KIND_X11, display=raw)
+        ) from None
     if found:
         raise SessionRefused(_xwayland_verdict(raw))
 
@@ -386,7 +389,7 @@ def _prove(
         raise SessionRefused(_no_desktop(R_UNREACHABLE.format(display=shown), raw)) from None
     raise SessionRefused(
         _unsupported(
-            R_OWNER.format(display=shown, detail=detail), kind=session_mod.KIND_X11, display=raw
+            R_OWNER.format(display=shown, detail=detail), kind=desktop_session.KIND_X11, display=raw
         )
     )
 
@@ -486,20 +489,20 @@ def classify(
     if not reachable:
         return _unsupported(
             R_ATSPI,
-            kind=session_mod.KIND_X11,
+            kind=desktop_session.KIND_X11,
             display=raw,
             vendor=vendor,
-            atspi=session_mod.ATSPI_MISSING,
+            atspi=desktop_session.ATSPI_MISSING,
             xtest=xtest,
         )
     return SessionVerdict(
         supported=True,
         code="",
-        kind=session_mod.KIND_X11,
+        kind=desktop_session.KIND_X11,
         reason="",
         display=raw,
         vendor=vendor,
-        atspi=session_mod.ATSPI_REACHABLE,
+        atspi=desktop_session.ATSPI_REACHABLE,
         atspi_enabled=enabled,
         xtest=xtest,
     )
@@ -507,7 +510,7 @@ def classify(
 
 def _detail(verdict: SessionVerdict) -> str:
     shown = _shown(verdict.display)
-    if verdict.kind == session_mod.KIND_WAYLAND:
+    if verdict.kind == desktop_session.KIND_WAYLAND:
         return f"Wayland session (DISPLAY {shown})" if shown else "Wayland session"
     if not shown:
         return "no X11 display"
@@ -520,7 +523,7 @@ def setup_session_info(
     *,
     clock: Callable[[], float] = time.monotonic,
     **inject: Any,
-) -> session_mod.SessionInfo:
+) -> desktop_session.SessionInfo:
     """The session as the setup document reports it for the built-in Linux driver.
 
     *env* defaults to ``os.environ``, which is only read. *inject* reaches
@@ -538,13 +541,13 @@ def setup_session_info(
             limits.append(LIMIT_ATSPI_OFF)
         if not verdict.xtest:
             limits.append(LIMIT_NO_XTEST)
-        return session_mod.SessionInfo(
-            kind=session_mod.KIND_X11,
+        return desktop_session.SessionInfo(
+            kind=desktop_session.KIND_X11,
             detail=_detail(verdict),
             supported=True,
-            atspi=session_mod.ATSPI_REACHABLE,
+            atspi=desktop_session.ATSPI_REACHABLE,
             capabilities={
-                **session_mod.NO_CAPS,
+                **desktop_session.NO_CAPS,
                 "observe_tree": True,
                 "screenshot": True,
                 "background_input": True,
@@ -553,13 +556,13 @@ def setup_session_info(
             },
             limitations=tuple(limits),
         )
-    kind = session_mod.KIND_NONE if verdict.code == CODE_NO_DESKTOP_SESSION else verdict.kind
-    return session_mod.SessionInfo(
+    kind = desktop_session.KIND_NONE if verdict.code == CODE_NO_DESKTOP_SESSION else verdict.kind
+    return desktop_session.SessionInfo(
         kind=kind,
         detail=_detail(verdict),
         supported=False,
         atspi=verdict.atspi,
-        capabilities=dict(session_mod.NO_CAPS),
+        capabilities=dict(desktop_session.NO_CAPS),
         limitations=(verdict.reason,),
     )
 
