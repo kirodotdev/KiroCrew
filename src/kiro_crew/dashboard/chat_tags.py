@@ -1133,9 +1133,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.dashboard.chat_tag_grants import (  # noqa: F401
         GrantsSnapshot,
+        add_pending_grants,
+        drop_pending_grant,
         has_grant_row,
         is_grantable_tag_id,
         mint_grant,
+        read_pending_grants,
         resolve_grant,
         resolve_grant_record,
         revoke_grant,

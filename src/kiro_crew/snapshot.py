@@ -34,6 +34,7 @@ import shutil  # noqa: F401 - facade re-exports (tests patch snapshot.shutil)
 import socket
 import sys
 import tarfile
+import zlib
 from contextlib import ExitStack, closing  # noqa: F401 - facade re-exports
 from dataclasses import dataclass  # noqa: F401 - facade re-exports
 from datetime import datetime, timezone
@@ -94,6 +95,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     _bundle_carries_data,
     _bundle_carries_named_stores,
     _bundle_lacks_all,
+    _carried_document_grants,
     _chain_is_link_free,
     _copy_database_consistently,
     _copytree_safe,
@@ -138,6 +140,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _APP_DATA_TREES,
     _BOM_TOLERANT_JSON_OBJECTS,
     _BYTES_PARSED_JSON_OBJECTS,
+    _CARRIED_DOCUMENT_COMPONENTS,
     _CONFIG_SETTINGS_DOCUMENTS,
     _CORE_FILE_COMPONENTS,
     _DERIVED_INDEXES,
@@ -146,6 +149,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _JSON_OBJECT_LISTS,
     _LINKABLE_TREE_ROOTS,
     _LOCKED_DOCUMENT_TREES,
+    _MAX_CARRIED_BYTES,
     _MERGE_NEVER_INSTALLS_FILES,
     _NAMED_WORKSPACE_PREFIX,
     _NAMED_WORKSPACE_TREES,
@@ -273,6 +277,12 @@ if TYPE_CHECKING:
 
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.snapshot_scratch import scratch_tree
+from kiro_crew.snapshot_tag_grants import (  # noqa: F401 - facade re-exports
+    CARRIED_TAG_GRANTS,
+    read_carried_grants,
+    restore_pending_grants,
+    stage_carried_grants,
+)
 
 # The import-time port the restore guard probes as a floor beside the port the client
 # port chain resolves at call time, and alone when that chain cannot be consulted (see
@@ -943,7 +953,7 @@ def snapshot_main(
         )
         _audit("snapshot_rejected", f"{outfile} ({human}): {e}")
         return 1
-    except (tarfile.TarError, OSError, EOFError) as e:
+    except (tarfile.TarError, OSError, EOFError, zlib.error) as e:
         print(f"❌ The archive just written could not be read back ({e}).")
         print(f"   Left in place at {outfile}; nothing was pruned.")
         _audit("snapshot_rejected", f"{outfile} ({human}): unreadable: {e}")
@@ -1806,6 +1816,9 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                 f"reason=io_failure from={snap_path.name}: {e}",
             )
             return 1
+        if _want(components, "tag-grants"):
+            # Recorded as pending, never signed: see `snapshot_tag_grants`.
+            restore_pending_grants(snap)
         if _want(components, "crons"):
             # Only a restore that installed the bundle's crons trusts its job ids.
             from kiro_crew.restored_app_chats import reassign_app_chats

@@ -20,9 +20,12 @@ from aiohttp import web
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
 from kiro_crew.dashboard.chat_tag_grants import (
+    add_pending_grants,
+    drop_pending_grant,
     has_grant_row,
     is_grantable_tag_id,
     mint_grant,
+    read_pending_grants,
     refresh_cache,
     resolve_grant,
     resolve_grant_record,
@@ -68,8 +71,17 @@ logger = logging.getLogger("kiro_crew.dashboard.chat_tags")
 # ── Tag vocabulary ─────────────────────────────────────────────────────────
 
 
-def _project_agent_tag(tag: dict[str, Any], degraded: str | None) -> dict[str, Any]:
-    """Copy one vocabulary row and attach protected-store policy metadata."""
+def _project_agent_tag(
+    tag: dict[str, Any],
+    degraded: str | None,
+    pending: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Copy one vocabulary row and attach protected-store policy metadata.
+
+    ``agent_carried`` names the policy a restore carried for a tag that has no
+    row yet, for the owner to confirm; it grants nothing (``agent`` stays the
+    resolved policy).
+    """
     row = dict(tag)
     raw_id = tag.get("id")
     tag_id = raw_id if isinstance(raw_id, str) else ""
@@ -77,6 +89,7 @@ def _project_agent_tag(tag: dict[str, Any], degraded: str | None) -> dict[str, A
     row["agent"] = policy
     row["agent_provenanced"] = provenanced
     row["agent_store_degraded"] = degraded is not None
+    row["agent_carried"] = None if provenanced or not pending else pending.get(tag_id)
     return row
 
 
@@ -91,7 +104,10 @@ async def api_chat_tags(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     await asyncio.to_thread(refresh_cache)
     degraded = store_write_blocked()
-    rows = [_project_agent_tag(tag, degraded) for tag in sorted(state._tags, key=_order_key)]
+    pending = await asyncio.to_thread(read_pending_grants)
+    rows = [
+        _project_agent_tag(tag, degraded, pending) for tag in sorted(state._tags, key=_order_key)
+    ]
     return web.json_response(rows)
 
 
@@ -252,7 +268,16 @@ async def api_chat_tag_create(request: web.Request) -> web.Response:
 
 
 async def api_chat_tag_adopt(request: web.Request) -> web.Response:
-    """POST /api/chat/tags/{id}/adopt — record protected identity only."""
+    """POST /api/chat/tags/{id}/adopt — record protected identity, or decide a carried grant.
+
+    ``{"status": <bool>}`` records a ``none`` row, as it always has. When a
+    restore carried a grant for the tag, that plain adoption drops its pending
+    entry. ``confirm_carried`` or ``decline_carried`` names the policy the owner
+    was shown: it must still be pending and the tag must have no row, or the
+    decision is refused. Confirming mints that policy; declining mints ``none``.
+    Both use the tag's current status and this host's store key, like any
+    authenticated write. The two fields are mutually exclusive.
+    """
     state: DashboardState = request.app["state"]
     tid = request.match_info["id"]
     source, caller = request_origin(request, what="tag adoption", log=logger)
@@ -296,11 +321,19 @@ async def api_chat_tag_adopt(request: web.Request) -> web.Response:
         _audit_refused("unreadable request body")
         return body_err
     assert body is not None
-    if set(body) != {"status"}:
-        _audit_refused("request carries fields other than status")
+    if (
+        set(body) - {"confirm_carried", "decline_carried"} != {"status"}
+        or ("confirm_carried" in body and "decline_carried" in body)
+        or body.get("confirm_carried", "add-only") not in ("add-only", "add-remove")
+        or body.get("decline_carried", "add-only") not in ("add-only", "add-remove")
+    ):
+        _audit_refused("request body is not a valid adoption")
         return web.json_response(
             {
-                "error": "This action accepts only the tag's current status.",
+                "error": (
+                    "This action accepts the tag's current status and at most one"
+                    " restored-permission decision."
+                ),
                 "code": "invalid_adoption",
             },
             status=400,
@@ -377,17 +410,35 @@ async def api_chat_tag_adopt(request: web.Request) -> web.Response:
                     status=500,
                 )
 
+        pending = (await asyncio.to_thread(read_pending_grants)).get(tid)
+        confirm_carried = "confirm_carried" in body
+        carried_policy = body.get("confirm_carried", body.get("decline_carried"))
         _policy, _recorded_status, row_exists = resolve_grant_record(tid)
+        mint_policy = "none"
+        if carried_policy is not None:
+            # Both decisions bind the policy shown to a tag with no row. A
+            # settled row or a replaced pending policy requires another review.
+            if pending is None or row_exists or pending != carried_policy:
+                _audit_refused("carried grant gone or changed since it was shown")
+                return web.json_response(
+                    {
+                        "error": "The restored permission changed. Review the tag again.",
+                        "code": "carried_grant_changed",
+                    },
+                    status=409,
+                )
+            if confirm_carried:
+                mint_policy = pending
         if not row_exists:
             try:
-                await asyncio.to_thread(mint_grant, tid, policy="none", status=status)
+                await asyncio.to_thread(mint_grant, tid, policy=mint_policy, status=status)
             except Exception:
                 await asyncio.to_thread(refresh_cache)
                 policy, recorded_status, row_exists = resolve_grant_record(tid)
                 committed = (
                     store_write_blocked() is None
                     and row_exists
-                    and (policy, recorded_status) == ("none", status)
+                    and (policy, recorded_status) == (mint_policy, status)
                 )
                 if not committed:
                     logger.warning("tag adoption: identity mint failed for %s", tid, exc_info=True)
@@ -400,6 +451,13 @@ async def api_chat_tag_adopt(request: web.Request) -> web.Response:
                         status=500,
                     )
 
+        if pending is not None:
+            # Confirmed or declined, the owner has decided; a failure to drop it
+            # leaves an entry no tag with a row ever shows again.
+            try:
+                await asyncio.to_thread(drop_pending_grant, tid)
+            except Exception:
+                logger.warning("tag adoption: pending grant not dropped for %s", tid)
         response_row = _project_agent_tag(tag, None)
 
     # Another tab learns of the vocabulary write from the slots frame's
@@ -411,7 +469,11 @@ async def api_chat_tag_adopt(request: web.Request) -> web.Response:
         operation="chat.tag_adopt",
         outcome="allowed",
         source="dashboard",
-        resources=tid,
+        resources=(
+            f"{tid} carried={mint_policy}"
+            if confirm_carried
+            else f"{tid} declined={carried_policy}" if carried_policy is not None else tid
+        ),
     )
     return web.json_response(response_row)
 
@@ -664,13 +726,18 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
 
     ORDERING: the grant is revoked FIRST (abort on failure — a deleted
     vocabulary row whose grant survives would let an agent resurrect the
-    authority by re-creating the id in agent-writable tags.json), then the
-    vocabulary (``tags.json``) is persisted as the single durable commit.
-    A vocabulary-persist failure re-mints the captured grant (best-effort)
-    and rolls memory back. A crash between revoke and persist leaves the tag
-    present but closed — fail-closed, never stale-open. A crash after the
-    vocabulary commit leaves only dangling tag ids on slots/boards, which
-    are harmless and hidden on the next load (see ``split_tag_ids``).
+    authority by re-creating the id in agent-writable tags.json), then any
+    restored grant still pending for the id is dropped the same way (a failed
+    drop re-mints the grant and aborts), then the vocabulary (``tags.json``)
+    is persisted as the single durable commit. A vocabulary-persist failure
+    re-mints the captured grant (best-effort), puts back the pending entry the
+    drop removed (best-effort; it grants nothing until the owner confirms it)
+    and rolls memory back. A cancelled write whose outcome is unproven leaves
+    both the grant revoked and the entry dropped. A crash between revoke and
+    persist leaves the tag present but closed — fail-closed, never
+    stale-open. A crash after the vocabulary commit leaves only dangling
+    tag ids on slots/boards, which are harmless and hidden on the next load
+    (see ``split_tag_ids``).
     """
     state: DashboardState = request.app["state"]
     tid = request.match_info["id"]
@@ -702,6 +769,34 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
                 {"error": "persist failed", "code": "persist_failed"}, status=500
             )
 
+        async def _restore_grant() -> None:
+            # Existence-keyed: a ("none", False) row is protected state too.
+            if prev_row_exists:
+                try:
+                    # Drained like the pending restore: a cancelled handler must not
+                    # release the lock while this mint can still land after a later
+                    # DELETE revoked the grant, which would outlive the tag.
+                    await run_to_completion(
+                        asyncio.to_thread(
+                            mint_grant, tid, policy=prev_grant[0], status=prev_grant[1]
+                        )
+                    )
+                except Exception:
+                    logger.warning("tag delete: grant restore failed for %s", tid, exc_info=True)
+
+        # A restored grant still pending for this id grants nothing, but left in
+        # place, an id an agent re-creates would offer the owner a one-click mint.
+        # What the drop removed is what a failed commit puts back: one read, so a
+        # transient failure cannot leave an entry dropped but not captured.
+        try:
+            prev_pending = await asyncio.to_thread(drop_pending_grant, tid)
+        except Exception:
+            logger.warning("tag delete: pending grant drop failed for %s", tid, exc_info=True)
+            await _restore_grant()
+            return web.json_response(
+                {"error": "persist failed", "code": "persist_failed"}, status=500
+            )
+
         # ── Single durable commit: remove from vocabulary and persist ────
         # Reaches the two slots the strip pass cannot see: one a concurrent close pops
         # DURING this delete, one it popped BEFORE this line. Either way a failed save
@@ -723,22 +818,33 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
             committed = True
 
         async def _restore_memory_and_grant() -> None:
-            # Existence-keyed: a ("none", False) row is protected state too.
             state._tags.append(removed_tag)
-            if prev_row_exists:
+            await _restore_grant()
+            # The vocabulary write failed, so the tag stays: put back the restored
+            # permission it was offering, which only the owner's confirm can mint.
+            if prev_pending is not None and not committed:
                 try:
-                    await asyncio.to_thread(
-                        mint_grant, tid, policy=prev_grant[0], status=prev_grant[1]
+                    # Drained before the lock is released: a cancelled handler must not
+                    # leave this write running while the next DELETE drops the tag.
+                    await run_to_completion(
+                        asyncio.to_thread(add_pending_grants, {tid: prev_pending})
                     )
                 except Exception:
-                    logger.warning("tag delete: grant restore failed for %s", tid, exc_info=True)
+                    logger.warning(
+                        "tag delete: pending grant restore failed for %s", tid, exc_info=True
+                    )
 
         try:
             with cancels.capturing_commit():
                 await _commit_tags_snapshot(state, snapshot, on_committed=_confirm_committed)
         except Exception:
-            await _restore_memory_and_grant()
+            # One drained unit: a cancel during the grant re-mint must not skip the
+            # pending put-back that follows it, nor release the lock in between. The
+            # ledger holds that cancel until the rollback is done, then re-raises it.
+            with cancels.capturing_sweep():
+                await run_to_completion(_restore_memory_and_grant())
             logger.warning("tag delete: vocab persist failed for %s", tid)
+            cancels.reraise_in_order()
             return web.json_response(
                 {"error": "persist failed", "code": "persist_failed"}, status=500
             )

@@ -22,6 +22,10 @@ unreadable, malformed, or newer-schema store fails closed to
 ``("none", False)``. A legitimate custom tag whose protected identity is lost
 requires explicit owner adoption; honoring a forged row hands the agent a
 human-reserved tag.
+
+A restore never writes this store. It records the grants a snapshot carried in a
+separate pending list in the same leaf (see the section at the end), which grants
+nothing until the owner confirms an entry through adoption.
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ from kiro_crew.atomic_write import atomic_write
 from kiro_crew.board_tag_grammar import DEFAULT_TAG_IDS, is_grantable_tag_id
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard import token_secret
+from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
 
@@ -278,9 +283,10 @@ class GrantStoreTransientReadError(OSError):
 class GrantStoreUnreadable(RuntimeError):
     """The store exists but cannot be trusted to round-trip.
 
-    Raised only to the WRITE paths, so a mint or revoke refuses instead of
-    replacing rows it could not read. Never raised to the resolver, which
-    fails closed by granting nothing.
+    Raised to the WRITE paths, so a mint or revoke refuses instead of
+    replacing rows it could not read, and to the snapshot reader
+    (:func:`carried_grants_from_store`), so a snapshot records an omission.
+    Never raised to the resolver, which fails closed by granting nothing.
     """
 
 
@@ -348,11 +354,16 @@ def _read_bounded_json(path: Path, limit: int) -> Any:
     malformed document does, which the callers already treat as
     quarantine-and-reseed.
     """
+    return json.loads(_read_bounded_text(path, limit))
+
+
+def _read_bounded_text(path: Path, limit: int) -> str:
+    """Decode ``path`` as UTF-8, refusing a non-regular file or one over ``limit`` bytes."""
     st = path.stat()
     if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
         raise ValueError(f"{path.name}: not a regular file under {limit} bytes")
     with path.open("rb") as fh:
-        return json.loads(fh.read(limit).decode("utf-8"))
+        return fh.read(limit).decode("utf-8")
 
 
 def _load_store_key() -> tuple[bytes | None, bool]:
@@ -923,3 +934,248 @@ def seed_status_identity_rows(default_status_tag_ids: list[str]) -> bool:
         logger.warning("status-identity seed failed; store unchanged", exc_info=True)
         return False
     return True
+
+
+# ── Grants a restore carried: pending until the owner confirms them ──────────
+#
+# A snapshot carries each custom tag's grant POLICY only, never its status bit
+# (the confirm mints with the tag's current status) and never its MAC: the MAC
+# is under the source install's own store key, which is
+# certified by a secret that stays on that host. A restore writes what the
+# bundle carried to the pending list below, inside this same protected leaf,
+# and signs nothing in the grant store. A pending entry authorizes NOTHING: the
+# resolver reads only the signed store, so a restored custom tag resolves
+# ``("none", False)`` exactly as a never-adopted one does. Only the owner's
+# adoption action (``api_chat_tag_adopt``) turns a pending entry into a grant,
+# after the owner has seen its policy, and that mint is the ordinary
+# authenticated write signed with THIS host's store key.
+#
+# The pending list carries its own MAC under ``token_signing.key`` with a
+# separate domain, so a file planted or edited in this leaf is refused whole
+# rather than shown to the owner as what the bundle carried. The MAC proves the
+# list was written by this host's restore; it is not a grant and grants nothing.
+
+_PENDING_FILENAME = "pending-grants.json"
+_PENDING_DOMAIN = b"kiro-crew:chat-tag-grants:pending:v1\x00"
+
+#: The policies worth carrying. A ``none`` row grants nothing, so confirming it
+#: would be the plain adoption the owner already has.
+_CARRIED_POLICIES = frozenset({"add-remove", "add-only"})
+
+
+def _pending_path() -> Path:
+    return config_dir() / _STORE_SUBDIR / _PENDING_FILENAME
+
+
+def _pending_mac(entries: dict[str, Any]) -> str:
+    payload = _PENDING_DOMAIN + json.dumps(entries, sort_keys=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+    return hmac.new(token_secret.get_persisted_secret(), payload, hashlib.sha256).hexdigest()
+
+
+def _carried_entries(raw: Any) -> dict[str, str]:
+    """Strictly parse ``{tag_id: {"policy"}}`` into ``{tag_id: policy}``; raise on anything else.
+
+    One bad entry refuses the whole document: this is either a list this module
+    wrote or one it did not, and a partial reading of the latter is still a
+    reading of something nobody signed. A row carrying any key besides
+    ``policy`` is refused like any other malformed row.
+    """
+    if not isinstance(raw, dict) or len(raw) > _MAX_GRANT_ROWS:
+        raise GrantStoreUnreadable("carried grants are not an object under the row cap")
+    entries: dict[str, str] = {}
+    for tag_id, row in raw.items():
+        if not is_grantable_tag_id(tag_id) or tag_id in DEFAULT_TAG_IDS:
+            raise GrantStoreUnreadable("carried grant names a tag id that cannot carry one")
+        if not isinstance(row, dict) or set(row) != {"policy"}:
+            raise GrantStoreUnreadable("carried grant row has the wrong shape")
+        policy = row["policy"]
+        if not isinstance(policy, str) or policy not in _CARRIED_POLICIES:
+            raise GrantStoreUnreadable("carried grant row has an invalid policy")
+        entries[tag_id] = policy
+    return entries
+
+
+def carried_grants_from_store(home: Path) -> dict[str, dict[str, Any]]:
+    """The custom grants *home*'s store holds, for a snapshot to carry (``{}`` for none).
+
+    Read by the SOURCE host's snapshot, outside any sandbox. Only a store whose
+    rows verify under its certified key is carried: a store the source itself
+    would quarantine at boot is not this install's grants. Default workflow
+    states are left out (every host seeds them) and so are ``none`` rows.
+    Raises ``OSError`` when a file is there but cannot be read, and
+    :class:`GrantStoreUnreadable` when the store is there but does not verify:
+    either way the snapshot records an omission, not an empty set of grants.
+    """
+    # The folder is screened for links below; a linked store FILE is followed, and
+    # whatever it reaches must verify under a key this host's own secret certifies,
+    # which a planted file cannot carry.
+    store_dir = home / _STORE_SUBDIR
+    path = store_dir / _STORE_FILENAME
+    # Only a missing folder, or a missing store in a real folder, is "no store".
+    # lstat, not exists(): exists() reads an error as absence on newer Pythons.
+    # Any other entry or error is one this read cannot use: an omission, not an
+    # empty set, so a --keep prune does not drop the last bundle holding grants.
+    try:
+        folder = store_dir.lstat()
+    except FileNotFoundError:
+        return {}
+    if not stat.S_ISDIR(folder.st_mode) or platform_compat.is_link_or_junction(store_dir):
+        raise GrantStoreUnreadable("the store folder is not a real directory")
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return {}
+    if not path.is_file():
+        raise GrantStoreUnreadable("the store is not a regular file")
+    try:
+        if not (store_dir / _STORE_KEY_FILENAME).is_file():
+            raise GrantStoreUnreadable("the store has no key file")
+        key_doc = _read_bounded_json(store_dir / _STORE_KEY_FILENAME, _MAX_STORE_KEY_BYTES)
+        key = bytes.fromhex(key_doc["key"])
+        if len(key) < 32 or not hmac.compare_digest(str(key_doc["cert"]), _key_cert(key)):
+            raise GrantStoreUnreadable("the store key is not certified")
+        raw = _read_bounded_json(path, _MAX_STORE_BYTES)
+        if not isinstance(raw, dict) or not _rows_verify(key, raw):
+            raise GrantStoreUnreadable("the store rows do not verify")
+        rows = _parse_rows(raw)
+    except OSError:
+        raise  # could not be read this instant: the snapshot records an omission
+    except Exception as exc:
+        logger.warning("agent-tag-policy store not carried: it does not verify")
+        if isinstance(exc, GrantStoreUnreadable):
+            raise
+        raise GrantStoreUnreadable("the store does not verify") from exc
+    carried = {
+        tag_id: {"policy": policy}
+        for tag_id, (policy, _status) in rows.items()
+        if policy in _CARRIED_POLICIES
+        and is_grantable_tag_id(tag_id)
+        and tag_id not in DEFAULT_TAG_IDS
+    }
+    return carried
+
+
+def parse_carried_grants(raw: Any) -> dict[str, str]:
+    """Validate a bundle's carried-grants document into ``{tag_id: policy}``.
+
+    Raises :class:`GrantStoreUnreadable` for anything else.
+    """
+    if not isinstance(raw, dict) or raw.get("version") != _SCHEMA_VERSION:
+        raise GrantStoreUnreadable("unrecognized carried-grants schema")
+    return _carried_entries(raw.get("grants"))
+
+
+def _write_pending(entries: dict[str, str]) -> None:
+    path = _pending_path()
+    if not entries:
+        path.unlink(missing_ok=True)
+        return
+    _store_dir()
+    rows = {t: {"policy": p} for t, p in sorted(entries.items())}
+    document = {"version": _SCHEMA_VERSION, "grants": rows, "mac": _pending_mac(rows)}
+    atomic_write(
+        path, json.dumps(document, indent=2, sort_keys=True) + "\n", restrict_to_owner=True
+    )
+
+
+def _read_pending_or_raise() -> dict[str, str]:
+    """The verified pending list, ``{tag_id: policy}``; ``{}`` when absent or it does not verify.
+
+    Raises when the list could not be READ (an I/O error, no secret to check
+    it with): that says nothing about its contents, so a writer removing an
+    entry must not take it as "nothing pending".
+    """
+    path = _pending_path()
+    # Not Path.exists(): from Python 3.14 it reads a failed probe (EIO) as absent.
+    if platform_compat.stat_unless_absent(path) is None:
+        return {}
+    try:
+        raw = _read_bounded_json(path, _MAX_STORE_BYTES)
+        if not isinstance(raw, dict) or raw.get("version") != _SCHEMA_VERSION:
+            raise GrantStoreUnreadable("unrecognized pending-grants schema")
+        mac, rows = raw.get("mac"), raw.get("grants")
+        if not isinstance(mac, str) or not isinstance(rows, dict):
+            raise GrantStoreUnreadable("pending grants carry no MAC")
+        if not hmac.compare_digest(mac, _pending_mac(rows)):
+            raise GrantStoreUnreadable("pending grants MAC invalid")
+        return _carried_entries(rows)
+    except (ValueError, TypeError, RecursionError, GrantStoreUnreadable):
+        # TypeError: ``compare_digest`` refuses a non-ASCII MAC; RecursionError:
+        # a document nested past the JSON parser's depth. Both are a list that
+        # does not verify, not one that could not be read.
+        logger.warning("pending tag grants refused: the list does not verify")
+        return {}
+
+
+def read_pending_grants() -> dict[str, str]:
+    """The verified pending list, ``{tag_id: policy}``; ``{}`` when absent or refused.
+
+    A document that does not verify is refused WHOLE and logged: nothing from
+    it is shown to the owner or confirmable.
+    """
+    try:
+        return _read_pending_or_raise()
+    except Exception:
+        logger.warning("pending tag grants refused: the list could not be read")
+        return {}
+
+
+def vocabulary_tag_ids() -> set[str]:
+    """The tag ids in the data home's ``tags.json``, read bounded.
+
+    A restore keeps a carried grant only for an id this returns. That narrows
+    what the owner is offered; it is not authority, since agents can write this
+    file: only the owner's confirm signs a grant. The file is read the way the
+    tag store loads it: one leading UTF-8 byte-order mark is accepted, and a row
+    that is not an object with a non-empty string ``id`` is skipped, as the
+    store keeps such a row on disk without making it a tag. Raises ``OSError``
+    or ``ValueError`` for a file that is missing, unparsable or not a list, so
+    the caller records nothing rather than guessing.
+    """
+    try:
+        rows = loads_user_json(_read_bounded_text(config_dir() / "tags.json", _MAX_STORE_BYTES))
+    except RecursionError as exc:
+        raise ValueError(str(exc)) from exc
+    if not isinstance(rows, list):
+        raise ValueError("not a list")
+    return {
+        row["id"]
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("id"), str) and bool(row["id"])
+    }
+
+
+def add_pending_grants(carried: dict[str, str], *, keep: set[str] | None = None) -> int:
+    """Add a restore's carried grants to the pending list; returns how many it holds.
+
+    The restore's only write in this leaf. Entries already pending stay unless
+    the bundle names the same tag, which then takes the bundle's, or *keep* is
+    given and does not name it (the tag is gone). An existing list that
+    does not verify is replaced: it confirms nothing either way. One that could
+    not be READ raises instead, so the entries in it are not lost.
+    """
+    entries = _read_pending_or_raise()
+    if keep is not None:
+        entries = {tag_id: row for tag_id, row in entries.items() if tag_id in keep}
+    entries.update(carried)
+    if len(entries) > _MAX_GRANT_ROWS:
+        raise GrantStoreUnreadable(f"more than {_MAX_GRANT_ROWS} pending grants")
+    _write_pending(entries)
+    return len(entries)
+
+
+def drop_pending_grant(tag_id: str) -> str | None:
+    """Remove *tag_id* from the pending list (the owner confirmed, declined or deleted it).
+
+    Returns the policy it removed, or ``None`` when there was none, from the same
+    read the removal used, so a caller that may need to put it back holds exactly
+    what left the list. Raises when the list could not be read or rewritten, so a
+    caller never reports the entry gone while it is still there.
+    """
+    entries = _read_pending_or_raise()
+    dropped = entries.pop(tag_id, None)
+    if dropped is not None:
+        _write_pending(entries)
+    return dropped

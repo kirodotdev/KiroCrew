@@ -16,7 +16,9 @@ clock steps one second per call so two runs never share a bundle name.
 from __future__ import annotations
 
 import itertools
+import json
 import tarfile
+import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
@@ -71,13 +73,24 @@ def _bundles(out: Path) -> list[Path]:
 
 
 def _data_members(bundle: Path) -> list[str]:
-    """Regular-file members other than the bundle's own root manifest."""
+    """Regular-file members other than the root manifest and an empty grants document.
+
+    ``tag-grants-carried.json`` is written even when it carries nothing; read here with
+    plain ``json``, it counts only when its ``grants`` is not exactly ``{}``.
+    """
+    names = []
     with tarfile.open(bundle) as tf:
-        return [
-            m.name
-            for m in tf
-            if m.isfile() and PurePosixPath(m.name).parts[1:] not in ((), ("MANIFEST.json",))
-        ]
+        for m in tf:
+            rel = PurePosixPath(m.name).parts[1:]
+            if not m.isfile() or rel in ((), ("MANIFEST.json",)):
+                continue
+            if rel == ("tag-grants-carried.json",):
+                handle = tf.extractfile(m)
+                assert handle is not None
+                if json.loads(handle.read()).get("grants") == {}:
+                    continue
+            names.append(m.name)
+    return names
 
 
 def _older_bundle(home: Path, out: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -185,3 +198,36 @@ def test_an_empty_sandboxed_run_keeps_its_omission_exit_and_prunes_nothing(
     assert "Pruned" not in printed and _NO_DATA in printed
     # Both causes are named: the omission, and a data home that may be the wrong one.
     assert "was left out" in printed and "set KIROCREW_HOME" in printed, printed
+
+
+def test_an_unreadable_carried_document_prunes_nothing(real_home, out, tmp_path, monkeypatch):
+    """Doubt about this run's own grants document keeps the older bundles."""
+    from kiro_crew import snapshot_build
+
+    real = _older_bundle(real_home, out, monkeypatch)
+
+    def _write_garbage(mc, stage, record_skip):
+        (stage / snap._CARRIED_DOCUMENT_COMPONENTS["tag-grants"]).write_text("not json")
+
+    monkeypatch.setattr(snapshot_build, "stage_carried_grants", _write_garbage)
+
+    assert _run(tmp_path / "wrong-home", out, monkeypatch, "--keep", "1") == 0
+
+    assert real.is_file()
+    assert len(_bundles(out)) == 2
+
+
+def test_a_corrupt_read_back_prunes_nothing(real_home, out, monkeypatch, capsys):
+    real = _older_bundle(real_home, out, monkeypatch)
+    capsys.readouterr()
+
+    def _corrupt(archive):
+        raise zlib.error("invalid stored block lengths")
+
+    monkeypatch.setattr(snap, "_bundle_carries_data", _corrupt)
+
+    assert _run(real_home, out, monkeypatch, "--keep", "1") == 1
+
+    printed = capsys.readouterr().out
+    assert real.is_file()
+    assert "could not be read back" in printed and "nothing was pruned" in printed

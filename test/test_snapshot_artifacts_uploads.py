@@ -507,11 +507,15 @@ class TestAnEmptyLibraryDoesNotVetoTheWholeRestore:
         assert witness.read_text() == "the live copy", f"{comp} cleared live state"
 
     def test_every_component_is_reachable_by_a_restore_path(self):
-        """The two tuples are how restore finds a component at all.
+        """The two tuples and the carried-document map are how restore finds a component.
 
-        One in `COMPONENTS` and in neither tuple would be staged and declared, then
+        One in `COMPONENTS` and in none of them would be staged and declared, then
         silently dropped by every restore."""
-        routed = set(snap._CORE_FILE_COMPONENTS) | set(snap._WHOLE_TREE_COMPONENTS)
+        routed = (
+            set(snap._CORE_FILE_COMPONENTS)
+            | set(snap._WHOLE_TREE_COMPONENTS)
+            | set(snap._CARRIED_DOCUMENT_COMPONENTS)
+        )
         assert routed == set(snap.COMPONENTS), (
             "every component must be restored by one of the two paths; unrouted: "
             f"{sorted(set(snap.COMPONENTS) - routed)}"

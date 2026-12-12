@@ -153,7 +153,8 @@ export function createChatOrganizationEndpoints({ post, del, patch, j, jfetch: f
     // Tags
     chatTags: () => fetch('/api/chat/tags', { headers: { ..._sk } }).then(j),
     createChatTag: (name: string, color?: string, status?: boolean) => post('/api/chat/tags', { name, color: color || '', status: !!status }).then(j),
-    adoptChatTag: (id: string, status: boolean) => post('/api/chat/tags/' + encodeURIComponent(id) + '/adopt', { status }).then(j),
+    /** A carried decision names the restored policy shown; omitting it keeps plain adoption idempotent. */
+    adoptChatTag: (id: string, status: boolean, carried?: { confirm_carried: 'add-only' | 'add-remove' } | { decline_carried: 'add-only' | 'add-remove' }) => post('/api/chat/tags/' + encodeURIComponent(id) + '/adopt', { status, ...carried }).then(j),
     updateChatTag: (id: string, body: { name?: string; color?: string; order?: number; status?: boolean; agent?: AgentTagPolicy }) => patch('/api/chat/tags/' + encodeURIComponent(id), body).then(j),
     deleteChatTag: (id: string) => del('/api/chat/tags/' + encodeURIComponent(id)).then(j),
     setSlotTags: (slot: string, tags: string[], baseTagsRevision?: string) => fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/tags', { method: 'PUT', headers: { 'Content-Type': 'application/json', ..._sk }, body: JSON.stringify(baseTagsRevision ? { tags, base_tags_revision: baseTagsRevision } : { tags }) }).then(j),
