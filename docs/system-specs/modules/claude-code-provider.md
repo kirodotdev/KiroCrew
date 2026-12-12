@@ -1445,7 +1445,9 @@ the refusal is `ClaudeHeldProjectSettingsUnroutable` (`agent_sdk.held_project_re
 its text names both ways out, turning the files on or upgrading the adapter, and a
 dashboard chat answers it with the folder's Turn on row
 (`claude_project_settings_notice.offer_settings_for_refused_start`), after which the next
-message starts the session as before.
+message starts the session as before. When the folder's row offers no Turn on (it cannot
+show a file, or lists too many rows), the refusal names
+`kirocrew project-settings allow <folder>` instead of pointing at the row.
 `_claude_project_memory_loaded` is true only while the `project` source loads; a
 shared-runtime chat's provider reads it from that session's harness state
 (`project_memory_source`), so its `CLAUDE.md` is carried once either way.

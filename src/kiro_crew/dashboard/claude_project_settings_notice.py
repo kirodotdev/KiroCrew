@@ -132,19 +132,24 @@ async def offer_settings_for_refused_start(
 
     Only a ``ClaudeHeldProjectSettingsUnroutable`` gets it: an adapter too old to
     leave those files out refused the start, and turning them on lets the chat start
-    as before. Returns that refusal worded for the chat when a row is shown, else
-    ``None`` and the caller keeps *exc*.
+    as before. Returns that refusal worded for the chat: pointing at the row when one
+    with a Turn on is shown, else naming ``kirocrew project-settings allow`` (a row
+    that cannot show a file, or lists too many, offers no Turn on). ``None`` for any
+    other refusal, and the caller keeps *exc*.
     """
     from kiro_crew.agent_sdk.held_project_refusal import ClaudeHeldProjectSettingsUnroutable
 
     if not isinstance(exc, ClaudeHeldProjectSettingsUnroutable) or not exc.folder:
         return None
     shown = await _surface_for_folder(state, slot, exc.folder, again=True)
-    return exc.with_prompt_shown() if shown else None
+    return exc.with_prompt_shown() if shown else exc.with_allow_command()
 
 
 async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bool = False) -> int:
-    """The rows for *work_dir*'s held files; returns how many folders have one in the chat.
+    """The rows for *work_dir*'s held files; returns how many of them offer a Turn on.
+
+    A row that cannot show a file, or lists too many rows, is still shown but offers no
+    Turn on, so it is not counted.
 
     *again* shows a row this chat already showed once more, for a refused start whose
     text points at it.
@@ -204,7 +209,6 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bo
             append_and_surface(
                 state, slot, "notice", _redact_display_text(text + more), "msg msg-info"
             )
-            shown += 1
             continue
         append_and_surface(
             state,

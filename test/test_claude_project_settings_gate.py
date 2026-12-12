@@ -436,6 +436,33 @@ def test_an_old_adapter_on_an_unapproved_folder_offers_the_turn_on_row(
     assert "settingSources" not in client._claude_session_meta()["claudeCode"]["options"]
 
 
+def test_a_refused_start_whose_row_offers_no_turn_on_names_the_allow_command(
+    tmp_path, monkeypatch, old_adapter
+):
+    # A row that lists too many rows offers no Turn on, so the refusal must not point
+    # at "the row above": it names the host command instead.
+    import kiro_crew.dashboard.chat_runner  # noqa: F401 - binds the chat-turn names
+    from kiro_crew.agent_sdk.held_project_refusal import ClaudeHeldProjectSettingsUnroutable
+    from kiro_crew.dashboard import claude_project_settings_notice as notice
+    from kiro_crew.dashboard import state as dashboard_state
+    from kiro_crew.dashboard.chat_runner import _PROJECT_HOOK_ROWS
+
+    entries = [{"type": "command", "command": f"echo {i}"} for i in range(_PROJECT_HOOK_ROWS + 2)]
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", {"hooks": {"SessionStart": [{"hooks": entries}]}})
+    with pytest.raises(ClaudeHeldProjectSettingsUnroutable) as refused:
+        _start_on_old_adapter(repo, monkeypatch)
+    rows: list[tuple] = []
+    monkeypatch.setattr(dashboard_state, "append_and_surface", lambda *a, **k: rows.append((a, k)))
+
+    worded = asyncio.run(notice.offer_settings_for_refused_start(None, object(), refused.value))
+
+    assert rows and not (rows[0][1].get("meta") or {}).get("project_hooks")
+    assert "row above" not in str(worded)
+    assert f"kirocrew project-settings allow {refused.value.folder}" in str(worded)
+    assert "npm i -g" in str(worded)
+
+
 def test_another_refusal_gets_no_turn_on_row():
     from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
     from kiro_crew.dashboard import claude_project_settings_notice as notice
@@ -1083,7 +1110,7 @@ def test_a_row_list_too_long_to_show_offers_no_turn_on(tmp_path, monkeypatch):
 
     shown = asyncio.run(notice._surface_for_folder(None, object(), str(repo)))
 
-    assert shown == 1
+    assert shown == 0  # shown, but it offers no Turn on
     args, kwargs = rows[0]
     assert "meta" not in kwargs or not (kwargs.get("meta") or {}).get("project_hooks")
     assert "6 more" in args[3]

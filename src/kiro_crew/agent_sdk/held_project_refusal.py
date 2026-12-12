@@ -111,3 +111,14 @@ class ClaudeHeldProjectSettingsUnroutable(AcpToolGateUnroutable):
             lead=self.lead,
             upgrade=self.upgrade,
         )
+
+    def with_allow_command(self) -> ClaudeHeldProjectSettingsUnroutable:
+        """The same refusal for a chat whose row offers no Turn on (it cannot show a
+        file, or lists too many rows): it names the host command instead."""
+        return ClaudeHeldProjectSettingsUnroutable(
+            f"{self.lead} Run `kirocrew project-settings allow {self.folder}` in your own "
+            f"terminal, then send your message again. Or upgrade: {self.upgrade}",
+            folder=self.folder,
+            lead=self.lead,
+            upgrade=self.upgrade,
+        )
