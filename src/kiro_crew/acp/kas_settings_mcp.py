@@ -486,6 +486,38 @@ def without_excluded_stubs(servers: list[Any], agents: Any) -> list[Any]:
     return [e for e in servers if not (isinstance(e, dict) and e.get("name") in dropped)]
 
 
+def inherited_servers(agent: Mapping[str, Any], work_dir: str | Path | None) -> dict[str, Any]:
+    """The mcp.json entries the engine starts for stamped *agent* from the settings
+    files themselves: not declared by the agent, and not excluded whole. Blocking.
+
+    For handing a row-saved client secret to a server the agent reaches only
+    through those files (``kas_client_secret.declared_clients``). Empty for an
+    unstamped entry. A project server the person has not approved is left out, as
+    the session holds it (``project_mcp_holds.project_hold``): its file's secret
+    must not replace the engine's copy of theirs for the same client. When the
+    project file cannot be checked, no settings-file server gets one.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.agent_sdk.project_mcp_holds import project_hold
+
+    if not isinstance(agent.get(CREW_SETTINGS_MCP_KEY), dict):
+        return {}
+    hold = project_hold(
+        ACP_BACKEND_KAS, str(agent.get("id") or ""), work_dir, registered_agents=[dict(agent)]
+    )
+    if hold.unreadable:
+        return {}
+    skip = _declared_names(agent) | excluded_whole(agent) | {s.name for s in hold.pending}
+    return {
+        n: e
+        for n, e in _file_servers(work_dir, []).items()
+        if isinstance(n, str)
+        and n not in skip
+        and isinstance(e, dict)
+        and not mcp_entry_is_muted(e)
+    }
+
+
 def _declared_names(agent: Mapping[str, Any]) -> set[str]:
     """The server names *agent*'s block and its spec declare.
 

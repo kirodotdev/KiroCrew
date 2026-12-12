@@ -1065,7 +1065,76 @@ is stdio.
   engine whose version takes them (`kas_engine_features.version_features`), which
   the row cannot see either; a chat whose server then waits for a client secret
   or the organization sign-in says so in its own row
-  (`mcp_client_secret_needed`, `mcp_organization_sign_in_needed`).
+  (`mcp_client_secret_needed`, `mcp_organization_sign_in_needed`). The client
+  secret row hedges, as the engine's own message does: the authorization server
+  refused the OAuth client, which needs a secret only if it is a confidential
+  one (a public PKCE client may just not be allowed the flow). Only a server
+  the session sent with `oauth.mode` `client-credentials` (the session MCP
+  report's `client_credentials`, read off the sent agent entry by
+  `kas_client_secret.client_credentials_names`, so drawing the row reads no
+  file) gets the plain "needs a client secret" copy
+  (`mcp_client_credentials_secret_needed_*`). The client
+  secret row links to the server's MCP Servers row
+  (`/capabilities?tab=mcp-servers&server=<name>`), which opens its client secret
+  field.
+
+  A remote server whose `oauth` block names a `clientId` carries `clientSecret`
+  on its `/api/mcp/servers` row: `config` when its own block names one (that
+  copy wins), `vault` when the owner saved one from the row, else `none`
+  (drawn as optional, for a confidential client, except on a
+  `client-credentials` server, which also carries `clientSecretRequired: true`
+  and draws it as not set); but
+  `unavailable`, with `clientSecretUnavailable` `storage_off`, while
+  `agent.kas_persist_mcp_sign_in` reads off (`mcp_grant_kas.persistence_enabled`,
+  the rule that withholds `secretStorage` from the engine), since then no session
+  takes a saved secret: the vault is not read for the row, the row offers no
+  field and the save route answers 409 `client_secret_unavailable` (a removal is
+  always allowed). The field does not depend on `agent.acp_backend`: a Bot's
+  Kiro Agent session reads the secret whatever ordinary chats run on. The
+  row's masked field posts `{name, target, secret}` to the owner-only
+  `POST /api/mcp/client-secret` (and `{name, target}` to
+  `/api/mcp/client-secret/clear`); the gateway looks the server up by name and
+  takes its url, client id and `oauth.issuer` from config, so a request cannot
+  name another client, and `target` (the row's `clientSecretTarget`, a digest of
+  the three) must still match them, so a row drawn before the config changed is
+  refused with 409 `target_changed`. `mcp_client_secret_store` keeps the secret
+  in the KAS MCP sign-in vault under
+  `crew.mcp.client-secret.<sha256(url, clientId, issuer)>` (the url as written: a path or query may be case-sensitive), outside the
+  engine's `kiro.mcp.*` namespace, so a secret saved for one issuer is never
+  sent for another. A removal also deletes the engine's own copy for that
+  client first, whatever it holds (an older secret the row replaced must not
+  outlive it; a config secret is sent again by the next session), so a removal
+  cut short still shows a saved secret to remove; it also leaves `crew.mcp.client-secret-removed.<digest>.<sha256 of the value>`, one marker per removed value that names only a hash (a replacement marks the value it replaces the same way; a value still saved for another configured target that shares the engine's copy (another issuer, as a multi-tenant client has, or a url that differs only in case or surrounding whitespace, both matched by `target_digest`) is neither marked nor taken back from the engine, and only that row's copy goes), and the engine's secret storage (`kas_secret_storage`) refuses to save that value again and, after each such write, deletes its own revision when the marker has appeared meanwhile; the removal writes the marker before it deletes anything, so a hand-off still in flight (a slow or timed-out `setClientSecret`) cannot restore it; saving that value again on the row lifts its marker in the same vault write that saves it (the marker's value goes from `1` to `0`, and `kas_secret_storage` refuses only a `1`), so a failed save leaves it fenced, and a server config that names it lifts it too; "already sent to this engine" also needs the engine's copy to still be that same value; a replacement does not need to, since the next session sends
+  the new one over it. A server an agent declares itself has no row and takes
+  its secret in that agent's own `oauth.clientSecret`; the notice leaves that
+  out to stay within the UI copy cap (`uiCopyLength.test.ts`), and the guide
+  says it. The row's field keeps "New sessions on Kiro Agent use it" visible and
+  puts where the secret is kept in an `InfoTip`.
+  Neither route echoes the secret, and nothing logs or returns it. At session
+  start, on an engine that announces `mcpOAuthClientSecret`,
+  `kas_client_secret.declared_clients` reads the saved secret for each declared
+  confidential client with no config secret, and for each settings-file server the
+  agent starts without declaring it (`kas_settings_mcp.inherited_servers`; never a
+  project server the person has not approved, which the session holds), under
+  exactly the issuer its entry sends or, for an engine too old to be sent one, the
+  issuer of its own MCP Servers row (`row_issuer`, matched by name, url and client
+  id; never another entry's), and delivers it through
+  `setClientSecret` like a config one, with the issuer the secret is bound to (the
+  entry's, or the row's it was read under) as `authorizationServer`, so the engine
+  stores it for no other authorization server. A secret the agent's own entry names
+  in `oauth.clientSecret` goes as before, without `authorizationServer`. A settings-file server is named to the
+  engine by the url and client id Crew read, not by its name: the engine reads that
+  file itself after Crew did, so an edit in between could point the name at another
+  server, and a server with another client then never uses the secret; a failed vault read logs its error class
+  and sends nothing. `deliver_prereg_clients` sends saved secrets one at a time
+  per engine process (`runtime._mcp_prereg_lock`), each with the vault's value
+  at that moment rather than the one the session read, so a removed secret is
+  not sent and a replaced one is sent as its newest value. If it changes during
+  the send, the engine's fresh copy is deleted while it still holds the value
+  sent, and the next session sends the current one. Its "already sent to this
+  engine" skip holds for any secret, saved or from config, only while the engine's
+  copy is still in the vault and still that secret, so one removed and saved again is sent again. A chat already running picks a new secret up in its next
+  session.
 
   The middle row is what gives the guided sign-in an ending: without it a user who
   followed the instruction landed back on the same badge they started from. It is

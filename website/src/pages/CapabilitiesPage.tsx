@@ -16,6 +16,7 @@ import { SkillsTab, PromptsTab, SteeringTab } from './overview'
 import WorkflowLibraryTab from './overview/WorkflowLibraryTab'
 import KiroPowersTab from './overview/KiroPowersTab'
 import { useMcpShareRefusedCount } from './overview/mcpShareRefusedQuery'
+import { CLIENT_SECRET_SERVER_PARAM } from './overview/mcpClientSecretLink'
 import { ContentSkeleton } from '../components/ui'
 
 // The custom-agent editor is a drill-in most sessions never open; its chunk is
@@ -89,7 +90,7 @@ export default function CapabilitiesPage() {
       { key: 'skills', label: t('pages.capabilitiesPage.skills_label'), icon: <BookOpen size={16} />, description: t('pages.capabilitiesPage.skills_description'), group: groupAgent, badge: { count: pendingSkillCount, label: t('pages.capabilitiesPage.skills_awaiting_review', { count: pendingSkillCount }) } },
       // MCP Servers sits beside Skills: both are what the agent can use.
       // `view` (Sharing) is a drill-in, so a rail pick opens the Servers view.
-      { key: 'mcp-servers', label: t('nav.mcp_servers'), icon: <Server size={16} />, description: t('pages.capabilitiesPage.mcp_servers_description'), group: groupAgent, drillInParams: ['view'], badge: { count: mcpWaitingCount, label: t('pages.capabilitiesPage.mcp_servers_waiting', { count: mcpWaitingCount }) } },
+      { key: 'mcp-servers', label: t('nav.mcp_servers'), icon: <Server size={16} />, description: t('pages.capabilitiesPage.mcp_servers_description'), group: groupAgent, drillInParams: ['view', CLIENT_SECRET_SERVER_PARAM], badge: { count: mcpWaitingCount, label: t('pages.capabilitiesPage.mcp_servers_waiting', { count: mcpWaitingCount }) } },
       // Powers and Agent Plugins installed for Kiro, listed read-only: none is
       // loaded yet, and each row says why (agent-plugins spec §6).
       { key: 'powers', label: t('pages.capabilitiesPage.powers_label'), icon: <Puzzle size={16} />, description: t('pages.capabilitiesPage.powers_description'), group: groupAgent },
