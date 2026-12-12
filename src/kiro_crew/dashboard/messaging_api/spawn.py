@@ -318,16 +318,23 @@ def _qualified_model_refusal(
     """Refuse a ``provider/model`` id that the backend this request names cannot take.
 
     Bare and bracketed names, and a request that names no backend, keep the shape
-    check alone. Only a backend that resolves its model from an advertised list takes
-    such ids; once it has advertised one, the id must be on it, read as the models
-    picker reads it. An empty list is trusted.
+    check alone. A backend takes such ids when the models picker lists its models:
+    one that resolves its model from an advertised list, or one that takes its model
+    at launch (Strands, whose every model but ``auto`` is ``<provider>/<model>``).
+    Once it has advertised a list, the id must be on it, read as the models picker
+    reads it. An empty list is trusted.
     """
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MODEL_AT_LAUNCH
     from kiro_crew.agent_sdk.capabilities import capabilities_for
     from kiro_crew.dashboard.handlers.agents import _advertised_backend_models
 
     if backend is None or "/" not in model:
         return None
-    if not capabilities_for(backend).resolves_model_from_advertised_list:
+    # The same two checks ``GET /api/models`` lists a backend's models by.
+    if not (
+        capabilities_for(backend).resolves_model_from_advertised_list
+        or backend in ACP_BACKENDS_MODEL_AT_LAUNCH
+    ):
         return web.json_response(
             {
                 "error": f"backend {raw_backend!r} does not take provider-qualified model ids",

@@ -52,9 +52,13 @@ pin passes the re-check a light spawn runs on it.
 
 `POST /api/spawn` also checks a qualified id against the backend the request
 names (each `spawn_run` batch entry is its own request). A backend that does not
-resolve its model from an advertised list refuses it, and once the named backend
-has advertised a list, read the way `GET /api/models` reads it (the newest live
-session, else the namespace cache), an id missing from it is refused too. Both
+resolve its model from an advertised list refuses it, unless it takes its model
+at launch (Strands, whose qualified ids are `<provider>/<model>`): such a
+backend takes it, as `GET /api/models` lists it, and the list check below
+applies to it too.
+Once the named backend has advertised a list, read the way `GET /api/models`
+reads it (the newest live session, else the namespace cache), an id missing
+from it is refused too. Both
 refusals answer HTTP 400 with the `model_unavailable` code the chat model switch
 already uses; an empty list cannot be checked and is trusted.
 Bare and bracketed names get no membership gate. A request that names no backend
