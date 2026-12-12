@@ -643,7 +643,8 @@ users install). The job repeats the same assembly
 `packaging/build-desktop.sh`'s `build_backend_windows` performs -- PBS runtime,
 `pip install`, the relocatable `bin/kirocrew.cmd` shim, a self-containment check
 under `PYTHONNOUSERSITE=1`, then `packaging/precompile_windows.py` for the
-measured gateway import closure -- minus the voice extras, which add a
+measured gateway import closure and the `kiro_crew` package whole, and the path
+budget check with `--prune-caches` -- minus the voice extras, which add a
 pywhispercpp and numpy download for a code path a gateway boot never reaches.
 
 `KIROCREW_KIRO_BIN` points at a `.cmd` shim running

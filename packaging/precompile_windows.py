@@ -15,6 +15,10 @@ end user's first launch does no cache-population pass.  Hash-based pycs remain
 valid when archive extraction changes mtimes, and relative ``co_filename``
 values avoid leaking a CI runner path into tracebacks.
 
+A trace of an import misses what runs later, so ``--package`` also compiles a
+package directory whole. The Windows build passes the ``kiro_crew`` package:
+the gateway imports most of its own modules lazily, after the traced import.
+
 The Windows caches are ``UNCHECKED_HASH``, and the distinction from
 ``CHECKED_HASH`` is worth stating because it is the difference between a fast
 launch and a slow one.  What this tree needs from a hash-based pyc is *mtime
@@ -143,6 +147,52 @@ def precompile_import_closure(
     return len(sources), total_bytes
 
 
+def precompile_packages(
+    root: Path,
+    packages: list[Path],
+    invalidation_mode: py_compile.PycInvalidationMode = (
+        py_compile.PycInvalidationMode.UNCHECKED_HASH
+    ),
+) -> tuple[int, int, list[str]]:
+    """Compile every ``.py`` below each of ``packages``, whether or not an import traced it.
+
+    A trace of an import misses what a process imports later: a measured Windows
+    gateway boot of 0.16.0-rc.1 imported 2,000 ``kiro_crew`` modules the shipped
+    closure had no cache for, and a per-machine install cannot write one, so every
+    boot compiled them again. Same relocatable ``co_filename`` and mode as the
+    closure. A file that does not compile (a template or sample that is not
+    importable on this interpreter) is named in the result and skipped, as
+    ``compileall`` would; it has no cache, exactly as before.
+    """
+
+    root = root.resolve(strict=True)
+    count = total_bytes = 0
+    failed: list[str] = []
+    for package in packages:
+        package = package.resolve(strict=True)
+        package.relative_to(root)  # ValueError: a package outside the tree being shipped
+        for source in sorted(package.rglob("*.py")):
+            if "__pycache__" in source.relative_to(package).parts or not source.is_file():
+                continue
+            relative_name = source.relative_to(root).as_posix()
+            cache = Path(importlib.util.cache_from_source(str(source)))
+            try:
+                py_compile.compile(
+                    str(source),
+                    cfile=str(cache),
+                    dfile=relative_name,
+                    doraise=True,
+                    optimize=sys.flags.optimize,
+                    invalidation_mode=invalidation_mode,
+                )
+            except py_compile.PyCompileError:
+                failed.append(relative_name)
+                continue
+            count += 1
+            total_bytes += cache.stat().st_size
+    return count, total_bytes, failed
+
+
 def _cache_problem(source: Path, invalidation_mode: py_compile.PycInvalidationMode) -> str | None:
     cache = Path(importlib.util.cache_from_source(str(source)))
     try:
@@ -200,6 +250,15 @@ def main(argv: list[str] | None = None) -> int:
         default="unchecked-hash",
     )
     parser.add_argument(
+        "--package",
+        action="append",
+        type=Path,
+        default=[],
+        dest="packages",
+        metavar="DIR",
+        help="also compile every .py below DIR, a package directory under --root",
+    )
+    parser.add_argument(
         "--verify",
         action="store_true",
         help="check the closure's caches instead of writing them",
@@ -225,6 +284,11 @@ def main(argv: list[str] | None = None) -> int:
 
     count, total_bytes = precompile_import_closure(args.root, args.modules, mode)
     print(f"precompiled {count} startup modules ({total_bytes / 1024 / 1024:.1f} MiB)")
+    if args.packages:
+        count, total_bytes, failed = precompile_packages(args.root, args.packages, mode)
+        print(f"precompiled {count} package modules ({total_bytes / 1024 / 1024:.1f} MiB)")
+        for name in failed:
+            print(f"  not compilable, left without a cache: {name}")
     if args.ban_bytecode_writes is not None:
         print(f"bytecode writes barred by {install_bytecode_write_ban(args.ban_bytecode_writes)}")
     return 0

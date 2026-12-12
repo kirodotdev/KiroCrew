@@ -861,10 +861,14 @@ build_backend_windows() {
   # install compiles its own caches (sdk_extras.py). The MCP stub is a second
   # root: the gateway closure never imports its modules, and on a per-machine
   # install the user cannot write a cache, so each stub start would compile them.
+  # The kiro_crew package is compiled whole as well, as on macOS: the trace sees
+  # only the import, and a gateway boot imports about 2,000 more of its modules
+  # later, which a per-machine install otherwise compiles on every start.
   log "Precompiling Windows gateway startup modules ($(basename "$out"))…"
   env PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONPATH= \
     "$out/python.exe" -s "$ROOT/packaging/precompile_windows.py" \
-    --root "$out" --module kiro_crew.cli_server --module kiro_crew.mcp_gateway.stub
+    --root "$out" --module kiro_crew.cli_server --module kiro_crew.mcp_gateway.stub \
+    --package "$sp/kiro_crew"
 
   # An update moves every installed file into %TEMP% first, and a file whose
   # moved path passes MAX_PATH abandons the update (the script states the

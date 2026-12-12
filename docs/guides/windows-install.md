@@ -182,6 +182,9 @@ Current status:
   that import closure beside its sources. It also traces the MCP stub
   (`kiro_crew.mcp_gateway.stub`), whose modules the gateway never imports, so a
   stub start on a per-machine install the user cannot write to compiles nothing.
+  The `kiro_crew` package is compiled whole as well, because a gateway boot
+  imports most of its own modules lazily, after the traced import; without their
+  caches a per-machine install compiled about 2,000 modules on every start.
   Windows consumes those caches directly,
   avoiding the thousand-file cache-population burst that otherwise overlaps
   Defender's post-install scanning. Linux redirects bytecode out of its
