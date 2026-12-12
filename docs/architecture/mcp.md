@@ -4270,6 +4270,43 @@ answers `tools/list` from):
   inbound scrub and the channel-agent hold of `POST /rotation/arm`. See
   [app-kit-platform § 30.1](../system-specs/modules/app-kit-platform.md#301-an-apps-agent-tools-are-declared-in-its-manifest-and-served-by-the-app)
 
+### A server for MCP clients outside Kiro Crew
+
+`kirocrew mcp serve` (`mcp_serve.py`, server name `kirocrew`) is the one server
+here that no Kiro Crew session mounts: an MCP client outside Kiro Crew, such as
+Kiro CLI or Claude Code, starts it from its own MCP config, and its tools reach the
+person's Bots. `list_bots`, `ask_bot` and `get_reply` are calls to the gateway's
+Crew API as the machine owner (`GET /v1/crew/bots`, `POST /v1/responses` with the
+Bot's name as `model`, `GET /v1/responses/{response_id}`), with the session bearer
+`kirocrew token --bearer` prints, over the same peer-verified connection
+(`cli_server_peer._owner_verified_secret_urlopen`). It adds no route, credential
+kind or listener, so it can do only what that bearer already does from the
+client's process. A tool approval the turn raises is answered in the dashboard,
+and no tool here answers one; when a call's wait runs out, the answer names the
+turn's pending approvals (`GET /v1/crew/approvals`) so the client can tell the
+person.
+
+It runs through `run_mcp_stdio_loop`, and `ask_bot` and `get_reply` return a
+`DeferredTool`, so a client can ask two Bots at once. An `ask_bot` call sends
+its turn at its first step, which the loop runs only once it has parked the
+call, so a call the loop turns away has sent nothing and its retry refusal
+holds; its `cancel()` hook stops a turn the gateway has not started yet. The
+process holds a turn only while its stream is open, and `get_reply` reads an
+ended one from `GET /v1/responses/{response_id}`. Each answer puts the turn's
+ids before the reply, because a response over `MAX_RESPONSE_LEN` is cut at the
+tail. Only an error this server reports starts with `Error:`, the prefix
+`error_prefix_is_error` reads as `isError`, so a Bot's reply that starts with that
+word is still an answer.
+The process holds the stream of each turn it starts, because
+`POST /v1/responses` stops a turn whose caller has left. The stream sends nothing while a Bot makes tool calls without
+reply text, so its read deadline is longer than any turn may run
+(`CHAT_TURN_TIMEOUT_MAX`). The statelessness rule below is about a process many sessions
+share; this one serves the one client on its stdio, so the streams it holds are
+that client's. A process a Kiro Crew gateway started (`KIROCREW_SPAWNED`) lists
+no tools: the Kiro global `~/.kiro/settings/mcp.json`, where a Kiro CLI user adds
+this server, is merged into Kiro Crew's own agent too, and a Bot there must not
+run turns as the owner through it.
+
 ### Server instructions travel with the server
 
 A Kiro Crew server can describe its own tools in its MCP `instructions`, the

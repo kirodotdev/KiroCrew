@@ -77,6 +77,7 @@ Signs in and runs without kiro-cli: `kas` installs Kiro Crew's own engine bundle
 | `kirocrew trace show KEY` | Print one traced turn as a waterfall of its model calls, tool calls and sub-agents, read from the local span files (written while `telemetry.traces_enabled` is on); `KEY` is a turn id, session key or id, ACP session id or trace id |
 | `kirocrew gateway-pid` | Print the PID holding this home's gateway lock (JSON) |
 | `kirocrew mcp reload SERVER` | Reload one MCP server's running processes without a restart: idle ones stop now, busy ones finish first (`SERVER` is its `mcp.json` name or slash-free alias) |
+| `kirocrew mcp serve` | Serve your Bots over stdio to an MCP client such as Kiro CLI or Claude Code: the client starts it from its own MCP config and gets `list_bots`, `ask_bot` and `get_reply` |
 | `kirocrew open SESSION` | Open the desktop app on a session through a `kirocrew://` deep link (`SESSION` is the `?sid=` value in the dashboard URL); `--print` shows the URL and opens nothing |
 
 The token in a `--json-ready` line grants dashboard access for up to 20 hours, so
@@ -324,21 +325,7 @@ Read `references/cloud-network-desktop.md` for the computer-use commands.
 
 ## Connected Computers (feature preview, Linux only)
 
-Share a folder on this computer with a remote gateway. Off unless
-`dashboard.feature_previews.connected_computers` is on. Some commands run on
-the remote gateway (called over SSH), others on the computer that shares.
-
-| Command | Description |
-|---------|-------------|
-| `kirocrew connected-computer status [--json]` | (this computer) list its grants |
-| `kirocrew connected-computer off` | (this computer) turn off every grant now |
-| `kirocrew connected-computer reset-protection` | (this computer) start over after the OS keyring lost this computer's key |
-| `kirocrew connected-computer desktop-host` | (this computer) the desktop app's local controller, on stdin/stdout only |
-| `kirocrew connected-computer devices [--json]` | (remote gateway) list enrolled computers |
-| `kirocrew connected-computer revoke DEVICE_ID` | (remote gateway) refuse a computer's credentials |
-| `kirocrew connected-computer remove DEVICE_ID` | (remote gateway) retire a computer; its files are untouched |
-| `kirocrew connected-computer enroll --stdin` | (remote gateway, over SSH) enroll the calling computer |
-| `kirocrew connected-computer forget --stdin` | (remote gateway, over SSH) revoke the calling computer |
+Read `references/cloud-network-desktop.md` for the `kirocrew connected-computer` commands.
 
 ## Snapshot & Restore
 

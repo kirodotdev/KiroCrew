@@ -558,7 +558,8 @@ def http_error_reason(err: urllib.error.HTTPError) -> str:
     The ``except urllib.error.HTTPError`` arms at the loopback call sites use
     this to say WHY the gateway refused, not only its status. Only the JSON
     ``error`` string (or, without one, the ``code`` string) is used, so an HTML
-    or other non-JSON body is never shown. At most ``_ERROR_BODY_READ_BYTES`` of
+    or other non-JSON body is never shown. A Crew API refusal nests them, as
+    ``error.message`` and ``error.code``. At most ``_ERROR_BODY_READ_BYTES`` of
     the body are read, control characters are dropped and the text is capped at
     ``_ERROR_REASON_MAX_CHARS`` (ASCII ellipsis, so any console encoding can
     print it).
@@ -570,6 +571,9 @@ def http_error_reason(err: urllib.error.HTTPError) -> str:
         return ""
     if not isinstance(body, dict):
         return ""
+    nested = body.get("error")
+    if isinstance(nested, dict):
+        body = {"error": nested.get("message"), "code": nested.get("code")}
     reason = body.get("error")
     if not isinstance(reason, str) or not reason.strip():
         reason = body.get("code")
