@@ -22,6 +22,7 @@ const seen = vi.hoisted(() => ({
   thinkingTurnId: undefined as string | null | undefined,
   thinkingOnChange: null as null | ((next: unknown) => void),
   footerThinkingRow: undefined as undefined | null | ((statusRow: ReactNode) => ReactNode),
+  footer: null as null | { awaitingApproval?: boolean; waitingOnUser?: boolean },
 }))
 
 vi.mock('../components/lazyRetry', async importOriginal => {
@@ -65,7 +66,8 @@ vi.mock('../components/crew/CrewWorkerBreadcrumb', () => ({ CrewWorkerBreadcrumb
 vi.mock('./chat', async (orig) => ({
   ...(await orig<typeof import('./chat')>()),
   PinnedPrompt: (p: { onToggleExpanded: () => void; onJump: () => void }) => { seen.pinnedPrompt = p; return null },
-  ChatFooter: (p: { thinkingTipRow?: null | ((statusRow: ReactNode) => ReactNode) }) => {
+  ChatFooter: (p: { thinkingTipRow?: null | ((statusRow: ReactNode) => ReactNode); awaitingApproval?: boolean; waitingOnUser?: boolean }) => {
+    seen.footer = p
     seen.footerThinkingRow = p.thinkingTipRow
     return <>{p.thinkingTipRow?.(<span data-testid="mock-thinking-status">Thinking…</span>)}</>
   },
@@ -471,6 +473,16 @@ describe('ChatTranscriptView', () => {
     expect((await screen.findByTestId('chat-preparing-catch-up', undefined, { timeout: LAZY_BUBBLE_TIMEOUT_MS })).querySelector('.message-bubble')).toHaveTextContent(caption)
     rerender(<ChatTranscriptView {...base([], { currentSlot: slot(false) })} />)
     await waitFor(() => expect(screen.queryByTestId('chat-preparing-catch-up')).toBeNull())
+  })
+
+  it("tells the footer the turn waits on an approval, its own or a sub-agent's, and not otherwise", () => {
+    const slot = (pending_approval: boolean) => ({ key: 'slot-a', messages: 1, running: true, pending_approval }) as never
+    const { rerender } = renderView(<ChatTranscriptView {...base([], { slotRunning: true, currentSlot: slot(true) })} />)
+    expect(seen.footer).toMatchObject({ awaitingApproval: true, waitingOnUser: true })
+    rerender(<ChatTranscriptView {...base([], { slotRunning: true, currentSlot: slot(false), footerSpawnAwaiting: true })} />)
+    expect(seen.footer).toMatchObject({ awaitingApproval: true, waitingOnUser: true })
+    rerender(<ChatTranscriptView {...base([], { slotRunning: true, currentSlot: slot(false) })} />)
+    expect(seen.footer).toMatchObject({ awaitingApproval: false, waitingOnUser: false })
   })
 
   it("hands the welcome page the chat's agent greeting from the slot", () => {
