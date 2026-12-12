@@ -5118,7 +5118,13 @@ table of known programs, not a rewrite of arbitrary flags: pagers (`less`,
 `man`, `git log|diff|show|blame|…` without `-P`/`--no-pager` and with a
 terminal stdout), editors (`vim`, `nano`, `git commit` without `-m`, `git
 rebase -i`, a git sequencer `--continue` (`rebase`/`cherry-pick`/`merge`/`revert`) without `--no-edit`, and `git revert` without `--no-edit`/`-n`/`--no-commit`; a command whose `GIT_EDITOR`/`core.editor` is `true` or `:`, or whose `GIT_SEQUENCE_EDITOR`/`sequence.editor` is set for `rebase -i`, is not treated as an editor), REPLs that read stdin when given nothing to run (`python`,
-`node`, `psql`, `cat`, …), package-manager confirmations (`apt-get install`
+`node`, `psql`, `cat`, …; a program after a single `|` reads the previous
+segment's output, not the tool's stdin, so `build | cat` is not one; a
+database client (`psql`, `mysql`, `sqlite3`) counts as given something to run
+only with a command (`-c`, `-e`, or sqlite3's SQL word), a script file,
+redirected input or a version, help or list option, not a database name or
+connection options; a backslash-newline continues the same command),
+package-manager confirmations (`apt-get install`
 without `-y`, `pacman -S` without `--noconfirm`, `pip uninstall`, `npm init`,
 …) and credential prompts (`sudo` without `-n`, `ssh`/`scp` without
 `BatchMode=yes`, `gpg` without `--batch`, `docker login`, `gh auth login`, `aws
