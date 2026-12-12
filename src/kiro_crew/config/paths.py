@@ -1435,3 +1435,14 @@ def _safe_dir_name(key: str) -> str:
     name = key.replace("/", "_").replace("\\", "_").replace(":", "_").replace(" ", "_")
     # A key of "." or ".." would otherwise name the folder itself or its parent.
     return f"_{name}" if name in (".", "..") else name
+
+
+def kiro_state_roots() -> list[Path]:
+    """The folders holding Kiro Crew's and kiro-cli's own state: ``~/.kiro``, the data
+    home and ``KIRO_HOME``, unresolved and without creating any.
+
+    A user hooks folder that equals or contains one of them is rejected
+    (``agent.kiro_hooks_dir``): sealing it read-only would take the agent's own state
+    with it.
+    """
+    return list(dict.fromkeys([Path.home() / ".kiro", peek_data_home(), kiro_home()]))

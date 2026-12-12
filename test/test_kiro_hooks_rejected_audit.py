@@ -260,7 +260,7 @@ def test_an_unreadable_hooks_dir_is_the_value(events, tmp_path, monkeypatch) -> 
 def test_a_refused_kiro_hooks_dir_is_the_value(events) -> None:
     resolve_kiro_hooks_dir({"kiro_hooks_dir": "/etc"})
     assert _only_row(events) == f"event=autoimport field=hooks_dir value={Path('/etc')}"
-    assert events[0].error == "kiro_hooks_dir outside HOME or sensitive"
+    assert events[0].error.startswith("kiro_hooks_dir rejected: it resolves outside ")
 
 
 def _scripts(tmp_path: Path, count: int) -> list[dict]:
