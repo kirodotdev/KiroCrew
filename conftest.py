@@ -454,12 +454,12 @@ from conftest_floor_services import (  # noqa: E402,F401 -- bound for pytest and
 # Temp directories: run naming, the tempfile redirect, the residue report.
 from conftest_floor_tmp import (  # noqa: E402,F401 -- bound for pytest and for tests
     _SHORT_TMP_ROOT_ENV,
-    _TMP_ENV_VARS,
-    _TMP_PER_TEST,
-    _TMP_PER_TEST_ENV,
     _TMP_CREATOR_BASE,
     _TMP_CREATORS,
     _TMP_ELSEWHERE,
+    _TMP_ENV_VARS,
+    _TMP_PER_TEST,
+    _TMP_PER_TEST_ENV,
     _TMP_RESIDUE_STRICT_ENV,
     _TMP_TEST_STARTS,
     _check_the_checkout,
