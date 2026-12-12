@@ -293,7 +293,13 @@ def test_an_npx_package_with_one_bin_of_another_name_runs_that_bin(tmp_path: Pat
 
 
 # -- the server process --------------------------------------------------------
-_ECHO = "import sys\nfor line in sys.stdin:\n    sys.stdout.write(line)\n    sys.stdout.flush()\n"
+# Bytes in, bytes out: text-mode stdout on Windows would turn "\n" into "\r\n".
+_ECHO = (
+    "import sys\n"
+    "for line in sys.stdin.buffer:\n"
+    "    sys.stdout.buffer.write(line)\n"
+    "    sys.stdout.buffer.flush()\n"
+)
 
 
 def test_the_server_process_is_written_to_and_stopped(tmp_path: Path) -> None:
