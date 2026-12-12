@@ -101,11 +101,37 @@ def test_novice_phrasing_finds_the_control(query: str, lang: str, target: str) -
         ("打开终端", "zh-CN", "shell.terminal"),
         ("开发者页面", "zh-CN", "settings.tab.developer"),
         ("专注模式", "zh-CN", "shell.focus-mode"),
+        # The rail toggle's name beside a fold, while the sessions list can close.
+        ("Hide sessions list to widen menu", "en", "shell.nav-toggle"),
     ],
 )
 def test_the_clear_phrasings_rank_the_control_first(query: str, lang: str, top: str) -> None:
     d = ui_index.find_ui(query, lang)
     assert d["status"] == "ok" and d["results"][0]["id"] == top, d
+
+
+def test_the_rail_toggle_names_its_held_label_with_no_sessions() -> None:
+    # With no sessions the list cannot close, so the toggle keeps the held name.
+    label = "Menu stays narrow to fit beside the hinge"
+    rec = ui_index.find_ui(label, "en")["results"][0]
+    assert rec["id"] == "shell.nav-toggle", rec
+    assert rec["label"] == label, rec
+    held = next(s for s in rec["label_by_state"] if s["when"] == "nav_rail_held_no_sessions")
+    assert held["label"] == label, rec
+
+
+def test_the_rail_toggle_names_its_fold_held_label() -> None:
+    # Beside a fold with a closable sessions list the toggle reads the hide-list
+    # name, so the guide can quote what is on screen in that state.
+    rec = ui_index.find_ui("Hide sessions list to widen menu", "en")["results"][0]
+    assert rec["id"] == "shell.nav-toggle", rec
+    assert rec["label"] == "Hide sessions list to widen menu", rec
+    assert {
+        "label": "Hide sessions list to widen menu",
+        "when": "nav_rail_held_by_fold",
+    }.items() <= next(
+        s for s in rec["label_by_state"] if s["when"] == "nav_rail_held_by_fold"
+    ).items(), rec
 
 
 # ── exact placements ──

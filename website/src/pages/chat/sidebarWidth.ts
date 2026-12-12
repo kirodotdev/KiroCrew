@@ -5,12 +5,48 @@
  * `{ default, SIDEBAR_MIN, SIDEBAR_MAX }`, so anything else imported from it is
  * `undefined` at run time -- silent for a constant, a crash for a function.
  */
+import { safeAreaLeft } from '../../hooks/useDrawerSwipe'
+import { leadingEdge } from '../../lib/layoutFormTransition'
 
 export const SIDEBAR_MIN = 180
 /** The view ceiling in the list views, which gain nothing from a wider
  *  sidebar. Board view has no view ceiling of its own: it may grow to the
  *  room the window leaves (`sidebarRoomWidth`), which holds every view. */
 export const SIDEBAR_MAX = 1400
+
+/**
+ * The room the shell has in the leading segment: its width less the
+ * inline-start safe-area inset, since the shell grid starts after `p-safe`.
+ * `inset` is `safeAreaLeft()` (hooks/useDrawerSwipe.ts) in a left-to-right
+ * document.
+ */
+function foldRoom(segments: readonly { width: number }[], leading: 'left' | 'right', inset: number): number {
+  return leadingSegment(segments, leading).width - inset
+}
+
+/**
+ * The width that ends the sessions list at a reported fold: the shell's room
+ * in the leading segment (the right-hand one in a right-to-left document) less
+ * the nav rail, floored at `SIDEBAR_MIN`. Segments are listed left to right.
+ */
+export function foldSidebarWidth(
+  { segments, railW, leading, inset = 0 }: { segments: readonly { width: number }[]; railW: number; leading: 'left' | 'right'; inset?: number },
+): number {
+  return Math.max(SIDEBAR_MIN, foldRoom(segments, leading, inset) - railW)
+}
+
+/** Whether the rail must stay compact beside a fold: expanded, it would leave
+ *  the shell's room in the leading segment less than `SIDEBAR_MIN`, so the
+ *  list would cross the fold. */
+export function foldHoldsRailCompact(
+  { segments, expandedRailW, leading, inset = 0 }: { segments: readonly { width: number }[]; expandedRailW: number; leading: 'left' | 'right'; inset?: number },
+): boolean {
+  return foldRoom(segments, leading, inset) < expandedRailW + SIDEBAR_MIN
+}
+
+function leadingSegment<T>(segments: readonly T[], leading: 'left' | 'right'): T {
+  return leading === 'right' ? segments[segments.length - 1] : segments[0]
+}
 
 /**
  * A stored width read back from localStorage: `null` when it is not a usable
@@ -61,4 +97,10 @@ export function clampSidebarWidth(
   { stored, winW, railW }: { stored: number; winW: number; railW: number },
 ): number {
   return Math.min(stored, Math.max(SIDEBAR_MIN, winW - railW))
+}
+
+/** The inline-start inset the fold room subtracts. shortcut: left-to-right
+ *  only (the left inset); a right-to-left document reads 0 until one ships. */
+export function foldInset(): number {
+  return leadingEdge() === 'left' ? safeAreaLeft() : 0
 }
