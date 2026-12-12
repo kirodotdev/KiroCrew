@@ -55,6 +55,7 @@ import { ErrorCard } from '../pages/chat/ErrorCard'
 import { decisionStripFieldOf } from '../pages/chat/decisionRecord'
 import { agentNoToolsAgent, resolveGatewayNotice } from '../pages/chat/gatewayNotice'
 import AgentNoToolsNotice from '../pages/chat/AgentNoToolsNotice'
+import McpClientSecretNeededNotice, { clientSecretNeededServer, isOrganizationSignInNeeded, McpOrganizationSignInNeededNotice } from '../pages/chat/McpClientSecretNeededNotice'
 import StopEventCard from '../pages/chat/StopEventCard'
 import RecoveryCard, { resolveInjectCard } from '../pages/chat/RecoveryCard'
 import { warmBriefBodyOf } from '../components/chat/WarmBriefCard'
@@ -967,6 +968,30 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
       return ctx.row(
         <AgentNoToolsNotice content={notice?.text ?? m.content} agent={agentNoToolsAgent(m) ?? ''} />,
       )
+    },
+  },
+  {
+    // MCP servers that wait for a client secret, with a link to the first one's
+    // MCP Servers row, where the secret is entered.
+    id: 'mcp_client_secret_needed',
+    roles: ['notice'],
+    match: m => clientSecretNeededServer(m) !== null,
+    render: (m, ctx) => {
+      const notice = resolveGatewayNotice(m, ctx.messages, ctx.index)
+      return ctx.row(
+        <McpClientSecretNeededNotice content={notice?.text ?? m.content} server={clientSecretNeededServer(m) ?? ''} />,
+      )
+    },
+  },
+  {
+    // MCP servers that wait for the organization sign-in, with a link to the
+    // organization sign-in row at the top of MCP Servers.
+    id: 'mcp_organization_sign_in_needed',
+    roles: ['notice'],
+    match: isOrganizationSignInNeeded,
+    render: (m, ctx) => {
+      const notice = resolveGatewayNotice(m, ctx.messages, ctx.index)
+      return ctx.row(<McpOrganizationSignInNeededNotice content={notice?.text ?? m.content} />)
     },
   },
   {

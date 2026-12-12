@@ -3,9 +3,13 @@
 KAS reports a remote server that cannot connect for one of two reasons a person
 must act on, and neither is a sign-in a message can start:
 
-- its pre-registered OAuth client needs a client secret Kiro Crew has none of
-  (``errorCode: client_secret_required``; a ``client-credentials`` server always
-  needs one);
+- the authorization server refused its pre-registered OAuth client while Kiro
+  Crew holds no client secret for it (``errorCode: client_secret_required``).
+  The client may be a public one (PKCE, no secret) the server does not allow
+  this sign-in flow, so the row hedges: a confidential client's secret goes on
+  that server's MCP Servers row (``mcp_client_secret_store``), and any other
+  client is checked on the authorization server. A ``client-credentials``
+  server always needs a secret, so its own row says so plainly;
 - it uses Enterprise-Managed Authorization (``oauth.mode`` ``enterprise`` or
   ``auto``) and waits for the organization (identity provider) sign-in, which a
   Kiro Crew chat cannot start (``enterpriseAuthorization.reason``
@@ -24,6 +28,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.gateway_notice import (
+    GATEWAY_NOTICE_MCP_CLIENT_CREDENTIALS_SECRET_NEEDED_SEVERAL,
+    GATEWAY_NOTICE_MCP_CLIENT_CREDENTIALS_SECRET_NEEDED_SINGLE,
     GATEWAY_NOTICE_MCP_CLIENT_SECRET_NEEDED_SEVERAL,
     GATEWAY_NOTICE_MCP_CLIENT_SECRET_NEEDED_SINGLE,
     GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SEVERAL,
@@ -58,6 +64,12 @@ _KIND_BY_BLOCKED = {
     BLOCKED_CLIENT_SECRET: MCP_CLIENT_SECRET_NEEDED_KIND,
     BLOCKED_ORGANIZATION: MCP_ORGANIZATION_SIGN_IN_NEEDED_KIND,
 }
+#: The localized copy's token for a ``client-credentials`` server's row, which
+#: always needs a secret: one server and several.
+_CLIENT_CREDENTIALS_TOKENS = (
+    GATEWAY_NOTICE_MCP_CLIENT_CREDENTIALS_SECRET_NEEDED_SINGLE,
+    GATEWAY_NOTICE_MCP_CLIENT_CREDENTIALS_SECRET_NEEDED_SEVERAL,
+)
 #: The localized copy's token, for one server and for several (``gateway_notice``).
 _TOKENS_BY_BLOCKED = {
     BLOCKED_CLIENT_SECRET: (
@@ -81,16 +93,35 @@ def _listed(names: list[str], more: int) -> tuple[str, bool]:
 
 
 def _client_secret_needed_notice(names: list[str], more: int) -> str:
-    """The row for servers whose OAuth client needs a client secret."""
+    """The row for servers whose authorization server refused their OAuth client,
+    which may be a confidential client missing its secret or a public one."""
     listed, one = _listed(names, more)
-    subject = f"{listed} (an MCP server you added) is" if one else "These MCP servers you added are"
+    if one:
+        return (
+            f"⚠ {listed} is not connected: the authorization server refused its OAuth "
+            "client. For a confidential client, add its secret on the server's row under "
+            "MCP Servers, then start a new chat. Otherwise, check the client is allowed "
+            "this sign-in flow."
+        )
+    return (
+        f"⚠ These MCP servers are not connected: {listed}. Their authorization servers "
+        "refused their OAuth clients. For a confidential client, add its secret on its "
+        "server's row under MCP Servers, then start a new chat. Otherwise, check it is "
+        "allowed this flow."
+    )
+
+
+def _client_credentials_secret_needed_notice(names: list[str], more: int) -> str:
+    """The row for ``client-credentials`` servers, which always need a client secret."""
+    listed, one = _listed(names, more)
+    subject = f"{listed} is" if one else "These MCP servers are"
     tail = "" if one else f": {listed}"
     return (
         f"⚠ {subject} not connected{tail}. "
         f"{'Its OAuth client needs a client secret' if one else 'Their OAuth clients need client secrets'}"
         ", and Kiro Crew has none to send. "
-        f"{'Add the secret' if one else 'Add each secret'} as oauth.clientSecret in "
-        f"{'the' if one else 'that'} server's entry in your MCP config, then start a new chat."
+        f"{'Add it' if one else 'Add each one'} on "
+        f"{'the' if one else 'its'} server's row under MCP Servers, then start a new chat."
     )
 
 
@@ -102,11 +133,8 @@ def _organization_sign_in_needed_notice(names: list[str], more: int, idp: str) -
     via = f" ({idp})" if idp else ""
     return (
         f"⚠ {subject} not connected{tail}. "
-        f"{'It uses' if one else 'They use'} your organization's sign-in{via}, which a Kiro "
-        "Crew chat cannot start. To use "
-        f"{'it' if one else 'them'} here, remove oauth.mode from "
-        f"{'the' if one else 'each'} server's entry in your MCP config and sign in to "
-        f"{'the server' if one else 'each server'} instead."
+        f"{'It uses' if one else 'They use'} your organization's sign-in{via}, and you are "
+        "not signed in. Sign in to your organization under MCP Servers, then start a new chat."
     )
 
 
@@ -127,14 +155,20 @@ def _told_in_chat(slot: "_ChatSlot", kind: str) -> set[str]:
 
 
 def _notice_mcp_auth_blocked(
-    state: "DashboardState", slot: "_ChatSlot", blocked: Any, idp: str
+    state: "DashboardState",
+    slot: "_ChatSlot",
+    blocked: Any,
+    idp: str,
+    client_credentials: frozenset[str] = frozenset(),
 ) -> None:
     """One row per kind naming this session's servers that wait for a client secret
     or the organization sign-in, each server named once per chat.
 
-    *blocked* is the session MCP report's ``blocked`` map and *idp* its identity
-    provider's display name, both already redacted by the caller
-    (``mcp_session._redacted_auth_blocked``). The map comes from the host's status
+    *blocked* is the session MCP report's ``blocked`` map, *idp* its identity
+    provider's display name and *client_credentials* the servers the session sent
+    with ``oauth.mode`` ``client-credentials`` (the report's ``client_credentials``,
+    read off the sent entry, so drawing a row reads no file), all already redacted
+    by the caller (``mcp_session._redacted_auth_blocked``). The map comes from the host's status
     snapshots only, so a host that reports no such kind draws nothing.
     Best-effort: a row that cannot be built is skipped.
     """
@@ -143,6 +177,7 @@ def _notice_mcp_auth_blocked(
     try:
         if not isinstance(blocked, dict) or not blocked:
             return
+        rows: list[tuple[str, list[str], str, tuple[str, str]]] = []
         for blocked_kind, kind in _KIND_BY_BLOCKED.items():
             told = _told_in_chat(slot, kind)
             names = [
@@ -152,15 +187,26 @@ def _notice_mcp_auth_blocked(
             ]
             if not names:
                 continue
+            if blocked_kind != BLOCKED_CLIENT_SECRET:
+                rows.append((kind, names, blocked_kind, _TOKENS_BY_BLOCKED[blocked_kind]))
+                continue
+            plain = client_credentials
+            for group, tokens in (
+                ([n for n in names if n in plain], _CLIENT_CREDENTIALS_TOKENS),
+                ([n for n in names if n not in plain], _TOKENS_BY_BLOCKED[blocked_kind]),
+            ):
+                if group:
+                    rows.append((kind, group, blocked_kind, tokens))
+        for kind, names, blocked_kind, (single, several) in rows:
             shown = names[:_AUTH_BLOCKED_NOTICE_NAMES]
             more = len(names) - len(shown)
             secret = blocked_kind == BLOCKED_CLIENT_SECRET
-            text = (
-                _client_secret_needed_notice(shown, more)
-                if secret
-                else _organization_sign_in_needed_notice(shown, more, idp)
-            )
-            single, several = _TOKENS_BY_BLOCKED[blocked_kind]
+            if not secret:
+                text = _organization_sign_in_needed_notice(shown, more, idp)
+            elif single == GATEWAY_NOTICE_MCP_CLIENT_CREDENTIALS_SECRET_NEEDED_SINGLE:
+                text = _client_credentials_secret_needed_notice(shown, more)
+            else:
+                text = _client_secret_needed_notice(shown, more)
             args: dict[str, str | int] = {"servers": json.dumps(shown), "more": more}
             if not secret:
                 args["idp"] = idp

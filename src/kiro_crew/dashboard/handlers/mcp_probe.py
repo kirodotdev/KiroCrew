@@ -732,6 +732,9 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
         await _annotate_kas_chat_sign_in(result)
         await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
+        from kiro_crew.dashboard.handlers.mcp_client_secret import annotate_client_secret
+
+        await asyncio.to_thread(annotate_client_secret, result, servers)
 
     # Decide AND arm the re-probe here, at the very end, all synchronously.
     #
@@ -921,6 +924,9 @@ async def _probed_rows(servers: list[Any], overlapped_shutdown: bool) -> list[di
         await _annotate_kas_chat_sign_in(result)
         await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
+        from kiro_crew.dashboard.handlers.mcp_client_secret import annotate_client_secret
+
+        await asyncio.to_thread(annotate_client_secret, result, servers)
     return result
 
 
@@ -1118,6 +1124,9 @@ async def api_mcp_probe_cached(request: web.Request) -> web.Response:
         await _annotate_kas_chat_sign_in(result)
         await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
+        from kiro_crew.dashboard.handlers.mcp_client_secret import annotate_client_secret
+
+        await asyncio.to_thread(annotate_client_secret, result, servers)
     # Decided and armed after the last await -- same three constraints as the
     # servers endpoint.
     edited = _edited_since_probe(servers)

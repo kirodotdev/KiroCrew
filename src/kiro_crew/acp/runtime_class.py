@@ -18,6 +18,7 @@ from kiro_crew._facade_bindings import own_methods
 from kiro_crew.acp import kas_secret_storage
 from kiro_crew.acp import runtime_frame_accounting as _rt_frames
 from kiro_crew.acp import runtime_host_requests as _rt_host
+from kiro_crew.acp import runtime_identity_provider as _rt_idp
 from kiro_crew.acp import runtime_liveness as _rt_liveness
 from kiro_crew.acp import runtime_mode_activation as _rt_mode
 from kiro_crew.acp import runtime_reader_loop as _rt_reader
@@ -66,6 +67,7 @@ _MEMBER_OWNERS = frozenset(
         "kiro_crew.acp.runtime_frame_accounting",
         "kiro_crew.acp.runtime_reader_loop",
         "kiro_crew.acp.runtime_remote_workspace",
+        "kiro_crew.acp.runtime_identity_provider",
     }
 )
 
@@ -265,6 +267,13 @@ class AcpRuntime:
     _answer_host_request = _rt_host._answer_host_request
     mcp_sign_in_holds = _rt_host.mcp_sign_in_holds
     begin_mcp_sign_in = _rt_host.begin_mcp_sign_in
+    begin_identity_provider_sign_in = _rt_idp.begin_identity_provider_sign_in
+    identity_provider_sign_in_holds = _rt_idp.identity_provider_sign_in_holds
+    identity_provider_link = _rt_idp.identity_provider_link
+    identity_provider_result = _rt_idp.identity_provider_result
+    keep_mcp_on_for_identity_provider = _rt_idp.keep_mcp_on_for_identity_provider
+    _run_identity_provider_sign_in = _rt_idp._run_identity_provider_sign_in
+    _deliver_identity_provider_link = _rt_idp._deliver_identity_provider_link
     set_mcp_sign_in_ended_hook = _rt_host.set_mcp_sign_in_ended_hook
     set_mcp_consent_hook = _rt_host.set_mcp_consent_hook
     _run_mcp_sign_in = _rt_host._run_mcp_sign_in
@@ -421,6 +430,9 @@ class AcpRuntime:
         # last secret this process's engine took through ``setClientSecret``
         # (``kas_client_secret``). Reset at each handshake.
         self._mcp_prereg_sent: dict[tuple[str, str], str] = {}
+        # Serializes the sends of secrets saved on an MCP Servers row, which the
+        # owner can replace or remove while a session starts (``kas_client_secret``).
+        self._mcp_prereg_lock = asyncio.Lock()
         # Set for a remote session: built-in file/shell tools give way to the workspace server.
         self._remote_workspace: Any = None
         # First answered credential callback per runtime is logged at INFO as a
@@ -440,6 +452,11 @@ class AcpRuntime:
         # most one sign-in runs at a time and its URL goes to the session that
         # started it -- see begin_mcp_sign_in.
         self._mcp_sign_in: tuple[str, str] | None = None
+        # The organization (IdP) sign-in (``runtime_identity_provider``): whether
+        # one is in flight, the link the engine opened for it, and how it ended.
+        self._mcp_idp_sign_in = False
+        self._mcp_idp_link: str | None = None
+        self._mcp_idp_result: bool | None = None
         # MCP re-attempts in flight on this process, as (session_id,
         # server_name): a reset without startOAuth for a server that failed
         # for want of a credential or lost its connection -- see
@@ -506,6 +523,10 @@ class AcpRuntime:
         # Set at each spawn: True once this process switched MCP off for a
         # tool-less agent, so no server of any session on it can report.
         self._mcp_switched_off = False
+        # Set before spawn by ``keep_mcp_on_for_identity_provider``: a tool-less
+        # agent keeps MCP on, because the engine reads its ``identityProvider``
+        # block only while MCP is on.
+        self._mcp_kept_on = False
         self._sandbox_cleanup: str | None = None
         self._bound_workspace_fd: int | None = None
         self._spawn_work_dir = str(self._work_dir)

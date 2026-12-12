@@ -622,3 +622,41 @@ async def test_a_warm_premint_for_another_slug_is_screened_out(configured, serve
     await _verified_idp(configured, served)
     assert warm._credential_bearing_slugs({"idp": _consent_url()}) == set()
     assert warm._credential_bearing_slugs({"other": _consent_url()}) == {"other"}
+
+
+class TestIdentityProviderEndpoint:
+    """The organization sign-in's consent URL, verified from the issuer the owner set up."""
+
+    @pytest.mark.asyncio
+    async def test_the_issuers_advertised_endpoint_is_approved_for_its_scope_only(self, served):
+        fetched = served(_documents(prm=False))
+        assert await discovery.approve_identity_provider_endpoint(
+            ISSUER, _consent_url(), "organization-sign-in"
+        )
+        assert not security.oauth_url_contains_credential(_consent_url(), "organization-sign-in")
+        assert security.oauth_url_contains_credential(_consent_url(), "idp")
+        # No MCP server is read: only the issuer's own metadata.
+        assert all("oauth-protected-resource" not in url for url in fetched)
+
+    @pytest.mark.asyncio
+    async def test_an_endpoint_the_issuer_does_not_advertise_is_refused(self, served):
+        served(_documents(prm=False, authorize="https://auth.unlisted-idp.example/other"))
+        assert not await discovery.approve_identity_provider_endpoint(
+            ISSUER, _consent_url(), "organization-sign-in"
+        )
+        assert security.oauth_url_contains_credential(_consent_url(), "organization-sign-in")
+
+    @pytest.mark.asyncio
+    async def test_metadata_naming_another_issuer_is_refused(self, served):
+        served(_documents(prm=False, advertised_issuer="https://evil.example/"))
+        assert not await discovery.approve_identity_provider_endpoint(
+            ISSUER, _consent_url(), "organization-sign-in"
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_http_issuer_makes_no_request(self, served):
+        fetched = served(_documents(prm=False))
+        assert not await discovery.approve_identity_provider_endpoint(
+            "http://auth.unlisted-idp.example/", _consent_url(), "organization-sign-in"
+        )
+        assert fetched == []

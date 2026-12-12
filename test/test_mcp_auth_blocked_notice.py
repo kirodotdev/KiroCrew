@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from kiro_crew.acp.kas_client_secret import client_credentials_names
 from kiro_crew.acp.mcp_report_bound import (
     BLOCKED_CLIENT_SECRET,
     BLOCKED_ORGANIZATION,
@@ -152,6 +153,39 @@ class TestSnapshot:
         )
 
 
+class TestClientCredentials:
+    def test_the_sent_entry_names_its_client_credentials_servers(self):
+        agents = [
+            {"id": "other", "mcpServers": {"x": {"oauth": {"mode": "client-credentials"}}}},
+            {
+                "id": "kirocrew",
+                "mcpServers": {
+                    "billing": {
+                        "url": "https://b.example.com",
+                        "oauth": {"mode": "client-credentials"},
+                    },
+                    "crm": {"url": "https://c.example.com", "oauth": {"clientId": "x"}},
+                    "docs": {"url": "https://d.example.com", "oauth": {"mode": "browser"}},
+                    "odd": "not a spec",
+                },
+            },
+        ]
+        assert client_credentials_names(agents, "kirocrew") == ("billing",)
+        assert client_credentials_names(agents, "missing") == ()
+        assert client_credentials_names(None, "kirocrew") == ()
+
+    def test_the_payload_names_only_the_blocked_ones_and_a_new_session_forgets_them(self):
+        report = McpSessionReport()
+        report.begin_session([])
+        report.record_client_credentials(["billing", "quiet", 3])
+        assert "client_credentials" not in (report.payload() or {})
+        report.record_frame(_status(_secret_entry()), owned=True)
+        assert (report.payload() or {})["client_credentials"] == ["billing"]
+        report.begin_session([])
+        report.record_frame(_status(_secret_entry()), owned=True)
+        assert "client_credentials" not in (report.payload() or {})
+
+
 class TestReport:
     def test_the_payload_carries_the_kinds_only_once_the_host_names_one(self):
         report = McpSessionReport()
@@ -192,8 +226,49 @@ class TestNotice:
             "notice": "mcp_client_secret_needed_single",
             "notice_args": {"servers": '["billing"]', "more": 0},
         }
-        assert row["text"].startswith("⚠ billing (an MCP server you added) is not connected.")
-        assert "oauth.clientSecret" in row["text"]
+        # A public client (PKCE, no secret) is refused the same way, so the row
+        # hedges like the engine's own message.
+        assert row["text"].startswith(
+            "⚠ billing is not connected: the authorization server refused its OAuth client."
+        )
+        assert "For a confidential client, add its secret" in row["text"]
+        assert "check the client is allowed this sign-in flow" in row["text"]
+        assert "needs a client secret" not in row["text"]
+        # A paragraph is not a notice: the row stays within the UI copy cap.
+        assert len(row["text"].split()) <= 41
+
+    def test_a_client_credentials_server_is_told_plainly(self, rows):
+        payload = {"blocked": {"billing": BLOCKED_CLIENT_SECRET}, "client_credentials": ["billing"]}
+        _notice(SimpleNamespace(), _slot(), payload)
+        [row] = rows
+        assert row["meta"]["kind"] == "mcp_client_secret_needed"
+        assert row["meta"]["notice"] == "mcp_client_credentials_secret_needed_single"
+        assert "Its OAuth client needs a client secret" in row["text"]
+        assert "Add it on the server's row under MCP Servers" in row["text"]
+        assert "confidential" not in row["text"]
+
+    def test_client_credentials_servers_get_their_own_row(self, rows):
+        payload = {
+            "blocked": {"billing": BLOCKED_CLIENT_SECRET, "crm": BLOCKED_CLIENT_SECRET},
+            "client_credentials": ["billing"],
+        }
+        _notice(SimpleNamespace(), _slot(), payload)
+        assert [(r["meta"]["notice"], r["meta"]["servers"]) for r in rows] == [
+            ("mcp_client_credentials_secret_needed_single", ["billing"]),
+            ("mcp_client_secret_needed_single", ["crm"]),
+        ]
+        # Both rows are the one kind, so a later publish names neither again.
+        told = [{"role": "notice", "meta": r["meta"]} for r in rows]
+        rows.clear()
+        _notice(SimpleNamespace(), _slot(*told), payload)
+        assert rows == []
+
+    @pytest.mark.parametrize("plain", [None, "billing", [3], {"billing": 1}])
+    def test_a_malformed_client_credentials_list_keeps_the_hedged_row(self, rows, plain):
+        payload = {"blocked": {"billing": BLOCKED_CLIENT_SECRET}, "client_credentials": plain}
+        _notice(SimpleNamespace(), _slot(), payload)
+        [row] = rows
+        assert row["meta"]["notice"] == "mcp_client_secret_needed_single"
 
     def test_organization_rows_name_the_identity_provider(self, rows):
         payload = {
@@ -214,7 +289,7 @@ class TestNotice:
         }
         # Removing the mode, not setting it to "browser": the MCP Servers row reads a
         # mode-only block as one Crew sends nothing from.
-        assert "remove oauth.mode from each server's entry" in row["text"]
+        assert "Sign in to your organization under MCP Servers" in row["text"]
 
     def test_both_kinds_get_their_own_row(self, rows):
         payload = {"blocked": {"billing": BLOCKED_CLIENT_SECRET, "linear": BLOCKED_ORGANIZATION}}

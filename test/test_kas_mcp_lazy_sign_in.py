@@ -166,13 +166,13 @@ async def test_a_mid_session_link_ignores_another_servers_sign_in_slot(monkeypat
 
 @pytest.mark.asyncio
 async def test_a_link_with_no_server_name_keeps_the_slot_rule(monkeypatch):
-    """An identity-provider sign-in link names no server: refused with no sign-in in flight."""
+    """An identity-provider link names no server: refused while Crew started no organization sign-in."""
     runtime = _runtime(("s1", ["remote"]))
     replies = _answers(runtime, monkeypatch)
 
     await runtime._answer_open_external_url(5, {"url": _URL, "identityProviderSignIn": True})
 
-    assert replies == [("error", 5, "no MCP sign-in is in flight")]
+    assert replies == [("error", 5, "no organization sign-in is in flight")]
     assert _frames(runtime, "s1") == []
 
 

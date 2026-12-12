@@ -363,6 +363,9 @@ METHOD_KAS_MCP_RESET_SERVER = "_kiro/mcp/resetServer"
 #: Engine -> client request carrying the consent URL of that sign-in. It names
 #: no session; a mid-session one (``kas_mcp_lazy_sign_in``) names its server.
 METHOD_KAS_OPEN_EXTERNAL_URL = "_kiro/openExternalUrl"
+#: Set on a ``_kiro/openExternalUrl`` request that opens the organization (IdP) sign-in
+#: page (``runtime_identity_provider``).
+KAS_IDP_SIGN_IN_FLAG = "identityProviderSignIn"
 #: KAS's spelling of ``elicitation/create``: the engine turns an MCP server's
 #: elicitation around as this server->client request, with the elicitation
 #: fields NESTED under ``params.elicitation`` next to ``sessionId`` and

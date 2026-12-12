@@ -114,6 +114,8 @@ const NOTICE_FAMILIES = {
   agent_no_tools: { role: 'notice', card: 'notice', tone: 'info' },
   mcp_client_secret_needed_single: { role: 'notice', card: 'notice', tone: 'warn' },
   mcp_client_secret_needed_several: { role: 'notice', card: 'notice', tone: 'warn' },
+  mcp_client_credentials_secret_needed_single: { role: 'notice', card: 'notice', tone: 'warn' },
+  mcp_client_credentials_secret_needed_several: { role: 'notice', card: 'notice', tone: 'warn' },
   mcp_organization_sign_in_needed_single: { role: 'notice', card: 'notice', tone: 'warn' },
   mcp_organization_sign_in_needed_several: { role: 'notice', card: 'notice', tone: 'warn' },
   harness_mode_changed: { role: 'notice', card: 'notice', tone: 'info' },
@@ -226,6 +228,8 @@ const COPY_KEY = {
   agent_no_tools: 'pages.chat.gatewayNotice.agent_no_tools',
   mcp_client_secret_needed_single: 'pages.chat.gatewayNotice.mcp_client_secret_needed_single',
   mcp_client_secret_needed_several: 'pages.chat.gatewayNotice.mcp_client_secret_needed_several',
+  mcp_client_credentials_secret_needed_single: 'pages.chat.gatewayNotice.mcp_client_credentials_secret_needed_single',
+  mcp_client_credentials_secret_needed_several: 'pages.chat.gatewayNotice.mcp_client_credentials_secret_needed_several',
   mcp_organization_sign_in_needed_single: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_single',
   mcp_organization_sign_in_needed_several: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_several',
   harness_mode_changed: 'pages.chat.gatewayNotice.harness_mode_changed',
@@ -818,6 +822,8 @@ function copyOf({ token, args }: Shape): string {
 const MCP_AUTH_BLOCKED_IDP_KEY = {
   mcp_client_secret_needed_single: null,
   mcp_client_secret_needed_several: null,
+  mcp_client_credentials_secret_needed_single: null,
+  mcp_client_credentials_secret_needed_several: null,
   mcp_organization_sign_in_needed_single: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_single_idp',
   mcp_organization_sign_in_needed_several: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_several_idp',
 } as const satisfies Partial<Record<GatewayNoticeToken, string | null>>

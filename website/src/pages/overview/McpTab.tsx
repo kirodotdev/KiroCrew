@@ -1,9 +1,9 @@
 import { useState, useMemo, useRef, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { RefreshCw, Plug, AlertTriangle, Check, ChevronRight, Zap, X, Download, Braces, Lock, ToggleLeft, ToggleRight } from 'lucide-react'
+import { RefreshCw, Plug, AlertTriangle, Check, ChevronRight, Download, Braces, Lock, ToggleLeft, ToggleRight } from 'lucide-react'
 import { AnimatePresence } from 'framer-motion'
 import { Trans } from 'react-i18next'
-import { Link } from 'react-router-dom'
+import { Link, useInRouterContext, useSearchParams } from 'react-router-dom'
 import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, configuredAcpBackend, mcpServerDeny, type AcpBackendConfig } from '../../api/acpBackend'
 import { api } from '../../api/client'
 import type { AcpBackendProbe } from '../../api/client'
@@ -37,6 +37,10 @@ import { settingsPath } from '../../components/settingsPath'
 import { connectionsOAuthClientEntryId } from '../../components/commandPalette/settingsManual'
 import McpRowSignIn, { type McpSignInTarget } from './McpRowSignIn'
 import { CrewSignInSettingLink } from '../../components/CrewSignInSettingLink'
+import McpRowClientSecret, { CLIENT_SECRET_SERVER_PARAM, useSecretDrafts } from './McpRowClientSecret'
+import McpOrgSignInRow from './McpOrgSignInRow'
+import McpPendingChangesBanner from './McpPendingChangesBanner'
+import { kasCannotSignIn } from './mcpKasSignIn'
 import McpToolsPanel, { McpToolsOffCount } from './McpToolsPanel'
 import McpLastFailure from './McpLastFailure'
 import { useConnectionsUiEnabled } from '../../hooks/useConnectionsUi'
@@ -449,24 +453,6 @@ function signInTargetFor(
   return { server: s.name }
 }
 
-/**
- * Whether this row's sign-in cannot work on the KAS harness at all. Crew sends a
- * server's own `oauth` block to the engine, except a block that names a client
- * secret or keeps nothing Crew sends (`oauthWithheld`, from
- * `mcp_oauth_projection.oauth_withheld`), so neither the chat guidance nor Sign in
- * could finish for that one. The same holds at the url of a provider whose vendor
- * has not admitted Kiro yet (`vendorPending`), unless the entry brings its own
- * `clientId`: the vendor refuses the engine's client, so no chat sign-in can
- * finish. A Connections provider is left to its card, and a sign-in Crew holds is
- * Crew's, not the harness's.
- * shortcut: an engine older than 0.66.104 drops every block, and this row cannot
- * see the engine version; the chat notice covers that case. Read the version
- * here if the gateway ever reports it per row.
- */
-function kasCannotSignIn(s: McpServer, managedProvider: unknown, onKas: boolean, vendorPending: unknown): boolean {
-  return onKas && !managedProvider && (!!s.oauthWithheld || !!vendorPending) && !s.authCrewHeld
-}
-
 /** The row's sentence for a sign-in KAS cannot do, naming the vendor when it is
  *  the vendor that refuses. It offers no harness switch: a Kiro CLI pick runs on
  *  KAS wherever kiro-cli offers its v3 engine (`kiro_cli_pick_backend`), so the
@@ -576,7 +562,18 @@ function McpDenyReach({ reach }: { reach: { rule: string; exception: string } })
   )
 }
 
-export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
+/** The server a link to one row names (`?server=`, the chat's client secret notice). */
+function McpTabRouted(props: McpTabProps) {
+  const [params] = useSearchParams()
+  return <McpTabBody {...props} linkedServer={params.get(CLIENT_SECRET_SERVER_PARAM)} />
+}
+
+/** A host with no router (an embedded surface) has no link to follow. */
+export default function McpTab(props: McpTabProps = {}) {
+  return useInRouterContext() ? <McpTabRouted {...props} /> : <McpTabBody {...props} linkedServer={null} />
+}
+
+function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { linkedServer: string | null }) {
   const provider = useProvider()
   const queryClient = useQueryClient()
   // The in-place sign-in reuses the Connections mint engine, so it follows the
@@ -586,6 +583,8 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
   // authorize prompt (see useConnectionsUi docstring).
   const connectionsUi = useConnectionsUiEnabled()
   const [savedView] = useState(loadListView)
+  // A link to one server's row (the chat's client secret notice) must find it,
+  // so it starts with no saved filter.
   const [mcpFilter, setMcpFilter] = useState(savedView.q)
   // Multi-provider server browser (Add Server button) — discovery lives in
   // the modal so the installed config stays the page's primary content.
@@ -874,9 +873,11 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     },
   })
 
+  // A row holding a typed, unsaved client secret stays listed whatever the filter says.
+  const [secretDrafts, onSecretDraft] = useSecretDrafts()
   const filtered = useMemo(
-    () => servers.filter(s => !mcpFilter || (s.name + (s.command || '') + (s.tools || []).join(' ')).toLowerCase().includes(mcpFilter.toLowerCase())),
-    [servers, mcpFilter]
+    () => servers.filter(s => !mcpFilter || s.name === linkedServer || secretDrafts.has(s.name) || (s.name + (s.command || '') + (s.tools || []).join(' ')).toLowerCase().includes(mcpFilter.toLowerCase())),
+    [servers, mcpFilter, secretDrafts, linkedServer]
   )
   const { highlighted, rowRef: highlightedRow } = useMcpRowHighlight(servers, serversLoaded && !serversFetching, filtered, setMcpFilter)
   const mcpComparators = useMemo(() => ({
@@ -934,6 +935,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
       </span>
     </h4>
     <Card>
+      <McpOrgSignInRow />
       {apply.error && <div className="mb-3 text-[13px] text-danger">{(apply.error as Error).message}</div>}
       {applyMsg && <div className="mb-3 text-[13px] text-ok animate-rise"><Check className="lucide-inline" /> {applyMsg}</div>}
       {/* No hand-off while changes are staged: they are not applied yet, so an
@@ -944,22 +946,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
       <McpShareRefusedNotice className="mb-3" stagedChanges={pendingCount > 0} />
       <McpUnreadableFilesNotice className="mb-3" stagedChanges={pendingCount > 0} listReadAt={serversReadAt} />
 
-      {/* Pending-changes banner */}
-      {pendingCount > 0 && (
-        <div className="mb-3 p-3 rounded border border-[var(--warn)] bg-warn/20 flex items-center justify-between">
-          <div className="text-[13px] text-[var(--warn)]">
-            <AlertTriangle className="lucide-inline" /> {i18nT('pages.overview.mcpTab.pending_change', { count: pendingCount })}
-            <span className="ml-2 text-muted">{i18nT('pages.overview.mcpTab.apply_commits_to_kirocrew_mcp_json_provider_glob')}</span>
-          </div>
-          {/* The stock Btn is transparent, so on the warn tint it has no edge until hovered. */}
-          <div className="flex gap-2">
-            <Btn onClick={() => apply.mutate()} disabled={apply.isPending} className="border-border-strong bg-bg-elevated">
-              {apply.isPending ? <><Zap className="lucide-inline animate-pulse" /> {i18nT('pages.overview.mcpTab.applying')}</> : <><Zap className="lucide-inline" /> {i18nT('pages.overview.mcpTab.apply')}</>}
-            </Btn>
-            <Btn onClick={discard} disabled={apply.isPending} className="border-border-strong bg-bg-elevated"><X className="lucide-inline" /> {i18nT('pages.overview.mcpTab.discard')}</Btn>
-          </div>
-        </div>
-      )}
+      {pendingCount > 0 && <McpPendingChangesBanner count={pendingCount} applying={apply.isPending} onApply={() => apply.mutate()} onDiscard={discard} />}
 
       <div className="flex items-center gap-2 mb-3">
         <div className="relative max-w-[480px] flex-1">
@@ -1177,6 +1164,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                   {commandOrUrl
                     ? <TruncatedText full={commandOrUrl} className="text-muted text-[12px] block max-w-[240px]" />
                     : <span className="text-muted text-[12px] block">—</span>}
+                  <McpRowClientSecret server={s} linked={linkedServer === s.name} onDraftChange={onSecretDraft} />
                 </td>
                 <td className="px-2.5 py-2 border-b border-border text-sm whitespace-nowrap" style={dimmedCell}>
                   <ScopeBadge

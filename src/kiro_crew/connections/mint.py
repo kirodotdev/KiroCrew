@@ -402,18 +402,33 @@ def _mint_spec_body(name: str, servers: dict[str, Any], description: str) -> dic
 
 def _write_pinned_mint_spec(agents_dir: Path, alias: str, entry: dict[str, Any]) -> tuple[str, str]:
     """Write the one-server mint spec for an entry the caller already validated."""
+    return _write_recorded_mint_spec(
+        agents_dir, alias, {alias: dict(entry)}, f"Ephemeral OAuth approval-URL mint for {alias}."
+    )
+
+
+def write_serverless_mint_spec(label: str) -> tuple[str, str]:
+    """Write a mint spec that mounts no server; return its name and path. Blocking.
+
+    For the organization sign-in (:mod:`kiro_crew.connections.mint_kas_idp`): the
+    engine's identity provider is connection-wide, so the sign-in needs no server.
+    Recorded and reaped like every other mint spec.
+    """
+    return _write_recorded_mint_spec(
+        _agent.kiro_agents_dir_path(), label, {}, f"Ephemeral {label} mint."
+    )
+
+
+def _write_recorded_mint_spec(
+    agents_dir: Path, alias: str, servers: dict[str, Any], description: str
+) -> tuple[str, str]:
     name = _mint_spec_name(alias)
     path = agents_dir / f"{name}.json"
     if path.exists():
         raise FileExistsError(f"mint spec {name} already exists")
     if not _record_mint_spec(str(path)):
         raise OSError(f"could not record mint spec {name}")
-    _agent.write_owner_derived_spec(
-        path,
-        _mint_spec_body(
-            name, {alias: dict(entry)}, f"Ephemeral OAuth approval-URL mint for {alias}."
-        ),
-    )
+    _agent.write_owner_derived_spec(path, _mint_spec_body(name, servers, description))
     return name, str(path)
 
 

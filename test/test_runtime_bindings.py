@@ -299,6 +299,7 @@ _OWNERS = (
     "kiro_crew.acp.runtime_frame_accounting",
     "kiro_crew.acp.runtime_reader_loop",
     "kiro_crew.acp.runtime_remote_workspace",
+    "kiro_crew.acp.runtime_identity_provider",
     "kiro_crew.acp.runtime_class",
 )
 

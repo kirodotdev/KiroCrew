@@ -1065,7 +1065,117 @@ is stdio.
   engine whose version takes them (`kas_engine_features.version_features`), which
   the row cannot see either; a chat whose server then waits for a client secret
   or the organization sign-in says so in its own row
-  (`mcp_client_secret_needed`, `mcp_organization_sign_in_needed`).
+  (`mcp_client_secret_needed`, `mcp_organization_sign_in_needed`). The client
+  secret row hedges, as the engine's own message does: the authorization server
+  refused the OAuth client, which needs a secret only if it is a confidential
+  one (a public PKCE client may just not be allowed the flow). Only a server
+  the session sent with `oauth.mode` `client-credentials` (the session MCP
+  report's `client_credentials`, read off the sent agent entry by
+  `kas_client_secret.client_credentials_names`, so drawing the row reads no
+  file) gets the plain "needs a client secret" copy
+  (`mcp_client_credentials_secret_needed_*`). The client
+  secret row links to the server's MCP Servers row
+  (`/capabilities?tab=mcp-servers&server=<name>`), which opens its client secret
+  field.
+  The organization sign-in row links to the organization sign-in row at the top
+  of MCP Servers (`/capabilities?tab=mcp-servers`).
+
+  The organization sign-in row (`McpOrgSignInRow`, `handlers/mcp_org_sign_in.py`,
+  all owner-only) serves KAS Enterprise-Managed Authorization, one sign-in per
+  gateway. `GET /api/mcp/org-sign-in` reads the top-level `identityProvider`
+  block (`issuer`, `clientId`, optional `name`) of the Kiro-global `mcp.json`,
+  the file the engine reads it from, and answers `not_configured`,
+  `invalid_config`, `unavailable` (MCP sign-in saving is off, so no engine keeps
+  the sign-in), `signing_in` (with `oauthUrl` once the link is out), or
+  `signed_in`/`signed_out` by whether the vault holds that block's
+  `kiro.mcp.idp.*.session` entry. `POST .../setup` writes the block under the
+  mcp.json lock after checking the issuer is an `https` URL with a host and no
+  credentials, query or fragment, keeps the block's other fields (such as
+  `authorizationEndpoint`) while the issuer is unchanged, and ends a sign-in
+  running for the old block.
+  `POST .../start` runs the sign-in on a KAS engine of its own
+  (`connections/mint_kas_idp.py`): a mint spec that mounts no server
+  (`mint.write_serverless_mint_spec`), spawned with MCP kept on
+  (`AcpRuntime.keep_mcp_on_for_identity_provider`; a tool-less spawn is
+  otherwise switched off, and the engine reads the `identityProvider` block only
+  while MCP is on) and with no session, since the engine starts MCP servers only
+  for a session: none of the user's `mcp.json` or Powers servers runs for it.
+  `AcpRuntime.begin_identity_provider_sign_in` sends
+  `_kiro/mcp/identityProvider/signIn` and holds the runtime's one link slot (a
+  server sign-in waits for it, and it waits for one). The engine's
+  `_kiro/openExternalUrl` with `identityProviderSignIn: true` is held on the
+  runtime only while that sign-in runs (`runtime_identity_provider.deliver_link`);
+  one the engine opens by itself is refused. The link passes the banner gate once
+  `mcp_oauth_discovery.approve_identity_provider_endpoint` finds its exact host
+  and path advertised by the configured issuer's own RFC 8414 or OpenID Connect
+  metadata (scoped to `organization-sign-in`). The engine answers the sign-in
+  `success` only after it stored the sign-in, so that answer turns the row
+  signed in; any other answer, the process ending, or the mint TTL ends it, and
+  the engine is released like any mint. A second
+  start while one runs returns the running one. `POST .../sign-out` ends a running
+  sign-in and deletes the vault entry; an engine already running keeps the
+  sign-in it holds in memory until it restarts (a known limit, marked in
+  `mint_kas_idp.forget_session`). The callback listens on the gateway host
+  (`localhost:3128`, KAS's own), so a browser elsewhere cannot finish it; the
+  row offers no relay. The row says both limits in its own text.
+
+  A remote server whose `oauth` block names a `clientId` carries `clientSecret`
+  on its `/api/mcp/servers` row: `config` when its own block names one (that
+  copy wins), `vault` when the owner saved one from the row, else `none`
+  (drawn as optional, for a confidential client, except on a
+  `client-credentials` server, which also carries `clientSecretRequired: true`
+  and draws it as not set); but
+  `unavailable`, with `clientSecretUnavailable` `storage_off`, while
+  `agent.kas_persist_mcp_sign_in` reads off (`mcp_grant_kas.persistence_enabled`,
+  the rule that withholds `secretStorage` from the engine), since then no session
+  takes a saved secret: the vault is not read for the row, the row offers no
+  field and the save route answers 409 `client_secret_unavailable` (a removal is
+  always allowed). The field does not depend on `agent.acp_backend`: a Bot's
+  Kiro Agent session reads the secret whatever ordinary chats run on. The
+  row's masked field posts `{name, target, secret}` to the owner-only
+  `POST /api/mcp/client-secret` (and `{name, target}` to
+  `/api/mcp/client-secret/clear`); the gateway looks the server up by name and
+  takes its url, client id and `oauth.issuer` from config, so a request cannot
+  name another client, and `target` (the row's `clientSecretTarget`, a digest of
+  the three) must still match them, so a row drawn before the config changed is
+  refused with 409 `target_changed`. `mcp_client_secret_store` keeps the secret
+  in the KAS MCP sign-in vault under
+  `crew.mcp.client-secret.<sha256(url, clientId, issuer)>` (the url as written: a path or query may be case-sensitive), outside the
+  engine's `kiro.mcp.*` namespace, so a secret saved for one issuer is never
+  sent for another. A removal also deletes the engine's own copy for that
+  client first, whatever it holds (an older secret the row replaced must not
+  outlive it; a config secret is sent again by the next session), so a removal
+  cut short still shows a saved secret to remove; it also leaves `crew.mcp.client-secret-removed.<digest>.<sha256 of the value>`, one marker per removed value that names only a hash (a replacement marks the value it replaces the same way; a value still saved for another configured target that shares the engine's copy (another issuer, as a multi-tenant client has, or a url that differs only in case or surrounding whitespace, both matched by `target_digest`) is neither marked nor taken back from the engine, and only that row's copy goes), and the engine's secret storage (`kas_secret_storage`) refuses to save that value again and, after each such write, deletes its own revision when the marker has appeared meanwhile; the removal writes the marker before it deletes anything, so a hand-off still in flight (a slow or timed-out `setClientSecret`) cannot restore it; saving that value again on the row lifts its marker in the same vault write that saves it (the marker's value goes from `1` to `0`, and `kas_secret_storage` refuses only a `1`), so a failed save leaves it fenced, and a server config that names it lifts it too; "already sent to this engine" also needs the engine's copy to still be that same value; a replacement does not need to, since the next session sends
+  the new one over it. A server an agent declares itself has no row and takes
+  its secret in that agent's own `oauth.clientSecret`; the notice leaves that
+  out to stay within the UI copy cap (`uiCopyLength.test.ts`), and the guide
+  says it. The row's field keeps "New sessions on Kiro Agent use it" visible and
+  puts where the secret is kept in an `InfoTip`.
+  Neither route echoes the secret, and nothing logs or returns it. At session
+  start, on an engine that announces `mcpOAuthClientSecret`,
+  `kas_client_secret.declared_clients` reads the saved secret for each declared
+  confidential client with no config secret, and for each settings-file server the
+  agent starts without declaring it (`kas_settings_mcp.inherited_servers`; never a
+  project server the person has not approved, which the session holds), under
+  exactly the issuer its entry sends or, for an engine too old to be sent one, the
+  issuer of its own MCP Servers row (`row_issuer`, matched by name, url and client
+  id; never another entry's), and delivers it through
+  `setClientSecret` like a config one, with the issuer the secret is bound to (the
+  entry's, or the row's it was read under) as `authorizationServer`, so the engine
+  stores it for no other authorization server. A secret the agent's own entry names
+  in `oauth.clientSecret` goes as before, without `authorizationServer`. A settings-file server is named to the
+  engine by the url and client id Crew read, not by its name: the engine reads that
+  file itself after Crew did, so an edit in between could point the name at another
+  server, and a server with another client then never uses the secret; a failed vault read logs its error class
+  and sends nothing. `deliver_prereg_clients` sends saved secrets one at a time
+  per engine process (`runtime._mcp_prereg_lock`), each with the vault's value
+  at that moment rather than the one the session read, so a removed secret is
+  not sent and a replaced one is sent as its newest value. If it changes during
+  the send, the engine's fresh copy is deleted while it still holds the value
+  sent, and the next session sends the current one. Its "already sent to this
+  engine" skip holds for any secret, saved or from config, only while the engine's
+  copy is still in the vault and still that secret, so one removed and saved again is sent again. A chat already running picks a new secret up in its next
+  session.
 
   The middle row is what gives the guided sign-in an ending: without it a user who
   followed the instruction landed back on the same badge they started from. It is
@@ -1096,8 +1206,9 @@ is stdio.
   `<data_home>/kas/mcp-grants/.vault/secrets.enc` for its plain-text entry NAMES
   only, looking for `kiro.mcp.<sha256(url.trim().toLowerCase() + "|")>.tokens`.
   The vault also holds the engine's organization (identity provider) sign-in,
-  `kiro.mcp.idp.<sha256 hex>.session` (`acp/kas_secret_storage.py`), which no
-  server row's check reads. The key file is never opened and nothing is decrypted, so only a boolean
+  `kiro.mcp.idp.<sha256(issuer|clientId)>.session` (`acp/kas_secret_storage.py`,
+  `mcp_grant_kas.kas_idp_session_entry_name`), which no server row's check
+  reads; the organization sign-in row reads it instead (below). The key file is never opened and nothing is decrypted, so only a boolean
   leaves the module. Both stores are consulted whatever the configured backend,
   since the backend can differ per agent and per route. `_runtime_grant_present`
   combines them: kiro-cli `true` decides it without reading the vault (so no
