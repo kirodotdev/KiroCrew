@@ -57,13 +57,15 @@ const SLOT = 'chat-1-loader'
 
 type Msg = { role: string; content: string; ts: string }
 
-function makeStore(slotState: string, messages: Msg[], slotRunning?: boolean) {
+type Waits = { pendingApproval?: boolean; spawnPending?: boolean }
+
+function makeStore(slotState: string, messages: Msg[], slotRunning?: boolean, waits: Waits = {}) {
   return configureStore({
     reducer: { dashboard: dashboardReducer, chat: chatReducer, notifications: notificationsReducer },
     preloadedState: {
       dashboard: {
         status: null, connected: true,
-        slots: [{ key: SLOT, messages: messages.length, running: slotRunning ?? slotState !== 'idle', mode: '', pending_approval: false, waiting_for_input: false, last_activity_ts: undefined }],
+        slots: [{ key: SLOT, messages: messages.length, running: slotRunning ?? slotState !== 'idle', mode: '', pending_approval: !!waits.pendingApproval, waiting_for_input: false, last_activity_ts: undefined }],
         slotsLoaded: true,
         unreadSlots: [], refreshTrigger: 0, approvalMode: 'normal',
         subagentRunning: {}, subagentDetails: {}, subagentText: {},
@@ -75,15 +77,16 @@ function makeStore(slotState: string, messages: Msg[], slotRunning?: boolean) {
         activeSlot: SLOT,
         slotState,
         messages,
+        ...(waits.spawnPending ? { subagents: { 'sa-1': { id: 'sa-1', agent: 'helper', task: 'check', status: 'pending', approval_id: 'spawn:sa-1', startedAt: 0, elapsed: 0, lastTool: '' } } } : {}),
       } as unknown as RootState['chat'],
     } as Partial<RootState>,
   })
 }
 
-function mount(slotState: string, messages: Msg[], slotRunning?: boolean) {
+function mount(slotState: string, messages: Msg[], slotRunning?: boolean, waits?: Waits) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
-    <Provider store={makeStore(slotState, messages, slotRunning)}>
+    <Provider store={makeStore(slotState, messages, slotRunning, waits)}>
       <QueryClientProvider client={qc}>
         <ThemeProvider>
         <MemoryRouter>
@@ -112,6 +115,18 @@ describe('ChatPane working indicator (ChatFooter wiring)', () => {
     // page gets from startLocalTurn + syncSlotRunningFromServer.
     const { queryByTestId } = mount('idle', [USER_MSG], true)
     expect(queryByTestId('chat-footer')).not.toBeNull()
+  })
+
+  it("reads Waiting for approval for the pane slot's own approval and for a pending sub-agent spawn, and not otherwise", () => {
+    const own = mount('tool_running', [USER_MSG], true, { pendingApproval: true })
+    expect(own.queryByTestId('chat-footer-awaiting-approval')).not.toBeNull()
+    own.unmount()
+    const spawn = mount('tool_running', [USER_MSG], true, { spawnPending: true })
+    expect(spawn.queryByTestId('chat-footer-awaiting-approval')).not.toBeNull()
+    spawn.unmount()
+    const neither = mount('tool_running', [USER_MSG], true)
+    expect(neither.queryByTestId('chat-footer')).not.toBeNull()
+    expect(neither.queryByTestId('chat-footer-awaiting-approval')).toBeNull()
   })
 
   it('renders no footer when the slot is idle', () => {

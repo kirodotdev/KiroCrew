@@ -15,6 +15,9 @@ import ErrorBoundary from '../../components/ErrorBoundary'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { useBrowserLiveInControl } from '../../hooks/useBrowserLive'
 import { PackLoaderImage } from './PackLoaderImage'
+import { queryPendingApprovalAction } from './composerFocus'
+import { Btn } from '../../components/ui'
+import { attentionGlyph } from '../../lib/attentionIcon'
 import { TOOL_LOG_CAP } from './types'
 import type { ThinkingTipRowFn } from './ThinkingTip'
 type StopState = 'idle' | 'soft_pending' | 'killing'
@@ -372,12 +375,25 @@ function StallNotice({ since }: { since: number }) {
   )
 }
 
+/** Focus the card a parked turn waits on, in this footer's own pane: the tool
+ *  approval bar's first action, else a sub-agent spawn card's first button.
+ *  The single-pane page mounts no `[data-chat-pane]`, so there the bar comes
+ *  from the focus-approval chord's lookup. Focus only; nothing is decided. */
+function focusApprovalCard(from: HTMLElement): void {
+  const pane = from.closest('[data-chat-pane]')
+  const bar = pane
+    ? pane.querySelector<HTMLElement>('[data-approval-actions] button:not([disabled])')
+    : queryPendingApprovalAction()
+  const target = bar ?? (pane ?? document).querySelector<HTMLElement>('[data-spawn-approval] button:not([disabled])')
+  target?.focus()
+}
+
 /** `streamIdleMs` is how long `streamTick` must hold still before a quiet
  *  stream counts as quiet. A live-socket host keeps the default; a POLLING host
  *  (ChatEmbed) passes a window wider than its poll interval, because its tick
  *  only advances once per poll and a shorter window would flash the indicator
  *  between every two reads of a reply that is still arriving. */
-const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole, regenerating, stopState, streamTick = 0, sendUnconfirmed = false, streamIdleMs = STREAM_IDLE_MS, statusLabel, browserSessionKey = null, activityKey, sentHere = false, waitingOnUser = false, toolsReturned = false, thinkingTipRow = null, admissionQueued = false }: {
+const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole, regenerating, stopState, streamTick = 0, sendUnconfirmed = false, streamIdleMs = STREAM_IDLE_MS, statusLabel, browserSessionKey = null, activityKey, sentHere = false, waitingOnUser = false, awaitingApproval = false, toolsReturned = false, thinkingTipRow = null, admissionQueued = false }: {
   /** Shared Crew: the turn still waits in fair admission, so nothing runs yet and
    *  the queued message's own line is the only status. */
   admissionQueued?: boolean
@@ -393,6 +409,10 @@ const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole
   /** The turn is parked on the person (a tool approval or a question card), so
    *  its quiet is theirs to end and the stall notice stays off. */
   waitingOnUser?: boolean
+  /** The turn is blocked on an approval card, its own tool call's or a
+   *  sub-agent's: the row reads "Waiting for approval" instead of "Thinking…",
+   *  and pressing it moves focus to the card's first action. */
+  awaitingApproval?: boolean
   /** `allToolCallsReturned` over this slot's tool log. The slot reads
    *  `tool_running` from a tool row until the next text chunk, so once its
    *  calls returned the quiet is the model's and the stall notice is watched. */
@@ -434,7 +454,7 @@ const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole
   // person, and while the newest send is unconfirmed.
   const stallArmed = useStallArmed(browserSessionKey ?? '', running, activityKey, sentHere)
   const stallWatched = stallArmed && activityKey !== undefined && running && !stopping && !sendUnconfirmed && !waitingOnUser
-    && !statusLabel && !browserInControl && (state !== 'tool_running' || toolsReturned) && state !== 'compacting'
+    && !awaitingApproval && !statusLabel && !browserInControl && (state !== 'tool_running' || toolsReturned) && state !== 'compacting'
     && stopState !== 'soft_pending' && stopState !== 'killing'
   const stallSince = useStallSince(`${browserSessionKey ?? ''}:${activityKey ?? ''}`, stallWatched)
   // Hidden once the turn is inactive. While the turn RUNS the indicator shows for
@@ -459,8 +479,23 @@ const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole
   // The ghost poses animate; the "Thinking…" label sits beside them (see the
   // comment where it renders). Built here so the exploratory tip can sit after
   // it without adding a wrapper to the row when there is no tip.
-  const showThinkingTip = !browserInControl && !statusLabel
-  const statusRow = (
+  const approvalWait = awaitingApproval && !browserInControl && !statusLabel
+  const showThinkingTip = !browserInControl && !statusLabel && !approvalWait
+  // The turn is parked on the person, not thinking: name the wait, and let a
+  // press land on the card the way the focus-approval chord does.
+  const statusRow = approvalWait ? (
+          <div className="inline-flex items-center" role="status">
+            <Btn
+              data-testid="chat-footer-awaiting-approval"
+              className="border-transparent px-1 py-0 font-mono"
+              style={{ color: 'var(--warn)' }}
+              onClick={(e) => focusApprovalCard(e.currentTarget)}
+            >
+              {attentionGlyph('approval', 14)}
+              {i18nT('pages.chat.chatFooter.waiting_for_approval')}
+            </Btn>
+          </div>
+  ) : (
           <div
             className="inline-flex items-center gap-2"
             role="status"

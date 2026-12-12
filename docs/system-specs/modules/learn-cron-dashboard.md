@@ -4784,6 +4784,18 @@ gives no other sign. A
 session with nothing to compact yet (`_compact_empty_session_notice`) answers at
 once and gets no frame. Pinned by `test_compact_command_turn.py`.
 
+**A turn parked on an approval says so.** While the chat's slot carries
+`pending_approval` (its own tool call, or a running sub-agent's tool prompt,
+which the gateway files on the parent's slot) or one of its sub-agents waits on
+a spawn approval (`selectSlotPendingSpawnApprovals`), the chat footer
+(`ChatFooter`, full page and split panes) reads "Waiting for approval" instead
+of "Thinking…". Pressing it focuses the card's first action, the tool approval
+bar's (`queryPendingApprovalAction`) or else the spawn card's
+(`[data-spawn-approval]`), and decides nothing. A stop, a compaction, an
+environment start or a browser hand-back keeps its own label. Once the card is
+answered the row reads "Thinking…" again. Pinned by `ChatFooter.test.tsx`,
+`ChatPane.workingLoader.test.tsx` and `ChatPage.views.test.tsx`.
+
 **A steer sent while its turn is still starting waits for the prompt.** Until
 the turn's stream yields its first event (`prompt_handoff.prompt_answered`, read
 by `prompt_has_run`) a new chat's slot may have no client yet, the

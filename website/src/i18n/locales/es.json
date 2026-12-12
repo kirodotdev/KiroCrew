@@ -10121,7 +10121,8 @@
         "stall_elapsed": "En silencio durante {{elapsed}}",
         "stalled": "Hace un rato que no hay salida nueva. Sigue esperando o detenlo si parece atascado.",
         "stopping": "Deteniendo…",
-        "thinking": "Pensando…"
+        "thinking": "Pensando…",
+        "waiting_for_approval": "Esperando aprobación"
       },
       "chatNavPanel": {
         "link": "Enlace",

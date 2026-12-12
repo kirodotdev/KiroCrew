@@ -40,7 +40,7 @@ export function SpawnApprovalCard({ pendingSpawnApprovals, hasApproval, spawnApp
           exit={{ opacity: 0, y: 8 }}
           transition={{ type: 'spring', damping: 25, stiffness: 300, mass: 0.8 }}
         >
-          <Glass variant="chip" radius={16} className={`w-full mb-2${hasApproval ? '' : ' approval-glow'}`} data-testid="spawn-approval-card">
+          <Glass variant="chip" radius={16} className={`w-full mb-2${hasApproval ? '' : ' approval-glow'}`} data-testid="spawn-approval-card" data-spawn-approval>
             <div className="flex items-center gap-1.5 px-3.5 py-2.5 select-none flex-wrap">
               <Bot size={13} className="text-warn shrink-0" />
               <span className="text-[13px] font-body text-muted flex-1 min-w-0">
