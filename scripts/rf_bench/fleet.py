@@ -242,6 +242,7 @@ def main() -> None:
                     time.sleep(args.gap)
                     spy = None
                     if args.window_spy and phases.find_py_spy():
+                        # An argv list, never a shell: py-spy on a pid this script started.
                         spy = subprocess.Popen(
                             [  # noqa: E501  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
                                 phases.find_py_spy(),
