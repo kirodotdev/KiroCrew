@@ -67,7 +67,7 @@ cron resume <id>
 
 | Type | Syntax | Example |
 |------|--------|---------|
-| Interval | MCP `every=<seconds>` or CLI `--every <seconds>` | `every=300` (5 min, minimum 60s) |
+| Interval | MCP `every=<seconds>` or CLI `--every <seconds>` (or with a unit: `90s`, `30m`, `1h`, `1d`) | `every=300` or `--every 5m` (5 min, minimum 60s) |
 | One-shot | MCP or `POST /api/crons` `at=<Unix timestamp>`, `delay=<seconds>`, or `at_time=<human time>`; CLI `--at <timestamp or time string>` | `at_time="tomorrow 9am"` |
 | Cron expression | MCP `cron_expr=<5-field expression>` or CLI `--cron <expression>` | `cron_expr="0 9 * * 1-5"` (weekdays 9am) |
 
