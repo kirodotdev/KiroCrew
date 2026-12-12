@@ -184,12 +184,21 @@ def _mimocode_tested_label() -> str:
 
 
 def _mimocode_readback_remedy() -> str:
-    """What an operator does when the harness's config cannot be read back at all."""
+    """What an operator does when the harness's config cannot be read back at all.
+
+    Like opencode's, the gateway's read-back carries Crew's seeded permission, a
+    scrubbed environment and the sandbox wrap, so a plain terminal run can pass where
+    it failed: the remedy says so and offers a retry in place first.
+    """
     return (
-        f"Run '{MIMO_BIN} {' '.join(_MIMOCODE_CONFIG_READBACK_ARGS)}' in the "
-        "session's working directory to see what fails -- it prints the resolved config "
-        "unmasked, provider keys included, so keep its output private -- and reinstall "
-        f"with '{MIMO_INSTALL_COMMAND}' if the command itself is broken."
+        "Kiro Crew runs this check with its own permission settings in "
+        f"{_ENV_MIMOCODE_CONFIG_CONTENT}, a cleaned environment and, when one is on, "
+        "its sandbox, so a plain run in a terminal can pass where this one failed. "
+        "Send the message again to retry. If it keeps failing, run "
+        f"'{MIMO_BIN} {' '.join(_MIMOCODE_CONFIG_READBACK_ARGS)}' in the session's "
+        "working directory -- it prints the resolved config unmasked, provider keys "
+        f"included, so keep its output private -- and reinstall with '{MIMO_INSTALL_COMMAND}' "
+        "if that command fails too."
     )
 
 
