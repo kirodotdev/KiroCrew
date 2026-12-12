@@ -468,7 +468,9 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
         disk_pauses = {job.id: job.auto_paused for job in document.jobs}
         # A grant only a sandboxed writer could have put there is not honoured.
         stripped = strip_unvouched_jobs(self._dir, raw, document.jobs)
-        vouch_loaded_jobs(self._dir, raw, document.jobs, stripped, document.unknown_fields)
+        vouch_loaded_jobs(
+            self._dir, raw, document.jobs, stripped, document.unknown_fields, deferred=not settled
+        )
         with self._held_run_records_guard:
             self._apply_held_run_records_to(document.jobs)
             self._jobs = document.jobs
