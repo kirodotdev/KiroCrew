@@ -335,11 +335,10 @@ def test_the_main_prompt_sends_kiro_crew_questions_to_the_guide_first() -> None:
     _require(caps, *_GUIDE_FIRST)
 
 
-@pytest.mark.parametrize("key", ["conductor.crew_log_section", "conductor.crew_log_section_manual"])
-def test_the_bot_prompt_sends_kiro_crew_questions_to_the_guide_first(key: str) -> None:
+def test_the_bot_prompt_sends_kiro_crew_questions_to_the_guide_first() -> None:
     from kiro_crew import crewmate_prompts
 
-    _require(crewmate_prompts.text(key), *_GUIDE_FIRST)
+    _require(crewmate_prompts.text("conductor.crew_log_section"), *_GUIDE_FIRST)
 
 
 def test_the_guide_servers_instructions_route_a_guide_ref_to_guide_start() -> None:

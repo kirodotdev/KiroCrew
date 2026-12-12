@@ -355,14 +355,6 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             },
             status=400,
         )
-    if "dynamic_capabilities" in body and not isinstance(body["dynamic_capabilities"], bool):
-        return web.json_response(
-            {
-                "error": "dynamic_capabilities must be a boolean",
-                "code": "invalid_dynamic_capabilities",
-            },
-            status=400,
-        )
     # Strictly strings, like display_name: the loader reads each as a string and
     # turns any other type into the default, but only on the NEXT load, so a
     # stored int or list would sit in the live record until then.
@@ -666,11 +658,6 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             # (``crew_autocompact_pct``), a session's own override still wins.
             agent.autocompact_pct = float(body["autocompact_pct"])
             changed.append("autocompact_pct")
-        if "dynamic_capabilities" in body:
-            # The per-crewmate preview (``kiro_crew.crewmate_dynamic_capabilities``);
-            # validated above as a strict bool.
-            agent.dynamic_capabilities = body["dynamic_capabilities"]
-            changed.append("dynamic_capabilities")
         if "worker_conducts" in body:
             # Validated above as a strict bool. Only this owner route writes it:
             # no Bot tool does, as for ``max_workers``. Read at each worker's

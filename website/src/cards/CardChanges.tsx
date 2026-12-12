@@ -32,7 +32,6 @@ export const FIELD_LABELS: Record<string, () => string> = {
   model: () => i18nT('components.changeCards.field_model'),
   reasoning_effort: () => i18nT('components.changeCards.field_reasoning_effort'),
   approval_mode: () => i18nT('components.changeCards.field_approval_mode'),
-  dynamic_capabilities: () => i18nT('components.changeCards.field_dynamic_capabilities'),
   sender: () => i18nT('components.changeCards.field_sender'),
   not_included: () => i18nT('components.changeCards.field_not_included'),
   not_imported: () => i18nT('components.changeCards.field_not_imported'),
@@ -301,7 +300,6 @@ const APPROVAL_MODE_HINTS: Record<string, () => string> = {
 export function changeHint(c: CardChange): string | null {
   if (c.field === 'approval_mode' && typeof c.after === 'string' && APPROVAL_MODE_HINTS[c.after]) return APPROVAL_MODE_HINTS[c.after]()
   if (c.field === 'import_approval') return i18nT('components.changeCards.approval_hint_import')
-  if (c.field === 'dynamic_capabilities' && c.after === true) return i18nT('components.changeCards.dynamic_capabilities_hint')
   return null
 }
 
@@ -336,8 +334,6 @@ function changeValue(c: CardChange, v: unknown): string {
   if (c.field === 'hook_matcher' && v === '') return i18nT('components.changeCards.hook_matcher_all')
   // Plain tool names read as the tools' own words, alternatives as "a or b", not as code.
   if (c.field === 'hook_matcher' && typeof v === 'string' && MATCHER_TOOL_NAMES.test(v)) return toolNamesInWords(v)
-  // A crewmate's own "may request tools" flag: on or off, never a raw boolean.
-  if (c.field === 'dynamic_capabilities' && typeof v === 'boolean') return i18nT(v ? 'components.changeCards.tool_access_allowed' : 'components.changeCards.tool_access_not_allowed')
   // An effort level is a code identifier on the wire; "" is the inherit
   // sentinel, which the crew editor also labels as inherited.
   if (c.field === 'reasoning_effort' && typeof v === 'string') return v === '' ? i18nT('pages.kiroCrewAgentsPage.inherited') : effortLabel(v)

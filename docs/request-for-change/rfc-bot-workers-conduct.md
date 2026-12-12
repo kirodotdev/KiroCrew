@@ -818,3 +818,12 @@ sign-off (Phase 0).
    which is the stall the exemption was added to end for the conductor-mode
    conductors; it covers only `session_send` / `session_close` into a child the
    caller created by vouched lineage, and the operator can switch it off.
+
+## Amendment 2026-12-11: the `dynamic_capabilities` precedent is gone
+
+Owner decision 2026-12-11 removed the per-Bot `dynamic_capabilities` switch:
+every Bot can ask for its worker's capabilities on a card, and each one still
+needs the owner's press. `worker_conducts` keeps the shape this RFC gave it (a
+strict bool on `KiroCrewAgentConfig`, refused as a non-bool by
+`PUT /api/agents/{name}`, a row on the Profile card); the references above to
+`dynamic_capabilities` as its model describe the code as it was.

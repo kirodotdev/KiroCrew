@@ -181,9 +181,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "the MCP registry. Call it when a piece of work needs something your "
                 "worker reports it does not have. It changes nothing; when it names "
                 "the addition the work needs, call request_capabilities with it "
-                "straight away: the card is how the user is asked. While your Dynamic "
-                "capabilities (a Preview) is off it answers only your worker's server "
-                "names, or for a query a yes or no with the matches."
+                "straight away: the card is how the user is asked."
             ),
             "inputSchema": {
                 "type": "object",
@@ -202,10 +200,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "worker gets it: one already running is reloaded with it, conversation kept. "
                 "Any other change is draft "
                 "{operations: [{section, id, action, value?}], enroll?} in the shape "
-                "get_member_capabilities (kirocrew-guide) returns for you. While your "
-                "Dynamic capabilities (a Preview) is off, the first call shows the user "
-                "a card asking to turn it on instead, and your request follows once they "
-                "do; after a Not now it answers in words. " + _CARD_NOTE
+                "get_member_capabilities (kirocrew-guide) returns for you. " + _CARD_NOTE
             ),
             "inputSchema": {
                 "type": "object",
@@ -531,13 +526,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
 
 
 def _list_tools() -> list[dict[str, Any]]:
-    """Unconditional: reaching this process means a spec granted the set.
-
-    Dynamic capabilities is per crewmate
-    (``kiro_crew.crewmate_dynamic_capabilities``) and read at each capability
-    tool's route, not here: a pooled server serves many crewmates and caches a
-    session's tool policy, so a cut in the list would outlive a Turn on.
-    """
+    """Unconditional: reaching this process means a spec granted the set."""
     return _tool_definitions()
 
 

@@ -63,16 +63,8 @@ _MISSING_CAPABILITY_CHARS = 240
 _LINE_DECORATION = " \t*_`#>-"
 
 
-def _missing_capability_line(missing: str, manual: bool = False) -> str:
-    """The line under a worker's gap: find it and raise the card, or ask the user.
-
-    *manual* when the crewmate's Dynamic capabilities preview is off
-    (``kiro_crew.crewmate_dynamic_capabilities``): its conductor has
-    neither find_capabilities nor request_capabilities, so it is told to ask the
-    user to add the capability in its advanced settings, in one plain line, no card.
-    """
-    if manual:
-        return crewmate_prompts.fill("worker_report.missing_capability_manual", missing=missing)
+def _missing_capability_line(missing: str) -> str:
+    """The line under a worker's gap: find it and raise the card."""
     return crewmate_prompts.fill("worker_report.missing_capability", missing=missing)
 
 
@@ -219,17 +211,13 @@ def report_prompt(
     reports: list[dict[str, Any]],
     member: str = "",
     *,
-    manual: bool | None = None,
     worker_spec: dict[str, Any] | None = None,
     sign_ins: dict[str, tuple[list[str], str]] | None = None,
 ) -> str:
     """The hidden turn that hands crewmate *member* its workers' latest replies.
 
-    *manual* is *member*'s Dynamic capabilities preview being off
-    (``crewmate_dynamic_capabilities.restricted_for``), which picks the gap line;
-    when not given it is read here (a config read), and no crewmate named reads
-    as off. The wake loop reads it off the event loop and passes it in, and with
-    it *member*'s *worker_spec*, which picks the servers a report names as ones
+    The wake loop reads *member*'s *worker_spec* off the event loop and passes it
+    in, which picks the servers a report names as ones
     its worker could not use (``mate_capability_catalog.unusable_line``), and
     *sign_ins* (:func:`_sign_ins`): per worker key, the servers that wait for a
     person to sign in and where that person does it, one line under that report
@@ -237,10 +225,6 @@ def report_prompt(
     """
     from kiro_crew.mate_capability_catalog import sign_in_line, unusable_line
 
-    if manual is None:
-        from kiro_crew import crewmate_dynamic_capabilities
-
-        manual = crewmate_dynamic_capabilities.restricted_for(member)
     lines = [WORKER_REPORT_PREFIX + " " + _PREAMBLE.rstrip(), ""]
     for report in reports:
         turns = report["turns"]
@@ -265,7 +249,7 @@ def report_prompt(
             lines.extend([_BEGIN, text, _END])
             missing = missing_capability(text)
             if missing:
-                lines.append(_missing_capability_line(missing, manual))
+                lines.append(_missing_capability_line(missing))
         unusable = unusable_line(worker_spec or {}, report.get("unusable") or {})
         if unusable:
             lines.append(unusable)
@@ -776,19 +760,6 @@ async def _flush(state: Any, key: str) -> None:
         # The Dashboard line reads the page store: off the loop, before the idle check.
         slug = (members_mod.slug_from_dm_slot_key(key) or "") if reports else ""
         page = await asyncio.to_thread(page_line, slug) if slug else ""
-        # The crewmate's own Dynamic capabilities preview picks the gap line. It is
-        # a config read, so it runs off the loop too, and only when a report names a
-        # gap; the re-check below covers both reads.
-        manual = False
-        gap = False
-        if reports:
-            gap = any(missing_capability(_excerpt(r["reply"])[0]) for r in reports.values())
-        if gap:
-            from kiro_crew import crewmate_dynamic_capabilities
-
-            manual = await asyncio.to_thread(
-                crewmate_dynamic_capabilities.restricted_for, slot.agent
-            )
         # A report naming servers its worker session could not use is matched
         # against the worker's spec, a file read, so that runs off the loop too.
         worker_spec = None
@@ -811,7 +782,7 @@ async def _flush(state: Any, key: str) -> None:
             # A worker's report changed during the read (it signed in, or a new
             # one arrived): build the lines again from what is held now.
             continue
-        if (slug or gap or worker_spec is not None) and (
+        if (slug or worker_spec is not None) and (
             state.get_slot(key) is not slot
             or not is_crewmate_thread(slot)
             or getattr(slot, "is_closing", False)
@@ -839,7 +810,6 @@ async def _flush(state: Any, key: str) -> None:
                         report_prompt(
                             list(reports.values()),
                             slot.agent,
-                            manual=manual,
                             worker_spec=worker_spec,
                             sign_ins={
                                 worker: (names, sign_in_where.get(worker, ""))

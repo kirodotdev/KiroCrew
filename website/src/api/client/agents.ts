@@ -120,8 +120,6 @@ export interface MemberRosterRow {
   /** The crewmate's "Auto-compact at", in percent; 0 inherits the global
    *  `session.autocompact_pct`. A thread's own override still wins. */
   autocompact_pct?: number
-  /** The per-crewmate Dynamic capabilities preview (default off). */
-  dynamic_capabilities?: boolean
   /** Workers can conduct (default off): each worker this Bot's thread opens may
    *  split its task and open further workers of this Bot. Only the owner sets it,
    *  on the Profile tab or through `PUT /api/agents/{name}`. Absent on an older

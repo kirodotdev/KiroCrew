@@ -578,19 +578,6 @@ def test_find_capabilities_says_how_many_a_worker_report_left_out(
     assert body["unusable_omitted"] == {"chat-w1": 3}
 
 
-def test_the_preview_off_lookup_says_how_many_were_left_out(crewmate, monkeypatch):  # noqa: F811
-    _with_outlook(monkeypatch)
-    monkeypatch.setattr(
-        "kiro_crew.crewmate_dynamic_capabilities.enabled_for", lambda *_a, **_k: False
-    )
-    state = FakeState()
-    _thread(state)
-    _worker(state, "chat-w1", _payload(withheld_omitted=4))
-    status, body = _post(state, FIND, "/api/member/self/capabilities", {})
-    assert status == 200, body
-    assert body["unusable_omitted"] == {"chat-w1": 4}
-
-
 def test_two_workers_reasons_and_fixes_are_all_given(monkeypatch):
     monkeypatch.setattr(cat, "fix_link", lambda how, server="": f"https://crew.example/{len(how)}")
     sessions = {"w2": "switched off", "w1": "kept out by your MCP registry", "w3": "switched off"}
@@ -608,21 +595,6 @@ def test_find_capabilities_names_nothing_for_a_worker_with_no_record(
     status, body = _post(state, FIND, "/api/member/self/capabilities", {})
     assert status == 200, body
     assert all("unusable_in" not in s for s in body["worker"]["servers"])
-
-
-def test_the_preview_off_lookup_names_it_too(crewmate, monkeypatch):  # noqa: F811
-    _with_outlook(monkeypatch)
-    monkeypatch.setattr(
-        "kiro_crew.crewmate_dynamic_capabilities.enabled_for", lambda *_a, **_k: False
-    )
-    state = FakeState()
-    _thread(state)
-    _worker(state, "chat-w1", WITHHELD)
-    status, body = _post(state, FIND, "/api/member/self/capabilities", {})
-    assert status == 200, body
-    assert body["unusable"]["outlook"]["unusable_in"] == {
-        "chat-w1": "kept out by your MCP registry"
-    }
 
 
 def test_asking_for_a_withheld_server_says_why_and_where_to_fix_it(

@@ -324,11 +324,11 @@ and its charged budgets. Fixed call, byte, cache and iframe limits and the disab
 contract are documented in
 [learn-cron-dashboard](learn-cron-dashboard.md#automatic-session-status-cards).
 
-Dynamic capabilities is not a `dashboard.*` key: it is a per-crewmate field,
-`agents.<name>.dynamic_capabilities` (default false), set on the Bot's
-Profile card and read per request. A config that still holds an old
-`dashboard.crewmate_dynamic_capabilities` key loads unchanged; the key is not
-read. Owned by [crew-mode](crew-mode.md#dynamic-capabilities).
+Dynamic capabilities has no key: every Bot can ask for its worker's
+capabilities on a card. A config that still holds an old
+`agents.<name>.dynamic_capabilities` or `dashboard.crewmate_dynamic_capabilities`
+key loads unchanged; neither key is read. Owned by
+[crew-mode](crew-mode.md#dynamic-capabilities).
 
 `agents.<name>.worker_conducts` (default false) is the same shape: a per-Bot
 bool the owner sets on the Bot's Profile card (**Workers can conduct**) or

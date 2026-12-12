@@ -70,7 +70,6 @@ class BotRosterRow(BaseModel):
     dashboard_created: bool | None = None
     description: str | None = None
     display_name: str | None = None
-    dynamic_capabilities: bool | None = None
     has_dm_message: bool | None = None
     kiro_agent: str | None = None
     last_active_ts: float | None = None

@@ -132,3 +132,9 @@ queue in `mate_thread_wakes`, the `_note_card_step` hook in `change_cards`, the
 frontend report in `useRunInTerminalBridge`, and the `user_action.*` prompt
 strings. With them gone, card outcomes reach the Bot only through
 `[CHANGE CARD RESULTS]` on its next turn, as before.
+
+## Amendment 2026-12-11: no tool-access card
+
+Owner decision 2026-12-11 removed the per-Bot Dynamic capabilities switch and
+with it the tool-access (Preview opt-in) card. The cards whose apply wakes the
+Bot are the goal, milestones, capabilities and page-offer cards.

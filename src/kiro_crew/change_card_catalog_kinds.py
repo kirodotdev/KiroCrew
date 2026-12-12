@@ -599,8 +599,7 @@ KINDS: dict[str, KindDef] = {
         KindDef(
             KIND_CREWMATE_UPDATE,
             "Change one Bot's description, display name, model, effort or the "
-            "approval mode of its own chat (normal, trust_reads, trust), or let it "
-            "request tools for its worker itself (dynamic_capabilities).",
+            "approval mode of its own chat (normal, trust_reads, trust).",
             _obj(
                 {
                     "name": _STR,
@@ -611,7 +610,6 @@ KINDS: dict[str, KindDef] = {
                             "model": _STR,
                             "reasoning_effort": _STR,
                             "approval_mode": _STR,
-                            "dynamic_capabilities": _BOOL,
                         },
                         [],
                     ),
@@ -1563,17 +1561,11 @@ def validate_params(kind: str, params: Any) -> dict[str, Any]:
                 "model",
                 "reasoning_effort",
                 "approval_mode",
-                "dynamic_capabilities",
             },
             "fields",
         )
         f = {}
         for key in fields:
-            if key == "dynamic_capabilities":
-                # The crewmate's own Dynamic capabilities preview
-                # (``kiro_crew.crewmate_dynamic_capabilities``), a flag.
-                f[key] = _clean_bool(fields, key)
-                continue
             f[key] = _clean_str(
                 fields, key, max_len=_TEXT_MAX if key == "description" else 64, allow_empty=True
             )

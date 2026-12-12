@@ -275,18 +275,6 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
     refused = _error_for(name, d)
     if refused:
         return f"{refused}\nNo card was shown; answer in words."
-    if d.get("opt_in"):
-        # The crewmate's Dynamic capabilities is off: its first request raised the
-        # Preview opt-in card, and the request itself waits on the user's answer.
-        return _render(
-            {
-                **d,
-                "next": "This is a Preview opt-in card, not your request: it asks the "
-                "user to turn on Dynamic capabilities for you. If they press Turn on, "
-                "your request becomes its own card on its own; do not ask again. "
-                "Refer to the card once and end your turn.",
-            }
-        )
     if name == "propose_memory_changes":
         return _render(
             {

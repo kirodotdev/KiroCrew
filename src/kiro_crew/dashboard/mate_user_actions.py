@@ -16,7 +16,7 @@ is idle, never as a steer into a running turn.
   one fixed line pointing there, not a second copy (:func:`card_line`). The guidance
   asks for nothing beyond what the work calls for.
 * **One note per answer**: a card kind whose apply already wakes the crewmate
-  (goal, milestones, page offer, capabilities, the tool-access opt-in) marks the
+  (goal, milestones, page offer, capabilities) marks the
   request with :data:`REQ_CARD_OWN_WAKE`, and that apply sends no second note.
 
 Expiry, a closed conversation's retirement and hiding a finished card are not the
