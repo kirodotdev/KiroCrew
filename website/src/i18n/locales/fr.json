@@ -5749,7 +5749,8 @@
       "copy": "Copier",
       "export_and_import": "Exporter et importer",
       "show_source_chips": "Afficher les puces PR et ticket dans cette session",
-      "show_source_chips_failed": "Impossible d’activer les puces PR et ticket de cette session"
+      "show_source_chips_failed": "Impossible d’activer les puces PR et ticket de cette session",
+      "save_as_favorite": "Enregistrer comme favori"
     },
     "newFolderMoveDialog": {
       "cancel": "Annuler",
@@ -12636,7 +12637,10 @@
       "clear_search_scope": "Rechercher dans tous les dossiers au lieu de {{folder}}",
       "search_in_folder_placeholder": "Rechercher dans {{folder}}…",
       "no_sessions_in_folder_match": "Aucune session correspondante dans {{folder}}",
-      "search_scan_cut_short_folder": "Recherche effectuée dans les {{searched}} sessions les plus récentes sur {{total}} dans {{folder}} ; les sessions plus anciennes de ce dossier n’ont pas été recherchées."
+      "search_scan_cut_short_folder": "Recherche effectuée dans les {{searched}} sessions les plus récentes sur {{total}} dans {{folder}} ; les sessions plus anciennes de ce dossier n’ont pas été recherchées.",
+      "new_chat_with_favorite": "Nouveau chat avec un favori",
+      "manage_favorites": "Gérer les favoris…",
+      "add_favorite": "Ajouter un favori…"
     },
     "connectionsPage": {
       "action_failed": "Échec de l’action : {{error}}",
@@ -17436,7 +17440,31 @@
         "default_session_folder_none": "Aucun (non classé)",
         "default_session_folder_deleted": "Dossier supprimé",
         "default_session_folder_save_failed": "Impossible d'enregistrer le dossier par défaut. Réessaie.",
-        "default_session_folder_load_failed": "Impossible de charger tes dossiers de la barre latérale, ils ne sont donc pas listés ici."
+        "default_session_folder_load_failed": "Impossible de charger tes dossiers de la barre latérale, ils ne sont donc pas listés ici.",
+        "session_favorites": "Sessions favorites",
+        "session_favorites_hint": "Des façons enregistrées de démarrer un chat, listées sous Nouveau chat avec un favori dans le menu de création des Sessions. Chacune démarre avec son agent ou son Bot, son modèle, son effort de réflexion et son mode mémoire.",
+        "session_favorites_empty": "Aucun favori pour l'instant. Ajoute-en un ici, ou utilise Enregistrer comme favori dans le menu d'une session.",
+        "session_favorites_add": "Ajouter un favori",
+        "session_favorites_full": "{{max}} favoris au maximum. Supprime-en un pour en ajouter un autre.",
+        "session_favorites_agent": "Agent ou Bot",
+        "session_favorites_default_agent": "Agent par défaut",
+        "session_favorites_default_model": "Modèle par défaut",
+        "session_favorites_kind_bot": "Bot",
+        "session_favorites_kind_template": "Modèle d'agent",
+        "session_favorites_model": "Modèle",
+        "session_favorites_effort": "Effort de réflexion",
+        "session_favorites_memory_mode": "Mode mémoire",
+        "session_favorites_label": "Nom dans le menu",
+        "session_favorites_label_ph": "Facultatif",
+        "session_favorites_sets_nothing": "Choisis un agent, un modèle, un effort ou un mode mémoire : sans aucun, ce favori démarrerait le même chat que Nouveau.",
+        "session_favorites_save": "Enregistrer le favori",
+        "session_favorites_cancel": "Annuler",
+        "session_favorites_save_failed": "Impossible d'enregistrer les favoris.",
+        "session_favorites_move_up": "Monter le favori",
+        "session_favorites_move_down": "Descendre le favori",
+        "session_favorites_edit": "Modifier le favori",
+        "session_favorites_remove": "Supprimer le favori",
+        "session_favorites_more": "Plus d’actions pour {{favorite}}"
       },
       "computerUsePanel": {
         "more_title": "Plus",
@@ -21773,7 +21801,8 @@
       "send_to_instances": "envoyer vers des instances",
       "star_artifacts": "marquer ou démarquer des artefacts",
       "submit_comments": "envoyer les commentaires",
-      "switch_sessions": "changer de session"
+      "switch_sessions": "changer de session",
+      "change_session_favorites": "modifier les sessions favorites"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "Dans l'app de bureau, les fenêtres détachées ne fonctionnent pas dans une crew distante. Continue à travailler dans cette crew ici.",

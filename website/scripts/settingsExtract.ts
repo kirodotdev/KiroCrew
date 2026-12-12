@@ -347,6 +347,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // from the `<LinkPatternsEditor>` use in ChatPanel.tsx; mapped so a static control added
   // to the editor lands on the Transcript page's deep link.
   'ChatPanelLinkPatternsEditor.tsx': { tab: 'chat', params: { sub: 'transcript' } },
+  // The favorite-session editor ChatPanel's Favorites page mounts. Its row is indexed
+  // from the `<SessionFavoritesEditor>` use in ChatPanel.tsx.
+  'ChatPanelSessionFavoritesEditor.tsx': { tab: 'chat', params: { sub: 'favorite-sessions' } },
   // The default-folder picker ChatPanel's Sessions page mounts.
   'DefaultSessionFolderSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The per-creator session limit ChatPanel's Sessions page mounts.
@@ -404,6 +407,9 @@ const PRIMITIVE_MAP: Record<string, SettingPrimitiveType> = {
   // Prompt-instructions editor: the same composite contract, a text box with
   // Save and Fill with default text.
   PromptInstructionsEditor: 'input',
+  // Saved-favorites list editor (ChatPanel Sessions page). Same composite
+  // contract: `label` prop, `data-setting-label` on its SettingsField frame.
+  SessionFavoritesEditor: 'input',
 }
 
 const PRIMITIVES = Object.keys(PRIMITIVE_MAP)

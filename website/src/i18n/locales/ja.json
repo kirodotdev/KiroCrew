@@ -5533,7 +5533,8 @@
       "copy": "コピー",
       "export_and_import": "エクスポートとインポート",
       "show_source_chips": "このセッションで PR と Issue チップを表示",
-      "show_source_chips_failed": "このセッションの PR と Issue チップをオンにできませんでした"
+      "show_source_chips_failed": "このセッションの PR と Issue チップをオンにできませんでした",
+      "save_as_favorite": "お気に入りとして保存"
     },
     "newFolderMoveDialog": {
       "cancel": "キャンセル",
@@ -12004,7 +12005,10 @@
       "clear_search_scope": "{{folder}} だけでなく、すべてのフォルダーを検索",
       "search_in_folder_placeholder": "{{folder}} 内を検索…",
       "no_sessions_in_folder_match": "{{folder}} に一致するセッションはありません",
-      "search_scan_cut_short_folder": "{{folder}} 内の {{total}} 件のセッションのうち最新 {{searched}} 件を検索しました。それより古いセッションは検索していません。"
+      "search_scan_cut_short_folder": "{{folder}} 内の {{total}} 件のセッションのうち最新 {{searched}} 件を検索しました。それより古いセッションは検索していません。",
+      "new_chat_with_favorite": "お気に入りで新しいチャット",
+      "manage_favorites": "お気に入りを管理…",
+      "add_favorite": "お気に入りを追加…"
     },
     "connectionsPage": {
       "action_failed": "操作に失敗しました: {{error}}",
@@ -16544,7 +16548,31 @@
         "default_session_folder_none": "なし（フォルダーなし）",
         "default_session_folder_deleted": "削除されたフォルダー",
         "default_session_folder_save_failed": "既定のフォルダーを保存できませんでした。もう一度お試しください。",
-        "default_session_folder_load_failed": "サイドバーのフォルダーを読み込めなかったため、ここには表示されていません。"
+        "default_session_folder_load_failed": "サイドバーのフォルダーを読み込めなかったため、ここには表示されていません。",
+        "session_favorites": "お気に入りのセッション",
+        "session_favorites_hint": "チャットを開始する方法を保存したもので、セッションの作成メニューの「お気に入りで新しいチャット」に表示されます。それぞれ独自のエージェントまたは Bot、モデル、推論レベル、メモリーモードで開始します。",
+        "session_favorites_empty": "お気に入りはまだありません。ここで追加するか、セッションのメニューで「お気に入りとして保存」を使ってください。",
+        "session_favorites_add": "お気に入りを追加",
+        "session_favorites_full": "お気に入りは最大 {{max}} 件です。追加するには 1 件削除してください。",
+        "session_favorites_agent": "エージェントまたは Bot",
+        "session_favorites_default_agent": "既定のエージェント",
+        "session_favorites_default_model": "既定のモデル",
+        "session_favorites_kind_bot": "Bot",
+        "session_favorites_kind_template": "エージェントテンプレート",
+        "session_favorites_model": "モデル",
+        "session_favorites_effort": "推論レベル",
+        "session_favorites_memory_mode": "メモリーモード",
+        "session_favorites_label": "メニューでの名前",
+        "session_favorites_label_ph": "任意",
+        "session_favorites_sets_nothing": "エージェント、モデル、推論レベル、メモリーモードのいずれかを選んでください。何も選ばないと「新規」と同じチャットが始まります。",
+        "session_favorites_save": "お気に入りを保存",
+        "session_favorites_cancel": "キャンセル",
+        "session_favorites_save_failed": "お気に入りを保存できませんでした。",
+        "session_favorites_move_up": "お気に入りを上へ移動",
+        "session_favorites_move_down": "お気に入りを下へ移動",
+        "session_favorites_edit": "お気に入りを編集",
+        "session_favorites_remove": "お気に入りを削除",
+        "session_favorites_more": "{{favorite}} のその他の操作"
       },
       "computerUsePanel": {
         "more_title": "その他",
@@ -20767,7 +20795,8 @@
       "send_to_instances": "インスタンスに送信",
       "star_artifacts": "アーティファクトにスターを付けたり外したり",
       "submit_comments": "コメントを送信",
-      "switch_sessions": "セッションを変更"
+      "switch_sessions": "セッションを変更",
+      "change_session_favorites": "お気に入りのセッションを変更"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "デスクトップアプリでは、リモートクルー内でポップアウトウィンドウを使えません。このクルーでここで作業を続けてください。",

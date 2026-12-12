@@ -7,6 +7,7 @@ import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { markCompositeFieldsDirty } from '../../lib/uiPrefs'
 import { DEFAULT_MESSAGE_FONT_SIZE, MAX_MESSAGE_FONT_SIZE, MIN_MESSAGE_FONT_SIZE } from './contentWidth'
 import { isCardLineCount, type CardLineCount } from './cardLineCount'
+import type { SessionFavorite } from '../../lib/sessionFavorites'
 
 export type ContentWidth = 'compact' | 'comfortable' | 'full'
 
@@ -456,6 +457,8 @@ export interface DashboardConfig {
   fork_inherits_pin: boolean
   link_previews: boolean
   link_patterns: { pattern: string; url: string }[]
+  /** Saved ways to start a chat (`dashboard.session_favorites`); absent on an older gateway. */
+  session_favorites?: SessionFavorite[]
   mcp_app_panel: boolean
   auto_open_git_panel: boolean
   side_panel_always_open?: boolean

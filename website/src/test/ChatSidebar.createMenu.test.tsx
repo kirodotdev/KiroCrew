@@ -247,8 +247,9 @@ describe('create-button caret menu', () => {
 
   it('orders the rows: the two everyday creates, a rule, then the other kinds of session', async () => {
     // New chat and New folder first (the two things people make all day), one
-    // separator, then the private modes and import. No folders are seeded and no
-    // peer is warm, so these six are the whole menu.
+    // separator, then the private modes, New chat with favorite (a New chat on
+    // saved settings, always listed so it can be found) and import. No folders
+    // are seeded and no peer is warm, so these seven are the whole menu.
     renderSidebar()
     openCreateMenu()
     await findCreateMenuItem('New chat')
@@ -261,6 +262,7 @@ describe('create-button caret menu', () => {
       '---',
       'new-incognito-chat',
       'new-temporary-chat',
+      'new-chat-with-favorite',
       expect.stringMatching(/import a session from a file/i),
     ])
   })

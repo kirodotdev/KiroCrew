@@ -2649,7 +2649,8 @@
       "reference_in_chat": "Reference in chat",
       "rename": "Rename",
       "reveal_in_sidebar": "Reveal in sidebar",
-      "tags": "Tags…"
+      "tags": "Tags…",
+      "save_as_favorite": "Save as favorite"
     },
     "newFolderMoveDialog": {
       "cancel": "Cancel",
@@ -5476,7 +5477,10 @@
       "show_sessions_count_one": "Show {{n}} session",
       "show_sessions_count_other": "Show {{n}} sessions",
       "hide_sessions_count_one": "Hide {{n}} session",
-      "hide_sessions_count_other": "Hide {{n}} sessions"
+      "hide_sessions_count_other": "Hide {{n}} sessions",
+      "new_chat_with_favorite": "New chat with favorite",
+      "manage_favorites": "Manage favorites…",
+      "add_favorite": "Add a favorite…"
     },
     "contextBreakdown": {
       "axis_turn_n": "Turn {{n}}",
@@ -8218,7 +8222,31 @@
         "default_session_folder_none": "None (unfiled)",
         "default_session_folder_deleted": "Deleted folder",
         "default_session_folder_save_failed": "The default folder could not be saved. Try again.",
-        "default_session_folder_load_failed": "Your sidebar folders could not be loaded, so they are not listed here."
+        "default_session_folder_load_failed": "Your sidebar folders could not be loaded, so they are not listed here.",
+        "session_favorites": "Favorite sessions",
+        "session_favorites_hint": "Saved ways to start a chat, listed under New chat with favorite in the Sessions create menu. Each one starts on its own agent or Bot, model, reasoning effort and memory mode.",
+        "session_favorites_empty": "No favorites yet. Add one here, or use Save as favorite in a session's menu.",
+        "session_favorites_add": "Add favorite",
+        "session_favorites_full": "At most {{max}} favorites. Remove one to add another.",
+        "session_favorites_agent": "Agent or Bot",
+        "session_favorites_default_agent": "Default agent",
+        "session_favorites_default_model": "Default model",
+        "session_favorites_kind_bot": "Bot",
+        "session_favorites_kind_template": "Agent template",
+        "session_favorites_model": "Model",
+        "session_favorites_effort": "Reasoning effort",
+        "session_favorites_memory_mode": "Memory mode",
+        "session_favorites_label": "Name in the menu",
+        "session_favorites_label_ph": "Optional",
+        "session_favorites_sets_nothing": "Pick an agent, a model, an effort or a memory mode: with none, this would start the same chat as New.",
+        "session_favorites_save": "Save favorite",
+        "session_favorites_cancel": "Cancel",
+        "session_favorites_save_failed": "The favorites could not be saved.",
+        "session_favorites_move_up": "Move favorite up",
+        "session_favorites_move_down": "Move favorite down",
+        "session_favorites_edit": "Edit favorite",
+        "session_favorites_remove": "Remove favorite",
+        "session_favorites_more": "More actions for {{favorite}}"
       },
       "computerUsePanel": {
         "more_title": "More",

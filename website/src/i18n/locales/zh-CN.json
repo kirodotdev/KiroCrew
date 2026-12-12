@@ -5533,7 +5533,8 @@
       "copy": "复制",
       "export_and_import": "导出与导入",
       "show_source_chips": "在此会话中显示 PR 和 Issue 标签",
-      "show_source_chips_failed": "无法开启此会话的 PR 和 Issue 标签"
+      "show_source_chips_failed": "无法开启此会话的 PR 和 Issue 标签",
+      "save_as_favorite": "保存为收藏"
     },
     "newFolderMoveDialog": {
       "cancel": "取消",
@@ -12004,7 +12005,10 @@
       "clear_search_scope": "搜索所有文件夹，而不仅是 {{folder}}",
       "search_in_folder_placeholder": "在 {{folder}} 中搜索…",
       "no_sessions_in_folder_match": "{{folder}} 中无匹配的会话",
-      "search_scan_cut_short_folder": "已搜索 {{folder}} 中 {{total}} 个会话里最近的 {{searched}} 个；更早的会话未搜索。"
+      "search_scan_cut_short_folder": "已搜索 {{folder}} 中 {{total}} 个会话里最近的 {{searched}} 个；更早的会话未搜索。",
+      "new_chat_with_favorite": "使用收藏新建聊天",
+      "manage_favorites": "管理收藏…",
+      "add_favorite": "添加收藏…"
     },
     "connectionsPage": {
       "action_failed": "操作失败：{{error}}",
@@ -16544,7 +16548,31 @@
         "default_session_folder_none": "无（不归档）",
         "default_session_folder_deleted": "已删除的文件夹",
         "default_session_folder_save_failed": "无法保存默认文件夹。请重试。",
-        "default_session_folder_load_failed": "无法加载侧边栏文件夹，因此这里没有列出它们。"
+        "default_session_folder_load_failed": "无法加载侧边栏文件夹，因此这里没有列出它们。",
+        "session_favorites": "收藏的会话",
+        "session_favorites_hint": "保存的聊天启动方式，列在会话创建菜单的“使用收藏新建聊天”下。每个收藏都会以其自己的智能体或 Bot、模型、推理强度和记忆模式启动。",
+        "session_favorites_empty": "还没有收藏。可在此添加，或在会话菜单中使用“保存为收藏”。",
+        "session_favorites_add": "添加收藏",
+        "session_favorites_full": "最多 {{max}} 个收藏。请先移除一个再添加。",
+        "session_favorites_agent": "智能体或 Bot",
+        "session_favorites_default_agent": "默认智能体",
+        "session_favorites_default_model": "默认模型",
+        "session_favorites_kind_bot": "Bot",
+        "session_favorites_kind_template": "智能体模板",
+        "session_favorites_model": "模型",
+        "session_favorites_effort": "推理强度",
+        "session_favorites_memory_mode": "记忆模式",
+        "session_favorites_label": "菜单中的名称",
+        "session_favorites_label_ph": "可选",
+        "session_favorites_sets_nothing": "请选择智能体、模型、推理强度或记忆模式：都不选的话，它会和“新建”启动一样的聊天。",
+        "session_favorites_save": "保存收藏",
+        "session_favorites_cancel": "取消",
+        "session_favorites_save_failed": "无法保存收藏。",
+        "session_favorites_move_up": "上移收藏",
+        "session_favorites_move_down": "下移收藏",
+        "session_favorites_edit": "编辑收藏",
+        "session_favorites_remove": "移除收藏",
+        "session_favorites_more": "{{favorite}} 的更多操作"
       },
       "computerUsePanel": {
         "more_title": "更多",
@@ -20767,7 +20795,8 @@
       "send_to_instances": "发送到实例",
       "star_artifacts": "标记或取消标记工件",
       "submit_comments": "提交评论",
-      "switch_sessions": "切换会话"
+      "switch_sessions": "切换会话",
+      "change_session_favorites": "更改收藏的会话"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "在桌面应用中，远程 Crew 内无法使用弹出窗口。请继续在这里使用这个 Crew。",

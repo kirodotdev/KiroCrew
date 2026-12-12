@@ -5641,7 +5641,8 @@
       "copy": "কপি করো",
       "export_and_import": "এক্সপোর্ট ও ইমপোর্ট",
       "show_source_chips": "এই সেশনে PR ও Issue চিপ দেখাও",
-      "show_source_chips_failed": "এই সেশনের PR ও Issue চিপ চালু করা যায়নি"
+      "show_source_chips_failed": "এই সেশনের PR ও Issue চিপ চালু করা যায়নি",
+      "save_as_favorite": "প্রিয় হিসেবে সংরক্ষণ করো"
     },
     "newFolderMoveDialog": {
       "cancel": "বাতিল",
@@ -12320,7 +12321,10 @@
       "clear_search_scope": "শুধু {{folder}} নয়, সব ফোল্ডারে খুঁজুন",
       "search_in_folder_placeholder": "{{folder}}-এ খুঁজুন…",
       "no_sessions_in_folder_match": "{{folder}}-এ কোনো সেশন মেলেনি",
-      "search_scan_cut_short_folder": "{{folder}}-এর {{total}}টি সেশনের মধ্যে সাম্প্রতিকতম {{searched}}টি খোঁজা হয়েছে; সেখানকার পুরোনো সেশন খোঁজা হয়নি।"
+      "search_scan_cut_short_folder": "{{folder}}-এর {{total}}টি সেশনের মধ্যে সাম্প্রতিকতম {{searched}}টি খোঁজা হয়েছে; সেখানকার পুরোনো সেশন খোঁজা হয়নি।",
+      "new_chat_with_favorite": "প্রিয় দিয়ে নতুন চ্যাট",
+      "manage_favorites": "প্রিয়গুলো পরিচালনা করো…",
+      "add_favorite": "একটি প্রিয় যোগ করো…"
     },
     "connectionsPage": {
       "action_failed": "অ্যাকশন ব্যর্থ: {{error}}",
@@ -16990,7 +16994,31 @@
         "default_session_folder_none": "কোনোটিই নয় (ফোল্ডার ছাড়া)",
         "default_session_folder_deleted": "মুছে ফেলা ফোল্ডার",
         "default_session_folder_save_failed": "ডিফল্ট ফোল্ডার সংরক্ষণ করা যায়নি। আবার চেষ্টা করো।",
-        "default_session_folder_load_failed": "তোমার সাইডবার ফোল্ডারগুলো লোড করা যায়নি, তাই এখানে সেগুলো দেখানো হচ্ছে না।"
+        "default_session_folder_load_failed": "তোমার সাইডবার ফোল্ডারগুলো লোড করা যায়নি, তাই এখানে সেগুলো দেখানো হচ্ছে না।",
+        "session_favorites": "প্রিয় সেশন",
+        "session_favorites_hint": "চ্যাট শুরু করার সংরক্ষিত উপায়, সেশন তৈরির মেনুতে “প্রিয় দিয়ে নতুন চ্যাট”-এর নিচে তালিকাভুক্ত। প্রতিটি তার নিজস্ব এজেন্ট বা Bot, মডেল, যুক্তির প্রচেষ্টা ও মেমরি মোডে শুরু হয়।",
+        "session_favorites_empty": "এখনও কোনো প্রিয় নেই। এখানে একটি যোগ করো, অথবা কোনো সেশনের মেনুতে “প্রিয় হিসেবে সংরক্ষণ করো” ব্যবহার করো।",
+        "session_favorites_add": "প্রিয় যোগ করো",
+        "session_favorites_full": "সর্বোচ্চ {{max}}টি প্রিয়। আরেকটি যোগ করতে একটি সরাও।",
+        "session_favorites_agent": "এজেন্ট বা Bot",
+        "session_favorites_default_agent": "ডিফল্ট এজেন্ট",
+        "session_favorites_default_model": "ডিফল্ট মডেল",
+        "session_favorites_kind_bot": "Bot",
+        "session_favorites_kind_template": "এজেন্ট টেমপ্লেট",
+        "session_favorites_model": "মডেল",
+        "session_favorites_effort": "যুক্তির প্রচেষ্টা",
+        "session_favorites_memory_mode": "মেমরি মোড",
+        "session_favorites_label": "মেনুতে নাম",
+        "session_favorites_label_ph": "ঐচ্ছিক",
+        "session_favorites_sets_nothing": "একটি এজেন্ট, মডেল, প্রচেষ্টা বা মেমরি মোড বেছে নাও: কোনোটি না থাকলে এটি “নতুন”-এর মতোই চ্যাট শুরু করবে।",
+        "session_favorites_save": "প্রিয় সংরক্ষণ করো",
+        "session_favorites_cancel": "বাতিল করো",
+        "session_favorites_save_failed": "প্রিয়গুলো সংরক্ষণ করা যায়নি।",
+        "session_favorites_move_up": "প্রিয়টি উপরে সরাও",
+        "session_favorites_move_down": "প্রিয়টি নিচে সরাও",
+        "session_favorites_edit": "প্রিয় সম্পাদনা করো",
+        "session_favorites_remove": "প্রিয় সরাও",
+        "session_favorites_more": "{{favorite}}-এর জন্য আরও কাজ"
       },
       "computerUsePanel": {
         "more_title": "আরও",
@@ -21270,7 +21298,8 @@
       "send_to_instances": "ইনস্ট্যান্সে পাঠানো",
       "star_artifacts": "আর্টিফ্যাক্ট তারা দেওয়া বা সরানো",
       "submit_comments": "মন্তব্য জমা দেওয়া",
-      "switch_sessions": "সেশন পরিবর্তন"
+      "switch_sessions": "সেশন পরিবর্তন",
+      "change_session_favorites": "প্রিয় সেশন পরিবর্তন"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "ডেস্কটপ অ্যাপে রিমোট ক্রু-এর ভেতরে পপ-আউট উইন্ডো কাজ করে না। এই ক্রু-তে এখানেই কাজ করতে থাকো।",

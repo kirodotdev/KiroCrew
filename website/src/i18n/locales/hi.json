@@ -5641,7 +5641,8 @@
       "copy": "कॉपी करो",
       "export_and_import": "एक्सपोर्ट और इंपोर्ट",
       "show_source_chips": "इस सत्र में PR और Issue चिप दिखाओ",
-      "show_source_chips_failed": "इस सत्र के PR और Issue चिप चालू नहीं हो सके"
+      "show_source_chips_failed": "इस सत्र के PR और Issue चिप चालू नहीं हो सके",
+      "save_as_favorite": "पसंदीदा के रूप में सहेजो"
     },
     "newFolderMoveDialog": {
       "cancel": "रद्द करो",
@@ -12320,7 +12321,10 @@
       "clear_search_scope": "केवल {{folder}} के बजाय सभी फ़ोल्डर में खोजें",
       "search_in_folder_placeholder": "{{folder}} में खोजें…",
       "no_sessions_in_folder_match": "{{folder}} में कोई सत्र मेल नहीं खाता",
-      "search_scan_cut_short_folder": "{{folder}} के {{total}} सत्रों में से सबसे हाल के {{searched}} खोजे गए; वहाँ के पुराने सत्र नहीं खोजे गए।"
+      "search_scan_cut_short_folder": "{{folder}} के {{total}} सत्रों में से सबसे हाल के {{searched}} खोजे गए; वहाँ के पुराने सत्र नहीं खोजे गए।",
+      "new_chat_with_favorite": "पसंदीदा के साथ नई चैट",
+      "manage_favorites": "पसंदीदा प्रबंधित करो…",
+      "add_favorite": "पसंदीदा जोड़ो…"
     },
     "connectionsPage": {
       "action_failed": "कार्रवाई विफल: {{error}}",
@@ -16990,7 +16994,31 @@
         "default_session_folder_none": "कोई नहीं (बिना फ़ोल्डर)",
         "default_session_folder_deleted": "हटाया गया फ़ोल्डर",
         "default_session_folder_save_failed": "डिफ़ॉल्ट फ़ोल्डर सहेजा नहीं जा सका। फिर से कोशिश करो।",
-        "default_session_folder_load_failed": "तुम्हारे साइडबार फ़ोल्डर लोड नहीं हो सके, इसलिए वे यहाँ नहीं दिख रहे हैं।"
+        "default_session_folder_load_failed": "तुम्हारे साइडबार फ़ोल्डर लोड नहीं हो सके, इसलिए वे यहाँ नहीं दिख रहे हैं।",
+        "session_favorites": "पसंदीदा सत्र",
+        "session_favorites_hint": "चैट शुरू करने के सहेजे गए तरीके, जो सत्र बनाने वाले मेनू में “पसंदीदा के साथ नई चैट” के नीचे दिखते हैं। हर एक अपने एजेंट या Bot, मॉडल, तर्क प्रयास और मेमोरी मोड पर शुरू होता है।",
+        "session_favorites_empty": "अभी कोई पसंदीदा नहीं है। यहाँ एक जोड़ो, या किसी सत्र के मेनू में “पसंदीदा के रूप में सहेजो” का उपयोग करो।",
+        "session_favorites_add": "पसंदीदा जोड़ो",
+        "session_favorites_full": "अधिकतम {{max}} पसंदीदा। दूसरा जोड़ने के लिए एक हटाओ।",
+        "session_favorites_agent": "एजेंट या Bot",
+        "session_favorites_default_agent": "डिफ़ॉल्ट एजेंट",
+        "session_favorites_default_model": "डिफ़ॉल्ट मॉडल",
+        "session_favorites_kind_bot": "Bot",
+        "session_favorites_kind_template": "एजेंट टेम्पलेट",
+        "session_favorites_model": "मॉडल",
+        "session_favorites_effort": "तर्क प्रयास",
+        "session_favorites_memory_mode": "मेमोरी मोड",
+        "session_favorites_label": "मेनू में नाम",
+        "session_favorites_label_ph": "वैकल्पिक",
+        "session_favorites_sets_nothing": "एक एजेंट, मॉडल, प्रयास या मेमोरी मोड चुनो: कुछ भी न चुनने पर यह “नया” जैसी ही चैट शुरू करेगा।",
+        "session_favorites_save": "पसंदीदा सहेजो",
+        "session_favorites_cancel": "रद्द करो",
+        "session_favorites_save_failed": "पसंदीदा सहेजे नहीं जा सके।",
+        "session_favorites_move_up": "पसंदीदा को ऊपर ले जाओ",
+        "session_favorites_move_down": "पसंदीदा को नीचे ले जाओ",
+        "session_favorites_edit": "पसंदीदा संपादित करो",
+        "session_favorites_remove": "पसंदीदा हटाओ",
+        "session_favorites_more": "{{favorite}} के लिए और कार्रवाइयाँ"
       },
       "computerUsePanel": {
         "more_title": "अधिक",
@@ -21270,7 +21298,8 @@
       "send_to_instances": "इंस्टेंस पर भेजने",
       "star_artifacts": "आर्टिफ़ैक्ट को तारांकित करने या तारांकन हटाने",
       "submit_comments": "टिप्पणियाँ सबमिट करने",
-      "switch_sessions": "सेशन बदलने"
+      "switch_sessions": "सेशन बदलने",
+      "change_session_favorites": "पसंदीदा सत्र बदलने"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "डेस्कटॉप ऐप में रिमोट क्रू के अंदर पॉप-आउट विंडो काम नहीं करती। इसी क्रू में यहीं काम करते रहो।",

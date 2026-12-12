@@ -784,6 +784,9 @@ def get_or_create_slot(
     # delays the survey (lost signal); defaulting to count would let
     # unattended agent activity satisfy the gate (corrupted signal).
     count_user_session: bool = False,
+    # Like *model*, applied only to a slot this call mints: an existing slot
+    # (a tab opened onto a live conversation) keeps its own level.
+    reasoning_effort: str = "",
 ) -> _ChatSlot:
     """Return existing slot or create a new one.
 
@@ -839,6 +842,7 @@ def get_or_create_slot(
         model=model,
         mode=mode,
         memory_mode=memory_mode or "persistent",
+        reasoning_effort=reasoning_effort,
     )
     if requested_name and requested_name != name:
         # The caller asked for a human-readable name (e.g. "Artifact: My

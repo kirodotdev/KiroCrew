@@ -882,6 +882,7 @@ class _ChatSlot:
         mode: str = "",
         memory_mode: str = "persistent",
         ephemeral: bool = False,
+        reasoning_effort: str = "",
     ) -> None:
         self.key = key
         self.title = title or key
@@ -889,6 +890,8 @@ class _ChatSlot:
         self._binding.agent, self._binding.workspace = agent, workspace
         # Not through the property: a model a tab is born with is not a choice (``model_set``).
         self._binding.model = model
+        # The same for the effort a tab is born with (a favorite's level).
+        self._binding.reasoning_effort = reasoning_effort
         # "" = default chat; app workers may carry their own mode (apps/seams.py)
         self.mode = mode
         _slot_turns.init_turns_fields(self)

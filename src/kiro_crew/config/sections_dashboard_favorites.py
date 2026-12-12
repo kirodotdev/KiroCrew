@@ -1,0 +1,191 @@
+"""``dashboard.session_favorites``: saved ways to start a dashboard chat.
+
+A favorite names what a new chat starts with (an agent template or a Bot, a
+model, a reasoning effort and a memory mode) so the Sessions create menu can
+start it in one pick. It is a starting point, never a grant: the create route
+applies the same checks to a favorite's fields as to a hand-picked chat.
+
+An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the facade.
+"""
+
+from __future__ import annotations
+
+import logging
+import re as _re
+from dataclasses import dataclass, field
+
+from kiro_crew.config.fields import _meta
+from kiro_crew.effort import EFFORT_LEVELS
+
+logger = logging.getLogger("kiro_crew.config.loader")
+
+#: Most favorites kept: each is one row of the create menu's flyout.
+SESSION_FAVORITES_MAX = 20
+#: The over-cap counts already reported: the gateway loads config repeatedly, so an
+#: over-long stored list is said once per count, not on every load.
+_OVERFLOW_WARNED: set[int] = set()
+SESSION_FAVORITE_LABEL_MAX_LEN = 80
+
+#: ``""`` is "no choice": the create applies the usual default.
+SESSION_FAVORITE_AGENT_KINDS: tuple[str, ...] = ("", "member", "template")
+#: ``""`` follows the person's ``dashboard.default_memory_mode``, as a plain New
+#: does. No ``"persistent"``: only an explicit Incognito or Temporary choice
+#: overrides that default. Spelled out because this package may not import the
+#: session layer; ``test_session_favorites`` pins the non-empty ones to
+#: ``execution_context.MEMORY_MODES``.
+SESSION_FAVORITE_MEMORY_MODES: tuple[str, ...] = ("", "incognito", "temporary")
+#: ``""`` is the model's own default level.
+SESSION_FAVORITE_EFFORTS: tuple[str, ...] = ("", *EFFORT_LEVELS)
+
+# An agent template or Bot name, as the agent picker hands it to the create:
+# bounded, no path separator. The create route resolves it against the roster.
+_AGENT_NAME_RE = _re.compile(r"^[^\x00-\x1f\x7f/\\]{1,128}$")
+_CONTROL_RE = _re.compile(r"[\x00-\x1f\x7f]")
+
+
+@dataclass
+class SessionFavorite:
+    """One saved way to start a dashboard chat."""
+
+    label: str = field(
+        default="",
+        metadata=_meta(
+            "Label",
+            "Name shown in the create menu. Empty = the menu shows the agent, model, "
+            "effort and mode instead.",
+        ),
+    )
+    agent: str = field(
+        default="",
+        metadata=_meta(
+            "Agent",
+            "Agent template or Bot the chat starts with. Empty = the default agent.",
+        ),
+    )
+    agent_kind: str = field(
+        default="",
+        metadata=_meta(
+            "Agent kind",
+            "'template' for an agent template, 'member' for a Bot. Empty = the "
+            "agent name is resolved as a plain New chat would resolve it.",
+            enum=list(SESSION_FAVORITE_AGENT_KINDS),
+        ),
+    )
+    model: str = field(
+        default="",
+        metadata=_meta(
+            "Model",
+            "Model the chat starts on, as the model picker names it. Empty = the " "usual default.",
+        ),
+    )
+    reasoning_effort: str = field(
+        default="",
+        metadata=_meta(
+            "Reasoning effort",
+            "Reasoning effort the chat starts on. Empty = the model's own default.",
+            enum=list(SESSION_FAVORITE_EFFORTS),
+        ),
+    )
+    memory_mode: str = field(
+        default="",
+        metadata=_meta(
+            "Memory mode",
+            "'incognito' reads memory but does not write it, 'temporary' neither "
+            "reads nor writes. Empty = the Default Memory Mode, as for a plain New "
+            "chat.",
+            enum=list(SESSION_FAVORITE_MEMORY_MODES),
+        ),
+    )
+
+
+def session_favorite_from_raw(entry: object) -> tuple[SessionFavorite | None, str]:
+    """Validate one favorite; return ``(favorite, "")`` or ``(None, field)``.
+
+    *field* names the first key that failed, for the settings editor's error
+    and for a test to assert on. Strings are edge-trimmed and nothing else is
+    rewritten, so what saves is what the create menu sends.
+    """
+    if not isinstance(entry, dict):
+        return None, "entry"
+    values: dict[str, str] = {}
+    for key in ("label", "agent", "agent_kind", "model", "reasoning_effort"):
+        raw = entry.get(key, "")
+        if raw is None:
+            raw = ""
+        if not isinstance(raw, str):
+            return None, key
+        values[key] = raw.strip()
+    memory_mode = entry.get("memory_mode", "")
+    if memory_mode is None:
+        memory_mode = ""
+    if not isinstance(memory_mode, str) or memory_mode not in SESSION_FAVORITE_MEMORY_MODES:
+        return None, "memory_mode"
+
+    label = values["label"]
+    if len(label) > SESSION_FAVORITE_LABEL_MAX_LEN or _CONTROL_RE.search(label):
+        return None, "label"
+    agent = values["agent"]
+    if agent and not _AGENT_NAME_RE.fullmatch(agent):
+        return None, "agent"
+    agent_kind = values["agent_kind"]
+    # A kind says which namespace `agent` is read from, so a kind with no
+    # agent is a half-written favorite. An agent with no kind keeps the
+    # create route's name-only resolution.
+    if agent_kind not in SESSION_FAVORITE_AGENT_KINDS or (agent_kind and not agent):
+        return None, "agent_kind"
+    model = values["model"]
+    # The model picker's own id grammar: what a picker can hand back, and nothing a
+    # path or a shell would read as structure. Imported here, as `sections_slack`
+    # imports its id grammar, so the config owners keep their module scope.
+    from kiro_crew.validation_parts.input_bounds import MODEL_PICKER_HIDDEN_MODEL_ID_RE
+
+    if model and not MODEL_PICKER_HIDDEN_MODEL_ID_RE.fullmatch(model):
+        return None, "model"
+    if values["reasoning_effort"] not in SESSION_FAVORITE_EFFORTS:
+        return None, "reasoning_effort"
+    # A favorite that names nothing would start the same chat as New.
+    if not (agent or model or values["reasoning_effort"] or memory_mode):
+        return None, "entry"
+    return (
+        SessionFavorite(
+            label=label,
+            agent=agent,
+            agent_kind=agent_kind,
+            model=model,
+            reasoning_effort=values["reasoning_effort"],
+            memory_mode=memory_mode,
+        ),
+        "",
+    )
+
+
+def _coerce_session_favorites(raw: object) -> list[SessionFavorite]:
+    """Coerce ``dashboard.session_favorites``, dropping malformed entries.
+
+    Fail-open per entry, like the other dashboard lists: a hand-edited bad row
+    costs that row, never the whole config load. The settings PUT refuses the
+    same rows instead (``session_favorite_from_raw``), so a save that succeeds
+    is one this keeps.
+    """
+    if not isinstance(raw, list):
+        return []
+    out: list[SessionFavorite] = []
+    over = 0
+    for entry in raw:
+        favorite, _failed = session_favorite_from_raw(entry)
+        if favorite is None:
+            continue
+        if len(out) >= SESSION_FAVORITES_MAX:
+            over += 1
+        else:
+            out.append(favorite)
+    if over and over not in _OVERFLOW_WARNED:
+        _OVERFLOW_WARNED.add(over)
+        logger.warning(
+            "dashboard.session_favorites holds %d favorites past the %d kept; they are "
+            "ignored, and the next save from Settings drops them. Remove them from "
+            "config.json to keep the ones you want.",
+            over,
+            SESSION_FAVORITES_MAX,
+        )
+    return out

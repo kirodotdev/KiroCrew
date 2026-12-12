@@ -11743,7 +11743,8 @@
       "send_to_instances": "send to instances",
       "star_artifacts": "star or unstar artifacts",
       "submit_comments": "submit comments",
-      "switch_sessions": "switch sessions"
+      "switch_sessions": "switch sessions",
+      "change_session_favorites": "change favorite sessions"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "In the desktop app, pop-out windows don't work inside a remote crew. Keep working in this crew here.",

@@ -1649,6 +1649,11 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             if "link_patterns" in dashboard_data
             else section.default("link_patterns")
         ),
+        session_favorites=(
+            _sections._coerce_session_favorites(dashboard_data["session_favorites"])
+            if "session_favorites" in dashboard_data
+            else section.default("session_favorites")
+        ),
         jira_auth=(
             [
                 _jira_auth_entry(entry)

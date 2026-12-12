@@ -9,6 +9,7 @@ import { captureForkOrigin, createSlot, forkMayOpen, forkOpenSettled, forkOpenSt
 import { focusComposer } from '../chat/composerFocus'
 import { i18nT } from '../../i18n/t'
 import type { Slot } from './types'
+import type { SessionFavorite } from '../../lib/sessionFavorites'
 import type { AppDispatch } from '../../store'
 import type { ChatFolder } from '../../types'
 import type { FolderMutations } from './folders'
@@ -307,6 +308,32 @@ export function useSessionCreate({ setNewChatError, dispatch, mode, onOpenSlotIn
   const queryClient = useQueryClient()
   const store = useStore<RootState>()
 
+  // What a person's own New does once the chat exists: open it where the
+  // gesture asked (this tab, or a background or foreground tab) and hand it the
+  // composer. Shared by the plain New and a favorite's New.
+  const openCreatedChat = ({ slot, origin }: { slot: Slot; origin: ForkOrigin }, requested: NewTabMode) => {
+    const inNewTab = settledTabMode(store, requested, origin)
+    if (inNewTab && onOpenSlotInNewTab) {
+      onOpenSlotInNewTab(slot.key, { background: inNewTab === 'background', ...(inNewTab === 'foreground' ? { requestSeq: origin.seq } : {}) })
+      // Background: the user stays on their transcript, so its composer keeps
+      // whatever focus it had — no `focusComposer`, same as the row gesture.
+      if (inNewTab === 'background') return
+      // Foreground: the new chat is now in view, but its create ran with
+      // `activate: false`, so createSlot asked the sidebar for nothing. Open
+      // the default folder's path here, or its row stays hidden in a
+      // collapsed folder, as for a plain New.
+      dispatch(requestSlotFolderOpen({ key: slot.key, folder_id: slot.folder_id }))
+    }
+    // Plain create activated the new slot: leave Split View so it shows,
+    // the same answer a row click gets (#21935). Guard on the live
+    // activeSlot — see useFolderChatCreate's onSuccess: a user who switched
+    // away during a slow create leaves activeSlot on the old session, and
+    // firing the callback then would strand them on a session they did not
+    // open (#21959 review).
+    if (slot?.key && store.getState().chat.activeSlot === slot.key) onSelectSlot?.(slot.key)
+    focusComposer()
+  }
+
   // Create default chat session mutation.
   //
   // `inNewTab` is the New button's tab gesture. A plain create activates the
@@ -325,28 +352,7 @@ export function useSessionCreate({ setNewChatError, dispatch, mode, onOpenSlotIn
       setNewChatError('')
       return createSlotWithOrigin(dispatch, { mode: mode || '', activate: !inNewTab, defaultFolder: true, crewModeDefault: true, previousProject: true })
     },
-    onSuccess: ({ slot, origin }, { inNewTab: requested }) => {
-      const inNewTab = settledTabMode(store, requested, origin)
-      if (inNewTab && onOpenSlotInNewTab) {
-        onOpenSlotInNewTab(slot.key, { background: inNewTab === 'background', ...(inNewTab === 'foreground' ? { requestSeq: origin.seq } : {}) })
-        // Background: the user stays on their transcript, so its composer keeps
-        // whatever focus it had — no `focusComposer`, same as the row gesture.
-        if (inNewTab === 'background') return
-        // Foreground: the new chat is now in view, but its create ran with
-        // `activate: false`, so createSlot asked the sidebar for nothing. Open
-        // the default folder's path here, or its row stays hidden in a
-        // collapsed folder, as for a plain New.
-        dispatch(requestSlotFolderOpen({ key: slot.key, folder_id: slot.folder_id }))
-      }
-      // Plain create activated the new slot: leave Split View so it shows,
-      // the same answer a row click gets (#21935). Guard on the live
-      // activeSlot — see useFolderChatCreate's onSuccess: a user who switched
-      // away during a slow create leaves activeSlot on the old session, and
-      // firing the callback then would strand them on a session they did not
-      // open (#21959 review).
-      if (slot?.key && store.getState().chat.activeSlot === slot.key) onSelectSlot?.(slot.key)
-      focusComposer()
-    },
+    onSuccess: (created, { inNewTab: requested }) => { openCreatedChat(created, requested) },
     onError: onNewChatError,
   })
 
@@ -412,6 +418,32 @@ export function useSessionCreate({ setNewChatError, dispatch, mode, onOpenSlotIn
     },
     onError: onNewChatError,
   })
+  // Create a chat from a saved favorite (`dashboard.session_favorites`): the
+  // person's own New, so it keeps every plain-New default (folder, start mode,
+  // previous project), and the favorite's own fields ride the create itself, so
+  // the first turn already runs on them. The create route checks each field as
+  // it checks a hand-picked chat; a refusal reports through `newChatError`.
+  const createFavoriteChatMutation = useMutation({
+    mutationFn: ({ favorite, inNewTab }: { favorite: SessionFavorite; inNewTab: NewTabMode }) => {
+      setNewChatError('')
+      return createSlotWithOrigin(dispatch, {
+        mode: mode || '',
+        ...(favorite.agent ? { agent: favorite.agent } : {}),
+        ...(favorite.agent && favorite.agent_kind ? { agent_kind: favorite.agent_kind } : {}),
+        ...(favorite.model ? { model: favorite.model } : {}),
+        ...(favorite.reasoning_effort ? { reasoning_effort: favorite.reasoning_effort } : {}),
+        // Only an explicit Incognito or Temporary rides the create; with none,
+        // createSlot resolves the Default Memory Mode exactly as a plain New does.
+        ...(favorite.memory_mode ? { memory_mode: favorite.memory_mode } : {}),
+        activate: !inNewTab,
+        defaultFolder: true,
+        startModeDefault: true,
+        previousProject: true,
+      })
+    },
+    onSuccess: (created, { inNewTab: requested }) => { openCreatedChat(created, requested) },
+    onError: onNewChatError,
+  })
   // A Sessions New row an app contributed: the app prepares the project first, then
   // the create carries it (`projectAtCreate`), so the server binds it before the
   // session is first published and a refused directory makes no session. Any failure
@@ -450,5 +482,6 @@ export function useSessionCreate({ setNewChatError, dispatch, mode, onOpenSlotIn
   return {
     remoteCrewChatPreview,
     createChatMutation, createRemoteChatMutation, createEphemeralChatMutation, createAppSessionMutation,
+    createFavoriteChatMutation,
   }
 }

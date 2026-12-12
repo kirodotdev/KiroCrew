@@ -5857,7 +5857,8 @@
       "copy": "Копировать",
       "export_and_import": "Экспорт и импорт",
       "show_source_chips": "Показывать чипы PR и задач в этой сессии",
-      "show_source_chips_failed": "Не удалось включить чипы PR и задач этой сессии"
+      "show_source_chips_failed": "Не удалось включить чипы PR и задач этой сессии",
+      "save_as_favorite": "Сохранить в избранное"
     },
     "newFolderMoveDialog": {
       "cancel": "Отмена",
@@ -12952,7 +12953,10 @@
       "clear_search_scope": "Искать во всех папках, а не только в {{folder}}",
       "search_in_folder_placeholder": "Искать в {{folder}}…",
       "no_sessions_in_folder_match": "В {{folder}} нет подходящих сессий",
-      "search_scan_cut_short_folder": "Просмотрено {{searched}} последних из {{total}} сессий в {{folder}}; более старые сессии там не просматривались."
+      "search_scan_cut_short_folder": "Просмотрено {{searched}} последних из {{total}} сессий в {{folder}}; более старые сессии там не просматривались.",
+      "new_chat_with_favorite": "Новый чат из избранного",
+      "manage_favorites": "Управлять избранным…",
+      "add_favorite": "Добавить в избранное…"
     },
     "connectionsPage": {
       "action_failed": "Не удалось выполнить действие: {{error}}",
@@ -17882,7 +17886,31 @@
         "default_session_folder_none": "Нет (без папки)",
         "default_session_folder_deleted": "Удалённая папка",
         "default_session_folder_save_failed": "Не удалось сохранить папку по умолчанию. Попробуй ещё раз.",
-        "default_session_folder_load_failed": "Не удалось загрузить твои папки боковой панели, поэтому их здесь нет."
+        "default_session_folder_load_failed": "Не удалось загрузить твои папки боковой панели, поэтому их здесь нет.",
+        "session_favorites": "Избранные сеансы",
+        "session_favorites_hint": "Сохранённые способы начать чат, перечисленные в пункте «Новый чат из избранного» меню создания сеансов. Каждый запускается со своим агентом или Bot, моделью, уровнем рассуждения и режимом памяти.",
+        "session_favorites_empty": "Избранного пока нет. Добавь его здесь или выбери «Сохранить в избранное» в меню сеанса.",
+        "session_favorites_add": "Добавить в избранное",
+        "session_favorites_full": "Не больше {{max}} избранных. Удали один, чтобы добавить другой.",
+        "session_favorites_agent": "Агент или Bot",
+        "session_favorites_default_agent": "Агент по умолчанию",
+        "session_favorites_default_model": "Модель по умолчанию",
+        "session_favorites_kind_bot": "Bot",
+        "session_favorites_kind_template": "Шаблон агента",
+        "session_favorites_model": "Модель",
+        "session_favorites_effort": "Уровень рассуждения",
+        "session_favorites_memory_mode": "Режим памяти",
+        "session_favorites_label": "Название в меню",
+        "session_favorites_label_ph": "Необязательно",
+        "session_favorites_sets_nothing": "Выбери агента, модель, уровень рассуждения или режим памяти: без них запустится тот же чат, что и по кнопке «Новый».",
+        "session_favorites_save": "Сохранить",
+        "session_favorites_cancel": "Отмена",
+        "session_favorites_save_failed": "Не удалось сохранить избранное.",
+        "session_favorites_move_up": "Переместить выше",
+        "session_favorites_move_down": "Переместить ниже",
+        "session_favorites_edit": "Изменить",
+        "session_favorites_remove": "Удалить из избранного",
+        "session_favorites_more": "Другие действия для {{favorite}}"
       },
       "computerUsePanel": {
         "more_title": "Ещё",
@@ -22276,7 +22304,8 @@
       "send_to_instances": "отправлять на экземпляры",
       "star_artifacts": "ставить или снимать отметку у артефактов",
       "submit_comments": "отправить комментарии",
-      "switch_sessions": "переключать сеансы"
+      "switch_sessions": "переключать сеансы",
+      "change_session_favorites": "изменять избранные сеансы"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "В настольном приложении отдельные окна не работают внутри удалённой команды. Продолжай работать в этой команде здесь.",

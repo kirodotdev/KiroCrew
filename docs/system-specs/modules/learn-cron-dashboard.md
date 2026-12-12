@@ -6449,6 +6449,19 @@ The turn's text loses kiro-cli's complete `[STEERING steer-…]` acks (`messagin
 
 ### Frontend (React SPA)
 
+The **Favorite sessions** editor and the **New chat with favorite** menu show
+the saved agent ID in each favorite's summary. A named favorite shows its
+summary below its label. Opening the add or edit form loads the agent roster
+for the picker and offers Retry beside the draft if that read fails. A favorite
+records no harness: the menu lists every favorite enabled, and a pick sends its
+model to the create as a hand-picked model goes, whichever harness is active.
+**Add a favorite…** and **Manage favorites…** navigate to Settings ▸ Chat ▸
+Favorite sessions; `?add=1` opens an empty form once. **Save as favorite**
+(`?favorite_from=<slot key>`) prefills the form from that session's row in the
+slot store only, and opens nothing when the row is not there. Both params are
+dropped once read. A stored `memory_mode` of `persistent` is refused like any
+unknown mode.
+
 Redaction details cards hand keyboard focus from their opener into the card
 after its reveal. The reply's `RedactionProvider` records that opener; a delayed
 handoff runs only while the same card is open and focus is still on that opener

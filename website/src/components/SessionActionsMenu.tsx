@@ -30,6 +30,8 @@ import { useChatPopouts } from '../hooks/useChatPopouts'
 import { SessionRefStageContext } from './sessionRefStage'
 
 import { uiLocation } from '../uiLocations/uiLocation'
+import SaveAsFavoriteItem from './SaveAsFavoriteItem'
+import { useInRouterContext } from 'react-router-dom'
 import { i18nT } from '../i18n/t'
 import { slotRowByKey } from '../store/slotIndex'
 import { isMateManaged } from '../utils/mateFolders'
@@ -203,6 +205,9 @@ export default function SessionActionsMenu({
   const { open: openTagPopover } = useTagPopover()
   const newFolderMove = useNewFolderMove()
   const canStageSessionRef = React.useContext(SessionRefStageContext)
+  // "Save as favorite" navigates to Settings, which needs a router; a host
+  // without one (an embedded pane) leaves the row out.
+  const inRouter = useInRouterContext()
 
   // Store-derived per-slot state: the canonical live source, matching exactly
   // what the action handlers read at call time (so a label never drifts from
@@ -481,6 +486,8 @@ export default function SessionActionsMenu({
       // This session's own turn time limit: how long one of its turns may run
       // before it is stopped, instead of the global Settings value.
       <SessionTurnLimitSubmenu key="turn-limit" slotKey={slotKey} variant={variant} />,
+      // Keeps this session's agent, model, effort and memory mode as a favorite.
+      inRouter && <SaveAsFavoriteItem key="save-favorite" Item={Item} slotKey={slotKey} />,
     ],
     // Opening this session somewhere else
     [

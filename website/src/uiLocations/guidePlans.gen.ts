@@ -3,7 +3,7 @@
 import type { UiGuidePlan } from './types'
 
 /** The `build_digest` of the packaged index this bundle was built with (see `guideBuildDigest`). */
-export const GUIDE_BUILD_DIGEST = "sha256:46306c01c70d8f5288a9a16ca1d0250a84a6894fe0a0e7404d94d7f38ce2b9f7"
+export const GUIDE_BUILD_DIGEST = "sha256:0227001cf9d9a58c4b6758447d8f22db2ab27831f000c0d6316ade60074470db"
 
 /** Curated location ids: the only ids a live observation may name. */
 export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
@@ -135,7 +135,9 @@ export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
   "schedule.templates",
   "schedule.view-executions",
   "sessions.create-menu",
+  "sessions.create-menu.favorites",
   "sessions.create-menu.incognito",
+  "sessions.create-menu.manage-favorites",
   "sessions.create-menu.new-folder",
   "sessions.create-menu.temporary",
   "sessions.list",
@@ -265,6 +267,10 @@ export const GUIDE_REVEAL_SCOPES = {
   "menu:sessions.create-menu": {
     "kind": "menu",
     "revealer": "sessions.create-menu"
+  },
+  "menu:sessions.create-menu.favorites": {
+    "kind": "menu",
+    "revealer": "sessions.create-menu.favorites"
   },
   "menu:sessions.list-menu": {
     "kind": "menu",
@@ -2874,6 +2880,41 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
       }
     ]
   },
+  "sessions.create-menu.favorites": {
+    "version": 2,
+    "label_key": "pages.chatSidebar.new_chat_with_favorite",
+    "placements": [
+      {
+        "id": "desktop",
+        "route": "/chat",
+        "viewport": "desktop",
+        "steps": [
+          {
+            "id": "desktop:chat.sessions-sidebar-toggle",
+            "location": "chat.sessions-sidebar-toggle",
+            "label_key": "pages.chatPage.show_sessions_sidebar",
+            "when": "sessions_sidebar_collapsed",
+            "scope": "chat.sessions-sidebar",
+            "requires": [
+              "has_open_sessions",
+              "full_dashboard"
+            ]
+          },
+          {
+            "id": "desktop:sessions.create-menu",
+            "location": "sessions.create-menu",
+            "label_key": "pages.chatSidebar.more_create_options",
+            "scope": "menu:sessions.create-menu"
+          },
+          {
+            "id": "desktop:sessions.create-menu.favorites",
+            "location": "sessions.create-menu.favorites",
+            "label_key": "pages.chatSidebar.new_chat_with_favorite"
+          }
+        ]
+      }
+    ]
+  },
   "sessions.create-menu.incognito": {
     "version": 2,
     "label_key": "pages.chatSidebar.new_incognito_chat",
@@ -2929,6 +2970,72 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "mobile:sessions.create-menu.incognito",
             "location": "sessions.create-menu.incognito",
             "label_key": "pages.chatSidebar.new_incognito_chat"
+          }
+        ]
+      }
+    ]
+  },
+  "sessions.create-menu.manage-favorites": {
+    "version": 2,
+    "label_key": "pages.chatSidebar.manage_favorites",
+    "placements": [
+      {
+        "id": "desktop",
+        "route": "/chat",
+        "viewport": "desktop",
+        "steps": [
+          {
+            "id": "desktop:chat.sessions-sidebar-toggle",
+            "location": "chat.sessions-sidebar-toggle",
+            "label_key": "pages.chatPage.show_sessions_sidebar",
+            "when": "sessions_sidebar_collapsed",
+            "scope": "chat.sessions-sidebar",
+            "requires": [
+              "has_open_sessions",
+              "full_dashboard"
+            ]
+          },
+          {
+            "id": "desktop:sessions.create-menu",
+            "location": "sessions.create-menu",
+            "label_key": "pages.chatSidebar.more_create_options",
+            "scope": "menu:sessions.create-menu"
+          },
+          {
+            "id": "desktop:sessions.create-menu.favorites",
+            "location": "sessions.create-menu.favorites",
+            "label_key": "pages.chatSidebar.new_chat_with_favorite",
+            "scope": "menu:sessions.create-menu.favorites"
+          },
+          {
+            "id": "desktop:sessions.create-menu.manage-favorites",
+            "location": "sessions.create-menu.manage-favorites",
+            "label_key": "pages.chatSidebar.manage_favorites"
+          }
+        ]
+      },
+      {
+        "id": "mobile",
+        "route": "/chat",
+        "viewport": "mobile",
+        "steps": [
+          {
+            "id": "mobile:chat.mobile-sessions-toggle",
+            "location": "chat.mobile-sessions-toggle",
+            "label_key": "pages.chatPage.toggle_sessions",
+            "when": "sessions_drawer_closed",
+            "scope": "chat.sessions-drawer"
+          },
+          {
+            "id": "mobile:sessions.create-menu",
+            "location": "sessions.create-menu",
+            "label_key": "pages.chatSidebar.more_create_options",
+            "scope": "menu:sessions.create-menu"
+          },
+          {
+            "id": "mobile:sessions.create-menu.manage-favorites",
+            "location": "sessions.create-menu.manage-favorites",
+            "label_key": "pages.chatSidebar.manage_favorites"
           }
         ]
       }
