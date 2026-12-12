@@ -135,7 +135,10 @@ def _read_text(path: Path, root: Path) -> str | None:
     if raw is None:
         return None
     try:
-        text = raw.decode("utf-8")
+        # utf-8-sig drops one leading byte-order mark (Windows PowerShell 5.1 and
+        # "UTF-8 with BOM" editors write one), which would otherwise hide the
+        # column-0 frontmatter fence, as the steering listing does.
+        text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         return None
     return text.replace("\r\n", "\n").replace("\r", "\n")
@@ -539,7 +542,13 @@ def with_guidance_schema(tools: list[dict[str, Any]], on: bool) -> list[dict[str
 
 
 def conductor_note(agent: str | None, session_key: str | None, workspace: str | None) -> str:
-    """The turn paragraph telling a conductor which guidance this chat allows, or ``""``."""
+    """The turn paragraph telling a conductor which guidance this chat allows, or ``""``.
+
+    Its last line says what a kirocrew-worker item that omits guidance gets, as
+    :func:`resolve_for_dispatch` decides it: the default, none, or a refusal when
+    the default has no usable file. ``""`` when no allowed name has a usable file
+    and no default is set.
+    """
     from kiro_crew.crew_mode import CONDUCTOR_TEMPLATES
 
     if not agent or agent not in CONDUCTOR_TEMPLATES or not session_key or not enabled():
@@ -547,27 +556,62 @@ def conductor_note(agent: str | None, session_key: str | None, workspace: str | 
     try:
         from kiro_crew import session_ledger
 
-        settings = effective_settings(session_ledger.ledger_key(session_key))
+        slot = session_ledger.ledger_key(session_key)
+        settings = effective_settings(slot)
         if not settings.allowed:
             return ""
         found = {name: find_guidance(workspace, name) for name in settings.allowed}
         files = {name: f for name, f in found.items() if f is not None and not f.error}
+        # The last line states the dispatch's own answer for an item that omits
+        # guidance, so the note cannot drift from what work_dispatch does.
+        refused = False
+        try:
+            omitted = resolve_for_dispatch(
+                slot, workspace, requested=None, agent=WORKER_AGENT, agent_kind="template"
+            )
+        except GuidanceRefused as exc:
+            if exc.code != CODE_UNRESOLVED:
+                return ""
+            omitted, refused = None, True
     except Exception:  # noqa: BLE001 - a failed read costs the note, never the turn
         logger.debug("worker guidance note unreadable for %s", session_key, exc_info=True)
+        return ""
+    # The rows and the refusal's reason come from the note's own read, the answer
+    # from the dispatch's. They differ only when a file or the chat's choice
+    # changed between the two reads; that turn gets no note rather than one that
+    # contradicts itself.
+    usable = settings.default in files
+    expected = "none" if not settings.default else ("use" if usable else "refused")
+    answer = "refused" if refused else ("none" if omitted is None else "use")
+    if expected != answer or (omitted is not None and omitted.name != settings.default):
         return ""
     rows = [
         f"- {name} ({files[name].layer}, {files[name].path}): {files[name].description}"
         for name in settings.allowed
         if name in files
     ]
-    if not rows:
+    if not rows and not refused:
         return ""
-    default = settings.default if settings.default in files else ""
-    tail = (
-        f"An item that omits guidance runs with `{default}`."
-        if default
-        else "An item that omits guidance runs with none."
-    )
+    if omitted is not None:
+        tail = f"An item that omits guidance runs with `{omitted.name}`."
+    elif not refused:
+        tail = "An item that omits guidance runs with none."
+    else:
+        # The reason is the default file's error code, never its text.
+        broken = found.get(settings.default)
+        why = broken.error if broken is not None else "no file has that name"
+        way_out = "tell the person"
+        if rows:
+            way_out = f"pass guidance=<name> from this list, and {way_out}"
+        tail = (
+            f"The chat's default `{settings.default}` cannot be used ({why}), so a "
+            f"kirocrew-worker item that omits guidance is refused: {way_out}, who fixes "
+            "the file or the chat's guidance chip."
+        )
+    if not rows:
+        return _untrusted(
+            f"\n\n(Worker guidance this chat allows: no allowed name has a usable file.\n{tail})"
+        )
     return _untrusted(
         "\n\n(Worker guidance this chat allows. For a kirocrew-worker item "
         '(agent_kind="template") whose work fits a description, pass work_dispatch '
