@@ -870,8 +870,9 @@ async def _section_marker(slot: Any, session_key: str, args: dict[str, Any]) -> 
         # No turn in flight, so no positional tail to steal: write it now.
         slot.append(role=SECTION_MARKER_ROLE, content=content, cls="", broadcast=True, meta=meta)
         return (
-            f"Section end recorded{f' — {label}' if label else ''}. It is not shown "
-            "in the transcript yet. No model context was dropped."
+            f"Section end recorded{f' — {label}' if label else ''}. "
+            "It is shown only when the user turns on Show section markers. No model "
+            "context was dropped."
         )
 
     if len(slot._deferred_notes) >= _MAX_DEFERRED_NOTES:
@@ -915,8 +916,8 @@ async def _section_marker(slot: Any, session_key: str, args: dict[str, Any]) -> 
     )
     return (
         f"Section end queued{f' — {label}' if label else ''}; it is recorded when "
-        "this turn ends. It is not shown in the transcript yet. No model context "
-        "is dropped."
+        "this turn ends. It is shown only when the user turns on Show section "
+        "markers. No model context is dropped."
     )
 
 

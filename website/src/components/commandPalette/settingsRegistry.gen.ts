@@ -2258,6 +2258,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.show-section-markers",
+    "label": "Show section markers",
+    "labelKey": "pages.settings.chatPanel.show_section_markers",
+    "hint": "Draw a labelled divider where the agent marks the end of one unit of work. Off by default.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "transcript"
+    }
+  },
+  {
     "id": "chat.show-thinking-inline",
     "label": "Show Thinking Inline",
     "labelKey": "pages.settings.chatPanel.show_thinking_inline",

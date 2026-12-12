@@ -10820,6 +10820,10 @@
         "load_failed": "আগের বার্তা লোড করা যায়নি",
         "retry": "আবার চেষ্টা করুন"
       },
+      "sectionMarkerRow": {
+        "end_of": "{{label}} বিভাগের শেষ",
+        "unnamed": "নামহীন"
+      },
       "sessionSummary": {
         "empty_body": "একটি টার্ন শেষ হলে সারসংক্ষেপ লেখা হয়। এই সেশনের জন্য একটি পেতে একটি মেসেজ পাঠান।",
         "empty_generate_body": "এই সেশনের সারসংক্ষেপ এখনও তৈরি হয়নি।",
@@ -16847,6 +16851,8 @@
         "show_context_percentage": "কনটেক্সট শতাংশ দেখান",
         "show_intermediate_reasoning_text_between_tool_ca": "সবকিছু গুটিয়ে না রেখে টুল কলের মাঝের মধ্যবর্তী রিজনিং টেক্সট দেখান",
         "show_occasional_feature_discovery_tips_above_the": "এজেন্ট কাজ করার সময় কম্পোজারের উপরে মাঝে মাঝে ফিচার আবিষ্কারের টিপস দেখাও",
+        "show_section_markers": "বিভাগ চিহ্নিতকারী দেখান",
+        "show_section_markers_desc": "এজেন্ট যেখানে কাজের একটি অংশের শেষ চিহ্নিত করে, সেখানে একটি লেবেলযুক্ত বিভাজক রেখা দেখান। ডিফল্টভাবে বন্ধ।",
         "show_thinking_inline": "চিন্তাভাবনা ইনলাইনে দেখান",
         "show_timestamps": "টাইমস্ট্যাম্প দেখান",
         "show_token_usage": "কনটেক্সট টোকেন দেখান",

@@ -11064,6 +11064,10 @@
         "load_failed": "Impossibile caricare i messaggi precedenti",
         "retry": "Riprova"
       },
+      "sectionMarkerRow": {
+        "end_of": "Fine della sezione: {{label}}",
+        "unnamed": "senza nome"
+      },
       "sessionSummary": {
         "empty_body": "Il riepilogo viene scritto quando un turno finisce. Invia un messaggio per ottenerne uno per questa sessione.",
         "empty_generate_body": "Questa sessione non è ancora stata riassunta.",
@@ -17289,6 +17293,8 @@
         "show_context_percentage": "Mostra la percentuale del contesto",
         "show_intermediate_reasoning_text_between_tool_ca": "Mostra il testo del ragionamento intermedio tra le chiamate agli strumenti invece di comprimere tutto",
         "show_occasional_feature_discovery_tips_above_the": "Mostra di tanto in tanto suggerimenti sulle funzionalità sopra la casella di composizione mentre l’agente lavora",
+        "show_section_markers": "Mostra i separatori di sezione",
+        "show_section_markers_desc": "Disegna un divisore con etichetta dove l’agente segna la fine di un’unità di lavoro. Disattivato per impostazione predefinita.",
         "show_thinking_inline": "Mostra il ragionamento inline",
         "show_timestamps": "Mostra i timestamp",
         "show_token_usage": "Mostra i token di contesto",

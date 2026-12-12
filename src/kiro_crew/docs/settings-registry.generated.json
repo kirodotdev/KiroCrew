@@ -1497,6 +1497,14 @@
       "guidable": true
     },
     {
+      "id": "chat.show-section-markers",
+      "label": "Show section markers",
+      "tab": "chat",
+      "route": "/settings/chat/transcript?highlight=chat.show-section-markers",
+      "hint": "Draw a labelled divider where the agent marks the end of one unit of work. Off by default.",
+      "guidable": true
+    },
+    {
       "id": "chat.show-thinking-inline",
       "label": "Show Thinking Inline",
       "tab": "chat",

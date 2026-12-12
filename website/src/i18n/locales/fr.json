@@ -11064,6 +11064,10 @@
         "load_failed": "Impossible de charger les messages précédents",
         "retry": "Réessayer"
       },
+      "sectionMarkerRow": {
+        "end_of": "Fin de la section : {{label}}",
+        "unnamed": "sans nom"
+      },
       "sessionSummary": {
         "empty_body": "Le résumé est écrit à la fin d'un tour. Envoyez un message pour en obtenir un pour cette session.",
         "empty_generate_body": "Cette session n'a pas encore été résumée.",
@@ -17289,6 +17293,8 @@
         "show_context_percentage": "Afficher le pourcentage de contexte",
         "show_intermediate_reasoning_text_between_tool_ca": "Afficher le texte de raisonnement intermédiaire entre les appels d'outils au lieu de tout replier",
         "show_occasional_feature_discovery_tips_above_the": "Afficher de temps en temps des astuces de découverte des fonctionnalités au-dessus de la zone de rédaction pendant que l’agent travaille",
+        "show_section_markers": "Afficher les marqueurs de section",
+        "show_section_markers_desc": "Trace un séparateur étiqueté là où l’agent marque la fin d’une unité de travail. Désactivé par défaut.",
         "show_thinking_inline": "Afficher la réflexion en ligne",
         "show_timestamps": "Afficher les horodatages",
         "show_token_usage": "Afficher les jetons de contexte",

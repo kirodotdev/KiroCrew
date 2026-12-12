@@ -4946,6 +4946,10 @@
       "earlierMessagesBar": {
         "load_earlier_messages": "Load earlier messages"
       },
+      "sectionMarkerRow": {
+        "end_of": "End of section: {{label}}",
+        "unnamed": "unnamed"
+      },
       "dashboardPreviewPanel": {
         "tab_title": "{{name}} (preview)",
         "badge": "Preview, not applied",
@@ -8159,6 +8163,8 @@
         "show_a_favicon_and_page_title_instead_of_the_raw_summary": "Each linked site sees a request from your IP address.",
         "show_context_percentage": "Show Context Percentage",
         "show_intermediate_reasoning_text_between_tool_ca": "Show intermediate reasoning text between tool calls instead of collapsing everything",
+        "show_section_markers": "Show section markers",
+        "show_section_markers_desc": "Draw a labelled divider where the agent marks the end of one unit of work. Off by default.",
         "show_thinking_inline": "Show Thinking Inline",
         "show_timestamps": "Show Timestamps",
         "show_token_usage": "Show Context Tokens",

@@ -11064,6 +11064,10 @@
         "load_failed": "No se pudieron cargar los mensajes anteriores",
         "retry": "Reintentar"
       },
+      "sectionMarkerRow": {
+        "end_of": "Fin de la sección: {{label}}",
+        "unnamed": "sin nombre"
+      },
       "sessionSummary": {
         "empty_body": "El resumen se escribe cuando termina un turno. Envía un mensaje para obtener uno de esta sesión.",
         "empty_generate_body": "Esta sesión aún no se ha resumido.",
@@ -17289,6 +17293,8 @@
         "show_context_percentage": "Mostrar el porcentaje de contexto",
         "show_intermediate_reasoning_text_between_tool_ca": "Mostrar el texto de razonamiento intermedio entre llamadas de herramientas en lugar de colapsarlo todo",
         "show_occasional_feature_discovery_tips_above_the": "Mostrar consejos ocasionales de funciones encima del redactor mientras el agente trabaja",
+        "show_section_markers": "Mostrar marcadores de sección",
+        "show_section_markers_desc": "Dibuja un separador con etiqueta donde el agente marca el final de una unidad de trabajo. Desactivado de forma predeterminada.",
         "show_thinking_inline": "Mostrar el razonamiento en línea",
         "show_timestamps": "Mostrar marcas de tiempo",
         "show_token_usage": "Mostrar los tokens de contexto",

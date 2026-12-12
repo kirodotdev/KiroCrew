@@ -10576,6 +10576,10 @@
         "load_failed": "无法加载更早的消息",
         "retry": "重试"
       },
+      "sectionMarkerRow": {
+        "end_of": "章节 {{label}} 结束",
+        "unnamed": "未命名"
+      },
       "sessionSummary": {
         "empty_body": "摘要在一轮对话结束时生成。发送一条消息即可为此会话生成摘要。",
         "empty_generate_body": "此会话尚未生成摘要。",
@@ -16405,6 +16409,8 @@
         "show_context_percentage": "显示上下文百分比",
         "show_intermediate_reasoning_text_between_tool_ca": "显示工具调用之间的中间推理文本，而不是全部折叠",
         "show_occasional_feature_discovery_tips_above_the": "代理工作时在输入框上方不时显示功能发现提示",
+        "show_section_markers": "显示章节标记",
+        "show_section_markers_desc": "在智能体标记一项工作结束的位置绘制带标签的分隔线。默认关闭。",
         "show_thinking_inline": "内联显示思考过程",
         "show_timestamps": "显示时间戳",
         "show_token_usage": "显示上下文令牌",

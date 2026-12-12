@@ -49,6 +49,7 @@ Never hand the whole request to one worker just to wait for it and relay its ans
 - `local_knowledge_search`: only on an explicit knowledge/docs/named-document signal, not general coding questions. `knowledge_add_document`: add a load-bearing design/spec/RFC/runbook/wiki you READ. `knowledge_list_sources` / `knowledge_dedup`: when the user asks.
 - `set_project`: retarget after scaffold/clone, `git worktree add` or a user-named repo.
 - `reset_conversation`: fresh model context between independent items or after topic drift; FIRST record anything needed later.
+- `section_marker`: mark where one unit of work ends with a labelled row, so a long session reads as a sequence.
 - `suggest_followup`: dashboard only, at the END of a large finished task, up to 3 concrete next steps.
 - `file_send`: deliver generated files as downloads, not just paths. `send_notification`: structured bell signal. `send_message`: conversational delivery.
 - `session_ledger_record` / `session_ledger_read`: THIS session's durable state for multi-wake work; authoritative after compaction/restart.
