@@ -3363,9 +3363,10 @@ build stalled behind it. The parent watcher alone ties the child there, at its n
 poll, an in-place restart included: there it starts a new gateway process and ends
 the old one. The worst case above happens there while the watcher cannot prove the
 gateway's pid gone, as when another process takes that pid within one poll of its
-end. Everything else above holds on Windows too, the build before the first open included;
-`memory_graph_files.child_tied_to_gateway` is the one place that decides, and it
-holds on every platform.
+end. Everything else above holds on Windows too, the build before the first open included.
+The gateway opens the pipe there as well, though nothing reads it, so the spawn
+(`memory_graph_layout.spawn_rebuild`) and the gateway's close of the pipe are one path
+on every platform.
 
 The node
 route redacts each id and label on its own, a page at a time
