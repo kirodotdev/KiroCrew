@@ -30,6 +30,17 @@ from kiro_crew.testing.wait import finished
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
 
 
+@pytest.fixture(autouse=True)
+def _budget_clock_still(monkeypatch):
+    """The budget's reading age and warm charges read ``time.monotonic``
+    (``LIMIT_TTL_SECS``, ``WARM_SECS``): held still, so a slow runner never re-reads the
+    limit part-way through a scene and moves the line a case pins."""
+    from kiro_crew import agent_budget
+    from kiro_crew.testing.clock import ManualClock
+
+    ManualClock().install(monkeypatch, agent_budget)
+
+
 class _Clock:
     def __init__(self) -> None:
         self.now = 1000.0
