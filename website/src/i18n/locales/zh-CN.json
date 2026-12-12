@@ -12870,7 +12870,7 @@
         "kas_subagents_desc": "在 KAS 聊天中，默认代理在本轮内运行快速子代理。关闭时，子代理作为独立会话在子代理面板中运行。",
         "runtime_fabric": "共享引擎运行时（Runtime Fabric）",
         "runtime_fabric_desc": "开启：自动会话（例如指挥者的工作会话、cron 运行和子代理）共用少数几个代理引擎，仪表板对话也一样，上限和默认值按此设定。关闭：和以前一样，每个对话使用自己的进程。重启 {{productName}} 后生效。",
-        "runtime_fabric_desc_summary": "许多自动会话共用少数几个代理引擎。关闭时每个对话一个进程。重启后生效。",
+        "runtime_fabric_desc_summary": "重启后生效。",
         "pod_host_sign_in": "让 Dev Fleet 测试机使用这台电脑的登录",
         "pod_host_sign_in_desc": "你的长期登录保留在这台电脑上。运行 Kiro CLI 或有自己登录的测试机器仍自行登录。Dev Fleet 从不使用公司登录。",
         "pod_host_sign_in_desc_summary": "Dev Fleet 测试机器以你的身份登录，除非它们有自己的登录。它们的对话计入你的套餐。",

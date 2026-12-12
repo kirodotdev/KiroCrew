@@ -11247,7 +11247,7 @@
         "kas_subagents_desc": "In KAS chats, the default agent runs quick sub-agents inside its turn. Off, sub-agents run as their own sessions in the Subagents panel.",
         "runtime_fabric": "Runtime Fabric",
         "runtime_fabric_desc": "On: automated sessions, such as a conductor's workers, cron runs and sub-agents, share a few agent engines, and so do dashboard chats, with limits and defaults sized for that. Off: each chat keeps one process of its own, as before. Takes effect after you restart {{productName}}.",
-        "runtime_fabric_desc_summary": "Many automated sessions share a few agent engines. Off keeps one process per chat. Takes effect after a restart.",
+        "runtime_fabric_desc_summary": "Takes effect after a restart.",
         "pod_host_sign_in": "Let Dev Fleet test machines use this computer's sign-in",
         "pod_host_sign_in_desc": "Your long-term sign-in stays on this computer. Test machines that run the Kiro CLI or have their own sign-in keep signing in on their own. Dev Fleet never uses a company sign-in.",
         "pod_host_sign_in_desc_summary": "Dev Fleet test machines sign in as you, unless they have their own sign-in. Their chats count against your plan.",

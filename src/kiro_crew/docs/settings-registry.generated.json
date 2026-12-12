@@ -2064,7 +2064,7 @@
       "label": "Runtime Fabric",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.runtime-fabric",
-      "description": "Many automated sessions share a few agent engines. Off keeps one process per chat. Takes effect after a restart.",
+      "description": "Takes effect after a restart.",
       "hint": "On: automated sessions, such as a conductor's workers, cron runs and sub-agents, share a few agent engines, and so do dashboard chats, with limits and defaults sized for that. Off: each chat keeps one process of its own, as before. Takes effect after you restart Kiro Crew.",
       "guidable": true
     },
