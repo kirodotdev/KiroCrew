@@ -75,7 +75,7 @@ import { isUnpinnedModel } from '../lib/jevRoute'
 import { useQueuedMessageActions } from '../hooks/useQueuedMessageActions'
 import { usePinnedScrollOrigin } from '../hooks/usePinnedScrollOrigin'
 import { useAppSelector, useAppDispatch, useAppStore, store } from '../store'
-import { PANE_HYDRATE_LIMIT, selectPageLoaded, selectSlotMessages, selectSlotStreamState, selectSlotToolLog, selectComposerBusy, hydrateSlotMessages, clearSlotHydrated, holdHydratedSlotPane, appendSlotMessage, loadOlderMessages, loadOlderSlotMessages, stageToMainComposer, pendingQuestionFor } from '../store/chatSlice'
+import { PANE_HYDRATE_LIMIT, selectPageLoaded, selectSlotMessages, selectSlotStreamState, selectSlotToolLog, selectComposerBusy, hydrateSlotMessages, clearSlotHydrated, holdHydratedSlotPane, appendSlotMessage, loadOlderMessages, loadOlderSlotMessages, stageToMainComposer, pendingQuestionFor, selectSlotPendingSpawnApprovals } from '../store/chatSlice'
 import { takeHeldText, useHeldText } from '../utils/composerRestore'
 import { useHeldWindowWarm } from './chat/useHeldWindowWarm'
 import { deriveFollowUpOptions } from '../app-sdk/protocol'
@@ -267,6 +267,8 @@ export default function ChatPane({
   // has_more freezes at mount while a later bounded warm can truncate the cache.
   const warmHasMore = useAppSelector((s) => s.chat.slotPaneHasMore?.[slotKey])
   const paneSlot = useAppSelector((s) => slotRowByKey(s.dashboard.slots, slotKey))
+  const paneSpawnAwaiting = useAppSelector((s) => selectSlotPendingSpawnApprovals(s, slotKey).length > 0)
+  const paneAwaitingApproval = !!paneSlot?.pending_approval || paneSpawnAwaiting
   // Children accepted but still queued behind the spawn caps: delegated work the
   // slots frame's `subagents_running` does not count. Read only as the pill
   // seam's `delegatedOnly` input, so this caption and the header pill resolve
@@ -1273,7 +1275,7 @@ export default function ChatPane({
                       activityKey={(running || paneSlot?.running) && (transcriptLoaded || paneSentTurn) ? transcriptActivityKey(messages) : undefined}
                       sentHere={turnSentHere(messages)}
                       browserSessionKey={slotKey}
-                      waitingOnUser={!!paneSlot?.pending_approval || !!paneSlot?.needs_input}
+                      waitingOnUser={paneAwaitingApproval || !!paneSlot?.needs_input} awaitingApproval={paneAwaitingApproval}
                       toolsReturned={toolsReturned}
                     />
                     <PreparingReplyBubble caption={preparingCaption} shown={preparing && !crewmateLive} testId="chat-pane-preparing-catch-up" />

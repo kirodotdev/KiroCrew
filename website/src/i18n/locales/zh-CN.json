@@ -9714,7 +9714,8 @@
         "stall_elapsed": "已静默 {{elapsed}}",
         "stalled": "已有一段时间没有新输出。可以继续等待，如果似乎卡住了，也可以停止。",
         "stopping": "正在停止…",
-        "thinking": "思考中…"
+        "thinking": "思考中…",
+        "waiting_for_approval": "等待审批"
       },
       "chatNavPanel": {
         "link": "链接",

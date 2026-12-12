@@ -4443,7 +4443,8 @@
         "stall_elapsed": "Quiet for {{elapsed}}",
         "stalled": "No new output for a while. Keep waiting, or stop it if it seems stuck.",
         "stopping": "Stopping…",
-        "thinking": "Thinking…"
+        "thinking": "Thinking…",
+        "waiting_for_approval": "Waiting for approval"
       },
       "chatNavPanel": {
         "no_links_found": "No links found",

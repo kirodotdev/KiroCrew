@@ -69,6 +69,72 @@ describe('ChatFooter', () => {
     expect(steps[3]).toHaveTextContent('not started yet')
   })
 
+  it('reads "Waiting for approval" while the turn is parked on a card, and a press focuses the card', () => {
+    const bar = document.createElement('div')
+    bar.setAttribute('data-approval-actions', '')
+    const allow = document.createElement('button')
+    allow.textContent = 'Allow once'
+    bar.appendChild(allow)
+    document.body.appendChild(bar)
+    onTestFinished(() => bar.remove())
+    render(<ChatFooter {...base} running={true} state="tool_running" lastRole="tool" waitingOnUser awaitingApproval />)
+    expect(screen.queryByText('Thinking…')).toBeNull()
+    const wait = screen.getByTestId('chat-footer-awaiting-approval')
+    expect(wait).toHaveTextContent('Waiting for approval')
+    fireEvent.click(wait)
+    expect(document.activeElement).toBe(allow)
+  })
+
+  it("focuses a sub-agent's spawn approval card when no tool approval bar is up", () => {
+    const card = document.createElement('div')
+    card.setAttribute('data-spawn-approval', '')
+    const approve = document.createElement('button')
+    approve.textContent = 'Approve'
+    card.appendChild(approve)
+    document.body.appendChild(card)
+    onTestFinished(() => card.remove())
+    render(<ChatFooter {...base} running={true} lastRole="tool" waitingOnUser awaitingApproval />)
+    fireEvent.click(screen.getByTestId('chat-footer-awaiting-approval'))
+    expect(document.activeElement).toBe(approve)
+  })
+
+  it("focuses its own pane's approval bar, never another pane's", () => {
+    const pane = (name: string) => {
+      const el = document.createElement('div')
+      el.setAttribute('data-chat-pane', '')
+      const bar = document.createElement('div')
+      bar.setAttribute('data-approval-actions', '')
+      const btn = document.createElement('button')
+      btn.textContent = name
+      bar.appendChild(btn)
+      el.appendChild(bar)
+      document.body.appendChild(el)
+      onTestFinished(() => el.remove())
+      return { el, btn }
+    }
+    const other = pane('Other pane')
+    const own = pane('Own pane')
+    // The other pane is the one marked focused: a document-wide lookup would land there.
+    other.el.setAttribute('data-chat-pane', 'focused')
+    render(<ChatFooter {...base} running={true} lastRole="tool" awaitingApproval />, { container: own.el.appendChild(document.createElement('div')) })
+    fireEvent.click(screen.getByTestId('chat-footer-awaiting-approval'))
+    expect(document.activeElement).toBe(own.btn)
+  })
+
+  it('keeps "Stopping…" while a stop runs during an approval wait', () => {
+    render(<ChatFooter {...base} running={true} stopping lastRole="tool" awaitingApproval />)
+    expect(screen.getByText('Stopping…')).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-footer-awaiting-approval')).toBeNull()
+  })
+
+  it('goes back to "Thinking…" once the approval is answered', () => {
+    const { rerender } = render(<ChatFooter {...base} running={true} lastRole="tool" awaitingApproval />)
+    expect(screen.getByTestId('chat-footer-awaiting-approval')).toBeInTheDocument()
+    rerender(<ChatFooter {...base} running={true} lastRole="tool" />)
+    expect(screen.queryByTestId('chat-footer-awaiting-approval')).toBeNull()
+    expect(screen.getByRole('status', { name: 'Thinking…' })).toBeInTheDocument()
+  })
+
   it('stays visible in the post-tool gap (lastRole is tool)', () => {
     const { container } = render(<ChatFooter {...base} running={true} lastRole="tool" />)
     expect(container.querySelector('.csb4')).toBeInTheDocument()
