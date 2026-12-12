@@ -134,10 +134,10 @@ def test_the_shell_title_of_a_listed_command_gets_the_same_verdict(home, audits,
 @pytest.mark.parametrize(
     "command",
     [
-        "Running: ssh localhost",
-        "Running: ssh -p 2222 localhost",
-        "Running: Running: ssh -p 1053 localhost",
-        "running: ssh -p 1053 localhost",
+        "Running: ssh -F none localhost",
+        "Running: ssh -F none -p 2222 localhost",
+        "Running: Running: ssh -F none -p 1053 localhost",
+        "running: ssh -F none -p 1053 localhost",
     ],
 )
 def test_the_shell_title_reads_through_one_exact_prefix_only(home, audits, command):
@@ -158,17 +158,21 @@ def test_the_same_commands_are_refused_with_an_empty_list(home, audits, command)
     assert audits == []
 
 
+# A refusal test's command passes ``-F none`` (inside ``-e`` for rsync) unless its point is
+# the config file ssh would read, or an rsync with no remote shell to carry it. Without
+# it the reader refuses at the config-file check, before the property the test names, so
+# a regression in that property would leave the test green.
 _STILL_REFUSED = [
     # No port, or a port that is not listed.
-    "ssh localhost",
-    "ssh user@127.0.0.1 id",
-    "ssh -p 2222 localhost",
-    "scp -P 2222 f user@localhost:/x",
+    "ssh -F none localhost",
+    "ssh -F none user@127.0.0.1 id",
+    "ssh -F none -p 2222 localhost",
+    "scp -F none -P 2222 f user@localhost:/x",
     "rsync -a ./a user@localhost:/b",
-    "rsync -a -e ssh ./a user@localhost:/b",
+    "rsync -a -e 'ssh -F none' ./a user@localhost:/b",
     # A listed port beside an unlisted one.
-    "ssh -p 1053 -o Port=22 localhost",
-    "ssh -p 1053 localhost -p 22",
+    "ssh -F none -p 1053 -o Port=22 localhost",
+    "ssh -F none -p 1053 localhost -p 22",
     # A listed port with a config file ssh would read: ``~/.ssh/config`` or
     # ``/etc/ssh/ssh_config`` can send ``localhost`` to this machine's sshd.
     "ssh -p 1053 localhost",
@@ -186,19 +190,19 @@ _STILL_REFUSED = [
     "ssh -F none -p 1053 -S /tmp/ctl localhost",
     "ssh -F none -p 1053 -o Hostname=127.0.0.1 localhost",
     # A second command, a substitution, a wrapper.
-    "ssh -p 1053 localhost true; ssh localhost id",
-    "ssh -p 1053 localhost true && ssh localhost id",
-    'ssh -p 1053 localhost "$(ssh localhost id)"',
-    "ssh -p 1053 localhost `ssh localhost id`",
-    "env ssh -p 1053 localhost",
-    "ssh -p 1053 $(hostname)",
+    "ssh -F none -p 1053 localhost true; ssh localhost id",
+    "ssh -F none -p 1053 localhost true && ssh localhost id",
+    'ssh -F none -p 1053 localhost "$(ssh localhost id)"',
+    "ssh -F none -p 1053 localhost `ssh localhost id`",
+    "env ssh -F none -p 1053 localhost",
+    "ssh -F none -p 1053 $(hostname)",
     # rsync daemon forms.
-    "rsync -a -e 'ssh -p 1053' localhost::mod ./b",
+    "rsync -a -e 'ssh -F none -p 1053' localhost::mod ./b",
 ]
 
 
 @pytest.mark.parametrize(
-    "command", ["ssh -p " + "9" * 5000 + " localhost", "ssh -p 001053 localhost"]
+    "command", ["ssh -F none -p " + "9" * 5000 + " localhost", "ssh -F none -p 001053 localhost"]
 )
 def test_a_port_longer_than_five_digits_keeps_the_refusal(home, audits, command):
     _list_ports(home, [1053])
@@ -253,17 +257,17 @@ def test_a_tunnel_destination_with_a_listed_port_is_allowed(home, audits, comman
 
 
 _OTHER_LOOPBACK_SPELLINGS = [
-    "ssh -p 1053 user@127.0.0.2 hostname",
-    "ssh -p 1053 user@127.255.255.254 hostname",
-    "ssh -p 1053 user@127.1 hostname",
-    "ssh -p 1053 user@0x7f000001 hostname",
-    "ssh -p 1053 user@2130706433 hostname",
-    "ssh -p 1053 user@::ffff:127.0.0.1 hostname",
-    "ssh -p 1053 user@0:0:0:0:0:0:0:1 hostname",
-    "scp -P 1053 user@127.0.0.2:/etc/hostname ./h",
-    "scp -P 1053 user@localhost:/etc/hostname user@127.0.0.2:/data/h",
-    "sftp -P 1053 user@127.0.0.2",
-    "rsync -a -e 'ssh -p 1053' user@127.0.0.2:/etc/hostname ./h",
+    "ssh -F none -p 1053 user@127.0.0.2 hostname",
+    "ssh -F none -p 1053 user@127.255.255.254 hostname",
+    "ssh -F none -p 1053 user@127.1 hostname",
+    "ssh -F none -p 1053 user@0x7f000001 hostname",
+    "ssh -F none -p 1053 user@2130706433 hostname",
+    "ssh -F none -p 1053 user@::ffff:127.0.0.1 hostname",
+    "ssh -F none -p 1053 user@0:0:0:0:0:0:0:1 hostname",
+    "scp -F none -P 1053 user@127.0.0.2:/etc/hostname ./h",
+    "scp -F none -P 1053 user@localhost:/etc/hostname user@127.0.0.2:/data/h",
+    "sftp -F none -P 1053 user@127.0.0.2",
+    "rsync -a -e 'ssh -F none -p 1053' user@127.0.0.2:/etc/hostname ./h",
 ]
 
 
@@ -278,17 +282,17 @@ def test_a_listed_port_on_another_loopback_address_stays_refused(home, audits, c
 # Any forwarding option: the floor's own reverse-forward-to-self check is not run when
 # the destination refusal is lifted, so the allowance never covers a forward.
 _FORWARDS = [
-    "ssh -p 1053 -R 2222:localhost:22 localhost",
-    "ssh -p 1053 -R2222:localhost:22 localhost",
-    "ssh -p 1053 -o 'RemoteForward 2222 localhost:22' localhost",
-    "ssh -p 1053 -oRemoteForward=2222:localhost:22 localhost",
-    "ssh -p 1053 -L 8080:localhost:80 localhost",
-    "ssh -p 1053 -o LocalForward=8080:localhost:80 localhost",
-    "ssh -p 1053 -D 1080 localhost",
-    "ssh -p 1053 -o 'DynamicForward 1080' localhost",
-    "scp -P 1053 -o RemoteForward=2222:localhost:22 f localhost:/x",
-    "sftp -P 1053 -o RemoteForward=2222:localhost:22 localhost",
-    "rsync -a -e 'ssh -p 1053 -R 2222:localhost:22' ./a localhost:/b",
+    "ssh -F none -p 1053 -R 2222:localhost:22 localhost",
+    "ssh -F none -p 1053 -R2222:localhost:22 localhost",
+    "ssh -F none -p 1053 -o 'RemoteForward 2222 localhost:22' localhost",
+    "ssh -F none -p 1053 -oRemoteForward=2222:localhost:22 localhost",
+    "ssh -F none -p 1053 -L 8080:localhost:80 localhost",
+    "ssh -F none -p 1053 -o LocalForward=8080:localhost:80 localhost",
+    "ssh -F none -p 1053 -D 1080 localhost",
+    "ssh -F none -p 1053 -o 'DynamicForward 1080' localhost",
+    "scp -F none -P 1053 -o RemoteForward=2222:localhost:22 f localhost:/x",
+    "sftp -F none -P 1053 -o RemoteForward=2222:localhost:22 localhost",
+    "rsync -a -e 'ssh -F none -p 1053 -R 2222:localhost:22' ./a localhost:/b",
 ]
 
 
@@ -304,16 +308,16 @@ def test_a_forwarding_option_keeps_the_refusal(home, audits, command):
 # included, so the host it connects to is not the one a URL reader sees, and rsync's
 # daemon URL never uses ssh. Owners use -p or -P.
 _URL_FORMS = [
-    "ssh ssh://user@localhost:1053",
-    "scp scp://user@localhost:1053/data/out.log ./out.log",
-    "sftp sftp://user@localhost:1053/data",
+    "ssh -F none ssh://user@localhost:1053",
+    "scp -F none scp://user@localhost:1053/data/out.log ./out.log",
+    "sftp -F none sftp://user@localhost:1053/data",
     "rsync rsync://localhost:1053/module/x .",
-    "ssh -p 1053 ssh://user@localhost",
-    "scp -P 1053 scp://localhost/x ./y",
-    "ssh -l owner ssh://127.0.0.1:2222/x@localhost",
-    "ssh -o User=owner ssh://localhost:2222/@127.0.0.1",
-    "scp -o User=owner scp://127.0.0.1:2222/x@localhost/f ./f",
-    "sftp -o User=owner sftp://127.0.0.1:2222/x@localhost",
+    "ssh -F none -p 1053 ssh://user@localhost",
+    "scp -F none -P 1053 scp://localhost/x ./y",
+    "ssh -F none -l owner ssh://127.0.0.1:2222/x@localhost",
+    "ssh -F none -o User=owner ssh://localhost:2222/@127.0.0.1",
+    "scp -F none -o User=owner scp://127.0.0.1:2222/x@localhost/f ./f",
+    "sftp -F none -o User=owner sftp://127.0.0.1:2222/x@localhost",
 ]
 
 
@@ -328,12 +332,12 @@ def test_a_url_destination_keeps_the_refusal(home, audits, command):
 # Every connection a command opens must be a loopback one with a listed port; one
 # operand that is not keeps the refusal for the whole command.
 _UNPORTED_OPERAND = [
-    "scp -P 1053 localhost:/a otherhost:/b",
-    "scp -P 1053 otherhost:/a localhost:/b",
-    "scp scp://localhost:1053/x localhost:/y",
-    "scp localhost:/y scp://localhost:1053/x",
-    "scp localhost:/x -P 1053 ./y",
-    "sftp localhost -P 1053",
+    "scp -F none -P 1053 localhost:/a otherhost:/b",
+    "scp -F none -P 1053 otherhost:/a localhost:/b",
+    "scp -F none scp://localhost:1053/x localhost:/y",
+    "scp -F none localhost:/y scp://localhost:1053/x",
+    "scp -F none localhost:/x -P 1053 ./y",
+    "sftp -F none localhost -P 1053",
 ]
 
 
@@ -347,27 +351,27 @@ def test_a_connection_without_its_own_listed_port_is_refused(home, audits, comma
 # Words bash still rewrites ($ forms, globs, ~, backslashes, comments), and options
 # the program reads after its operands, keep the refusal: the reader cannot know them.
 _EXPANDED_OR_LATE = [
-    "ssh -p 2222 localhost $'-oProxyCommand=nc 127.0.0.1 22'",
-    "scp -P 2222 $'-oProxyCommand=nc 127.0.0.1 22' localhost:/x .",
-    "rsync -e 'ssh -p 2222' $'--rsh=ssh -p22' localhost:/x /tmp/y",
-    "rsync -e 'ssh -p 2222' $'--rsync-path=ssh -p22' localhost:/x /tmp/y",
-    "ssh -p 2222 localhost *",
-    "ssh -p 2222 localhost ?",
-    "ssh -p 2222 [::1]",
-    "ssh -p 2222 localhost $HOME",
-    'ssh -p 2222 localhost "${X}"',
-    'ssh -p 2222 $"localhost"',
-    "ssh -p 2222 localhost ~",
-    "ssh -p 2222 -i ~/.ssh/k localhost",
-    "ssh -p 2222 localhost \\-oProxyCommand=x",
-    "scp localhost:/x . # -P 2222",
-    "ssh localhost -p 2222",
-    "ssh -p 2222 localhost -p 2222",
-    "ssh -p 2222 localhost ls -la",
-    "rsync -e 'ssh -p 2222' --rsh='ssh -p 2222' localhost:/x /y",
-    "rsync -e 'ssh -p 2222' -e 'ssh -p 2222' localhost:/x /y",
-    "rsync --rsync-path=a --rsync-path=b -e 'ssh -p 2222' localhost:/x /y",
-    "rsync -e 'ssh -p 2222' localhost:/x /y -v",
+    "ssh -F none -p 2222 localhost $'-oProxyCommand=nc 127.0.0.1 22'",
+    "scp -F none -P 2222 $'-oProxyCommand=nc 127.0.0.1 22' localhost:/x .",
+    "rsync -e 'ssh -F none -p 2222' $'--rsh=ssh -p22' localhost:/x /tmp/y",
+    "rsync -e 'ssh -F none -p 2222' $'--rsync-path=ssh -p22' localhost:/x /tmp/y",
+    "ssh -F none -p 2222 localhost *",
+    "ssh -F none -p 2222 localhost ?",
+    "ssh -F none -p 2222 [::1]",
+    "ssh -F none -p 2222 localhost $HOME",
+    'ssh -F none -p 2222 localhost "${X}"',
+    'ssh -F none -p 2222 $"localhost"',
+    "ssh -F none -p 2222 localhost ~",
+    "ssh -F none -p 2222 -i ~/.ssh/k localhost",
+    "ssh -F none -p 2222 localhost \\-oProxyCommand=x",
+    "scp -F none localhost:/x . # -P 2222",
+    "ssh -F none localhost -p 2222",
+    "ssh -F none -p 2222 localhost -p 2222",
+    "ssh -F none -p 2222 localhost ls -la",
+    "rsync -e 'ssh -F none -p 2222' --rsh='ssh -F none -p 2222' localhost:/x /y",
+    "rsync -e 'ssh -F none -p 2222' -e 'ssh -F none -p 2222' localhost:/x /y",
+    "rsync --rsync-path=a --rsync-path=b -e 'ssh -F none -p 2222' localhost:/x /y",
+    "rsync -e 'ssh -F none -p 2222' localhost:/x /y -v",
 ]
 
 
@@ -381,9 +385,9 @@ def test_shell_expansions_and_late_options_stay_refused(home, audits, command):
 # On Windows a command runs under cmd.exe, which reads ``^``, ``%VAR%`` and quotes
 # differently from bash, so the bash reader cannot know its words: no allowance there.
 _WINDOWS_SHAPES = [
-    "ssh -p 2222 localhost",
-    "ssh -p 2222 localhost ^-p22",
-    "ssh -p1053 localhost 'echo & ssh localhost & rem '",
+    "ssh -F none -p 2222 localhost",
+    "ssh -F none -p 2222 localhost ^-p22",
+    "ssh -F none -p1053 localhost 'echo & ssh localhost & rem '",
 ]
 
 
@@ -399,11 +403,11 @@ def test_a_windows_host_never_gets_the_allowance(home, audits, monkeypatch, comm
 # cmd.exe escapes and expansions, and a PowerShell splat, refuse on every OS: text a
 # Windows shell rewrites is never read as a plain word.
 _CMD_METACHARACTERS = [
-    "ssh -p 2222 localhost ^-p22",
-    "ssh -p 2222 localhost ^-R9000:localhost:22",
-    'ssh -p 2222 localhost "%COMPUTERNAME:~7,1%p22"',
-    "ssh -p 2222 localhost %X%",
-    "ssh -p 2222 localhost @args",
+    "ssh -F none -p 2222 localhost ^-p22",
+    "ssh -F none -p 2222 localhost ^-R9000:localhost:22",
+    'ssh -F none -p 2222 localhost "%COMPUTERNAME:~7,1%p22"',
+    "ssh -F none -p 2222 localhost %X%",
+    "ssh -F none -p 2222 localhost @args",
 ]
 
 
@@ -445,14 +449,14 @@ def test_an_operator_copy_of_the_rule_stays_enforced(home, audits):
 # An rsync option the reader does not model may take the next word as its value, so
 # the reader cannot know which word is the remote shell: any such option refuses.
 _RSYNC_UNMODELED = [
-    "rsync --log-file-format -e 'ssh -p 1053' . localhost:/b",
-    "rsync --skip-compress -e 'ssh -p 1053' . localhost:/b",
-    "rsync --usermap -e 'ssh -p 1053' . localhost:/b",
-    "rsync --groupmap -e 'ssh -p 1053' . localhost:/b",
-    "rsync --some-future-option -e 'ssh -p 1053' . localhost:/b",
-    "rsync -a --log-file-format=%n -e 'ssh -p 1053' . localhost:/b",
-    "rsync -aY -e 'ssh -p 1053' . localhost:/b",
-    "rsync --verbose=1 -e 'ssh -p 1053' . localhost:/b",
+    "rsync --log-file-format -e 'ssh -F none -p 1053' . localhost:/b",
+    "rsync --skip-compress -e 'ssh -F none -p 1053' . localhost:/b",
+    "rsync --usermap -e 'ssh -F none -p 1053' . localhost:/b",
+    "rsync --groupmap -e 'ssh -F none -p 1053' . localhost:/b",
+    "rsync --some-future-option -e 'ssh -F none -p 1053' . localhost:/b",
+    "rsync -a --log-file-format='%n' -e 'ssh -F none -p 1053' . localhost:/b",
+    "rsync -aY -e 'ssh -F none -p 1053' . localhost:/b",
+    "rsync --verbose=1 -e 'ssh -F none -p 1053' . localhost:/b",
 ]
 
 
@@ -476,29 +480,29 @@ def test_modeled_rsync_options_are_still_read(home, audits):
 # rsync hand ssh other words than the reader sees: ``-iX<TAB>-p<TAB>1053`` is one ssh
 # word to rsync and ssh connects to port 22. Only plain space-separated words are read.
 _RSYNC_SHELL_SPLIT = [
-    "rsync -e 'ssh -iX\t-p\t1053' payload localhost:/tmp/x",
-    "rsync -e 'ssh\t-p\t1053' payload localhost:/tmp/x",
-    "rsync -e 'ssh -p 1053\t' payload localhost:/tmp/x",
-    "rsync '-essh -iX\t-p\t1053' payload localhost:/tmp/x",
-    "rsync --rsh='ssh -iX\t-p\t1053' payload localhost:/tmp/x",
-    "rsync --rsh 'ssh -iX\t-p\t1053' payload localhost:/tmp/x",
-    "rsync -e 'ssh -iX\n-p\n1053' payload localhost:/tmp/x",
-    "rsync -e 'ssh -iX\r-p 1053' payload localhost:/tmp/x",
-    "rsync -e 'ssh -iX\v-p 1053' payload localhost:/tmp/x",
-    "rsync -e 'ssh -iX\f-p 1053' payload localhost:/tmp/x",
-    "rsync -e 'ssh -iX\x1f-p 1053' payload localhost:/tmp/x",
-    "rsync -e 'ssh -iX\x85-p 1053' payload localhost:/tmp/x",
-    "rsync -e 'ssh -iX\u00a0-p 1053' payload localhost:/tmp/x",
-    "rsync -e 'ssh -iX\u2003-p 1053' payload localhost:/tmp/x",
-    "rsync -e 'ssh -iX\u3000-p 1053' payload localhost:/tmp/x",
-    "rsync -e 'ssh -p 1053\u2028' payload localhost:/tmp/x",
-    "rsync -e \"ssh -p '1053'\" payload localhost:/tmp/x",
-    "rsync -e 'ssh -p \"1053\"' payload localhost:/tmp/x",
-    "rsync -e \"ssh -o 'Port 1053'\" payload localhost:/tmp/x",
-    "rsync -e \"'ssh' -p 1053\" payload localhost:/tmp/x",
-    "rsync --rsh=\"ssh -p '1053'\" payload localhost:/tmp/x",
-    "rsync -e 'ssh -p\\ 1053' payload localhost:/tmp/x",
-    "rsync -e 'ssh -p 1053 \\' payload localhost:/tmp/x",
+    "rsync -e 'ssh -F none -iX\t-p\t1053' payload localhost:/tmp/x",
+    "rsync -e 'ssh\t-F\tnone\t-p\t1053' payload localhost:/tmp/x",
+    "rsync -e 'ssh -F none -p 1053\t' payload localhost:/tmp/x",
+    "rsync '-essh -F none -iX\t-p\t1053' payload localhost:/tmp/x",
+    "rsync --rsh='ssh -F none -iX\t-p\t1053' payload localhost:/tmp/x",
+    "rsync --rsh 'ssh -F none -iX\t-p\t1053' payload localhost:/tmp/x",
+    "rsync -e 'ssh -F none -iX\n-p\n1053' payload localhost:/tmp/x",
+    "rsync -e 'ssh -F none -iX\r-p 1053' payload localhost:/tmp/x",
+    "rsync -e 'ssh -F none -iX\v-p 1053' payload localhost:/tmp/x",
+    "rsync -e 'ssh -F none -iX\f-p 1053' payload localhost:/tmp/x",
+    "rsync -e 'ssh -F none -iX\x1f-p 1053' payload localhost:/tmp/x",
+    "rsync -e 'ssh -F none -iX\x85-p 1053' payload localhost:/tmp/x",
+    "rsync -e 'ssh -F none -iX\u00a0-p 1053' payload localhost:/tmp/x",
+    "rsync -e 'ssh -F none -iX\u2003-p 1053' payload localhost:/tmp/x",
+    "rsync -e 'ssh -F none -iX\u3000-p 1053' payload localhost:/tmp/x",
+    "rsync -e 'ssh -F none -p 1053\u2028' payload localhost:/tmp/x",
+    "rsync -e \"ssh -F none -p '1053'\" payload localhost:/tmp/x",
+    "rsync -e 'ssh -F none -p \"1053\"' payload localhost:/tmp/x",
+    "rsync -e \"ssh -F none -o 'Port 1053'\" payload localhost:/tmp/x",
+    "rsync -e \"'ssh' -F none -p 1053\" payload localhost:/tmp/x",
+    "rsync --rsh=\"ssh -F none -p '1053'\" payload localhost:/tmp/x",
+    "rsync -e 'ssh -F none -p\\ 1053' payload localhost:/tmp/x",
+    "rsync -e 'ssh -F none -p 1053 \\' payload localhost:/tmp/x",
 ]
 
 
@@ -522,15 +526,15 @@ def test_plain_spaces_in_the_rsync_remote_shell_are_still_read(home, audits):
 # The host of a scp/sftp/rsync operand ends at its first host/path colon; a later
 # ``@localhost`` is part of the path, so the connection goes to the first host.
 _HOST_IN_PATH = [
-    "scp -P 2222 u@{host}:p@localhost:f .",
-    "scp -P 2222 . u@{host}:dir/u@localhost:f",
-    "rsync -e 'ssh -p 2222' u@{host}:p@localhost:f .",
-    "sftp -P 2222 u@0:p@localhost",
-    "sftp -P 2222 u@{host}:p@localhost",
-    "sftp -P 2222 'u@{host}:/x@[::1]'",
-    "sftp -P 2222 '{host}:/x@[::1]'",
-    "sftp -P 2222 'u@{host}/x@[::1]'",
-    "scp scp://u@{host}@localhost:2222/f .",
+    "scp -F none -P 2222 u@{host}:p@localhost:f .",
+    "scp -F none -P 2222 . u@{host}:dir/u@localhost:f",
+    "rsync -e 'ssh -F none -p 2222' u@{host}:p@localhost:f .",
+    "sftp -F none -P 2222 u@0:p@localhost",
+    "sftp -F none -P 2222 u@{host}:p@localhost",
+    "sftp -F none -P 2222 'u@{host}:/x@[::1]'",
+    "sftp -F none -P 2222 '{host}:/x@[::1]'",
+    "sftp -F none -P 2222 'u@{host}/x@[::1]'",
+    "scp -F none scp://u@{host}@localhost:2222/f .",
 ]
 
 
@@ -562,14 +566,14 @@ def test_a_failing_sel_append_keeps_the_refusal(home, monkeypatch):
 
     monkeypatch.setattr(sel_mod.SecurityEventLog, "_append_lines_locked", _disk_full)
     monkeypatch.setattr(deny_gate, "_emit_deny_event", lambda *a, **k: None)
-    assert _rule_of("ssh -p 1053 localhost") == _RULE
+    assert _rule_of("ssh -F none -p 1053 localhost") == _RULE
 
 
 def test_a_failed_audit_keeps_the_refusal(home, monkeypatch):
     _list_ports(home, [1053])
     monkeypatch.setattr(deny_gate, "_emit_deny_exception_event", lambda *a, **k: False)
     monkeypatch.setattr(deny_gate, "_emit_deny_event", lambda *a, **k: None)
-    assert _rule_of("ssh -p 1053 localhost") == _RULE
+    assert _rule_of("ssh -F none -p 1053 localhost") == _RULE
 
 
 def test_the_real_audit_names_the_port_and_rule(home, monkeypatch):
@@ -594,7 +598,7 @@ def test_a_raising_audit_keeps_the_refusal(home, monkeypatch):
 
     monkeypatch.setattr(deny_gate, "SecurityEventLog", _broken)
     monkeypatch.setattr(deny_gate, "_emit_deny_event", lambda *a, **k: None)
-    assert _rule_of("ssh -p 1053 localhost") == _RULE
+    assert _rule_of("ssh -F none -p 1053 localhost") == _RULE
 
 
 def test_a_governance_pin_keeps_the_rule_on(home, audits, monkeypatch):
@@ -602,7 +606,7 @@ def test_a_governance_pin_keeps_the_rule_on(home, audits, monkeypatch):
     monkeypatch.setattr(
         security.denied_rules, "pinned_builtin_command_ids_for_snapshot", lambda: {_RULE}
     )
-    assert _rule_of("ssh -p 1053 localhost") == _RULE
+    assert _rule_of("ssh -F none -p 1053 localhost") == _RULE
     assert audits == []
 
 
@@ -633,13 +637,13 @@ def test_parse_port_accepts():
 def test_a_malformed_file_fails_closed(home, audits):
     (home / "denied_commands.json").write_text("{not json", encoding="utf-8")
     assert fwd.configured_ports() == frozenset()
-    assert _rule_of("ssh -p 1053 localhost") == _RULE
+    assert _rule_of("ssh -F none -p 1053 localhost") == _RULE
 
 
 def test_a_file_listing_port_22_fails_closed(home, audits):
     _list_ports(home, [1053, 22])
-    assert _rule_of("ssh -p 1053 localhost") == _RULE
-    assert _rule_of("ssh -p 22 localhost") == _RULE
+    assert _rule_of("ssh -F none -p 1053 localhost") == _RULE
+    assert _rule_of("ssh -F none -p 22 localhost") == _RULE
 
 
 def test_the_refusal_names_the_owner_command_not_a_settings_toggle(home):
