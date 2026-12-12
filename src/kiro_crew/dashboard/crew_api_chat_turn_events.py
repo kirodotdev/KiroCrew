@@ -18,7 +18,10 @@ list's filter then decides with the same row the list is built from
 chat the list leaves out: no closed or replaced chat, no incognito or temporary chat,
 no channel chat, no chat an app owns, no chat a ``POST /v1/responses`` turn runs in
 (that turn has its own ``turn.completed`` on its conversation stream), and on Shared
-Crew no chat another person made.
+Crew no chat another person made. A turn that ends while a close has its chat out of
+``state._slots`` is held; if the close fails and puts the chat back, every restore
+point calls ``slot_lifecycle._emit_archived_rows``, which writes the held end
+(:func:`announce_restored`), so the chat back in the list has every turn end it had.
 
 The event holds ids only: ``chat``, the chat list's ``chat_`` id; ``turn``, the turn's
 crew-log turn number, which a restart does not change; and ``result``, one of
@@ -53,6 +56,7 @@ those readers ``410 resync_required``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import weakref
 from typing import TYPE_CHECKING, Any, Final
@@ -65,6 +69,11 @@ logger = logging.getLogger(__name__)
 #: Each gateway's newest write, which the next one waits for: the lines keep the order
 #: the turns ended in. Keyed weakly, so a state that is gone keeps nothing here.
 _NEWEST: weakref.WeakKeyDictionary[Any, asyncio.Task[None]] = weakref.WeakKeyDictionary()
+
+#: The end of a turn whose chat a close had taken out of the registry, with the state
+#: it ended in: written if that close fails and puts the chat back. Keyed weakly, so a
+#: chat that never comes back keeps nothing here.
+_DETACHED_ENDS: weakref.WeakKeyDictionary[Any, tuple[Any, int, str]] = weakref.WeakKeyDictionary()
 
 #: Keep stream preparation alive until its completion callback releases it.
 _OPEN_TASKS: set[asyncio.Task[None]] = set()
@@ -188,8 +197,11 @@ def publish_chat_turn_end(
     coro = None
     try:
         # On the loop, where the slot changes: the row the chat list would build.
-        # Closing removes the slot before cancelling its turn; no reader lists it.
+        # Closing removes the slot before cancelling its turn; no reader lists it. If
+        # the close fails, the chat comes back and the end is written then.
         if state._slots.get(slot.key) is not slot:
+            with contextlib.suppress(TypeError):  # a slot with no weak reference holds nothing
+                _DETACHED_ENDS[slot] = (state, turn, result)
             return None
         row = state.serialize_slot(slot)
         owner_id = str(getattr(state, "owner_id", "") or "")
@@ -218,6 +230,15 @@ def publish_chat_turn_end(
         tracked.add(task)
         task.add_done_callback(tracked.discard)
     return task
+
+
+def announce_restored(slot: _ChatSlot) -> None:
+    """Write the turn end a chat missed while a close that failed had it out of the
+    registry, now that the chat is back under its key. Never raises."""
+    held = _DETACHED_ENDS.pop(slot, None)
+    if held is not None:
+        state, turn, result = held
+        publish_chat_turn_end(state, slot, turn, result)
 
 
 def _lose_unwritten() -> None:
@@ -299,4 +320,9 @@ async def open_chat_turn_streams(_app: Any) -> None:
     task.add_done_callback(_opened)
 
 
-__all__ = ["drain_chat_turn_writes", "open_chat_turn_streams", "publish_chat_turn_end"]
+__all__ = [
+    "announce_restored",
+    "drain_chat_turn_writes",
+    "open_chat_turn_streams",
+    "publish_chat_turn_end",
+]
