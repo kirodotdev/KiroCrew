@@ -533,8 +533,12 @@ and the resume's own reads, until its dispatch takes it (`_Recovery._claim`, in
 `prepare_dispatch` or before the signed-out queue start), so a Stop at any of those points
 finds it: every wait of the slot is dropped and the Stop is told at once through `_resume`
 with reason `stopped`, unless a newer turn began first (that turn's death tells itself).
-With the switch on, one window is left: a Stop after the claim, while `prepare_dispatch`
-awaits the resume's trace write (`_trace`), finds no entry and does not stop that resume.
+With the switch on, two windows are left after the claim and before the turn runs: while
+`prepare_dispatch` awaits the resume's trace write (`_trace`), and while
+`_start_next_queued_turn` awaits its parked-work check, which suspends only with Shared Crew
+admission installed and a queued entry carrying parked work (reached from
+`continue_slot_turn` and from the signed-out queue start). A Stop in either finds no entry
+and does not stop that resume.
 The claim stays before the trace so that no try is counted for a resume a Stop dropped.
 A told Stop marks the dead turn's newest row with meta
 after its newest turn opener (`meta.recovery_stop_told`, set in `_Recovery._stopped` and
