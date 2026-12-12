@@ -51,6 +51,7 @@ from .paths_resolver import (
     _realpath_or_none,
     _realpaths_or_none,
     _resolved_forms_bounded,
+    _resolved_spellings_inline,
     _run_resolution_bounded,
     _stall_prefix,
     _trim_windows_name_ends,
@@ -63,6 +64,11 @@ logger = logging.getLogger("kiro_crew.security.paths")
 #: The one spelling the running gate call's caller resolved itself, or ``None``.
 #: Set only by :func:`caller_canonicalised`, for the length of its block.
 _caller_canonical: ContextVar[str | None] = ContextVar("_caller_canonical", default=None)
+
+#: Whether a pre-resolved gate call resolves an expanded spelling of its path inline.
+#: :func:`~kiro_crew.security.paths.is_sensitive_resolved_path` clears it for the callers
+#: that must follow no link (their match stays lexical).
+_resolve_expanded_inline: ContextVar[bool] = ContextVar("_resolve_expanded_inline", default=True)
 
 
 @contextmanager
@@ -120,11 +126,21 @@ def _candidate_forms(
         pre_resolved = not gate_expands_spelling(path_str) and path_str == _caller_canonical.get()
     candidates: set[str] = set()
     for raw in spellings:
-        candidates |= _spelling_forms(raw, base_dir, pre_resolved=pre_resolved)
+        # The caller's realpath stands in only for the spelling it resolved. An expansion of
+        # it ($VAR, ~) names another path, which can be a link into a protected one, so that
+        # spelling is resolved here, on the calling thread: a pre-resolved caller is off the
+        # event loop and submits nothing to the pool. A caller that must follow no link
+        # opts out and keeps the lexical match.
+        expanded_here = pre_resolved and raw != path_str and _resolve_expanded_inline.get()
+        candidates |= _spelling_forms(
+            raw, base_dir, pre_resolved=pre_resolved, resolve_inline=expanded_here
+        )
     return candidates
 
 
-def _spelling_forms(raw: str, base_dir: str | None, *, pre_resolved: bool) -> set[str]:
+def _spelling_forms(
+    raw: str, base_dir: str | None, *, pre_resolved: bool, resolve_inline: bool = False
+) -> set[str]:
     """The candidate forms of one expanded spelling (see :func:`_candidate_forms`)."""
     # Fold before resolving (a ``\\?\`` spelling would skip resolution as UNC-shaped);
     # the raw spelling stays a lexical candidate, so folding only adds candidates.
@@ -146,7 +162,11 @@ def _spelling_forms(raw: str, base_dir: str | None, *, pre_resolved: bool) -> se
     # A resolution that does not COMPLETE raises PathResolutionStalled through
     # here, and every gate turns that into a refusal: no lexical-only matching
     # of a path whose canonical form is unknown.
-    candidates: set[str] = set() if pre_resolved else _resolved_forms_bounded(expanded)
+    candidates: set[str]
+    if resolve_inline:
+        candidates = _resolved_spellings_inline(expanded)
+    else:
+        candidates = set() if pre_resolved else _resolved_forms_bounded(expanded)
     candidates.add(os.path.normpath(expanded))
     candidates.add(expanded)
     if raw != expanded:
