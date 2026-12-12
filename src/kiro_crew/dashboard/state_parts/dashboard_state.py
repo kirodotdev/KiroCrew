@@ -929,6 +929,7 @@ class DashboardState:
         # on save (`sidebar_stores._boards_to_persist`).
         self._hidden_board_tag_ids: dict[str, list[list[str]]] = {}
         self._background_tasks: set[asyncio.Task] = set()  # type: ignore[type-arg]
+        self._bulk_title_run: Any = None
         self._dynamic_cards: Any = None
         # Gateway replacement is process-wide, not an ordinary repeatable
         # background mutation.  The task latch coalesces duplicate /api/restart
