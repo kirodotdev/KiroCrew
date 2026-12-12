@@ -48,6 +48,7 @@ import { useScheduleBatchActions, BatchRunConfirmDialog, TelegramResultNotice } 
 import ScheduleCrewmateRosterNotice from './ScheduleCrewmateRosterNotice'
 import ScheduleBotSections, { crewmateForJob, crewmateLabel } from './ScheduleBotSections'
 import { JobRunText } from './SchedulePageJobRunText'
+import { NextRunIn } from '../components/NextRunIn'
 import CronRowActions from '../components/CronRowActions'
 import AddJobSplitButton from '../components/AddJobSplitButton'
 import {
@@ -179,14 +180,6 @@ const fmtAgo = (ts?: number) => {
   if (s < 60) return i18nT('pages.schedulePage.just_now')
   // The locale words the past offset in the largest unit that fits, so a run a
   // year ago reads `1y ago`, not `400d ago`, and matches the Next-run column.
-  return fmtRelative(ts * 1000, { numeric: 'always' })
-}
-
-const fmtIn = (ts?: number | null) => {
-  if (ts == null) return '—'
-  if (ts - Date.now() / 1000 <= 0) return i18nT('pages.schedulePage.now')
-  // The locale words the future offset (`in 5m`, `in 5 m`, `5分钟后`) in the
-  // largest unit that fits.
   return fmtRelative(ts * 1000, { numeric: 'always' })
 }
 
@@ -1223,7 +1216,7 @@ export default function SchedulePage() {
                         ? `${nextRunTitle}\n${backoffNote}\n${i18nT('pages.schedulePage.backoff_ends_on_success')}`
                         : nextRunTitle}
                     >
-                      <span className="block truncate">{fmtIn(j.next_run_ts)}</span>
+                      <NextRunIn ts={j.next_run_ts} />
                       {backoffNote && (
                         <span className="block whitespace-normal text-[11px] leading-tight text-warn-text">{backoffNote}</span>
                       )}
