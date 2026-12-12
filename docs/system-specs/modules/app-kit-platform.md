@@ -12236,8 +12236,10 @@ would be in that agent's view. The
 alias pass refuses a non-directory at a directory entry and still refuses a directory at a
 file entry. The backend gets a directory entry back while it is absent or a real directory
 (`_liftable_declared_dir`). The hard-link pass judges regular files at the declared names
-only, so the files inside a declared directory get what a core `HIDDEN` directory's files
-get: nothing outside the backend can name them. The tool gate treats a directory leaf
+and each regular file directly inside a declared directory
+(`sandbox_aliases._declared_dir_files`, read per spawn under every masked data home), so a
+second name for one of them inside a data home is masked too and one outside every data
+home refuses the spawn. The tool gate treats a directory leaf
 as any other: a row fences what is under it. An older
 host's grammar refuses the `/` ending (an empty segment), so it refuses to install such a
 manifest rather than run the app with the directory unmasked; `scripts/adoption_pin.py`
@@ -12259,9 +12261,14 @@ it removes and creates again is in the view of every session that started before
 
 **Built-ins.** Notes (`md-notebook`) declares its `state/` directory; it ships no wheel copy, so its pin row's frozen `credentialMasks` keeps that mask in the built-in leg (§ 33, row 9). Ops Mission Control ships no wheel copy
 either; its repository tree declares `secrets/` and keeps its provider tokens there. The
+declaration masks the directory, so the store's lock and the temp a write stages beside it
+are masked too, and each regular file directly inside it is judged for a second hard link
+(`sandbox_aliases._declared_dir_files`). The
 data-home-root `ops_mission_control_secrets.json` its built-in wrote is outside its data
-directory, so that name keeps its core rows (HIDDEN, [security](security.md)): the app reads
-it once to carry the tokens in, and a restored backup can bring it back.
+directory, so that name keeps its core rows as a retired leaf (HIDDEN, hard-link refused,
+fenced; [security](security.md)): the app reads it once to carry the tokens in, and a
+restored backup can bring it back. `test_app_credential_masks.py` pins the shipped
+declarations.
 
 **Seam level.** The masks are level 3 (level 4 adds §30.1's tool keys, level 5
 `ctx.app_token` and `ctx.gateway_origin`, level 6 §18h's issue list, level 7 §39's
