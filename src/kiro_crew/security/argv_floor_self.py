@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, NamedTuple
 # the reader module rather than bound here at import: the facade mirrors a patch
 # onto the owning module's namespace, so a name bound into THIS namespace would
 # keep resolving the unpatched object and the instrument would count nothing.
+from . import inline_payload as _inline_payload
 from . import shell_normalizer as _shell_normalizer
 from .argv_floor_self_python import (  # noqa: F401  (served under these names from here too)
     _PYTHON_ACCEPTED_NAMES,
@@ -436,7 +437,7 @@ def _shell_payload_sources(text_lower: str) -> "list[str]":
 _SELF_FLOOR_NAME_HINT_RE = re.compile(r"kiro[-._]?crew")
 
 
-_SELF_FLOOR_MACHINERY_RE = re.compile(r"[?*\[\]{}$`~]|\\x[0-9a-f]|\\0?[0-7]{1,3}")
+_SELF_FLOOR_MACHINERY_RE = re.compile(r"[?*\[\]{}$`~]|\\x[0-9a-f]|\\0?[0-7]{1,3}|\\u")
 
 
 _SELF_FLOOR_QUOTE_JUNK_RE = re.compile(r"[\"'\\\\]")
@@ -484,6 +485,14 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
     argv whose PROGRAM is the CLI, and ``kirocrew doctor | grep token`` puts the
     word in ``grep``'s argv, not the CLI's.
     """
+    # CPython NFKC-normalizes identifiers, so ``import \uff4biro_crew.cli`` imports the
+    # product: judge the text as Python reads its names too. The reading is a different
+    # string only when it holds a non-ASCII name character, so ASCII verdicts are unchanged.
+    read_text = _inline_payload.identifier_view(text_lower)
+    if read_text != text_lower:
+        read_raw = _inline_payload.identifier_view(raw_text) if raw_text is not None else None
+        if _is_credential_mint(read_text, raw_text=read_raw):
+            return True
     # Perf short-circuit: the tokenize-and-descend below is the deny
     # scan's dominant cost, and it cannot produce a hit when the gate says the
     # input carries neither a self name nor the machinery to synthesize one.

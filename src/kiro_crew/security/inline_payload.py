@@ -16,6 +16,7 @@ import re
 import string
 import token
 import tokenize
+import unicodedata
 
 from .call_views import once_per_call
 from .shell_normalizer import (
@@ -846,14 +847,55 @@ def _inline_payload_reaches_cli(
     for source, decoded in decoded_literals:
         if source not in carried:
             continue
-        if _SELF_NAME_RE.search(decoded) and _MINT_VERB_RE.search(decoded):
-            return True
+        for text in {decoded, identifier_view(decoded)}:  # both already lowercase
+            if _SELF_NAME_RE.search(text) and _MINT_VERB_RE.search(text):
+                return True
         if _names_the_mint(decoded):
             return True
     return False
 
 
+def identifier_view(text: str) -> str:
+    """*text* with each character Python reads as an ASCII name character written as it.
+
+    CPython NFKC-normalizes identifiers before it binds or imports them (Language
+    Reference, "Lexical analysis", section "Identifiers and keywords": all identifiers
+    are converted into the normal form NFKC while parsing), so ``import \uff4biro_crew``
+    imports ``kiro_crew``. The name checks match ASCII text, so a mint is judged as
+    written AND through this view. Only a character whose NFKC form is one or more ASCII
+    letters, digits or underscores is replaced: quotes, backslashes and other shell
+    punctuation keep their written form, so the view has the shell structure the written
+    text has, and it is at most 4 times as long. A view only adds refusals, so every
+    ASCII text keeps its verdict (it is returned as is).
+    """
+    if text.isascii():
+        return text
+    seen: "dict[str, str]" = {}
+    out: list[str] = []
+    for ch in text:
+        if ch.isascii():
+            out.append(ch)
+            continue
+        folded = seen.get(ch)
+        if folded is None:
+            # lower() AFTER NFKC: the callers match lowercased text, and a character such as
+            # U+1D40A (mathematical bold K) has no lowercase of its own but folds to "K".
+            nfkc = unicodedata.normalize("NFKC", ch).lower()
+            ascii_name = nfkc.isascii() and all(c.isalnum() or c == "_" for c in nfkc)
+            folded = seen[ch] = nfkc if ascii_name else ch
+        out.append(folded)
+    return "".join(out)
+
+
 def _names_the_mint(view: str) -> bool:
+    """``_names_the_mint_as_written`` on *view* as written and as Python reads its names."""
+    if _names_the_mint_as_written(view):
+        return True
+    read = identifier_view(view)
+    return read != view and _names_the_mint_as_written(read)
+
+
+def _names_the_mint_as_written(view: str) -> bool:
     """Check each disjoint loader region without recursive descendant rescans.
 
     Recursive all-loader rescans grow exponentially with nesting. Keeping only
