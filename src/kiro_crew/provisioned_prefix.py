@@ -132,15 +132,20 @@ class _SourceOnlyLoader(importlib.machinery.SourceFileLoader):
         return None
 
 
+def _under(path: str, entry: str) -> bool:
+    return path == entry or path.startswith(entry + os.sep)
+
+
 def _finder_hook(entry: str) -> Callable[[str], importlib.machinery.FileFinder]:
-    """A ``sys.path_hooks`` entry that serves only *entry*, with no bytecode loader."""
+    """A ``sys.path_hooks`` entry for *entry* and every directory under it (the
+    packages' own ``__path__``), with no bytecode loader."""
     loaders = (
         (importlib.machinery.ExtensionFileLoader, importlib.machinery.EXTENSION_SUFFIXES),
         (_SourceOnlyLoader, importlib.machinery.SOURCE_SUFFIXES),
     )
 
     def hook(path: str) -> importlib.machinery.FileFinder:
-        if path != entry:
+        if not _under(path, entry):
             raise ImportError("not the verified prefix")
         return importlib.machinery.FileFinder(path, *loaders)
 
@@ -152,7 +157,8 @@ def _install_finder(entry: str) -> None:
     """Make imports from *entry* use :class:`_SourceOnlyLoader`. Idempotent."""
     if not any(getattr(h, "kirocrew_prefix", None) == entry for h in sys.path_hooks):
         sys.path_hooks.insert(0, _finder_hook(entry))
-    sys.path_importer_cache.pop(entry, None)
+    for cached in [p for p in sys.path_importer_cache if _under(p, entry)]:
+        sys.path_importer_cache.pop(cached, None)
 
 
 def hash_tree(root: Path) -> dict[str, str]:

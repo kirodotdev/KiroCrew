@@ -88,6 +88,7 @@ def _wheel(path: Path) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("fakepkg/__init__.py", "VALUE = 7\n")
+        zf.writestr("fakepkg/sub.py", "VALUE = 7\n")
         zf.writestr("fakepkg-1.0.dist-info/METADATA", "Name: fakepkg\nVersion: 1.0\n")
         zf.writestr("fakepkg-1.0.dist-info/RECORD", "")
     data = buf.getvalue()
@@ -159,23 +160,26 @@ def test_a_changed_promoted_prefix_is_refused_and_logged_at_start(
 
 
 @pytest.mark.parametrize("where", ["prefix", "pycache_prefix"])
+@pytest.mark.parametrize("module", ["fakepkg", "fakepkg.sub"])
 def test_planted_bytecode_is_never_run_from_the_verified_prefix(
-    _home: Path, monkeypatch: pytest.MonkeyPatch, where: str
+    _home: Path, monkeypatch: pytest.MonkeyPatch, where: str, module: str
 ) -> None:
     """A ``.pyc`` whose recorded source size and time match the verified source, but
-    whose code differs, is ignored: the module is compiled from the hashed source."""
+    whose code differs, is ignored for a package and for its submodule: each module is
+    compiled from the hashed source by the source-only loader."""
+    import importlib.machinery
     import importlib.util
     from importlib import _bootstrap_external  # type: ignore[attr-defined]
 
-    if where == "pycache_prefix":
-        monkeypatch.setattr(sys, "pycache_prefix", str(_home / "outside-cache"))
-    else:
-        monkeypatch.setattr(sys, "pycache_prefix", None)
+    monkeypatch.setattr(
+        sys, "pycache_prefix", str(_home / "outside-cache") if where == "pycache_prefix" else None
+    )
     monkeypatch.setattr(sys, "path_hooks", list(sys.path_hooks))
     monkeypatch.setattr(sys, "path_importer_cache", dict(sys.path_importer_cache))
-    monkeypatch.delitem(sys.modules, "fakepkg", raising=False)
     dest = _promote(_home, monkeypatch, "staging")
-    source = dest / "fakepkg" / "__init__.py"
+    source = dest / Path(*module.split(".")).with_suffix(".py")
+    if module == "fakepkg":
+        source = dest / "fakepkg" / "__init__.py"
     st = source.stat()
     code = compile("VALUE = 99\n", str(source), "exec")
     pyc = Path(importlib.util.cache_from_source(str(source)))
@@ -183,13 +187,13 @@ def test_planted_bytecode_is_never_run_from_the_verified_prefix(
     pyc.write_bytes(_bootstrap_external._code_to_timestamp_pyc(code, st.st_mtime, st.st_size))
     sys.path[:] = [p for p in sys.path if p != str(dest)]
     provisioned_prefix.add_gateway_site_to_path(_home)
-    import fakepkg  # type: ignore[import-not-found]
-
-    try:
-        assert fakepkg.VALUE == 7
-        assert Path(fakepkg.__file__) == source
-    finally:
-        sys.modules.pop("fakepkg", None)
+    search = [str(dest)] if module == "fakepkg" else [str(dest / "fakepkg")]
+    spec = importlib.machinery.PathFinder.find_spec(module, search)
+    assert spec is not None and spec.loader is not None
+    assert isinstance(spec.loader, provisioned_prefix._SourceOnlyLoader)
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    assert loaded.VALUE == 7
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
