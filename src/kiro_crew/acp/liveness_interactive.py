@@ -81,6 +81,15 @@ _REPL_PROGRAMS = frozenset(
 )
 # Option prefixes that give a REPL program something to run other than stdin.
 _REPL_NONINTERACTIVE_OPTS = ("-c", "-e", "-f", "--command", "--eval", "--file", "-m", "-p")
+# Database clients: a positional word names the database (or is an option's
+# value), not a script, so only these options give them something to run.
+# ``-p`` is psql's port and mysql's password, ``-e`` psql's echo and ``-f``
+# mysql's force. sqlite3 also runs SQL given as a second positional word.
+_DB_CLIENT_RUN_OPTS: dict[str, tuple[str, ...]] = {
+    "psql": ("-c", "--command", "-f", "--file", "-l", "--list", "-V", "--version", "-?", "--help"),
+    "mysql": ("-e", "--execute", "-V", "--version", "-?", "-I", "--help"),
+    "sqlite3": ("-version", "--version", "-help", "--help"),
+}
 # Git subcommands that page when stdout is a terminal.
 _GIT_PAGED_SUBCOMMANDS = frozenset(
     {"log", "diff", "show", "blame", "reflog", "branch", "tag", "grep", "stash", "shortlog"}
@@ -459,12 +468,56 @@ def _classify_segment(segment: str, *, last: bool, piped: bool) -> InteractiveCl
             side_effecting=True,
         )
     if program in _REPL_PROGRAMS:
-        if stdin_redirected or positional:
+        if stdin_redirected:
             return NOT_INTERACTIVE
-        if any(a.startswith(_REPL_NONINTERACTIVE_OPTS) for a in args):
+        run_opts = _DB_CLIENT_RUN_OPTS.get(program)
+        if run_opts is not None:
+            run_letters = {o[1] for o in run_opts if len(o) == 2}
+            # A short option that takes a value takes the rest of its bundle
+            # (``-Ualice``), so a bundle is read up to that letter: ``-tAc``
+            # reaches ``c``, ``-hlocalhost`` stops at ``h``.
+            value_letters = {"psql": "cdfFhLoPpRTUv", "mysql": "DehPpSu"}.get(program, "")
+            for a in args:
+                if a.split("=", 1)[0] in run_opts:
+                    return NOT_INTERACTIVE
+                if a.startswith("-") and not a.startswith("--"):
+                    for letter in a[1:]:
+                        if letter in run_letters:
+                            return NOT_INTERACTIVE
+                        if letter in value_letters:
+                            break
+            if program == "sqlite3":
+                # The word after an option that takes a value is that value,
+                # not the database or SQL. shortcut: ``-lookaside`` and
+                # ``-pagecache`` take two values and are not listed; add them if
+                # an agent ever passes them.
+                value_opts = {
+                    "-cmd",
+                    "-cmdline-edit",
+                    "-escape",
+                    "-init",
+                    "-maxsize",
+                    "-mmap",
+                    "-newline",
+                    "-nonce",
+                    "-nullvalue",
+                    "-screenwidth",
+                    "-separator",
+                    "-vfs",
+                }
+                operands = [
+                    a
+                    for prev, a in zip([""] + args, args)
+                    if not a.startswith("-") and "-" + prev.lstrip("-") not in value_opts
+                ]
+                if len(operands) >= 2:
+                    return NOT_INTERACTIVE
+        elif positional or any(a.startswith(_REPL_NONINTERACTIVE_OPTS) for a in args):
             return NOT_INTERACTIVE
         if program in ("cat", "read"):
             hint = f"{program} <file>  (or </dev/null)"
+        elif run_opts is not None:
+            hint = f"{program} … < script.sql  (or </dev/null)"
         else:
             hint = f"{program} -c '<code>' or {program} <file>  (or </dev/null)"
         return InteractiveClassification(
@@ -487,7 +540,9 @@ def classify_interactive_command(command: str) -> InteractiveClassification:
     parse failure is ``NOT_INTERACTIVE`` (fail toward the standard window).
     """
     try:
-        text = _command_text(command)
+        # A backslash-newline continues one command line, so it joins before
+        # the split instead of ending a segment.
+        text = re.sub(r"\\\r?\n", " ", _command_text(command))
         parts = _SEGMENT_SPLIT_RE.split(text)
         # Segments sit at even indexes, each one's separator just before it. A
         # newline straight after ``|`` continues the pipeline, so the pipe

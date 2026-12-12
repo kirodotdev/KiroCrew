@@ -31,6 +31,7 @@ from kiro_crew.acp.liveness import (
     NOT_INTERACTIVE,
     VERDICT_STUCK_INPUT,
     VERDICT_UNKNOWN,
+    VERDICT_WORKING,
     ToolCallState,
     classify_interactive_command,
     non_interactive_hint,
@@ -81,6 +82,24 @@ from kiro_crew.testing.clock import ManualClock
         # A pipe does not answer a prompt or a confirmation read from the terminal.
         ("echo hi | ssh host", INTERACTIVE_PROMPT, "ssh"),
         ("make | apt-get install jq", INTERACTIVE_CONFIRM, "apt-get"),
+        # A database client's positional word and option values name the
+        # database or connection, not something to run.
+        ("psql mydb", INTERACTIVE_REPL, "psql"),
+        ('psql "$DATABASE_URL"', INTERACTIVE_REPL, "psql"),
+        ("psql -h localhost -U postgres mydb", INTERACTIVE_REPL, "psql"),
+        ("psql -h localhost -p 5432 -U postgres -d mydb", INTERACTIVE_REPL, "psql"),
+        ("mysql mydb", INTERACTIVE_REPL, "mysql"),
+        ("mysql -u root -h 127.0.0.1 mydb", INTERACTIVE_REPL, "mysql"),
+        ("sqlite3 app.db", INTERACTIVE_REPL, "sqlite3"),
+        ("sqlite3 -header app.db", INTERACTIVE_REPL, "sqlite3"),
+        ("sqlite3 -separator , app.db", INTERACTIVE_REPL, "sqlite3"),
+        ("sqlite3 -init init.sql app.db", INTERACTIVE_REPL, "sqlite3"),
+        ("sqlite3 -mmap 8192 app.db", INTERACTIVE_REPL, "sqlite3"),
+        ("sqlite3 -escape off app.db", INTERACTIVE_REPL, "sqlite3"),
+        # A value glued to its option (``-Ualice``) is not a bundle of flags.
+        ("psql -hlocalhost -Ualice mydb", INTERACTIVE_REPL, "psql"),
+        ("mysql -uroot -pSecret mydb", INTERACTIVE_REPL, "mysql"),
+        ("mysql -udeveloper mydb", INTERACTIVE_REPL, "mysql"),
         ("apt-get install jq", INTERACTIVE_CONFIRM, "apt-get"),
         ("dnf install jq", INTERACTIVE_CONFIRM, "dnf"),
         ("pacman -S vim", INTERACTIVE_CONFIRM, "pacman"),
@@ -130,6 +149,34 @@ def test_known_interactive_shapes(command, risk, program):
         "node app.js",
         "psql -c 'select 1'",
         "psql < schema.sql",
+        "psql -h localhost -U postgres mydb -c 'select 1'",
+        "psql --command='select 1' mydb",
+        "psql -f schema.sql mydb",
+        "psql --file=schema.sql mydb",
+        "psql mydb < schema.sql",
+        "cat schema.sql | psql mydb",
+        "psql -tAc 'select 1' mydb",
+        "psql -l",
+        "psql --version",
+        "psql -?",
+        "mysql -Bse 'select 1' mydb",
+        "mysql -?",
+        "mysql -u root mydb -e 'select 1'",
+        "mysql --execute='select 1' mydb",
+        "mysql mydb < dump.sql",
+        "mysql --version",
+        "sqlite3 app.db 'select 1'",
+        "sqlite3 app.db .tables",
+        "sqlite3 app.db < schema.sql",
+        "sqlite3 -version",
+        "mysql -I",
+        "psql -h db -U app mydb \\\n  -c 'select pg_sleep(900)'",
+        "mysql -h db -u app mydb \\\n  -e 'select sleep(900)'",
+        "psql \\\n  -h db -U app -d mydb \\\n  -f migrate.sql",
+        "docker build -t app . 2>&1 | \\\n  cat",
+        "redis-cli ping",
+        "redis-cli -h cache get key",
+        "node -p '1+1'",
         "cat file.txt",
         "cat < file.txt",
         "apt-get install -y jq",
@@ -373,6 +420,7 @@ def test_hints_are_proposals_not_rewrites():
         ("apt-get install jq", "apt-get -y"),
         ("ssh host", "NumberOfPasswordPrompts=0"),
         ("python", "python -c"),
+        ("psql mydb", "psql … < script.sql"),
         ("git commit", "git commit -m"),
     ):
         assert expect in non_interactive_hint(cmd), cmd
@@ -657,6 +705,54 @@ async def test_stuck_input_behind_a_pipe_to_cat_is_not_a_safe_retry(
     assert events[0].status is not None
     assert events[0].status.wait_reason == WAIT_REASON_INPUT
     assert events[0].status.safe_retry is False
+
+
+@pytest.mark.asyncio
+async def test_platform_limited_flat_at_a_database_prompt_is_waiting_input_narrowed(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+):
+    """macOS/Windows: ``psql -h localhost -U postgres mydb`` sits at the SQL
+    prompt; it is read as waiting for input at the ordinary silence window,
+    not held for the build-scale one."""
+    manual_clock.install(monkeypatch, session_handle_dispatch)
+    wd = WatchdogSettings(  # flake-ok: virtual seconds on the installed ManualClock
+        tool_stall_suspect_secs=999.0, stale_window_secs=0.05, **_FAST
+    )
+    handle = _stalling(
+        wd,
+        "psql -h localhost -U postgres mydb",
+        VERDICT_UNKNOWN,
+        _PLATFORM_FLAT,
+        clock=manual_clock,
+    )
+    events = await _drain(handle, timeout=0.4)  # flake-ok: virtual-clock ceiling
+    assert [e.kind for e in events] == [EVENT_STRUCTURED_STATUS, EVENT_COMPLETE]
+    assert events[0].status is not None
+    assert events[0].status.wait_reason == WAIT_REASON_INPUT
+    assert events[1].stop_reason == STOP_REASON_TOOL_STALL
+
+
+@pytest.mark.asyncio
+async def test_a_live_database_prompt_on_linux_keeps_its_window(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+):
+    """Linux: the ``/proc`` evidence decides, so the REPL class alone narrows
+    nothing; a WORKING reading still runs to the turn's own ceiling."""
+    manual_clock.install(monkeypatch, session_handle_dispatch)
+    wd = WatchdogSettings(  # flake-ok: virtual seconds on the installed ManualClock
+        tool_stall_suspect_secs=999.0, stale_window_secs=0.05, **_FAST
+    )
+    handle = _stalling(
+        wd,
+        "psql -h localhost -U postgres mydb",
+        VERDICT_WORKING,
+        "shell child 42 alive (cpu moved)",
+        clock=manual_clock,
+    )
+    events = await _drain(handle, timeout=0.4)  # flake-ok: virtual-clock ceiling
+    assert [(e.kind, e.stop_reason, e.status) for e in events] == [
+        (EVENT_COMPLETE, "timeout", None)
+    ]
 
 
 @pytest.mark.asyncio
