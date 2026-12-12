@@ -351,8 +351,11 @@ def _sync(self: CronService) -> None:
         # digest and never reach this branch. The callback writes to asyncio
         # queues, so from this worker thread it is handed to the bound loop, as
         # ``_arm_timer`` hands its arm; a loop-less process calls it inline.
+        # A load that could not read the store announces nothing: it forgets the
+        # digest, so every later sync is a reload, and the page answers each
+        # refresh with a read that syncs again.
         push = self._push_refresh
-        if push is not None:
+        if push is not None and not self._load_failed:
             bound = self._loop
             if bound is None:
                 push("crons")

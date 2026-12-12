@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 import threading
 
+import pytest
+
 from kiro_crew.cron import CronService
 
 
@@ -116,3 +118,43 @@ def test_a_closed_gateway_loop_drops_the_refresh_without_raising(tmp_path, monke
 
     assert [job.name for job in gateway.list_jobs(include_disabled=True)] == ["cli-job"]
     assert pushed == []
+
+
+@pytest.mark.parametrize("unreadable", [b"{not json", b'{"jobs": null}'])
+def test_a_store_that_stays_unreadable_pushes_no_refresh(tmp_path, monkeypatch, unreadable):
+    """A refresh makes the page read the list, and that read syncs the store again.
+
+    A failed load forgets the store's digest, so every sync of an unreadable file is a
+    reload. A push from each of them would answer every page read with another refresh.
+    """
+    gateway, pushed = _gateway(tmp_path, monkeypatch)
+    cli = CronService(base_dir=tmp_path)
+    cli.add_job(name="cli-job", message="say hi", every_secs=3600)
+    gateway._tick_scan_locked()
+    del pushed[:]
+
+    gateway._path.write_bytes(unreadable)
+    for _ in range(3):  # the timer tick, then the reads an open page makes
+        gateway._sync()
+        gateway._synced_snapshot(include_disabled=True)
+
+    assert gateway._load_failed
+    assert pushed == []
+
+
+def test_a_repaired_store_pushes_one_refresh(tmp_path, monkeypatch):
+    gateway, pushed = _gateway(tmp_path, monkeypatch)
+    cli = CronService(base_dir=tmp_path)
+    cli.add_job(name="cli-job", message="say hi", every_secs=3600)
+    good = gateway._path.read_bytes()
+    gateway._path.write_bytes(b"{not json")
+    gateway._sync()
+    assert pushed == []
+
+    gateway._path.write_bytes(good)
+    gateway._sync()
+    gateway._sync()
+
+    assert not gateway._load_failed
+    assert [job.name for job in gateway.list_jobs(include_disabled=True)] == ["cli-job"]
+    assert pushed == ["crons"]
