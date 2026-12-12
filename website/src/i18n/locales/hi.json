@@ -12299,6 +12299,8 @@
       "kind_section_normal": "सामान्य",
       "kind_section_mate": "Bot से",
       "filter_crew_description": "केवल Conductor mode चैट दिखाओ",
+      "filter_cron": "तय समय वाले काम",
+      "filter_cron_description": "केवल तय समय वाले कामों की चैट दिखाओ",
       "skip_running_sessions_one": "{{n}} चल रहा सत्र छोड़ें",
       "skip_running_sessions_other": "{{n}} चल रहे सत्र छोड़ें",
       "cleanup_move_count_one": "{{n}} सत्र पुराने सत्रों में ले जाया जाएगा।",

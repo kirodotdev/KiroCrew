@@ -12608,6 +12608,8 @@
       "kind_section_normal": "Normale",
       "kind_section_mate": "Dai Bot",
       "filter_crew_description": "Mostra solo le chat Conductor mode",
+      "filter_cron": "Attività pianificate",
+      "filter_cron_description": "Mostra solo le chat delle attività pianificate",
       "skip_running_sessions_one": "Salta {{n}} sessione in esecuzione",
       "skip_running_sessions_many": "Salta {{n}} sessioni in esecuzione",
       "skip_running_sessions_other": "Salta {{n}} sessioni in esecuzione",

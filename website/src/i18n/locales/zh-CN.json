@@ -11990,6 +11990,8 @@
       "kind_section_normal": "普通",
       "kind_section_mate": "来自 Bot",
       "filter_crew_description": "只显示 Conductor mode 对话",
+      "filter_cron": "定时任务",
+      "filter_cron_description": "只显示定时任务对话",
       "skip_running_sessions_other": "跳过 {{n}} 个运行中的会话",
       "cleanup_move_count_other": "{{n}} 个会话将被移至较早的会话。",
       "show_sessions_count_other": "显示 {{n}} 个会话",

@@ -7018,6 +7018,8 @@
       "kind_section_normal": "Normal",
       "kind_section_mate": "From bots",
       "filter_crew_description": "Show only conductor mode chats",
+      "filter_cron": "Scheduled jobs",
+      "filter_cron_description": "Show only scheduled job chats",
       "reclick_toggles_side_panel": "Click again to show or hide the side panel",
       "reclick_toggles_side_panel_shortcut": "Click again to show or hide the side panel ({{shortcut}})",
       "show_linked_items_one": "Show {{count}} linked item",
