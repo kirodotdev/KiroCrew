@@ -308,8 +308,19 @@ def artifact_get(name: str, args: dict[str, Any]) -> str:
     if kind == "widget":
         tail = "\n\n" + mcp_core._artifact_reemit_hint(d.get("slug", "?"), d.get("name", ""), kind)
     else:
-        tail = "\n\n" + mcp_core._artifact_ref_link(d.get("slug", "?"), d.get("name", ""))
+        # The reference link sits in the metadata, never after the content: a
+        # markdown link right below a markdown document reads as its last line,
+        # so an agent that edits and saves the copy writes the link into the
+        # artifact, one more line on every edit. The end marker closes the
+        # content so its last line is unambiguous.
+        meta_lines.append(
+            f"link: {mcp_core._artifact_ref_link(d.get('slug', '?'), d.get('name', ''))}"
+        )
+        tail = "\n" + _CONTENT_END
     return _fit_reply(meta_lines, content, tail)
+
+
+_CONTENT_END = "--- end content ---"
 
 
 def _fit_reply(meta_lines: list[str], content: str, tail: str) -> str:
@@ -318,7 +329,7 @@ def _fit_reply(meta_lines: list[str], content: str, tail: str) -> str:
     A reply that fits is returned whole. Past the cut, only the head of the
     content is kept and a ``content:`` line in the metadata says so, because
     ``sanitize_response`` would keep only the head anyway and drop the closing
-    hint or link with it, and a Bot that saved that copy back with
+    hint or end marker with it, and a Bot that saved that copy back with
     ``artifact_update`` would lose the artifact's tail.
     """
     sep = "\n\n--- content ---\n"
