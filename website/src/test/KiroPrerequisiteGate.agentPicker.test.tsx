@@ -150,6 +150,7 @@ describe('KiroPrerequisiteGate agent picker copy (UX round 5)', () => {
     await openPicker()
 
     const badge = await screen.findByText('Check failed')
+    fireEvent.click(screen.getByRole('radio', { name: 'Pi' }))
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     const notice = await screen.findByTestId('other-agent-recheck-error')
     expect(notice).toHaveTextContent('The check for Pi failed. Press Check again.')
@@ -295,6 +296,11 @@ describe('KiroPrerequisiteGate shared probe eligibility', () => {
     vi.mocked(api.acpBackends).mockResolvedValue({ backends: [probe({ ...over })] })
     render()
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    // Only an agent that can start is preselected; the others are picked first.
+    const row = await screen.findByRole('radio', { name: 'Claude Code' })
+    if (enabled) expect(row).toBeChecked()
+    else expect(row).not.toBeChecked()
+    fireEvent.click(row)
     const use = await screen.findByRole('button', { name: /Use Claude Code/ })
     if (enabled) expect(use).toBeEnabled()
     else expect(use).toBeDisabled()
@@ -391,8 +397,13 @@ describe('KiroPrerequisiteGate configured-agent notice reason', () => {
     expect(within(reason).getByText(command, { selector: 'code' })).toBeInTheDocument()
     if (sandbox) expect(reason).toHaveTextContent(SANDBOX)
     else expect(reason).not.toHaveTextContent(SANDBOX)
-    // The independent agent's row reads exactly as it does with no notice: its
-    // own install detail, and that detail only under the row.
+    // The agent below cannot start, so it is not preselected beside the notice.
+    const radio = screen.getByRole('radio', { name: 'Claude Code' })
+    expect(radio).not.toBeChecked()
+    expect(screen.queryByTestId('other-agent-detail')).not.toBeInTheDocument()
+    // Once picked, its row reads exactly as it does with no notice: its own
+    // install detail, and that detail only under the row.
+    fireEvent.click(radio)
     const row = screen.getByTestId('other-agent-detail')
     expect(row).toHaveTextContent('Install Claude Code on the gateway host.')
     expect(within(row).getByText('npm install -g x', { selector: 'code' })).toBeInTheDocument()
