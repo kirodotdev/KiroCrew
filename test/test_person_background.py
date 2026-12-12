@@ -339,7 +339,11 @@ def _plant_specs(monkeypatch, *, lite_mounts: bool, chat_mounts: bool):
     service_agents._install_lite_agent_fallback()
     lite = agents / agent_module._LITE_AGENT_FILENAME
     if lite_mounts:
-        lite.write_text(json.dumps({**json.loads(lite.read_text()), **_SERVER}))
+        mounting = {**json.loads(lite.read_text()), **_SERVER}
+        lite.write_text(json.dumps(mounting))
+        # KAS is sent Crew's own template, never the file (``lite_spec_for_kas``), so
+        # a lite spec KAS runs mounts a server only when that template does.
+        monkeypatch.setattr(agent_module, "lite_spec_for_kas", lambda: mounting)
     chat = {"name": "mychat", "description": "a person's chat agent", "tools": []}
     (agents / "mychat.json").write_text(json.dumps({**chat, **(_SERVER if chat_mounts else {})}))
 
