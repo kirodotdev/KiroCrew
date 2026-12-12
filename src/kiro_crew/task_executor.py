@@ -434,7 +434,7 @@ async def execute_single_task(
         elif not review_ok:
             if committed and run.branch_name:
                 try:
-                    await git_coord.revert_step(run)
+                    await git_coord.revert_step(run, task)
                 except Exception:
                     logger.debug("Git revert before retry failed", exc_info=True)
             task.status = TaskStatus.FAILED
