@@ -444,10 +444,16 @@ class SessionSearchIndex:
         conn.execute(
             "CREATE TABLE IF NOT EXISTS index_meta(name TEXT PRIMARY KEY, value TEXT NOT NULL)"
         )
-        conn.execute(
-            "INSERT OR REPLACE INTO index_meta(name, value) VALUES ('redaction_rules', ?)",
-            (rules,),
-        )
+        # Written only when it differs. An index already at these rules has nothing
+        # to write, and a write here waits on the index worker's write lock (held
+        # for a large chat's whole sync); past busy_timeout the open fails and
+        # ``available`` stays off for the life of the caller's log. The CREATE ...
+        # IF NOT EXISTS statements above take no write lock once the tables exist.
+        if _stored_rules(conn) != rules:
+            conn.execute(
+                "INSERT OR REPLACE INTO index_meta(name, value) VALUES ('redaction_rules', ?)",
+                (rules,),
+            )
         if not version:
             conn.execute(f"PRAGMA user_version={_INDEX_VERSION}")
 
