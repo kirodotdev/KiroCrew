@@ -77,6 +77,8 @@ from kiro_crew.dashboard.crew_api_conversation_lists import (
     api_conversation_list,
 )
 from kiro_crew.dashboard.crew_api_events import api_events, close_event_waits
+from kiro_crew.dashboard.crew_api_github_commands import ROUTE_PATTERN as GITHUB_COMMAND_ROUTE
+from kiro_crew.dashboard.crew_api_github_commands import api_github_command
 from kiro_crew.dashboard.crew_api_grant_self import api_grant_self
 from kiro_crew.dashboard.crew_api_instance import api_capabilities, api_info
 from kiro_crew.dashboard.crew_api_models import api_models
@@ -183,3 +185,5 @@ def register(app: web.Application) -> None:
     app.router.add_get("/v1/crew/artifacts/{artifact_id}/versions", api_artifact_versions)
     app.router.add_get("/v1/crew/artifacts/{artifact_id}/comments", api_artifact_comments_list)
     app.router.add_post("/v1/crew/artifacts/{artifact_id}/comments", api_artifact_comments_create)
+    # Only an installed App's credential; a command id holds ``/`` (crew_api_github_commands).
+    app.router.add_post(GITHUB_COMMAND_ROUTE, api_github_command)

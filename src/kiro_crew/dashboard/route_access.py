@@ -381,6 +381,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/artifacts/{artifact_id}/comments"): RouteAccess(
         "crew_api.artifacts.comments.create", PREVIEW
     ),
+    # An installed App's credential that holds github:run and github.run, and nothing
+    # else; a first-party session is 404 (crew_api_github_commands). Contract test:
+    # test_crew_api_github_commands.py.
+    ("POST", "/v1/crew/github/commands/{command_id}"): RouteAccess(
+        "crew_api.github.commands.run", PREVIEW
+    ),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.

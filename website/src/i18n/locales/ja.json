@@ -2507,6 +2507,7 @@
         "crew_api_scope_bots_read": "選んだ Bot と、その目標やレポートを見る",
         "crew_api_scope_artifacts_read": "自分のアーティファクトとその版、付いたコメントを読む",
         "crew_api_scope_artifacts_write": "自分のアーティファクトを作成・変更・削除し、コメントする",
+        "crew_api_scope_github_run": "あなたが承認した gh コマンドを、あなたの GitHub ログインでこのコンピューターに実行させます。App が GitHub トークンを受け取ることはありません",
         "aws_cli_heading": "このアプリは AWS プロファイルで AWS コマンドも実行できます",
         "aws_cli_desc": "{{productName}} がこのアプリの代わりに、決められた S3、Cost Explorer、STS、タグ付けのコマンドだけを実行し、渡すのはプロファイル名だけです。これらのコマンドが AWS キーを表示することはありません。S3 のストレージや Cost Explorer など料金がかかるコマンドは、その AWS アカウントでそのサービスを確認した後にだけ実行されます。",
         "workflows_heading": "このアプリがアプリ自身として実行するワークフロー",
