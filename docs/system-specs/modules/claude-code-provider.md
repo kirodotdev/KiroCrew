@@ -1366,6 +1366,185 @@ Crew-owned directory from the user's `~/.claude`, keeping credentials and models
 while stripping inherited `permissions` that would pre-approve past Crew's gate)
 is **not implemented here** — see the known gap below.
 
+#### A folder's own settings files wait for the owner's yes
+
+Claude Code loads `<work dir>/.claude/settings.json` (source `project`) and
+`settings.local.json` (source `local`) unprompted, and a cloned repository controls
+both: `hooks` there run as commands at `SessionStart` with no prompt, and `env` and
+helper commands (`apiKeyHelper`, `awsAuthRefresh`, `statusLine`, ...) apply too.
+Claude Code itself does not use a folder's `permissions.allow` or
+`additionalDirectories` in an SDK session until the folder is trusted
+([permissions](https://code.claude.com/docs/en/permissions.md), "What runs before you
+trust a folder"), and Crew never trusts it. So a file that sets a key that runs
+something loads only after the owner's `on` for that folder's Claude tier, kept in the
+record a KAS folder agent's own hooks use (`project_hooks_consent`). Inert keys
+(`claude_project_settings_gate._INERT_KEYS`: `$schema`, `model`, `outputStyle` and the
+like, and `permissions` apart from `defaultMode`) need no yes, so a file with only
+those loads as before; any other key, an unknown one included, is held. A few keys only
+restrict at one value (`disableAllHooks: true`, `disableSkillShellExecution: true`,
+`autoMemoryEnabled: false`, `permissions.blockReadsOutsideWorkingDirectories` /
+`denyInsteadOfPrompting: true`) and are held at any other, since a project value
+outranks the user's. A `settings.local.json` whose folder is outside any git repository,
+or whose `.claude` is a link (a Windows junction included), is applied by Claude Code without trust, so its `allow` and
+`additionalDirectories` are held there too (`local_rules_apply_untrusted`). The yes is
+bound to the sha256 of the held keys with their values, as canonical JSON keyed by
+each key's path (a literal top-level `permissions.defaultMode` and the nested one differ)
+(`claude_project_settings_gate.granting_digest`, read by `claude_settings_consented`).
+A change to one of those keys asks again; reformatting, `$schema` or a new deny or ask
+rule does not. A file that does not parse is bound to its bytes. A regular file over the
+settings reader's 1 MiB ceiling is held and approvable: it is read in 64 KiB chunks up to
+`APPROVABLE_MAX_BYTES` (32 MiB), parsed only for its `deny` / `ask` rules, which ride
+inline like any held file's, and its yes is bound to a sha256 of its bytes
+(`oversized_digest`); any edit to it asks again. A file, or a `.claude` folder above
+it, that resolves to a protected path (`links_to_sensitive`, on
+`security.is_sensitive_canonical_path`) is never read, hashed or shown: its row names
+only the reason (`SENSITIVE`). When a held file's `deny` / `ask` rules cannot be read
+safely (`SENSITIVE`, past the size bound, a regular file that cannot be read, JSON nested past
+the parser's depth), the tier stays out and the session still starts: nothing in the file
+grants, and the notice row adds that its deny and ask rules do not apply in this session
+(`ProjectSettingsHold.restrictions_unread`). A file this user cannot open at all, a
+directory or another non-regular file, a path whose existence probe fails (a link
+through a folder this user cannot enter) and a link loop are not held at all: Claude
+Code, as the same user, reads none of them, so they neither grant nor restrict. `kirocrew project-settings allow` exits 1 naming a file no yes can cover. An `on` saved
+before the digests were recorded covers none of these files; kiro-cli's folder trust
+never counts.
+
+`claude_project_settings_gate.project_settings_hold` decides it off the loop, in
+`_prepare_claude_held_asks`, after the seed: a file is held when it sets a key outside the inert set (so a key
+Claude Code adds later is held, not trusted) and the folder's `on` does not cover its bytes, or when it exists but cannot
+be read. Crew's own seed (authored or a validated sibling's) is never held, and a
+session already on the exclusion path has nothing left to hold. Files are read as
+Claude Code reads them, through a linked file or `.claude` directory. When the work
+dir sits below a repository root (a `.git` entry above it), the root's
+`settings.local.json` is checked too, against the root's own `on`: Claude Code reads
+that file from the root for a sub-folder launch, but reads `settings.json` from the
+work dir alone, with no parent fallback (anthropics/claude-code#79111). A work dir with
+its own `.git` looks no higher, and the home folder is never a project (its `.claude`
+is the user tier), as the work dir or as a root.
+
+`_claude_session_meta` then sends `settingSources` without the held tiers
+(`["user", "local"]` or `["user", "project"]`), carries the held files'
+`permissions.deny` and `ask` rules in `settings`, with any of the switches above set
+to its restricting value (`ProjectSettingsHold.switches`, the large-file path too) and
+its `disabledMcpjsonServers` names, and, when the `local` tier is out for
+the root's file, carries Crew's own seed there too. The user tier always loads, and a
+folder with no such file, or one the owner approved, sends the envelope it sent before.
+A Claude request Crew sends without that envelope (the model-entitlement probe of the
+shared runtime or of a throwaway client) gets the same `settingSources` from the folder's
+hold on the transport, with the held files' deny and ask rules, switches and turned-off
+servers inline (`claude_project_settings_gate.carry_held_rules`, the one merge the chat
+envelope uses too), or is refused on an adapter below the floor
+(`acp.claude_aux_settings.aux_claude_settings`, run inside `hold_session_params`'s
+Claude arm, so the Kiro construction path gains no step, H13); a
+request that already names `settingSources` is left as it is.
+Only a session that holds a file needs the session options for it, so an adapter below
+`CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION` refuses only that session
+(`_claude_session_needs_options`); a folder with no such file, or an approved one, starts
+on any adapter as before. When the hold is the one need (beside held project servers),
+the refusal is `ClaudeHeldProjectSettingsUnroutable` (`agent_sdk.held_project_refusal`):
+its text names both ways out, turning the files on or upgrading the adapter, and a
+dashboard chat answers it with the folder's Turn on row
+(`claude_project_settings_notice.offer_settings_for_refused_start`), after which the next
+message starts the session as before.
+`_claude_project_memory_loaded` is true only while the `project` source loads; a
+shared-runtime chat's provider reads it from that session's harness state
+(`project_memory_source`), so its `CLAUDE.md` is carried once either way.
+
+Leaving the `project` source out also drops what Claude Code loads through it: the
+project's `CLAUDE.md`, `.claude/CLAUDE.md` and `.claude/rules/*.md`, and its
+`.claude/skills`, `.claude/commands` and `.claude/agents`. The memory files carry no
+grant, so Crew's steering load carries `CLAUDE.md` and `.claude/CLAUDE.md` instead
+(`context_assembly.agent_spec.crew_loads_claude_memory`, `_CLAUDE_MEMORY_RESOURCES`),
+through the same admission gate as `AGENTS.md`, on every Claude session whose envelope
+left the `project` source out. `CLAUDE.local.md` loads with the `local` source, so it
+is carried only while that source is left out, read from the folder's hold
+(`crew_loads_claude_local_memory`; not on the exclusion path). A member or named-agent session, whose own steering arrives
+another way, gets those files alone (`steering_resource_documents(claude_memory_only=True)`).
+The same files in each folder above the work dir up to its
+repository root ride too (`_parent_claude_memory`; none outside a repository, none above the root,
+never at or above home; folder names are glob-escaped). A linked memory file is
+followed wherever it leads, as Claude Code follows it (a dotfiles `CLAUDE.md`, a
+monorepo sibling's), and read through the same size-bounded reader; only a target the
+sensitive-path check refuses, or one that is not a markdown (`.md`) file, is skipped
+(`_admitted_documents(linked_anywhere=...)`).
+Their `@` imports are not expanded, and `.claude/rules` is not
+carried. Skills, commands and sub-agents stay off until the owner's yes: Claude Code
+loads them only through the `project` source (an `--add-dir` directory's too), and
+their front matter can itself pre-approve tools (`allowed-tools`) or set hooks.
+
+A new dashboard session shows one row per folder
+(`dashboard.claude_project_settings_notice`), listing the keys' values and then the
+hook commands, with the KAS row's Turn on link; the choice applies from the next
+session. When the list is longer than the row shows (`_PROJECT_HOOK_ROWS`), the row says
+how many more there are and offers no Turn on: it names `kirocrew project-settings
+status <folder>`, which lists every value and command, and `allow <folder>`. The row carries `project_hooks_tier: "claude"`, and its card reads back
+`GET /api/project-hooks/consent?tier=claude&files=<names>`, whose `enabled` is false
+while one of the files the row listed (`files`, the names of its
+`project_hooks_claude_prints`) is held for that folder; with no `files` it is false
+while any file of that folder is held. A repository root's row drawn for a sub-folder
+session lists only the root's `settings.local.json`, so the root's own
+`settings.json` does not turn that card off. The KAS hooks row reads the default `tier=kas`, which answers for
+the folder agent's own hooks alone, so a folder with KAS hooks on and a held Claude
+file shows each card its own state. Each card's Turn on sends its tier with the PUT
+(`{"tier": "claude"}` or `"kas"`; a PUT with no tier records `kas` only, and any
+other value is 400; `kirocrew project-settings allow` records the Claude tier only, and
+`hold` turns every tier off), and `set_choice` records only that tier's
+fingerprints: a Claude yes leaves the KAS choice as it found it (a placeholder
+fingerprint: `_KAS_UNSET` reads as no Crew choice, so kiro-cli's trust still decides;
+`_KAS_OFF` keeps an earlier off), a KAS yes covers no Claude file, and an off turns
+both off. The opencode / MiMo project-config tier (`tier: "harness"`, one `backend` per
+card) is its own record: a Claude or KAS choice never moves it, and the reverse.
+`kirocrew project-settings allow` covers the Claude settings files `status` lists and
+leaves the KAS hooks and the opencode / MiMo config as they were; `hold` turns all three
+off; `status` and a refused
+`allow` name the folder whose yes covers each file (a repository root's own
+`settings.local.json` needs the root's). The Claude row carries
+`project_hooks_claude_prints`, each held file's digest taken in the same read as the
+rows it lists (`HeldFile.digest`); its Turn on sends them back as `prints`, a Claude
+turn-on without them is 400, `set_choice` refuses one whose files differ now, or an
+empty `prints` on a folder that holds a file (`ChoiceStale`, 409
+`project_hooks_consent_stale`), and the yes covers only the files
+the row listed. Every hook entry gets a row: a plain `command` hook (only `type:
+"command"`, `command` and `timeout`) shows its command, and any other entry (an `http`
+hook, one with any other field beside its `command`, or another shape) is shown as its
+JSON. The digests are part of the row's once-per-chat mark,
+so a changed file shows a new row. A folder whose held file the row cannot show
+(`UNREADABLE`, `TOO_LARGE`, `SENSITIVE`) gets a row with no Turn on that names
+`kirocrew project-settings allow <folder>`, as a row with too many rows does. The CLI is
+a second writer process, so every load-modify-write of the record holds `_store_lock`,
+an advisory lock on the record itself (`platform_compat.file_lock`, past the data on
+Windows) inside the thread lock; a missing record is created empty under that lock,
+and a zero-byte record reads as no choice. A session that took the exclusion path for the
+user's own `settings.local.json` gets no row and no run notice: its `settingSources` is
+`["user"]`, so a yes would load nothing. The turn reads that through the provider
+(`LLMProvider.project_settings_excluded`, from the client's
+`project_settings_excluded_cause`, or the shared runtime's harness state;
+`claude_project_settings_gate.session_excludes_project_settings`). Held rules and
+switches are deduplicated with ordered dicts, so a long rule list stays linear; the row
+is built off the loop and its sentence names at most `_KEYS_NAMED` keys, counting the
+rest; each key and event name is cut like a command (`_cut_hook_command`). When a held file leaves its tier out, the deny / ask rules and switches of the
+other files in that tier it took out (a work dir's own `settings.local.json` under a
+held root one) ride inline too; their approved grants wait for the other file's yes.
+`kirocrew project-settings` prints a path, key, value or command that holds a control
+or invisible character with every non-ASCII character escaped (`_shown`), so nothing
+in it is hidden or cut.
+
+Runs outside the dashboard name the folder too. `spec_hooks._observer_turn_spec_hooks`
+puts one `claude.projectSettings[<folder>]` key per held folder in `TurnSpecHooks.lost`
+(`held_settings_keys`), and `spec_keys_notice` words it first
+(`held_settings_notice`): a cron result and a task step's notification lead with it, a
+channel thread shows it once per new session (`TurnDriver._notice_held_settings`, never
+in the reply the turn returns), and a sub-agent run counts it in its spec-keys log line.
+Known gap: a `kirocrew chat` CLI session on Claude prints no held-settings notice yet
+(Claude fires no Crew spec hooks, so the CLI notice path is not reached);
+`kirocrew project-settings status <folder>` shows what is held. A gateway with no dashboard turns a folder on with
+`kirocrew project-settings allow <folder>` (`project_settings_cli`; `hold` and
+`status` too), which calls `set_choice` and is refused from inside an agent session
+(`cloud.aws._in_agent_session`); inside the sandbox the record is read-only anyway.
+
+shortcut: the bytes are read here and again by Claude Code at `session/new`; a local
+process that rewrites the file in between is not caught.
+
 ### Native subagents (the Agent tool)
 
 Claude Code runs a subagent for its Agent (Task) tool inside the session's own
@@ -2032,8 +2211,9 @@ than being overridden, and the setting leaves them alone — so a user whose glo
 calls auto-approved by Claude's own engine, which never calls `canUseTool` and so
 never reaches Crew's gate. A project's own `settings.local.json` is not part of
 this gap: a session that carries Crew's tools either governs a Crew seed (authored or
-shared) or excludes the project tier from its setting sources. Its checked-in `.claude/settings.json` is part of the
-gap only for a session whose file Crew authored. Both are the same hazard the "no gate on pre-approved calls"
+shared) or excludes the project tier from its setting sources. Its checked-in `.claude/settings.json` is not part of
+it either: it loads only after the owner's yes for that folder ("A folder's own settings
+files wait for the owner's yes", above). The global file is the same hazard the "no gate on pre-approved calls"
 section above describes, arriving through inherited config. Closing it means an
 isolated config root, which is a separate change: it has to carry credentials
 across (or CC cannot authenticate at all) while dropping exactly the `permissions`

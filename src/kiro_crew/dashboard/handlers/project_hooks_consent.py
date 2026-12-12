@@ -1,11 +1,17 @@
 """Dashboard handler for the owner's per-folder project-hooks choice.
 
-``PUT /api/project-hooks/consent`` ``{"folder": str, "enabled": bool, "chat"?: str,
-"fingerprint"?: str}`` records whether a KAS session in *folder* runs a folder agent's
-own ``hooks`` (``kiro_crew.project_hooks_consent``). A Turn on that sends the row's
-``fingerprint`` saves nothing when the folder's hooks changed after the row was drawn.
-``GET /api/project-hooks/consent?folder=`` reads one folder's current state back,
-read-only. Both are OWNER-gated, the same gate the other consent records use: a
+``PUT /api/project-hooks/consent`` ``{"folder": str, "enabled": bool, "tier"?: str,
+"backend"?: str, "prints"?: dict, "fingerprint"?: str, "chat"?: str}`` records, for the
+card's own tier, whether a KAS session in *folder* runs a folder agent's own ``hooks``
+(``kas``), a Claude session loads the folder's own ``.claude`` settings files
+(``claude``), or an opencode / MiMo session loads its project config (``harness``)
+(``kiro_crew.project_hooks_consent``). An absent tier records ``kas`` only; only
+``kirocrew project-settings allow`` records the Claude tier only; ``hold`` turns every tier off.
+A KAS Turn on that sends the row's ``fingerprint`` saves nothing when the folder's hooks
+changed after the row was drawn; a Claude Turn on sends ``prints``, the settings digests
+its row showed, and is refused (409) once the files differ; a harness Turn on sends its
+``{backend: digest}`` the same way. ``GET /api/project-hooks/consent?folder=`` (with
+``tier``, ``backend`` or ``files``) reads one folder's current state back, read-only. Both are OWNER-gated, the same gate the other consent records use: a
 Slack-allow-listed non-owner authenticates with ``app == ""`` too, and the owner
 predicate refuses them. Every change is SEL-audited, and so is a refused read.
 
@@ -18,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from pathlib import Path
 from typing import TypeGuard
 
 from aiohttp import web
@@ -37,16 +44,16 @@ _CODE_RECORD_UNREADABLE = "project_hooks_consent_record_unreadable"
 _CODE_HOOKS_CHANGED = "project_hooks_consent_changed"
 _CODE_CONFIG_CHANGED = "project_hooks_config_changed"
 _CODE_CONFIG_BLOCKED = "project_hooks_config_blocked"
+_CODE_STALE = "project_hooks_consent_stale"
 
 #: The longest folder path accepted, so a request cannot grow the record unbounded.
 _MAX_FOLDER_CHARS = 4096
 
 #: The tiers this gateway's cards write. On the HTTP PUT an ABSENT tier means KAS only
 #: (only an old dashboard tab sends none); a PRESENT value outside this set is refused
-#: (400). The ``set_choice`` writer's own ``tier=None`` (the CLI ``allow`` path) still
-#: covers all tiers. The sibling PR that shares this handler adds ``claude`` to its own
-#: copy, so the merged set is the union.
-_KNOWN_TIERS = frozenset({"kas", "harness"})
+#: (400). The ``set_choice`` writer's own ``tier=None`` covers all tiers; only an off
+#: (``kirocrew project-settings hold``) and in-process callers use it.
+_KNOWN_TIERS = frozenset({"kas", "claude", "harness"})
 
 
 def _audit(*, caller: str, outcome: str, detail: str = "") -> None:
@@ -75,7 +82,54 @@ def _folder_param_ok(folder: object) -> TypeGuard[str]:
     )
 
 
-def _folder_state(folder: str, tier: str = "kas", backend: str | None = None) -> dict | None:
+def _prints_ok(prints: object) -> TypeGuard[dict[str, str]]:
+    """A Claude ``prints`` body field: ``{settings file name: digest}``, as the row's meta
+    has it."""
+    return (
+        isinstance(prints, dict)
+        and len(prints) <= len(project_hooks_consent.CLAUDE_SETTINGS_FILES)
+        and all(
+            k in project_hooks_consent.CLAUDE_SETTINGS_FILES and isinstance(v, str) and len(v) <= 64
+            for k, v in prints.items()
+        )
+    )
+
+
+def _claude_settings_load(folder: str, files: frozenset[str] | None = None) -> bool:
+    """Whether *folder*'s Claude settings files load: none of its own is held.
+
+    *files* are the names the card's row listed; only those count then, so a
+    repository root's row drawn for a sub-folder session (its ``settings.local.json``
+    alone) is not turned off by the root's own ``settings.json``, and a file held
+    since the yes still reads as off.
+    """
+    from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
+
+    key = project_hooks_consent.folder_key(folder)
+    return not any(
+        project_hooks_consent.folder_key(f.folder) == key
+        and (files is None or Path(f.path).name in files)
+        for f in folder_hold(folder).files
+    )
+
+
+def _files_param(raw: str | None) -> frozenset[str] | None:
+    """``?files=`` as a set of settings file names; ``None`` when absent. Raises
+    ``ValueError`` for a name that is not a Claude settings file."""
+    if raw is None:
+        return None
+    names = frozenset(n for n in raw.split(",") if n)
+    if not names or not names <= frozenset(project_hooks_consent.CLAUDE_SETTINGS_FILES):
+        raise ValueError("files must name Claude settings files")
+    return names
+
+
+def _folder_state(
+    folder: str,
+    tier: str = "kas",
+    backend: str | None = None,
+    files: frozenset[str] | None = None,
+) -> dict | None:
     """``{"state", "enabled", "blocked", "record_blocked"}`` for one folder, or ``None``
     when it is not a directory.
 
@@ -127,6 +181,10 @@ def _folder_state(folder: str, tier: str = "kas", backend: str | None = None) ->
             choice, enabled = gate.choice, gate.enabled
             blocked = gate.blocked_path is not None
             record_blocked = gate.blocked_path == project_hooks_consent.CONSENT_RECORD
+            if tier == "claude":
+                # The Claude card reads its own files: on while none it listed is held.
+                # The KAS ``blocked`` names KAS hook files, so it does not apply here.
+                enabled, blocked = _claude_settings_load(folder, files), False
     except Exception:  # noqa: BLE001 - fail closed: an unread state is off
         logger.debug("could not read the project-hooks choice", exc_info=True)
         return {"state": "off", "enabled": False, "blocked": False, "record_blocked": False}
@@ -158,7 +216,16 @@ async def api_project_hooks_consent_get(request: web.Request) -> web.Response:
     # ``tier`` selects which part of the folder's one choice the card reads back:
     # ``kas`` (default) a folder agent's own hooks, ``harness`` the folder's opencode /
     # MiMo project config. An unknown tier reads as the KAS default.
-    tier = "harness" if request.query.get("tier") == "harness" else "kas"
+    raw_tier = request.query.get("tier")
+    tier = raw_tier if raw_tier in ("harness", "claude") else "kas"
+    # ``files`` (Claude tier): the settings file names the card's row listed.
+    try:
+        files = _files_param(request.query.get("files"))
+    except ValueError:
+        return web.json_response(
+            {"error": "files must name Claude settings files", "code": _CODE_INVALID_BODY},
+            status=400,
+        )
     # ``backend`` names which gated harness the harness-tier card speaks for; an unknown
     # or absent value leaves ``_folder_state`` to read the whole tier (old rows).
     backend = request.query.get("backend")
@@ -166,7 +233,7 @@ async def api_project_hooks_consent_get(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "folder must be an absolute path", "code": _CODE_INVALID_BODY}, status=400
         )
-    found = await asyncio.to_thread(_folder_state, folder, tier, backend)
+    found = await asyncio.to_thread(_folder_state, folder, tier, backend, files)
     if found is None:
         return web.json_response(
             {"error": "folder is not an existing directory", "code": _CODE_INVALID_BODY}, status=400
@@ -245,14 +312,18 @@ async def api_project_hooks_consent_put(request: web.Request) -> web.Response:
         shown_digest = prints.get(backend)
         if isinstance(shown_digest, str) and len(shown_digest) == 64:
             expect_digest = shown_digest
+    # A Claude Turn on names the settings digests its row showed; it covers only those.
+    needs_prints = tier == "claude" and enabled is True
     if (
         not isinstance(enabled, bool)
         or not _folder_param_ok(folder)
         or not (shown is None or isinstance(shown, str))
+        or (needs_prints and not _prints_ok(prints))
     ):
         return web.json_response(
             {
-                "error": "folder must be an absolute path and enabled a boolean",
+                "error": "folder must be an absolute path, enabled a boolean, and a Claude "
+                "turn-on must name the prints its row showed",
                 "code": _CODE_INVALID_BODY,
             },
             status=400,
@@ -266,7 +337,12 @@ async def api_project_hooks_consent_put(request: web.Request) -> web.Response:
             tier=tier,
             backend=backend,
             expect_digest=expect_digest,
+            # Only a Claude Turn on names its settings digests; every other call keeps
+            # the writer's call as it was.
+            **({"shown_claude_prints": prints} if needs_prints else {}),
         )
+    except project_hooks_consent.ChoiceStale as exc:
+        return web.json_response({"error": str(exc), "code": _CODE_STALE}, status=409)
     except ValueError:
         return web.json_response(
             {"error": "folder is not an existing directory", "code": _CODE_INVALID_BODY}, status=400

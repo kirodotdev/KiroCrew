@@ -85,6 +85,11 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         self._claude_held_project_servers: tuple[str, ...] = ()
         # Whether that file exists but cannot be read, so the session runs strictMcpConfig.
         self._claude_project_mcp_unreadable = False
+        # The folder's own .claude settings files left out until the owner says
+        # yes, read off-loop before each envelope (claude_project_settings_gate).
+        self._claude_project_settings_hold: Any = None
+        # Crew's own seed, carried inline when that hold leaves the local tier out.
+        self._claude_project_settings_seed: dict[str, Any] | None = None
         # True once this session has CREATED <work_dir>/.claude/settings.local.json
         # itself. Only then does reset remove it, and only then does a re-seed
         # overwrite it. The writer refuses a path that already holds a file it did
@@ -289,6 +294,26 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # silently destroy the newer one.
         ClaudeAcpClient._restore_aside_without_clobber(aside, path, moved_ident)
         return None
+
+    def project_settings_excluded_cause(self) -> str:
+        """Why this session leaves every project settings tier out, or ``""``.
+
+        Non-empty when the session took the exclusion path for a ``settings.local.json``
+        Crew does not own (``_exclude_foreign_local_settings``, or a shared-runtime
+        session's ``_session_mcp_excludes_local``): no owner's yes makes the folder's
+        own settings load then. A str, so the shared runtime's harness-state read
+        (``AcpSessionProvider._harness_state_text``) forwards it.
+        """
+        if getattr(self, "_claude_local_settings_excluded", False) is True or (
+            getattr(self, "_session_mcp_excludes_local", False) is True
+        ):
+            return "settings.local.json is not Crew's"
+        return ""
+
+    def project_memory_source(self) -> str:
+        """``"project"`` while :attr:`loads_project_memory` holds, else ``""``. A str, so
+        the shared runtime's harness-state read forwards it (``AcpProvider``)."""
+        return "project" if self.loads_project_memory else ""
 
     @property
     def loads_project_memory(self) -> bool:

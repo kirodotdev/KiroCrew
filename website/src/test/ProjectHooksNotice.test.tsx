@@ -66,7 +66,40 @@ describe('ProjectHooksNotice', () => {
     render(<ProjectHooksNotice message={message} askAgent={false} />)
     await waitFor(() => expect(screen.getByTestId('project-hooks-notice-toggle').textContent).toBe('Turn off'))
     expect(document.body.textContent).toContain('running because you turned them on')
-    expect(getProjectHooksConsent.mock.calls[0][0]).toBe('/work/repo')
+    expect(getProjectHooksConsent).toHaveBeenCalledWith('/work/repo', 'kas')
+  })
+
+  it('reads back the Claude settings tier on a Claude settings row', async () => {
+    // KAS hooks run in this folder, but its Claude settings file is still held.
+    getProjectHooksConsent.mockImplementation(async (_f: string, tier: string) =>
+      tier === 'claude' ? { state: 'on', enabled: false } : { state: 'on', enabled: true },
+    )
+    const claudeRow = row('off')
+    ;(claudeRow.meta as Record<string, unknown>).project_hooks_tier = 'claude'
+    render(<ProjectHooksNotice message={claudeRow} askAgent={false} />)
+    await waitFor(() => expect(getProjectHooksConsent).toHaveBeenCalledWith('/work/repo', 'claude'))
+    expect(screen.getByTestId('project-hooks-notice-toggle').textContent).toBe('Turn on')
+  })
+
+  it('reads a Claude card back for the files its row listed', async () => {
+    getProjectHooksConsent.mockResolvedValue({ state: 'on', enabled: false })
+    const claudeRow = row('off')
+    const meta = claudeRow.meta as Record<string, unknown>
+    meta.project_hooks_tier = 'claude'
+    meta.project_hooks_claude_prints = { 'settings.local.json': 'a'.repeat(64) }
+    render(<ProjectHooksNotice message={claudeRow} askAgent={false} />)
+    await waitFor(() =>
+      expect(getProjectHooksConsent).toHaveBeenCalledWith('/work/repo', 'claude', undefined, ['settings.local.json']),
+    )
+  })
+
+  it('keeps the KAS row on while only the Claude settings are held', async () => {
+    getProjectHooksConsent.mockImplementation(async (_f: string, tier: string) =>
+      tier === 'claude' ? { state: 'on', enabled: false } : { state: 'on', enabled: true },
+    )
+    render(<ProjectHooksNotice message={row('on')} askAgent={false} />)
+    await waitFor(() => expect(getProjectHooksConsent).toHaveBeenCalledWith('/work/repo', 'kas'))
+    expect(screen.getByTestId('project-hooks-notice-toggle').textContent).toBe('Turn off')
   })
 
   it('offers only Turn off on a blocked row, even after a read-back', async () => {
@@ -170,6 +203,37 @@ describe('ProjectHooksNotice', () => {
     expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', false, 'kas', {})
   })
 
+  it('records a Claude settings row choice for the Claude tier only', async () => {
+    getProjectHooksConsent.mockResolvedValue({ state: 'unset', enabled: false })
+    setProjectHooksConsent.mockResolvedValue({ ok: true, enabled: true })
+    const claudeRow = row('off')
+    const meta = claudeRow.meta as Record<string, unknown>
+    meta.project_hooks_tier = 'claude'
+    meta.project_hooks_claude_prints = { 'settings.json': 'a'.repeat(64) }
+    render(<ProjectHooksNotice message={claudeRow} askAgent={false} />)
+    fireEvent.click(screen.getByTestId('project-hooks-notice-toggle'))
+    // The yes names the digests the row showed, so a changed file is refused.
+    await waitFor(() =>
+      expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', true, 'claude', {
+        prints: { 'settings.json': 'a'.repeat(64) },
+      }),
+    )
+  })
+
+  it('says the settings changed when the gateway refuses a stale Turn on', async () => {
+    getProjectHooksConsent.mockResolvedValue({ state: 'unset', enabled: false })
+    setProjectHooksConsent.mockImplementation(async () => {
+      throw new ApiError(409, 'changed', JSON.stringify({ error: 'changed', code: 'project_hooks_consent_stale' }))
+    })
+    const claudeRow = row('off')
+    ;(claudeRow.meta as Record<string, unknown>).project_hooks_tier = 'claude'
+    render(<ProjectHooksNotice message={claudeRow} askAgent={false} />)
+    fireEvent.click(screen.getByTestId('project-hooks-notice-toggle'))
+    await waitFor(() =>
+      expect(screen.getByTestId('project-hooks-notice-error').textContent).toContain('changed after this row'),
+    )
+  })
+
   it('says the new state next to Saved after a successful Turn on', async () => {
     setProjectHooksConsent.mockResolvedValue({ ok: true, enabled: true })
     const message = row('off')
@@ -270,6 +334,21 @@ describe('ProjectHooksNotice', () => {
     expect(isNewestProjectHooksRow(b1, [a1, b1, a2])).toBe(true)
   })
 
+  it('keeps a folder\'s Claude settings card and its KAS card live on their own', () => {
+    const kas = row('on')
+    kas.ts = '1'
+    const claude = row('off')
+    claude.ts = '2'
+    ;(claude.meta as Record<string, unknown>).project_hooks_tier = 'claude'
+    const kasAgain = row('on')
+    kasAgain.ts = '3'
+    expect(isNewestProjectHooksRow(kas, [kas, claude])).toBe(true)
+    expect(isNewestProjectHooksRow(claude, [kas, claude])).toBe(true)
+    // A newer KAS row replaces only the older KAS row, never the Claude one.
+    expect(isNewestProjectHooksRow(claude, [kas, claude, kasAgain])).toBe(true)
+    expect(isNewestProjectHooksRow(kas, [kas, claude, kasAgain])).toBe(false)
+  })
+
   it('keeps a folder\'s KAS card and each harness backend card live on their own', () => {
     const harness = (backend: string, ts: string) => {
       const r = row('on', '/work/repo')
@@ -353,6 +432,27 @@ describe('ProjectHooksNotice', () => {
     const text = screen.getByTestId('project-hooks-notice-error').textContent ?? ''
     expect(text).not.toContain('Reload the page')
     expect(text).not.toContain('changed since this card')
+  })
+
+  it('reads each card back for its own tier: harness with its backend, Claude with its files', async () => {
+    getProjectHooksConsent.mockResolvedValue({ state: 'unset', enabled: false })
+    const harness = row('off')
+    Object.assign(harness.meta as Record<string, unknown>, {
+      project_hooks_tier: 'harness',
+      project_hooks_backend: 'opencode',
+    })
+    const { unmount } = render(<ProjectHooksNotice message={harness} askAgent={false} />)
+    await waitFor(() => expect(getProjectHooksConsent).toHaveBeenCalledWith('/work/repo', 'harness', 'opencode'))
+    unmount()
+    const claude = row('off')
+    Object.assign(claude.meta as Record<string, unknown>, {
+      project_hooks_tier: 'claude',
+      project_hooks_claude_prints: { 'settings.json': 'a'.repeat(64) },
+    })
+    render(<ProjectHooksNotice message={claude} askAgent={false} />)
+    await waitFor(() =>
+      expect(getProjectHooksConsent).toHaveBeenCalledWith('/work/repo', 'claude', undefined, ['settings.json']),
+    )
   })
 
   it('a harness card sends its tier, backend and the digest as a one-entry prints map', async () => {

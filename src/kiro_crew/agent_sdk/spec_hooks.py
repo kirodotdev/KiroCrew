@@ -74,6 +74,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.backend_mcp_ability import ability_for
 from kiro_crew.agent_sdk.capabilities import capabilities_of
+from kiro_crew.agent_sdk.claude_project_settings_gate import held_notice_first, held_settings_keys
 from kiro_crew.agent_sdk.hook_file_conversion import audit_cap_truncation, convert_hook_file
 from kiro_crew.agent_sdk.kas_project_hooks import (  # noqa: F401,E402 - re-exported
     CRON_SESSION_KEY_PREFIX,
@@ -88,9 +89,12 @@ from kiro_crew.agent_sdk.kas_project_hooks import (  # noqa: F401,E402 - re-expo
 # siblings only to keep this module under its line cap. spec_hooks_reproject imports
 # this module's seams lazily, so the two load in either order.
 from kiro_crew.agent_sdk.spec_hooks_post_tool import (  # noqa: E402,F401
+    _UNMET_POST_TOOL_KEY_PREFIX,
     PostToolIdentity,
     post_tool_hook_tool_id,
     post_tool_identity,
+    unmet_post_tool_matcher_key,
+    unmet_post_tool_matchers_sentence,
 )
 from kiro_crew.agent_sdk.spec_hooks_reproject import (  # noqa: E402,F401
     ClaimToken,
@@ -1428,33 +1432,6 @@ def post_tool_matchers_no_builtin_meets(provider: object, hooks: Sequence[Script
     return []
 
 
-#: The prefix of a :func:`unmet_post_tool_matcher_key`.
-_UNMET_POST_TOOL_KEY_PREFIX = "hooks.postToolUse["
-
-
-def unmet_post_tool_matcher_key(matcher: str) -> str:
-    """The spec key that names a ``postToolUse`` *matcher* no built-in tool meets.
-
-    For :attr:`TurnSpecHooks.lost`, so a subagent, task-runner or cron turn names
-    it in the notice it already gives for such keys (:func:`spec_keys_notice`),
-    which says it with :func:`unmet_post_tool_matchers_sentence`.
-    """
-    return f"{_UNMET_POST_TOOL_KEY_PREFIX}{matcher}]"
-
-
-def unmet_post_tool_matchers_sentence(agent: str, matchers: Sequence[str]) -> str:
-    """The notice sentence for ``postToolUse`` *matchers* no built-in tool meets.
-
-    The hooks are not said to have no effect: an MCP tool with the same name still
-    meets them (:func:`post_tool_matchers_no_builtin_meets`).
-    """
-    return (
-        f"Agent {agent} has postToolUse hooks for {', '.join(matchers)}. No built-in "
-        "tool on this backend has that name, so these hooks run only after a call to "
-        "an MCP tool with the same name."
-    )
-
-
 class TurnSpecHooks(NamedTuple):
     """What a subagent, task-runner, cron or channel turn needs to gate its permission requests."""
 
@@ -1511,6 +1488,9 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
     from kiro_crew.mcp_oauth_projection import oauth_servers_in
     from kiro_crew.platform.allowed_commands import UNREADABLE_ENTRY_MARK as MARK
 
+    held, keys = held_notice_first(keys, lambda rest: spec_keys_notice(agent, rest))
+    if held:
+        return held
     shell_refused = keys_say_shell_refused(keys)
     # A deny entry sent as kiro-cli sends it says what it refuses, never "no effect".
     sent_as_cli, keys = split_sent_as_cli(agent, keys, agent == MATE_WORKER_AGENT)
@@ -1707,11 +1687,13 @@ async def turn_spec_hooks(
 
 async def _observer_turn_spec_hooks(provider: object, agent_id: str) -> TurnSpecHooks:
     """:func:`turn_spec_hooks` on a backend that fires only the observer events."""
+    # The folders whose Claude settings files this session holds, for the notice.
+    not_gated = _NOT_GATED._replace(lost=await asyncio.to_thread(held_settings_keys, provider))
     cwd = getattr(provider, "cwd", "")
     work_dir = cwd if isinstance(cwd, str) and cwd else None
     agent_id = session_agent(provider, agent_id)
     if not agent_id:
-        return _NOT_GATED
+        return not_gated
     try:
         hooks, _lost, _unconfirmable = await asyncio.to_thread(
             functools.partial(
@@ -1727,13 +1709,13 @@ async def _observer_turn_spec_hooks(provider: object, agent_id: str) -> TurnSpec
             agent_id,
             exc_info=True,
         )
-        return _NOT_GATED
+        return not_gated
     observed = observer_spec_hooks(hooks)
     # A postToolUse matcher no built-in tool on this backend meets is named with
     # the keys the turn's notice lists (``spec_keys_notice``).
     unmet = post_tool_matchers_no_builtin_meets(provider, observed)
     lost = tuple(unmet_post_tool_matcher_key(m) for m in unmet)
-    return TurnSpecHooks(observed, work_dir, False, False, lost)
+    return TurnSpecHooks(observed, work_dir, False, False, (*not_gated.lost, *lost))
 
 
 async def hook_projection_stale(

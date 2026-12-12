@@ -1161,9 +1161,20 @@ class AcpProvider(LLMProvider):
 
     @property
     def loads_project_memory(self) -> bool:
-        # Only the direct client records what its envelope sent; a shared-runtime
-        # session carries no such record, so Crew keeps its copy there.
-        return isinstance(self._client, AcpClient) and self._client.loads_project_memory
+        # The direct client records what its envelope sent; a shared-runtime session
+        # keeps that record on its harness state (a Claude session's, else none).
+        client = self._client
+        if isinstance(client, AcpSessionProvider):
+            return bool(client._harness_state_text("project_memory_source"))
+        return isinstance(client, AcpClient) and client.loads_project_memory
+
+    def project_settings_excluded(self) -> bool:
+        client = self._client
+        if isinstance(client, AcpSessionProvider):
+            # The shared runtime keeps the per-chat client's state on its harness state.
+            return bool(client._harness_state_text("project_settings_excluded_cause"))
+        read = getattr(client, "project_settings_excluded_cause", None)
+        return callable(read) and bool(read())
 
     def note_user_message(self, text: str) -> None:
         # Only the shared runtime's session starts a KAS sign-in; the direct

@@ -171,7 +171,10 @@ from kiro_crew.dashboard.chat_turn.crew_log_attribution import (
     _turn_close_crew_log,
 )
 from kiro_crew.dashboard.chat_turn.decisions_hooks import _JEV_ROUTE_AUTO_MODELS
-from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_policy_notice
+from kiro_crew.dashboard.chat_turn.deny_chokepoints import (  # noqa: F401
+    _redact_display_text,
+    _steer_policy_notice,
+)
 from kiro_crew.dashboard.chat_turn.eager_spawn import (
     prewarms_beyond,
     schedule_eager_spawn,
@@ -362,7 +365,13 @@ from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
     unanswered_turn_opener,
 )
 from kiro_crew.dashboard.chat_turn.turn_reply_seams import _flush_thinking_stream, _notify_turn_died
-from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _turn_stop_hook
+from kiro_crew.dashboard.chat_turn.turn_spec_hooks import (  # noqa: F401
+    _PROJECT_HOOK_ROWS,
+    PROJECT_HOOKS_NOTICE_OFF,
+    _cut_hook_command,
+    _project_hook_rows,
+    _turn_stop_hook,
+)
 from kiro_crew.dashboard.chat_turn.turn_stats import (  # noqa: F401
     _MAX_MODEL_ID_LEN,
     _broadcast_live_context,

@@ -19,6 +19,10 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
     tighten_live_slot_memory_mode,
 )
+from kiro_crew.dashboard.claude_project_settings_notice import (
+    offer_settings_for_refused_start,
+    surface_claude_project_settings,
+)
 from kiro_crew.dashboard.crew_api_app_turn import grant_of, runs_listed_bot
 from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
@@ -1215,7 +1219,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         except BaseException as exc:
             # A start that failed builds nothing: drop the memory read early for it.
             discard_memory_prefetch(slot.workspace or None, memory_store, message)
-            shown = await offer_cards_for_refused_start(state, slot, session_key, exc)
+            shown = await offer_cards_for_refused_start(
+                state, slot, session_key, exc
+            ) or await offer_settings_for_refused_start(state, slot, exc)
             if shown is not None:
                 raise shown from exc
             raise
@@ -1496,6 +1502,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         _notice_steer_upgrade(state, slot, client)
         await deliver_kas_telemetry_note(state, client)
         await _notice_seed_declined(state, slot, client)
+        await surface_claude_project_settings(state, slot, client)
         await _notice_unresolved_control_plane(state, slot, client)
         await surface_harness_project_config(state, slot, client)
         _notice_crew_left_out_mcp(state, slot, client)

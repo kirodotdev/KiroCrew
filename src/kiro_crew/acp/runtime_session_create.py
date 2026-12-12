@@ -1787,6 +1787,7 @@ async def probe_advertised_models(
                     self.acp_backend,
                     self._agent,
                     build_session_new_params(await self._session_work_dir(), mcp_servers=[]),
+                    agent_version=self._agent_version,
                 )
                 resp = await self._send_and_await(
                     METHOD_SESSION_NEW, params, timeout=_ENTITLEMENT_PROBE_TIMEOUT

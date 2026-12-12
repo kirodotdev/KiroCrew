@@ -1,4 +1,7 @@
-"""The refusal of a Claude chat that an old adapter cannot start only because of held servers.
+"""The refusals of a Claude chat an old adapter cannot start only because of a hold.
+
+One for held project MCP servers, one for the folder's own held ``.claude`` settings
+files (``agent_sdk.claude_project_settings_gate``).
 
 Raised by ``acp.client_claude_session`` below ``CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION``
 and read by ``dashboard.project_mcp_cards``, which raises the held servers' cards. It
@@ -66,6 +69,44 @@ class ClaudeHeldProjectServersUnroutable(AcpToolGateUnroutable):
             f"{self.lead} {forward}, then send your message again. Or upgrade: {self.upgrade}",
             backend=self.backend,
             agent=self.agent,
+            folder=self.folder,
+            lead=self.lead,
+            upgrade=self.upgrade,
+        )
+
+
+class ClaudeHeldProjectSettingsUnroutable(AcpToolGateUnroutable):
+    """A chat refused below the floor only because the folder's own settings files are held.
+
+    The old adapter cannot leave those files' tiers out, so the chat cannot start
+    without loading them unasked. Turning them on for *folder* removes the one need,
+    after which the chat starts as it did before; upgrading the adapter does too.
+    The message is the one a surface with no prompt shows; :meth:`with_prompt_shown`
+    words it for a dashboard chat that shows the folder's Turn on row.
+    """
+
+    def __init__(self, message: str, *, folder: str, lead: str, upgrade: str) -> None:
+        super().__init__(message, transient=False, user_worded=True)
+        self.folder = folder
+        self.lead = lead
+        self.upgrade = upgrade
+
+    @classmethod
+    def for_surface_without_prompt(
+        cls, *, folder: str, lead: str, upgrade: str
+    ) -> ClaudeHeldProjectSettingsUnroutable:
+        """The refusal Slack and the other channels show: they show no Turn on row."""
+        message = (
+            f"{lead} Turn them on for this folder in a dashboard Claude Code chat on it, "
+            f"or upgrade: {upgrade}"
+        )
+        return cls(message, folder=folder, lead=lead, upgrade=upgrade)
+
+    def with_prompt_shown(self) -> ClaudeHeldProjectSettingsUnroutable:
+        """The same refusal, worded for a chat that shows the folder's Turn on row."""
+        return ClaudeHeldProjectSettingsUnroutable(
+            f"{self.lead} Turn them on in the row above, then send your message again. "
+            f"Or upgrade: {self.upgrade}",
             folder=self.folder,
             lead=self.lead,
             upgrade=self.upgrade,
