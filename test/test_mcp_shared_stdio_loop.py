@@ -158,6 +158,36 @@ class TestStdioLoopBusyQueue:
             harness.close()
 
     @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+    def test_the_busy_answer_comes_at_the_cap_the_switch_reads(self, monkeypatch, request, fabric):
+        """Off, the queue holds ``PENDING_CALLS_MAX`` calls (here 1); on, it holds
+        ``FABRIC_PENDING_CALLS_MAX`` (here 2). The next call is refused busy."""
+        if fabric:
+            request.getfixturevalue("runtime_fabric_on")
+        monkeypatch.setattr(mcp_shared, "PENDING_CALLS_MAX", 1)
+        monkeypatch.setattr(mcp_shared, "FABRIC_PENDING_CALLS_MAX", 2)
+        cap = 2 if fabric else 1
+        spy = _ReadSpy(monkeypatch)
+        call_tool, started, release = _slow_then_echo()
+        harness = _LoopHarness(monkeypatch, call_tool)
+        try:
+            harness.send(_tools_call(500, "slow"))
+            assert started.wait(timeout=5.0)
+            queued = [501 + i for i in range(cap)]
+            for rid in queued:
+                harness.send(_tools_call(rid, "fast"))
+            spy.wait_read("the last queued call", _request_frame(queued[-1]))
+            over = queued[-1] + 1
+            harness.send(_tools_call(over, "fast"))
+            assert harness.wait_for(lambda: any(r[0] == over for r in harness.responses))
+            refused = sorted(r[0] for r in harness.responses if r[2] is not None)
+            assert refused == [over]
+            release.set()
+            assert harness.wait_for(lambda: {500, *queued} <= {r[0] for r in harness.responses})
+        finally:
+            release.set()
+            harness.close()
+
+    @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
     def test_the_queue_holds_mains_32_calls_with_the_fabric_off(self, monkeypatch, request, fabric):
         """Off, main's queue: 32 calls wait behind a busy worker and the 33rd is refused
         busy. On, every one of them waits."""
