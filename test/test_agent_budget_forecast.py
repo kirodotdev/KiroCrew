@@ -315,12 +315,19 @@ async def _drop_all(budget: AgentBudget, tasks: list[Any]) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("seed", range(400))
-async def test_the_forecast_is_the_grant_rule_on_generated_states(seed):
+async def test_the_forecast_is_the_grant_rule_on_generated_states(seed, monkeypatch):
     """forecast(n).fit is what the real acquire grants at once; lean_room is it for a large n.
 
     While a learned cap is on, no number is given at all (each wake re-reads the cap).
     """
     import random
+
+    from kiro_crew.testing.clock import ManualClock
+
+    # The state runs on its own clock; the reading's age and the warm charges read
+    # ``time.monotonic`` (LIMIT_TTL_SECS, WARM_SECS), held still so no runner's speed
+    # re-reads the limit between the forecast and the grants it is compared with.
+    ManualClock().install(monkeypatch, agent_budget)
 
     n = random.Random(seed + 10_000).choice([1, 3, 20, 200])
     budget, tasks = await _generated_state(seed)
