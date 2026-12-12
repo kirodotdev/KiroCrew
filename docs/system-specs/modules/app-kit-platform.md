@@ -9402,7 +9402,9 @@ whose SHA-256 the caller pinned, at the calling process's own confinement, a chi
 `kill_and_reap(tree=True)` takes (§40).
 level 89 adds the backend SDK's `write_tier_home_paths` and `harness_permission_leaves`,
 the gateway's write-only tier and the harness permission files a mask of it leaves out
-(§40).
+(§40);
+level 91 adds `permissions.crewApi` and `ctx.crew_api_token()`, the App's installed Crew API
+grant (§60).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75 and 89, and levels 48, 62, 68, 69, 77, 81 and 87 have one name each and levels 70, 71 and 82 one keyword each, so an app that needs one
@@ -17793,6 +17795,137 @@ Writers: `apps/owner_ceiling_shape.py`, `apps/owner_ceilings.py`,
 `website/src/pages/AppDetailOwnerCeilings.tsx`,
 `website/src/pages/appDetailOwnerCeilingFields.tsx`. Tests: `test/test_app_owner_ceilings.py`,
 `website/src/pages/AppDetailOwnerCeilings.test.tsx`.
+
+## 60. An installed App calls the Crew API with a grant the gateway made (seam level 91)
+
+An App is a Crew API client like a program outside the gateway (the Crew API RFC,
+"Installed Apps"). Its manifest lists the scopes it wants in `permissions.crewApi`; the
+gateway makes the grant and the token, and judges the token with the same code as a
+delegated credential.
+
+**The feature preview.** All of it sits behind one feature preview,
+`installed_app_crew_api` (Settings > Developer > Feature previews > **Let installed Apps
+chat with your Bots**), off by default and read on each call
+(`edition_locks.preview_on(crew_api_grant.PREVIEW_NAME)`). While it is
+off nothing is made, resumed or widened (`after_enable` does nothing), a pause and a revoke still happen, the token exchange reads no body and answers the App
+Kit token exactly as before, whatever the body says (no new read or wait before it mints),
+`ctx.crew_api_token()` returns `""`, and `LocalAuthorization.verify` answers an existing
+grant's token as paused. `permissions.crewApi` is still parsed, staged and shown. No App
+Kit path reads the preview, so turning it off leaves every App as it was before it
+existed. Later Crew API slices for installed Apps sit behind the same preview.
+
+**The declaration and the grant.** `permissions.crewApi` is a list of Crew API scopes. A
+scope an installed App's grant may not hold is dropped, so a malformed value grants less:
+today the seven that need no entitlement and whose routes serve an app credential
+(`apps/crew_api_grant.py` `INSTALLED_SCOPES`). The chat list scope is not among them: it
+lists the owner's own chats, which the install does not show. Each scope is an entry of the `crewApi`
+grant family, staged and explicit-only: an install approves what is declared, an update
+that adds a scope holds it for the owner on the App's page, and a set stored before this
+level approves none. The trust prompt, the catalog disclosure and the CLI install summary
+list the scopes.
+
+**When the grant exists.** Only the owner's enable makes it (`enable_app`, both the
+first enable and the "already enabled" one): `crew_api_grant.after_enable` gives the App
+a grant of kind `installed` in the local authorization record
+(`dashboard/local_authorization_installed.py`), with the approved scopes, the install it
+was made for (`crew_api_grant.install_of`, a digest of the App's gateway secret, which
+every install and registration writes anew and no sandbox can reach) and memory setting
+`read`. Its Bots for
+`bots:chat` and `bots:read` are not stored: `LocalAuthorization.bots_in_range` and the
+grant's view read the Bots ticked on the App's page on every request
+(`crew_api_grant.ticked_bot_names`), so a Bot the owner unticks is out at once. A
+self-managed App's registration (`POST /api/apps/register`) makes none, because no
+trust prompt is shown on that path; its owner turns the App off and on once. An App
+enabled before this level gets none until the same. Every other write of the App's
+record (`_write_installed`, which the boot re-registration also runs from a record a
+sandboxed shell can forge) only pauses the grant, when the record says off, or narrows
+its scopes; it never makes, widens or resumes one. The write inside an update's tree
+swap does not narrow, because the approved set reads as empty while the swap is open;
+`update_app` narrows once the swap has closed, on the manifest then live, and a failed
+update that rolls back leaves the grant as it was. Turning the App off pauses the grant
+with `pause.by: app_off`, and the disable route stops its running turns; turning it on
+resumes it. Removing the App revokes it once the removal has committed (an uninstall
+that fails and keeps the App keeps the grant), and stops the running turns of the grant it
+had before the removal, even when the revoke could not be written. After any committed
+change that can end or pause the grant (an update, an owner re-registration, an enable,
+a failed `onEnable` that turns the App off, a registry install, the background updater,
+a change of `dashboard.feature_previews`), the gateway runs one sweep
+(`crew_api_response_cancel.stop_ended_grant_turns`) that stops every running turn whose
+installed grant cannot run a turn now: not active, or its App off or reinstalled, or the
+preview off. A rollback, or a narrowing that keeps a scope, stops none; a local grant is
+judged as before (`works_now`). The sweep stops the turns live when it starts, before it
+reads the grants, so a turn an App turned on again starts during an earlier cancel's wait
+is not stopped; a turn that registers later under a grant that ended is refused by its own
+admission (`runs_listed_bot`), which runs after it registers. A committed change whose
+sweep raises still answers its success (`stop_ended_grant_turns_after`). When the revoke write fails the uninstall still
+goes on, the failure is an audit row (`local_auth.installed.revoke`, outcome `failed`,
+the error type and grant id only), the token is refused because the owner-enable marker
+is gone and because `verify` compares the grant's install with the App's current one
+on every request, the next enable never keeps a grant made for an earlier install of
+the name,
+and the next gateway start revokes it (`crew_api_grant.reconcile_after_listen`, a tracked
+task after the listener serves, from `app_platform._kick_interrupted_update_sweep`, which
+holds each listed App's lifecycle lock and only revokes or pauses the grants of its first
+read of the record, so an App installed and enabled after that read keeps its new grant). That start revokes
+a grant whose App folder is gone or holds another install; an App whose folder is still
+there but whose record or install cannot be read keeps its grant. While its install
+cannot be read `verify` refuses that grant's token, and while its record cannot be read
+the grant has no effective scope. An unreadable or unparsable protected approval record
+leaves the stored grant unchanged on enable and record writes but gives requests no scopes;
+a missing record still confirms that nothing is approved.
+An owner's revoke on the Owner routes takes the
+credential only: the App stays on, and its next enable makes a new grant.
+
+**The fence that does not depend on those writes.** `LocalAuthorization.verify` reads the
+owner-enable marker (`host-exec-grants/<app>`) for every request with an installed grant's
+token, and answers it as paused when the marker is gone. It does the same when the App's
+folder is confirmed gone (`crew_api_grant._tree_may_exist`): the marker and the secret are
+kept outside the folder, so between the gateway's listen and the start's reconcile neither
+says the App is gone, and its token and its exchange are refused as a paused App's. A
+turn of such a grant runs no Bot either (`bots_a_turn_may_run`). Installed grants use only the intersection of
+stored scopes, scopes declared by the live manifest, and scopes the owner currently
+approves. One reader (`local_authorization._effective_scopes`) applies this rule to
+token issuance (including in-process hooks), token verification, Bot visibility and
+turn admission. A failed narrowing write cannot retain a withdrawn scope. If the
+manifest or approval cannot be read, or an update's tree swap is open, the effective
+set is empty. It is empty too for a grant made for an earlier install of the name, so that grant's
+view shows neither the replacement's approval nor its ticked Bots; its token verifies
+as paused, whose scopes are the grant's own and reach only its own view. Scope-gated requests and Bot turns are refused until approval can be
+read again; this does not write or revoke the stored grant, so an update rollback
+restores access. Local grants keep their existing behavior. Known limit: when a change
+leaves no approved scope and the write that narrows the grant fails, a turn already
+running is not stopped, because the approval reader cannot yet tell a settled empty set
+from one it could not read; new requests are refused
+([#50750](https://github.com/kirodotdev/KiroCrew/issues/50750)).
+
+**The token.** A 5-minute access token signed like a local grant's; no refresh token is
+issued, and the refresh grant refuses an installed grant. The backend sends
+`{"audience": "crew-api"}` with its `X-App-Secret` on `POST /api/apps/<name>/token`; the
+secret is checked first, as for every exchange. Before reading the body, the exchange
+captures the install identity from that validated secret. Before signing, `access_token`
+requires the grant's recorded install to match both that identity and the current install,
+so a reinstall during the body read cannot give the caller the replacement install's token.
+A body that is not a JSON object or names
+another audience is 400 with no token; no live grant is 403 `crew_api_grant_missing`, a
+paused one 403 `grant_paused`. In-process hooks call `ctx.crew_api_token()`, gated by the
+same marker. Each issue and refusal is an `app_token_exchange` row with
+`audience=crew-api`; no row and no log line carries the secret or a token.
+
+**The Owner routes.** The grant is listed with `kind: installed`, the App's name as
+`client_id`, and `expires_at` null. `PATCH` takes only `status: paused` for it: `bots` and
+`entitlements` are 422 `capability_unavailable`, since its Bots follow the App's page.
+`resume` of a grant paused because the App is off is 409 `app_off`. Who may cause the
+grant follows the existing gates unchanged: an owner or a Shared Crew teammate passes the
+enable and disable routes' owner gate, and only the host owner passes the Owner grant
+routes.
+
+Writers: `apps/crew_api_grant.py`, `dashboard/local_authorization_installed.py`,
+`dashboard/local_authorization.py`, `dashboard/app_crew_api_token.py`,
+`dashboard/handlers/core.py`, `apps/manager_activation.py`, `apps/manager_records.py`,
+`apps/manager_uninstall.py`, `apps/routes_enable.py`, `apps/routes_uninstall.py`,
+`apps/context.py`, `apps/manifest_sections.py`,
+`apps/point_grants.py`, `dashboard/crew_api_grant_changes.py`. Tests:
+`test/test_crew_api_installed_grant.py`.
 
 ## Windows stale-backend cleanup capacity
 

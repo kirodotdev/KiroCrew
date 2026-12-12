@@ -85,6 +85,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "dashboard_stale_wake",
     "explore",
     "folder_conductor",
+    # Has server behavior: edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) gates an
+    # installed App's Crew API grant: making it, its token exchange and every use of its
+    # token.
+    "installed_app_crew_api",
     # Has server behavior: kiro_crew.acp.kas_engine_subagents.kas_subagents_preview_on
     # mounts the engine's sub-agent tool on a KAS chat's default agent.
     "kas_subagents",

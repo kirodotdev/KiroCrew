@@ -37,6 +37,9 @@ already-running app record -- restart it.
 | `kirocrew telemetry enable` | Turn local metric recording and the anonymous beacon back on |
 | `kirocrew security audit` | Scan conversation history for suspicious tool usage |
 | `kirocrew security deny-list` | Show active deny patterns |
+| `kirocrew security ssh-ports list` | Show the owner's listed loopback ports that are tunnels to other machines |
+| `kirocrew security ssh-ports add PORT` | List a loopback tunnel port (1-65535, not 22); runs only from the owner's own terminal and refuses inside the agent sandbox |
+| `kirocrew security ssh-ports remove PORT` | Stop listing a loopback tunnel port; runs only from the owner's own terminal and refuses inside the agent sandbox |
 | `kirocrew security events` | Show recent security event log entries (last 20) |
 | `kirocrew security events -n 50` | Show N entries |
 | `kirocrew security events --by-type` | Count and stored bytes per event type, most bytes first |

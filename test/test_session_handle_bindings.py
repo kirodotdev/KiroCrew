@@ -165,6 +165,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_classify": ("function", False, "b92a06811c94", "session_handle_dispatch"),
     "_cleanup_transcript": ("function", False, "b60c5fea256e", "session_handle_lifecycle"),
     "_close_abandoned_turn": ("function", True, "8d70af5e66c3", "session_handle_turn"),
+    "_close_after_own_cancel": ("function", False, "2e461b22c72b", "session_handle_steering"),
     "_codex_compaction_event": ("function", False, "f2eb5a4fbc3e", "session_handle_compaction"),
     "_compacts_inline": ("function", False, "a6632a57e602", "session_handle_compaction"),
     "_consult_oracle_offloaded": ("function", True, "a74b2cf7aa76", "session_handle_watchdog"),

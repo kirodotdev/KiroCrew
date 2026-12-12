@@ -288,5 +288,8 @@
  * Level 89 adds the backend SDK's `write_tier_home_paths` and `harness_permission_leaves`,
  * the gateway's write-only tier and the harness permission files a mask of it leaves out;
  * a page gains nothing at that level.
+ * Level 91 adds `permissions.crewApi` and the backend's `ctx.crew_api_token()`: the App's
+ * installed Crew API grant, made when the owner turns it on; a page gains nothing at that
+ * level.
  */
-export const APP_SDK_LEVEL = 89
+export const APP_SDK_LEVEL = 91

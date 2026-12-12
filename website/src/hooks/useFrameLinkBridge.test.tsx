@@ -467,6 +467,32 @@ describe('tying the click to the asking frame', () => {
     expect(chip()!.style.zIndex).toBe('2147483647')
   })
 
+  it('puts the button outside the frame, so it hides nothing the frame draws', () => {
+    // [frame top, frame height]: room above; room only below; room on neither side.
+    const frames: Array<[number, number]> = [[200, 200], [20, 200], [10, 750]]
+    const seen: string[] = []
+    for (const [top, height] of frames) {
+      const { frame } = realFrame()
+      frame.getBoundingClientRect = () => new DOMRect(600, top, 300, height)
+      const { unmount } = render(<FrameLinkChip url={URL_A} frame={frame} onOpen={vi.fn()} onDismiss={vi.fn()} />)
+      const style = chip()!.style
+      const rightEdge = window.innerWidth - Number.parseFloat(style.right)
+      expect(rightEdge).toBeLessThanOrEqual(900)
+      expect(rightEdge).toBeGreaterThan(600)
+      if (style.bottom) {
+        expect(window.innerHeight - Number.parseFloat(style.bottom)).toBeLessThanOrEqual(top)
+        seen.push('above')
+      } else if (Number.parseFloat(style.top) >= top + height) {
+        seen.push('below')
+      } else {
+        expect(Number.parseFloat(style.top)).toBeGreaterThanOrEqual(8)
+        seen.push('inside')
+      }
+      unmount()
+    }
+    expect(seen).toEqual(['above', 'below', 'inside'])
+  })
+
   it('keeps the button however long it waits, and takes it away on a click elsewhere or Escape', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const other = realFrame().frame
@@ -625,7 +651,25 @@ describe('a link the host claims', () => {
     post({ type: OPEN_MESSAGE_TYPE, url: '/chat?sid=chat-1-1797016549' }, win)
     expect(screen.getByRole('button', { name: 'Open chat' }).querySelector('svg')).toBeNull()
     post({ type: OPEN_MESSAGE_TYPE, url: '/schedule' }, win)
-    expect(screen.getByRole('button', { name: 'Open page' }).querySelector('svg')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Open Schedule' }).querySelector('svg')).toBeNull()
+  })
+
+  it('names each dashboard page by the name the dashboard gives it', () => {
+    uninstall = setInternalNavHandler({ origins: [], open: vi.fn() })
+    const { frame, win } = realFrame()
+    render(<LocalOverlayRoot><Host frame={frame} open={vi.fn()} tied={() => false} /></LocalOverlayRoot>)
+    const names: Array<[string, string]> = [
+      ['/settings/general', 'Open Settings'],
+      ['/capabilities?tab=skills', 'Open Skills'],
+      ['/apps/library', 'Open Library'],
+      ['/logs', 'Open Logs'],
+      // A page with no rail row, Customize tab or Search Everywhere title.
+      ['/crew-board', 'Open page'],
+    ]
+    for (const [url, name] of names) {
+      post({ type: OPEN_MESSAGE_TYPE, url }, win)
+      expect(screen.getByRole('button', { name })).toBeTruthy()
+    }
   })
 
   it('names the host, with the new-window icon, for a link that opens a new tab', () => {

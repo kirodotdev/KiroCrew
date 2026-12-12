@@ -1679,8 +1679,10 @@ components:
               - user
               - reconsent
               - entitlement
+              - app_off
               description: 'entitlement: the app''s entitlement was withdrawn; the grant resumes by itself when
-                the entitlement is back.'
+                the entitlement is back. app_off (installed Apps amendment, accepted 2026-12-10): an installed
+                App''s grant while the owner has the App turned off; only turning the App on resumes it.'
             reason:
               type: string
             signals:
@@ -1723,15 +1725,20 @@ components:
           enum:
           - remote
           - local
+          - installed
           description: 'remote: issued by the Kiro authorization service; local: local authorization, issued by
-            this gateway.'
+            this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when
+            the owner turned an installed App on; no request can choose it. Its client_id is the App''s name.'
         namespace:
           type: string
           description: Stored on every record of local authorization; one fixed value, `default`, today.
         expires_at:
-          type: integer
+          type:
+          - integer
+          - 'null'
           description: 'A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the
-            list, earlier when its refresh token runs out unused.'
+            list, earlier when its refresh token runs out unused. Null for an installed App''s grant, which lasts
+            while the App is installed (installed Apps amendment, accepted 2026-12-10).'
     GrantBots:
       type: object
       required:

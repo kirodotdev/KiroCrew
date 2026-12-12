@@ -630,6 +630,13 @@ reach: every row is a path the agent's file-edit gate already refuses and the se
 posture page lists for the owner, every row under the data home is a file the app's backend
 can already read there, and the only SDK input a path list can feed is
 ``extra_hidden_dirs``, which only hides more.
+Level 91 adds ``permissions.crewApi`` and ``ctx.crew_api_token()``: an App lists the Crew
+API scopes it wants (each one an installed App's grant may hold, others dropped); they
+are shown at install, and one an update adds waits for the owner. When the owner turns
+the App on, the gateway gives it a Crew API grant of kind ``installed`` with the approved
+scopes (``apps/crew_api_grant.py``). Its backend trades its secret for a 5-minute access
+token with ``{"audience": "crew-api"}`` on the token exchange, and its hooks call
+``ctx.crew_api_token()``. Turning the App off pauses the grant and removing it revokes it.
 """
 
-APP_SDK_LEVEL = 89
+APP_SDK_LEVEL = 91

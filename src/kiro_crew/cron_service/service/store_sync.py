@@ -28,6 +28,14 @@ from contextlib import contextmanager
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Iterator
 
+from kiro_crew.cron_service.auto_vouch import (
+    baseline_missing,
+    ensure_baseline,
+    publish_store,
+    strip_unvouched_jobs,
+    vouch_digest,
+    vouch_loaded_jobs,
+)
 from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.readers import enabled_count_from_disk
 from kiro_crew.cron_service.store import (
@@ -52,6 +60,8 @@ from kiro_crew.cron_service.zone_default_migration import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from kiro_crew.cron import CronService
 
 #: The cron service's logger: operators filter, and tests ``caplog``, on ``kiro_crew.cron``.
@@ -245,6 +255,15 @@ def _refresh_read_path(self: CronService) -> None:
         self._reset_fingerprint()
 
 
+def _fingerprint(store_dir: Path, store_digest: bytes) -> bytes:
+    """What :meth:`_sync` compares: the store's digest and the approval record's.
+
+    A change to the record alone (an owner revoking auto in another process) must
+    reload, so a cached job never keeps a grant whose record was dropped.
+    """
+    return store_digest + vouch_digest(store_dir)
+
+
 def _record_fingerprint(self: CronService) -> None:
     """Snapshot the store file's fingerprint as the last-loaded state.
 
@@ -264,7 +283,7 @@ def _record_fingerprint(self: CronService) -> None:
     self._last_mtime = st.st_mtime
     self._last_mtime_ns = st.st_mtime_ns
     self._last_size = st.st_size
-    self._last_digest = seams.store_digest(raw)
+    self._last_digest = _fingerprint(self._dir, seams.store_digest(raw))
 
 
 def _keep_store_document(self: CronService, document: StoreDocument) -> None:
@@ -316,6 +335,9 @@ def _sync(self: CronService) -> None:
 
     self._refresh_read_path()
     if not self._path.exists():
+        if baseline_missing(self._dir):
+            # The start-up baseline was skipped (its lock was busy): retry it.
+            ensure_baseline(self._dir)
         # A GONE store is not an unreadable one: clear the refusal latch, or
         # "move the unreadable file aside" never unblocks a live gateway.
         # Not a call to _load(): it empties _jobs, losing a reaper update made
@@ -340,7 +362,7 @@ def _sync(self: CronService) -> None:
         self._reset_fingerprint()
         self._load_failed = True
         return
-    if seams.store_digest(raw) != self._last_digest:
+    if _fingerprint(self._dir, seams.store_digest(raw)) != self._last_digest:
         logger.info("Cron file changed externally, reloading")
         self._load(_preread=raw)
 
@@ -404,6 +426,8 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
     if not self._path.exists():
         self._jobs = []
         self._reset_fingerprint()
+        # A store written later starts from a recorded empty vouch (auto_vouch).
+        ensure_baseline(self._dir)
         return
     try:
         st = self._path.stat()
@@ -429,7 +453,7 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
         self._last_mtime = st.st_mtime
         self._last_mtime_ns = st.st_mtime_ns
         self._last_size = st.st_size
-        self._last_digest = seams.store_digest(raw)
+        self._last_digest = _fingerprint(self._dir, seams.store_digest(raw))
         # The disk copies never received a run whose merge the lock refused.
         # They become the job list only once they carry it: a reader of the
         # list while this reload runs (the timer's due check on the loop,
@@ -442,6 +466,9 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
         # pause re-applied over a fresh copy is still unannounced, and the
         # save that persists it must see the edge. Only a SAVE announces.
         disk_pauses = {job.id: job.auto_paused for job in document.jobs}
+        # A grant only a sandboxed writer could have put there is not honoured.
+        stripped = strip_unvouched_jobs(self._dir, raw, document.jobs)
+        vouch_loaded_jobs(self._dir, raw, document.jobs, stripped, document.unknown_fields)
         with self._held_run_records_guard:
             self._apply_held_run_records_to(document.jobs)
             self._jobs = document.jobs
@@ -579,9 +606,9 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     # the rename itself survives a sudden host restart. Without both syncs a
     # save that returned can come back as an empty or missing crons.json.
     # Deferred import to avoid a circular dependency.
-    from kiro_crew.atomic_write import atomic_write, fsync_dir
+    from kiro_crew.atomic_write import fsync_dir
 
-    atomic_write(self._path, document, fsync=True)
+    publish_store(self._dir, self._path, document)
     # Best-effort: the replace has already published the new store, so a
     # filesystem that refuses a directory fsync must not turn a committed
     # save into a reported failure.

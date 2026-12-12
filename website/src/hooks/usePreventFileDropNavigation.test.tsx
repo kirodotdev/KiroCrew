@@ -94,6 +94,14 @@ describe('usePreventFileDropNavigation', () => {
     expect(dispatch('drop', row, internalTransfer()).defaultPrevented).toBe(false)
   })
 
+  it('leaves a file drag over a file input to the browser, which puts the file in the input', () => {
+    render(<><Page /><input type="file" aria-label="pick a file" /></>)
+    const input = screen.getByLabelText('pick a file')
+    expect(dispatch('dragEnter', input, fileTransfer()).defaultPrevented).toBe(false)
+    expect(dispatch('dragOver', input, fileTransfer()).defaultPrevented).toBe(false)
+    expect(dispatch('drop', input, fileTransfer()).defaultPrevented).toBe(false)
+  })
+
   it('cancels a file dropped on a sidebar row that unmounted under the drag', () => {
     render(<Page />)
     const row = dragOntoThenRemove('sidebar-row', 'remove sidebar row', fileTransfer())

@@ -1019,7 +1019,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             async def _reload(index: int) -> web.Response | None:
                 if index == len(order):
                     await _persist()
-                    # The respawn below starts on the saved effort: no follow restarts it.
+                    # The respawn starts on the saved model and effort: no follow restarts it.
                     follow_reload(state, name, agent)
                     await _refresh_session_defaults(request, name)
                     for s in slots:

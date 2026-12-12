@@ -2594,6 +2594,15 @@
         "sandboxed_children_desc": "Sie kann Programme starten, etwa einen Build, die in der Sandbox mit Ressourcenlimits weiterlaufen. Sie liest deren Ausgabe und kann sie stoppen, und sie enden, wenn die App ausgeschaltet oder entfernt wird.",
         "github_cli_heading": "GitHub-Befehle, die diese App mit deiner gh-Anmeldung ausführt",
         "github_cli_note": "{{productName}} führt für die App nur diese gh-Befehle mit deiner gh-Anmeldung aus und hält jeden Lauf im Audit-Log fest. Die App bekommt ihre Ausgabe ohne Zugangsdaten, nie dein Token.",
+        "crew_api_heading": "Crew-API-Zugriff, den diese App in eigenem Namen erhält",
+        "crew_api_note": "Wenn du die App einschaltest, gibt {{productName}} ihr eine eigene Crew-API-Berechtigung mit diesen Bereichen. Die App ruft damit dein {{productName}} auf und erreicht nur, was sie selbst gestartet hat, und die Bots, die du auf ihrer Seite ankreuzt. Schalte die App aus, um die Berechtigung zu pausieren, oder deinstalliere sie, um sie zu widerrufen.",
+        "crew_api_scope_responses_write": "Eigene Chats starten, ändern, abbrechen und löschen und darin Dateien hochladen und löschen",
+        "crew_api_scope_conversations_read": "Die eigenen Chats, ihre Antworten und die Tool-Freigaben lesen, auf die sie warten",
+        "crew_api_scope_instance_read": "Statusereignisse von {{productName}} empfangen; eine installierte App bekommt noch keine",
+        "crew_api_scope_bots_chat": "Den Bots, die du auf der Seite dieser App ankreuzt, Arbeit geben und ihre Antworten lesen. Ein Bot nutzt seine eigenen Tools, jeder Aufruf wartet auf deine Antwort, und er liest sein Gedächtnis, ohne es zu ändern",
+        "crew_api_scope_bots_read": "Die Bots sehen, die du ankreuzt, samt Zielen und Berichten",
+        "crew_api_scope_artifacts_read": "Die eigenen Artefakte, ihre Versionen und die Kommentare dazu lesen",
+        "crew_api_scope_artifacts_write": "Eigene Artefakte erstellen, ändern und löschen und sie kommentieren",
         "aws_cli_heading": "Diese App kann außerdem AWS-Befehle mit deinen AWS-Profilen ausführen",
         "aws_cli_desc": "{{productName}} führt für die App eine feste Auswahl an S3-, Cost Explorer-, STS- und Tagging-Befehlen aus und gibt nur den Profilnamen weiter. Keiner dieser Befehle gibt deine AWS-Schlüssel aus. Ein kostenpflichtiger Befehl, etwa für S3-Speicher oder Cost Explorer, läuft erst, wenn du diesen Dienst für das AWS-Konto bestätigt hast.",
         "workflows_heading": "Workflows, die diese App in eigenem Namen ausführt",
@@ -4897,7 +4906,8 @@
         "auto_approve_dropped_minutes_body": "Die automatische Genehmigung (YOLO) ist AUS: Die Freigabe von {{source}} hatte noch {{minutes}} Min. übrig, als {{productName}} neu gestartet wurde. Freigaben liegen nur im Arbeitsspeicher, daher beendet ein Neustart sie. Schalte sie wieder ein, wenn du sie weiterhin möchtest.",
         "auto_approve_expired_unattended_title": "Automatische Genehmigung lief während eines unbeaufsichtigten Laufs ab",
         "auto_approve_expired_unattended_body": "Schalte die automatische Genehmigung wieder ein, um fortzufahren: {{loops}} Monitor-Schleife(n) laufen noch, und jeder Durchlauf, der darauf angewiesen war, wartet jetzt auf eine Tool-Freigabe. Sitzungen mit eigener Vertrauensfreigabe sind nicht betroffen. Für Läufe über Nacht setze agent.yolo_duration in den Einstellungen auf until_shutdown.",
-        "auto_approve_expired_unattended_policy_body": "Wende dich an deinen Administrator, wenn du das nicht erwartet hast: Eine Richtlinie der Organisation hält die automatische Genehmigung ausgeschaltet. {{loops}} Monitor-Schleife(n) laufen noch, und jeder Durchlauf, der darauf angewiesen war, wartet jetzt auf eine Tool-Freigabe. Sitzungen mit eigener Vertrauensfreigabe sind nicht betroffen."
+        "auto_approve_expired_unattended_policy_body": "Wende dich an deinen Administrator, wenn du das nicht erwartet hast: Eine Richtlinie der Organisation hält die automatische Genehmigung ausgeschaltet. {{loops}} Monitor-Schleife(n) laufen noch, und jeder Durchlauf, der darauf angewiesen war, wartet jetzt auf eine Tool-Freigabe. Sitzungen mit eigener Vertrauensfreigabe sind nicht betroffen.",
+        "resource_wake_budget_paused_title": "Ein Ressourcenabo ist pausiert"
       },
       "notificationBanner": {
         "dismiss_notification": "Benachrichtigung schließen",
@@ -8568,7 +8578,8 @@
     "frameLinkBridge": {
       "openHost": "{{host}} öffnen",
       "openChat": "Chat öffnen",
-      "openPage": "Seite öffnen"
+      "openPage": "Seite öffnen",
+      "openNamedPage": "{{page}} öffnen"
     },
     "useArtifactFolders": {
       "move_refused": "Das Artefakt konnte nicht verschoben werden."
@@ -8897,6 +8908,7 @@
       "grants_reconsent_browser_sites": "Besuchte Websites: Der eigene Agent der App kann diese Seiten in deinem Browser, mit deiner Anmeldung, öffnen, lesen, darauf tippen und klicken, ohne jedes Mal zu fragen.",
       "grants_reconsent_kiro_operations": "Kiro-Operationen: Die App kann sie in deinem Namen mit deiner Kiro-Anmeldung aufrufen. Sie bekommt die Antworten, nie die Anmeldung.",
       "grants_reconsent_github_cli": "gh-Befehle: Die App kann sie mit deiner gh-Anmeldung ausführen lassen. Sie bekommt die Ausgabe, nie dein Token.",
+      "grants_reconsent_crew_api": "Crew-API-Bereiche: Die eigene Berechtigung der App darf sie nutzen. Sie erreicht nur, was die App selbst gestartet hat, und die Bots, die du auf ihrer Seite ankreuzt.",
       "grants_reconsent_aws_cli": "AWS-Befehle: Die App kann sie mit deinen AWS-Profilen ausführen lassen. Ein Befehl, der Geld kostet, läuft erst, wenn du diesen Dienst für das Konto bestätigst.",
       "grants_reconsent_workflows": "Workflows: Die App kann diese mitgelieferten Workflows in eigenem Namen starten, nach deinen Freigaberegeln für sie.",
       "grants_reconsent_host_data": "Deine AWS-Profile und Artefakte: {{productName}} erledigt dies für die App.",
@@ -8972,6 +8984,7 @@
       "browser_sites_add_back_title": "Diese Website wieder hinzufügen?",
       "browser_sites_restore_risk": "Danach kann der eigene Agent der App diese Seiten in deinem Browser, mit deiner Anmeldung, öffnen, lesen, darauf tippen und klicken, ohne jedes Mal zu fragen. Erlaube nur eine Website, der du vertraust.",
       "bots_scope_tools": "Ermöglicht einem Bot, den du für diese App anhakst, ihre Tools in seinem eigenen Chat zu nutzen. Andere Bots bleiben unverändert.",
+      "bots_scope_crew_api": "Über die Crew API kann sie die Bots nutzen, die du hier ankreuzt: ihnen Arbeit geben und ihre Antworten lesen oder ihren Status, ihre Ziele und Berichte sehen, wie ihre Bereiche es erlauben.",
       "bots_scope_tools_preview_off": "Bevor du <preview>App-Tools in Bot-Chats</preview> in den Funktionsvorschauen einschaltest, erhalten die markierten Bots keine Tools dieser App.",
       "auto_update_title": "Updates",
       "auto_update_label": "Automatisch aktualisieren",
@@ -13205,6 +13218,8 @@
         "crew_client_desc": "Fügt unter Einstellungen > Remote-Crew bei „Crew hinzufügen“ von Kiro verwaltete entfernte Rechner hinzu. Solange du deren Firmenanmeldung nutzt, kannst du auf diesem Computer nicht mit dem Agenten chatten.",
         "app_browser_sdk": "App-Browserzugriff",
         "app_browser_sdk_desc": "Du stimmst jedem Teil auf der Seite der App zu: Zeigen, Lesen oder Klicken und Tippen in den Browser-Tabs ihrer eigenen Chats. Solange dies aus ist, bekommt keine App Browserzugriff, auch keine, der du zugestimmt hast.",
+        "installed_app_crew_api": "Installierte Apps mit deinen Bots chatten lassen",
+        "installed_app_crew_api_desc": "Apps können nur die Bots nutzen, die du auf der Seite der jeweiligen App ankreuzt. Schalte diesen Schalter aus, um den Zugriff aller Apps auf einmal zu stoppen.",
         "widgets": "Handy-Widgets",
         "widgets_desc": "Bots können mit ihrem Dashboard Startbildschirm-Widgets speichern. Die Kiro Mobile App kann sie noch nicht anzeigen.",
         "crew_oauth": "MCP-Anmeldung durch {{productName}}",

@@ -288,6 +288,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.also-send-the-conversation-and-tool-call-inputs-so-jev-can-score-compaction': ['jev compaction scoring', 'score compaction', 'decision model compaction'],
   'developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls': ['jev risky calls', 'flag risky tool calls', 'tool call risk'],
   'developer.app-browser-access': ['apps use the browser', 'app browser tabs', 'let apps read the browser'],
+  'developer.let-installed-apps-chat-with-your-bots': ['installed app crew api', 'apps call the crew api', 'app grant', 'app crew api token', 'apps use v1 api'],
   'developer.app-tools-in-bot-chats': ['app tools for bots', 'apps in bot chats', 'bot app tools'],
   'developer.artifact-deploy': ['deploy an artifact', 'publish artifact', 'host artifact on aws', 'share artifact publicly'],
   'developer.automatic-cards-for-all-sessions': ['session cards', 'all dashboards', 'auto cards', 'next steps cards'],

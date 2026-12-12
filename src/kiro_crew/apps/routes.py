@@ -443,6 +443,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _next_app_state_seq,
         _notify_builtin_service,
         _revoke_agent_tools,
+        _stop_crew_api_turns,
         _sync_builtin_config,
     )
     from kiro_crew.apps.routes_install import (  # noqa: F401

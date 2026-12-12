@@ -484,6 +484,13 @@ async def handle_registry_install(request: web.Request) -> web.Response:
             )
             return web.json_response(result, status=400)
 
+        try:
+            from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_of_ended_grants
+
+            await stop_turns_of_ended_grants(request)
+        except Exception as exc:  # noqa: BLE001 - the install is already committed
+            logger.warning("could not stop ended Crew API turns (%s)", type(exc).__name__)
+
         may_run = await _app_may_run_after_install(result["name"])
         if not may_run:
             # The install transaction owns the live state, and the live enabled
@@ -669,6 +676,15 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
                     name, log_lines=streaming_log, agent_tools_consent=agent_tools_consent(body)
                 )
             if r.get("ok") and not r.get("needsClientInstall"):
+                try:
+                    from kiro_crew.dashboard.crew_api_response_cancel import (
+                        stop_turns_of_ended_grants,
+                    )
+
+                    await stop_turns_of_ended_grants(request)
+                except Exception as exc:  # noqa: BLE001 - the install is already committed
+                    logger.warning("could not stop ended Crew API turns (%s)", type(exc).__name__)
+
                 may_run = await _app_may_run_after_install(r["name"])
                 if not may_run:
                     # Match the non-stream and update routes: live enabled state,

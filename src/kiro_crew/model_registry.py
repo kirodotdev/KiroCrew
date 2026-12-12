@@ -916,7 +916,25 @@ def resolve_wire_model_id(model_id: str, provider: str) -> str:
         matches = _family_alias_matches(model_id, provider, adv)
     if not matches:
         return model_id
-    return preferred_advertised_spelling(matches)
+    return preferred_advertised_spelling(_with_1m_spellings(model_id, matches, adv))
+
+
+def _with_1m_spellings(model_id: str, matches: Sequence[str], adv: Sequence[str]) -> list[str]:
+    """*matches* plus each one's advertised ``[1m]`` spelling, for a 1M pin.
+
+    A bare family alias (``sonnet``) and its ``sonnet[1m]`` share no normalized
+    key with a dotted 1M pin, so only the bare one matches; offering the 1M one
+    lets :func:`preferred_advertised_spelling` pick it, the id the seed keeps.
+    A key-compare match already holds its ``[1m]`` sibling (the key folds the
+    window marker), so only the family-alias fallback gains an id here. A 1M
+    pin carries the window marker or has a 1M served window
+    (:func:`_registry_window`, so a 200K substitution alias stays 200K).
+    """
+    if not (_is_1m_id(model_id) or (_registry_window(model_id) or 0) >= 1_000_000):
+        return list(matches)
+    by_lower = {a.lower(): a for a in adv}
+    extra = [by_lower[f"{m.lower()}[1m]"] for m in matches if f"{m.lower()}[1m]" in by_lower]
+    return [*matches, *extra]
 
 
 def _family_alias_matches(model_id: str, provider: str, adv: Sequence[str]) -> list[str]:

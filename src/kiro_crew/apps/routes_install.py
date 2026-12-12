@@ -126,6 +126,10 @@ async def _update_app(request: web.Request) -> web.Response:
         reach_sessions=_reach_open_chats,
     )
     if status < 400:
+        # A committed update can revoke its grant by dropping its last scope.
+        from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
+
+        await stop_ended_grant_turns_after(request.app.get("state"), "app update", request)
         _announce_app_ui_changed(request, request.match_info["name"])
         return web.json_response(payload)
     # Every refusal carries a machine-readable ``code``; a manager error with
@@ -706,6 +710,12 @@ async def handle_register_external(request: web.Request) -> web.Response:
             ),
         )
         if result.ok:
+            # The manager has committed the manifest and narrowed its grant.
+            from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
+
+            await stop_ended_grant_turns_after(
+                request.app.get("state"), "external registration", request
+            )
             # The manifest just written can declare config_keys; republish the
             # snapshot config validation reads, as install and update do. A
             # directory scan, so it runs in the same executor.

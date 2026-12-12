@@ -29,8 +29,11 @@ Bot dispatches and every other chat keep their own picks. A live session started
 on the old value is not touched mid-turn: the clear queues the reset a model pick
 queues, which the chat's next turn runs when the session is idle. A change of the
 Bot's effort queues it for a chat with no level of its own too, since that chat's
-live session runs the Bot's old level, unless the same save's harness reload has
-respawned the chat on the new level (:func:`follow_reload`).
+live session runs the Bot's old level. A change of the Bot's model to Auto queues
+it whether or not the chat holds a model of its own, whatever the Default Model is:
+with the Default Model on Auto as well, the turn has no model to compare the live
+session's start with. Neither is queued when the same save's harness reload has
+respawned the chat on the saved values (:func:`follow_reload`).
 """
 
 from __future__ import annotations
@@ -74,13 +77,15 @@ def follow_mark() -> int:
 
 
 def follow_reload(state: Any, name: str, agent: Any) -> None:
-    """Record a harness reload of Bot *name*'s chat as the follow of its effort.
+    """Record a harness reload of Bot *name*'s chat as the follow of both fields.
 
-    The reload clears the chat's own level and respawns it on the saved one, so
-    the save's follow and the watcher's find the effort already followed and do
+    The reload clears the chat's own model and level and respawns it on the saved
+    ones, so the save's follow and the watcher's find them already followed and do
     not restart the chat again. Synchronous, so it records before either claims.
     """
-    _followed(state)[(name, "reasoning_effort")] = (agent.reasoning_effort or "", next(_SEQ))
+    seq = next(_SEQ)
+    for field in FIELDS:
+        _followed(state)[(name, field)] = (getattr(agent, field) or "", seq)
 
 
 async def _clear_open(state: DashboardState, slot: _ChatSlot, fields: set[str], agent: Any) -> None:
@@ -120,6 +125,10 @@ async def _clear_open(state: DashboardState, slot: _ChatSlot, fields: set[str], 
             slot._model_pick_gen += 1
             slot._deferred_model_switch_key = ""
             cleared = True
+        if "model" in fields and not normalize_agent_model(agent.model):
+            # With the Default Model on Auto too, the next turn has no inherited
+            # model to compare the live session's start with.
+            restart = True
         if "reasoning_effort" in fields:
             # With no level of its own (a queued pick has not landed) the live
             # session runs the Bot's old one: the rebuilt factory reaches new
