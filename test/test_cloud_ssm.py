@@ -848,6 +848,10 @@ class TestSessionManagerPluginProbe:
         from kiro_crew import github_runner
         from kiro_crew.deploy import engine
 
+        # The check walks down from the root: a folder above tmp_path that another
+        # account owns is refused before the world-writable one is reached.
+        if any(p.stat().st_uid not in (0, os.geteuid()) for p in tmp_path.resolve().parents):
+            pytest.skip("needs every folder above tmp_path owned by root or this account")
         _prefix, binary = self._aws_package_install(monkeypatch, tmp_path)
         link_dir = tmp_path / "usr-local-bin"
         link_dir.mkdir()
