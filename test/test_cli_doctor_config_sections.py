@@ -1050,6 +1050,45 @@ class TestNameGrantPlatformScopeRow:
         # Not the profile remedy -- there is no profile in this state.
         assert "rename the profile" not in out
 
+    @staticmethod
+    def _only_exported_function(monkeypatch, key: str) -> str:
+        from kiro_crew import name_grant
+
+        monkeypatch.setattr(name_grant.platform_compat, "IS_WINDOWS", False)
+        monkeypatch.setattr(name_grant, "_path_is_ambiguous", lambda: False)
+        for name in list(os.environ):
+            if name.startswith("BASH_FUNC_") or name in name_grant._ENV_PRELOAD_VARS:
+                monkeypatch.delenv(name)
+        monkeypatch.setenv(key, "() {  echo planted\n}")
+        return name_grant.environment_refusal().detail
+
+    # Windows folds environment keys to upper case, and bash exports functions on POSIX.
+    @pytest.mark.skipif(os.name == "nt", reason="exported shell functions are a POSIX state")
+    def test_the_stock_which_export_is_named_with_its_source(self, monkeypatch, capsys):
+        # Rocky Linux 9 and Amazon Linux 2023 export `which` from /etc/profile.d/which2.sh
+        # into every login shell. The check still refuses it and its detail still names
+        # only the family; the row names the function and where it comes from.
+        detail = self._only_exported_function(monkeypatch, "BASH_FUNC_which%%")
+        assert detail.startswith("BASH_FUNC_* is set")
+        cli_doctor._doctor_name_grant_platform_scope()
+        out = capsys.readouterr().out
+        prose = " ".join(out.split())
+        assert "Exported shell functions: which." in prose
+        assert "/etc/profile.d/which2.sh" in prose
+        assert any("`unset -f which`" in line for line in out.splitlines())
+        assert "hook auto-approve:  ✅" not in out
+
+    @pytest.mark.skipif(os.name == "nt", reason="exported shell functions are a POSIX state")
+    def test_an_exported_function_name_that_is_not_an_identifier_is_not_printed(
+        self, monkeypatch, capsys
+    ):
+        self._only_exported_function(monkeypatch, "BASH_FUNC_ls\x1b]0;title\x07%%")
+        cli_doctor._doctor_name_grant_platform_scope()
+        out = capsys.readouterr().out
+        assert "\x1b" not in out
+        assert "Exported shell functions" not in out
+        assert "clear the environment state named above" in " ".join(out.split())
+
     def test_a_relative_search_path_entry_is_reported_rather_than_claimed_satisfiable(
         self, monkeypatch, capsys
     ):
