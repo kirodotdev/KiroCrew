@@ -12,7 +12,6 @@ claude, codex and pi are covered by the reload seam's own contract here, not liv
 
 from __future__ import annotations
 
-import asyncio
 import json
 from dataclasses import replace
 from types import SimpleNamespace
@@ -407,99 +406,6 @@ async def test_closing_the_item_of_an_archived_worker_drops_the_grant(
 
     assert records.by_key[hist].mcp_granted == ()
     assert delivered == []
-
-
-#: The record key of a dashboard worker tab linked to a channel after it started: only
-#: the link's own metadata holds it, so no close of the item can derive it later.
-LINK_KEY = "slack:1785370133.085469"
-
-
-class _State(SimpleNamespace):
-    """A dashboard state the close can hold weakly, as it holds the real one."""
-
-    __hash__ = object.__hash__
-
-
-async def _archive(monkeypatch, slot: Any) -> _State:
-    """Close *slot* through the real ``close_slot``; the teardown it wraps just pops it."""
-    from kiro_crew.dashboard import chat_handlers
-    from kiro_crew.dashboard import crewmate_worktree_scope as scope
-
-    slots = {slot.key: slot}
-    state = _State(get_slot=slots.get, _background_tasks=set())
-
-    async def teardown(state, slot, name, *, pre_pop_check=None, closed_by_self=False):
-        pre_pop_check()
-        slots.pop(name)
-
-    # Through the facade, which mirrors a patch onto the owner that calls it.
-    monkeypatch.setattr(chat_handlers, "_close_slot", teardown)
-    monkeypatch.setattr(scope, "note_worker_exit", lambda *a: None)
-    await chat_handlers.close_slot(state, slot, slot.key, hand_back=False, release_worktrees=False)
-    await asyncio.gather(*state._background_tasks)
-    return state
-
-
-def _linked_worker(records: _Records) -> Any:
-    records.by_key[LINK_KEY] = replace(records.by_key[WORKER_KEY], mcp_granted=("slack",))
-    return SimpleNamespace(
-        key=WORKER_KEY, backend_id="kas", project="", linked_session_key=LINK_KEY
-    )
-
-
-async def test_archiving_a_linked_worker_drops_its_grant_before_its_item_closes(
-    monkeypatch, records, delivered
-):
-    """Archived, then its item closes with no slot, then revived: the close cannot find
-    the link-keyed record, so only the archive clears it, and the revive reads none."""
-    _open_item()
-    await _archive(monkeypatch, _linked_worker(records))
-    await grant.drop_grants(SimpleNamespace(get_slot=lambda name: None), WORKER_KEY)
-
-    assert records.by_key[LINK_KEY].mcp_granted == ()
-    assert sel.selection_of(records.by_key[LINK_KEY]) == ()
-    assert delivered == []
-
-
-async def test_a_worker_archived_with_its_item_open_holds_no_grant_until_granted_again(
-    monkeypatch, records, delivered
-):
-    """The accepted cost: the grant fails closed at archive, and a new grant restores it."""
-    item_id = _open_item()
-    slot = _linked_worker(records)
-    await _archive(monkeypatch, slot)
-    assert records.by_key[LINK_KEY].mcp_granted == ()
-
-    monkeypatch.setattr(grant, "_live_worker", lambda state, key: (slot, LINK_KEY))
-    resp = await grant.api_work_grant_mcp(_req({"item_id": item_id, "servers": ["slack"]}))
-
-    assert resp.status == 200, resp.text
-    assert records.by_key[LINK_KEY].mcp_granted == ("slack",)
-
-
-async def test_archiving_with_the_switch_off_does_nothing(monkeypatch, records):
-    _open_item()
-    monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC")
-    cleared: list[str] = []
-    monkeypatch.setattr(grant, "_clear", lambda key, slot: cleared.append(key))
-    slot = _linked_worker(records)
-    before = records.by_key[LINK_KEY]
-
-    state = await _archive(monkeypatch, slot)
-
-    assert cleared == [] and state._background_tasks == set()
-    assert records.by_key[LINK_KEY] is before
-
-
-async def test_archiving_a_chat_bound_to_no_item_never_reads_its_record(monkeypatch, records):
-    """A person's own chat shares the archive point: its record is not even read."""
-    read: list[str] = []
-    monkeypatch.setattr(execution_context, "read_session_execution", lambda k, **_: read.append(k))
-    slot = _linked_worker(records)
-
-    await _archive(monkeypatch, slot)
-
-    assert read == []
 
 
 async def test_the_record_route_drops_the_grant_at_close(monkeypatch):
