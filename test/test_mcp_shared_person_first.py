@@ -17,7 +17,7 @@ from mcp_shared_helpers import (  # noqa: F401 -- the autouse fixture registers 
     _slow_then_echo,
     _tools_call,
 )
-from test_mcp_shared_stdio_loop import _ReadSpy
+from test_mcp_shared_stdio_loop import _PING, _answered, _ReadSpy
 
 from kiro_crew.mcp_caller import CallerContext, build_caller_meta
 
@@ -28,6 +28,11 @@ def _call(req_id: int, key: str, origin: str = "") -> dict:
         CallerContext(session_key=key, from_gateway=True, origin=origin)
     )
     return msg
+
+
+def _tool_responses(harness) -> list:
+    """The tool calls' answers: the ping that paces the handoff is answered too."""
+    return [r for r in harness.responses if r[0] != _PING["id"]]
 
 
 def test_the_origin_rides_the_caller_block_and_only_person_is_read() -> None:
@@ -52,10 +57,15 @@ def test_a_person_call_is_answered_before_queued_worker_calls(monkeypatch, reque
         harness.send(_call(304, "dashboard:person", origin="person"))
         harness.send(_call(305, "dashboard:worker-3"))
         spy.wait_read("the last call", lambda v: isinstance(v, dict) and v.get("id") == 305)
+        # Read is not taken: on Windows the stdin pump reads ahead of the loop. The loop
+        # takes one frame at a time, so the answer to a ping sent behind 305 shows all
+        # four calls were queued while the slow call ran.
+        harness.send(_PING)
+        assert harness.wait_for(_answered(harness, _PING["id"]))
         release.set()
-        assert harness.wait_for(lambda: len(harness.responses) >= 5)
+        assert harness.wait_for(lambda: len(_tool_responses(harness)) >= 5)
         order = [301, 304, 302, 303, 305] if fabric else [301, 302, 303, 304, 305]
-        assert [r[0] for r in harness.responses] == order
+        assert [r[0] for r in _tool_responses(harness)] == order
     finally:
         release.set()
         harness.close()
@@ -95,10 +105,15 @@ def test_a_conductor_call_goes_after_a_person_and_before_workers(
         harness.send(_call(404, "dashboard:person", origin="person"))
         harness.send(_call(405, "dashboard:worker-2"))
         spy.wait_read("the last call", lambda v: isinstance(v, dict) and v.get("id") == 405)
+        # Read is not taken: on Windows the stdin pump reads ahead of the loop. The loop
+        # takes one frame at a time, so the answer to a ping sent behind 405 shows all
+        # four calls were queued while the slow call ran.
+        harness.send(_PING)
+        assert harness.wait_for(_answered(harness, _PING["id"]))
         release.set()
-        assert harness.wait_for(lambda: len(harness.responses) >= 5)
+        assert harness.wait_for(lambda: len(_tool_responses(harness)) >= 5)
         order = [401, 404, 403, 402, 405] if fabric else [401, 402, 403, 404, 405]
-        assert [r[0] for r in harness.responses] == order
+        assert [r[0] for r in _tool_responses(harness)] == order
     finally:
         release.set()
         harness.close()
