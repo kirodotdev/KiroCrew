@@ -2999,20 +2999,16 @@ hints a desktop launch needs:
   name that session names replaces the gateway's own, each value checked
   first; the session never supplies a bus address.
 
-The two user-bus locators, `XDG_RUNTIME_DIR` (from the allowlist) and
-`DBUS_SESSION_BUS_ADDRESS` (from the desktop hints), **reach the child** on this
-path. The sandbox's restore-then-drop of those two variables applies to spawns
-that go through `sandbox.sandboxed_spawn_argv`; `openCommand` does not. Keeping
-them is the stated policy: the standard tier
-does not keep an app's children off the user session bus. The launcher reaches
-it, and so do the app's backend and its lifecycle and install commands, which is
-the same documented residual the agent's own shell has (see
-[security.md § Sandbox Modes](../system-specs/modules/security.md#sandbox-modes)).
-Withholding the two variables would not change what the child can reach, since
-the bus socket itself stays visible to it. `XDG_RUNTIME_DIR` stays in any case:
-it is where the Wayland socket lives. `DBUS_SESSION_BUS_ADDRESS` is copied only
-when the gateway's own environment has one, so do not build a launcher that
-assumes it is set.
+The two user-bus locators: `XDG_RUNTIME_DIR` (from the allowlist) reaches the
+child, since it is where the Wayland socket lives. The session bus does not. On Linux every sandboxed command,
+on every tier, has the user service manager's directory and the session and
+accessibility bus sockets hidden, and the sandbox sets `DBUS_SESSION_BUS_ADDRESS`
+to `disabled:` whatever the launcher was handed (see
+[security.md § OS-Level Sandbox](../system-specs/modules/security.md#os-level-sandbox-sandboxpy)).
+The same holds for the app's backend and its lifecycle and install commands. A
+GTK or Qt app still starts; it logs that it could not reach the session or
+accessibility bus, and loses what it needed the bus for (portals, a keyring,
+accessibility).
 
 Anything not listed above — the gateway's own model credentials, API keys you
 exported in the gateway's shell, `EDITOR`, `BROWSER`, custom `MYAPP_*`

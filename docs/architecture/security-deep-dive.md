@@ -785,6 +785,16 @@ obvious fix, refusing every turn whose initiator is not the owner, needs the
 initiator on every turn path, which unattributed single-user turns do not carry
 yet; it is an open decision, not an oversight.
 
+**Session-bus masks hold the endpoints present at start (Linux).** Sandboxed
+commands cannot reach the user service manager or the session and accessibility
+buses, because their sockets are masked when the sandbox starts. A host process
+that removes the session bus socket and binds a new one at the same name makes
+the new one reachable to a sandbox started earlier (the manager's own socket sits
+in a directory masked whole, which that does not undo), and a session bus on an
+abstract socket has no name to mask. Scoping the sandbox's abstract sockets and
+signals with Landlock (kernel 6.12+) would close both; the macOS backend is not
+covered by this control.
+
 **No audit dashboard.** SEL events are queryable over the API
 (`/api/sel/events`, `/api/sel/verify`) but there is no UI to browse, filter or
 alert on them, so tamper detection and anomaly spotting are manual.

@@ -294,5 +294,8 @@
  * Level 92 adds the backend SDK's `check_mcp_tool_arguments`, the gateway's own check of
  * an MCP tool call's arguments, and `record_tool_invocation` on the audit writer, the tool
  * row for a call to the app's own MCP server; a page gains nothing at that level.
+ * Level 93 adds `keep_session_services=True` on the backend SDK's `sandboxed_argv` and
+ * `sandboxed_argv_async`, for a call that starts, stops or reads pods as user units; a
+ * page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 92
+export const APP_SDK_LEVEL = 93

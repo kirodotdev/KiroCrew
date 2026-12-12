@@ -12,8 +12,14 @@ from __future__ import annotations
 import asyncio
 from typing import Callable
 
-from kiro_crew.apps.builtins.dev_fleet import fleet_state, live, repository, runtime
-from kiro_crew.apps.builtins.dev_fleet.worktree_ops_pods import _reclaim_pod_locked, _wt_lock
+from kiro_crew.apps.builtins.dev_fleet import (
+    fleet_state,
+    live,
+    repository,
+    runtime,
+    service_manager,
+)
+from kiro_crew.apps.builtins.dev_fleet.worktree_ops_pods import _wt_lock
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.loop_lock import LoopBoundLock
 
@@ -612,7 +618,7 @@ async def _worktree_remove_locked(
             # As a defense-in-depth measure, we also probe the unit file directly.
             loop = asyncio.get_running_loop()
             try:
-                await loop.run_in_executor(subprocess_executor(), runtime.rt.require_backend)
+                await loop.run_in_executor(subprocess_executor(), service_manager.require_backend)
             except runtime.rt.PodBackendAbsent:
                 # Defense-in-depth: attempt a direct unit-state query. If this
                 # somehow succeeds (bus re-appeared between require_backend and
@@ -620,7 +626,7 @@ async def _worktree_remove_locked(
                 try:
                     loop = asyncio.get_running_loop()
                     unit_state = await loop.run_in_executor(
-                        subprocess_executor(), runtime.rt.unit_state, cfg, name
+                        subprocess_executor(), service_manager.unit_state, cfg, name
                     )
                     if unit_state[0] == "active":
                         return {
@@ -657,11 +663,11 @@ async def _worktree_remove_locked(
                 try:
                     loop = asyncio.get_running_loop()
                     active = await loop.run_in_executor(
-                        subprocess_executor(), runtime.rt.active_names, cfg
+                        subprocess_executor(), service_manager.active_names, cfg
                     )
                     if name in active:
                         outcome, detail = await loop.run_in_executor(
-                            subprocess_executor(), _reclaim_pod_locked, cfg, name, path
+                            subprocess_executor(), service_manager.reclaim, cfg, name, path
                         )
                         if outcome == "foreign":
                             return {"ok": False, "error": f"refusing pod shutdown: {detail}"}
@@ -682,7 +688,7 @@ async def _worktree_remove_locked(
                         # real shutdown, and ``stopped_pod`` already reports this one.
                         try:
                             active2 = await loop.run_in_executor(
-                                subprocess_executor(), runtime.rt.active_names, cfg
+                                subprocess_executor(), service_manager.active_names, cfg
                             )
                             if name in active2:
                                 return {"ok": False, "error": "pod still active after shutdown"}
@@ -731,7 +737,7 @@ async def _worktree_remove_locked(
                                 subprocess_executor(), lambda: list(cfg.pod_root.iterdir())
                             )
                             orphans = await loop.run_in_executor(
-                                subprocess_executor(), runtime.rt.orphan_homes, cfg
+                                subprocess_executor(), service_manager.orphan_homes, cfg
                             )
                         except Exception as exc:  # noqa: BLE001
                             runtime.logger.warning(
@@ -744,7 +750,7 @@ async def _worktree_remove_locked(
                             orphans = []
                         if name in orphans:
                             outcome, detail = await loop.run_in_executor(
-                                subprocess_executor(), _reclaim_pod_locked, cfg, name, path
+                                subprocess_executor(), service_manager.reclaim, cfg, name, path
                             )
                             if outcome == "reclaimed":
                                 reclaimed_pod_home = True
@@ -813,7 +819,9 @@ async def _worktree_remove_locked(
             if runtime._POD_AVAILABLE and cfg:
                 loop = asyncio.get_running_loop()
                 try:
-                    await loop.run_in_executor(subprocess_executor(), runtime.rt.require_backend)
+                    await loop.run_in_executor(
+                        subprocess_executor(), service_manager.require_backend
+                    )
                 except runtime.rt.PodBackendAbsent:
                     pass  # backend provably absent — no pods can exist
                 except runtime.rt.PodError as exc:
@@ -827,7 +835,7 @@ async def _worktree_remove_locked(
                 else:
                     try:
                         active3 = await loop.run_in_executor(
-                            subprocess_executor(), runtime.rt.active_names, cfg
+                            subprocess_executor(), service_manager.active_names, cfg
                         )
                         if name in active3:
                             return {

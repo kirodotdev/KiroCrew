@@ -354,7 +354,11 @@ POST /api/apps/code-review-sage/runs/{run_id}/post
 POST /api/apps/dev-fleet/create-release-worktree
 POST /api/apps/dev-fleet/live-target/removal-lease
 POST /api/apps/dev-fleet/make-live
+POST /api/apps/dev-fleet/pod-down
+POST /api/apps/dev-fleet/pod-relay
+POST /api/apps/dev-fleet/pod-restart
 POST /api/apps/dev-fleet/pod-token
+POST /api/apps/dev-fleet/pod-up
 POST /api/apps/dev-fleet/pod/down
 POST /api/apps/dev-fleet/pod/restart
 POST /api/apps/dev-fleet/pod/up

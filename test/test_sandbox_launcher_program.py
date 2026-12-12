@@ -90,7 +90,12 @@ def payload(**overrides: Any) -> dict[str, Any]:
         "stand_in_roots": [],
     }
     # Emitted only when the operator configured the read-only layer.
-    optional = {"operator_readonly_dirs", "operator_writable_dirs"}
+    optional = {
+        "operator_readonly_dirs",
+        "operator_writable_dirs",
+        "bus_sockets",
+        "keep_session_bus",
+    }
     unknown = set(overrides) - set(base) - optional
     assert not unknown, f"not a payload key: {sorted(unknown)}"
     base.update(overrides)

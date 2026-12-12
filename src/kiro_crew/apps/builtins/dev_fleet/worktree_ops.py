@@ -822,6 +822,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _reclaim_pod_locked,
         _same_checkout,
         _token_windows,
+        _wrong_process,
     )
     from kiro_crew.apps.builtins.dev_fleet.worktree_ops_removal import (  # noqa: F401
         _GIT_MUTATION_LOCK,
@@ -851,6 +852,7 @@ if TYPE_CHECKING:  # names it serves from outside the owner family, from their h
         live,
         npm_preflight,
         pod_trust,
+        service_manager,
     )
     from kiro_crew.executors import (  # noqa: F401
         subprocess_executor,
