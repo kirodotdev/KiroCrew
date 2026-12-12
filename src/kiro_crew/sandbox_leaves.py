@@ -416,6 +416,13 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # so it is in ``_CREW_PRECREATE_HIDDEN_DIR_LEAVES`` too, and in
     # ``_CREW_NO_ALIAS_LEAVES``.
     "kept-grants",
+    # A Bot's open decision cards (``dashboard/decision_cards.py``), hidden at the
+    # operator's request. Only the gateway writes and reads it; a Bot reaches its cards
+    # through its tools and the ``/api/agent-decision`` routes, so the raw file has no
+    # in-sandbox reader. Whole directory (``atomic_write`` temp sibling). Created on the
+    # first card, so it is in ``_CREW_PRECREATE_HIDDEN_DIR_LEAVES`` too, and in
+    # ``_CREW_NO_ALIAS_LEAVES``.
+    "decision-cards",
     # Crewmate teams (``crew_teams.py``): which crewmates are on which team. The
     # same shape as ``crew-panels`` and for the same reason it is not under
     # ``trust/``: a team is the OWNER's grouping, so the crewmates it groups must

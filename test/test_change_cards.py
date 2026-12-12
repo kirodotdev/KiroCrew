@@ -906,15 +906,15 @@ def test_an_unreadable_store_file_is_retried_not_overwritten(tmp_path, monkeypat
     store = CardStore(path, clock=Clock())
     rec = _propose(store)
     asyncio.run(store.flush())
-    real_read = Path.read_text
+    real_open = Path.open
     denied = True
 
-    def read_text(self: Path, *a: Any, **k: Any) -> str:
+    def open_(self: Path, *a: Any, **k: Any) -> Any:
         if denied and self == path:
             raise PermissionError("denied")
-        return real_read(self, *a, **k)
+        return real_open(self, *a, **k)
 
-    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(Path, "open", open_)
     again = CardStore(path, clock=Clock())
     with pytest.raises(CardError, match="cannot be read"):
         asyncio.run(again.warm())

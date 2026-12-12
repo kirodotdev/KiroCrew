@@ -1047,10 +1047,13 @@ def test_the_memory_card_text_never_says_nothing_changes(monkeypatch) -> None:
         assert "nothing changes" not in text.lower()
 
 
-def test_every_member_tool_is_granted_and_schema_checked() -> None:
+def test_every_member_tool_is_granted_and_schema_checked(monkeypatch) -> None:
+    from kiro_crew import edition_locks
     from kiro_crew.agent import _MATE_AUTO_GRANTS, _MATE_SERVER
     from kiro_crew.validation import MCP_MATE_SCHEMAS
 
+    # Every tool the server can list: the decision card tools need their preview on.
+    monkeypatch.setattr(edition_locks, "preview_on", lambda name, cfg=None: True)
     names = {t["name"] for t in mcp_mate._list_tools()}
     assert names == set(MCP_MATE_SCHEMAS)
     assert {g.removeprefix(f"@{_MATE_SERVER}/") for g in _MATE_AUTO_GRANTS} == names

@@ -83,6 +83,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "crew_reply_status",
     "dashboard_stale_fields",
     "dashboard_stale_wake",
+    # Has server behavior: kiro_crew.dashboard.decision_cards.enabled gates the
+    # decision-card routes, the decision_card answer origin, the settle task and
+    # every read and write of decision_cards.json.
+    "decision_cards",
     "explore",
     "folder_conductor",
     # Has server behavior: edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) gates an

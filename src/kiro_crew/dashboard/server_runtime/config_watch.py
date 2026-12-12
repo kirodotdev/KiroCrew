@@ -362,6 +362,13 @@ def _register_config_watch(
 
         await stop_ended_grant_turns(state)
 
+    async def _settle_decision_cards(change: ConfigChange) -> None:
+        # The decision cards preview turned on, from whichever writer: settle a card
+        # left ``sending`` while it was off, as startup does.
+        from kiro_crew.dashboard import decision_cards_gate
+
+        decision_cards_gate.on_preview_change(state, change)
+
     async def _sync_stale_wake(change: ConfigChange) -> None:
         # The `dashboard_stale_wake` preview's one cron job exists only while the
         # preview is on, from whichever writer flipped it (dashboard, CLI, $EDITOR).
@@ -529,6 +536,11 @@ def _register_config_watch(
             "dashboard.feature_previews",
             callback=_sync_stale_wake,
             name="dashboard.stale_wake",
+        ),
+        live.subscribe(
+            "dashboard.feature_previews",
+            callback=_settle_decision_cards,
+            name="dashboard.decision_cards_settle",
         ),
         live.subscribe(
             "dashboard.feature_previews",

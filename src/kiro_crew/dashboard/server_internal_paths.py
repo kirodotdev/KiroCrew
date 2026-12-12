@@ -107,6 +107,11 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # the browser half of /api/ask-question is not swept in by the
         # prefix-matched strict check.
         "/api/agent-ask",
+        # Decision cards: open / withdraw. STRICT for the same reason: the only
+        # caller is a Bot's tool in an MCP subprocess, and the card goes to the
+        # attested X-Session-Key's own thread. Its own prefix, so the browser's
+        # /api/decision-cards reads stay on cookie auth.
+        "/api/agent-decision",
         # Session directives: the provider-neutral leg of the directive
         # protocol. STRICT for the same reasons as its sibling above — the
         # only legitimate caller is a Kiro Crew directive tool in an MCP

@@ -660,12 +660,16 @@ def _warn_unsealed_ceiling(target: str, exc: "OSError | None") -> None:
 #:   ``kirocrew stop``, with the same link hazard: a sandboxed process unlinks it and
 #:   drops a directory of its own, where the user-stop mark a stop writes is lost and
 #:   the grants it should end are kept.
+#: * ``decision-cards`` -- created on demand by the GATEWAY and read by nothing else,
+#:   with the same link hazard: a sandboxed process unlinks it and drops a directory
+#:   of its own, whose cards the gateway would then offer and answer into a Bot's chat.
 #:
 #: So for these, a link is refused: the disposition must attach to the same name the
 #: reader uses, and following a link is exactly the gap that voids it.
 _CREW_NO_ALIAS_LEAVES: frozenset[str] = frozenset(
     {
         "crew-panels",
+        "decision-cards",
         "kept-grants",
         "member-records",
         "panel-dismissals",

@@ -326,6 +326,16 @@ export const PREVIEW_CREW_CLIENT = `${PREVIEW_FLAG_PREFIX}crew-client`
 export const PREVIEW_CREW_REPLY_STATUS = `${PREVIEW_FLAG_PREFIX}crew-reply-status`
 
 /**
+ * Decision cards: a Bot asks the owner a question with one to four answers, and
+ * the answer goes back to that Bot's chat as one message. Has SERVER behavior:
+ * off, the decision-card routes and the `decision_card` answer origin refuse with
+ * `decision_cards_preview_off`, nothing settles, and `decision_cards.json` is
+ * neither read nor written (`kiro_crew/dashboard/decision_cards.py`). Default OFF,
+ * and OFF is `main`.
+ */
+export const PREVIEW_DECISION_CARDS = `${PREVIEW_FLAG_PREFIX}decision-cards`
+
+/**
  * Every live preview-flag key, the ones the gateway keeps. Each one's name (see
  * {@link previewFlagName}) is a writable `dashboard.feature_previews.<name>` path
  * in the gateway config; `test_feature_previews_config.py` pins this list equal
@@ -358,6 +368,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_WIDGETS,
   PREVIEW_CREW_CLIENT,
   PREVIEW_CREW_REPLY_STATUS,
+  PREVIEW_DECISION_CARDS,
 ]
 
 /**

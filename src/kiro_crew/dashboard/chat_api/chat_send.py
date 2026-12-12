@@ -180,7 +180,9 @@ async def api_chat(request: web.Request) -> web.StreamResponse:
     background (``record_crew_steer_later``), and a failed one reaches the composer
     over the socket, so it never shows a recorded steer that was only delivered.
     """
-    resp = await _api_chat_send(request)
+    from kiro_crew.dashboard import decision_cards_gate
+
+    resp = await decision_cards_gate.settle_after(request, _api_chat_send)
     pending = request.get(_CREW_PERSON_STEER)
     # Only an accepted send is a steer; its receipt is always a plain 200.
     if not pending or resp.status != 200:
@@ -236,7 +238,13 @@ async def api_chat(request: web.Request) -> web.StreamResponse:
 async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     """The send itself; :func:`api_chat` adds the Crew Mode worker steer record."""
     # Imported here: this module's bodies run in the chat_handlers namespace.
-    from kiro_crew.dashboard import card_send, channel_prompt, draft_hold, redaction_audience
+    from kiro_crew.dashboard import (
+        card_send,
+        channel_prompt,
+        decision_cards_gate,
+        draft_hold,
+        redaction_audience,
+    )
 
     _timing_t0 = turn_timing.now()
     state: DashboardState = request.app["state"]
@@ -412,11 +420,14 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     # so a refused one leaves no trace, and then reduced to the text and the
     # thread. Whatever else the body carries (agent, theme, steer, meta, files) is
     # dropped: a card is words from a page, nothing more.
-    card_origin = card_send.claims_card_origin(body)
+    # A decision card's answer is one too, and its text is the card's (decision_cards).
+    card_origin, card_tag, gated = await decision_cards_gate.card_gate(
+        request, state, existing, body, message
+    )
+    if isinstance(gated, web.Response):
+        return gated
+    message = gated
     if card_origin:
-        card_refusal = await card_send.card_send_refusal(request, state, existing, message)
-        if card_refusal is not None:
-            return card_refusal
         body = {"message": message, "slot": slot_name, "origin": card_send.CARD_ORIGIN}
         agent = ""
         color_theme = ""
@@ -928,7 +939,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     # A card's reply is redacted like any non-human text and gains its
     # ``[Dashboard card]`` tag before it is stored or run (see card_send).
     if card_origin:
-        message = card_send.card_turn_text(message)
+        message = card_send.card_turn_text(message, card_tag)
 
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import responsive_chat
@@ -1449,6 +1460,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         _user_row_meta[card_send.CARD_ORIGIN_META_KEY] = True
         # The page's text is context, not the person's words, on a Regenerate too.
         _user_row_meta[TEXT_INJECTED_META_KEY] = True
+        # A decision answer names its card, so a restart can tell it landed.
+        decision_cards_gate.mark_row(request, _user_row_meta)
     if _text_injected:
         # The row keeps the mark, so a regenerate of its answer is context too.
         _user_row_meta[TEXT_INJECTED_META_KEY] = True
@@ -1653,6 +1666,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             slot.drain()
             slot_buffers.flush_restored_hold(slot, logger=logger)
             _restored_frames = slot.drain()
+        # Past every refusal: a decision answer's card now waits for its row on disk.
+        decision_cards_gate.note_committed(request)
         _user_row = slot.append("user", message, "msg msg-u", meta=_user_row_meta)
         _send_race.commit_request(
             request, message_id=str(_user_row.get("meta", {}).get("mid") or _send_id_of(user_meta))

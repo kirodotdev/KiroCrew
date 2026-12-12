@@ -20,6 +20,8 @@ SERVER_NAME = "kirocrew-mate"
 
 
 SERVER_VERSION = "1.0.0"
+#: The Feature Preview the decision card tools sit behind (``decision_cards.PREVIEW``).
+DECISION_CARDS_PREVIEW = "decision_cards"
 
 
 #: The trait axes of the ghost face and the values the shipped renderer draws.
@@ -531,14 +533,24 @@ def _tool_definitions() -> list[dict[str, Any]]:
 
 
 def _list_tools() -> list[dict[str, Any]]:
-    """Unconditional: reaching this process means a spec granted the set.
+    """Unconditional but for the decision card tools: reaching this process means a spec
+    granted the set.
 
     Dynamic capabilities is per crewmate
     (``kiro_crew.crewmate_dynamic_capabilities``) and read at each capability
     tool's route, not here: a pooled server serves many crewmates and caches a
-    session's tool policy, so a cut in the list would outlive a Turn on.
+    session's tool policy, so a cut in the list would outlive a Turn on. The
+    decision card tools are the one exception: they are listed only while their
+    gateway-wide Feature Preview is on, and the gateway refuses a call while it is off.
+    Their module loads only then, so a list with the preview off loads nothing of them.
     """
-    return _tool_definitions()
+    from kiro_crew.edition_locks import preview_on
+
+    if not preview_on(DECISION_CARDS_PREVIEW):
+        return _tool_definitions()
+    from kiro_crew import mcp_mate_decision_cards as cards
+
+    return _tool_definitions() + cards.definitions()
 
 
 #: The server as ``initialize`` describes it. ``kiro_crew.mcp_mate.run_mcp_server``

@@ -1,0 +1,176 @@
+"""A Bot's decision card tools on ``kirocrew-mate``: open, withdraw and list its own cards.
+
+Listed only while the ``decision_cards`` Feature Preview is on (``mcp_mate_tool_list``,
+which imports this module only then, and ``mcp_mate`` imports it only for a call); each call
+still goes to the gateway, which refuses with ``decision_cards_preview_off`` when it is
+off, so a Bot whose engine listed the tools before the switch went off is told plainly.
+The gateway owns the cards (``kiro_crew.dashboard.decision_cards``); every call here is one
+round trip under the caller's own verified session key, and nothing is kept in this
+process.
+
+Light on purpose: with the preview on, the tool list imports it before the server answers
+``tools/list``, so it names the gateway's limits as literals
+(``test_decision_cards_bot_tools.py`` pins them equal) rather than importing the gateway
+module.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+#: The gateway's limits (``decision_cards``), named for the tool schema.
+TITLE_MAX_CHARS = 120
+SUBTITLE_MAX_CHARS = 240
+LABEL_MAX_CHARS = 24
+SEND_MAX_CHARS = 600
+MAX_ANSWERS = 4
+BODY_MAX_BYTES = 128 * 1024
+KINDS = ("choose", "go", "value", "confirm")
+LOOKS = ("paper", "ledger", "letter")
+
+OPEN = "decision_card"
+WITHDRAW = "decision_card_withdraw"
+LIST = "decision_card_list"
+NAMES = frozenset({OPEN, WITHDRAW, LIST})
+
+_SKILL = "Read the decision-cards skill before your first card."
+
+
+def definitions() -> list[dict[str, Any]]:
+    """The three tool descriptors."""
+    answer = {
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"},
+            "label": {"type": "string", "maxLength": LABEL_MAX_CHARS},
+            "send": {"type": "string", "maxLength": SEND_MAX_CHARS},
+            "recommended": {"type": "boolean"},
+        },
+        "required": ["id", "label", "send"],
+        "additionalProperties": False,
+    }
+    return [
+        {
+            "name": OPEN,
+            "description": (
+                "Ask the person one decision they must make, as a card in their "
+                "dashboard, and keep working: it does not wait. The person presses one "
+                "answer later, maybe hours later, and its `send` text then arrives in "
+                "this chat as a message that starts with `[Decision card: <title>]`. "
+                "`label` is the button (a few words); `send` is the label spelled out, "
+                "shown to the person before they press, never extra instructions. Mark at "
+                "most one answer `recommended`. `body_html` is an optional evidence page "
+                "(no scripts that fetch; it has no network). Never use it for a tool "
+                "approval or a credential. " + _SKILL
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "maxLength": TITLE_MAX_CHARS},
+                    "subtitle": {"type": "string", "maxLength": SUBTITLE_MAX_CHARS},
+                    "kind": {"type": "string", "enum": list(KINDS)},
+                    "answers": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_ANSWERS,
+                        "items": answer,
+                    },
+                    "later_send": {"type": "string", "maxLength": SEND_MAX_CHARS},
+                    "body_html": {"type": "string", "maxLength": BODY_MAX_BYTES},
+                    "look": {"type": "string", "enum": list(LOOKS)},
+                },
+                "required": ["title", "kind", "answers"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": WITHDRAW,
+            "description": (
+                "Take back one of your open decision cards: when a message the person "
+                "typed has settled it, or the question no longer matters. A typed "
+                "message never closes a card by itself."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {"card_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
+                "required": ["card_id"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": LIST,
+            "description": (
+                "Your own decision cards that are still open or being answered: id, "
+                "title, kind, status, age and expiry. Call it before you open a card "
+                "(after a compaction or a restart too), so you never open a second card "
+                "for a question that already has one."
+            ),
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+    ]
+
+
+#: Gateway refusal code -> what the Bot does next.
+_NEXT = {
+    "invalid_card": "Fix that field and call decision_card again.",
+    "decision_card_limit": "Withdraw a card that no longer matters, or open this one "
+    "with a smaller body_html.",
+    "checkpoint_failed": "The card is not open. Call decision_card again.",
+    "store_unavailable": "The card is not open. Ask your question in this chat instead.",
+    "decision_cards_preview_off": "Decision cards are turned off. Ask your question in "
+    "this chat instead.",
+}
+
+
+def _refusal(d: dict[str, Any]) -> str | None:
+    if not d.get("error"):
+        return None
+    code = str(d.get("code") or "")
+    text = f"Error: {d['error']}" + (f" ({code})" if code else "")
+    nxt = _NEXT.get(code)
+    return f"{text}\n{nxt}" if nxt else text
+
+
+def call(
+    name: str,
+    args: dict[str, Any],
+    session_key: str,
+    post: Callable[..., dict[str, Any]],
+    off_dashboard: Callable[[str, str], str],
+) -> str:
+    """Run one of the three tools for the verified *session_key*."""
+    if name == OPEN:
+        body = {k: v for k, v in args.items()}
+        # Made here, so a retry after a transport error is the same card.
+        body["card_id"] = uuid.uuid4().hex
+        d = post("/api/agent-decision/open", body, session_key=session_key)
+        if d.get("transport_error"):
+            d = post("/api/agent-decision/open", body, session_key=session_key)
+    elif name == WITHDRAW:
+        card_id = str(args.get("card_id") or "")
+        d = post(f"/api/agent-decision/{card_id}/withdraw", {}, session_key=session_key)
+    else:
+        d = post("/api/agent-decision/list", {}, session_key=session_key)
+    if d.get("code") in ("not_a_bot_thread", "session_unattested"):
+        return off_dashboard(name, str(d.get("error") or ""))
+    refused = _refusal(d)
+    if refused:
+        return refused
+    if name == OPEN:
+        return (
+            f"Opened decision card {d.get('card_id')}: \"{args.get('title', '')}\". The "
+            "person answers it later; do not wait for it or ask about it again now. The "
+            "answer arrives in this chat as a message that starts with "
+            f"[Decision card: {args.get('title', '')}]."
+        )
+    if name == WITHDRAW:
+        if d.get("withdrawn"):
+            return f"Withdrew decision card {args.get('card_id')}."
+        return (
+            f"Decision card {args.get('card_id')} is not open (already answered, "
+            "withdrawn or expired)."
+        )
+    return json.dumps({"cards": d.get("cards") or []}, ensure_ascii=False, indent=2)

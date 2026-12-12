@@ -13,11 +13,11 @@ and this module never imports it.
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Any
 
 from kiro_crew import change_card_catalog as catalog
+from kiro_crew.dashboard.signed_json_store import canonical
 
 CARD_TTL_SECONDS = 24 * 60 * 60
 FINISHED_RETAIN_SECONDS = 7 * 24 * 60 * 60
@@ -50,8 +50,6 @@ _PRE_APPLY_STATUSES = frozenset(
 
 #: The vault subkey purpose the persisted records are MACed under.
 STORE_MAC_PURPOSE = "change-card-store"
-_MAC_FIELD = "mac"
-_MAC_RE = re.compile(r"[0-9a-f]{64}")
 #: ``error.code`` of a card whose step was cut off before it reported back.
 CODE_INTERRUPTED = "interrupted"
 #: ``error.code`` of a card whose step ran but whose result could not be saved.
@@ -110,11 +108,6 @@ class CardError(Exception):
 
 
 CardError.__module__ = "kiro_crew.dashboard.change_cards"
-
-
-def canonical(value: Any) -> str:
-    """The one serialization two bodies or snapshots are compared through."""
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
 def clean_reason(reason: Any) -> str:

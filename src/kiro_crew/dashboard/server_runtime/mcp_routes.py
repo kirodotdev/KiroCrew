@@ -842,6 +842,28 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post("/api/agent-ask/{ask_id}/wait", api_agent_ask_wait)
     app.router.add_post("/api/agent-ask/{ask_id}/withdraw", api_agent_ask_withdraw)
 
+    # Decision cards: a Bot opens and withdraws its own through /api/agent-decision/*
+    # (strict internal paths, the caller's attested Bot thread only); the owner's
+    # dashboard reads them, and answers through POST /api/chat.
+    # Deferred: an optional, preview-gated subsystem is not imported at boot.
+    app.router.add_get(
+        "/api/decision-cards", _deferred("decision_cards", "api_decision_cards_list")
+    )
+    app.router.add_get(
+        "/api/decision-cards/{card_id}/frame",
+        _deferred("decision_cards", "api_decision_card_frame"),
+    )
+    app.router.add_post(
+        "/api/agent-decision/open", _deferred("decision_cards", "api_agent_decision_open")
+    )
+    app.router.add_post(
+        "/api/agent-decision/{card_id}/withdraw",
+        _deferred("decision_cards", "api_agent_decision_withdraw"),
+    )
+    app.router.add_post(
+        "/api/agent-decision/list", _deferred("decision_cards", "api_agent_decision_list")
+    )
+
     # Artifacts — persistent, versioned LLM-generated UI
     app.router.add_get("/api/artifacts", api_artifacts_list)
 

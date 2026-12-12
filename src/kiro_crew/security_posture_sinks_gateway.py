@@ -1317,4 +1317,12 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "the body is the remote's own read, not model output carrying a link; binary "
         "bodies and event streams pass unchanged, and a text body over 8 MiB is refused.",
     ),
+    (
+        "A Bot's decision cards",
+        "dashboard/decision_cards.py",
+        "The title, subtitle, answer labels and replies, and the page a Bot puts on a "
+        "decision card, on their way to the owner's dashboard and, for a reply, into the "
+        "Bot's own thread. Each string passes the exfiltration-URL and credential "
+        "redactors before the card is stored, so nothing read back carries one.",
+    ),
 )

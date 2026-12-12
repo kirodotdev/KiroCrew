@@ -58,6 +58,19 @@ class RouteAccess:
 # Who may call a route is decided by its handler; the comment beside an entry only
 # records it.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
+    # Owner dashboard only, a Shared Crew teammate included; app tokens refused
+    # (handlers/decision_cards.py). The answer itself goes through POST /api/chat.
+    ("GET", "/api/decision-cards"): RouteAccess("decision_cards.read", UNSTABLE),
+    ("GET", "/api/decision-cards/{card_id}/frame"): RouteAccess(
+        "decision_cards.frame.read", UNSTABLE
+    ),
+    # Strict internal paths: a Bot's own tool, for its attested DM thread only
+    # (handlers/decision_cards.py).
+    ("POST", "/api/agent-decision/open"): RouteAccess("decision_cards.open", UNSTABLE),
+    ("POST", "/api/agent-decision/{card_id}/withdraw"): RouteAccess(
+        "decision_cards.withdraw", UNSTABLE
+    ),
+    ("POST", "/api/agent-decision/list"): RouteAccess("decision_cards.list_own", UNSTABLE),
     # A pod's own gateway process on this gateway's unix socket, while the
     # pod_host_sign_in preview is on (handlers/pod_host_sign_in.py).
     ("POST", "/api/pods/host-sign-in/token"): RouteAccess("pods.host_sign_in.token", PREVIEW),
