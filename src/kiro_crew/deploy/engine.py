@@ -208,8 +208,8 @@ def resolve_aws_tool_bin(name: str) -> str:
 
     Public and generic over ``name`` because ``aws`` is not the only AWS binary
     the gateway has to find in those dirs: ``session-manager-plugin`` installs
-    into exactly the same ones (AWS's macOS ``.pkg`` symlinks it into
-    ``/usr/local/bin``, the Homebrew cask into the brew prefix), and its probe hit
+    into exactly the same ones (``/usr/local/bin`` through the link AWS's macOS
+    ``.pkg`` install steps add, the Homebrew cask the brew prefix), and its probe hit
     the identical minimal-PATH gap. Both callers therefore share this one
     body rather than each re-deriving the dirs and the provenance rule.
 

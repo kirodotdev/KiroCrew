@@ -103,6 +103,16 @@ class TestInstallCommandHint:
         assert 'd="$(mktemp -d)"' in cmd
         assert 'p="$d/session-manager-plugin.pkg"' in cmd
 
+    def test_macos_pkg_line_links_the_plugin_onto_path(self, fake_platform) -> None:
+        # The pkg puts nothing on PATH; without the link the probe still says missing.
+        fake_platform("Darwin", "arm64")
+        cmd = ssm.session_manager_plugin_install_command()
+        assert (
+            'sudo installer -pkg "$p" -target / && sudo mkdir -p /usr/local/bin && '
+            "sudo ln -sf /usr/local/sessionmanagerplugin/bin/session-manager-plugin"
+            " /usr/local/bin/session-manager-plugin;"
+        ) in cmd
+
     def test_macos_intel_uses_the_non_arm_package(self, fake_platform) -> None:
         fake_platform("Darwin", "x86_64")
         assert f"/{ssm._SSM_PLUGIN_VERSION}/mac/session-manager-plugin.pkg" in (
