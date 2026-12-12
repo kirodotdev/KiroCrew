@@ -950,7 +950,14 @@ class AppearanceStore:
                 return None
             if not resolved.is_file() or resolved.stat().st_size > MAX_FILE_BYTES:
                 return None
-            return resolved.read_text("utf-8")
+            # ``utf-8-sig`` drops ONE leading UTF-8 byte-order mark and reads a
+            # file without one exactly as ``utf-8`` does. A pack may be hand-edited,
+            # and a tool that writes the mark (Windows PowerShell 5.1's
+            # ``Out-File -Encoding utf8`` does) must not put U+FEFF on the front
+            # of the text: base64 decoding refuses that character, so a valid
+            # sound cue or sprite sheet would be dropped as unreadable, and
+            # art would carry it to the renderer.
+            return resolved.read_text("utf-8-sig")
         except (OSError, ValueError):
             return None
 
