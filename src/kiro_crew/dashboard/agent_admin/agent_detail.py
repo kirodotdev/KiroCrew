@@ -84,6 +84,32 @@ def _agent_detail_candidates(name: str) -> list[tuple[Path, dict[str, Any]]]:
     return matches
 
 
+def _pinned_claimant_only(
+    name: str, candidates: list[tuple[Path, dict[str, Any]]]
+) -> list[tuple[Path, dict[str, Any]]]:
+    """Of *candidates*, only the claimant ``agent.spec_pins`` picks, when it picks one.
+
+    That claimant is the file every session of *name* runs
+    (:func:`~kiro_crew.agent_discovery.declared_spec_claim`, in the folder the
+    session resolves *name* in), so a render that fails on it never shows another.
+    *candidates* unchanged when no pin chooses among them (no pin, a broken pin, a
+    lone claimant). Thread-side: the pin read may load the config.
+    """
+    from kiro_crew import agent_spec_pins
+    from kiro_crew.config.paths import spec_dir_for
+
+    spec_dir = spec_dir_for(name, kiro_agents_dir_path())
+    declaring = [
+        entry
+        for entry in candidates
+        if entry[0].parent == spec_dir and entry[1].get("name") == name
+    ]
+    decision, pin = agent_spec_pins.pin_decision(name, [f.name for f, _spec in declaring])
+    if decision != "use":
+        return candidates
+    return [entry for entry in declaring if entry[0].name == pin][:1]
+
+
 def _merge_resources_delta(
     fresh: dict[str, Any],
     before: dict[str, Any],
@@ -240,6 +266,9 @@ async def api_agent_detail(request: web.Request) -> web.Response:
     # that claim *name* come back, in scan order, so the body below keeps its
     # skip-to-next-file shape over exactly the files it would have acted on.
     candidates = await asyncio.to_thread(_agent_detail_candidates, name)
+    if request.method == "GET" and len(candidates) > 1:
+        # The claimant a pin picks is the file every session runs, so it is shown.
+        candidates = await asyncio.to_thread(_pinned_claimant_only, name, candidates)
     if request.method == "PATCH" and patch_body is not None and len(candidates) > 1:
         # A PATCH rewrites ONE file -- model, skills, prompt, tools alike. Two
         # files claiming the name (``atlas.json`` beside ``SomePkg-atlas.json``,

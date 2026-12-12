@@ -130,6 +130,7 @@ from kiro_crew.agent import (
     session_agent_spec_path,
 )
 from kiro_crew.agent_discovery import _read_agent_spec, project_agent_files, project_agent_name
+from kiro_crew.agent_files import is_mate_service_agent
 from kiro_crew.env import sanitize_spec_env
 from kiro_crew.mcp_cleanup import (
     CONTROL_PLANE_SERVERS,
@@ -568,11 +569,10 @@ def _user_agent_spec(agent: str) -> dict[str, Any] | None:
         # The pinned claimant when ``agent.spec_pins`` chooses among several.
         path = session_agent_spec_path(agent)
     except ValueError:
-        # Two specs declare this name and no pin chooses one, so which one is
-        # live is undefined. No answer is the honest one; the control plane
-        # still loads below.
-        logger.warning("session MCP: ambiguous agent spec for %r", agent, exc_info=True)
-        return None
+        if is_mate_service_agent(agent):  # its folder is not the one the read below reads
+            logger.warning("session MCP: ambiguous agent spec for %r", agent, exc_info=True)
+            return None
+        path = None  # the parse read below takes identical copies as one spec
     if path is None:
         # Function-local: keeps member context off this module's import path.
         from kiro_crew.member_essential_context import linked_global_template_spec
