@@ -1,20 +1,23 @@
 /**
  * Supported UI languages — the single source of truth.
  *
- * Adding a language is a DATA change, not a code change — exactly four edits:
+ * Adding a language is a DATA change, not a component change:
  *   1. add `src/i18n/locales/<code>.json` (same key set as `en.json`)
  *   2. add one entry here
  *   3. register the catalog in `src/i18n/catalogs.ts` `AUTHORED_CATALOGS`
  *   4. add its loader line in `src/i18n/lazy.ts` `AUTHORED_LOADERS`, and its
  *      code in `CATALOG_CHUNK_BUDGETS` (`scripts/check-bundle-size.mjs`)
+ *   5. mirror the code in the backend lists that name every UI language and in
+ *      the count pins and per-locale test arrays, which
+ *      `website/docs/i18n-catalog.md` lists
+ *   6. the script and quote tables that doc lists, when the language needs them
  *
- * No component changes, and no test changes: `catalogParity.test.ts` derives its
- * cases from this list and reads catalogs from the `CATALOGS` map in
- * `src/i18n/catalogs.ts` — the map registration is fed from — so a
- * new language automatically gains its own parity/placeholder/empty-value tests,
- * and `lazy.test.ts` pins the loader map against that same `CATALOGS`.
- * A half-added language therefore fails CI (naming the missing piece) instead of
- * silently rendering English.
+ * `catalogParity.test.ts` derives its cases from this list and reads catalogs
+ * from the `CATALOGS` map in `src/i18n/catalogs.ts` — the map registration is
+ * fed from — so a new language automatically gains its own
+ * parity/placeholder/empty-value tests, and `lazy.test.ts` pins the loader map
+ * against that same `CATALOGS`. A half-added language therefore fails CI
+ * (naming the missing piece) instead of silently rendering English.
  *
  * `label` is deliberately the language's own endonym (自称) — a user looking
  * for Chinese scans for "简体中文", not "Chinese (Simplified)". Endonyms are
@@ -64,6 +67,7 @@ export const SUPPORTED_LANGUAGES: readonly LanguageEntry[] = [
   { code: 'ja', label: '日本語' },
   { code: 'ko', label: '한국어' },
   { code: 'it', label: 'Italiano' },
+  { code: 'uk', label: 'Українська' },
   /**
    * Pseudolocale, not a language. Every string is accented, padded to the IBM/W3C
    * expansion budget and bracketed, so in an `en-XA` build any plain-Latin text on

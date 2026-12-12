@@ -90,7 +90,7 @@ describe('SubagentProgressBar — per-row tool counter localisation', () => {
   })
 
   it('localises the counter in every authored language, singular and plural', async () => {
-    for (const lang of ['bn', 'de', 'es', 'fr', 'hi', 'it', 'ja', 'ko', 'pt', 'ru', 'zh-CN']) {
+    for (const lang of ['bn', 'de', 'es', 'fr', 'hi', 'it', 'ja', 'ko', 'pt', 'ru', 'uk', 'zh-CN']) {
       await i18next.changeLanguage(lang)
       for (const count of [1, 5]) {
         const expected = i18next.t(KEY, { count }) as string

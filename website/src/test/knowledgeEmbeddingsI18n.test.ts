@@ -18,7 +18,7 @@ const KEY_PATH = ['pages', 'knowledge', 'index', 'embeddings_count'] as const
 // Every shipped locale, plus the manual English source and the pseudolocale.
 const LOCALES = [
   'en.manual', 'en-XA', 'zh-CN', 'ja', 'ko', 'de',
-  'fr', 'es', 'pt', 'ru', 'it', 'hi', 'bn',
+  'fr', 'es', 'pt', 'ru', 'it', 'uk', 'hi', 'bn',
 ]
 
 function dig(catalog: unknown): unknown {

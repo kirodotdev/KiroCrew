@@ -223,6 +223,7 @@ PREFERRED_LANGUAGES: dict[str, str] = {
     "ja": "Japanese",
     "ko": "Korean",
     "it": "Italian",
+    "uk": "Ukrainian",
 }
 
 

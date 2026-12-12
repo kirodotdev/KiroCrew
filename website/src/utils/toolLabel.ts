@@ -58,6 +58,7 @@ function expectedScripts(lang: string): Set<Script> {
       return new Set<Script>(['han', 'kana'])
     case 'ko':
       return new Set<Script>(['hangul'])
+    case 'uk':
     case 'ru':
       return new Set<Script>(['cyrillic'])
     case 'hi':

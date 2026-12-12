@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest'
+import { CATALOGS } from '../i18n/catalogs'
+import { SUPPORTED_CODES, isDevOnlyLanguage } from '../i18n/languages'
 import { labelMatchesLanguage, pickToolLabel } from './toolLabel'
 
 describe('labelMatchesLanguage', () => {
@@ -7,6 +9,7 @@ describe('labelMatchesLanguage', () => {
     expect(labelMatchesLanguage('获取第一个 Figma 节点的设计上下文', 'zh-CN')).toBe(true)
     expect(labelMatchesLanguage('스크린샷 캡처', 'ko')).toBe(true)
     expect(labelMatchesLanguage('Проверка статуса шлюза', 'ru')).toBe(true)
+    expect(labelMatchesLanguage('Перевірка стану шлюзу', 'uk')).toBe(true)
   })
 
   it('rejects foreign hard-script prose under a Latin UI (the reported bug)', () => {
@@ -14,11 +17,13 @@ describe('labelMatchesLanguage', () => {
     expect(labelMatchesLanguage('查看第二个节点的视觉设计', 'en')).toBe(false)
     expect(labelMatchesLanguage('스크린샷 캡처', 'en')).toBe(false)
     expect(labelMatchesLanguage('Проверка статуса', 'de')).toBe(false)
+    expect(labelMatchesLanguage('Перевірка стану шлюзу', 'en')).toBe(false)
   })
 
   it('rejects Latin-only prose under a non-Latin UI (reverse direction)', () => {
     expect(labelMatchesLanguage('Reading the config file', 'zh-CN')).toBe(false)
     expect(labelMatchesLanguage('Capture screenshot', 'ko')).toBe(false)
+    expect(labelMatchesLanguage('Reading the config file', 'uk')).toBe(false)
   })
 
   it('keeps a purpose that mixes an English identifier into native prose', () => {
@@ -52,6 +57,35 @@ describe('labelMatchesLanguage', () => {
   it('falls back to Latin for unknown tags (only suppresses clear foreign script)', () => {
     expect(labelMatchesLanguage('Reading file', 'xx')).toBe(true)
     expect(labelMatchesLanguage('获取节点', 'xx')).toBe(false)
+  })
+})
+
+/** Keys whose value is ordinary translated prose in every shipped catalog. */
+const PROSE_KEYS = ['app.notifications_failed_to_load', 'app.search_sessions_files_and_commands']
+
+function catalogValue(code: string, key: string): unknown {
+  let node: unknown = CATALOGS[code]?.translation
+  for (const part of key.split('.')) {
+    node = node !== null && typeof node === 'object'
+      ? (node as Record<string, unknown>)[part]
+      : undefined
+  }
+  return node
+}
+
+describe('labelMatchesLanguage accepts every shipped catalog in its own language', () => {
+  // A language the guard expects in the wrong script hides every tool-call
+  // purpose written in it. The dev-only pseudolocale is accented Latin and adds
+  // nothing here.
+  const cases = SUPPORTED_CODES.filter(code => !isDevOnlyLanguage(code)).flatMap(code =>
+    PROSE_KEYS.map((key): [string, string] => [code, key]),
+  )
+
+  it.each(cases)('%s accepts its own %s', (code, key) => {
+    const value = catalogValue(code, key)
+    expect(typeof value).toBe('string')
+    expect((value as string).trim()).not.toBe('')
+    expect(labelMatchesLanguage(value as string, code)).toBe(true)
   })
 })
 
