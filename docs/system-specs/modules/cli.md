@@ -1268,7 +1268,11 @@ An installed plugin whose folder the gateway leaves off the `PATH` it gives its
 `aws` and `ssh` children (the directory check refuses that folder, or another
 refused tool in it keeps it off; `ssm.session_manager_plugin_left_off()`) is a
 warning (⚠) naming the plugin's file, that folder and why, and what the
-computer's administrator changes, with no command. It leaves the exit code at 0:
+computer's administrator changes, with no command. Under the strict policy
+(`KIROCREW_PROVIDER_BIN_STRICT`) that change is root alone changing the folder,
+every folder above it and its `aws` and `session-manager-plugin`, with no
+symbolic links, because that check refuses on those terms, not on other accounts.
+It leaves the exit code at 0:
 launch and connect still count the plugin as installed. `cloud launch` and
 `cloud connect` print the same warning and go on.
 
