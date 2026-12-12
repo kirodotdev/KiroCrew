@@ -342,9 +342,21 @@ def has_active_or_initializing_sessions(self: AcpRuntime) -> bool:
     than killed, so no caller has to absorb that window with a respawn.
     The init scope opens before ``create_session``'s admission gate, so a
     claim still queued behind the gate already counts.
+
+    The scope closes when ``session/new`` answers, and the queue is registered
+    only after the harness's ``after_session_start`` round trip (codex's helper
+    ``/rename``, claude's mode pin). A session the host has created but no caller
+    holds a handle for yet (``_unclaimed_new_sessions``) is counted too, so that
+    gap does not read idle either. Such an id stays counted until
+    ``create_session`` returns its handle or ``terminate_session`` tears it down,
+    which also covers the teardown round trip of a late or probe session.
     """
 
-    return bool(self._session_queues) or self._session_inits_in_flight > 0
+    return (
+        bool(self._session_queues)
+        or self._session_inits_in_flight > 0
+        or bool(self._unclaimed_new_sessions)
+    )
 
 
 def saw_not_logged_in(self: AcpRuntime) -> bool:
