@@ -219,7 +219,8 @@ def _rewrite(
 ) -> tuple[list[str], list[dict[str, str]]] | bool | None:
     """:func:`_repair_one`'s read and write of the file: its missing and held limits."""
     from kiro_crew.mate_config_migration import _read_ledger, carry_restrictions
-    from kiro_crew.mate_held_rules import HELD_KEY, _bundle_beside_rules
+    from kiro_crew.mate_held_rules import HELD_KEY, _bundle_beside_rules, policy_fingerprint
+    from kiro_crew.mate_restriction_carry import carried_policy
     from kiro_crew.mate_mount_repair import _old_agent
 
     path = paths_mod.mate_agents_dir() / f"{name}.json"
@@ -248,9 +249,11 @@ def _rewrite(
             entries = _read_ledger().get(HELD_KEY) or {}
             recorded = entries.get(name, {}).get("rules") or []
             combined = recorded + [rule for rule in held if rule not in recorded]
-            if combined and not _hold(name, combined):
+            if combined and not _hold(
+                name, combined, policy_fingerprint(carried_policy(base, old))
+            ):
                 return None
-    elif held and not _hold(name, held):
+    elif held and not _hold(name, held, policy_fingerprint(carried_policy(base, old))):
         return None
     if fixed != mate_file:
         try:
@@ -259,7 +262,7 @@ def _rewrite(
             logger.warning("crewmate policy repair: %s's file was not written", name)
             return None
     # The file carries each unheld limit, so its hold can be dropped safely.
-    if recheck and not _hold(name, held):
+    if recheck and not _hold(name, held, policy_fingerprint(carried_policy(base, old))):
         return None
     if not missing:
         return False
@@ -273,7 +276,13 @@ def _retry_full_hold(
     from kiro_crew.agent import agents_spec_lock
     from kiro_crew.mate_config_migration import _read_ledger
     from kiro_crew.mate_config import refuse_foreign_file
-    from kiro_crew.mate_held_rules import HELD_KEY, drop_held, split_policy
+    from kiro_crew.mate_held_rules import (
+        HELD_KEY,
+        drop_held,
+        held_policy_has_unrecorded_fields,
+        policy_fingerprint,
+        split_policy,
+    )
     from kiro_crew.mate_mount_repair import _old_agent
     from kiro_crew.mate_restriction_carry import applies_restrictions, carried_policy
 
@@ -294,7 +303,27 @@ def _retry_full_hold(
             return False
         with ledger_lock():
             entries = _read_ledger().get(HELD_KEY) or {}
-            if entries.get(name) != {"member_id": member_id, "rules": expected}:
+            entry = entries.get(name)
+            if not isinstance(entry, dict):
+                return False
+            fingerprint = entry.get("fingerprint")
+            if fingerprint:
+                if fingerprint != policy_fingerprint(policy):
+                    logger.warning(
+                        "crewmate policy repair: %s hold kept (policy changed since the hold)",
+                        name,
+                    )
+                    return False
+            elif held_policy_has_unrecorded_fields(policy):
+                # Legacy hold with no fingerprint: the recorded text cannot
+                # tell this policy apart from the stronger one it replaced
+                # (e.g. an exclude added since), so only a policy the text
+                # fully describes may be auto-carried. Fail closed otherwise.
+                logger.warning(
+                    "crewmate policy repair: %s hold kept (no fingerprint recorded)", name
+                )
+                return False
+            if entry.get("member_id") != member_id or entry.get("rules") != expected:
                 return False
             if fixed != mate_file:
                 write_mate_spec(name, fixed)

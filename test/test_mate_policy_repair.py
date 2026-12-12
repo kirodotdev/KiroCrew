@@ -211,7 +211,9 @@ def test_a_bot_whose_worker_is_not_on_kas_gets_every_limit_held_and_none_written
 
 
 @pytest.mark.parametrize("old_policy_changed", [False, True])
-def test_retry_full_hold_when_the_worker_switches_to_kas(layout, persisted, monkeypatch, old_policy_changed):
+def test_retry_full_hold_when_the_worker_switches_to_kas(
+    layout, persisted, monkeypatch, old_policy_changed
+):
     user, mates = layout
     cfg = _moved_before(user, mates, _old(permissions={"rules": DENIES}), _MOVED_FILE)
     persisted(cfg)
@@ -233,11 +235,12 @@ def test_retry_full_hold_when_the_worker_switches_to_kas(layout, persisted, monk
         assert restore_dropped_policy(cfg) == []
 
 
-def test_retry_can_layer_a_full_legacy_policy_on_top_of_existing_rules(layout, persisted, monkeypatch):
+def test_retry_can_layer_a_full_legacy_policy_on_top_of_existing_rules(
+    layout, persisted, monkeypatch
+):
     user, mates = layout
     legacy = [
-        {"capability": "shell", "effect": "deny", "match": [f"blocked-{n}"]}
-        for n in range(200)
+        {"capability": "shell", "effect": "deny", "match": [f"blocked-{n}"]} for n in range(200)
     ]
     existing = {"capability": "fs_write", "effect": "deny", "match": ["/protected/**"]}
     moved = {**_MOVED_FILE, "permissions": {"rules": [existing]}}
@@ -697,3 +700,57 @@ def test_a_bot_never_held_on_every_call_keeps_a_full_set_of_asks(layout, persist
     assert restore_dropped_policy(cfg) == []
 
     assert (mates / "zxc.json").read_bytes() == before
+
+
+def test_policy_unrecorded_fields_guard_catches_added_exclude():
+    from kiro_crew.mate_held_rules import held_policy_has_unrecorded_fields, policy_fingerprint
+
+    held = [{"capability": "shell", "effect": "deny", "match": ["touch *"]}]
+    relaxed = [
+        {
+            "capability": "shell",
+            "effect": "deny",
+            "match": ["touch *"],
+            "exclude": ["touch notes.txt"],
+        }
+    ]
+    assert not held_policy_has_unrecorded_fields(held)
+    assert held_policy_has_unrecorded_fields(relaxed)
+    assert held_policy_has_unrecorded_fields({"permissions": {"rules": relaxed}})
+    assert held_policy_has_unrecorded_fields([{"capability": "fs_write", "paths": ["/tmp"]}])
+    assert policy_fingerprint({"a": 1}) == policy_fingerprint({"a": 1})
+    assert policy_fingerprint({"a": 1}) != policy_fingerprint({"a": 2})
+
+
+@pytest.mark.parametrize("strip_fingerprint", [False, True])
+def test_retry_keeps_hold_when_former_agent_adds_an_exclude(
+    layout, persisted, monkeypatch, strip_fingerprint
+):
+    """A deny relaxed after the hold (an exclude added) must not clear it.
+
+    With the recorded fingerprint the policy no longer matches; without one
+    (a legacy hold) the recorded text cannot tell the relaxed policy from the
+    stronger one it replaced. Either way the hold stays and nothing is written.
+    """
+    user, mates = layout
+    held_deny = [{"capability": "shell", "effect": "deny", "match": ["touch *"]}]
+    cfg = _moved_before(user, mates, _old(permissions={"rules": held_deny}), _MOVED_FILE)
+    persisted(cfg)
+    monkeypatch.setattr(mate_worker, "crewmate_worker_backend", lambda c, n=None: "claude")
+    assert restore_dropped_policy(cfg) == ["zxc"]
+    original = _ledger(mates)[HELD_KEY]["zxc"]
+    assert original["rules"]
+
+    if strip_fingerprint:
+        ledger = _ledger(mates)
+        ledger[HELD_KEY]["zxc"].pop("fingerprint", None)
+        (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+        original = _ledger(mates)[HELD_KEY]["zxc"]
+
+    relaxed = [{**held_deny[0], "exclude": ["touch notes.txt"]}]
+    _write(user, "crew-zxc", _old(permissions={"rules": relaxed}))
+    monkeypatch.setattr(mate_worker, "crewmate_worker_backend", lambda c, n=None: "kas")
+
+    assert restore_dropped_policy(cfg) == []
+    assert _ledger(mates)[HELD_KEY]["zxc"] == original
+    assert _file(mates, "zxc") == _MOVED_FILE
