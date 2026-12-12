@@ -291,7 +291,10 @@ def _theme_github_url_error(url: Any) -> str | None:
     """
     if not isinstance(url, str) or not url.strip():
         return "github 'url' is required"
-    parsed = urllib.parse.urlparse(url)
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:  # an unclosed bracketed host, or a netloc unsafe under NFKC
+        return "only https github.com URLs are allowed"
     # Reject credential-bearing / decorated URLs outright: userinfo could leak
     # via git error output, and query/fragment have no meaning for a repo URL.
     if parsed.username or parsed.password or parsed.query or parsed.fragment:

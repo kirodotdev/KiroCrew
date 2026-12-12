@@ -676,6 +676,42 @@ def test_a_failed_install_records_the_routes_own_error(tmp_path, monkeypatch):
     _run(state, go, monkeypatch, tmp_path)
 
 
+# URLs ``urlparse`` itself rejects with ``ValueError``: an unclosed bracketed
+# host, and a netloc whose NFKC form gains a delimiter (a fullwidth ``#``).
+_UNPARSEABLE_GITHUB_URLS = [
+    "https://[github.com/o/r",
+    "https://github.com\uff03@evil.example/o/r",
+]
+
+
+@pytest.mark.parametrize("url", _UNPARSEABLE_GITHUB_URLS)
+def test_an_unparseable_github_url_is_a_refusal_not_a_server_error(tmp_path, monkeypatch, url):
+    state = _State()
+    source = {"source": {"type": "github", "url": url}}
+    spawned: list[Any] = []
+    monkeypatch.setattr(theme_handlers, "sandboxed_spawn_argv", spawned.append)
+
+    async def go(c):
+        # The agent's proposal names the fault, so it can correct the URL.
+        r = await _propose(c, source)
+        assert r.status == 400, await r.text()
+        assert await r.json() == {
+            "error": "only https github.com URLs are allowed",
+            "code": "invalid_param",
+        }
+        # Install Theme refuses the same text the same way, before any clone.
+        r = await c.post("/api/themes/install", json=source, headers=OWNER)
+        assert r.status == 400, await r.text()
+        assert await r.json() == {"error": "only https github.com URLs are allowed"}
+
+    _run(state, go, monkeypatch, tmp_path)
+    assert state._change_card_store.pending(None) == []
+    assert spawned == []
+    assert theme_handlers.preview_theme_install(source["source"]) == {
+        "error": "only https github.com URLs are allowed"
+    }
+
+
 # ── the press installs the previewed pack ──
 #
 # The source stays writable after the preview. Whoever proposed the card can
