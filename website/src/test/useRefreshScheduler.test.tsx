@@ -110,6 +110,22 @@ describe('useRefreshScheduler', () => {
     expect(refreshCalls(fetchMock).length).toBeGreaterThanOrEqual(1)
   })
 
+  it('a session_exp past the longest setTimeout delay does not refresh at once', async () => {
+    // A page clock months behind the gateway's reads session_exp as that far
+    // away; an unclamped delay overflows setTimeout and fires immediately.
+    const nowMs = Date.UTC(2026, 0, 1)
+    vi.setSystemTime(nowMs)
+    const nowSec = nowMs / 1000
+    fetchMock.mockResolvedValueOnce(okJson({ user_id: 'alice', session_exp: nowSec + 60 * 86400, refresh_exp: 0 }))
+
+    renderProbe()
+    await advance(0)
+    expect(fetchMock).toHaveBeenCalledWith('/api/auth/me', expect.any(Object))
+
+    await advance(60 * 1000)
+    expect(refreshCalls(fetchMock)).toHaveLength(0)
+  })
+
   it('TR-F-04: backoff timer at +1m on first 5xx, then retries', async () => {
     const nowSec = Math.floor(Date.now() / 1000)
     fetchMock.mockResolvedValueOnce(okJson({ user_id: 'alice', session_exp: nowSec + TWENTY_H, refresh_exp: 0 }))
