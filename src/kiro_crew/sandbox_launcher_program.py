@@ -279,6 +279,30 @@ class Launch:
 # -- the launcher program continues in sandbox_launcher_parts/pinned_mounts.py --
 
 
+def _refuse_if_lookups_denied():
+    """Refuse, naming the cause, when this process can no longer look up ``/``.
+
+    A seccomp user-notify supervisor outside Kiro Crew (an agent sandbox or an endpoint
+    tool the gateway was started under) reads each path argument from the caller's
+    memory. Once this process is non-dumpable it cannot, and it denies the call, so
+    every later path lookup fails EACCES. Without this check the first one to fail is a
+    mask pin, whose refusal names a home directory the user can open fine.
+
+    ``/`` is no protected name and the descriptor is closed at once, so this is a plain
+    read-only open, not an ``O_PATH`` resolution: nothing is pinned or masked through it.
+    """
+    try:
+        os.close(os.open("/", os.O_RDONLY | os.O_DIRECTORY))
+    except PermissionError:
+        sys.exit(
+            "sandbox: BLOCKED -- every path lookup is denied once this launcher is "
+            "non-dumpable, even /. A seccomp supervisor outside Kiro Crew is filtering "
+            "this process tree (check Seccomp in /proc/<gateway pid>/status) and cannot "
+            "read the call's path. Start the gateway from a shell that supervisor does "
+            "not watch."
+        )
+
+
 def enter_namespaces(launch, c2p_w, p2c_r):
     """Unshare the user namespace, wait for the parent's maps, then the mount namespace.
 
@@ -304,6 +328,8 @@ def enter_namespaces(launch, c2p_w, p2c_r):
     # written the uid/gid maps, which is the one thing that needed this process to be
     # dumpable.
     launch.nondumpable = bool(libc.prctl) and (libc.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) == 0)
+    if launch.nondumpable:
+        _refuse_if_lookups_denied()
 
     if libc.unshare(_CLONE_NEWNS) != 0:
         sys.exit(f"sandbox: unshare(NEWNS) failed: errno {ctypes.get_errno()}")
