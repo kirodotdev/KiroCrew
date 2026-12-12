@@ -12608,6 +12608,8 @@
       "kind_section_normal": "Normal",
       "kind_section_mate": "Des Bots",
       "filter_crew_description": "Afficher uniquement les discussions Conductor mode",
+      "filter_cron": "Tâches planifiées",
+      "filter_cron_description": "Afficher uniquement les discussions des tâches planifiées",
       "skip_running_sessions_one": "Ignorer {{n}} session en cours",
       "skip_running_sessions_many": "Ignorer {{n}} sessions en cours",
       "skip_running_sessions_other": "Ignorer {{n}} sessions en cours",

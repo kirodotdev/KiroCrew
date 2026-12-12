@@ -12917,6 +12917,8 @@
       "kind_section_normal": "Обычные",
       "kind_section_mate": "От Bot",
       "filter_crew_description": "Показывать только чаты Conductor mode",
+      "filter_cron": "Задания по расписанию",
+      "filter_cron_description": "Показывать только чаты заданий по расписанию",
       "skip_running_sessions_one": "Пропустить {{n}} активную сессию",
       "skip_running_sessions_few": "Пропустить {{n}} активные сессии",
       "skip_running_sessions_many": "Пропустить {{n}} активных сессий",

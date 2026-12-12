@@ -789,6 +789,52 @@ describe('the status hides', () => {
   })
 })
 
+describe('the Scheduled jobs chip', () => {
+  const tab = local('cron-30b9206c', { origin: 'cron', title: 'Cron: nightly' })
+  const runTab = local('cron-30b9206c-20261212', { title: 'Cron: nightly run' })
+  const opened = local('chat-9-1797000000', { origin: 'cron', title: 'worker' })
+  const mine = local('chat-1-1797000000', { origin: 'user', title: 'mine' })
+  const lookalike = local('cron-notes', { title: 'my cron notes' })
+  const all = [tab, runTab, opened, mine, lookalike]
+
+  it('matches a job tab by origin or key shape and a chat a job opened, nothing else', () => {
+    const rows = buildSidebarRows(inputs(all, { filters: { status: { active: new Set<SessionFilterKey>(['cron']) } } }))
+    expect(keys(rows.filteredSlots).sort()).toEqual(['chat-9-1797000000', 'cron-30b9206c', 'cron-30b9206c-20261212'])
+    expect(rows.statusCounts.cron).toBe(3)
+  })
+
+  it('the hide drops every job chat, a pinned one included, and keeps counting them', () => {
+    const pinnedTab = local('cron-1fb8bbfa', { origin: 'cron', pinned: true })
+    const rows = buildSidebarRows(inputs([...all, pinnedTab], {
+      local: { pinned: new Set(['cron-1fb8bbfa']) },
+      filters: { status: { hidden: new Set<SessionFilterKey>(['cron']) } },
+    }))
+    expect(keys(rows.filteredSlots).sort()).toEqual(['chat-1-1797000000', 'cron-notes'])
+    expect(rows.statusCounts.cron).toBe(4)
+  })
+
+  it('a list of job chats only goes empty under the hide, and says it is narrowed', () => {
+    const rows = buildSidebarRows(inputs([tab, runTab], { filters: { status: { hidden: new Set<SessionFilterKey>(['cron']) } } }))
+    expect(rows.filteredSlots).toEqual([])
+    expect(rows.listNarrowed).toBe(true)
+  })
+
+  it('with no job chat listed the hide drops nothing', () => {
+    const rows = buildSidebarRows(inputs([mine, lookalike], { filters: { status: { hidden: new Set<SessionFilterKey>(['cron']) } } }))
+    expect(keys(rows.filteredSlots).sort()).toEqual(['chat-1-1797000000', 'cron-notes'])
+    expect(rows.statusCounts.cron).toBe(0)
+  })
+})
+
+describe('the Conductor mode hide', () => {
+  it('drops the conductor mode chats and keeps the rest', () => {
+    const rows = buildSidebarRows(inputs([local('root', { crew_mode_root: true }), local('plain')], {
+      filters: { status: { hidden: new Set<SessionFilterKey>(['crew']) } },
+    }))
+    expect(keys(rows.filteredSlots)).toEqual(['plain'])
+  })
+})
+
 describe('the per-machine crew groups', () => {
   const a = local('a', { last_turn_ts: iso(MINUTE) })
   const runsThere = local('b', { executor: 'remote', instance_id: 'inst-a', last_turn_ts: iso(2 * MINUTE) } as Partial<Slot>)
@@ -888,7 +934,7 @@ describe('the lanes and the folder tree', () => {
     const rows = buildSidebarRows(inputs([
       local('u', { pinned: true }), local('r'), peer('u', { running: true, pinned: true }), peer('old', { last_turn_ts: iso(2 * DAY) }),
     ], { local: { unread: new Set(['u']), running: new Set(['r']), recent: new Set(['u', 'r']) } }))
-    expect(rows.statusCounts).toEqual({ unread: 1, running: 2, pinned: 1, recent: 3, crew: 0 })
+    expect(rows.statusCounts).toEqual({ unread: 1, running: 2, pinned: 1, recent: 3, cron: 0, crew: 0 })
   })
 
   it('narrows to Crew Mode roots alone when the Crew Mode chip is on', () => {

@@ -11990,6 +11990,8 @@
       "kind_section_normal": "通常",
       "kind_section_mate": "Bot から",
       "filter_crew_description": "Conductor mode のチャットだけを表示",
+      "filter_cron": "スケジュールされたジョブ",
+      "filter_cron_description": "スケジュールされたジョブのチャットだけを表示",
       "skip_running_sessions_other": "実行中のセッション {{n}} 件をスキップ",
       "cleanup_move_count_other": "{{n}} 件のセッションが以前のセッションに移動されます。",
       "show_sessions_count_other": "{{n}} 件のセッションを表示",

@@ -12299,6 +12299,8 @@
       "kind_section_normal": "সাধারণ",
       "kind_section_mate": "Bot-দের থেকে",
       "filter_crew_description": "শুধু Conductor mode চ্যাট দেখাও",
+      "filter_cron": "নির্ধারিত কাজ",
+      "filter_cron_description": "শুধু নির্ধারিত কাজের চ্যাট দেখাও",
       "skip_running_sessions_one": "{{n}}টি চলমান সেশন বাদ দিন",
       "skip_running_sessions_other": "{{n}}টি চলমান সেশন বাদ দিন",
       "cleanup_move_count_one": "{{n}}টি সেশন পুরোনো সেশনে সরিয়ে নেওয়া হবে।",

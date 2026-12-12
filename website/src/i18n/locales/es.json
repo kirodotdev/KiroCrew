@@ -12608,6 +12608,8 @@
       "kind_section_normal": "Normal",
       "kind_section_mate": "De Bots",
       "filter_crew_description": "Mostrar solo chats de Conductor mode",
+      "filter_cron": "Tareas programadas",
+      "filter_cron_description": "Mostrar solo chats de tareas programadas",
       "skip_running_sessions_one": "Omitir {{n}} sesión en ejecución",
       "skip_running_sessions_many": "Omitir {{n}} sesiones en ejecución",
       "skip_running_sessions_other": "Omitir {{n}} sesiones en ejecución",

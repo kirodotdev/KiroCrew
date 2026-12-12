@@ -557,6 +557,15 @@ function makeLaneOrder(
   }
 }
 
+/** A scheduled job's tab (`cron-<job id>`, a run-stamped one `cron-<job id>-<run>`)
+ *  or a chat a job opened: the gateway stamps both `origin: "cron"`. The key shape
+ *  also counts, for a tab restored from a transcript written before the origin was
+ *  stored. */
+const CRON_TAB_KEY_RE = /^cron-[0-9a-f]{8}(?:-|$)/
+export function isCronChat(slot: Slot): boolean {
+  return slot.origin === 'cron' || CRON_TAB_KEY_RE.test(slot.key)
+}
+
 type StatusMatches = Record<SessionFilterKey, (slot: Slot) => boolean>
 
 /** Exhaustive over `SessionFilterKey`: a new chip key is a type error here instead of
@@ -573,6 +582,7 @@ function makeStatusMatches(
     running: isRunning,
     pinned: slot => localKeyOf(slot) !== null && !!slot.pinned,
     crew: slot => !!slot.crew_mode_root,
+    cron: isCronChat,
     recent: slot => {
       const key = localKeyOf(slot)
       return key === null

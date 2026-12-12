@@ -12299,6 +12299,8 @@
       "kind_section_normal": "Normal",
       "kind_section_mate": "Von Bots",
       "filter_crew_description": "Nur Chats im Conductor mode anzeigen",
+      "filter_cron": "Geplante Aufgaben",
+      "filter_cron_description": "Nur Chats geplanter Aufgaben anzeigen",
       "skip_running_sessions_one": "{{n}} laufende Sitzung überspringen",
       "skip_running_sessions_other": "{{n}} laufende Sitzungen überspringen",
       "cleanup_move_count_one": "{{n}} Sitzung wird zu älteren Sitzungen verschoben.",
