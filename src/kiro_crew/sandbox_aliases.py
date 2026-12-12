@@ -1105,3 +1105,28 @@ def masked_credential_leaf_aliases() -> list[tuple[str, int, str, bool]]:
                 }
                 found.append((target, info.st_nlink, root, len(located) + 1 == info.st_nlink))
     return found
+
+
+def credential_leaf_identities() -> frozenset[tuple[int, int]]:
+    """The ``(st_dev, st_ino)`` of every masked credential leaf that is a regular file.
+
+    For a reader in the gateway, which no mask covers: a name check cannot see a hard
+    link, so a reader compares the file it opened with this set. The link count is NOT
+    a filter on either side: an alias unlinked after the reader opened it leaves the
+    descriptor readable and the leaf at one link, and the leaf's identity must still
+    match. The stat follows a symlinked leaf (a dotfile manager's ``.env``) so its
+    referent's identity is the one compared. Same leaves
+    (:func:`_hardlink_refused_leaves`) over the same homes
+    (:func:`_masked_crew_home_roots`) the spawn-time refusal judges. Never raises: a leaf
+    that cannot be stat'ed contributes nothing.
+    """
+    identities: set[tuple[int, int]] = set()
+    for root in _masked_crew_home_roots():
+        for leaf in _hardlink_refused_leaves():
+            try:
+                info = os.stat(os.path.join(root, leaf))
+            except (OSError, ValueError):
+                continue
+            if stat.S_ISREG(info.st_mode):
+                identities.add((info.st_dev, info.st_ino))
+    return frozenset(identities)
