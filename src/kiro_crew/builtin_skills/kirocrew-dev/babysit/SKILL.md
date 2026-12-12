@@ -101,7 +101,7 @@ on that wake. The token cap applies only when usage is reported;
 set positive. Provider errors are bounded too. GitLab uses installed
 `glab` credentials, Azure DevOps uses `az login` or the protected
 `AZURE_DEVOPS_EXT_PAT`, and Bitbucket may use the protected `BITBUCKET_EMAIL`
-plus `BITBUCKET_API_TOKEN`. A setup or authentication refusal is authoritative;
+plus `BITBUCKET_API_TOKEN`, or a `BITBUCKET_ACCESS_TOKEN`. A setup or authentication refusal is authoritative;
 do not replace it with a legacy full-turn loop.
 
 The reply is a pending application request, not proof that the monitor armed.

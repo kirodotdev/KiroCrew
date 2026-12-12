@@ -535,6 +535,7 @@ class TestLoadCredentialsEnvPropagation:
             "AZURE_DEVOPS_EXT_PAT",
             "BITBUCKET_EMAIL",
             "BITBUCKET_API_TOKEN",
+            "BITBUCKET_ACCESS_TOKEN",
             "KIRO_API_KEY",
         )
         assert set(fixture_keys) == set(CREDENTIAL_KEYS)
