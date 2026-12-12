@@ -47,9 +47,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.computer_use import floors, keymap
+from kiro_crew.computer_use import desktop_env, desktop_session, floors, keymap
 from kiro_crew.computer_use.backend import ComputerUseBackend, run_launch
-from kiro_crew.computer_use.driver_runtime import env as env_mod
 from kiro_crew.computer_use.driver_runtime import install as install_mod
 from kiro_crew.computer_use.driver_runtime import session as session_mod
 from kiro_crew.computer_use.driver_runtime.pin import OS_LINUX, OS_WINDOWS
@@ -344,6 +343,15 @@ def _png_to_jpeg(png: bytes, *, max_px: int, quality: int) -> "tuple[bytes, int,
     return out.getvalue(), rgb.size[0], rgb.size[1]
 
 
+def detect_session(platform: str) -> desktop_session.SessionInfo:
+    """The desktop session on *platform* as the upstream driver claims it.
+
+    Its Linux claims are its own (:mod:`.session`); macOS and Windows read the
+    same as for every driver.
+    """
+    return desktop_session.detect(platform, linux=session_mod.detect_linux)
+
+
 class CuaBackend(ComputerUseBackend):
     """The upstream driver behind the seam. Never raises; thread-safe."""
 
@@ -355,7 +363,7 @@ class CuaBackend(ComputerUseBackend):
         supervisor: "DriverSupervisor | None" = None,
         home: "str | os.PathLike[str] | None" = None,
         os_id: "str | None" = None,
-        session: "Callable[[], session_mod.SessionInfo] | None" = None,
+        session: "Callable[[], desktop_session.SessionInfo] | None" = None,
         launcher: "Mapping[str, Callable[..., Any]] | None" = None,
         launch_timeout: "float | None" = None,
         password_free: "Callable[[AppRef], bool] | None" = None,
@@ -363,7 +371,7 @@ class CuaBackend(ComputerUseBackend):
         self._os = os_id or install_mod.current_os()
         self._home = Path(home) if home is not None else None
         self._supervisor = supervisor
-        self._session = session or session_mod.detect
+        self._session = session or (lambda: detect_session(self.platform_id))
         #: An injected supervisor (tests, an embedding host) owns its own binary
         #: resolution; only the shared one is gated on the on-disk install.
         self._supervisor_is_default = supervisor is None
@@ -608,9 +616,9 @@ class CuaBackend(ComputerUseBackend):
         """*pid*'s Flatpak app id (Linux), casefolded, or ``""``."""
         if self._os != OS_LINUX:
             return ""
-        from kiro_crew.computer_use.driver_runtime import linux_apps
+        from kiro_crew.computer_use import launch_linux
 
-        return linux_apps.flatpak_app_id(pid).casefold()
+        return launch_linux.flatpak_app_id(pid).casefold()
 
     def _exe_name(self, pid: int) -> str:
         """Basename of *pid*'s executable (Linux ``/proc``), casefolded, or ``""``."""
@@ -644,16 +652,16 @@ class CuaBackend(ComputerUseBackend):
         if self._launcher is not None:
             return self._launcher
         if self._os == OS_LINUX:
-            from kiro_crew.computer_use.driver_runtime import linux_apps
+            from kiro_crew.computer_use import launch_linux
 
             return {
-                "resolve": linux_apps.resolve_target,
-                "identity": linux_apps.target_identity,
-                "spawn": lambda target: linux_apps.spawn_detached(
+                "resolve": launch_linux.resolve_target,
+                "identity": launch_linux.target_identity,
+                "spawn": lambda target: launch_linux.spawn_detached(
                     # A fixed system PATH, never the gateway's: a bare name inside a
                     # root-owned launcher must not resolve to a file the agent wrote.
                     target,
-                    {**env_mod.desktop_env(os.environ), "PATH": linux_apps.SYSTEM_PATH},
+                    {**desktop_env.desktop_env(os.environ), "PATH": launch_linux.SYSTEM_PATH},
                 ),
             }
         from kiro_crew.computer_use import launch_windows
@@ -673,7 +681,7 @@ class CuaBackend(ComputerUseBackend):
     ) -> DriverResult:
         def run() -> DriverResult:
             # ``service.launch_app`` has refused a path, a flag and a URL. The downloaded
-            # driver's own launch accepts a command line (see ``linux_apps``), so a query
+            # driver's own launch accepts a command line (see ``launch_linux``), so a query
             # holding shell syntax is refused here too, although the launch below
             # resolves through the in-tree catalog and never calls the driver's.
             refusal = floors.check_launch_query(query, shell_syntax=True)
@@ -1084,4 +1092,4 @@ class CuaBackend(ComputerUseBackend):
         self._drop_tokens()
 
 
-__all__ = ["CuaBackend", "REQUIRED_TOOLS", "is_secure_element"]
+__all__ = ["CuaBackend", "REQUIRED_TOOLS", "detect_session", "is_secure_element"]

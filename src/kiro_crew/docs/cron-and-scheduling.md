@@ -67,7 +67,7 @@ cron resume <id>
 
 | Type | Syntax | Example |
 |------|--------|---------|
-| Interval | MCP `every=<seconds>` or CLI `--every <seconds>` | `every=300` (5 min, minimum 60s) |
+| Interval | MCP `every=<seconds>` or CLI `--every <seconds>` (or with a unit: `90s`, `30m`, `1h`, `1d`) | `every=300` or `--every 5m` (5 min, minimum 60s) |
 | One-shot | MCP or `POST /api/crons` `at=<Unix timestamp>`, `delay=<seconds>`, or `at_time=<human time>`; CLI `--at <timestamp or time string>` | `at_time="tomorrow 9am"` |
 | Cron expression | MCP `cron_expr=<5-field expression>` or CLI `--cron <expression>` | `cron_expr="0 9 * * 1-5"` (weekdays 9am) |
 
@@ -239,6 +239,8 @@ A job a Bot makes with `cron_add` runs on that Bot's worker, so it also follows 
 
 The dashboard and Slack `cron list` command show the next scheduled run time for each job, making it easy to see when jobs will fire next.
 
+On the Schedule page the Next Run column counts down while the page stays open, and says **now** once a run is due. A job added, paused, changed or removed from another process, such as `kirocrew cron add` in a terminal, appears on an open Schedule page within about 30 seconds, when the gateway next reads the job store; the page does not need to be reopened.
+
 ## Silent Mode
 
 Jobs with `silent: true` suppress auto-delivery to Slack and dashboard. The agent decides when to notify using the `send_message` MCP tool. Useful for monitoring jobs that should only alert when something changes.
@@ -273,7 +275,7 @@ A job's `message` is a prompt: at each run an agent reads it and acts on it, wit
 
 ### A New Chat per Run (`new_chat_per_run`)
 
-A stateless job has no chat tab: its result reaches the bell, Slack and the job's History, but there is no conversation to reply in. Reopened from History, such a run's transcript is read-only: it can be read but not replied to, so start a new chat to follow up on it. Set `new_chat_per_run: true` to give every run its own tab, `Cron: <name> | <run time>`, on that run's own fresh session. Open it and reply like any other chat, for example to approve a draft the run wrote; the next run starts clean in a tab of its own.
+A stateless job has no chat tab: its result reaches the bell, Slack and the job's runs on the Schedule page (**Executions**), but there is no conversation to reply in, and its run transcripts are not listed in the sidebar's Older sessions pane. Reopened from the command palette's recent sessions, such a run's transcript is read-only: it can be read but not replied to, so start a new chat to follow up on it. Set `new_chat_per_run: true` to give every run its own tab, `Cron: <name> | <run time>`, on that run's own fresh session. Open it and reply like any other chat, for example to approve a draft the run wrote; the next run starts clean in a tab of its own.
 
 ```
 cron_add(

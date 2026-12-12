@@ -124,7 +124,9 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/capabilities"): _PUBLIC_ANY,
     ("GET", "/v1/crew/info"): _PUBLIC_ANY,
     ("GET", "/v1/crew/grant"): _PUBLIC_ANY,
-    ("GET", "/v1/crew/events"): _pub("conversations:read", "instance:read", "bots:wake"),
+    ("GET", "/v1/crew/events"): _pub(
+        "conversations:read", "instance:read", "bots:wake", crew_api_chat_names.SCOPE
+    ),
     ("GET", "/v1/crew/approvals"): _pub("conversations:read"),
     ("GET", "/v1/crew/approvals/{approval_id}"): _pub("conversations:read"),
     ("POST", "/v1/crew/approvals/{approval_id}/decision"): RouteScope(PUBLIC, EMBED),

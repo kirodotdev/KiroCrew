@@ -900,21 +900,44 @@ def _package_line_counts() -> dict[str, int]:
     }
 
 
+def _line_budget_problem(total: int, budget: int) -> str | None:
+    """Why ``total`` does not match ``budget``, or None. The match is exact both ways:
+    a total under budget is headroom, and a later change that grows into it with no
+    row passes on that base, then lands over budget once a newer main catches up.
+    So a shrinking change writes its own negative row too."""
+    how = (
+        "test/security_line_budget/<change>.txt: first line your diff's OWN net line "
+        "change under src/kiro_crew/security/*.py (lines added minus lines removed, "
+        "e.g. from `git diff --numstat origin/main...HEAD -- src/kiro_crew/security/`), "
+        "then the reason (see README.md there)."
+    )
+    if total > budget:
+        return (
+            f"package grew to {total} lines, over its budget of {budget}. If the growth "
+            f"is meant, add {how} Not the {total - budget} over: that is your growth "
+            f"minus whatever headroom this base had, and two rows written that way "
+            f"under-count once both merge."
+        )
+    if total < budget:
+        return (
+            f"package shrank to {total} lines, under its budget of {budget}. Add a "
+            f"negative row, {how} Headroom left here lets a later change grow into it "
+            f"with no row."
+        )
+    return None
+
+
 def test_the_package_stays_within_its_line_budget() -> None:
     counts = _package_line_counts()
     assert counts, "no package sources found"
-    total = sum(counts.values())
-    budget = _package_line_budget(_BUDGET_ROWS_DIR)
-    assert total <= budget, (
-        f"package grew to {total} lines, over its budget of {budget}: {counts}. If the "
-        f"growth is meant, add test/security_line_budget/<change>.txt: first line your "
-        f"diff's OWN net line change under src/kiro_crew/security/*.py (lines added minus "
-        f"lines removed, e.g. from `git diff --numstat origin/main...HEAD -- "
-        f"src/kiro_crew/security/`), then the "
-        f"reason (see README.md there). Not the {total - budget} over: that is your growth "
-        f"minus whatever headroom this base had, and two rows written that way under-count "
-        f"once both merge."
-    )
+    problem = _line_budget_problem(sum(counts.values()), _package_line_budget(_BUDGET_ROWS_DIR))
+    assert problem is None, f"{problem} {counts}"
+
+
+def test_the_line_budget_is_exact_both_ways() -> None:
+    assert _line_budget_problem(100, 100) is None
+    assert "over its budget" in (_line_budget_problem(101, 100) or "")
+    assert "negative row" in (_line_budget_problem(97, 100) or "")
 
 
 def test_budget_rows_add_up_and_each_carries_its_reason(tmp_path: Path) -> None:

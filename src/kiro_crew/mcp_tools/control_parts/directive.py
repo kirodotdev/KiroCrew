@@ -22,6 +22,7 @@ from kiro_crew.validation import (
     CHAT_TAG_SCHEMA,
     NOTHING_TO_DO_SCHEMA,
     RESET_CONVERSATION_SCHEMA,
+    SECTION_MARKER_SCHEMA,
     SET_PROJECT_SCHEMA,
     SUGGEST_FOLLOWUP_SCHEMA,
     validate_tool_args,
@@ -245,6 +246,26 @@ def chat_rename(name: str, args: dict[str, Any]) -> str:
         "a message an app sent), or a turn a channel opened or another session, "
         "an app or a channel steered a message into is refused, so tell the "
         "person the rename was requested rather than done.",
+    )
+
+
+def section_marker(name: str, args: dict[str, Any]) -> str:
+    args = validate_tool_args(args, SECTION_MARKER_SCHEMA)
+    # Stateless: the session-aware consumer (chat_runner) appends the row to ITS
+    # OWN slot's transcript — no session identity resolved here.
+    #
+    # The confirmation HEDGES because the applier refuses on paths this tool cannot
+    # see; both consumer paths then replace this text with the real outcome.
+    return _emit_directive(
+        "section_marker",
+        {
+            "label": args.get("label", "") or "",
+        },
+        "Section end requested. If this turn is user-facing, it is recorded at "
+        "the end of this turn, after this turn's closing message — but this tool "
+        "does not apply it, so do not assume it was recorded. The dashboard does "
+        "not show section ends yet, so do not tell the user one appeared. It "
+        "changes only the transcript — no model context is dropped.",
     )
 
 

@@ -237,6 +237,7 @@ class AcpSessionHandle:
     _settle_abandoned_steering = _sh_steering._settle_abandoned_steering
     _take_injected_steers = _sh_steering._take_injected_steers
     _release_proven_steers = _sh_steering._release_proven_steers
+    _close_after_own_cancel = _sh_steering._close_after_own_cancel
     _note_steering_denial = _sh_steering._note_steering_denial
     _steer_via_goose_request = _sh_steering._steer_via_goose_request
     _note_goose_run = _sh_steering._note_goose_run
@@ -1062,6 +1063,12 @@ class AcpSessionHandle:
         # True while a start's early pin (``kas_start_pin``) is out: the served-default
         # check is the pin task's to make once the write ends.
         self.served_default_after_pin = False
+        # The start's early pin task, which can outlive the start while it waits
+        # for a late answer; ``destroy`` cancels it.
+        self.start_pin_task: asyncio.Task[Any] | None = None
+        # Config-option writes sent, by option id, so a late answer can tell a
+        # later write replaced it (``kas_start_late_answer``).
+        self.config_writes_sent: dict[str, int] = {}
         # Read-path revalidation bookkeeping (see maybe_refresh_available_models).
         # The session-init snapshot is one unconfirmed answer captured at one
         # instant, and the read path (the dashboard picker filter) has no

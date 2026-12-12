@@ -76,6 +76,7 @@ import { toggleBottomTerminal, useTerminalFullscreen } from './hooks/useBottomTe
 import { RunInTerminalShellNotice, useRunInTerminalShellBridge } from './shell/runInTerminalShellBridge'
 import { TerminalHostContext } from './hooks/useTerminalCommand'
 import { usePinnedScrollOrigin } from './hooks/usePinnedScrollOrigin'
+import { usePreventFileDropNavigation } from './hooks/usePreventFileDropNavigation'
 // Side effect: closes a terminal tab when its shell exits (main window and popout).
 import './utils/terminalExitClose'
 import { focusPopout as focusTerminalPopout } from './utils/terminalPopout'
@@ -288,6 +289,7 @@ export default function App() {
   // "Run in terminal" from a code block outside every chat, on any route.
   const runInTerminal = useRunInTerminalShellBridge(getActiveSlotProject, !isPopout && !isEmbed)
   usePinnedScrollOrigin(shellRef)
+  usePreventFileDropNavigation()
   // The dock terminal fills the content area only while maximized, so <main>
   // becomes its own stacking context ONLY then — confining the fullscreen panel
   // above the in-content chat layers it covers. Docked or closed, <main> creates

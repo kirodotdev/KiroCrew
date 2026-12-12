@@ -15,11 +15,10 @@ from typing import Any
 import pytest
 from computer_use_x11_fake import DEFAULT_XRES_OPCODE, FakeDisplay, FakeXServer, connect_fake
 
-from kiro_crew.computer_use import atspi_tree
+from kiro_crew.computer_use import atspi_tree, desktop_session
 from kiro_crew.computer_use import linux_session as ls
 from kiro_crew.computer_use import x11_windows
 from kiro_crew.computer_use import x11_wire as xw
-from kiro_crew.computer_use.driver_runtime import session as session_mod
 from kiro_crew.computer_use.types import PLATFORM_LINUX, REFUSAL_UNSUPPORTED, ComputerUseError
 
 X11_ENV = {"DISPLAY": ":97"}
@@ -127,7 +126,7 @@ def test_a_wayland_session_is_unsupported(env: dict[str, str]) -> None:
     assert (verdict.supported, verdict.code, verdict.kind) == (
         False,
         ls.CODE_UNSUPPORTED_SESSION,
-        session_mod.KIND_WAYLAND,
+        desktop_session.KIND_WAYLAND,
     )
     assert verdict.reason == ls.R_WAYLAND
 
@@ -137,7 +136,7 @@ def test_no_display_is_no_desktop_session() -> None:
     assert verdict is not None
     assert (verdict.code, verdict.kind, verdict.reason) == (
         ls.CODE_NO_DESKTOP_SESSION,
-        session_mod.KIND_NONE,
+        desktop_session.KIND_NONE,
         ls.R_NO_DISPLAY,
     )
 
@@ -268,7 +267,7 @@ def test_a_running_xwayland_refuses_before_connecting(tmp_path: Path) -> None:
     root = _proc(tmp_path, ("812", b"/usr/bin/Xwayland\0:97\0"))
     opener = _Opener(error=AssertionError("connected"))
     refused = _refusal(X11_ENV, opener, root)
-    assert refused.verdict.kind == session_mod.KIND_WAYLAND
+    assert refused.verdict.kind == desktop_session.KIND_WAYLAND
     assert refused.verdict.reason == ls.R_XWAYLAND.format(display=":97")
     assert opener.calls == 0
 
@@ -297,7 +296,7 @@ def test_an_xwayland_started_by_the_connection_is_caught(tmp_path: Path) -> None
             return conn
 
         refused = _refusal(X11_ENV, opener, root)
-        assert refused.verdict.kind == session_mod.KIND_WAYLAND
+        assert refused.verdict.kind == desktop_session.KIND_WAYLAND
         assert inner.conns[0].closed
 
 
@@ -316,7 +315,7 @@ def test_an_unprovable_owner_refuses_and_closes(
         opener = _Opener(server)
         refused = _refusal(X11_ENV, opener, _empty_proc(tmp_path))
         assert refused.code == ls.CODE_UNSUPPORTED_SESSION
-        assert refused.verdict.kind == session_mod.KIND_X11
+        assert refused.verdict.kind == desktop_session.KIND_X11
         assert refused.verdict.reason == ls.R_OWNER.format(display=":97", detail=detail)
         assert opener.conns[0].closed
 
@@ -417,11 +416,11 @@ def test_classify_reports_a_supported_session(tmp_path: Path) -> None:
     assert verdict == ls.SessionVerdict(
         supported=True,
         code="",
-        kind=session_mod.KIND_X11,
+        kind=desktop_session.KIND_X11,
         reason="",
         display=":97",
         vendor="Fake X Server",
-        atspi=session_mod.ATSPI_REACHABLE,
+        atspi=desktop_session.ATSPI_REACHABLE,
         atspi_enabled=True,
         xtest=True,
     )
@@ -454,7 +453,7 @@ def test_classify_refuses_without_the_accessibility_bus(
         ls.CODE_UNSUPPORTED_SESSION,
         ls.R_ATSPI,
     )
-    assert verdict.atspi == session_mod.ATSPI_MISSING
+    assert verdict.atspi == desktop_session.ATSPI_MISSING
     assert verdict.vendor == "Fake X Server"
 
 
@@ -507,7 +506,7 @@ def test_classify_turns_a_late_xtest_answer_into_a_timeout(
 # ---------------------------------------------------------------------------
 
 
-def _info(env: dict[str, str], **inject: Any) -> session_mod.SessionInfo:
+def _info(env: dict[str, str], **inject: Any) -> desktop_session.SessionInfo:
     return ls.setup_session_info(env, clock=_clock, uid=None, **inject)
 
 
@@ -520,9 +519,9 @@ def test_a_supported_session_reports_its_capabilities(tmp_path: Path) -> None:
             bus_state=_Bus(REACHABLE),
         )
     assert info.supported
-    assert info.kind == session_mod.KIND_X11
+    assert info.kind == desktop_session.KIND_X11
     assert info.detail == "X11 display :97 (Fake X Server)"
-    assert info.atspi == session_mod.ATSPI_REACHABLE
+    assert info.atspi == desktop_session.ATSPI_REACHABLE
     assert dict(info.capabilities) == {
         "observe_tree": True,
         "screenshot": True,
@@ -550,11 +549,15 @@ def test_a_supported_session_names_what_it_lacks(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("env", "kind", "reason"),
     [
-        ({}, session_mod.KIND_NONE, ls.R_NO_DISPLAY),
-        ({"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"}, session_mod.KIND_WAYLAND, ls.R_WAYLAND),
+        ({}, desktop_session.KIND_NONE, ls.R_NO_DISPLAY),
+        (
+            {"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"},
+            desktop_session.KIND_WAYLAND,
+            ls.R_WAYLAND,
+        ),
         (
             {"DISPLAY": "remote:0"},
-            session_mod.KIND_X11,
+            desktop_session.KIND_X11,
             ls.R_TCP.format(display="remote:0"),
         ),
     ],
@@ -570,7 +573,7 @@ def test_a_refused_session_reports_no_capabilities(
     )
     assert not info.supported
     assert info.kind == kind
-    assert dict(info.capabilities) == dict(session_mod.NO_CAPS)
+    assert dict(info.capabilities) == dict(desktop_session.NO_CAPS)
     assert info.limitations == (reason,)
 
 
@@ -582,7 +585,7 @@ def test_xwayland_reports_a_wayland_kind(tmp_path: Path) -> None:
             open_display=_Opener(server),
             bus_state=_Bus(REACHABLE),
         )
-    assert info.kind == session_mod.KIND_WAYLAND
+    assert info.kind == desktop_session.KIND_WAYLAND
     assert info.limitations == (ls.R_XWAYLAND.format(display=":97"),)
 
 

@@ -862,14 +862,19 @@ it shows one text notice above its composer, naming Sessions, while either holds
 - the newest read, not stalled, carries `needs_full_chat: true`. The slot-detail
   handler reads it on the event loop, before its off-loop render, from the same
   `slot._full_chat_waits` the slot list reads (`full_chat_waits.py`: a change
-  card the person can still act on, a live guide offer, or a parked browser
-  `ask`), so it comes from the stores that own these waits, never from rows;
+  card the person can still act on, a live guide offer, a parked browser `ask`,
+  or an open MCP question), so it comes from the stores that own these waits,
+  never from rows. An open MCP question is the future `_put_elicitation` holds
+  in `full_chat_waits.open_question` from the moment it registers the ask to
+  its `finally`, and counts only while that future is unresolved;
 - the session's turn is running and a read row has role `elicitation` with no
   `meta.resolved`.
 
 When the first holds, the notice says the session waits on something this view
-can't show or answer. When only the second holds, the question is on screen, so
-it says the question can't be answered here.
+can't show or answer. When only the second holds, or the read also carries
+`full_chat_question_only: true` (sent only when true: the one wait behind
+`needs_full_chat` is that open question), the question is on screen, so it says
+the question can't be answered here.
 
 The notice has no button or link: navigating away would drop the unsent draft
 and staged files. Rows draw as before and applying a change stays owner-only.
@@ -6827,7 +6832,8 @@ list's `needs_full_chat`, read as a literal `true`: the session waits on a chang
 person can still act on (not dismissed, and `pending`, `failed` or `applying` in a state
 the store's own expiry pass, `CardStore._refresh`, would leave as it is), a live
 guide offer (`offered`, `active` or `target_missing` before its expiry) or a browser `ask`
-parked on the live card before its deadline. `ChatEmbed` draws none of these, so a host
+parked on the live card before its deadline, or an MCP server's question nobody has
+answered yet (drawn read-only, answered only in the full chat). `ChatEmbed` answers none of these, so a host
 sends the person to the session. `dashboard/full_chat_waits.py` reads each from the store
 that owns it (`CardStore.holds_open_card`, `GuideStore.holds_live_guide`, the live hub's
 quick-ask binding), never from transcript rows, and the card and guide broadcasts and the
@@ -8258,8 +8264,8 @@ records which module owns which part, so a change lands in its owner.
 | `bridges.py` | The facade: the only import path and patch surface. It defines nothing and installs `kiro_crew._facade_mirror` over the owners below |
 | `bridges_sources.py` | Which manifest and root an app's executable resources register from (`_registration_source`, `_app_resource_root`), the shared execution decision (`_registration_denied`), namespaced resource and link names, and the kiro-cli agents directory (`KIRO_AGENTS_DIR`, `_kiro_agents_dir`) and Kiro Crew skills directory (`app_skills_dir`) the bridges write into |
 | `bridges_mcp_config.py` | Kiro Crew's own agent config (`kirocrew.json`): its path (`_mcp_json_path`), the cross-process lock (`_mcp_lock`), the unlocked reads and writes made under it, and the writer serialization against backend health transitions (`_health_reconcile_guard`) |
-| `bridges_agents.py` | Materializing an app's agents: the app MCP policy (`_apply_agent_mcp_policy`, `_apply_agent_prompt`), host-managed MCP references, user edits carried across a refresh, shipped agent templates, `_register_agents` / `_deregister_agents` and `purge_uninstalled_agent_residue` |
-| `bridges_skills.py` | `_register_skills`, `_deregister_skills` and the startup `reconcile_app_skills` |
+| `bridges_agents.py` | Materializing an app's agents: the app MCP policy (`_apply_agent_mcp_policy`, `_apply_agent_prompt`), host-managed MCP references, user edits carried across a refresh, shipped agent templates, `_register_agents` (which, for a caller that passes a list as `register_app` does, adds one line per declared agent it left out because of the entry itself, a path it refuses, a missing file or a file that is not a usable agent spec, naming the entry and the reason, so the enable and update routes answer them as `warnings`; `refresh_app_agents` and `reregister_app_mcp_servers` pass none), `_deregister_agents` and `purge_uninstalled_agent_residue` |
+| `bridges_skills.py` | `_register_skills` (which, for a caller that passes a list as `register_app` does, adds one line per declared skill it did not link for a reason a retry does not fix, naming the entry and the reason, so the enable and update routes answer them as `warnings`), `_deregister_skills` and the startup `reconcile_app_skills`, which passes none |
 | `bridges_crons.py` | The app cron manifest (`load_app_cron_defs`), the manifest digest and the resync of a changed job, `register_app_crons_with_service` (which hands each entry it refused or failed to write back to its caller as one line naming the entry and the reason, so the enable and update routes answer them as `warnings` and a CLI enable prints them), deregistration, and the execution-driven disarm and reconcile passes |
 | `bridges_mcp.py` | Registering an app's MCP servers: `resolve_stdio_command` and its interpreter and launch-target rules, the `kirocrew` host-CLI pin, the live backend port rewrite of a loopback url (its launch-target anchor is also what adoption's E10 asks of a pinned tree's stdio server), the unresolvable-command and secret-reference warnings, backendless deps provisioning, `_register_mcp_servers` / `_deregister_mcp_servers`, re-registration and scrub, and the legacy shared `mcp.json` scrub |
 | `bridges_register.py` | `register_app` / `deregister_app` with `RegistrationResult`, `refresh_app_agents` and `refresh_app_agents_if_enabled`, the manifest-upgrade prune, the per-app boot reconcile `reconcile_enabled_app_resources(app_name)`, and dropping the session resume pointers an app's conversations held (`discard_app_session_pointers`) |
@@ -9400,9 +9406,18 @@ show a hover card's chat link itself (§18p).
 level 87 adds the backend SDK's `spawn_python`, this process's own interpreter on a file
 whose SHA-256 the caller pinned, at the calling process's own confinement, a child
 `kill_and_reap(tree=True)` takes (§40).
+level 89 adds the backend SDK's `write_tier_home_paths` and `harness_permission_leaves`,
+the gateway's write-only tier and the harness permission files a mask of it leaves out
+(§40);
+level 91 adds `permissions.crewApi` and `ctx.crew_api_token()`, the App's installed Crew API
+grant (§60).
+level 92 adds the backend SDK's `check_mcp_tool_arguments`, the gateway's own check of an
+MCP tool call's arguments with no coercion first, and the audit writer's
+`record_tool_invocation`, the tool row for a call to an app's own MCP server, written only
+under the name the gateway gave the app (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72 and 75, and levels 48, 62, 68, 69, 77, 81 and 87 have one name each and levels 70, 71 and 82 one keyword each, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75 and 89, and levels 48, 62, 68, 69, 77, 81 and 87 have one name each, levels 70, 71 and 82 one keyword each and level 92 one name and one audit writer method, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -10509,9 +10524,9 @@ and `copy_file_pinned`, level 14; `iter_credential_matches`, `minimal_env` and t
 level-17 names), and so does each keyword of `backend_sdk._KEYWORD_LEVELS`
 (`max_output_bytes`, level 17), so a
 shim's lookup in one file and its caller in another still count. A method of
-`audit_sdk.METHOD_LEVELS` (`record_or_raise`, level 17) counts wherever such a file
-holds it as a word, whether or not the tree names the package, because an in-process
-app reaches it as `ctx.audit.record_or_raise`. A level below the highest one found
+`audit_sdk.METHOD_LEVELS` (`record_or_raise`, level 17; `record_tool_invocation`, level
+92) counts wherever such a file holds it as a word, whether or not the tree names the
+package, because an in-process app reaches it as `ctx.audit.<method>`. A level below the highest one found
 is refused, naming what was found, by `compute` and `verify` alike, so a tree that
 feature-detects a seam and degrades still pins at that seam's level, and a host
 without it keeps the wheel copy. The scan errs wide: a false hit only asks for a
@@ -10745,7 +10760,7 @@ frozen-copy tests above; row 8 reads no wheel file; row 10 is no limit.
 | 2 | the own-server grant (`builtin_adoption_gate.adopted_app_own_mcp_servers`, with the wheel agent map `execution.builtin_app_agents`) | **handled**: the frozen `mcpServers` and `agentNames` keep the grant the copy gave; a row without them grants nothing, so an adopted app's calls to its own servers ask and an unattended run is refused when its card expires | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 3 | the `agentTools` ceiling (`app_agent_tools.adopted_first_party_apps`, `_within_wheel_copy`) | **handled**: the frozen `agentTools` is the ceiling and stays in the deny universe; a row without it lists nothing, and a call is refused as `unknown_tool` (`dashboard/handlers/app_agent_tools.py`, `mcp_tools/app_tools.py`) | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 4 | the gate's `app-own-tools` row (`own_agent_tools.gate_grants`: the wheel agent map and the wheel `agentTools`) | **handled** through the frozen `agentNames` (frozen beside a server or a tool) and row 3; a row without their frozen inputs approves nothing, so the app's own agent's calls to its own tools ask | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
-| 5 | the built-in seam providers (`seams._load_builtin_seams` imports `builtins/<package>/seams.py`) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook (§30, "An adopted tree whose wheel copy is gone"): it registers aws-control's `aws_account_policy` in every process; without such a record or hook it answers None, so its core callers degrade. The pinned aws-control tree registers no `crew_runtime` provider, which no core caller asks. `transfer_staging` needs no provider since level 33 (§51) | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed, without a pin-trusted tree that ships the hook (providers) | aws-control, until the deletion PR removes its line |
+| 5 | the built-in seam providers (`seams._load_builtin_seams` imports `builtins/<package>/seams.py`) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook (§30, "An adopted tree whose wheel copy is gone"); without such a record or hook it answers None, so its core callers degrade. The pinned aws-control tree's hook registers nothing: the tree registers `aws_account_policy` through `ctx.seams` (level 66) while the app is enabled, which is refused while its wheel copy holds the seam, so the copy's provider answers until the deletion; after it, the seam's core callers degrade while the app is off. The pinned aws-control tree registers no `crew_runtime` provider, which no core caller asks. `transfer_staging` needs no provider since level 33 (§51) | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed, without a pin-trusted tree that ships the hook (providers) | aws-control, until the deletion PR removes its line |
 | 6 | the built-in host grants (`builtin_host_grants.builtin_host_grants` imports `builtins/<package>/host_grants.py` only) | **handled**: the row's frozen `hostGrants` stands in (`builtin_host_grants.frozen_host_grants`, § 34): its relay credential paths stay in `kiro_relay.limits`' relay refusal whatever the record (read on each request; while that read raises, every path a frozen row could name is refused), and its strict internal paths, BUILD rlimit and forwarded variables apply only to a record adopted under pin trust; a row without it grants nothing, so dev-fleet's two pod-token mint routes would leave the relay refusal, which `adoption_pin.py verify` refuses for a copy that shipped grants | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 7 | the record's `app.json` copy and approved grants, which `register_builtin_apps` rewrites from the wheel at every start | **handled**: both stay as the host's last release left them, so E9 and the swap read the row's `deletedCopy` instead (`builtin_adoption_baseline.no_copy_baseline`, "The row freezes the deleted copy for E9" above): the host adopts with the grants the last copy's registration would have stored; a row without one vouches for nothing, so any declared grant is `permission_widening` | fail-closed only past the frozen copy | none once the deletion PR freezes the copy (`adoption_pin.py freeze`) |
 | 8 | not a wheel read: `registry_pipeline/install._adoption_pending` with `builtin_adoption.pending_install_refusal` | when STAGE is refused (rows 1 and 7), the builtin-owned record runs no code and an App Store install is refused `adoption_pending` with a message saying the app "stays a built-in app", which no longer holds: a dead end | fail-closed, no way out | the apps of rows 1 and 7 |
@@ -11023,9 +11038,10 @@ rollback gets one is a maintainer decision. Pinned by
 
 **Security residual (recorded, not fenced).** Before adoption the app's in-process
 Python lived in the read-only installed package; after it, it lives in
-`apps/<name>/` and `app-sources/<name>/`, protected by the tool gate only, like
-every trusted registry app. No seal is added here: the sandbox scope is the
-operator's to widen.
+`apps/<name>/` and `app-sources/<name>/`, like every trusted registry app. The
+checkout under `app-sources/<name>/` is sealed read-only for a sandboxed shell
+(`sandbox._CREW_READONLY_LEAVES`) as well as fenced by the tool gate; the installed
+copy under `apps/<name>/` is protected by the tool gate only (tracked in #51361).
 
 Not covered: the headless `start_api_server` registers no built-in routes and does
 not adopt. A host without git adopts from the verified pin archive, but every later
@@ -12503,6 +12519,7 @@ that wants one helper does not pay for the security stack.
 |---|---|---|
 | Sensitive paths | `is_sensitive_path(path)`, `contains_sensitive_path(directory)` | `security.is_sensitive_path`, `security.path_contains_sensitive` |
 | Sensitive paths (level 60) | `is_sensitive_write_path(path)` | `security.is_sensitive_write_path`, answered as a `bool` |
+| Write tier (level 89) | `write_tier_home_paths()`, `harness_permission_leaves()` | `security.write_protected_home_paths`; `agent_sdk.native_allow_stores.home_leaves` and `security.paths_lists._KIRO_PERMISSION_RULE_LEAVES`, each looked up at call time and answered as a new tuple |
 | Sensitive paths (level 17) | `DENIED_ROOT_PARTS` | `security.DENIED_ROOT_PARTS`, bound when `backend_sdk.paths` is imported |
 | Path names (level 21) | `WINDOWS_DEVICE_STEMS` | `constants.WINDOWS_DEVICE_STEMS`, bound when `backend_sdk.paths` is imported |
 | Files | `read_bytes_nofollow(path, *, within_root, max_bytes, within_root_is_canonical)`, `FileTooLargeError` | `hooks.safe_read_file_bytes_nolink`, `hooks.FileTooLargeError` |
@@ -12520,7 +12537,7 @@ that wants one helper does not pay for the security stack.
 | Redaction (level 21) | `redact_local_paths(text)` | `security.redact_local_paths` (owner `security.redaction`) |
 | Content checks (level 17) | `iter_credential_matches(text)`, `CREDENTIAL_PLACEHOLDER`, `contains_exfiltration_url(text)` | `security.iter_credential_matches`; `security.REDACTED_CREDENTIAL_TAG`, bound when `backend_sdk.content` is imported; `security.scan_exfiltration_urls`, answered as a bool |
 | Content checks (level 22) | `contains_credential_finding(text)`, `sanitize_json_values(value)` | `deploy.scan.scan_content` with `deploy.scan.is_credential_finding`, answered as a bool; `validation.sanitize_json_values` |
-| Audit | `audit_log(app_name=None)`; its `record_or_raise` (level 17), which is `ctx.audit`'s too | `apps.audit_sdk.AuditSDK` (the `ctx.audit` writer); `record_or_raise` is `sel.log_api_access` with `critical=True` |
+| Audit | `audit_log(app_name=None)`; its `record_or_raise` (level 17) and `record_tool_invocation(tool, outcome, *, server, tool_kind, request_id, error, critical)` (level 92), which are `ctx.audit`'s too | `apps.audit_sdk.AuditSDK` (the `ctx.audit` writer); `record_or_raise` is `sel.log_api_access` with `critical=True`; `record_tool_invocation` is `sel.log_tool_invocation` with `session_key` `app:<name>`, `source` `mcp` and `downstream_service` `<name>:<server>`, only for a gateway-named writer |
 | Sandboxed children | `run_sandboxed`, `run_sandboxed_async`, `sandboxed_argv`, `sandboxed_argv_async`, `SandboxUnavailableError` | `sandbox.sandboxed_spawn_argv` then `sandbox.run_limited`; `sandbox.sandboxed_spawn_argv_async` then `sandbox.create_subprocess_limited`; the two preparations alone; `sandbox.SandboxUnavailableError` |
 | Sandboxed children (level 17) | `run_sandboxed_async(..., max_output_bytes=None)`, `OutputLimitExceeded`, `minimal_env(**extra)` | the same spawn with each pipe drained under the cap; `minimal_env` of the `apps.registry` facade, read from its owner `apps.registry_pipeline.subprocess_env` |
 | Sandboxed children (level 18) | `extra_hidden_dirs` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed` and `run_sandboxed_async` | the chokepoint's own `extra_hidden_dirs`, each entry made absolute once in `spawn._normalized_hidden_dirs`; refused when it overlaps `sandbox._CREW_READONLY_TARGETS` or `sandbox._relocated_crew_targets(_CREW_READONLY_LEAVES)`, or when `sandbox.credential_mask_applies` is `False` |
@@ -12566,6 +12583,7 @@ that wants one helper does not pay for the security stack.
 | Media type (level 14) | `sniff_raster_mime(head)`, `RASTER_SNIFF_BYTES` | `messaging.raster.sniff_raster_mime`, `messaging.raster.SNIFF_BYTES` |
 | Markdown (level 21) | `iter_fence_spans(text)` | `messaging.split.iter_fence_spans` |
 | MCP server (level 28) | `serve_mcp_tools(server_name, version, tools, call_tool, *, app_name)` | `mcp_shared.run_mcp_stdio_loop` with `tools_owner=call_tool`; each call through `mcp_shared.call_tool_with_logging` (caller `app:<name>`), its arguments through `validation.coerce_mcp_tool_args_json_schema` and `validation.validate_mcp_tool_arguments` |
+| MCP arguments (level 92) | `check_mcp_tool_arguments(arguments, input_schema)` | `validation.validate_mcp_tool_arguments`, looked up on the facade at each call, with no `coerce_mcp_tool_args_json_schema` first and `None` not read as `{}`; its `ValidationError` propagates unchanged and is not exported |
 | Sealed app record (level 54) | `ctx.sealed_record.read()`, `ctx.sealed_record.write(record)` in-process; `read_sealed_record(app_name=None)`, `SealedRecordUnreadable` | `apps.sealed_record_sdk.read_record` and `write_record` for `ctx.name` (in a spawned backend, the read alone, for `KIROCREW_APP_NAME`): `<app>.record.json` under `platform_compat.pinned_directory(config_dir() / host_exec_grants.GRANTS_LEAF, links_only=True)`, read with the pin's `read_text` under `MAX_RECORD_BYTES` and written with `atomic_write.atomic_write` through the pin (`parent_dir_fd` where `pinned_parent_replace_supported()`), its `allowed` row through `AuditSDK.record_or_raise` from `on_staged` |
 | Pull and build (level 55) | `locked_console_scripts(target_py)`, `installed_package_origin(target_py)`, `venv_not_mapped_to(origin, repo)`, `dep_sync_module_path()`, `edition_configured()` | the `dep_sync` names of the same spelling, bound when `backend_sdk.venv_sync` is imported and called through the module; `dep_sync.__file__`; `frontend.edition_configured` |
 
@@ -12949,6 +12967,26 @@ answer is `None`, never `"aws"`, so the app reports "not installed" instead of h
 bare name to `execvp`. Neither name adds reach: one reads the caller's `PATH` and a fixed
 set of directories, the other answers about a path the caller holds. Pinned by
 `test/test_app_backend_sdk_write_gate_and_aws.py`.
+`write_tier_home_paths()` and `harness_permission_leaves()` (level 89, ungated: each only
+answers) are the lists behind that write gate, for an app that runs code it does not trust
+in a sandboxed child and hides the tier's folders from it with `extra_hidden_dirs`. The
+first is `security.write_protected_home_paths()` read at each call, in its order and with
+its repeats: core's own rows, kiro-cli's permission-rule leaves while
+`mcp.protect_kiro_permission_rules` is on, and the rows the installed apps' declarations
+add (each `agentReadOnlyDirs` directory, a declaration that does not read cleanly, and each
+manifest and retained record holding an `agentReadOnlyDirs` or `credentialMasks` fence),
+at both default data-home prefixes, which the gate re-anchors under a moved data home at
+check time. It blocks on the reads the write gate makes for the same answer: the owner's
+config for the fence switch and each installed manifest and record, through
+`credential_masks._cache`. The second is `native_allow_stores.home_leaves()` then
+`paths_lists._KIRO_PERMISSION_RULE_LEAVES`, each row once, whether or not that fence is
+on: the rows such a mask leaves out, because their folders are whole harness config
+directories and hiding one would hide the child's reads of it. Core adds no policy of its
+own between the two lists; which rows a mask leaves out is the app's rule. Neither adds
+reach: every row is a path the write gate already refuses and the posture page lists for
+the owner, every row under the data home is a file the app's backend can already read
+there, and the only SDK input a path list can feed is `extra_hidden_dirs`, which only hides
+more. Pinned by `test/test_app_backend_sdk_write_tier.py`.
 `copy_file_nofollow(path, dest_dir)` (level 62, ungated) is the gateway's copy of a file a
 person named into a new owner-only file the caller's tools then read by name, for media
 too large to hold in memory. It refuses what `read_bytes_nofollow` refuses, with the
@@ -13279,6 +13317,14 @@ under the package (a wheel copy) keeps the policy, and a handler whose code loca
 cannot be read keeps it too. It holds nothing per caller: the server's name, the app's
 name and the tool copy are fixed at start and the same for every call. It adds no
 reach, so no permission gates it: the tools are the app's own, in the app's own process.
+An app that runs its own stdio loop instead takes the two pieces this loop owns as
+level 92 names (`apps/backend_sdk/mcp_arguments.py`): `check_mcp_tool_arguments` is
+the argument check alone, `validation.validate_mcp_tool_arguments` by reference, with
+no string-retyping repair and no `None`-to-`{}` mapping, because the loop that owns the
+whole call is the app's; and `record_tool_invocation` on the audit writer is this
+loop's row ("Audit attribution" below). The check only refuses: it holds no state,
+reads and writes no file, and the one process it can start is the validator's own
+bounded `pattern` matcher, in the caller's confinement.
 
 **No widening knob.** A public signature carries only the parameters the apps use, and
 never one that adds reach. `sandboxed_argv` accepts the `standard` and `strict` tiers
@@ -13606,6 +13652,26 @@ app (constructing `AuditSDK` directly, or reaching `sel()`, stays outside what a
 in-process API prevents). A spawned backend whose process cannot open the log gets that
 error, which is the fail-closed answer; `POST /api/apps/<name>/_sel` with `critical:
 true` (`apps/sel_routes.py`) is the gateway-written form of the same row.
+`record_tool_invocation` (level 92) is the tool row's own method, for an app whose MCP
+server runs its own stdio loop instead of `serve_mcp_tools`: the `tool_invocation` row
+that loop writes for each call (`sel.log_tool_invocation` with `session_key`
+`app:<name>`, `source` `mcp`, `operation` the tool, `downstream_service`
+`<name>:<server>`, and `outcome`, `tool_kind`, `request_id` and `error` as given, every
+one of them redacted by the log's writer and `error` clipped). It takes no `agent`,
+`source`, `session_key`, `resources` or `metadata`, so `agent` is the log's default, as
+on `serve_mcp_tools`' rows, and its rows feed `failure_recurrence` as MCP rows, grouped by
+tool. Unlike `record`, it writes every row, critical or not, only under the name the
+gateway gave the app; any other writer writes nothing, at debug, and raises
+`LookupError` before writing for `critical=True`. In an app's MCP server that writer
+exists only when the server's data home is the gateway's (level 83, below), and `sel()`
+there writes to `config_dir()` of the same process, so every row it writes is in the
+gateway's log. A server whose data home differs names no app, and a row written there
+would land in another data home's log or create one, so it writes none and a critical
+row refuses the call it gates. `critical=True` writes synchronously and propagates the
+write's own error, and an argument of the wrong shape raises there too; without it the
+method never raises. It is cooperative as `record_or_raise` is: in-process code can still
+build a gateway-named `AuditSDK` or reach `sel()`, so it closes an accidental
+misattribution, not a deliberate one.
 
 **The app's name in an MCP server** (level 83). Registration sets `KIROCREW_APP_NAME` to
 the app's installed name and `KIROCREW_APP_DATA_DIR` to `app_data_dir(name)` (created
@@ -13724,6 +13790,9 @@ Level 82 adds the keyword `reap_group` on `run_sandboxed_async` (`_KEYWORD_LEVEL
 backend SDK name.
 Level 83 adds no backend SDK name: the readers of `KIROCREW_APP_NAME` read it through
 `spawned_app_name`, which an app's MCP server answers from its own data home.
+Level 89 adds `write_tier_home_paths` and `harness_permission_leaves`.
+Level 92 adds `check_mcp_tool_arguments`, and `record_tool_invocation` on the audit writer
+(`audit_sdk.METHOD_LEVELS`).
 A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
@@ -14397,14 +14466,14 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/git_isolated.py`, `dashboard/handlers/worktree.py` (`_run_git`'s `git`),
 `apps/backend_sdk/git_nested.py`, `platform/update_governance.py`
 (`nested_repo_exec_driver_reason`'s `run`), `git_config_hooks.py` (`run_sandboxed_git`),
-`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `apps/backend_sdk/children.py`, `apps/backend_sdk/pools.py`, `apps/backend_sdk/host_install.py`, `apps/backend_sdk/limited_spawn.py`, `apps/backend_sdk/python_spawn.py`, `apps/sandboxed_child_host.py`,
+`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `apps/backend_sdk/mcp_arguments.py`, `apps/backend_sdk/children.py`, `apps/backend_sdk/pools.py`, `apps/backend_sdk/host_install.py`, `apps/backend_sdk/limited_spawn.py`, `apps/backend_sdk/python_spawn.py`, `apps/backend_sdk/write_tier.py`, `apps/sandboxed_child_host.py`,
 `_process_group_supervisor.py` (`--control-fd`, `--stop-grace`), `platform_compat_winproc.py`
 (`open_kill_on_close_job`), `apps/teardown.py` (`stop_sandboxed_children`),
 `apps/hooks_integration.py` (`_stop_sandboxed_children`), `apps/manifest_sections.py`
 (`permissions.sandboxedChildren`), `apps/permissions.py`, `apps/official_catalog.py`,
 `apps/builtin_adoption_checks.py`, `mcp_shared.py` and
 `mcp_shared_dispatch.py` (`tools_owner`), `platform/bootstrap.py` (`resolve_context_unbooted`), `apps/download_sdk.py`, `apps/audit_sdk.py`
-(`record_or_raise`, `METHOD_LEVELS`), `apps/context.py` (the gateway-named
+(`record_or_raise`, `record_tool_invocation`, `METHOD_LEVELS`), `apps/context.py` (the gateway-named
 `ctx.audit`, `ctx.verified_download`, `ctx.skills_dir`, `ctx.is_restricted_session`,
 `ctx.refresh_agents`, `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster`,
 `ctx.entry_point_admission`, `ctx.start_sandboxed_child`), `apps/agent_refresh_sdk.py`, `apps/session_check_sdk.py`,
@@ -14432,7 +14501,8 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_context_refresh_agents.py`, `test/test_app_context_host_reads.py`,
 `test/test_app_context_entry_point_admission.py`, `test/test_app_backend_sdk_pinned_parent_write.py`,
 `test/test_app_backend_sdk_liveness.py`, `test/test_app_cron_sdk_fresh_list.py`,
-`test/test_app_backend_sdk_mcp_server.py`, `test/test_app_backend_sdk_prefix_and_executable.py`,
+`test/test_app_backend_sdk_mcp_server.py`, `test/test_app_backend_sdk_mcp_arguments.py`,
+`test/test_app_backend_sdk_prefix_and_executable.py`,
 `test/test_app_backend_sdk_stricter_tier.py`, `test/test_app_backend_sdk_write_gate_and_aws.py`,
 `test/test_app_backend_sdk_copy_nofollow.py`,
 `test/test_app_backend_sdk_blocking_pool.py`,
@@ -14440,13 +14510,15 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_host_install.py`,
 `test/test_app_backend_sdk_spawn_limited.py`,
 `test/test_app_backend_sdk_python_spawn.py`,
+`test/test_app_backend_sdk_write_tier.py`,
 `test/test_app_backend_sdk_git_hooks_absolute_git.py`,
 `test/test_git_config_hooks_launcher_exit.py`,
 `test/test_app_backend_sdk_provider_cli.py`,
 `test/test_apps_backend_coverage_dispatch.py`, `test/test_app_backend_settings_env.py`,
 `test/test_app_sandboxed_child.py`, `test/test_app_sandboxed_child_grant.py`,
 `test/test_app_sandboxed_child_handle.py`, `test/test_app_sandboxed_child_windows.py`,
-`test/test_process_group_supervisor_control.py`, `test/test_audit_sdk.py`, `test/test_pod_read_json.py`,
+`test/test_process_group_supervisor_control.py`, `test/test_audit_sdk.py`,
+`test/test_audit_sdk_tool_invocation.py`, `test/test_pod_read_json.py`,
 `test/test_app_host_exec_grant_card.py` and `test/test_builtin_adoption_pins.py`.
 App authors: `docs/app-kit/api-reference.md` § Backend SDK.
 
@@ -17767,6 +17839,137 @@ Writers: `apps/owner_ceiling_shape.py`, `apps/owner_ceilings.py`,
 `website/src/pages/AppDetailOwnerCeilings.tsx`,
 `website/src/pages/appDetailOwnerCeilingFields.tsx`. Tests: `test/test_app_owner_ceilings.py`,
 `website/src/pages/AppDetailOwnerCeilings.test.tsx`.
+
+## 60. An installed App calls the Crew API with a grant the gateway made (seam level 91)
+
+An App is a Crew API client like a program outside the gateway (the Crew API RFC,
+"Installed Apps"). Its manifest lists the scopes it wants in `permissions.crewApi`; the
+gateway makes the grant and the token, and judges the token with the same code as a
+delegated credential.
+
+**The feature preview.** All of it sits behind one feature preview,
+`installed_app_crew_api` (Settings > Developer > Feature previews > **Let installed Apps
+chat with your Bots**), off by default and read on each call
+(`edition_locks.preview_on(crew_api_grant.PREVIEW_NAME)`). While it is
+off nothing is made, resumed or widened (`after_enable` does nothing), a pause and a revoke still happen, the token exchange reads no body and answers the App
+Kit token exactly as before, whatever the body says (no new read or wait before it mints),
+`ctx.crew_api_token()` returns `""`, and `LocalAuthorization.verify` answers an existing
+grant's token as paused. `permissions.crewApi` is still parsed, staged and shown. No App
+Kit path reads the preview, so turning it off leaves every App as it was before it
+existed. Later Crew API slices for installed Apps sit behind the same preview.
+
+**The declaration and the grant.** `permissions.crewApi` is a list of Crew API scopes. A
+scope an installed App's grant may not hold is dropped, so a malformed value grants less:
+today the seven that need no entitlement and whose routes serve an app credential
+(`apps/crew_api_grant.py` `INSTALLED_SCOPES`). The chat list scope is not among them: it
+lists the owner's own chats, which the install does not show. Each scope is an entry of the `crewApi`
+grant family, staged and explicit-only: an install approves what is declared, an update
+that adds a scope holds it for the owner on the App's page, and a set stored before this
+level approves none. The trust prompt, the catalog disclosure and the CLI install summary
+list the scopes.
+
+**When the grant exists.** Only the owner's enable makes it (`enable_app`, both the
+first enable and the "already enabled" one): `crew_api_grant.after_enable` gives the App
+a grant of kind `installed` in the local authorization record
+(`dashboard/local_authorization_installed.py`), with the approved scopes, the install it
+was made for (`crew_api_grant.install_of`, a digest of the App's gateway secret, which
+every install and registration writes anew and no sandbox can reach) and memory setting
+`read`. Its Bots for
+`bots:chat` and `bots:read` are not stored: `LocalAuthorization.bots_in_range` and the
+grant's view read the Bots ticked on the App's page on every request
+(`crew_api_grant.ticked_bot_names`), so a Bot the owner unticks is out at once. A
+self-managed App's registration (`POST /api/apps/register`) makes none, because no
+trust prompt is shown on that path; its owner turns the App off and on once. An App
+enabled before this level gets none until the same. Every other write of the App's
+record (`_write_installed`, which the boot re-registration also runs from a record a
+sandboxed shell can forge) only pauses the grant, when the record says off, or narrows
+its scopes; it never makes, widens or resumes one. The write inside an update's tree
+swap does not narrow, because the approved set reads as empty while the swap is open;
+`update_app` narrows once the swap has closed, on the manifest then live, and a failed
+update that rolls back leaves the grant as it was. Turning the App off pauses the grant
+with `pause.by: app_off`, and the disable route stops its running turns; turning it on
+resumes it. Removing the App revokes it once the removal has committed (an uninstall
+that fails and keeps the App keeps the grant), and stops the running turns of the grant it
+had before the removal, even when the revoke could not be written. After any committed
+change that can end or pause the grant (an update, an owner re-registration, an enable,
+a failed `onEnable` that turns the App off, a registry install, the background updater,
+a change of `dashboard.feature_previews`), the gateway runs one sweep
+(`crew_api_response_cancel.stop_ended_grant_turns`) that stops every running turn whose
+installed grant cannot run a turn now: not active, or its App off or reinstalled, or the
+preview off. A rollback, or a narrowing that keeps a scope, stops none; a local grant is
+judged as before (`works_now`). The sweep stops the turns live when it starts, before it
+reads the grants, so a turn an App turned on again starts during an earlier cancel's wait
+is not stopped; a turn that registers later under a grant that ended is refused by its own
+admission (`runs_listed_bot`), which runs after it registers. A committed change whose
+sweep raises still answers its success (`stop_ended_grant_turns_after`). When the revoke write fails the uninstall still
+goes on, the failure is an audit row (`local_auth.installed.revoke`, outcome `failed`,
+the error type and grant id only), the token is refused because the owner-enable marker
+is gone and because `verify` compares the grant's install with the App's current one
+on every request, the next enable never keeps a grant made for an earlier install of
+the name,
+and the next gateway start revokes it (`crew_api_grant.reconcile_after_listen`, a tracked
+task after the listener serves, from `app_platform._kick_interrupted_update_sweep`, which
+holds each listed App's lifecycle lock and only revokes or pauses the grants of its first
+read of the record, so an App installed and enabled after that read keeps its new grant). That start revokes
+a grant whose App folder is gone or holds another install; an App whose folder is still
+there but whose record or install cannot be read keeps its grant. While its install
+cannot be read `verify` refuses that grant's token, and while its record cannot be read
+the grant has no effective scope. An unreadable or unparsable protected approval record
+leaves the stored grant unchanged on enable and record writes but gives requests no scopes;
+a missing record still confirms that nothing is approved.
+An owner's revoke on the Owner routes takes the
+credential only: the App stays on, and its next enable makes a new grant.
+
+**The fence that does not depend on those writes.** `LocalAuthorization.verify` reads the
+owner-enable marker (`host-exec-grants/<app>`) for every request with an installed grant's
+token, and answers it as paused when the marker is gone. It does the same when the App's
+folder is confirmed gone (`crew_api_grant._tree_may_exist`): the marker and the secret are
+kept outside the folder, so between the gateway's listen and the start's reconcile neither
+says the App is gone, and its token and its exchange are refused as a paused App's. A
+turn of such a grant runs no Bot either (`bots_a_turn_may_run`). Installed grants use only the intersection of
+stored scopes, scopes declared by the live manifest, and scopes the owner currently
+approves. One reader (`local_authorization._effective_scopes`) applies this rule to
+token issuance (including in-process hooks), token verification, Bot visibility and
+turn admission. A failed narrowing write cannot retain a withdrawn scope. If the
+manifest or approval cannot be read, or an update's tree swap is open, the effective
+set is empty. It is empty too for a grant made for an earlier install of the name, so that grant's
+view shows neither the replacement's approval nor its ticked Bots; its token verifies
+as paused, whose scopes are the grant's own and reach only its own view. Scope-gated requests and Bot turns are refused until approval can be
+read again; this does not write or revoke the stored grant, so an update rollback
+restores access. Local grants keep their existing behavior. Known limit: when a change
+leaves no approved scope and the write that narrows the grant fails, a turn already
+running is not stopped, because the approval reader cannot yet tell a settled empty set
+from one it could not read; new requests are refused
+([#50750](https://github.com/kirodotdev/KiroCrew/issues/50750)).
+
+**The token.** A 5-minute access token signed like a local grant's; no refresh token is
+issued, and the refresh grant refuses an installed grant. The backend sends
+`{"audience": "crew-api"}` with its `X-App-Secret` on `POST /api/apps/<name>/token`; the
+secret is checked first, as for every exchange. Before reading the body, the exchange
+captures the install identity from that validated secret. Before signing, `access_token`
+requires the grant's recorded install to match both that identity and the current install,
+so a reinstall during the body read cannot give the caller the replacement install's token.
+A body that is not a JSON object or names
+another audience is 400 with no token; no live grant is 403 `crew_api_grant_missing`, a
+paused one 403 `grant_paused`. In-process hooks call `ctx.crew_api_token()`, gated by the
+same marker. Each issue and refusal is an `app_token_exchange` row with
+`audience=crew-api`; no row and no log line carries the secret or a token.
+
+**The Owner routes.** The grant is listed with `kind: installed`, the App's name as
+`client_id`, and `expires_at` null. `PATCH` takes only `status: paused` for it: `bots` and
+`entitlements` are 422 `capability_unavailable`, since its Bots follow the App's page.
+`resume` of a grant paused because the App is off is 409 `app_off`. Who may cause the
+grant follows the existing gates unchanged: an owner or a Shared Crew teammate passes the
+enable and disable routes' owner gate, and only the host owner passes the Owner grant
+routes.
+
+Writers: `apps/crew_api_grant.py`, `dashboard/local_authorization_installed.py`,
+`dashboard/local_authorization.py`, `dashboard/app_crew_api_token.py`,
+`dashboard/handlers/core.py`, `apps/manager_activation.py`, `apps/manager_records.py`,
+`apps/manager_uninstall.py`, `apps/routes_enable.py`, `apps/routes_uninstall.py`,
+`apps/context.py`, `apps/manifest_sections.py`,
+`apps/point_grants.py`, `dashboard/crew_api_grant_changes.py`. Tests:
+`test/test_crew_api_installed_grant.py`.
 
 ## Windows stale-backend cleanup capacity
 

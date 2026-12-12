@@ -14,7 +14,8 @@ Instance fields written: ``_abandoned_steering``, ``_awaited_responses``,
 
 Instance fields read: ``_pending_elicitations``, ``_prompt_or_tool_seen``, ``_queue``,
 ``_runtime``, ``_session_id``, ``_steering_settled``, ``defer_record_delete``,
-``delete_delay_secs``, ``keep_transcript``, ``memory_mode``, ``stub_session_token``.
+``delete_delay_secs``, ``keep_transcript``, ``memory_mode``, ``start_pin_task``,
+``stub_session_token``.
 """
 
 from __future__ import annotations
@@ -291,6 +292,10 @@ async def destroy(self: AcpSessionHandle) -> None:
     # of these files, and every survivor is permanent: nothing else deletes
     # an ephemeral session's transcript.
     self._cancel_hook_tasks()
+    # A start's early pin can still wait for a late answer (``kas_start_pin``).
+    _start_pin = getattr(self, "start_pin_task", None)
+    if _start_pin is not None:
+        _start_pin.cancel()
     # This session's agent binding leaves with it. On a shared runtime the pid
     # outlives the session, so the dead-pid eviction never fires for it; without
     # this, ``_BOUND_AGENTS`` would grow for every ephemeral session the runtime

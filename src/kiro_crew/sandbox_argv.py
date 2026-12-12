@@ -819,6 +819,20 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         *readonly_ancestor_guards,
         *project_ancestor_guards,
     ]
+    # A symlinked data home gives each sealed checkout root a second, canonical
+    # spelling; the installer's carve-out is probed under both.
+    installer_canonical_parents = tuple(
+        dict.fromkeys(
+            real
+            for target in (
+                *(os.path.join(home, t) for t in _CREW_READONLY_TARGETS),
+                *relocated_crew_readonly,
+            )
+            if os.path.basename(target) == sandbox_plan.INSTALLER_CARVEABLE_LEAF
+            and os.path.isdir(target)
+            and (real := os.path.realpath(target)) != target
+        )
+    )
     host = sandbox_plan.PlanHost(
         home=home,
         cwd=_plan_cwd(request, host_paths),
@@ -852,6 +866,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         mask_parent_pins=mask_parent_pins,
         git_control_readonly=git_control.readonly,
         carveout_probes=carveout_probes,
+        installer_canonical_parents=installer_canonical_parents,
         operator_readonly_probes=operator_readonly_probes,
         operator_exception_probes=operator_exception_probes,
         operator_parent_pins=operator_parent_pins,

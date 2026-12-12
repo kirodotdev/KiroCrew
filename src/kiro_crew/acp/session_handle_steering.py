@@ -30,6 +30,7 @@ from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeDead
 from kiro_crew.acp.types import (
     ACP_BACKENDS_STEER_RETRACT,
     ACP_BACKENDS_STEERING_REQUEST,
+    EVENT_COMPLETE,
     EVENT_STEER_CONSUMED,
     MAX_STEERING_ANSWERS,
     MAX_STEERING_TEXT_CHARS,
@@ -631,6 +632,23 @@ def _release_proven_steers(self: AcpSessionHandle, reason: str, refusal: Any) ->
     if reason != STOP_REASON_END_TURN:
         return []
     return released
+
+
+def _close_after_own_cancel(self: AcpSessionHandle, event: AcpEvent) -> list[AcpEvent]:
+    """*event*, a closing event of a turn the dispatch loop or its watchdog cancelled
+    (a stalled tool, a stale probe), preceded on its ``EVENT_COMPLETE`` by the
+    steers :meth:`_release_proven_steers` reports for that stop.
+
+    That cancel is ours, not the user's, but claude keeps the steers a model cycle
+    already ran through it as through a Stop: unreported, the turn's teardown queues
+    them and the model runs them a second time. They are released only while the turn
+    holds that cancel (``_cancelled``, which ``cancel()`` sets before it writes
+    ``session/cancel``).
+    """
+    if event.kind != EVENT_COMPLETE:
+        return [event]
+    ran = self._release_proven_steers(event.stop_reason, None)
+    return [*(AcpEvent(kind=EVENT_STEER_CONSUMED, text=text) for text in ran), event]
 
 
 def _note_steering_denial(self: AcpSessionHandle) -> None:

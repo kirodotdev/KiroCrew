@@ -285,5 +285,14 @@
  * Level 87 adds the backend SDK's `spawn_python`, the backend's own interpreter on a file
  * whose SHA-256 it pinned, at the calling process's own confinement; a page gains nothing
  * at that level.
+ * Level 89 adds the backend SDK's `write_tier_home_paths` and `harness_permission_leaves`,
+ * the gateway's write-only tier and the harness permission files a mask of it leaves out;
+ * a page gains nothing at that level.
+ * Level 91 adds `permissions.crewApi` and the backend's `ctx.crew_api_token()`: the App's
+ * installed Crew API grant, made when the owner turns it on; a page gains nothing at that
+ * level.
+ * Level 92 adds the backend SDK's `check_mcp_tool_arguments`, the gateway's own check of
+ * an MCP tool call's arguments, and `record_tool_invocation` on the audit writer, the tool
+ * row for a call to the app's own MCP server; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 87
+export const APP_SDK_LEVEL = 92

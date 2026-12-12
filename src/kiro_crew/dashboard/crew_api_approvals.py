@@ -610,7 +610,7 @@ async def read_approval(request: web.Request) -> web.Response:
     return web.json_response(body)
 
 
-def _answer(state: Any, request: web.Request, record: dict[str, Any], allow: bool) -> bool:
+def _answer(state: Any, request: web.Request | None, record: dict[str, Any], allow: bool) -> bool:
     """Answer the request *record* names, if it is still the one waiting.
 
     Run on the event loop with no await, so the request checked is the request
@@ -655,7 +655,7 @@ def _answer(state: Any, request: web.Request, record: dict[str, Any], allow: boo
 
 async def stop_turn_refusing_its_approvals(
     state: Any,
-    request: web.Request,
+    request: web.Request | None,
     slot_key: str,
     stop: Callable[[], Awaitable[Any]],
     refused: Callable[[ApprovalIndex, dict[str, Any]], None] | None = None,

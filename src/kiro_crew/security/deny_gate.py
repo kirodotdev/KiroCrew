@@ -432,7 +432,7 @@ def _deny_segment_views(segment: str, emit_self: bool = True) -> tuple[str, ...]
 # ``print('<name>'); log('<verb>')``, which mints nothing.
 _INTERP_BINDING_RE = re.compile(r"\b([a-z_]\w*)\s*=\s*('[^']*'|\"[^\"]*\")")
 _INTERP_IDENT_RE = re.compile(r"\b[a-z_]\w*\b")
-_INTERP_ROW_NEEDS = "crew"  # every alternative of both rows needs it: without it, no copy is built
+_INTERP_ROW_NEEDS = "crew"  # every alternative of every row needs it: without it, no copy is built
 
 
 # ``"<name> %s" % "<verb>"`` -- printf-style formatting is the same evasion as adjacent
@@ -680,6 +680,7 @@ def _self_protection_floor_hit(
         ("self-protection-cloud", _argv._is_self_cloud_destructive),
         ("self-protection-skills-authority-retire", _argv._is_self_skills_authority_retire),
         ("self-protection-cron-remove", _argv._is_self_cron_remove),
+        ("self-protection-grants-approve", _argv._is_self_grants_approve),
     )
     # A Windows backslash path to the CLI (``.\kirocrew.exe restart``) is judged again with
     # those backslashes read as ``/``, only once the line as written refused nothing.
@@ -918,10 +919,10 @@ def is_denied(
     git_tar_pattern = _rules._SELF_PROTECTION_FLOOR_BY_ID.get("sandbox-escape-git-tar-self")
     regex_patterns = [p for p in regex_patterns if p != git_tar_pattern]
     # An interpreter CONCATENATES adjacent string literals, so ``'p'+'kill -f <name>'``
-    # is one command by the time it reaches the sink.  The two interpreter rules are
-    # therefore also matched against a copy with those joins collapsed.  Scoped to those
-    # two patterns on purpose: collapsing text for all the other rules would change
-    # inputs they were never measured against.
+    # is one command by the time it reaches the sink.  The interpreter rules
+    # (``_INTERPRETER_RULE_IDS``) are therefore also matched against a copy with those
+    # joins collapsed.  Scoped to those patterns on purpose: collapsing text for all the
+    # other rules would change inputs they were never measured against.
     collapsed = _collapse_percent_format(_rules._LITERAL_CONCAT_RE.sub("", lower))
     joined = _inline_interpreter_bindings(collapsed) if _INTERP_ROW_NEEDS in collapsed else lower
     if joined != lower:
@@ -929,8 +930,13 @@ def is_denied(
             if interpreter_pattern not in _rules._INTERPRETER_RULE_PATTERNS:
                 continue
             try:
-                # Never waived: both interpreter rules are self-guard rules.
-                if re.search(interpreter_pattern, joined, re.IGNORECASE):
+                # Never waived: every interpreter rule is a self-guard rule.  The grants
+                # row is matched in code; its pattern never matches as a regex.
+                if (
+                    _rules._grants_argv_hit(joined)
+                    if interpreter_pattern == _rules._GRANTS_ARGV_PATTERN
+                    else re.search(interpreter_pattern, joined, re.IGNORECASE)
+                ):
                     _emit_deny_event(tool_name, interpreter_pattern, lower)
                     return _reason(interpreter_pattern)
             except re.error:  # pragma: no cover - patterns are validated at load
@@ -1064,6 +1070,18 @@ def is_denied(
     floor_hit = _self_protection_floor_hit(lower, tool_name, floor_enabled)
     if floor_hit is None:
         floor_hit = _windows_ssh_self_hit(lower, tool_name, floor_enabled)
+    if (
+        floor_hit is not None
+        and floor_hit[0] == "sandbox-escape-ssh-self"
+        and floor_hit[1] in shipped
+    ):
+        # The owner's tunnel-port list (``ssh_forwarded_ports``), never a waiver. Only
+        # a shipped-only row is narrowed: an operator's own copy of its regex stays.
+        floor_hit, exempted = _submodule("ssh_forwarded_ports").lift_floor_hit(
+            tool_name, lower, floor_hit, floor_enabled
+        )
+        if exempted is not None:
+            all_patterns = [p for p in all_patterns if p != (exempted, True)]
     if floor_hit is not None:  # never waived: a self-guard rule (``_DenyWaiver``)
         rule_id, floor_pattern = floor_hit
         # The kill floor derives its matched target's offsets so the diagnostic
@@ -1547,6 +1565,9 @@ def _emit_deny_exception_event(
     tool_name: str,
     deny_pattern: str,
     mechanism: str = "_DENY_EXCEPTIONS",
+    *,
+    extra: "dict[str, str] | None" = None,
+    critical: bool = False,
 ) -> bool:
     """Emit an SEL audit event when a deny exception is applied.
 
@@ -1560,8 +1581,15 @@ def _emit_deny_exception_event(
     exists for.  The default keeps the glob path's historical value.
 
     While :func:`would_deny` decides, the log is built but nothing is written, so an
-    exception is granted only if the log can be built.
+    exception is granted only if the log can be built. *extra* adds metadata keys,
+    such as the rule id and port of an owner-listed tunnel port. *critical* writes
+    the event synchronously through ``SecurityEventLog.log(critical=True)``, so a
+    failed append returns False instead of being queued or dropped.
     """
+    metadata = {"deny_pattern": deny_pattern, "mechanism": mechanism, **(extra or {})}
+    resources = f"deny_pattern={deny_pattern}"
+    if extra and "port" in extra:
+        resources += f" port={extra['port']}"
     try:
         sel = SecurityEventLog()
         if _AUDIT_MUTED.get():
@@ -1576,9 +1604,10 @@ def _emit_deny_exception_event(
                 source="security",
                 operation=tool_name,
                 outcome="allowed",
-                resources=f"deny_pattern={deny_pattern}",
-                metadata={"deny_pattern": deny_pattern, "mechanism": mechanism},
-            )
+                resources=resources,
+                metadata=metadata,
+            ),
+            **({"critical": True} if critical else {}),
         )
         return True
     except Exception:

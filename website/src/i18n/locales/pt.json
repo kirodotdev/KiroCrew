@@ -2646,6 +2646,15 @@
         "sandboxed_children_desc": "Ele pode iniciar programas, como um build, que continuam em execução no sandbox com limites de recursos. Ele lê a saída deles e pode interrompê-los, e eles terminam quando o app é desativado ou removido.",
         "github_cli_heading": "Comandos do GitHub que este app executa com seu login do gh",
         "github_cli_note": "O {{productName}} executa para o app só estes comandos do gh, com seu login do gh, e registra cada execução no log de auditoria. O app recebe a saída sem credenciais, nunca seu token.",
+        "crew_api_heading": "Acesso à Crew API que este app recebe em nome próprio",
+        "crew_api_note": "Quando você ativa o app, o {{productName}} dá a ele uma concessão própria da Crew API com estes escopos. O app a usa para chamar o seu {{productName}} e só alcança o que ele mesmo iniciou e os Bots que você marcar na página dele. Desative o app para pausar a concessão ou desinstale-o para revogá-la.",
+        "crew_api_scope_responses_write": "Iniciar, alterar, cancelar e excluir os próprios chats, e enviar e excluir arquivos neles",
+        "crew_api_scope_conversations_read": "Ler os próprios chats, as respostas e as aprovações de ferramentas que eles aguardam",
+        "crew_api_scope_instance_read": "Receber os eventos de status do {{productName}}; um app instalado ainda não recebe nenhum",
+        "crew_api_scope_bots_chat": "Dar trabalho aos Bots que você marcar na página deste app e ler as respostas. Um Bot usa as próprias ferramentas, cada chamada aguarda sua resposta, e lê a memória sem alterá-la",
+        "crew_api_scope_bots_read": "Ver os Bots que você marcar, com seus objetivos e relatórios",
+        "crew_api_scope_artifacts_read": "Ler os próprios artefatos, suas versões e os comentários neles",
+        "crew_api_scope_artifacts_write": "Criar, alterar e excluir os próprios artefatos, e comentá-los",
         "aws_cli_heading": "Este app também pode executar comandos da AWS com seus perfis da AWS",
         "aws_cli_desc": "O {{productName}} executa para ele um conjunto fixo de comandos de S3, Cost Explorer, STS e marcação, e repassa só o nome do perfil. Nenhum desses comandos mostra suas chaves da AWS. Um comando pago, como armazenamento no S3 ou Cost Explorer, só é executado depois que você confirma esse serviço para essa conta da AWS.",
         "workflows_heading": "Workflows que este app executa em nome próprio",
@@ -4983,7 +4992,10 @@
         "auto_approve_dropped_minutes_body": "A aprovação automática (YOLO) está DESATIVADA: a autorização de {{source}} ainda tinha {{minutes}} min quando o {{productName}} reiniciou. As autorizações ficam só na memória, então uma reinicialização as encerra. Ative-a de novo se você ainda quiser.",
         "auto_approve_expired_unattended_title": "A aprovação automática expirou durante uma execução sem supervisão",
         "auto_approve_expired_unattended_body": "Ative a aprovação automática de novo para continuar: {{loops}} loop(s) de monitor ainda estão rodando, e qualquer ciclo que dependia da aprovação automática agora espera a aprovação de uma ferramenta. Sessões com a própria confiança concedida não são afetadas. Para execuções durante a noite, defina agent.yolo_duration como until_shutdown em Configurações.",
-        "auto_approve_expired_unattended_policy_body": "Fale com o seu administrador se você acha que isso não era esperado: uma política da organização mantém a aprovação automática desativada. {{loops}} loop(s) de monitor ainda estão rodando, e qualquer ciclo que dependia da aprovação automática agora espera a aprovação de uma ferramenta. Sessões com a própria confiança concedida não são afetadas."
+        "auto_approve_expired_unattended_policy_body": "Fale com o seu administrador se você acha que isso não era esperado: uma política da organização mantém a aprovação automática desativada. {{loops}} loop(s) de monitor ainda estão rodando, e qualquer ciclo que dependia da aprovação automática agora espera a aprovação de uma ferramenta. Sessões com a própria confiança concedida não são afetadas.",
+        "resource_wake_budget_paused_title": "Uma assinatura de recurso está pausada",
+        "overnight_update_not_installed_title": "{{productName}} {{version}} não foi instalado durante a noite",
+        "overnight_update_not_installed_body": "A reinicialização noturna voltou na mesma versão de antes. Reinicie o {{productName}} manualmente ou atualize em Configurações › Sobre."
       },
       "notificationBanner": {
         "dismiss_notification": "Dispensar notificação",
@@ -8732,7 +8744,8 @@
     "frameLinkBridge": {
       "openHost": "Abrir {{host}}",
       "openChat": "Abrir chat",
-      "openPage": "Abrir página"
+      "openPage": "Abrir página",
+      "openNamedPage": "Abrir {{page}}"
     },
     "useArtifactFolders": {
       "move_refused": "O artefato não foi movido."
@@ -8821,6 +8834,7 @@
     "chatSteering": {
       "heading": "Steering neste chat",
       "intro": "Arquivos de steering são regras que o agente segue. Isto é o que o {{productName}} espera que este chat receba.",
+      "no_project": "O steering do projeto não é carregado: este chat não tem projeto.",
       "empty": "Nenhum arquivo de steering se aplica a este chat.",
       "source_global": "Global",
       "source_project": "Projeto",
@@ -9064,6 +9078,7 @@
       "grants_reconsent_browser_sites": "Sites de navegação: o agente do próprio app pode abrir, ler, digitar e clicar nestas páginas no seu navegador, com a sua sessão, sem perguntar a cada vez.",
       "grants_reconsent_kiro_operations": "Operações do Kiro: o app pode chamá-las em seu nome, com seu login do Kiro. Ele recebe as respostas, nunca o login.",
       "grants_reconsent_github_cli": "Comandos do gh: o app pode mandar executá-los com seu login do gh. Ele recebe a saída, nunca seu token.",
+      "grants_reconsent_crew_api": "Escopos da Crew API: a concessão própria do app pode usá-los. Ela só alcança o que o app mesmo iniciou e os Bots que você marcar na página dele.",
       "grants_reconsent_aws_cli": "Comandos da AWS: o app pode mandar executá-los com seus perfis da AWS. Um comando que custa dinheiro só é executado depois que você confirma esse serviço para a conta.",
       "grants_reconsent_workflows": "Workflows: o app pode iniciar estes workflows que traz, em nome próprio, conforme suas regras de aprovação para ele.",
       "grants_reconsent_host_data": "Seus perfis da AWS e artefatos: {{productName}} faz isto pelo app.",
@@ -9139,6 +9154,7 @@
       "browser_sites_add_back_title": "Adicionar este site de volta?",
       "browser_sites_restore_risk": "Depois, o agente do próprio app poderá abrir, ler, digitar e clicar nestas páginas no seu navegador, com a sua sessão, sem perguntar a cada vez. Permita só um site em que você confia.",
       "bots_scope_tools": "Permite a um Bot que você marcar para este app usar suas ferramentas no próprio chat. Outros Bots não mudam.",
+      "bots_scope_crew_api": "Pela Crew API, ele pode usar os Bots que você marcar aqui: passar trabalho e ler as respostas, ou ver o estado, os objetivos e os relatórios deles, conforme os escopos.",
       "bots_scope_tools_preview_off": "Antes de ativar <preview>Ferramentas de apps nos chats de Bots</preview> em Prévias de recursos, os Bots marcados não receberão as ferramentas deste app.",
       "auto_update_title": "Atualizações",
       "auto_update_label": "Atualizar automaticamente",
@@ -10062,6 +10078,7 @@
         "click_to_take_over": "Clique para assumir o controle",
         "close_live": "Fechar a visualização ao vivo",
         "connecting_to": "conectando ao {{browser}}",
+        "copy_url_failed": "Não foi possível copiar o endereço da página. Selecione-o abaixo e copie você mesmo.",
         "edge": "Edge",
         "error_generic": "O navegador parou.",
         "expand": "Ampliar a visualização ao vivo",
@@ -13536,6 +13553,8 @@
         "crew_client_desc": "Adiciona máquinas remotas gerenciadas pelo Kiro a Adicionar Crew em Configurações > Crew remota. Enquanto você usa o login corporativo delas, não pode conversar com o agente neste computador.",
         "app_browser_sdk": "Acesso de apps ao navegador",
         "app_browser_sdk_desc": "Você aprova cada parte na página do app: mostrar, ler, ou clicar e digitar nas abas do navegador das próprias conversas. Enquanto estiver desativado, nenhum app acessa o navegador, nem um app que você aprovou.",
+        "installed_app_crew_api": "Deixar os apps instalados conversarem com seus Bots",
+        "installed_app_crew_api_desc": "Os apps só podem usar os Bots que você marcar na página de cada app. Desative esta chave para parar o acesso de todos os apps de uma vez.",
         "widgets": "Widgets do telefone",
         "widgets_desc": "Os Bots podem salvar widgets da tela inicial com o Dashboard. O app Kiro Mobile ainda não consegue mostrá-los.",
         "crew_oauth": "Login MCP pelo {{productName}}",
@@ -17273,8 +17292,8 @@
         "show_thinking_inline": "Mostrar raciocínio embutido",
         "show_timestamps": "Mostrar carimbos de hora",
         "show_token_usage": "Mostrar os tokens de contexto",
-        "sidebar_click_opens_tab": "Abrir sessões da barra lateral em uma aba de sessão",
-        "sidebar_click_opens_tab_desc": "Clicar em uma sessão a abre em uma aba de sessão própria, em vez de substituir a sessão da aba ativa.",
+        "sidebar_click_opens_tab": "Abrir sessões em uma aba própria",
+        "sidebar_click_opens_tab_desc": "Uma sessão da barra lateral, ou um novo chat, abre em uma aba própria, em vez de substituir a sessão da aba ativa.",
         "simplified_tool_call_names": "Nomes simplificados de chamadas de ferramenta",
         "tool_calls_start_expanded": "Mostrar chamadas de ferramentas expandidas",
         "tool_calls_start_expanded_desc": "Abre as linhas de chamadas de ferramentas com a entrada e a saída visíveis, em vez de recolhidas. As linhas que você abre ou fecha manualmente mantêm sua escolha.",
@@ -19660,7 +19679,8 @@
         "language": "Idioma",
         "language_for_spoken_replies": "Idioma das respostas faladas",
         "language_provider_default": "Padrão do provedor",
-        "no_engine_teammate": "O computador da Crew não tem um mecanismo de voz integrado. Escolha outro provedor ou peça ao dono da Crew para instalar um."
+        "no_engine_teammate": "O computador da Crew não tem um mecanismo de voz integrado. Escolha outro provedor ou peça ao dono da Crew para instalar um.",
+        "auto_speak_only_replies_to_dictated_messages": "Falar automaticamente só as respostas a mensagens ditadas"
       },
       "weComPanel": {
         "allow_all_bypass_note": "“Permitir todos” está ativado: a lista de userids acima é ignorada. Ela é mantida para quando você voltar atrás.",
@@ -20006,6 +20026,7 @@
         "plugin": "Plugin do Session Manager",
         "plugin_install_page": "Abrir a página de instalação do Session Manager plugin da AWS",
         "plugin_left_off": "Peça ao administrador do computador em que o {{productName}} roda que impeça outras contas de alterar a pasta {{folder}} e os programas que ela contém. Até lá, a conexão com uma crew pelo Session Manager falha: o {{productName}} não deixa que os programas aws e ssh que ele inicia procurem nessa pasta o plugin em {{path}}. O que a verificação da pasta encontrou: {{reason}}.",
+        "plugin_left_off_strict_policy": "Peça ao administrador do computador em que o {{productName}} roda que faça com que {{folder}}, cada pasta acima dela e os programas aws e session-manager-plugin dentro dela só possam ser alterados pelo root, sem links simbólicos. Verificação da pasta: {{reason}}.",
         "plugin_missing": "Não instalado — necessário para alcançar a crew sem abrir nenhuma porta SSH.",
         "plugin_missing_needs_admin": "Instalar exige direitos de administrador (sudo) no computador em que o {{productName}} roda. Se você não os tiver, peça a um administrador que instale ali o Session Manager plugin da AWS e depois verifique de novo.",
         "plugin_missing_no_command": "Instale-o no computador em que o {{productName}} roda seguindo os passos da AWS e depois verifique de novo.",
@@ -20017,7 +20038,7 @@
         "plugin_refused_next": "Corrija o proprietário ou as permissões do arquivo e verifique de novo. Se não souber como, use “Perguntar ao agente”.",
         "plugin_refused_next_other_owner": "Instale uma cópia com o instalador da própria AWS e verifique de novo. O {{productName}} só executa essa cópia se ela e cada pasta acima dela pertencerem ao root ou à conta em que o {{productName}} roda. Se uma pasta como /usr/local/bin pertencer à outra conta, um administrador precisa primeiro tornar o root o dono dela. O guia mostra como.",
         "plugin_refused_next_root_gateway": "Inicie o {{productName}} com uma conta comum em vez de root e verifique de novo.",
-        "plugin_refused_next_strict_policy": "Instale-o onde só o root possa alterar o arquivo e suas pastas, em um caminho sem links simbólicos, e verifique de novo. Se não souber como, use “Perguntar ao agente”.",
+        "plugin_refused_next_strict_policy": "Um programa em /usr/local/bin só é usado se o caminho dele ali não passar por nenhum link simbólico e só o root puder alterá-lo, assim como cada pasta acima dele. Um administrador precisa configurar isso; depois verifique de novo.",
         "plugin_refused_next_world_writable": "Desinstale-o, peça a um administrador que verifique as pastas acima dele e retire das outras contas o acesso de gravação, depois instale-o de novo com o instalador da própria AWS e verifique de novo. Não o faça passar mudando as permissões: ele pode ter sido alterado.",
         "plugin_refused_other_owner": "Encontrado em {{path}}, mas o {{productName}} não vai executá-lo: o arquivo ou uma pasta acima dele pertence a outra conta de usuário ({{owner}}, ID de usuário {{uid}}). O {{productName}} só executa programas que pertencem à própria conta dele ou à conta de administrador do sistema (root).",
         "plugin_refused_other_owner_uid": "Encontrado em {{path}}, mas o {{productName}} não vai executá-lo: o arquivo ou uma pasta acima dele pertence a outra conta de usuário (ID de usuário {{uid}}, sem nome no computador em que o {{productName}} roda). O {{productName}} só executa programas que pertencem à própria conta dele ou à conta de administrador do sistema (root).",

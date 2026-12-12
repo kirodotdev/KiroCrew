@@ -69,11 +69,37 @@ describe('usePreventFileDropNavigation', () => {
     expect(drop.defaultPrevented).toBe(true)
   })
 
+  it('cancels the dragenter of a file drag that crosses onto an element outside any drop target', () => {
+    render(<Page />)
+    const row = screen.getByTestId('sidebar-row')
+    expect(dispatch('dragEnter', row, fileTransfer()).defaultPrevented).toBe(true)
+    expect(dispatch('drop', row, fileTransfer()).defaultPrevented).toBe(true)
+  })
+
+  it('still attaches a file dropped on the drop target right after its dragenter, once', async () => {
+    const onPaneDrop = vi.fn()
+    render(<Page onPaneDrop={onPaneDrop} />)
+    const row = screen.getByTestId('pane-row')
+    expect(dispatch('dragEnter', row, fileTransfer()).defaultPrevented).toBe(true)
+    expect(dispatch('drop', row, fileTransfer()).defaultPrevented).toBe(true)
+    await settle()
+    expect(onPaneDrop).toHaveBeenCalledTimes(1)
+  })
+
   it('leaves an in-page drag that carries no files alone', () => {
     render(<Page />)
     const row = screen.getByTestId('sidebar-row')
+    expect(dispatch('dragEnter', row, internalTransfer()).defaultPrevented).toBe(false)
     expect(dispatch('dragOver', row, internalTransfer()).defaultPrevented).toBe(false)
     expect(dispatch('drop', row, internalTransfer()).defaultPrevented).toBe(false)
+  })
+
+  it('leaves a file drag over a file input to the browser, which puts the file in the input', () => {
+    render(<><Page /><input type="file" aria-label="pick a file" /></>)
+    const input = screen.getByLabelText('pick a file')
+    expect(dispatch('dragEnter', input, fileTransfer()).defaultPrevented).toBe(false)
+    expect(dispatch('dragOver', input, fileTransfer()).defaultPrevented).toBe(false)
+    expect(dispatch('drop', input, fileTransfer()).defaultPrevented).toBe(false)
   })
 
   it('cancels a file dropped on a sidebar row that unmounted under the drag', () => {
@@ -104,5 +130,15 @@ describe('usePreventFileDropNavigation', () => {
     const row = dragOntoThenRemove('sidebar-row', 'remove sidebar row', fileTransfer())
     unmount()
     expect(dispatch('drop', row, fileTransfer()).defaultPrevented).toBe(false)
+  })
+
+  it('stops cancelling file drag events once the page unmounts', () => {
+    const { unmount } = render(<Page />)
+    const row = screen.getByTestId('sidebar-row')
+    unmount()
+    document.body.appendChild(row)
+    expect(dispatch('dragEnter', row, fileTransfer()).defaultPrevented).toBe(false)
+    expect(dispatch('dragOver', row, fileTransfer()).defaultPrevented).toBe(false)
+    row.remove()
   })
 })

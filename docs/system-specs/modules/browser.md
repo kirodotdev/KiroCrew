@@ -1189,7 +1189,7 @@ bind and again after the op, a popup that chat has not claimed yet becomes its
 current tab (`follow_popup`, `switch_tab` with `activate=False`), and the op's
 answer carries `popup: {target_id, url, title, hint}`, with `url` and `title`
 left out when the navigate gate refuses the address, and capped at 2048 and 300
-characters (the live hub's page caps) when it admits it. After a `click` or
+characters by the popup answer's own caps when it admits them. After a `click` or
 `press_key` (`POPUP_LATE_OPS`), a popup the first look after the op missed (a
 `window.open` after a fetch) gets `POPUP_LATE_READS` (3) more looks,
 `POPUP_LATE_POLL_S` (0.15 s) apart, stopping when one is found or the person
@@ -1504,7 +1504,7 @@ the intentional 404 (no recording) stays quiet.
 | State | Shows |
 |---|---|
 | Waiting for Allow | which browser, the one step, no timeout |
-| Live | address, live dot, which browser, Take over, frame, current action (no step list: the side panel's big view lists the steps) |
+| Live | address, a Copy URL control, live dot, which browser, Take over, frame, current action (no step list: the side panel's big view lists the steps). Copy URL sits inside the address pill and counts as part of the pill, so the header still holds two controls (Take over and the overflow menu). The live hub keeps the URL through the browser operation's 4096-character URL bound, and Copy URL copies that complete value as the gateway sent it (already scrubbed) through `useCopyAck`, which resets when the page changes. A refused copy shows an `ErrorNotice` under the header with the full scrubbed address to select by hand |
 | Hover | "Click to take over" |
 | In control | grown card, accent border, "You are in control", Hand back (Esc), a menu with Expand and Open in Chrome (loopback dashboards only) |
 | Done | one line: thumbnail, step count, duration, Open live (tab still open) or Open in Chrome, Replay; "tab closed" once it is gone |
@@ -2170,8 +2170,20 @@ port refuses every local target. Those two refusals return their own text
 (`url_gate.local_refusal_reason`), which says why and does not suggest listing
 the origin, since listing it cannot help; every other refusal returns the
 generic text that points at the setting. A listed name on an origin the gateway
-trusts as itself is refused too. The Preview tab frames only the loopback
-entries. The list is read fresh
+trusts as itself is refused too. Kiro's own Chromium is launched
+with `--host-resolver-rules` mapping each listed host name that resolves nowhere on
+the gateway's host to `127.0.0.1` (`supervisor.host_resolver_rules`); a name that
+resolves keeps its own answer. The running browser records the names it maps
+(`HarnessSupervisor.loopback_names`), and an op that judges a URL by them pins its
+helpers to that browser (`browser_ops.build_context`), so a restart mid-op refuses
+the op (`browser_restarted`). For
+a mapped name the gate allows only a listed `host:port`, pinned to `127.0.0.1` for
+`http_get`; any other port on it, and a name removed from the list since launch, is
+refused before the request and on landing. `navigate` and `tabs new` run that check
+again inside the op (`ops.refuse_before_open`), because the route checks the
+request before the browser is up. A change to the list's names restarts Kiro's
+Chromium (`config_watch`); the person's own Chrome or Edge gets no mapping. The Preview tab frames only the
+loopback entries. The list is read fresh
 per call and fails closed to empty. The agent cannot extend it: `config.json` is
 read-only inside the sandbox and `PUT /api/dashboard/config` does not accept the
 key. Link and history landings are checked again before a page read, input or

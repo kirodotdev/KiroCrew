@@ -164,6 +164,13 @@ const SECURITY_RULES: ReadonlyArray<{
     key: 'user_added',
     hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
   },
+  // The loopback tunnel ports the ssh-to-self rule lets through: any change moves
+  // what that rule refuses.
+  {
+    file: 'denied',
+    key: 'ssh_self_forwarded_ports',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
+  },
   {
     file: 'computerUse',
     key: 'enabled',

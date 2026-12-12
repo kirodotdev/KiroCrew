@@ -200,6 +200,10 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # pane does reach: either would hand a project file's live credential to
         # a capability holder.
         ("GET", "/api/file-download"),
+        # A deck's raw bytes for the owner's browser to draw. Its text screen
+        # matches what a drawn slide can show, not every byte of the package, so
+        # a relayed pane never reaches it and draws through the LibreOffice route.
+        ("GET", "/api/file-office-deck"),
         ("PUT", "/api/security/credential-redaction"),
         # The installed agent config, returned with its MCP servers' env and
         # headers as stored (only OAuth client secrets are masked).

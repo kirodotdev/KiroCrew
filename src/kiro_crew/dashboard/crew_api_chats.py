@@ -118,12 +118,15 @@ class _Context:
             )
 
     def is_owner(self) -> Callable[[Any], bool]:
-        from kiro_crew.shared_crew.contracts import PrincipalKind
+        return owner_test(self.owner_ids)
 
-        ids = self.owner_ids
-        return lambda p: p.kind not in (PrincipalKind.UNKNOWN, PrincipalKind.SYSTEM) and (
-            p.id in ids
-        )
+
+def owner_test(ids: frozenset[str]) -> Callable[[Any], bool]:
+    """Whether a recorded creator principal is the machine owner, whose principal ids
+    are *ids*: the test :func:`crew_api_chat_rows.listed` takes."""
+    from kiro_crew.shared_crew.contracts import PrincipalKind
+
+    return lambda p: p.kind not in (PrincipalKind.UNKNOWN, PrincipalKind.SYSTEM) and (p.id in ids)
 
 
 async def _rows(state: Any, ctx: _Context, *, titles: bool) -> list[dict[str, Any]]:

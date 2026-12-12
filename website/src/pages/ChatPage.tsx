@@ -87,7 +87,6 @@ export { shouldAutoFillOlder } from './chat/page/transcriptPaging'
 import { claimAppAutoOpen } from '../hooks/usePanelTabs'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
 import { usePinnedScrollOrigin } from '../hooks/usePinnedScrollOrigin'
-import { usePreventFileDropNavigation } from '../hooks/usePreventFileDropNavigation'
 import { usePromptAbove } from '../api/promptAbove'
 import { PROMPT_ABOVE_IDX } from '../utils/pinnedPrompt'
 
@@ -382,8 +381,6 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
   const { rect: projectBtnRect, anchorTo: anchorProjectBtn } = useAnchoredTriggerRect(projectPickerOpen)
 
-  usePreventFileDropNavigation()
-
   const pendingDirs = useStagedFolderRefs(composerDraft)
   // Live persistence of every staged resource, then the composer-key advance,
   // in that order (see useStagedDraftPersistence).
@@ -560,6 +557,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     filteredSlots,
     filteredSlotsRef,
     history,
+    createdChatOpensTab: chatConfig.sidebarClickOpensTab,
     inputNonBlank,
     isMobile,
     locationKey: location.key,
@@ -1134,7 +1132,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const panelTrackpad = useChatPanelTrackpadSwipe({
     isMobile, embedded, activitySlot, activityOpen, sidePanelDock, toggleAct, dispatch, activeSlot: activeSlot ?? null,
   })
-  // "Open Sidebar Sessions in a Session Tab" (Settings > Chat > Sessions). A
+  // "Open Sessions in Their Own Tab" (Settings > Chat > Sessions). A
   // sidebar row's click, Enter/Space and source chip all call `onSelectSlot`
   // after their `switchSlot`, so one handler covers each; the flyout below is
   // the same list while the sidebar is collapsed.

@@ -244,14 +244,20 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: (``security.argv_floor_self`` sits at the line cap), which ``argv_floor_self`` imports;
 #: the module count rose by that one file, which imports only ``ast``. The other servers had
 #: room.
+#: Raised by 1 for ``mcp-core`` (530 to 531): the per-verb CLI subcommand floor predicates
+#: live in the new owner ``security.argv_floor_self_subcommand`` (``security.argv_floor_self``
+#: sits at the line cap), which the facade imports with the rest of its owners; the module
+#: count rose by that one file and nothing new loads. ``mcp-dashboard`` loads the same
+#: facade and had no room left, so it rose by the same one file (384 to 385). The other
+#: servers had room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 530,
+    "mcp-core": 531,
     "mcp-cron": 387,
     "mcp-guide": 381,
     "mcp-mate": 385,
     "mcp-work": 382,
     "mcp-panel": 457,
-    "mcp-dashboard": 384,
+    "mcp-dashboard": 385,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

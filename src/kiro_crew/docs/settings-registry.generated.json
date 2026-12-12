@@ -1197,11 +1197,11 @@
       "guidable": true
     },
     {
-      "id": "chat.open-sidebar-sessions-in-a-session-tab",
-      "label": "Open Sidebar Sessions in a Session Tab",
+      "id": "chat.open-sessions-in-their-own-tab",
+      "label": "Open Sessions in Their Own Tab",
       "tab": "chat",
-      "route": "/settings/chat/sessions?highlight=chat.open-sidebar-sessions-in-a-session-tab",
-      "hint": "A click opens the session in its own session tab instead of replacing the active tab's session.",
+      "route": "/settings/chat/sessions?highlight=chat.open-sessions-in-their-own-tab",
+      "hint": "A session you open from the sidebar, or a new chat, opens in its own tab instead of replacing the active tab's session.",
       "guidable": true
     },
     {
@@ -1989,6 +1989,14 @@
       "route": "/settings/developer/feature-previews?highlight=developer.let-dev-fleet-test-machines-use-this-computer-s-sign-in",
       "description": "Dev Fleet test machines sign in as you, unless they have their own sign-in. Their chats count against your plan.",
       "hint": "Your long-term sign-in stays on this computer. Test machines that run the Kiro CLI or have their own sign-in keep signing in on their own. Dev Fleet never uses a company sign-in.",
+      "guidable": true
+    },
+    {
+      "id": "developer.let-installed-apps-chat-with-your-bots",
+      "label": "Let installed Apps chat with your Bots",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.let-installed-apps-chat-with-your-bots",
+      "hint": "Apps can use only the Bots you tick on each App's page. Turn this switch off to stop every App's access at once.",
       "guidable": true
     },
     {
@@ -2942,6 +2950,13 @@
       "hint": "On: every generated skill waits in the pending queue until you approve it. Off: new text-only skills can publish automatically. Skills with scripts, and updates to an existing skill, always wait for approval unless automatic refinement is on.",
       "configKey": "skills.approval_required",
       "guidable": false
+    },
+    {
+      "id": "voice.auto-speak-only-replies-to-dictated-messages",
+      "label": "Auto-speak only replies to dictated messages",
+      "tab": "voice",
+      "route": "/settings/voice?highlight=voice.auto-speak-only-replies-to-dictated-messages",
+      "guidable": true
     },
     {
       "id": "voice.auto-speak-responses",

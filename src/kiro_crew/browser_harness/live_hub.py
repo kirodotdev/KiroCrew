@@ -39,6 +39,7 @@ from kiro_crew.browser_harness.live_hub_wheel import (  # noqa: F401 - live_hub 
     _wheel_settle,
     _wheel_target,
 )
+from kiro_crew.browser_harness.ops import _URL_MAX
 from kiro_crew.browser_harness.run_budget import RunCount
 from kiro_crew.browser_harness.screencast import (
     LiveConfig,
@@ -1101,7 +1102,7 @@ class LiveHub:
         from kiro_crew.browser_harness.recording import shown_title
 
         if url is not None:
-            sess.url = str(url)[:2048]
+            sess.url = str(url)[:_URL_MAX]
         if title is not None:
             sess.title = shown_title(str(title), sess.url)[:300]
         if browser is not None:

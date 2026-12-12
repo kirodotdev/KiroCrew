@@ -514,6 +514,7 @@ def test_grants_lists_what_works_now_oldest_first_and_no_secret(store, clock, tm
     assert [g["grant_id"] for g in listed] == [first["grant_id"], second["grant_id"]]
     assert listed[0] == {
         "grant_id": first["grant_id"],
+        "kind": "local",
         "namespace": "default",
         "client_id": "notely-desktop",
         "client_name": listed[1]["client_name"],

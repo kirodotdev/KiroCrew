@@ -535,7 +535,9 @@ async def test_a_store_install_over_an_installed_app_reaches_the_producer(
 
     monkeypatch.setattr(routes_mod, "install_from_registry", _reinstall)
     monkeypatch.setattr(
-        routes_mod, "register_app", lambda _n: SimpleNamespace(to_dict=dict, mcp_servers=[])
+        routes_mod,
+        "register_app",
+        lambda _n: SimpleNamespace(to_dict=dict, mcp_servers=[], left_out=[]),
     )
     monkeypatch.setattr(routes_mod, "deregister_app", route_helpers._deregister_into([]))
     monkeypatch.setattr(routes_mod, "stop_app_backend", lambda _n: None)

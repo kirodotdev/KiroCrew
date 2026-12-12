@@ -385,7 +385,7 @@ def test_each_recorded_reason_is_named_in_words(over, how):
 
 
 def test_a_host_disabled_server_is_named_switched_off_not_failed():
-    # The report files a host-disabled server under ``failed`` too.
+    # A state wins over a bucket that also names the server.
     report = _payload(failed=["outlook"], states={"disabled": ["outlook"]})
     assert cat.session_unusable(report) == {"outlook": "switched off"}
 

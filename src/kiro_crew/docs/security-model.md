@@ -141,6 +141,21 @@ credential-exfiltration rules, a push whose target the protected-branch check
 cannot read, the command-nesting depth cap, any rule a governance policy pins,
 and any rule your edition's security overlay adds.
 
+**A loopback port that is a tunnel to another machine can be listed.** The rule
+that refuses an ssh back to this machine cannot tell this machine's own sshd from
+a port-forward tunnel you hold open on `localhost`. From your own terminal,
+`kirocrew security ssh-ports add <port>` lists such a port; an ssh, scp, sftp or
+rsync to `localhost`, `127.0.0.1` or `::1` is then allowed when it names a listed
+port with `-p`, `-P` or `-o Port=`, carries `-F none` so ssh reads no config
+file that could send `localhost` elsewhere, uses no `ssh://`, `scp://`, `sftp://` or
+`rsync://` URL, forwards no port and holds no word the shell rewrites, and
+each such call is written to the audit log first. The list lives in the
+same read-only file as your rule opt-outs, the command refuses to run inside the
+agent sandbox, and no agent tool can add a port, because a listed port widens
+what the agent's ssh can reach. On Windows the list has no effect: the shell there
+reads the command differently, so the rule keeps refusing.
+[Blocked commands and credential access](blocked-commands.md) has the details.
+
 This tier has a real and deliberate limit worth stating once here: it reads the
 command line a tool call carries, so a program the line only *names* (a script
 file, a runtime-assembled string, an `eval` of a variable) is never opened and a

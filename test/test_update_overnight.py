@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
@@ -796,12 +797,21 @@ class TestSettleLastNight:
         monkeypatch.setattr(update_overnight, "_record_path", lambda: tmp_path / "r.json")
         (tmp_path / "r.json").write_text(json.dumps({"night": "n", "from": "1.0", "to": "2.0"}))
         notes: list[tuple] = []
-        state = SimpleNamespace(notify=lambda *a: notes.append(a))
+        state = SimpleNamespace(notify=lambda *a, **kw: notes.append((*a, kw)))
         with patch("kiro_crew.__version__", "1.0"):
             assert asyncio.run(update_overnight.settle_last_night(state)) == "2.0"
             assert asyncio.run(update_overnight.settle_last_night(state)) == ""
         assert len(notes) == 1 and notes[0][0] == "update"
         assert json.loads((tmp_path / "r.json").read_text())["failed"] == ["2.0"]
+        # The bell reads it in the dashboard's language: the copy's English is the stored note.
+        _, title, body, kw = notes[0]
+        assert kw["i18n"] == {"id": "overnight_update_not_installed", "params": {"version": "2.0"}}
+        catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+        notes_copy = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
+        for part, stored in (("title", title), ("body", body)):
+            english = notes_copy["systemNote"][f"overnight_update_not_installed_{part}"]
+            english = english.replace("{{productName}}", "Kiro Crew")
+            assert english.replace("{{version}}", "2.0") == stored
 
     def test_a_restart_that_brought_the_version_in_is_not_a_failure(self, tmp_path, monkeypatch):
         monkeypatch.setattr(update_overnight, "_record_path", lambda: tmp_path / "r.json")
@@ -811,7 +821,7 @@ class TestSettleLastNight:
             assert (
                 asyncio.run(
                     update_overnight.settle_last_night(
-                        SimpleNamespace(notify=lambda *a: notes.append(a))
+                        SimpleNamespace(notify=lambda *a, **kw: notes.append(a))
                     )
                 )
                 == ""
