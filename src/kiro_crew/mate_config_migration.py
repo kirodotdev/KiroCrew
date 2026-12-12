@@ -1324,6 +1324,7 @@ def migrate_existing_crewmates(
     held: dict[str, list[dict[str, str]]] = {}
     #: Per crewmate, the ``member_id`` its held restrictions were recorded under.
     held_as: dict[str, str] = {}
+    held_policies: dict[str, dict] = {}
     for name, source in candidates.items():
         label = _label(cfg, name)
         if source == MATE_CONDUCTOR_AGENT:
@@ -1383,6 +1384,7 @@ def migrate_existing_crewmates(
             # Its held limits are recorded just before its repoint, once this
             # start has written and proven the file it moves onto.
             fallback, held[name] = carry_restrictions(cfg, base, name, raw, fallback)
+            held_policies[name] = carried_policy(base, raw)
             try:
                 _write_file(name, fallback)
                 _read_back(name)
@@ -1409,6 +1411,7 @@ def migrate_existing_crewmates(
             logger.warning("crewmate migration: %s stays on %r because %s", label, source, reason)
             continue
         planned, held[name] = carry_restrictions(cfg, base, name, old, planned)
+        held_policies[name] = carried_policy(base, old)
         try:
             _write_file(name, planned)
             written = _read_back(name)
@@ -1470,11 +1473,16 @@ def migrate_existing_crewmates(
                 if held.get(name):
                     # Under the identity this move just gave the row, before it is
                     # published, so its sessions find its held limits.
-                    from kiro_crew.mate_held_rules import record_held
+                    from kiro_crew.mate_held_rules import policy_fingerprint, record_held
 
                     allocated = cfg.agents.get(name)
                     member_id = getattr(allocated, "member_id", "") or ""
-                    record_held(name, member_id, held[name])
+                    record_held(
+                        name,
+                        member_id,
+                        held[name],
+                        policy_fingerprint(held_policies[name]) if name in held_policies else "",
+                    )
                     held_as[name] = member_id
                 if name in retire:
                     undos.append(_retire_shadow(cfg, name, retire[name]))
