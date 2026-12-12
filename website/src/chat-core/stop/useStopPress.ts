@@ -86,6 +86,10 @@ export function stopRefusalCopy(r: StopRefusal): { message: string; detail: stri
   if (r.code === 'owner_only') {
     return { message: i18nT('components.chatPane.stop_failed_owner_only'), detail: '' }
   }
+  // The worker did stop; only the save of the Stop is missing, so no "press again".
+  if (r.code === 'stop_not_saved') {
+    return { message: i18nT('components.chatPane.stop_not_saved'), detail: '' }
+  }
   if (typeof r.status === 'number' && r.status >= 500) {
     return { message: i18nT('components.chatPane.stop_failed_server'), detail: r.error }
   }

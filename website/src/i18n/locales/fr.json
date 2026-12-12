@@ -3248,6 +3248,7 @@
       "stop_failed_signed_out": "Tu es déconnecté, rien n’a été arrêté. Reconnecte-toi, puis appuie sur Arrêter.",
       "stop_failed_network": "Impossible de joindre le serveur pour arrêter ce tour. Appuyez de nouveau sur Arrêter.",
       "stop_failed_owner_only": "Seul le propriétaire du tableau de bord peut arrêter cette exécution. Demande-lui de l’arrêter.",
+      "stop_not_saved": "Arrêté, mais l’arrêt n’est pas encore enregistré. Si la passerelle redémarre avant, ce worker peut repartir.",
       "split_down": "Diviser vers le bas",
       "split_right": "Diviser vers la droite",
       "split_right_d": "Diviser vers la droite ({{shortcut}})",
