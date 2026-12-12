@@ -40,6 +40,7 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
 )
 from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, allow_create, has_create_budget
+from kiro_crew.dashboard.ready_worker import edge_waits_for_take
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     UNATTENDED_SLOT_PREFIXES,
     SessionControlError,
@@ -1643,7 +1644,7 @@ async def create_session(
     from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
 
     schedule_eager_spawn(state, slot)
-    lineage_recorded = await _record_spawn(caller_key, slot)
+    lineage_recorded = not edge_waits_for_take() and await _record_spawn(caller_key, slot)
     _audit(
         caller_session_key=caller_key,
         operation="create",
