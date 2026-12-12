@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import KiroCliSignInRow from './KiroCliSignInRow'
 import { api } from '../../api/client'
@@ -92,16 +92,37 @@ describe('KiroCliSignInRow', () => {
     expect(screen.queryByText(SIGNED_OUT.login_command)).toBeNull()
   })
 
-  it('Check again probes the host, and the row stays as the failed turn\'s record', async () => {
+  it('Check again probes the host, and a signed-in answer says so in place of the failed turn', async () => {
     kiroPrerequisite.mockResolvedValueOnce(SIGNED_OUT as never)
-    renderWithProviders(<KiroCliSignInRow fallback="fallback text" />)
+    renderWithProviders(<KiroCliSignInRow fallback="fallback text" crewSignIn />)
     // The first read answers signed out.
     const button = await screen.findByRole('button', { name: /Check sign-in again/ }, { timeout: READ_TIMEOUT_MS })
     kiroPrerequisite.mockResolvedValue({ ...SIGNED_OUT, authenticated: true } as never)
     fireEvent.click(button)
-    // The explicit re-read answers signed in: the commands go, the row's text stays.
+    // The explicit re-read answers signed in: the row says so and asks for the resend.
     await waitFor(() => expect(kiroPrerequisite).toHaveBeenLastCalledWith('explicit'), { timeout: READ_TIMEOUT_MS })
-    expect(await screen.findByText('fallback text', {}, { timeout: READ_TIMEOUT_MS })).toBeInTheDocument()
+    expect(await screen.findByTestId('kiro-cli-sign-in-ok', {}, { timeout: READ_TIMEOUT_MS })).toHaveTextContent(
+      "You're signed in to Kiro. Send your message again to continue.",
+    )
+    expect(screen.queryByText('fallback text')).toBeNull()
     expect(screen.queryByText(SIGNED_OUT.login_command)).toBeNull()
+    expect(screen.queryByRole('button', { name: /Check sign-in again/ })).toBeNull()
+    expect(screen.queryByTestId('kiro-sign-in-open')).toBeNull()
+  })
+
+  it('Check again that still reads signed out keeps the commands and no success line', async () => {
+    kiroPrerequisite.mockResolvedValue(SIGNED_OUT as never)
+    renderWithProviders(<KiroCliSignInRow fallback="fallback text" />)
+    const button = await screen.findByRole('button', { name: /Check sign-in again/ }, { timeout: READ_TIMEOUT_MS })
+    fireEvent.click(button)
+    await waitFor(() => expect(kiroPrerequisite).toHaveBeenLastCalledWith('explicit'), { timeout: READ_TIMEOUT_MS })
+    // The re-read is done once the button is no longer busy.
+    await waitFor(() => expect(screen.getByRole('button', { name: /Check sign-in again/ })).not.toBeDisabled(), {
+      timeout: READ_TIMEOUT_MS,
+    })
+    // Flush the press's settled `.then` (the row's checked mark) before reading the row.
+    await act(async () => {})
+    expect(screen.getByText(SIGNED_OUT.login_command)).toBeInTheDocument()
+    expect(screen.queryByTestId('kiro-cli-sign-in-ok')).toBeNull()
   })
 })
