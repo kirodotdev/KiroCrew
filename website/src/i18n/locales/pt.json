@@ -8575,6 +8575,13 @@
       "item_chip_hint": "Orientações para workers de {{path}}",
       "omitted": "Há mais {{n}} arquivos não listados. O conductor ainda pode usá-los pelo nome."
     },
+    "uninstalledBuiltinSkillsList": {
+      "title": "Habilidades integradas excluídas",
+      "load_failed": "Não foi possível carregar as habilidades integradas excluídas.",
+      "restore": "Restaurar",
+      "restoring": "Restaurando…",
+      "restore_failed": "Não foi possível restaurar esta habilidade. Tente novamente."
+    },
     "softConfirm": {
       "high_risk": "Risco alto: este comando de nuvem não pode ser desfeito. Permitir uma vez libera só esta chamada.",
       "manage_link": "Escolha nas Configurações quais comandos de nuvem perguntam antes",
@@ -15439,6 +15446,7 @@
         "saving": "Salvando…",
         "delete_failed_error": "Não foi possível excluir “{{name}}”: {{error}}",
         "readonly_skill_error": "Esta habilidade é gerenciada no disco e não pode ser alterada nesta página.",
+        "uninstall_not_recorded_error": "Exclua de novo quando a pasta de skills puder ser gravada. A exclusão não foi salva e ela volta no próximo reinício.",
         "disk_conflict_title": "Não salvo: o arquivo desta skill foi editado depois que você o abriu",
         "disk_conflict_message": "Um agente ou outro aplicativo alterou este arquivo. Suas edições continuam no formulário abaixo. Escolha qual versão manter; o botão \"Salvar\" volta a funcionar assim que você escolher.",
         "disk_conflict_list_message": "Um agente ou outro aplicativo alterou o arquivo de “{{name}}”. Abra a habilidade para escolher qual versão manter.",

@@ -8253,6 +8253,13 @@
       "item_chip_hint": "{{path}} 의 워커 가이드",
       "omitted": "{{n}}개 파일이 더 있지만 목록에 없습니다. conductor 는 이름으로 쓸 수 있습니다."
     },
+    "uninstalledBuiltinSkillsList": {
+      "title": "삭제한 기본 제공 스킬",
+      "load_failed": "삭제한 기본 제공 스킬을 불러오지 못했습니다.",
+      "restore": "복원",
+      "restoring": "복원 중…",
+      "restore_failed": "이 스킬을 복원하지 못했습니다. 다시 시도하세요."
+    },
     "softConfirm": {
       "high_risk": "높은 위험: 이 클라우드 명령은 되돌릴 수 없습니다. 한 번 허용은 이 호출만 실행합니다.",
       "manage_link": "설정에서 먼저 확인할 클라우드 명령 선택",
@@ -14661,6 +14668,7 @@
         "saving": "저장 중…",
         "delete_failed_error": "‘{{name}}’을(를) 삭제하지 못했습니다: {{error}}",
         "readonly_skill_error": "이 스킬은 디스크에서 관리되므로 이 페이지에서 변경할 수 없습니다.",
+        "uninstall_not_recorded_error": "스킬 폴더에 쓸 수 있게 되면 다시 삭제하세요. 삭제가 저장되지 않았으며 다음 재시작 때 다시 나타납니다.",
         "disk_conflict_title": "저장되지 않음: 이 스킬의 파일이 연 후에 편집되었습니다",
         "disk_conflict_message": "에이전트나 다른 앱이 이 파일을 변경했습니다. 편집한 내용은 아래 양식에 그대로 있습니다. 유지할 버전을 선택하세요. 선택하면 '저장'을 다시 사용할 수 있습니다.",
         "disk_conflict_list_message": "에이전트나 다른 앱이 ‘{{name}}’의 파일을 변경했습니다. 스킬을 열어 유지할 버전을 선택하세요.",

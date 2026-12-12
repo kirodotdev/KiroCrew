@@ -8575,6 +8575,13 @@
       "item_chip_hint": "Guía para workers de {{path}}",
       "omitted": "Hay {{n}} archivos más sin listar. El conductor aún puede usarlos por su nombre."
     },
+    "uninstalledBuiltinSkillsList": {
+      "title": "Habilidades integradas eliminadas",
+      "load_failed": "No se pudieron cargar las habilidades integradas eliminadas.",
+      "restore": "Restaurar",
+      "restoring": "Restaurando…",
+      "restore_failed": "No se pudo restaurar esta habilidad. Inténtalo de nuevo."
+    },
     "softConfirm": {
       "high_risk": "Riesgo alto: este comando de la nube no se puede deshacer. Permitir una vez solo deja pasar esta llamada.",
       "manage_link": "Elige en Configuración qué comandos de la nube preguntan antes",
@@ -15439,6 +15446,7 @@
         "saving": "Guardando…",
         "delete_failed_error": "No se pudo eliminar “{{name}}”: {{error}}",
         "readonly_skill_error": "Esta habilidad se gestiona en el disco y no se puede cambiar desde esta página.",
+        "uninstall_not_recorded_error": "Vuelve a eliminarlo cuando se pueda escribir en la carpeta de skills. El borrado no se guardó y volverá en el próximo reinicio.",
         "disk_conflict_title": "No se guardó: el archivo de esta habilidad se editó después de que lo abrieras",
         "disk_conflict_message": "Un agente u otra aplicación cambió este archivo. Tus cambios siguen en el formulario de abajo. Elige qué versión conservar; «Guardar» vuelve a funcionar en cuanto elijas.",
         "disk_conflict_list_message": "Un agente u otra aplicación cambió el archivo de “{{name}}”. Abre la habilidad para elegir qué versión conservar.",

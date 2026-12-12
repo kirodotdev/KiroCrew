@@ -8575,6 +8575,13 @@
       "item_chip_hint": "Consignes de worker de {{path}}",
       "omitted": "{{n}} autres fichiers ne sont pas listés. Le conductor peut quand même les utiliser par leur nom."
     },
+    "uninstalledBuiltinSkillsList": {
+      "title": "Compétences intégrées supprimées",
+      "load_failed": "Impossible de charger les compétences intégrées supprimées.",
+      "restore": "Restaurer",
+      "restoring": "Restauration…",
+      "restore_failed": "Impossible de restaurer cette compétence. Réessaie."
+    },
     "softConfirm": {
       "high_risk": "Risque élevé : cette commande cloud est irréversible. Autoriser une fois ne laisse passer que cet appel.",
       "manage_link": "Choisir dans les paramètres quelles commandes cloud demandent d'abord",
@@ -15439,6 +15446,7 @@
         "saving": "Enregistrement…",
         "delete_failed_error": "Impossible de supprimer «{{name}}» : {{error}}",
         "readonly_skill_error": "Cette compétence est gérée sur le disque et ne peut pas être modifiée depuis cette page.",
+        "uninstall_not_recorded_error": "Supprime-le à nouveau dès que le dossier des skills est accessible en écriture. La suppression n’a pas été enregistrée et il reviendra au prochain redémarrage.",
         "disk_conflict_title": "Non enregistré : le fichier de cette compétence a été modifié après son ouverture",
         "disk_conflict_message": "Un agent ou une autre application a modifié ce fichier. Tes modifications sont toujours dans le formulaire ci-dessous. Choisis la version à conserver ; « Enregistrer » fonctionne de nouveau dès que tu as choisi.",
         "disk_conflict_list_message": "Un agent ou une autre application a modifié le fichier de « {{name}} ». Ouvre la compétence pour choisir la version à conserver.",

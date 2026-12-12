@@ -8414,6 +8414,13 @@
       "item_chip_hint": "Worker-Anleitung aus {{path}}",
       "omitted": "{{n}} weitere Dateien sind nicht aufgeführt. Der Conductor kann sie trotzdem über ihren Namen nutzen."
     },
+    "uninstalledBuiltinSkillsList": {
+      "title": "Gelöschte integrierte Skills",
+      "load_failed": "Die gelöschten integrierten Skills konnten nicht geladen werden.",
+      "restore": "Wiederherstellen",
+      "restoring": "Wird wiederhergestellt…",
+      "restore_failed": "Dieser Skill konnte nicht wiederhergestellt werden. Versuche es erneut."
+    },
     "softConfirm": {
       "high_risk": "Hohes Risiko: Dieser Cloud-Befehl kann nicht rückgängig gemacht werden. Einmal erlauben lässt nur diesen Aufruf zu.",
       "manage_link": "In den Einstellungen wählen, welche Cloud-Befehle zuerst nachfragen",
@@ -15050,6 +15057,7 @@
         "saving": "Wird gespeichert…",
         "delete_failed_error": "„{{name}}“ konnte nicht gelöscht werden: {{error}}",
         "readonly_skill_error": "Dieser Skill wird auf der Festplatte verwaltet und kann auf dieser Seite nicht geändert werden.",
+        "uninstall_not_recorded_error": "Lösche ihn erneut, sobald in den Skills-Ordner geschrieben werden kann. Das Löschen wurde nicht gespeichert, und beim nächsten Neustart ist er wieder da.",
         "disk_conflict_title": "Nicht gespeichert: Die Datei dieses Skills wurde bearbeitet, nachdem du sie geöffnet hast",
         "disk_conflict_message": "Ein Agent oder eine andere App hat diese Datei geändert. Deine Änderungen stehen weiterhin im Formular unten. Wähle, welche Version du behalten möchtest; danach funktioniert „Speichern“ wieder.",
         "disk_conflict_list_message": "Ein Agent oder eine andere App hat die Datei von „{{name}}“ geändert. Öffne den Skill, um zu wählen, welche Version du behältst.",
