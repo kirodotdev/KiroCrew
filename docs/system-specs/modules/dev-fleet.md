@@ -1177,6 +1177,11 @@ step needs before using them, so provisioning a **fresh** worktree (no
 `.venv`, no gitignored `website/node_modules`) does not fail on missing tools:
 
 - **venv (`ensure_venv`)** — builds with `python -m venv` + pip by default.
+  The interpreter is the first candidate `_probe_python` passes: a throwaway
+  venv built from it, with the loader-path variables dropped, must import
+  `ensurepip`, `ctypes`, `ssl` and `sqlite3`, so a relocatable build whose
+  `libffi`, `libssl` or `libsqlite3` only its launcher's library path finds is
+  rejected with the import error instead of yielding a pod that crash-loops.
   When `KIROCREW_PROVISION_USE_UV` is truthy (opt-in; the default flip is
   Phase 2 of [the shared-dependency-cache RFC](../../request-for-change/rfc-shared-dependency-cache.md),
   whose entry conditions are that RFC accepted with a non-draft status and

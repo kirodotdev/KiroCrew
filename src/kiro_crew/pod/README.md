@@ -79,10 +79,11 @@ finally `uv python find '>=3.12'`, which never downloads.
 
 Each candidate is PROBED rather than trusted because it exists: a venv without pip
 is created in a temp dir and that venv's own interpreter must start and import
-`ensurepip`. That rejects a version-manager shim with no install behind it (mise,
-pyenv, asdf), a relocatable interpreter that only starts through a launcher that
-passes its library path (the Builder Toolbox build: a venv made from it cannot find
-`libpython`), and a bundled interpreter stripped of `ensurepip` (the desktop app).
+`ensurepip`, `ctypes`, `ssl` and `sqlite3`. That rejects a version-manager shim with
+no install behind it (mise, pyenv, asdf), a relocatable interpreter that only starts
+through a launcher that passes its library path (the Builder Toolbox build: a venv
+made from it cannot find `libpython`, or `libffi` when `_ctypes` loads), and a
+bundled interpreter stripped of `ensurepip` (the desktop app).
 Every rejection is printed with its reason; when none passes, provisioning says so
 and suggests `uv python install 3.12`.
 
