@@ -1166,17 +1166,54 @@ def _resolved_root_key() -> _ResolvedRoots:
     return roots
 
 
+#: The anchor roots each :func:`walk_decision_roots` block resolved, by the variables
+#: they come from; ``None`` outside a block.
+_walk_roots: ContextVar[dict[tuple[str | None, ...], _ResolvedRoots] | None] = ContextVar(
+    "_walk_roots", default=None
+)
+
+
+@contextmanager
+def walk_decision_roots() -> Iterator[None]:
+    """Resolve the anchor roots once for every inline decision in this block.
+
+    A bulk walk on a worker thread asks :func:`is_sensitive_resolved_path` about each
+    path it resolved, and every decision resolved ``$HOME`` and every override root
+    again. In the block an inline decision takes the roots its first one resolved for
+    the same variables: one view of the roots, as one rebuild is one view of the
+    leaves. Nothing is kept after it, so a root repointed during a walk is read by the
+    next one. A bounded decision resolves its own; a nested block uses the outer one.
+    """
+    if _walk_roots.get() is not None:
+        yield
+        return
+    token = _walk_roots.set({})
+    try:
+        yield
+    finally:
+        _walk_roots.reset(token)
+
+
 def _decision_roots(*, inline: bool = False) -> _ResolvedRoots:
     """Resolve the anchor roots for ONE gate decision.
 
     A decision matches a path against several lists (the gate's own, the apps'
     masks, the keystone artifact parents). A gate resolves the roots here once
     and hands the answer to every :func:`_home_dir_targets` lookup, so no lookup
-    resolves them on its own. Nothing is kept past the decision, so the
-    roots are still fresh for each one. *inline* is :func:`_home_dir_targets`'s.
+    resolves them on its own. Nothing is kept past the decision, so the roots are
+    fresh for each one, or for each :func:`walk_decision_roots` block an inline one
+    runs in. *inline* is :func:`_home_dir_targets`'s.
     """
     if inline:
-        return _resolve_root_anchors(str(Path.home()))
+        logical_home = str(Path.home())
+        held = _walk_roots.get()
+        if held is None:
+            return _resolve_root_anchors(logical_home)
+        envs = [env for _field, env in _OVERRIDE_ROOT_ENVS] + list(_ADAPTER_ROOT_ENVS)
+        inputs = (logical_home, *map(_expanded_env_root, envs))
+        if inputs not in held:
+            held[inputs] = _resolve_root_anchors(logical_home)
+        return held[inputs]
     return _resolved_root_key()
 
 
@@ -1194,15 +1231,15 @@ def _home_dir_targets(
     bound exists to keep the EVENT LOOP responsive, and a caller that is
     already on a worker thread gains nothing from it while its submissions
     queue ahead of the loop's own. Reserved for :func:`is_sensitive_resolved_path`,
-    whose contract is exactly such a caller. The freshness invariant is kept:
-    the roots are still resolved on every call and key the cache, so a repointed
-    root still invalidates; what changes is only WHERE the ``realpath`` runs. A
+    whose contract is exactly such a caller. Freshness is kept: the roots are resolved
+    per decision (per walk in a ``walk_decision_roots`` block) and key the cache, so a
+    repointed root invalidates; what changes is only WHERE the ``realpath`` runs. A
     wedged mount blocks the calling thread here rather than raising a stall --
     which is what the same thread's own ``os.walk`` on that mount does anyway.
 
     *roots* is :func:`_decision_roots`'s answer, from a gate that looks up several
     lists for one decision; ``None`` resolves them here. Either way they were
-    resolved for this decision, never kept across decisions.
+    resolved for this decision, or for its walk block, and are never kept past it.
 
     ponytail: the returned set is the cached instance, not a copy — both
     callers only iterate it. A future caller that MUTATES the result would

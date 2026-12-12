@@ -11,6 +11,7 @@ import and patch; this module never imports it."""
 from __future__ import annotations
 
 import os
+import stat
 import time
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -38,6 +39,7 @@ from kiro_crew.security import (
     gate_expands_spelling,
     is_sensitive_canonical_path,
     is_sensitive_path,
+    walk_decision_roots,
 )
 
 # ── Agent-template skill mapping (skill:// resources <-> catalog keys) ──
@@ -95,6 +97,7 @@ def _collect_skills_under(
     depth: int,
     allow_leaf_symlink: bool = False,
     mtimes: dict[Path, int | None] | None = None,
+    directory_resolved: Path | None = None,
 ) -> None:
     """Add every ``<dir>/SKILL.md`` at or under *directory* to *out*.
 
@@ -117,6 +120,11 @@ def _collect_skills_under(
     ``SKILL.md`` it checks -- taken BEFORE the read, so a change that lands
     between the stat and the read still shows as a change afterwards. It is
     what :meth:`SkillCatalogSnapshot.changed` compares against.
+
+    *directory_resolved* is *directory*'s resolution, which the walk passes down
+    from the entry it recursed into; ``None`` at the top, where *directory* is
+    *root*. Every entry and ``SKILL.md`` resolves under its folder's answer
+    (:func:`_resolved_under`).
     """
     if depth <= 0:
         return
@@ -126,6 +134,7 @@ def _collect_skills_under(
         entries = sorted(directory.iterdir())
     except OSError:
         return
+    parent_resolved = root_resolved if directory_resolved is None else directory_resolved
     for entry in entries:
         if entry.name.startswith(".") or not entry.is_dir():
             continue
@@ -134,8 +143,7 @@ def _collect_skills_under(
         if judged_as_listed and is_sensitive_path(listed):
             continue
         try:
-            parent_resolved = entry.parent.resolve(strict=True)
-            entry_resolved = entry.resolve(strict=True)
+            entry_resolved = _resolved_under(entry, parent_resolved)
         except (OSError, RuntimeError):
             # A symlink loop raises RuntimeError on some CPythons and OSError on
             # others, and this walk answers a request: an entry whose identity
@@ -153,7 +161,7 @@ def _collect_skills_under(
         skill_md = entry / "SKILL.md"
         if skill_md.is_file():
             try:
-                target = skill_md.resolve(strict=True)
+                target = _resolved_under(skill_md, entry_resolved)
             except (OSError, RuntimeError):
                 continue
             if _resolved_path_is_sensitive(target):
@@ -162,8 +170,36 @@ def _collect_skills_under(
             out.setdefault(prefix + entry.relative_to(root).as_posix(), skill_md)
         else:
             _collect_skills_under(
-                entry, root, root_resolved, prefix, out, depth - 1, allow_leaf_symlink, mtimes
+                entry,
+                root,
+                root_resolved,
+                prefix,
+                out,
+                depth - 1,
+                allow_leaf_symlink,
+                mtimes,
+                entry_resolved,
             )
+
+
+def _resolved_under(path: Path, parent_resolved: Path) -> Path:
+    """``path.resolve(strict=True)``, where this walk resolved ``path.parent`` to *parent_resolved*.
+
+    POSIX ``realpath`` reads a path one folder at a time, so a name resolves under
+    its folder's answer: only the name is read (one ``lstat``), and a link is handed
+    whole to ``os.path.realpath``, which follows it with its own state. One walk is
+    therefore one view of the folders it lists, as one anchor rebuild is one view of
+    the folders on the way to its leaves (``realpaths_sharing_folders``), and a
+    folder repointed while a walk runs is read by the next walk. Where the separator
+    is not ``/``, ``realpath`` also returns the on-disk letter case and follows
+    junctions, so there *path* is resolved whole.
+    """
+    if os.sep != "/":
+        return path.resolve(strict=True)
+    child = parent_resolved / path.name
+    if stat.S_ISLNK(os.lstat(child).st_mode):
+        return Path(os.path.realpath(child, strict=True))
+    return child
 
 
 def _resolved_path_is_sensitive(resolved: Path) -> bool:
@@ -240,18 +276,22 @@ def walk_skill_catalog(state: DashboardState, session_key: str = "") -> SkillCat
     entry passes the sensitive-path check on top of its ``resolve`` calls, so a
     200-skill tree walks in hundreds of milliseconds and re-checks in about one
     (``test/skill_catalog_walk_bench.py`` measures both).
+
+    The sensitive-path anchors are resolved once for the whole walk
+    (``security.walk_decision_roots``), not once per entry.
     """
     catalog: dict[str, Path] = {}
     package_roots: list[Path] = []
     mtimes: dict[Path, int | None] = {}
     walked_at_ns = time.time_ns()
-    for prefix, root in _skill_key_roots(state, session_key):
-        if prefix == "package/":
-            package_roots.append(root)
-        else:
-            _walk_skill_root(prefix, root, catalog, mtimes)
-    for key, skill_md in _walk_package_roots(package_roots, mtimes).items():
-        catalog.setdefault(key, skill_md)
+    with walk_decision_roots():
+        for prefix, root in _skill_key_roots(state, session_key):
+            if prefix == "package/":
+                package_roots.append(root)
+            else:
+                _walk_skill_root(prefix, root, catalog, mtimes)
+        for key, skill_md in _walk_package_roots(package_roots, mtimes).items():
+            catalog.setdefault(key, skill_md)
     return SkillCatalogSnapshot(catalog, mtimes, walked_at_ns)
 
 
@@ -304,10 +344,11 @@ def package_skill_catalog(project_dir: Path | None = None) -> dict[str, Path]:
     if project_dir is not None:
         canonical = _resolved_set([*core_roots, project_dir / ".kiro" / "skills"])
     claimed: dict[str, Path] = {}
-    for root in core_roots[1:]:
-        if (root / "package").is_dir():
-            _walk_skill_root("", root, claimed, {})
-    folded = _walk_package_roots(_edition_package_roots(canonical), {})
+    with walk_decision_roots():
+        for root in core_roots[1:]:
+            if (root / "package").is_dir():
+                _walk_skill_root("", root, claimed, {})
+        folded = _walk_package_roots(_edition_package_roots(canonical), {})
     return {key: skill_md for key, skill_md in folded.items() if key not in claimed}
 
 
