@@ -1290,7 +1290,10 @@ class WorkflowRunner:
         # restart-subtree that reuses cached agent results.
         emit_counter(
             WORKFLOW_RUNS,
-            {"authored": bool(intent and not source), "replay": bool(replay_results)},
+            {
+                "authored": bool(intent and not source),
+                "replay": bool(replay_results) and replay_before > 0,
+            },
         )
         record_feature("workflow_run")
 
