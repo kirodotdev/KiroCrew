@@ -337,6 +337,7 @@ def spawn(
     _depth: int | None = None,
     _root_session_key: str | None = None,
     _card_turn: bool = False,
+    _first_run_key: str | None = None,
 ) -> SubagentInfo | None:
     result = self._admission.spawn_impl(
         task,
@@ -390,6 +391,7 @@ def spawn(
         _depth=_depth,
         _root_session_key=_root_session_key,
         _card_turn=_card_turn,
+        _first_run_key=_first_run_key,
     )
     assert not isinstance(result, PreparedSpawn)
     # Every synchronous gate return (started, queued, or refused) receives
@@ -681,6 +683,13 @@ async def _spawn_async_start(
             prevalidated=bool(kwargs.get("_agent_prevalidated")),
             conversation_key=str(kwargs.get("conversation_key") or ""),
         )
+    conversation = str(kwargs.get("conversation_key") or "")
+    if kwargs.get("_first_run_key") is None and kwargs.get("cwd") and conversation:
+        from kiro_crew.session_work_dir import first_run_key
+
+        # The run records a follow-up's run directory is derived from
+        # (``conversation_run_dir``), read off the loop for the gate below.
+        kwargs["_first_run_key"] = await asyncio.to_thread(first_run_key, conversation)
     # The memory read's re-entry re-runs the policy gates and the agent
     # check; the parent's declaration and the agent answer read off the
     # loop above are handed to it too, so neither scans the agents
@@ -692,6 +701,7 @@ async def _spawn_async_start(
         "_parent_spawn_policy": kwargs.get("_parent_spawn_policy"),
         "_parent_held_spawn": kwargs.get("_parent_held_spawn"),
         "_agent_check": kwargs.get("_agent_check"),
+        "_first_run_key": kwargs.get("_first_run_key"),
         "_child_registration": False,
     }
     prepared: Any = (
@@ -783,6 +793,7 @@ async def _spawn_async_accepted(
         _window_hint=window_hint,
         _child_registration=False,  # the W3 branch runs awaited, below
         _agent_check=kwargs.get("_agent_check"),
+        _first_run_key=kwargs.get("_first_run_key"),
         _parent_held_spawn=kwargs.get("_parent_held_spawn"),
     )
     # The read's re-entry re-runs the policy gates on this committed row

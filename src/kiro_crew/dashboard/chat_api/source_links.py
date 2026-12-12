@@ -293,8 +293,8 @@ async def _apply_source_link_unlink(request: web.Request) -> web.Response:
     # session case -- when the replacement transcript genuinely mentions the same
     # link. With no un-dismiss route, that wrong tombstone would be permanent. So
     # an ABSENT ``expect`` is refused here rather than falling through to the pin.
-    # This endpoint is new and its only caller (``SourceLinksSubmenu``) always
-    # sends ``expect``, so there is no client to preserve.
+    # Its only dashboard caller (``RemoveMergedCrChips``) always sends
+    # ``expect``, so there is no client to preserve.
     expected_identity = request.rel_url.query.get("expect")
     if not expected_identity:
         return _reject(

@@ -228,15 +228,19 @@ def _kick_interrupted_update_sweep(state: DashboardState) -> None:
     apps directory and may delete whole retired trees, so it never runs before the
     bind. Nothing waits on it; each app is swept under its lifecycle lock.
 
-    Then, with every tree back in place, the apps an older build installed get the
+    Then, with every tree back in place, the installed Apps' Crew API grants get what
+    an uninstall or a disable could not write (``crew_api_grant.reconcile_after_listen``,
+    which only revokes or pauses), and the apps an older build installed get the
     copy of their UI scripts the UI route serves (``protected_app_ui``), once per
     data home; a script read before this finishes takes the same copy itself.
     """
     from kiro_crew.apps import protected_app_ui
+    from kiro_crew.apps.crew_api_grant import reconcile_after_listen
     from kiro_crew.apps.manager import apps_dir, sweep_interrupted_updates
 
     async def _sweep_then_capture() -> None:
         await sweep_interrupted_updates()
+        await reconcile_after_listen()
         await asyncio.to_thread(protected_app_ui.capture_existing, apps_dir())
 
     task = asyncio.create_task(_sweep_then_capture())

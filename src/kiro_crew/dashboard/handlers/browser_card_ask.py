@@ -26,11 +26,12 @@ which every call reaches:
   ``http_get``, and an ``upload`` still sends nothing the strict sandbox hides from
   the agent (that file goes on the card, ``needs_card``);
 * a call with no answered card opens one on the caller's own dashboard slot, a
-  blocking agent ask (``/api/agent-ask/*``) with two choices, Allow and Deny, and
+  blocking agent ask (``/api/agent-ask/*``) with two choices, Allow and Deny, and no
+  free-text box (:data:`CHOICES_ONLY`), and
   answers ``needs_approval`` with its ``ask_id``; the ``browser`` tool parks on
   that ask and posts the call again with ``approval: <ask_id>`` once it is answered.
-  An ``upload`` on a person's slot also offers the Trust menu's site grant for the
-  page's host (:func:`trust_label`) where the Trust menu would (:func:`_trust_host`):
+  An ``upload``, or a ``js`` in the current tab, on a person's slot also offers the
+  Trust menu's site grant for the page's host (:func:`trust_label`) where the Trust menu would (:func:`_trust_host`):
   it runs the call like Allow and, once the step got past the tab's re-check, stores
   the same "act" grant, so a chat that never shows a per-step approval card (where
   the Trust menu lives) can still trust a site;
@@ -79,6 +80,9 @@ _CALL_FIELD = "browser_call"
 _UPLOAD_FIELD = "browser_upload_groups"
 #: The ask record's field holding the site an ``upload`` card offers to trust.
 _TRUST_FIELD = "browser_trust_host"
+#: The ops whose card may offer the "act" site grant: the two that grant lifts
+#: (:func:`site_grant_host`). ``cdp`` and ``http_get`` are never lifted by one.
+_GRANT_OPS = ("upload", "js")
 #: The longest call the card shows. The card shows the whole call, so a longer one
 #: is refused rather than cut: the person must see everything an Allow runs.
 SHOWN_MAX = 500
@@ -90,6 +94,8 @@ NOBODY_TEXT = (
     "so the step was not run"
 )
 DENIED_TEXT = "the user did not allow this step on its card, so it was not run"
+#: ``typed_answer``'s error: the person typed words on the card instead of a choice.
+TYPED_TEXT = "the user typed an answer on this step's card instead of a choice; it was not run"
 
 
 def _digest(op: str, args: dict[str, Any]) -> bytes:
@@ -200,12 +206,24 @@ def trust_label(host: str) -> str:
 TRUST_SITE_OPERATION = "browser_card:trust_site"
 
 
-def trust_notice(host: str) -> str:
+def trust_notice(host: str, op: str = "upload") -> str:
     """Under :func:`trust_label`: what the choice does, in the label's own scope."""
+    if op == "js":
+        return (
+            f"Runs this script now. Until this chat ends, Kiro Crew won't ask again before "
+            f"acting on {host}."
+        )
     return (
         f"Sends these files now. Until this chat ends, Kiro Crew won't ask again before "
         f"acting on {host}. Files in protected folders still ask."
     )
+
+
+#: The question field that hides the card's free-text box: only a choice answers
+#: it. Set by the gateway on a browser step's card alone; the agent's own
+#: ``ask_question`` payload is rebuilt by ``validate_ask_user_question``, which
+#: never copies it, so an agent cannot set it.
+CHOICES_ONLY = "choicesOnly"
 
 
 def card_questions(
@@ -219,11 +237,14 @@ def card_questions(
 
     With *trust_host* (:func:`_trust_host`) it also offers the Trust menu's site grant
     for that host, so a chat that never shows a per-step approval card can still
-    trust a site for uploads.
+    trust a site for uploads and scripts. The card has no free-text box
+    (:data:`CHOICES_ONLY`): words are none of its choices and run nothing.
     """
     options: list[dict[str, Any]] = [{"label": ALLOW, "description": card_notice(op, hidden)}]
     if trust_host:
-        options.append({"label": trust_label(trust_host), "description": trust_notice(trust_host)})
+        options.append(
+            {"label": trust_label(trust_host), "description": trust_notice(trust_host, op)}
+        )
     options.append({"label": DENY})
     return [
         {
@@ -231,6 +252,7 @@ def card_questions(
             "header": f"Browser {op}",
             "options": options,
             "multiSelect": False,
+            CHOICES_ONLY: True,
         }
     ]
 
@@ -272,7 +294,8 @@ def _trust_host(
 ) -> str:
     """The host this card may offer to trust, or ``""``.
 
-    Only an ``upload`` an "act" site grant would lift (:func:`site_grant_host`), on a
+    Only an ``upload`` or a current-tab ``js`` an "act" site grant would lift
+    (:func:`site_grant_host`; a ``js`` that names a ``target_id`` is not one), on a
     person's own dashboard slot, with the page the live hub last saw the chat on, and
     only where the Trust menu would offer the same grant: never in a Dashboard card's
     turn (:func:`_card_turn`), never when an operator ``confirm_tools`` pattern names
@@ -283,7 +306,7 @@ def _trust_host(
     from kiro_crew.browser_harness.live_hub import get_live_hub
     from kiro_crew.browser_harness.op_classes import CLASS_ACT, host_trust_class
 
-    if hidden or op != "upload" or host_trust_class(op, args) != CLASS_ACT:
+    if hidden or op not in _GRANT_OPS or host_trust_class(op, args) != CLASS_ACT:
         return ""
     slot = _person_slot(state, session_key)
     if slot is None:
@@ -352,7 +375,7 @@ def approved_trust_host(
 ) -> str:
     """The host the card for *approval* was answered with a site grant for, else ``""``.
 
-    Only for the very call the card was opened for: an ``upload`` of this session
+    Only for the very call the card was opened for: an ``upload`` or ``js`` of this session
     with these arguments (by digest), the same binding :func:`take_approval` checks,
     so no other session's call, nor a call that never reaches that check, takes a
     grant from someone else's answer.
@@ -365,7 +388,7 @@ def approved_trust_host(
     asks = getattr(state, "_agent_asks", None)
     ask = asks.get(approval) if isinstance(asks, dict) else None
     if (
-        op != "upload"
+        op not in _GRANT_OPS
         or not isinstance(ask, dict)
         or ask.get("session_key") != session_key
         or ask.get(_CALL_FIELD) != _digest(op, args)
@@ -401,6 +424,12 @@ def take_approval(
     # after the step got past the tab's re-check (:func:`approved_trust_host`).
     if picked == ALLOW or (host and picked == trust_label(host)):
         return None
+    if picked and picked != DENY:
+        # The card draws no answer box, but any client can post words to the ask's
+        # answer route. Words are none of its choices: the step is not run, and the browser tool hands the agent the words instead of a Deny.
+        typed = harness_ops.refusal("typed_answer", TYPED_TEXT)
+        typed["answer"] = picked
+        return typed
     return harness_ops.refusal("not_allowed", DENIED_TEXT)
 
 

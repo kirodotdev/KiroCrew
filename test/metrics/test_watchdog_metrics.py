@@ -13,7 +13,9 @@ import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from test_acp_stale_recovery import _SilentQueue
 
+from kiro_crew.acp import session_handle_dispatch
 from kiro_crew.acp.liveness import ToolCallState
 from kiro_crew.acp.session_handle import (
     AcpSessionHandle,
@@ -21,6 +23,7 @@ from kiro_crew.acp.session_handle import (
     _watchdog_evidence_class,
 )
 from kiro_crew.acp.types import JsonRpcMessage
+from kiro_crew.testing.clock import ManualClock
 
 
 class _CapturingRecorder:
@@ -206,41 +209,17 @@ class TestEmitWatchdogMetric:
 # ── Decision-point wiring (through the real dispatch loop) ───────────────────
 
 
-class _SilentQueue:
-    """Queue that always times out, so every poll is a watchdog tick. A frame
-    put on it (the answer to a cancel, ``_stalling_handle``) is read first."""
-
-    def __init__(self, tick: float = 0.02) -> None:
-        self._tick = tick
-        self._items: list = []
-
-    async def get(self):
-        if self._items:
-            return self._items.pop(0)
-        await asyncio.sleep(self._tick)
-        raise asyncio.TimeoutError
-
-    def put_nowait(self, item) -> None:
-        self._items.append(item)
-
-    def qsize(self) -> int:
-        # Empty but for an answer put on it. The TOCTOU guard reads qsize()
-        # before and after the oracle; equal values mean "no progress arrived",
-        # correct here, where nothing produces frames concurrently.
-        return len(self._items)
-
-
 async def _drain(handle, req_id, timeout):
     return [ev async for ev in handle._dispatch_events(req_id, timeout)]
 
 
-def _stalling_handle(wd, evidence, verdict="unknown"):
+def _stalling_handle(wd, evidence, verdict="unknown", clock: ManualClock | None = None):
     handle = _handle(watchdog=wd)
     handle._turn_done.clear()
     handle._stale_eligible = False
     handle._tool_dispatched = True
     handle._inflight_tool = ToolCallState(title="t", command="{}", is_shell=False)
-    handle._queue = _SilentQueue()  # type: ignore[assignment]
+    handle._queue = _SilentQueue(clock=clock)  # type: ignore[assignment]
     handle._oracle.check_tool = lambda pid, tool: (verdict, evidence)
 
     async def _answer(method, *args, **kwargs):
@@ -330,14 +309,17 @@ async def test_untagged_shell_evidence_keeps_the_full_window():
 
 
 @pytest.mark.asyncio
-async def test_stale_probe_emits_probe_point():
+async def test_stale_probe_emits_probe_point(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+):
+    manual_clock.install(monkeypatch, session_handle_dispatch)
     wd = WatchdogSettings(check_after_secs=0.01, stale_window_secs=0.05,
                           model_silent_probe_secs=999.0, tool_stall_hard_cap_secs=999.0)
     handle = _handle(watchdog=wd)
     handle._runtime._last_activity = time.monotonic() - 100.0
     handle._turn_done.clear()
     handle._stale_eligible = True
-    handle._queue = _SilentQueue()  # type: ignore[assignment]
+    handle._queue = _SilentQueue(clock=manual_clock)  # type: ignore[assignment]
     handle._oracle.check_model_wait = lambda pid: ("unknown", "no readable counters")
 
     rec = _CapturingRecorder()
@@ -352,7 +334,9 @@ async def test_stale_probe_emits_probe_point():
 
 
 @pytest.mark.asyncio
-async def test_stale_probe_established_flat_tagged_extended():
+async def test_stale_probe_established_flat_tagged_extended(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+):
     """F-minor regression: model-wait established_flat EXTENDS the stale window
     (900s instead of 300s). The probe point must emit window=extended, not
     window=narrowed, so dashboards can distinguish the two cases.
@@ -363,6 +347,7 @@ async def test_stale_probe_established_flat_tagged_extended():
     from stale_window=999 to model_silent=0.05. In production the relationship
     is reversed (300s → 900s extension), but both cases emit window=extended.
     """
+    manual_clock.install(monkeypatch, session_handle_dispatch)
     wd = WatchdogSettings(
         check_after_secs=0.01,
         stale_window_secs=999.0,           # would never fire without established_flat
@@ -373,7 +358,7 @@ async def test_stale_probe_established_flat_tagged_extended():
     handle._runtime._last_activity = time.monotonic() - 100.0
     handle._turn_done.clear()
     handle._stale_eligible = True
-    handle._queue = _SilentQueue()  # type: ignore[assignment]
+    handle._queue = _SilentQueue(clock=manual_clock)  # type: ignore[assignment]
     # established_flat evidence → model-wait branch selects model_silent_probe window
     handle._oracle.check_model_wait = lambda pid: (
         "unknown", "established_flat: io +0B cpu +0t"
@@ -394,11 +379,14 @@ async def test_stale_probe_established_flat_tagged_extended():
 
 
 @pytest.mark.asyncio
-async def test_working_deferral_emits_rate_limited_deferral_point():
+async def test_working_deferral_emits_rate_limited_deferral_point(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+):
     """The deferral point rides _log_working_deferral's 10-min rate limit —
     a long WORKING build yields ONE point per interval, not one per tick."""
+    manual_clock.install(monkeypatch, session_handle_dispatch)
     wd = WatchdogSettings(check_after_secs=0.01)
-    handle = _stalling_handle(wd, "shell child 1234 alive", verdict="working")
+    handle = _stalling_handle(wd, "shell child 1234 alive", verdict="working", clock=manual_clock)
 
     rec = _CapturingRecorder()
     with patch("kiro_crew.metrics.provider.get_recorder", return_value=rec):

@@ -31,7 +31,12 @@ def _is_the_instance_stream(body: Any) -> None:
     # The query's own turn made at least one conversation.
     assert body["latest_seq"] >= 1 and body["has_more"] is False, body
     for event in body["events"]:
-        assert event["type"] in ("conversation.created", "conversation.deleted", "grant.revoked")
+        assert event["type"] in (
+            "conversation.created",
+            "conversation.deleted",
+            "grant.revoked",
+            "chat.turn.completed",
+        )
         assert event["response"] is None, body
 
 
@@ -98,10 +103,10 @@ CASES = [
         query=_of_a_turn(since="0", wait="30"),
     ),
     Case(
-        "an app is refused the instance stream",
+        "an app without chats:list is refused its instance stream",
         APP,
         403,
-        "owner_only",
+        "insufficient_scope",
         query={"since": "0", "wait": "30"},
     ),
     Case(

@@ -13,6 +13,8 @@ import { chatLaunchLine, chatLaunchScopeLine, knownChatLaunch } from '../compone
 import { recipeLine } from '../components/appstore/browserRecipes'
 import { BrowserRecipeList, type BrowserRecipeItem } from '../components/appstore/BrowserRecipeList'
 import type { AgentToolGrant } from '../components/appstore/agentTools'
+// The App page's Crew API rows use the trust prompt's plain scope lines.
+export { CrewApiScopeList, crewApiScopeLine } from '../components/appstore/crewApiScopes'
 
 export { browserVerbLine, knownBrowserVerbs, knownDesktopCapabilities }
 export { default as AppDetailAgentTools } from './AppDetailAgentTools'
@@ -174,6 +176,11 @@ export function SlackStaged() {
   return <div className="text-[13px]" data-testid="slack-staged">{i18nT('pages.appDetailPage.grants_reconsent_slack')}</div>
 }
 
+/** The reconsent line for a held-back `permissions.pods`. */
+export function PodsStaged() {
+  return <div className="text-[13px]" data-testid="pods-staged">{i18nT('pages.appDetailPage.grants_reconsent_pods')}</div>
+}
+
 /**
  * What `permissions.desktopCapabilities` lets the app's desktop windows do. Each
  * capability an update holds back carries its own "not approved" tag.
@@ -223,13 +230,24 @@ function HostDataGroup({ label, entries, testId }: { label: string; entries: Hos
   )
 }
 
-/** `permissions.hostData` entries an update holds back, each in the trust prompt's words. */
+/**
+ * `permissions.hostData` entries an update holds back, each in the trust prompt's words.
+ * The chat pictures' image bytes go as they are, so with that entry held the copies'
+ * label says only text is cleaned, as the trust prompt's lead does.
+ */
 export function HostDataStaged({ staged }: { staged: string[] }) {
   const entries = knownHostData(staged)
+  const copies = entries.filter(isExportEntry)
   return (
     <>
       <HostDataGroup label={i18nT('pages.appDetailPage.grants_reconsent_host_data')} entries={entries.filter(e => !isExportEntry(e))} testId="staged-host-data" />
-      <HostDataGroup label={i18nT('pages.appDetailPage.grants_reconsent_host_exports')} entries={entries.filter(isExportEntry)} testId="staged-host-exports" />
+      <HostDataGroup
+        label={copies.includes('export.sessions.attachments')
+          ? i18nT('pages.appDetailPage.grants_reconsent_host_exports_with_pictures')
+          : i18nT('pages.appDetailPage.grants_reconsent_host_exports')}
+        entries={copies}
+        testId="staged-host-exports"
+      />
     </>
   )
 }

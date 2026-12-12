@@ -19,6 +19,7 @@ import os
 import pathlib
 
 import pytest
+from botocore_model_helpers import installed_service_model
 
 from kiro_crew.cloud.microvm import api
 
@@ -193,11 +194,9 @@ class TestListPageSize:
         refused before a page is ever returned, which reads to the sweeper as an
         unreadable list rather than as zero orphans.
         """
-        botocore = pytest.importorskip("botocore")
-        import botocore.session
-
+        pytest.importorskip("botocore")
         try:
-            model = botocore.session.get_session().get_service_model("lambda-microvms")
+            model = installed_service_model("lambda-microvms")
         except Exception as exc:  # noqa: BLE001
             pytest.skip(f"the installed botocore does not know the service: {exc}")
         shape = model.operation_model("ListMicrovms").input_shape.members["maxResults"]
@@ -254,11 +253,8 @@ class TestActivationFilterSpelling:
         ``DescribeInstanceInformation`` takes ``Key``/``Values``. Nothing but the
         models decides which is which, so neither is asserted from memory.
         """
-        botocore = pytest.importorskip("botocore")
-        import botocore.session
-
-        session = botocore.session.get_session()
-        ssm = session.get_service_model("ssm")
+        pytest.importorskip("botocore")
+        ssm = installed_service_model("ssm")
         activations = ssm.operation_model("DescribeActivations").input_shape.members["Filters"]
         assert set(activations.member.members) == {"FilterKey", "FilterValues"}
         info = ssm.operation_model("DescribeInstanceInformation").input_shape.members["Filters"]

@@ -25,13 +25,12 @@
  */
 export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // About. fuzzyMatch is literal, so the spaced and hyphenated spellings are
-  // both listed; "auto-update on restart" is the name both switches shipped under.
-  'about.install-app-updates-automatically': ['auto update', 'auto-update', 'automatic updates', 'auto update on restart', 'auto-update on restart', 'auto download', 'app updates', 'turn off auto update', 'stop automatic updates'],
+  // both listed.
   'about.release-notes': ['release notes', 'releases', 'changelog', 'change log', "what's new", 'whats new', 'what changed'],
   'about.remind-me-about-updates': ['update reminders', 'update reminder', 'update notifications', 'update popup', 'update pill', 'update available', 'stop update reminders', 'turn off update reminders', 'hide update', 'mute updates', 'stop asking me to update'],
   'about.update-apps-automatically': ['update installed apps', 'auto update apps', 'auto-update apps', 'automatic app updates', 'keep apps up to date', 'update my apps', 'app store updates', 'stop apps updating'],
   'about.update-channel': ['stable', 'insider', 'nightly', 'release channel', 'beta', 'preview builds', 'switch to nightly'],
-  'about.update-the-gateway-automatically': ['auto update', 'auto-update', 'automatic updates', 'gateway updates', 'auto update on restart', 'auto-update on restart', 'install updates', 'update check', 'turn off auto update', 'stop automatic updates', 'disable updates', 'update installed restart'],
+  'about.update-overnight': ['auto update', 'auto-update', 'automatic updates', 'nightly update', 'update at night', 'update at midnight', 'auto update on restart', 'auto-update on restart', 'gateway updates', 'auto download', 'app updates', 'install updates', 'update check', 'turn off auto update', 'stop automatic updates', 'disable updates', 'update installed restart'],
   'about.version': ['version', 'about', 'build', 'what version', 'licence', 'license', 'check for updates', 'which version am i on'],
 
   // Agent
@@ -195,7 +194,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.message-font-size': ['chat text size', 'bigger chat text', 'smaller chat text', 'message text size'],
   'chat.minimap-location': ['minimap', 'conversation minimap', 'scroll map', 'minimap side'],
   'chat.new-session-folders': ['folder per chat', 'working directory for new chats', 'new chat workspace folder', 'project folder for each chat'],
-  'chat.open-sidebar-sessions-in-a-session-tab': ['open chats in tabs', 'session tabs', 'tabbed sessions'],
+  'chat.open-sessions-in-their-own-tab': ['open chats in tabs', 'session tabs', 'tabbed sessions', 'open sidebar sessions in a session tab', 'sidebar click opens tab'],
   'chat.optimize-before-sending': ['improve my prompt', 'rewrite prompt before sending', 'prompt optimizer', 'auto optimize prompt'],
   'chat.optimize-prompt-effort': ['prompt optimizer effort', 'optimize effort'],
   'chat.optimize-prompt-instructions': ['prompt optimizer rules', 'rewrite instructions', 'optimizer system prompt'],
@@ -273,6 +272,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'computer-use.max-tree-nodes': ['accessibility tree size', 'ui tree limit', 'element limit'],
   'computer-use.screenshot-width': ['screenshot size', 'screenshot resolution', 'image width'],
   'computer-use.show-cursor-motion': ['show the mouse', 'cursor animation', 'pointer movement'],
+  'computer-use.keep-the-screen-awake-while-computer-use-runs': ['display sleep', 'screen lock', 'caffeinate'],
 
   // Connections
   'connections.oauth-client-asana': ['asana oauth', 'asana client id', 'asana client secret', 'connect asana'],
@@ -289,6 +289,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.also-send-the-conversation-and-tool-call-inputs-so-jev-can-score-compaction': ['jev compaction scoring', 'score compaction', 'decision model compaction'],
   'developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls': ['jev risky calls', 'flag risky tool calls', 'tool call risk'],
   'developer.app-browser-access': ['apps use the browser', 'app browser tabs', 'let apps read the browser'],
+  'developer.let-installed-apps-chat-with-your-bots': ['installed app crew api', 'apps call the crew api', 'app grant', 'app crew api token', 'apps use v1 api'],
   'developer.app-tools-in-bot-chats': ['app tools for bots', 'apps in bot chats', 'bot app tools'],
   'developer.artifact-deploy': ['deploy an artifact', 'publish artifact', 'host artifact on aws', 'share artifact publicly'],
   'developer.automatic-cards-for-all-sessions': ['session cards', 'all dashboards', 'auto cards', 'next steps cards'],
@@ -319,6 +320,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.webhooks': ['webhook', 'incoming webhook', 'http hook', 'external triggers'],
   'developer.which-judge-answers': ['judge', 'pick a judge', 'judge choice', 'small model or decision model'],
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],
+  'developer.worker-guidance-for-conductor-chats': ['worker guidance', 'notes for workers', 'conductor rules', 'conductor.md', 'workers folder'],
 
   // Display
   'chat.color-the-thread-header': ['title bar color', 'colored header', 'header band', 'chat header tint'],
@@ -344,6 +346,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.interface': ['chat mode', 'cli mode', 'bubbles', 'terminal'],
   // What users call the behaviour, whatever their platform names the tray.
   'general.keep-running-in-the-background-after-closing-the-window': ['close to tray', 'quit on close', 'exit on close', 'run in background', 'system tray', 'close button'],
+  'display.keep-the-roster-open-on-the-bots-page': ['pin bots side menu', 'always show bot list', 'pin the roster', 'roster keeps folding'],
   'general.language': ['ui language', 'dashboard language', 'change language', 'interface language', 'chinese', 'japanese', 'translate the app'],
   'display.latitude': ['sunrise location', 'sunset location', 'coordinates', 'where i am'],
   'display.light-from': ['light mode schedule', 'light in the day', 'auto light mode time'],
@@ -430,6 +433,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'security.denied-commands': ['deny', 'denylist', 'blocklist', 'blocked commands', 'command rules', 'command blocked'],
   'security.governance-policy': ['policy', 'admin policy', 'security policy', 'governance'],
   'security.how-long-auto-approve-stays-on': ['yolo', 'yolo mode', 'auto-approve', 'auto approve', 'skip permissions', 'dangerously skip permissions', 'permissions', 'ttl', 'duration', 'expiry', 'until shutdown'],
+  'security.let-the-agent-s-browser-reach-your-local-network': ['local network access', 'private network', 'private ip', 'intranet api', 'failed to fetch', 'local_network_access'],
   'security.live-security-posture': ['security status', 'posture', 'security check', 'security overview'],
   'security.redact-credentials': ['redaction', 'hide secrets', 'mask tokens', 'redacted links', 'turn off redaction', 'censor passwords'],
   'security.stop-the-agent-from-editing-its-own-permission-rules': ['kiro-cli', 'permissions.yaml', 'permission rules', 'protect_kiro_permission_rules', 'changing its own permission rules'],
@@ -458,6 +462,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // Voice. Dictation (speech to text) rows come from sttSettings, read-aloud
   // (text to speech) rows from voicePanel; a "-2" id is the second of two
   // settings that share a label.
+  'voice.auto-speak-only-replies-to-dictated-messages': ['speak after dictation', 'read aloud after dictation', 'only speak when i dictate', 'quiet when typing', 'silent for typed messages'],
   'voice.auto-speak-responses': ['tts', 'speak', 'read aloud', 'narrate', 'text-to-speech', 'automatic speech', 'auto read', 'read replies aloud', 'speak every answer', 'turn off read aloud'],
   'voice.auto-submit-when-i-finish-speaking': ['send after speaking', 'auto send dictation', 'hands free'],
   'voice.aws-profile-amazon-polly': ['polly profile', 'polly credentials', 'text to speech aws profile'],

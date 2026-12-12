@@ -158,7 +158,9 @@ async def test_loop_is_retired_before_the_persist_begins(tmp_path, monkeypatch) 
 
     monkeypatch.setattr(handlers, "_retire_slot_nudge_loop", _retire)
     monkeypatch.setattr(handlers, "save_slot_off_loop", _persist)
-    state.sessions.remove = AsyncMock(side_effect=lambda *_a: order.append("session_teardown"))
+    state.sessions.remove = AsyncMock(
+        side_effect=lambda *_a, **_k: order.append("session_teardown")
+    )
 
     resp = await handlers.api_chat_slot_delete(_Req(state, NAME))
 
@@ -869,7 +871,7 @@ async def test_a_deliberate_close_emits_a_removed_crew_log_edge(tmp_path, monkey
 
     # The emit is awaited through ``awaiting_commit``; the stub settles it True so
     # the close proceeds. (The commit-before-wake ORDER is pinned separately below.)
-    def _emit(session_id, reason, *, on_settled=None):
+    def _emit(session_id, reason, *, on_settled=None, **_kw):
         if on_settled is not None:
             on_settled(True)
 
@@ -919,7 +921,7 @@ async def test_a_deliberate_close_commits_the_removed_edge_before_waking_the_con
 
     settled: list[bool] = []
 
-    def _emit(session_id, reason, *, on_settled=None):
+    def _emit(session_id, reason, *, on_settled=None, **_kw):
         # A real committed write settles on a later tick; emulate that so a caller
         # that did not AWAIT the commit would return before the settle lands.
         assert on_settled is not None, "the removed edge must be awaited, not fire-and-forget"
@@ -959,7 +961,7 @@ async def test_a_deliberate_close_still_succeeds_when_the_removed_edge_write_is_
     state = _state_with_slot(tmp_path)
     state.sessions.mapped_sid = lambda _key: "sid-finished-worker"
 
-    def _emit(session_id, reason, *, on_settled=None):
+    def _emit(session_id, reason, *, on_settled=None, **_kw):
         if on_settled is not None:
             on_settled(False)  # writer dropped it
 

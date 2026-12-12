@@ -159,7 +159,7 @@ Emitted for every agent:
 |---|---|
 | `kirocrew-core` | `spawn_run`, `learn_add`, artifacts, knowledge, monitoring — the bulk of the product |
 | `kirocrew-cron` | every scheduled job (`cron_add` and the whole cron surface) |
-| `kirocrew-computer` | desktop automation on supported macOS and Windows hosts (left out of the spec until Computer Use is turned on; once it is, filtered like the rest) |
+| `kirocrew-computer` | desktop automation on supported macOS, Windows and Linux hosts (left out of the spec until Computer Use is turned on; once it is, filtered like the rest) |
 | `kirocrew-guide` | the platform guide set: where-is answers (`find_ui`), the packaged docs (`search_docs`), dashboard guides and change cards |
 | `kirocrew-mate` | a Bot's tools over its own record (name, description, face; goal and tools asked through a change card) |
 
@@ -500,7 +500,9 @@ a time; a connection waits up to three seconds for a turn and three more for
 the answer, and is refused past either. A
 recorded process is matched by its start id as well as its pid, and a pid
 whose start id cannot be read is refused, so a reused pid never inherits a
-chat's record. The listener is exclusive (`SO_EXCLUSIVEADDRUSE` on Windows), so
+chat's record. When the gateway cannot read the start id of a chat's engine,
+it records nothing for that chat, and the chat's start notice says Crew's own
+servers are not served to it and that a new session tries again. The listener is exclusive (`SO_EXCLUSIVEADDRUSE` on Windows), so
 no other program can bind 5470 beside it. To keep the one-session rule true, a gateway that holds the port
 starts every KAS chat, sub-agent, workflow step and task-run step in a process
 of its own (no runtime sharing), a new conversation in a chat restarts that

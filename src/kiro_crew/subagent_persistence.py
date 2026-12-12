@@ -312,6 +312,23 @@ def _result_written_at(agent_dir: Path) -> float:
         return 0.0
 
 
+def resumed_as_of(tombstone: dict | None) -> str:
+    """The run id a restart's resume continues this run under, or ``""``.
+
+    ``resume_and_settle`` writes ``recovery_action: "resumed"`` and ``resumed_as``
+    on the old run's tombstone. Only an id-shaped value is returned, so a read that
+    echoes it never carries a path or free text.
+    """
+    resumed_as = (tombstone or {}).get("resumed_as")
+    if (
+        (tombstone or {}).get("recovery_action") == "resumed"
+        and isinstance(resumed_as, str)
+        and resumed_as.isalnum()
+    ):
+        return resumed_as
+    return ""
+
+
 def _panel_record(agent_id: str, *, cutoff: float, include_result: bool) -> dict | None:
     """One panel record, or ``None`` when the folder supplies no usable one."""
     state = read_state(agent_id)
@@ -376,6 +393,10 @@ def _panel_record(agent_id: str, *, cutoff: float, include_result: bool) -> dict
         "error": _redact_then_clamp(error, _PANEL_ERROR_CAP),
         "stopped": stopped,
     }
+    # The run a restart's resume carries this work on under, as the single-card
+    # read reports it, so a listing does not show resumed work as a failure.
+    if resumed_as := resumed_as_of(tombstone):
+        record["resumed_as"] = resumed_as
     if include_result:
         record["result"] = _panel_result_text(agent_dir)
     return record
@@ -622,6 +643,10 @@ _UNRECLAIMABLE_MEMO: dict[str, tuple[tuple[object, ...], float]] = {}
 
 #: Not-yet-due runs: agent id -> (tombstone identity, death time, delivered).
 _NOT_DUE_MEMO: dict[str, tuple[tuple[int, int, int], int | float, bool]] = {}
+
+#: Runs whose folder a prune kept because their scratch binding's parent could not
+#: be recorded; each is warned about once.
+_BACKFILL_HELD: set[str] = set()
 
 
 def _file_identity(path: str) -> tuple[int, int, int] | None:
@@ -978,6 +1003,35 @@ def prune_stale_tombstones(
                     remove_recorded_worktree(
                         d.name, _parse_run_worktree_file(d / _RUN_WORKTREE_FILE)
                     )
+                    # The record is the last place a scratch binding's spawn parent
+                    # is read from; carry it into the parent row before it goes.
+                    parent = state.get("parent_session") if isinstance(state, dict) else None
+                    if isinstance(parent, str) and parent:
+                        from kiro_crew import agent_scratch_trees
+
+                        # A continuation binds its scratch under its record's key.
+                        bound_key = str(conversation_key or "")
+                        if subagent_id_from_conversation_key(bound_key) is None:
+                            bound_key = SUBAGENT_CONVERSATION_PREFIX + d.name
+                        if not agent_scratch_trees.backfill_parent(bound_key, parent):
+                            if within_retry_window:
+                                # The record is the only place the binding's parent is
+                                # read from: keep the folder until a sweep records it,
+                                # for at most the retry window.
+                                if d.name not in _BACKFILL_HELD:
+                                    _BACKFILL_HELD.add(d.name)
+                                    logger.warning(
+                                        "prune: kept subagent %s's run folder: its scratch "
+                                        "binding's parent could not be recorded",
+                                        d.name,
+                                    )
+                                continue
+                            logger.warning(
+                                "prune: removing subagent %s's run folder past its retry "
+                                "window; its scratch binding keeps no recorded parent",
+                                d.name,
+                            )
+                    _BACKFILL_HELD.discard(d.name)
                     shutil.rmtree(d, ignore_errors=True)
                     if not d.exists():
                         with _CLEANUP_IDENTITY_LOCK:

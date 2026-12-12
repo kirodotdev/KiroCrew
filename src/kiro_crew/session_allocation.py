@@ -27,6 +27,7 @@ import itertools
 import logging
 import sys as _sys
 import time
+import weakref
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Executor
 from dataclasses import dataclass, field
@@ -1107,6 +1108,8 @@ class SessionAllocationService:
                     session.capability_member = prepared.member
                     self._install_work_dir_claim_probe(key, provider)
                     session.registering_task = asyncio.current_task()
+                    if (registering := session.registering_task) is not None:
+                        session.registered_by = weakref.ref(registering)
                     self._sessions[key] = session
                     self.advance_ownership_generation(key)
                     won_race_session = session
@@ -1745,6 +1748,7 @@ _ALLOCATION_OWNERS: tuple[str, ...] = (
     "kiro_crew.session_allocation_parts.pool_claim",
     "kiro_crew.session_allocation_parts.scratch_cwd",
     "kiro_crew.session_allocation_parts.joined_start",
+    "kiro_crew.session_allocation_parts.scratch_ownership",
     "kiro_crew.session_allocation_parts.get_or_create",
 )
 #: Project names this module bound before the owners existed that only the owners read.

@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import logging
 import os
 import re
 import time
 from collections.abc import Callable, Iterable
 from typing import NamedTuple
+
+logger = logging.getLogger(__name__)
 
 #: Built-in file-write tools whose one target path is the whole scope of a path
 #: grant ("trust this tool on this file"). KAS's ids; kiro-cli's ``fs_write``
@@ -113,8 +116,10 @@ def path_trust_target(tool_name: str, mcp_server_name: str, raw_tool_params: obj
     no path grant, and the call keeps asking.
     """
     if mcp_server_name or tool_name not in PATH_TRUST_TOOLS:
+        logger.debug("path grant withheld: reason=not_builtin")
         return ""
     if not isinstance(raw_tool_params, dict):
+        logger.debug("path grant withheld: reason=no_dict")
         return ""
     # Imported here: kiro_crew.platform's package import reaches
     # kiro_crew.security, which imports this module, so a top-level import
@@ -123,13 +128,23 @@ def path_trust_target(tool_name: str, mcp_server_name: str, raw_tool_params: obj
 
     paths = target_paths(raw_tool_params)
     if paths.truncated or len(paths) != 1:
+        logger.debug("path grant withheld: reason=not_one_path")
         return ""
     path = paths[0]
-    if (
-        not os.path.isabs(path)
-        or os.path.normpath(path) != path
-        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path)
-    ):
+    # Each decline records its reason and booleans only, never the path: path
+    # text can carry project and customer names.
+    if not os.path.isabs(path):
+        logger.debug("path grant withheld: reason=not_absolute")
+        return ""
+    normal = os.path.normpath(path)
+    if normal != path:
+        logger.debug(
+            "path grant withheld: reason=not_normal_form differs_only_by_separator=%s",
+            normal.replace("\\", "/") == path.replace("\\", "/"),
+        )
+        return ""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+        logger.debug("path grant withheld: reason=control_char")
         return ""
     return path
 

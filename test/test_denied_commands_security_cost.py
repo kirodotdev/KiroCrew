@@ -1,11 +1,10 @@
 """Tests that the deny walk's cost stays bounded on hostile input.
 
-A user regex that would backtrack catastrophically is refused and never run, every built-in
-that reaches the regex tier runs, the self-protection floor's keyword gate lets a benign
-command skip the descent, the module-flag and nested-payload scans stay linear in token
-count, a polynomial-backtracking regex keeps the bounded engine, and the data-consumer guard
-is charged once per command and once per frame rather than once per nested payload or per
-trigger token.
+A user regex that would backtrack catastrophically is refused and never run, every built-in that
+reaches the regex tier runs, the self-protection floor's keyword gate lets a benign command skip the
+descent, the module-flag and nested-payload scans stay linear in token count, a
+polynomial-backtracking regex keeps the bounded engine, and the data-consumer guard is charged once
+per command and once per frame rather than once per nested payload or per trigger token.
 """
 
 from __future__ import annotations
@@ -25,6 +24,7 @@ from denied_commands_security_helpers import (
     _linear_work,
     _rule_pattern,
 )
+from named_cases_helpers import named_cases
 
 from conftest import assert_rejected_without_backtracking
 from kiro_crew import security
@@ -247,7 +247,7 @@ class TestBuiltinRuleMatcherShape:
             assert not matcher._bounded, rule_id
             assert len(matcher._frag_res) == 1, rule_id
 
-    @pytest.mark.parametrize("rule_id", [_RULE_KILL + "-interpreter", _RULE_MINT + "-argv"])
+    @pytest.mark.parametrize("rule_id", sorted(security._INTERPRETER_RULE_IDS))
     def test_interpreter_rules_stay_linear_on_one_plain_long_word(self, rule_id):
         # A hex blob is one long run of word characters, which an optional ``\w+\.``
         # in front of the sink names rescans from every start.
@@ -1942,19 +1942,17 @@ class TestEscapedBacktickBodyIsReadLinearly:
         [
             'gh pr create --title t --body "\\`x\\` $(kirocrew restart)"',
             'gh pr create --title t --body "\\`x\\` ${a:-$(kirocrew restart)}"',
+            *named_cases(
+                "test_an_ssh_self_dial_beside_escaped_backticks_is_still_denied",
+                "cmd",
+                [
+                    'gh pr create --body "\\`x\\` $(ssh localhost)"',
+                    'git commit -m "\\`a\\` `ssh localhost`"',
+                ],
+            ),
         ],
     )
     def test_a_dollar_substitution_beside_escaped_backticks_is_still_denied(self, cmd):
-        assert _denied_by(cmd) is not None, cmd
-
-    @pytest.mark.parametrize(
-        "cmd",
-        [
-            'gh pr create --body "\\`x\\` $(ssh localhost)"',
-            'git commit -m "\\`a\\` `ssh localhost`"',
-        ],
-    )
-    def test_an_ssh_self_dial_beside_escaped_backticks_is_still_denied(self, cmd):
         assert _denied_by(cmd) is not None, cmd
 
     def test_the_body_of_a_message_flag_value_opens_no_substitution(self):

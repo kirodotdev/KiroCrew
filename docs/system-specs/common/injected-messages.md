@@ -407,17 +407,26 @@ KAS is the exception to "no reason": its one-time Deny takes
 `_meta.kiro.rejectionReason` and puts it into the tool result after its own
 `The user rejected this tool call:`. So these host refusals on KAS also send
 `deny_notice.host_reject_reason` with the reject (`deny_notice.host_reject_kwargs`):
-the dashboard's `_reject_*` helpers, its host auto-declines, both transports'
-floor and identity refusals (`approve_tool`, `_handle_permission`,
-`_reject_with_host_notice`) and the batch guard. The other surfaces' rejects (the
-headless funnel, Slack, channels, the batch cascade) still send the bare reject
-and rely on the steer alone. The reason is a fixed "Not the user: Kiro Crew
+the dashboard's `_reject_*` helpers, its host auto-declines and host-caused batch
+cascade, both transports' floor and identity refusals (`approve_tool`,
+`_handle_permission`, `_reject_with_host_notice`), the batch guard, the headless
+funnel (`_resolve_permission`'s host refusals and the background one-liner), the
+native Slack handler's hook deny and expired prompt, and the messaging
+`TurnDriver`'s refusals (deny-every-tool, the gate, a script hook, an expired or
+undelivered prompt). The other surfaces with deny sites of their own (the agent
+channel stream in `channel.py`, `kirocrew chat`, webhook and auto-title turns, the
+task runner, the optimizer, eval, the task planner and `tool_permission`) still
+send the bare reject and rely on the steer alone, as does the reject a cancelled
+steer sends in place of its caller's. The reason is a fixed "Not the user: Kiro Crew
 refused this call itself; it <cause clause>." plus the redacted first line of the
 reason, within `rejection_reason.REJECTION_REASON_MAX_CHARS`. It is sent only when
 the event takes a reason (`AcpEvent.takes_rejection_reason`), never on another
 harness, and never as `_sent_reason`: a person's own typed reason, and what the
 dashboard does with it, are unchanged. The steered notice is still sent and still
-carries the whole reason. It is opt-in by positive capability
+carries the whole reason. Where the reject carries that reason, the notice says the
+tool result names the real cause after the engine's fixed words, instead of calling
+it generic (`build_refusal_steer_notice`'s `reason_sent`, from the same
+`host_reject_kwargs` result the reject sends). It is opt-in by positive capability
 (`supports_refusal_steer`, i.e. `ACP_BACKENDS_STEER`), so a harness without mid-turn
 steer is unchanged, and so is codex: its user steer rides `_session/steering`, but its
 approval answer cancels the turn and drops what was injected into it.

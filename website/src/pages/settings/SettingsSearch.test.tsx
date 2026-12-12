@@ -254,7 +254,7 @@ describe('SettingsSearch', () => {
     fireEvent.change(input(), { target: { value: 'auto-update' } })
     await waitFor(() => {
       const options = screen.getAllByRole('option').map(o => o.textContent ?? '')
-      expect(options.some(o => /Update the gateway automatically/.test(o))).toBe(true)
+      expect(options.some(o => /Update overnight/.test(o))).toBe(true)
       expect(options.some(o => /Install app updates automatically/.test(o))).toBe(false)
     })
   })

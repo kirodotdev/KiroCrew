@@ -46,11 +46,11 @@ const LEGACY_ID_EXACT: Record<string, string> = {
   // sessions") folded into "Chat on a crew": one switch now holds both halves.
   'developer.remote-instance-sessions': 'developer.chat-on-a-crew',
   'developer.remote-crew-sessions': 'developer.chat-on-a-crew',
-  // The two About update switches shared one "Auto-update on restart" label,
-  // and the gateway's row was registered under its notify wording; each is now
-  // labelled by what it does.
-  'about.auto-update-on-restart': 'about.install-app-updates-automatically',
-  'about.update-notifications': 'about.update-the-gateway-automatically',
+  // The About tab's earlier update switches, folded into "Update overnight".
+  'about.auto-update-on-restart': 'about.update-overnight',
+  'about.update-notifications': 'about.update-overnight',
+  'about.install-app-updates-automatically': 'about.update-overnight',
+  'about.update-the-gateway-automatically': 'about.update-overnight',
   // WeChat's access select took WhatsApp's "agent" wording in place of "bot".
   'channels.who-can-message-the-bot-wechat': 'channels.who-can-message-the-agent-wechat',
   // The Crew-owned sign-in preview covers every MCP server, not only GitHub.
@@ -86,6 +86,9 @@ const LEGACY_ID_EXACT: Record<string, string> = {
     'general.keep-running-in-the-background-after-closing-the-window',
   'display.show-tray-icon': 'general.show-tray-icon',
   'display.minimize-to-tray': 'general.minimize-to-tray',
+  // The session-tab switch covers a new chat too, so its label no longer names
+  // the sidebar.
+  'chat.open-sidebar-sessions-in-a-session-tab': 'chat.open-sessions-in-their-own-tab',
   // Chat or CLI moved to Chat > Transcript.
   'display.interface': 'chat.interface',
   // Display's Sidebar colors page moved to the foot of Chat > Sessions.

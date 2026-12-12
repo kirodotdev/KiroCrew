@@ -305,6 +305,11 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
         # Unrounded; the builder omits a key whose value is unknown.
         credits=info.credits,
         elapsed=info.elapsed,
+        cost_usd=info.cost_usd,
+        input_tokens=info.input_tokens,
+        output_tokens=info.output_tokens,
+        cached_read_tokens=info.cache_read_tokens,
+        cached_write_tokens=info.cache_creation_tokens,
     )
 
     if _flush_only:
@@ -472,7 +477,7 @@ def _subagent_wave_digest(
             else:
                 _kept = " (partial: backend failed to generate the final response)"
             _partial = info.ending is SubagentEnding.PARTIAL
-            bp["ok_lines"].append(
+            _member_line = (
                 f"— `{info.id}` completed{_kept if _partial else ''} · {task_text}"
                 f"{_model_tag} · {usage}" + (f"\n  → {result_path}" if result_path else "")
                 # An incognito or temporary run keeps no result.txt to point at,
@@ -480,6 +485,7 @@ def _subagent_wave_digest(
                 + (f"\n  {detail}" if info.memory_mode != "persistent" else "")
                 + (f"\n  {no_tools_note}" if no_tools_note else "")
             )
+            bp["ok_lines"].append(_member_line)
         else:
             _finished = getattr(info, "_answer_finished", False) or getattr(
                 info, "_ending_claimed", False
@@ -488,7 +494,7 @@ def _subagent_wave_digest(
             # transcript is named outside the slice, as an ok line's is. A run
             # with no result.txt keeps its whole kept answer in the line instead.
             _kept_whole = _finished and info.memory_mode != "persistent"
-            bp["fail_lines"].append(
+            _member_line = (
                 f"— `{info.id}` {status} · {task_text}{_model_tag}\n"
                 f"  Usage: {usage}\n"
                 + (
@@ -499,6 +505,7 @@ def _subagent_wave_digest(
                 + (f"\n  → {result_path}" if result_path and _finished else "")
                 + (f"\n  {no_tools_note}" if no_tools_note else "")
             )
+            bp["fail_lines"].append(_member_line)
         _last = bp["total"] > 0 and bp["done"] >= bp["total"]
         if not _last:
             # Robustness: a wave member that failed AT SPAWN never
@@ -613,6 +620,7 @@ def _subagent_wave_digest(
                             info.elapsed,
                             info.credits,
                             leaked_process=getattr(info, "_leaked_process", False) is True,
+                            notice_line=_member_line,
                         )
                     )
                 elif getattr(info, "_report_owed", False) is True:
@@ -622,7 +630,26 @@ def _subagent_wave_digest(
                     # clears it. Held only here, a restart before the
                     # flush leaves it owed for the next start.
                     bp["held_ok_deliveries"].append(
-                        SubagentDelivery(info.id, info.elapsed, info.credits, report_owed=True)
+                        SubagentDelivery(
+                            info.id,
+                            info.elapsed,
+                            info.credits,
+                            report_owed=True,
+                            notice_line=_member_line,
+                        )
+                    )
+                else:
+                    # A stopped or failed member keeps its own tombstone, so it
+                    # owes no delivery mark. Its line rides with the chunk only
+                    # so a give-up notice can still name it.
+                    bp["held_ok_deliveries"].append(
+                        SubagentDelivery(
+                            info.id,
+                            info.elapsed,
+                            info.credits,
+                            notice_only=True,
+                            notice_line=_member_line,
+                        )
                     )
                 logger.info(
                     "Subagent %s: completion held for digest chunk (%d/%d done)",

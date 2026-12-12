@@ -94,7 +94,7 @@ import { useFolderChatCreate, useSessionCreate } from './chat-sidebar/create'
 export { FOLDER_BODY_INSET_PX, FOLDER_BODY_CLS, BOARD_FOLDER_BODY_CLS, SIDEBAR_TEXT_CONTROL_CLS, STALE_TOGGLE_CLS } from './chat-sidebar/chrome'
 export { connectedChannelLinks } from './chat-sidebar/SessionRow'
 import type { ChatSidebarProps, SidebarScope } from './chat-sidebar/scope'
-import { createLaneRows } from './chat-sidebar/laneRows'
+import { createLaneRows, RowOrderPulse } from './chat-sidebar/laneRows'
 export { SIDEBAR_DISPLACEMENT_WINDOW } from './chat-sidebar/laneRows'
 import { createFolderBlocks } from './chat-sidebar/folderBlocks'
 import { createListLanes } from './chat-sidebar/listLanes'
@@ -251,7 +251,7 @@ function ChatSidebarBody({
     [localSlots, scopedSearch, folderScopeDigest],
   )
   const {
-    historySearchResults, historySearchFailed, historySearchScan, instancesList, instanceSessions, remoteSessionsError,
+    historySearchResults, historySearchFailed, historySearchScan, historySearchSemantic, instancesList, instanceSessions, remoteSessionsError,
     allRows, allLiveSlots, selectInstance, crewGroups,
   } = useSessionSources({ historyFilter, slotTitleDigest, localSlots, searchScopeId: searchScopeState.folderId })
   // Whether any row renders a runs-elsewhere chip, i.e. whether this sidebar
@@ -551,10 +551,16 @@ function ChatSidebarBody({
     searchRanked, folderNameMatchIds,
   } = useSearchMatches({ slotFilter, slotSearchRanks, folders, isFolderHidden, scopeIds: searchScope.ids })
 
+  // Is the search box in use? A query is an explicit request for a specific
+  // session, so it wins over the browsing filters: the folder filter below, and
+  // the tag filter and status chips inside the row model (`makeDimensions`), all
+  // go inert while this is true. The chips stay set and the dock draws them
+  // paused; clearing the search resumes them unchanged.
+  const slotSearchActive = slotFilter.trim() !== ''
   // The folder filter goes inert while searching, in BOTH views: a query must
   // reach every match, so an unchecked folder can never become a search dead
   // end. Everything that consults the filter routes through this flag.
-  const folderFilterActive = slotFilter.trim() === '' && filterHiddenFolders.size > 0
+  const folderFilterActive = !slotSearchActive && filterHiddenFolders.size > 0
 
   // Layout-projection budget: every enrolled session row belongs to one
   // LayoutGroup, and Framer measures getBoundingClientRect for each enrolled
@@ -627,7 +633,7 @@ function ChatSidebarBody({
   // Caption shown at the top of the pinned band only when a filter that exempts
   // pinned rows narrows the list (the row model decides which ones) and the search
   // box is empty. Passed into scope so createListLanes can render it.
-  const pinnedBandCaption = pinnedExemptNarrowing && slotFilter.trim() === ''
+  const pinnedBandCaption = pinnedExemptNarrowing && !slotSearchActive
     ? i18nT('pages.chatSidebar.pinned_always_shown')
     : undefined
   // `laneSlots` is the Local lanes' rows: `filteredSlots` minus every row a crew
@@ -730,11 +736,12 @@ function ChatSidebarBody({
   // What a search-lane row shows: its snippet and its folder (./chat-sidebar/searchHits).
   const searchSnippets = slotSearch?.snippets
   const searchMarks = slotSearch?.marks
+  const searchRelated = slotSearch?.related
   const searchView = useMemo(() => (searchLaneActive
     ? makeSidebarSearchView(slotFilter, searchSnippets, slotFolders,
       new Map(orderFoldersWithPaths(folders, folderSortMode).map(o => [o.folder.id, typeof o.path === 'string' ? o.path : folderNameText(o.folder)])),
-      searchMarks)
-    : null), [searchLaneActive, slotFilter, searchSnippets, searchMarks, slotFolders, folders, folderSortMode])
+      searchMarks, searchRelated)
+    : null), [searchLaneActive, slotFilter, searchSnippets, searchMarks, slotFolders, folders, folderSortMode, searchRelated])
 
   useHoverPinLiveness({ hoverPinRef, releaseHoverPin, filteredSlots: laneSlots, boardLaneActive, flatLaneActive, conductorLaneActive, orderedColumns })
 
@@ -1064,6 +1071,7 @@ function ChatSidebarBody({
         failed={slotSearchFailed}
         scan={slotSearch?.scan ?? null}
         scope={searchScope}
+        semantic={slotSearch?.semantic ?? null}
       />
       <SearchFolderHits
         folders={folders} sortMode={folderSortMode} query={slotFilter} matchIds={folderNameMatchIds} isFolderHidden={isFolderHidden}
@@ -1096,7 +1104,7 @@ function ChatSidebarBody({
     handleSidebarDragOver, handleSidebarDragStart, hasRemoteExecutedRow, heldDisplacedRef, heldLane,
     hiddenByContainer, hiddenFilters, hiddenFolderCount, hideEmptyFolderBody, hideEmptyFolders, history, historyDragging,
     historyFilter, historyHasMore, historyHeight, historyOpen, historyResize, historySearchFailed, historySearchResults,
-    historySearchScan, hoverPinRef, ime, installedAgents, instanceSessions, instantCloseId, isFolderFilteredOut,
+    historySearchScan, historySearchSemantic, hoverPinRef, ime, installedAgents, instanceSessions, instantCloseId, isFolderFilteredOut,
     isFolderHidden, isMobile, isStaleExempt, keepCrewWorkerShown, lane, laneRowWindow, laneScrollMemory, laneSlots,
     laneSwitchLabel, lineage, listNarrowed, localSlots, missingLanes, modelFilterInverted, modelFilterRows,
     moveByDrag, moveFolderTo, nativeSessionDrag, navigate, newChatError, newChatMenuOpen, nextLane, prStatusRefreshError,
@@ -1114,7 +1122,7 @@ function ChatSidebarBody({
     setNewChatError, setNewChatMenuOpen, setPinnedOrderError, setPrStatusRefreshError, setRecentAmountDraft, setRemoteCrewError, setRenameError,
     setSeedError, setSlotFilter, setSortKey: pickSort, setStaleCollapseMs, setStaleExpanded, setToggleSaveFailed,
     manualOrderError, setManualOrderError,
-    showAllFolders, shownCrewGroups, shownCrewRowCount, shownCrewRows, sidebarRows, slotFilter, slotFolders,
+    showAllFolders, shownCrewGroups, shownCrewRowCount, shownCrewRows, sidebarRows, slotFilter, slotFolders, slotSearchActive,
     sortError, sortKey, staleCollapseMs, staleExpanded, startsAutomaticSection, staticRows, stripEdges,
     subagentApprovalCounts, suppressMenuRestore, tagById, tagColumnsEnabled, tagFilterRows, tagsData,
     tagsQueryFailed, tintAgents, toggleCollapse, toggleColumnCollapse, toggleCrewCollapsed, toggleFilter,
@@ -1195,8 +1203,8 @@ function ChatSidebarBody({
       {/* Clean Up dialog */}
       {/* The full list: the server names folders this list may not draw, such as an empty folder inside a hidden Bot home. */}
       {folderCleanupOpen && <FolderCleanupPanel folders={allFolders} onClose={() => setFolderCleanupOpen(false)} />}
-      {folderCloseAllRoot && <FolderCleanupPanel key={`close-all-${folderCloseAllRoot.id}`} folders={allFolders} root={folderCloseAllRoot} closeOnly slots={localSlots} onClose={() => setFolderCloseAllRoot(null)} />}
-      {folderCleanupRoot && <FolderCleanupPanel key={folderCleanupRoot.id} folders={allFolders} root={folderCleanupRoot} slots={localSlots} onClose={() => setFolderCleanupRoot(null)} />}
+      {folderCloseAllRoot && <FolderCleanupPanel key={`close-all-${folderCloseAllRoot.id}`} folders={allFolders} root={folderCloseAllRoot} closeOnly onClose={() => setFolderCloseAllRoot(null)} />}
+      {folderCleanupRoot && <FolderCleanupPanel key={folderCleanupRoot.id} folders={allFolders} root={folderCleanupRoot} onClose={() => setFolderCleanupRoot(null)} />}
       {cleanupOpen && renderSessionCleanupPanel(scope)}
 
       {/* Switch-all-to-model dialog — mirrors the Clean Up panel. Picking a
@@ -1250,6 +1258,8 @@ function ChatSidebarBody({
         ) : (
           board.renderBoardLane()
         )}
+        {/* After the lanes: it reads the order the rows above rendered in. */}
+        <RowOrderPulse pass={laneRows.orderPass} />
       </LayoutGroup>
       </ListDock>
 

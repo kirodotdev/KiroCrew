@@ -716,10 +716,17 @@ def _cloud_doctor(args: argparse.Namespace) -> int:
         cli_not_found = True
         ui.fail(f"aws CLI not found — install it ({aws.AWS_CLI_INSTALL_URL})")
     if ssm.session_manager_plugin_installed():
-        ui.ok("session-manager-plugin found")
+        if (left_off := ssm.session_manager_plugin_left_off()) is not None:
+            # Accepted, yet the children that run it by name do not find it. A warning:
+            # launch still goes ahead, as it does for an unreachable service below.
+            ui.warn(ssm.session_manager_plugin_left_off_message(left_off))
+        else:
+            ui.ok("session-manager-plugin found")
     elif (refusal := ssm.session_manager_plugin_refusal()) is not None:
         failed = True
         ui.fail(f"session-manager-plugin found at {refusal.path} but refused: {refusal.reason}")
+        for path, reason in ssm.refused_components_to_name(refusal):
+            ui.detail(f"Refused: {path}: {reason}")
         if refusal.remedy_command:
             # Making the tree root-owned turns whatever binary is in it into an
             # accepted credential receiver, so the user confirms it is AWS's first.
@@ -774,9 +781,12 @@ def _cloud_doctor(args: argparse.Namespace) -> int:
 def _ensure_session_manager_plugin() -> bool:
     """Install the local Session Manager plugin when a cloud command needs SSM tunnels."""
     if ssm.session_manager_plugin_installed():
+        if (left_off := ssm.session_manager_plugin_left_off()) is not None:
+            ui.warn(ssm.session_manager_plugin_left_off_message(left_off))
         return True
     if ssm.reinstall_cannot_clear_refusal():
-        # Refused inside AWS's install tree: a reinstall rewrites the same file.
+        # Refused inside AWS's install tree in a way a reinstall does not clear,
+        # or may not: the message names the step that does.
         ui.fail(ssm.session_manager_plugin_unavailable_message())
         return False
     ui.warn("session-manager-plugin is required for SSM dashboard tunnels.")

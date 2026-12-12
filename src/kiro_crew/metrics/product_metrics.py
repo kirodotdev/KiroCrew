@@ -112,6 +112,9 @@ _FEATURES = frozenset(
         "kirocrew.app.opened",
         "kirocrew.app.foreground_time",
         "kirocrew.channel.message.received",
+        # One per admitted dashboard chat turn; `mode` is a tuple-backed enum
+        # of the approval-mode ids with `other` as the remainder.
+        "kirocrew.approval_mode.turns",
         "kirocrew.ui.control.clicked",
         # First run, one count per finished step (metrics/feature_usage.py):
         # `step` and `action` are tuple-backed enums with `other` as the remainder.

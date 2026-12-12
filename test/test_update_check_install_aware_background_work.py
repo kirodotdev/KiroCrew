@@ -19,6 +19,7 @@ from update_check_install_aware_helpers import (  # noqa: F401 -- the autouse fi
     _wheel_install,
 )
 
+from kiro_crew import update_overnight
 from kiro_crew.dashboard.handlers import updates
 
 
@@ -27,23 +28,29 @@ class TestRecurringAutoUpdateCoordinator:
         from kiro_crew.slack import gateway
 
         orch = object.__new__(gateway.GatewayOrchestrator)
+        orch.dashboard_state = None
         orch._check_for_updates = AsyncMock(side_effect=[None, asyncio.CancelledError()])
         sleep = AsyncMock(return_value=None)
 
         async def _drive() -> None:
-            # flake-ok: the stdlib asyncio.sleep is an AsyncMock for the worker only while this test's asyncio.run drives the coordinator, so no real time passes
-            with patch.object(gateway.asyncio, "sleep", sleep):
+            # The coordinator's wait (the interval, or the night's trigger first)
+            # is the overnight module's; no real time passes.
+            with (
+                patch.object(update_overnight, "sleep_until_next", sleep),
+                patch.object(update_overnight, "settle_last_night", AsyncMock(return_value="")),
+            ):
                 with pytest.raises(asyncio.CancelledError):
                     await orch._run_update_checks()
 
         asyncio.run(_drive())
         assert orch._check_for_updates.await_count == 2
-        sleep.assert_awaited_once_with(updates._UPDATE_CHECK_INTERVAL)
+        sleep.assert_awaited_once_with(updates._UPDATE_CHECK_INTERVAL, handled=None)
 
     def test_busy_deferral_retries_soon(self):
         from kiro_crew.slack import gateway
 
         orch = object.__new__(gateway.GatewayOrchestrator)
+        orch.dashboard_state = None
         calls = 0
 
         async def _check() -> None:
@@ -58,13 +65,19 @@ class TestRecurringAutoUpdateCoordinator:
         sleep = AsyncMock(return_value=None)
 
         async def _drive() -> None:
-            # flake-ok: the stdlib asyncio.sleep is an AsyncMock for the worker only while this test's asyncio.run drives the coordinator, so no real time passes
-            with patch.object(gateway.asyncio, "sleep", sleep):
+            # The coordinator's wait (the interval, or the night's trigger first)
+            # is the overnight module's; no real time passes.
+            with (
+                patch.object(update_overnight, "sleep_until_next", sleep),
+                patch.object(update_overnight, "settle_last_night", AsyncMock(return_value="")),
+            ):
                 with pytest.raises(asyncio.CancelledError):
                     await orch._run_update_checks()
 
         asyncio.run(_drive())
-        sleep.assert_awaited_once_with(gateway.GatewayOrchestrator._UPDATE_BUSY_RETRY_SECS)
+        sleep.assert_awaited_once_with(
+            gateway.GatewayOrchestrator._UPDATE_BUSY_RETRY_SECS, handled=None
+        )
 
 
 class TestUpdateBackgroundWorkContract:

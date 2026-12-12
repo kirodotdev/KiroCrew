@@ -178,6 +178,23 @@ A crewmate reply's More menu offers the same Read aloud as a Sessions reply
 (`website/src/pages/chat/speakReply.ts`, wired by `ChatPaneTranscript` for a
 crewmate pane only).
 
+With `voice_reply.auto_speak_after_dictation` on (Settings > Voice, "Auto-speak
+only replies to dictated messages", under Auto-speak), auto-speak reads a reply
+aloud only when the turn it ends holds a message this tab sent from dictation:
+the turn's opener or a steer into it. Each composer send that consumed dictated
+provenance (`dictationProvenance.ts`, the record `stt.dictation_note` reads)
+notes its `meta.sendId` in memory (`noteDictatedSend`), and `turnWasDictated()`
+walks the slot's rows back to the opener looking for one among each user row's
+send ids (`rowSendIds`, so a merged queue row counts every send). A steer of any
+role stays inside the turn, and a crewmate send counts like any other send. A
+send still waiting in the queue counts toward the turn it later opens; once its
+row is written behind the running turn (`queuedEntryId`), it also decides the
+rest of that running reply, because the live tab sees no turn end between the
+two. Replies to typed messages, option clicks and app launches, and turns this
+tab did not send (a schedule, a sub-agent result, an auto-nudge, another tab)
+stay silent; after a reload the record is gone, so those replies stay silent
+too. Read aloud, mute and the focused-slot rule are unchanged.
+
 The socket's chat-stream buffer (`website/src/hooks/websocket/streamBuffers.ts`)
 batches `chat_chunk` text and, after it updates the Redux streaming message,
 hands the active slot to the playback owner
@@ -210,10 +227,13 @@ fails (no ffmpeg, a non-zero exit, a timeout), every chunk has still been sent, 
 `voice_complete` is broadcast without `audio` or `audioMime`, a WARNING is
 logged, and the HTTP response is unchanged.
 When a voice child (the stitch's ffmpeg, a built-in engine, the system voice
-probe) is cancelled or passes its timeout (30 s for the stitch), it goes to
-`platform_compat.kill_and_reap()`: the child is killed and waited for, up to
-`REAP_TIMEOUT_SECS` (10 s), in a shielded task, so a repeat cancel cannot cut
-the wait short. Only then are its temp files removed: Windows refuses to remove
+probe, the Polly `aws` call for synthesis or the voice list) is cancelled or
+passes its timeout (30 s for the stitch and Polly synthesis, 15 s for the
+voice list), it goes to `platform_compat.kill_and_reap()`: the child is killed
+and waited for, up to `REAP_TIMEOUT_SECS` (10 s), in a shielded task, so a
+repeat cancel cannot cut the wait short. On Windows the kill takes the child's
+whole tree, so the CLI an `aws.cmd` launcher runs ends with it. Only then are
+its temp files removed: Windows refuses to remove
 a file the child still holds, which would leave the stitch's list file, its
 output and the chunks in the temp folder. The cancel is raised afterwards; a
 cancel that lands on the reap after a timeout is raised too, instead of the
@@ -482,6 +502,7 @@ unsaved while the rest of the patch applies, and the 200 then also carries
 | `provider` | Resolved by `voice_reply.resolve_configured_provider()` for every reader; invalid values and the removed `piper` fall back to `voice_reply.DEFAULT_PROVIDER`. |
 | `enabled` | Enables global Slack voice replies. |
 | `auto_speak` | Enables dashboard auto-speak; `api_voice_config()` exposes it as `autoSpeak`. |
+| `auto_speak_after_dictation` | Limits dashboard auto-speak to a turn the user dictated (Dashboard auto-speak, above); exposed as `autoSpeakAfterDictation`, off by default. |
 | `voice_id`, `engine`, `pitch` | Polly synthesis settings. The dashboard synthesis endpoint accepts per-request overrides on the Polly path only, as body fields `voice` (not `voice_id`), `engine`, `rate` and `pitch`. |
 | `rate` | Speech rate as a percentage. Shared by Polly and the built-in engine, which converts it to words per minute or to SAPI's `-10..10`. |
 | `system_voice` | The built-in engine's own voice selector; empty means the OS default voice. |
@@ -502,6 +523,10 @@ and synthesis HTTP results echo that ID. Cancellation requires `slot` and
 `request_id`. The synthesis endpoint validates body types, text size, and ID
 size before provider work. Provider failures produce `voice_error` and a non-2xx
 response with a stable `code`; empty audio is a failure, not successful silence.
+Text with nothing left to say after `strip_markdown()` (a lone `[OPTIONS: …]`
+line, an emoji) reaches no provider: it gets one `voice_complete` with
+`chunks: 0` and no audio, and a 200, so the auto-speak tail of a reply that
+ends in follow-up buttons settles instead of reporting a failure.
 
 `api_voice_voices()` caches a successful Polly catalogue in process, sorts it by
 language code and name, and does not cache the empty result produced when the

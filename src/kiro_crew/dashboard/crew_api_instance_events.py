@@ -2,19 +2,21 @@
 ``conversation``.
 
 The instance stream holds the events that belong to no conversation's own stream: a
-conversation made or deleted, a grant revoked. It is kept as one stream per reader,
-each numbered from 1 on its own, in the files of a conversation's stream
-(``crew_api_event_records``): ``instance/<reader>.jsonl`` under the
-``crew-api-events`` member records, which no sandbox can read or write. A reader is
-the machine owner (:data:`OWNER_STREAM`), who sees every instance event, or a grant
-(its ``grt_`` id), who would see only the events about itself and its own
-conversations. Only the owner's stream is written so far: no app reads an instance
-stream yet. Writing an event to each stream that may see it, each with its own
-``seq``, is what keeps a grant from learning from its numbers or its lines that
-another grant or another grant's conversation exists.
+conversation made or deleted, a grant revoked, a turn ended in a dashboard chat. It is
+kept as one stream per reader, each numbered from 1 on its own, in the files of a
+conversation's stream (``crew_api_event_records``): ``instance/<reader>.jsonl`` under
+the ``crew-api-events`` member records, which no sandbox can read or write. A reader
+is the machine owner (:data:`OWNER_STREAM`), who sees every instance event, or a grant
+(its ``grt_`` id), who sees only the events written to it. A grant's stream holds
+``chat.turn.completed`` alone so far, for the chats its chat list shows
+(``crew_api_chat_turn_events``); the other events are written to the owner's stream
+only. Writing an event to each stream that may see it, each with its own ``seq``, is
+what keeps a grant from learning from its numbers or its lines that another grant,
+another grant's conversation or a chat it may not list exists.
 
-An event holds ids only: a conversation's id, or a grant's id. No title, metadata,
-model or app name, so no text a person or an app wrote reaches the stream.
+An event holds ids only: a conversation's id, a grant's id, or a chat's ``chat_`` id
+with its turn number and result word. No title, metadata, model or app name, so no
+text a person or an app wrote reaches the stream.
 
 An instance event reports a change another record holds (a conversation record, the
 local authorization record). The change is written first, and the event after it,
@@ -82,21 +84,26 @@ loss can also undo a conversation's creation or deletion whose directory could n
 synced (``ConversationStore`` logs it), while its event stays.
 
 The stream holds at most ``MAX_FILE_BYTES`` and then drops its oldest lines, as a
-conversation's stream does. It has no time limit.
+conversation's stream does. It has no time limit. A grant's stream goes with its grant:
+local authorization removes it once the record that revokes the grant, or drops it past
+its expiry, is written, and the startup step removes every grant stream whose grant is
+not live (:meth:`InstanceLog.remove_ended`), one a failed removal left included.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import fsync_dir
 from kiro_crew.dashboard.crew_api_event_records import (
     _FIELDS,
@@ -117,8 +124,12 @@ DIRECTORY: Final = "instance"
 CONVERSATION_CREATED: Final = "conversation.created"
 CONVERSATION_DELETED: Final = "conversation.deleted"
 GRANT_REVOKED: Final = "grant.revoked"
+#: ``turn_end_event.CHAT_TURN_COMPLETED``, written by ``crew_api_chat_turn_events``.
+CHAT_TURN_COMPLETED: Final = "chat.turn.completed"
 #: The event types the instance stream holds so far.
-TYPES: Final = (CONVERSATION_CREATED, CONVERSATION_DELETED, GRANT_REVOKED)
+TYPES: Final = (CONVERSATION_CREATED, CONVERSATION_DELETED, GRANT_REVOKED, CHAT_TURN_COMPLETED)
+#: The ``data`` keys of a chat's turn event.
+_CHAT_TURN_DATA: Final = frozenset({"chat", "turn", "result"})
 
 #: A grant's id as local authorization makes it: ``grt_`` and ``token_urlsafe(12)``.
 _GRANT_ID: Final = re.compile(r"grt_[A-Za-z0-9_-]{16}")
@@ -154,9 +165,23 @@ def _checked(raw: Any, after: int) -> dict[str, Any]:
         and raw["response"] is None
         and _is_int(raw["created_at"])
         and isinstance(data, dict)
+        and (raw["type"] != CHAT_TURN_COMPLETED or _chat_turn_data(conversation, data))
     ):
         raise ValueError("event has a wrong value")
     return raw
+
+
+def _chat_turn_data(conversation: Any, data: dict[str, Any]) -> bool:
+    """Whether a ``chat.turn.completed`` line holds what it may: no conversation, and
+    a ``chat_`` id, an integer turn and a result word."""
+    return (
+        conversation is None
+        and set(data) == _CHAT_TURN_DATA
+        and isinstance(data["chat"], str)
+        and data["chat"].startswith("chat_")
+        and _is_int(data["turn"])
+        and isinstance(data["result"], str)
+    )
 
 
 @dataclass
@@ -190,7 +215,46 @@ class InstanceLog(EventLog):
     def _believe(self, raw: Any, key: str, after: int) -> dict[str, Any]:
         return _checked(raw, after)
 
+    def _is_key(self, stem: str) -> bool:
+        return is_stream_key(stem)
+
+    def remove_ended(self, live_grants: Callable[[], Collection[str]]) -> int:
+        """Remove the stream of every grant that *live_grants* does not name, the
+        owner's kept; how many files went. Blocks. Call it without local
+        authorization's lock: *live_grants* takes it, and nothing here holds
+        ``RETENTION_LOCK`` while it runs. Raises what *live_grants* raises, with
+        nothing removed.
+
+        *live_grants* is read after the directory is listed. A grant's stream files
+        are only ever written after the record that makes the grant, so a grant made
+        while this runs either is in what *live_grants* reads, or has no file in that
+        listing. A grant that is not live never becomes live again, so a file of it
+        written after the listing is safe to remove too."""
+        try:
+            found = {
+                stem
+                for stem, dot, _suffix in (
+                    entry.name.partition(".") for entry in os.scandir(self._dir())
+                )
+                if dot and is_stream_key(stem)
+            }
+        except OSError:
+            return 0
+        live = live_grants()
+        ended = {key for key in found if key != OWNER_STREAM and key not in live}
+        return self.remove_without(lambda key: key not in ended) if ended else 0
+
     def _write(self, path: Path, text: str) -> None:
+        # The ``crew-api-events`` directory above ``instance/`` may not exist yet (the
+        # startup step writes an open marker before any conversation stream does):
+        # make it owner-only too, as the conversation streams' own write does.
+        records = path.parent.parent
+        records.mkdir(parents=True, exist_ok=True)
+        try:
+            # Defence in depth only: the sandbox mask is the fence.
+            platform_compat.restrict_dir_to_owner(records)
+        except OSError:
+            pass
         super()._write(path, text)
         # One directory deeper than a conversation's stream: the ``member-records``
         # directory names ``crew-api-events``, which the first write may have made.
@@ -216,6 +280,12 @@ class InstanceLog(EventLog):
                         key,
                         type(exc).__name__,
                     )
+
+    def prepare_if_open(self, keys: tuple[str, ...] = (OWNER_STREAM,)) -> None:
+        """Prepare chat streams unless shutdown closed the log, under its lock."""
+        with RETENTION_LOCK:
+            if not self.closed:
+                self.prepare(keys)
 
     @contextmanager
     def change(self, keys: tuple[str, ...] = (OWNER_STREAM,)) -> Iterator[None]:
@@ -311,6 +381,7 @@ def gateway_instance_log() -> InstanceLog:
 
 
 __all__ = [
+    "CHAT_TURN_COMPLETED",
     "CONVERSATION_CREATED",
     "CONVERSATION_DELETED",
     "GRANT_REVOKED",

@@ -32,7 +32,6 @@ drop_inherited_lib_path()
 
 import argparse
 import asyncio
-import faulthandler
 import functools
 import importlib
 import importlib.machinery
@@ -78,6 +77,7 @@ from kiro_crew.constants import (  # noqa: F401
     node_version_meets_floor,
     parse_node_version,
 )
+from kiro_crew.crash_guard import enable_faulthandler
 from kiro_crew.crash_guard import install as _install_crash_guard
 from kiro_crew.dashboard.loop_watchdog import disarm_inherited_alarm
 from kiro_crew.env import git_build_info
@@ -124,8 +124,10 @@ def _is_sign_in_command(args: argparse.Namespace) -> bool:
     )
 
 
-def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
-    """Gateway boot failed for *exc*: show the sign-in screen if nobody is signed in.
+def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException | None) -> None:
+    """Show the sign-in screen when nobody is signed in or the sign-in has lapsed.
+
+    *exc* is the gateway boot failure, or ``None`` when the boot passed.
 
     Returns, having done nothing, for any other failure and in an ``oss`` build.
     Otherwise it exits: 0 once a sign-in landed (start again to load the rules),
@@ -181,6 +183,21 @@ def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
         )
     finally:
         lock.release()
+
+
+def _sign_in_after_refusal(args: argparse.Namespace, refused: SystemExit | None) -> None:
+    """After a gateway its own sign-in check *refused*, the sign-in screen if it applies.
+
+    An LTS gateway whose rules loaded (from the cache, say) can still be refused
+    by its sign-in check before the bind (``lts_boot.SignInRefused``). Called once
+    the gateway has unwound and released its lock: nobody signed in or a lapsed
+    sign-in gets the sign-in screen, which exits; any other refusal is re-raised.
+    Returns when nothing was refused.
+    """
+    if refused is None:
+        return
+    _serve_sign_in_first(args, None)
+    raise refused
 
 
 def _restart_args(args: argparse.Namespace) -> tuple[str, ...]:
@@ -600,6 +617,7 @@ def main() -> None:
     cli_parser_admin.register_crew_bundle_parser(sub)
     cli_parser_gateway.register_logs_parser(sub)
     cli_parser_gateway.register_token_parser(sub)
+    cli_parser_gateway.register_grants_parser(sub)
     cli_parser_gateway.register_open_parser(sub)
     cli_parser_gateway.register_logout_parser(sub)
     cli_parser_gateway.register_status_parser(sub)
@@ -981,7 +999,7 @@ def main() -> None:
         # log) on demand, and it is the signal the dashboard's stall watchdog
         # keys off to decide whether to arm itself (see start_dashboard). Cheap
         # and gateway-only — other CLI subcommands are short-lived and skip it.
-        faulthandler.enable()
+        enable_faulthandler()
         # Count crew-log records this process decodes per read (report mode by
         # default; see crew_log/read_budget.py). Gateway-only for the same reason as
         # faulthandler: a child or another subcommand never marks itself, so its
@@ -1047,6 +1065,9 @@ def main() -> None:
             # the supervisor stand down. Every other refusal is one a later
             # attempt may find cleared, so it keeps the restartable exit 1.
             sys.exit(LIVE_HOLDER_EXIT_CODE if exc.live_holder else 1)
+        from kiro_crew.lts_boot import SignInRefused
+
+        sign_in_refused: SignInRefused | None = None
         try:
             # Only now, holding the lock, move the previous run's log aside: a
             # start refused above must never rotate a running gateway's log.
@@ -1055,8 +1076,12 @@ def main() -> None:
                 logger.info("live target in use; handed over by exec")
             # Windows: every spawn on this loop builds its child off-loop.
             asyncio.run(_gateway(**gw_kwargs), loop_factory=gateway_loop_factory())
+        except SignInRefused as refused:
+            sign_in_refused = refused
         finally:
             _gw_lock.release()
+        # Once the lock is released: the sign-in screen takes its own.
+        _sign_in_after_refusal(args, sign_in_refused)
     elif args.command == "setup":
         _lazy_command("_setup")(
             agent_only=getattr(args, "agent_only", False),
@@ -1358,6 +1383,10 @@ def main() -> None:
         from kiro_crew.cli_server import _token
 
         _token(args)
+    elif args.command == "grants":
+        from kiro_crew.cli_server import _grants
+
+        _grants(args)
     elif args.command == "connected-computer":
         from kiro_crew.connected_computers.cli import run as connected_computer_cmd
 

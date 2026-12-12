@@ -1125,7 +1125,7 @@ function OtherCodingAgents({
  * configured backend. The effect never auto-retries; only this button does, so
  * the one-POST-per-flip behaviour is preserved.
  */
-function SetupMarkerWriteNotice({
+export function SetupMarkerWriteNotice({
   failed,
   retrying,
   message,
@@ -1139,11 +1139,13 @@ function SetupMarkerWriteNotice({
   const [dismissed, setDismissed] = useState(false)
   // A dismissal answers the failure the user saw, not every future one, so a
   // genuinely NEW failure re-opens the notice — `failed` only goes false→true
-  // on a fresh error (a retry that failed again). A re-render with the same
-  // error does not, so a dismissed notice stays dismissed.
-  useEffect(() => {
+  // on a fresh error (a retry that failed again). The reset is set while
+  // rendering, so a Dismiss made once that render commits is not undone.
+  const [wasFailed, setWasFailed] = useState(failed)
+  if (wasFailed !== failed) {
+    setWasFailed(failed)
     if (failed) setDismissed(false)
-  }, [failed])
+  }
   if (!failed || dismissed) return null
   return (
     // The wrapper spans the viewport but is click-through (`pointer-events-none`)
@@ -1378,10 +1380,21 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   }
   // LTS build, nobody signed in: the gateway is a sign-in-only app that
   // serves Crew's own sign-in and nothing else. Once a sign-in lands it says so
-  // (`lts_signed_in_restart`) and exits; the user starts Kiro Crew again.
+  // (`lts_signed_in_restart`) and exits; the user starts Kiro Crew again. In the
+  // desktop app (`lts_restarting`) the app starts it again and reloads this window.
   if (signInOnly) {
     const starting = i18nT('components.kiroPrerequisiteGate.your_crew_is_almost_ready')
     const aside = i18nT('components.kiroPrerequisiteGate.lts_sign_in_aside')
+    const spinner = (
+      <SetupShell asideHeadline={starting} asideBody={aside}>
+        <div role="status" aria-label={starting} className="flex justify-center">
+          <Loader2 className="h-6 w-6 animate-spin text-muted" aria-hidden="true" />
+        </div>
+      </SetupShell>
+    )
+    if (prerequisite?.lts_signed_in_restart === true && prerequisite.lts_restarting === true) {
+      return spinner
+    }
     // Shown outside KasLoginGate, whatever it last read, so a sign-in made
     // elsewhere (the CLI) still reaches it; the cached status keeps it on screen
     // after the sign-in app has exited.
@@ -1411,13 +1424,11 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
         </SetupShell>
       )
     }
+    // A lapsed sign-in is still stored, so the sign-in status reads as signed in:
+    // open the form over it rather than wait on a sign-in that cannot work.
     return (
-      <KasLoginGate organisationOnly>
-        <SetupShell asideHeadline={starting} asideBody={aside}>
-          <div role="status" aria-label={starting} className="flex justify-center">
-            <Loader2 className="h-6 w-6 animate-spin text-muted" aria-hidden="true" />
-          </div>
-        </SetupShell>
+      <KasLoginGate organisationOnly startInReauth={prerequisite?.lts_sign_in_lapsed === true}>
+        {spinner}
       </KasLoginGate>
     )
   }

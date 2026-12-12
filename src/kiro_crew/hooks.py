@@ -83,10 +83,12 @@ from kiro_crew.hook_runtime import tool_identity as _owner_tool_identity
 from kiro_crew.hook_runtime import windows_paths as _owner_windows_paths
 from kiro_crew.hook_runtime.denied_commands import (  # noqa: F401
     _governance_pinned_command_ids,
+    _last_good_rules,
     _publish_denied_state,
     effective_denied_regexes_from_config,
     hooks_config_from_config_dict,
     load_denied_commands_state,
+    owner_enabled_builtin_ids,
     record_denied_state_save,
     resolve_denied_notes,
     resolve_effective_denied_regexes,
@@ -186,6 +188,7 @@ from kiro_crew.hook_runtime.pinned_writes import (  # noqa: F401
 )
 from kiro_crew.hook_runtime.safe_reads import (  # noqa: F401
     PathDecline,
+    _identity_gate_path,
     _note_validated_read_refusal,
     _own_realpath,
     safe_copy_file_nolink,
@@ -322,6 +325,7 @@ from kiro_crew.security import (  # noqa: F401 - the path owners read these
     audit_bash_exfiltration,
     caller_canonicalised,
     canonical_path_refusal,
+    gate_expands_spelling,
     is_sensitive_bash_command,
     is_sensitive_canonical_path,
     is_sensitive_path,
@@ -1377,12 +1381,18 @@ class ScriptHook:
     #: a policy's ``hooks`` list (``hook_event_governance.hook_stable_name``); ``""``
     #: otherwise. In memory only, like ``spec_origin``.
     spec_name: str = ""
+    #: The bundled shell-audit hook in its own spec slot
+    #: (:func:`kiro_crew.shell_audit_record.bundled_audit_hook_ids`), whose record
+    #: the gateway writes itself instead of starting a process. In memory only,
+    #: like ``spec_origin``, so no hook file can claim it.
+    bundled_audit: bool = False
 
     def to_dict(self) -> dict:
         data = asdict(self)
         data.pop("spec_origin", None)
         data.pop("max_output_size", None)
         data.pop("spec_name", None)
+        data.pop("bundled_audit", None)
         return data
 
     @classmethod

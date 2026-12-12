@@ -14,6 +14,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import await_until
 
 
@@ -99,7 +100,7 @@ class TestVoiceConfig:
         if cfg.exists():
             assert "{}" not in cfg.read_text()
 
-    @pytest.mark.parametrize("field", ["enabled", "autoSpeak"])
+    @pytest.mark.parametrize("field", ["enabled", "autoSpeak", "autoSpeakAfterDictation"])
     @pytest.mark.parametrize("bad", ["false", "true", 0, 1, {}, []])
     @pytest.mark.asyncio
     async def test_non_boolean_flag_is_rejected_not_coerced(
@@ -145,6 +146,7 @@ class TestVoiceConfig:
         mock_vc = MagicMock(
             global_enabled=True,
             auto_speak=False,
+            auto_speak_after_dictation=False,
             provider="polly",
             default_voice="Joanna",
             default_engine="neural",
@@ -177,6 +179,7 @@ class TestVoiceConfig:
         mock_vc = MagicMock(
             global_enabled=True,
             auto_speak=False,
+            auto_speak_after_dictation=False,
             provider="system",
             default_voice="Ruth",
             default_engine="generative",
@@ -262,6 +265,7 @@ class TestVoiceConfig:
         mock_vc = MagicMock(
             global_enabled=True,
             auto_speak=False,
+            auto_speak_after_dictation=False,
             provider="system",
             default_voice="Ruth",
             default_engine="generative",
@@ -1354,17 +1358,22 @@ class TestVoiceVoices:
 
     @pytest.mark.asyncio
     async def test_voices_timeout(self, tmp_path, monkeypatch):
-        """Test timeout handling."""
+        """A timeout answers 504 and ends the child's whole tree: a Windows
+        ``aws.cmd`` launcher's CLI child holds the pipes."""
         import asyncio
+
+        from kiro_crew import platform_compat
 
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         mock_vc = MagicMock(provider="polly", aws_profile="", region="")
         monkeypatch.setattr("kiro_crew.dashboard.chat_voice._vc", mock_vc)
         monkeypatch.setattr("kiro_crew.dashboard.chat_voice._voices_cache", None)
         monkeypatch.setattr("kiro_crew.dashboard.chat_voice._voices_cache_ts", 0)
+        tree_kill = AsyncMock()
+        monkeypatch.setattr(platform_compat, "kill_process_tree_async", tree_kill)
 
         async def mock_exec(*args, **kwargs):
-            proc = MagicMock()
+            proc = MagicMock(pid=UNALLOCATABLE_PID, returncode=None)
             # First await (under wait_for) times out; the second (the reap
             # after kill) drains the pipes and returns.
             proc.communicate = AsyncMock(side_effect=[asyncio.TimeoutError(), (b"", b"")])
@@ -1386,6 +1395,7 @@ class TestVoiceVoices:
         async with TestClient(TestServer(app)) as client:
             resp = await client.get("/api/voice/voices")
             assert resp.status == 504
+        tree_kill.assert_awaited_once_with(UNALLOCATABLE_PID, platform_compat.SIGKILL)
 
     @pytest.mark.asyncio
     async def test_voices_timeout_reaps_child_via_communicate_not_wait(self, tmp_path, monkeypatch):

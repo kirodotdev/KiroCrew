@@ -198,6 +198,9 @@ export interface SidebarScope {
   newChatMenuOpen: boolean
   setNewChatMenuOpen: SetState<boolean>
   slotFilter: string
+  /** `slotFilter` holds a query: the browsing filters are paused and the dock draws
+   *  their chips so (the one trim; see `ChatSidebar`). */
+  slotSearchActive: boolean
   setSlotFilter: SetState<string>
   /** "Search in this folder": the folder the session search keeps to (./searchScope). */
   searchScope: SearchScope
@@ -298,6 +301,7 @@ export interface SidebarScope {
   historySearchResults: ReturnType<typeof useSessionSources>['historySearchResults']
   historySearchFailed: ReturnType<typeof useSessionSources>['historySearchFailed']
   historySearchScan: ReturnType<typeof useSessionSources>['historySearchScan']
+  historySearchSemantic: ReturnType<typeof useSessionSources>['historySearchSemantic']
   instanceSessions: ReturnType<typeof useSessionSources>['instanceSessions']
   remoteSessionsError: ReturnType<typeof useSessionSources>['remoteSessionsError']
   selectInstance: ReturnType<typeof useSessionSources>['selectInstance']

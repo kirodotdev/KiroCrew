@@ -542,13 +542,20 @@ _CHAT = {"role": "user", "content": "I am Sam; the transcript says CHAT-ONLY-TEX
 
 
 async def _run_pass(
-    tmp_path, monkeypatch, mode: str, label=None, seen: dict | None = None, attempts: int = 0
+    tmp_path,
+    monkeypatch,
+    mode: str,
+    label=None,
+    seen: dict | None = None,
+    attempts: int = 0,
+    answer=_answer,
 ) -> tuple[list[str], VectorMemoryStore]:
     """One history pass on a real V1 store; returns every prompt sent, and the store.
 
     The first call answers :func:`_answer`; a later one goes to *label*, which
     defaults to answering each item's own tag. *seen* gets the log and memory mocks.
-    *attempts* is the span's charged count before the pass.
+    *attempts* is the span's charged count before the pass. *answer* builds the
+    first call's answer.
     """
     from consolidation_lease_helpers import lease_aware_log
 
@@ -578,7 +585,7 @@ async def _run_pass(
     async def fake_llm(prompt: str, **_: object) -> object:
         prompts.append(prompt)
         if len(prompts) == 1:
-            return _answer()
+            return answer()
         return await ask(prompt)
 
     monkeypatch.setattr(executors, "run_in_memory_background_pool", inline)
@@ -731,6 +738,39 @@ async def test_the_attempt_that_would_abandon_the_span_writes_it_without_the_rou
         assert _events(store, "work_state") == []
         seen["log"].record_consolidation_failure.assert_not_called()
         seen["log"].mark_consolidated.assert_called_once()
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_the_span_written_without_routed_items_never_pulls_an_item_into_the_window(
+    tmp_path, monkeypatch
+) -> None:
+    from kiro_crew.vector_memory_constants import _MAX_SEMANTIC_PER_CONSOLIDATION as cap
+
+    def overflowing() -> dict:
+        # A routed item opens the window and an unrouted one sits just past it.
+        semantic = [{"key": "project.app.auth_design", "value": "keychain", "confidence": 0.9}]
+        semantic += [
+            {"key": f"user.fact_{n}", "value": f"fact {n}", "confidence": 0.9}
+            for n in range(cap - 1)
+        ]
+        semantic.append({"key": "user.past_the_window", "value": "unseen", "confidence": 0.9})
+        return {**_answer(), "semantic": semantic}
+
+    _, store = await _run_pass(
+        tmp_path,
+        monkeypatch,
+        "enforce",
+        label=_sorry,
+        attempts=_CONSOLIDATION_MAX_ATTEMPTS - 1,
+        answer=overflowing,
+    )
+    try:
+        facts = _facts(store)
+        assert "user.past_the_window" not in facts, "no item moves into the writers' window"
+        assert "project.app.auth_design" not in facts, "no routed item, unlabelled"
+        assert len(facts) == cap - 1, "the window's other items are kept"
     finally:
         store.close()
 

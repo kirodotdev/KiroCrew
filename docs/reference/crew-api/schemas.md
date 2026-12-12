@@ -569,7 +569,7 @@ In-instance event. Types and fields are only ever added; clients skip unknown ty
 |---|---|---|---|
 | `seq` | integer | yes | Strictly increasing within this stream. A conversation stream has one numbering per conversation; the instance stream is numbered separately for each grant, so an app cannot read activity elsewhere from the numbers. Gaps can still occur within one stream, and a client must not treat a gap as a loss. |
 | `event_id` | string | yes | Globally unique; deduplicate across streams, push and replay by it. |
-| `type` | string: `conversation.created`, `conversation.deleted`, `conversation.updated`, `turn.started`, `message.created`, `tool.called`, `tool.completed`, `plan.updated`, `approval.requested`, `approval.decided`, `turn.completed`, `grant.revoked`, `notice`, `bot.reply`, `bot.turn.completed` | yes | Open enum. |
+| `type` | string: `conversation.created`, `conversation.deleted`, `conversation.updated`, `turn.started`, `message.created`, `tool.called`, `tool.completed`, `plan.updated`, `approval.requested`, `approval.decided`, `turn.completed`, `grant.revoked`, `notice`, `bot.reply`, `bot.turn.completed`, `chat.turn.completed` | yes | Open enum. |
 | `conversation` | string or null | no |  |
 | `response` | string or null | no |  |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
@@ -661,9 +661,9 @@ Client-side tool. Needs the `client_tools` capability and must match the tool of
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `usage_7d` | array of object | no |  |
 | `monitor` | object | no |  |
-| `kind` | `remote`, `local` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. |
+| `kind` | `remote`, `local`, `installed` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. |
 | `namespace` | string | no | Stored on every record of local authorization; one fixed value, `default`, today. |
-| `expires_at` | integer | no | A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. |
+| `expires_at` | integer or null | no | A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. Null for an installed App's grant, which lasts while the App is installed (installed Apps amendment, accepted 2026-12-10). |
 
 ## GrantBots
 
@@ -747,7 +747,7 @@ The app's view of its own grant: which scopes it has, which Bots it may use, its
 | `id` | string | yes |  |
 | `object` | `grant` | yes |  |
 | `client_id` | string | yes |  |
-| `kind` | `remote`, `local` | yes | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. |
+| `kind` | `remote`, `local`, `installed` | yes | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. |
 | `scopes` | array of string | yes |  |
 | `entitlements` | array of [Entitlement](schemas.md#entitlement) | no |  |
 | `bots` | object | no |  |

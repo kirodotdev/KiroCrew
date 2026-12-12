@@ -44,6 +44,8 @@ from pathlib import Path  # noqa: F401
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast  # noqa: F401
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from kiro_crew.acp.runtime import AcpRuntime, AcpSessionHandle
     from kiro_crew.session_capabilities import LoadedCapabilities  # noqa: F401
     from kiro_crew.session_rss_rebound import RssHold
@@ -594,6 +596,7 @@ class SessionManager:
     _advance_session_generation = _claims._advance_session_generation
     session_keys = _claims.session_keys
     _has_allocation_reservation = _claims._has_allocation_reservation
+    restoring_start_in_flight = _claims.restoring_start_in_flight
     _spawn_in_flight = _claims._spawn_in_flight
     try_acquire = _claims.try_acquire
     is_retiring = _claims.is_retiring
@@ -724,6 +727,7 @@ class SessionManager:
     compaction_waits_for_turn = _turn_context.compaction_waits_for_turn
     mark_needs_reinjection = _turn_context.mark_needs_reinjection
     consume_needs_reinjection = _turn_context.consume_needs_reinjection
+    note_reinjection_landed = _turn_context.note_reinjection_landed
     remember_agent_spawn_context = _turn_context.remember_agent_spawn_context
     agent_spawn_context = _turn_context.agent_spawn_context
     provider_switch_replay_pending = _turn_context.provider_switch_replay_pending
@@ -755,6 +759,7 @@ class SessionManager:
     commit_slack_link = _links.commit_slack_link
     drop_slack_link_claim = _links.drop_slack_link_claim
     clear_slack_link = _links.clear_slack_link
+    slack_owner_dm_mark = _links.slack_owner_dm_mark
     set_slack_paused = _links.set_slack_paused
     is_slack_paused = _links.is_slack_paused
     get_session_for_thread = _links.get_session_for_thread
@@ -844,6 +849,8 @@ class SessionManager:
     _has_attached_subagents = _sweeps._has_attached_subagents
     set_injection_probe = _sweeps.set_injection_probe
     _has_pending_injection = _sweeps._has_pending_injection
+    set_idle_hold = _sweeps.set_idle_hold
+    _idle_held_keys = _sweeps._idle_held_keys
     set_idle_compaction_probe = _sweeps.set_idle_compaction_probe
     _idle_compaction_blocker = _sweeps._idle_compaction_blocker
     _expire_idle_hook = _sweeps._expire_idle_hook
@@ -912,6 +919,9 @@ class SessionManager:
         # Installed by the gateway once it owns this manager (set_injection_probe);
         # None means "no gateway, so no completion injection can be in flight".
         self._injection_probe: "Callable[[str], bool] | None" = None
+        # Installed by the dashboard (set_idle_hold); None means the idle clock
+        # holds only the keys ``session.idle_exempt_keys`` lists.
+        self._idle_hold: "Callable[[], Iterable[str]] | None" = None
         # Installed by the dashboard (set_idle_compaction_probe); None means no
         # chat can be shown idle, so no idle compaction runs.
         self._idle_compaction_probe: "Callable[[str, float | None], str | None] | None" = None
@@ -979,7 +989,10 @@ class SessionManager:
         # Fired by the host memory guard (``session_memory_guard``) for the tree it
         # stopped, or could not stop, at critical memory. Args: (key, notice,
         # ledger summary or None when nothing was stopped).
-        self.on_memory_guard_stop: Callable[[str, str, str | None], None] | None = None
+        self.on_memory_guard_stop: Callable[..., None] | None = None
+        # The work item a session key is bound to now (blocking), wired by the dashboard
+        # so a kernel kill is reported on the item bound when the guard saw the tree.
+        self.memory_guard_binding: Callable[[str], str | None] | None = None
         from kiro_crew.session_memory_guard import MemoryGuardState
 
         self._memory_guard = MemoryGuardState()
@@ -1065,8 +1078,10 @@ class SessionManager:
     async def _rebind_live_watchdogs(self, cfg: KiroCrewConfig) -> None:
         """Re-snapshot ``watchdog.*`` on every live session handle.
 
-        New sessions resolve the windows at spawn; a live handle keeps the
-        snapshot it was built with. The rebind runs ``_load_watchdog_settings``
+        That is each registered session's handle and each running shared
+        sub-agent's, a handle reachable both ways rebound once. New sessions
+        resolve the windows at spawn; a live handle keeps the snapshot it was
+        built with. The rebind runs ``_load_watchdog_settings``
         again for the handle's own crew identity -- override overlay and
         prompt-ceiling clamp included -- rather than copying raw values, and it
         reads the config the watcher already loaded, so nothing touches disk on
@@ -1074,12 +1089,22 @@ class SessionManager:
         windows govern the next check.
         """
         async with self._lock:
-            handles = [
-                handle
-                for handle in (_watchdog_handle_of(s.provider) for s in self._sessions.values())
-                if handle is not None
-            ]
-        for handle in handles:
+            providers = [s.provider for s in self._sessions.values()]
+        # A running sub-agent that shares its parent's runtime keeps its provider
+        # on its run record, outside this registry.
+        runs = self._lifecycle_boundary()._child_teardown
+        if runs is not None:
+            try:
+                providers.extend(runs.running_shared_providers())
+            except Exception:
+                # Visible: without this list the shared runs keep their old windows.
+                logger.warning("listing the shared sub-agent providers failed", exc_info=True)
+        handles: dict[int, Any] = {}
+        for provider in providers:
+            handle = _watchdog_handle_of(provider)
+            if handle is not None:
+                handles.setdefault(id(handle), handle)
+        for handle in handles.values():
             try:
                 crew = getattr(handle, "_crew_agent", "") or ""
                 handle.rebind_watchdog(crew, _load_allocation_watchdog_settings(crew, cfg))

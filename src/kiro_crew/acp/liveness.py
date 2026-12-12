@@ -223,6 +223,7 @@ from kiro_crew.acp.liveness_evidence import (  # noqa: F401 - re-exported for ex
 )
 from kiro_crew.acp.liveness_interactive import (  # noqa: F401 - re-exported for existing importers
     _CONFIRM_TABLE,
+    _DB_CLIENT_RUN_OPTS,
     _EDITOR_PROGRAMS,
     _GIT_CONTINUE_EDITS,
     _GIT_PAGED_SUBCOMMANDS,
@@ -248,6 +249,7 @@ from kiro_crew.acp.liveness_interactive import (  # noqa: F401 - re-exported for
     NOT_INTERACTIVE,
     InteractiveClassification,
     _classify_segment,
+    _Confirm,
     _git_editor_settings,
     _has_flag,
     _segment_program,

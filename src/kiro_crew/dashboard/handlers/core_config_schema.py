@@ -367,6 +367,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # monitor tool descriptions name as the default.
     "monitoring.prefer_structured_arming": {"type": "bool"},
     "auto_update": {"type": "bool"},
+    "overnight_update": {"type": "bool"},
     "app_updates.mode": {"type": "enum", "values": list(APP_UPDATE_MODES)},
     "dashboard.mcp_probe_timeout_secs": {
         "type": "int",
@@ -735,6 +736,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "browser.live.quality": {"type": "enum", "values": list(LIVE_QUALITIES)},
     "browser.live.max_fps": {"type": "enum", "values": list(LIVE_MAX_FPS_CHOICES)},
     "browser.live.mask_passwords": {"type": "bool"},
+    # On (the default), Kiro's Chromium grants every page the `local-network`
+    # permission at its next start; loopback is never granted. Its switch is
+    # Settings -> Security -> Browser.
+    "browser.local_network_access": {"type": "bool"},
     # Sign-in for Kiro's Chromium (the edition's browser-credential provider). The
     # switch decides whether the provider's cookies go into Kiro's own Chromium;
     # the domains narrow which of the provider's domains may be used. Only the

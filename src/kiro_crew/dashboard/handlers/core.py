@@ -1226,7 +1226,9 @@ async def api_shutdown(request: web.Request) -> web.Response:
     the Squirrel bundle swap never races a live gateway, and on Quit, when the
     body carries ``{"user_stop": true}``: that is a stop the user chose, so it
     writes the user-stop mark first and the next boot ends the kept YOLO and chat
-    trust (``kept_grants``). Requires loopback (or a
+    trust (``kept_grants``). ``{"restart": true}`` is the desktop app's stop before
+    its own relaunch: the chats the stop cuts resume at the next start, as after
+    ``POST /api/restart``. Requires loopback (or a
     kernel-attested same-user AF_UNIX peer, ``_unix_peer_is_self``, which is how
     ``kirocrew stop``'s owner-verified socket send arrives, with an empty
     ``request.remote``) plus the local secret (same auth as
@@ -1262,13 +1264,21 @@ async def api_shutdown(request: web.Request) -> web.Response:
     # grants this gateway holds end with it (``kept_grants``). Any other body -- the
     # desktop's stop before an update, the CLI's fallback, which marks the stop itself
     # -- keeps them, as every exit the user did not choose does.
+    # ``{"restart": true}`` says the desktop app relaunches right after this stop:
+    # the chats it cuts are recorded as a planned restart's, so the next start
+    # resumes them on the same build too (``restart_resume``).
     user_stop = False
+    restart = False
     if request.can_read_body:
         try:
             body = await request.json()
         except Exception:
             body = None
         user_stop = isinstance(body, dict) and body.get("user_stop") is True
+        restart = not user_stop and isinstance(body, dict) and body.get("restart") is True
+    state = request.app.get("state")
+    if restart and state is not None:
+        state._shutdown_is_restart = True
     _sel().log_api_access(
         caller=request.remote or "unknown",
         operation="shutdown",
@@ -1296,7 +1306,15 @@ async def api_app_token(request: web.Request) -> web.Response:
     an HMAC token with ``app=<name>`` in the payload so downstream
     middleware can extract the verified app identity, and ``expires_in``,
     the seconds a caller can present it before it must exchange again.
+
+    With the ``installed_app_crew_api`` preview on, a body ``{"audience": "crew-api"}``
+    asks instead for a Crew API access token of the App's installed grant
+    (``dashboard.app_crew_api_token``); any other body but an empty one, or one without
+    ``audience``, is 400 and gets no token. With it off the body is not read.
     """
+    from kiro_crew import edition_locks
+    from kiro_crew.apps.crew_api_grant import PREVIEW_NAME, install_digest
+    from kiro_crew.dashboard import app_crew_api_token
     from kiro_crew.dashboard.token_auth import generate_token, validate_app_secret  # noqa: F811
     from kiro_crew.dashboard.token_auth_tokens import LINK_WINDOW_SECS
     from kiro_crew.sel import sel
@@ -1334,6 +1352,35 @@ async def api_app_token(request: web.Request) -> web.Response:
             },
             status=403,
         )
+
+    if edition_locks.preview_on(PREVIEW_NAME):
+        # Bind the exchange to the credential proved before the client-paced body read.
+        presented_install = install_digest(provided_secret)
+        del provided_secret
+        try:
+            audience = await app_crew_api_token.requested_audience(request)
+        except app_crew_api_token.BadBody as exc:
+            return app_crew_api_token.bad_body(exc)
+        if audience:
+            return await app_crew_api_token.crew_api_token_response(
+                request, app_name, presented_install=presented_install
+            )
+        # After the body read, the secret it proved must still be this App's, and the
+        # App still on, when the App Kit token is minted. Off the loop: the check reads
+        # sealed records from disk, and nothing awaits between it and the mint.
+        if not await asyncio.to_thread(
+            app_crew_api_token.still_this_install, app_name, presented_install
+        ):
+            sel().log_api_access(
+                caller=app_name,
+                operation="app_token_exchange",
+                outcome="denied",
+                source="app_auth",
+                error="invalid secret",
+            )
+            return web.json_response(
+                {"error": "invalid secret", "code": "invalid_secret"}, status=403
+            )
 
     token = generate_token(app_name, app=app_name)
     sel().log_api_access(

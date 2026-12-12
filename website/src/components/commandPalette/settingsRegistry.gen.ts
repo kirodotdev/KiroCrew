@@ -6,15 +6,6 @@ import type { SettingEntry } from './settingsTypes'
 export const SETTINGS_REGISTRY: SettingEntry[] = 
 [
   {
-    "id": "about.install-app-updates-automatically",
-    "label": "Install app updates automatically",
-    "labelKey": "pages.settings.aboutPanel.install_app_updates_automatically",
-    "description": "Downloads in the background and installs when you quit the app.",
-    "tab": "about",
-    "type": "toggle",
-    "occurrence": 1
-  },
-  {
     "id": "about.release-notes",
     "labelKey": "pages.settings.releases.section_label",
     "tab": "about",
@@ -54,14 +45,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Update channel"
   },
   {
-    "id": "about.update-the-gateway-automatically",
-    "label": "Update the gateway automatically",
-    "labelKey": "pages.settings.aboutPanel.automatic_updates",
-    "hint": "Downloads updates. They take effect when you restart Kiro Crew.",
+    "id": "about.update-overnight",
+    "label": "Update overnight",
+    "labelKey": "pages.settings.aboutPanel.overnight_update",
+    "hint": "When an update is ready, Kiro Crew restarts onto it shortly after midnight in your time zone. Chats that were running pick up where they stopped, and every chat keeps its settings. When off, updates wait for you to restart.",
     "tab": "about",
     "type": "toggle",
     "occurrence": 1,
-    "configKey": "auto_update"
+    "configKey": "overnight_update"
   },
   {
     "id": "about.version",
@@ -1818,10 +1809,10 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.session_folder_root"
   },
   {
-    "id": "chat.open-sidebar-sessions-in-a-session-tab",
-    "label": "Open Sidebar Sessions in a Session Tab",
+    "id": "chat.open-sessions-in-their-own-tab",
+    "label": "Open Sessions in Their Own Tab",
     "labelKey": "pages.settings.chatPanel.sidebar_click_opens_tab",
-    "hint": "A click opens the session in its own session tab instead of replacing the active tab's session.",
+    "hint": "A session you open from the sidebar, or a new chat, opens in its own tab instead of replacing the active tab's session.",
     "tab": "chat",
     "type": "toggle",
     "occurrence": 1,
@@ -2487,7 +2478,8 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.title-instructions",
     "label": "Title Instructions",
     "labelKey": "pages.settings.chatPanel.title_instructions",
-    "hint": "How an auto title should read, for example “Start with the repo name, then a verb”. A title written as a sentence is not used. A title over 12 words is not used either (24 characters in Chinese, Japanese or Thai, and 40 in Slack or Telegram). A title you renamed never changes.",
+    "description": "A title is not used when it is a sentence or runs past 12 words (24 characters in Chinese, Japanese or Thai, or 40 in Slack and Telegram), and it is cut at 80 characters.",
+    "hint": "How an auto title should read, for example “Start with the repo name, then a verb”.",
     "tab": "chat",
     "type": "input",
     "occurrence": 1,
@@ -2621,6 +2613,16 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Enable computer use",
     "labelKey": "pages.settings.computerUsePanel.enable_computer_use",
     "hint": "Lets the agent read desktop app windows and use their controls. An agent cannot turn it on.",
+    "tab": "computer-use",
+    "type": "toggle",
+    "occurrence": 1
+  },
+  {
+    "id": "computer-use.keep-the-screen-awake-while-computer-use-runs",
+    "label": "Keep the screen awake while Computer Use runs",
+    "labelKey": "pages.settings.computerUsePanel.keep_the_screen_awake_while_computer_use_runs",
+    "description": "Also stops the screen saver and screen lock from starting, including one your organization sets on a Mac.",
+    "hint": "Keeps the display on while the agent drives your desktop, and for up to five minutes after its last action.",
     "tab": "computer-use",
     "type": "toggle",
     "occurrence": 1
@@ -2968,6 +2970,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.let-installed-apps-chat-with-your-bots",
+    "label": "Let installed Apps chat with your Bots",
+    "labelKey": "pages.developer.featurePreviewsTab.installed_app_crew_api",
+    "hint": "Apps can use only the Bots you tick on each App's page. Turn this switch off to stop every App's access at once.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.mark-out-of-date-dashboard-fields",
     "label": "Mark out-of-date Dashboard fields",
     "labelKey": "pages.developer.featurePreviewsTab.dashboard_stale_fields",
@@ -3151,6 +3165,17 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "decisions.nudge_wake.provider"
+  },
+  {
+    "id": "developer.worker-guidance-for-conductor-chats",
+    "label": "Worker guidance for conductor chats",
+    "labelKey": "pages.developer.featurePreviewsTab.conductor_worker_guidance",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
   },
   {
     "id": "developer.worker-status-under-the-reply",
@@ -3347,6 +3372,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "terminal"
+    }
+  },
+  {
+    "id": "display.keep-the-roster-open-on-the-bots-page",
+    "label": "Keep the roster open on the Bots page",
+    "labelKey": "pages.settings.displayPanel.keep_bots_roster_open",
+    "hint": "Opens the Bots page with the roster beside the chat, in every tab and window of this browser. Closing the roster hides it until you open the Bots page again. This setting does not apply on a phone.",
+    "tab": "display",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "dock"
     }
   },
   {
@@ -4067,6 +4104,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "How long auto-approve stays on"
   },
   {
+    "id": "security.let-the-agent-s-browser-reach-your-local-network",
+    "labelKey": "pages.settings.securityPanel.browserSection.local_network_label",
+    "tab": "security",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "section": "browser"
+    },
+    "configKey": "browser.local_network_access",
+    "label": "Let the agent’s browser reach your local network",
+    "description": "Turn this off if the agent browses sites you don’t trust. Internal sites that load data from your network will then stop loading."
+  },
+  {
     "id": "security.live-security-posture",
     "labelKey": "pages.settings.securityPanel.live_security_posture",
     "tab": "security",
@@ -4263,6 +4313,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "configKey": "skills.approval_required"
+  },
+  {
+    "id": "voice.auto-speak-only-replies-to-dictated-messages",
+    "label": "Auto-speak only replies to dictated messages",
+    "labelKey": "pages.settings.voicePanel.auto_speak_only_replies_to_dictated_messages",
+    "tab": "voice",
+    "type": "toggle",
+    "occurrence": 1
   },
   {
     "id": "voice.auto-speak-responses",

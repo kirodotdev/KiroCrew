@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 from kiro_crew.cli_commands_memory import _finding_store_suffix
 from kiro_crew.config import config_dir
 from kiro_crew.config.loader import read_config_text
-from kiro_crew.security import (
+from kiro_crew.security import (  # noqa: F401 -- BUILTIN_DENIED_RULES stays a facade name
     BUILTIN_DENIED_RULES,
     BUILTIN_DENY_PATTERNS,
     scan_history,
@@ -153,14 +153,16 @@ def _security(args: argparse.Namespace) -> None:
 
     action = getattr(args, "sec_action", None)
     if action == "deny-list":
-        # The built-in half shows what the gate enforces: the same opt-out state
-        # (denied_commands.json disable_all / disabled_ids, with floor rules and
-        # governance pins kept on) that Settings > Security reads. Imported here,
-        # not at module scope, so the name does not join the ``cli_commands`` facade.
+        # The built-in half shows what the gate enforces: the same state
+        # (denied_commands.json enabled_ids, less disabled_ids and disable_all, with
+        # floor rules and governance pins kept on) that Settings > Security reads.
+        # Every built-in rule ships off. Imported here, not at module scope, so the
+        # name does not join the ``cli_commands`` facade.
         from kiro_crew.dashboard.handlers.security import (
             _denied_state,
             _read_denied_data,
             build_denied_commands_snapshot,
+            owner_turned_on,
             profile_only_rule_ids,
         )
 
@@ -169,46 +171,44 @@ def _security(args: argparse.Namespace) -> None:
             for r in build_denied_commands_snapshot()["builtins"]
             if r["source"] == "builtin"
         }
-        # The snapshot locks a rule pinned by ANY profile; the gate restores only
-        # ceiling pins for every session, and a profile pin only for sessions bound
-        # to that profile. An opted-out rule kept on by a profile pin alone is
-        # therefore not enforced everywhere and gets its own section.
+        # The gate restores ceiling pins for every session, and a profile pin only
+        # for sessions bound to that profile (the snapshot marks it ``profile``). A
+        # rule not turned on and kept on by a profile pin alone is therefore not
+        # enforced everywhere and gets its own section.
         state = _denied_state(_read_denied_data())
-        opted_out = set(state["disabled_ids"])
+        turned_on = owner_turned_on(state)
         profile_only_ids = profile_only_rule_ids(rows.values(), state)
 
         lock_notes = {"floor": "  (always on: floor rule)", "policy": "  (kept on: governance pin)"}
-        profile_only = [
-            p for p in BUILTIN_DENY_PATTERNS if rows.get(p, {}).get("id") in profile_only_ids
-        ]
-        enforced = [
-            p
-            for p in BUILTIN_DENY_PATTERNS
-            if rows.get(p, {}).get("enabled", True) and p not in profile_only
-        ]
-        turned_off = [
-            p for p in BUILTIN_DENY_PATTERNS if p not in enforced and p not in profile_only
-        ]
+        # The snapshot's rows, not the default catalog alone: a pin-only row the
+        # owner turned on is enforced in every session and must be listed too.
+        patterns = list(rows)
+        profile_only = [p for p in patterns if rows[p].get("id") in profile_only_ids]
+        enforced = [p for p in patterns if rows[p].get("enabled", False) and p not in profile_only]
+        turned_off = [p for p in patterns if p not in enforced and p not in profile_only]
         print("🔒 Built-in deny patterns (enforced):")
         for p in enforced:
-            # A lock note says why a rule the operator turned off is still on, so
-            # only a rule they turned off gets one.
+            # A lock note says why a rule the operator did not turn on is on, so
+            # only such a rule gets one.
             row = rows.get(p, {})
             note = (
                 lock_notes.get(row.get("lock_reason") or "", "")
-                if state["disable_all"] or row.get("id") in opted_out
+                if row.get("id") not in turned_on
                 else ""
             )
             print(f"  ✗ {p}{note}")
         if profile_only:
             print(
-                "\n🔐 Built-in deny patterns turned off but kept on only for sessions "
+                "\n🔐 Built-in deny patterns not turned on but kept on only for sessions "
                 "bound to a governance profile that pins them:"
             )
             for p in profile_only:
                 print(f"  ~ {p}")
         if turned_off:
-            print("\n🔓 Built-in deny patterns turned off in denied_commands.json (not enforced):")
+            print(
+                "\n🔓 Built-in deny patterns not turned on in Settings > Security "
+                "(not enforced; every built-in rule ships off):"
+            )
             for p in turned_off:
                 print(f"  - {p}")
         cfg_path = config_dir() / "config.json"
@@ -500,42 +500,105 @@ def _security(args: argparse.Namespace) -> None:
 
         if rc := security_report_cmd(args):
             raise SystemExit(rc)
+    elif action == "ssh-ports":
+        from kiro_crew.cli_security_ssh_ports import ssh_ports_cmd
+
+        ssh_ports_cmd(args)
     else:
-        print("Usage: kirocrew security {audit|deny-list|events|verify|report}")
+        print("Usage: kirocrew security {audit|deny-list|events|verify|report|ssh-ports}")
 
 
 def _print_denied_command_summary(*, ids: bool) -> None:
-    """Print the built-in denied-command catalog as grouped counts (or, with
+    """Print the denied-command rules that are on as grouped counts (or, with
     ``--ids``, each category's rule ids).
 
     The built-in rules are visible and configurable to the USER (Settings
     → Security renders them in category accordions, backed by
     ``GET /api/security/denied-commands``) but are invisible to the AGENT --
     ``policy show`` reports everything except them, so without this an agent
-    planning a multi-step task has no way to learn a class of work is hard-denied
+    planning a multi-step task has no way to learn a class of work is denied
     before committing to a plan that turns out to be impossible.
 
-    Deliberately just counts + ids, not the full 139 regex patterns: enough
-    for planning ("this class of work is blocked") and for citing a rule id
-    when relaying a refusal, without bloating the output the way dumping
-    every pattern would.
+    Every built-in rule ships off, so the count is the set the owner gets: the
+    rows the owner turned on, the ceiling pins and the rows a floor holds on,
+    read from the same snapshot Settings → Security renders. Rules a governance
+    profile alone pins hold only for sessions bound to it and are counted apart.
+
+    Deliberately just counts + ids, not the regex patterns: enough for planning
+    ("this class of work is blocked") and for citing a rule id when relaying a
+    refusal, without bloating the output the way dumping every pattern would.
     """
-    by_category: dict[str, list] = {}
-    for rule in BUILTIN_DENIED_RULES:
-        by_category.setdefault(rule.category, []).append(rule)
-    counts = Counter({cat: len(rules) for cat, rules in by_category.items()})
+    # Imported here, not at module scope, so the names do not join the
+    # ``cli_commands`` facade.
+    from kiro_crew.dashboard.handlers.security import (
+        _denied_state,
+        _read_denied_data,
+        build_denied_commands_snapshot,
+        profile_only_rule_ids,
+    )
+
+    rows = build_denied_commands_snapshot()["builtins"]
+    profile_only = profile_only_rule_ids(rows, _denied_state(_read_denied_data()))
+    by_category: dict[str, list[str]] = {}
+    for row in rows:
+        if row["enabled"]:
+            by_category.setdefault(row["category"], []).append(row["id"])
+    on = sum(len(rule_ids) for rule_ids in by_category.values())
     print(
-        f"   • commands.denied: {len(BUILTIN_DENIED_RULES)} rules "
-        f"in {len(by_category)} categories"
+        f"   • commands.denied: {on} of {len(rows)} rules on "
+        f"in {len(by_category)} categories (every built-in rule ships off; "
+        "the owner turns rules on in Settings → Security)"
     )
     if ids:
-        for cat, rules in sorted(by_category.items(), key=lambda kv: -len(kv[1])):
-            rule_ids = ", ".join(r.id for r in rules)
-            print(f"       {cat}({len(rules)}): {rule_ids}")
-    else:
-        summary = " ".join(f"{cat}({n})" for cat, n in counts.most_common())
-        print(f"       {summary}")
+        for cat, rule_ids in sorted(by_category.items(), key=lambda kv: -len(kv[1])):
+            print(f"       {cat}({len(rule_ids)}): {', '.join(rule_ids)}")
+    elif by_category:
+        counts = Counter({cat: len(rule_ids) for cat, rule_ids in by_category.items()})
+        print(f"       {' '.join(f'{cat}({n})' for cat, n in counts.most_common())}")
+    if profile_only:
+        listed = f": {', '.join(sorted(profile_only))}" if ids else ""
+        print(
+            f"       plus {len(profile_only)} on only for sessions bound to a governance "
+            f"profile that pins them{listed}"
+        )
+    print("       always-on floors with no rule row also refuse some commands")
+    if not ids:
         print("     (add --ids for rule ids, or see Settings → Security)")
+
+
+def _control_text(control: object) -> str:
+    """One governed control in words, such as ``allow only: a, b``, never a dataclass repr."""
+    from kiro_crew.platform.governance import (
+        MODE_ALLOW,
+        CapabilityGate,
+        OrdinalControl,
+        ScopedMap,
+        ScopedRuleset,
+        _AndRuleset,
+    )
+
+    if isinstance(control, ScopedRuleset):
+        if control.mode == MODE_ALLOW:
+            listed = ", ".join(map(safe_terminal_line, control.allow))
+            return f"allow only: {listed}" if control.allow else "allow nothing"
+        listed = ", ".join(map(safe_terminal_line, control.deny))
+        return f"allow all except: {listed}" if control.deny else "allow all"
+    if isinstance(control, _AndRuleset):
+        return f"{_control_text(control.outer)}, and {_control_text(control.inner)}"
+    if isinstance(control, OrdinalControl):
+        return safe_terminal_line(control.value)
+    if isinstance(control, CapabilityGate):
+        return ("enabled" if control.enabled else "disabled") + "".join(
+            f"; {safe_terminal_line(name)}: {_control_text(rule)}"
+            for name, rule in sorted(control.scopes.items())
+        )
+    if isinstance(control, ScopedMap):
+        return _control_text(control.members) + "".join(
+            f"; {safe_terminal_line(f'{member}.{leaf}')}: {_control_text(rule)}"
+            for member, leaves in sorted(control.posture.items())
+            for leaf, rule in sorted(leaves.items())
+        )
+    return safe_terminal_line(str(control))
 
 
 def _policy(args: argparse.Namespace) -> None:
@@ -570,7 +633,7 @@ def _policy(args: argparse.Namespace) -> None:
         if not ceiling.controls:
             print("   (no governed scopes)")
         for scope in sorted(ceiling.controls):
-            print(f"   • {scope}: {ceiling.controls[scope]}")
+            print(f"   • {scope}: {_control_text(ceiling.controls[scope])}")
         _print_denied_command_summary(ids=getattr(args, "ids", False))
 
     elif action == "validate":
@@ -608,6 +671,7 @@ def _policy(args: argparse.Namespace) -> None:
         from kiro_crew.platform.governance_profiles import (
             _STORE,
             _profiles_dir,
+            fallback_profile_cause,
             fallback_profile_names,
         )
 
@@ -643,6 +707,9 @@ def _policy(args: argparse.Namespace) -> None:
                 if status != "OK":
                     ok = False
                 print(f"   profile {f.name}: {status}")
+                cause = safe_terminal_line(fallback_profile_cause(f.stem)) if failed else ""
+                if cause:
+                    print(f"      cause: {cause}")
         else:
             print("   (no profiles directory)")
         if not ok:
@@ -692,12 +759,17 @@ def _policy(args: argparse.Namespace) -> None:
         # Without this warning the broken file reads as a deliberate, normal one. Enforcement is correct
         # either way; the warning only lets the operator tell a lockdown they
         # wrote from a file that failed to load.
-        from kiro_crew.platform.governance_profiles import fallback_profile_names
+        from kiro_crew.platform.governance_profiles import (
+            fallback_profile_cause,
+            fallback_profile_names,
+        )
 
         if args.name in fallback_profile_names():
+            cause = safe_terminal_line(fallback_profile_cause(args.name)) or (
+                "unreadable, invalid, or a missing, chained or broken 'extends' parent"
+            )
             print(
-                f"⚠️  profile {args.name!r} failed to load (unreadable, invalid, or a "
-                "missing, chained or broken 'extends' parent) and is running as the "
+                f"⚠️  profile {args.name!r} failed to load ({cause}) and is running as the "
                 "fallback profile shown below. Fix the file, or the parent it extends, "
                 "in ~/.kiro/crew/profiles/.",
                 file=sys.stderr,
@@ -707,7 +779,7 @@ def _policy(args: argparse.Namespace) -> None:
         if not prof.controls:
             print("   (no governed scopes — inherits policy ceiling unchanged)")
         for scope in sorted(prof.controls):
-            print(f"   • {scope}: {prof.controls[scope]}")
+            print(f"   • {scope}: {_control_text(prof.controls[scope])}")
 
     elif action == "source":
         _print_policy_source()

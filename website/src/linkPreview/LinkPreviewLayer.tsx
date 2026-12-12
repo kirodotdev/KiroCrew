@@ -22,6 +22,7 @@ import ErrorNotice from '../components/ErrorNotice'
 import { Btn } from '../components/ui'
 import { activeElementIsEditable, isEditableTarget } from '../utils/editableTarget'
 import { useFrameLinkBridge } from '../hooks/useFrameLinkBridge'
+import { claimChatLink } from '../app-sdk/chatLinkClaims'
 import { i18nT } from '../i18n/t'
 import { resolveLinkPreviews, providerFor, setServedLinkPreviews, type ResolvedLinkPreview } from './linkPreviewRegistry'
 import { withoutQuery } from '../appFrame/hosts'
@@ -138,7 +139,8 @@ export default function LinkPreviewLayer() {
   // its own hover, and nothing is shown once the user has left it.
   const anchorRef = useRef<{ el: HTMLElement; key: string; appName: string; link: { url?: string; text?: string } } | null>(null)
 
-  const chip = useFrameLinkBridge(frameRefs)
+  // A routed app page on screen may show a card's chat link itself (`useClaimChatLinks`).
+  const chip = useFrameLinkBridge(frameRefs, undefined, undefined, undefined, undefined, undefined, claimChatLink)
 
   useEffect(() => {
     const host = new FrameHost({

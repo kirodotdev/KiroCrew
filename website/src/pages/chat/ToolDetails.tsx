@@ -16,6 +16,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import { motion, AnimatePresence } from 'framer-motion'
 import { Zap, Wrench } from 'lucide-react'
 import { ToolInputText } from '../../components/ToolInputText'
+import { AppendOnlyText } from '../../components/AppendOnlyText'
+import { isDiffText } from '../../utils/diffUtils'
 import { ROW_RAIL_CLASS } from './rowPill'
 import { PierreCode } from '../../pierre'
 import SegmentedControl from '../../components/SegmentedControl'
@@ -416,7 +418,8 @@ function JsonTable({ data }: { data: Record<string, unknown> }): ReactNode {
 
 /** Payload block for the Input/Output panes. Formatted mode renders a parsed
  *  JSON object as a {@link JsonTable}; Raw mode (and any unparseable payload)
- *  falls back to the verbatim/highlighted {@link ToolInputText} in a <pre>.
+ *  falls back to the verbatim/highlighted {@link ToolInputText} in a <pre>,
+ *  or to an {@link AppendOnlyText} when the payload is neither JSON nor a diff.
  *
  *  This box is the panel's ONLY frame — the controls above it are a bare row, so
  *  nothing here nests a border inside a border. `px-2` matches the meta-row
@@ -454,7 +457,10 @@ function PayloadView({ text, cut, raw, maxH, tabStop }: { text: string; cut?: To
       return <div {...stop} className={`${base} overflow-x-auto`}><JsonTable data={parsed} /></div>
     }
   }
-  return <pre {...stop} className={`${base} whitespace-pre-wrap break-all`}><ToolInputText text={text} raw={raw} /></pre>
+  // Plain text (a running shell's streamed stdout) grows by appending to its
+  // one text node, so a reader's selection in it survives the next frame.
+  const plain = !isJsonish(text) && !isDiffText(text)
+  return <pre {...stop} className={`${base} whitespace-pre-wrap break-all`}>{plain ? <AppendOnlyText text={text} /> : <ToolInputText text={text} raw={raw} />}</pre>
 }
 
 /** One side of a clamped payload, rendered as a FRAGMENT of a larger whole.

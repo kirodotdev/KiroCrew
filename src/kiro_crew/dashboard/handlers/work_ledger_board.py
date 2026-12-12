@@ -488,6 +488,13 @@ def item_ask_is_current(slot_key: str, item: Mapping[str, Any]) -> bool:
     return ask_is_current([event.to_dict() for event in tail])
 
 
+def item_answered(item: Mapping[str, Any], events: list[dict[str, Any]]) -> bool:
+    """:func:`answered_since_report` over one work-item payload (a fold's item) and
+    *events*, its event tail: whether its last report has been answered, so the move
+    is the worker's. For readers that hold the payload, not the ledger's record."""
+    return answered_since_report(work_ledger.WorkItem.from_dict(dict(item)), events)
+
+
 def item_running(state: DashboardState, item: Mapping[str, Any]) -> bool:
     """Whether *item*'s local worker has a model turn in flight.
     A remote item answers False here: :func:`item_person_state` reads its record

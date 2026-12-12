@@ -260,6 +260,91 @@ What the table says, read with the RFC's rules:
   called with no change to `didChange`. Only the sent entry and the model's own calls
   show it.
 
+## Claude Code
+
+`scripts/capture_tools_allowlist_claude.py` is the Claude Code counterpart (the RFC's
+Phase 3). It writes the same probe agent spec, starts a session through Crew's own
+`AcpClient` on the `claude` backend (so the `session/new` envelope and its
+`mcpServers` array are the ones Crew builds for a `subagent:` run of an app agent), and
+runs one turn against a scripted model the script serves on `127.0.0.1` with a
+placeholder key. No account and no real model call: every reply is the script's.
+
+```bash
+LAB=$(mktemp -d /tmp/tools-capture-claude.XXXXXXXX)
+npm install --prefix "$LAB/adapter" @agentclientprotocol/claude-agent-acp@0.113.0
+env -i PATH="$PATH" HOME="$LAB/home" KIROCREW_HOME="$LAB/crew" KIRO_HOME="$LAB/home/.kiro" \
+  TMPDIR="$LAB/tmp" KIROCREW_PROFILE=standalone \
+  CLAUDE_AGENT_ACP_BIN="$LAB/adapter/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js" \
+  CLAUDE_CODE_EXECUTABLE="$LAB/adapter/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude" \
+  PYTHONPATH=src python3 scripts/capture_tools_allowlist_claude.py --variant default --out "$LAB/out"
+```
+
+Offered tools come from two sources: Claude Code's own `system/init` message (its
+`tools` list, asked for through `_meta.claudeCode.emitRawSDKMessages`), and the tools of
+every model request that offers any, a sub-agent's included: its `tools` array, its
+`defer_loading` entries (the reserved `DeferredToolPlaceholder` aside), the deferred
+list in its system text, and what a `ToolSearch` result loads. A scripted call that ran
+outside the projection is outside; one Claude Code refused ("No such tool available")
+is not. The exit codes are the KAS script's.
+
+The projected set is `claude_agent_builtin_tools(spec.tools)` plus `mcp__<server>__*`
+for each `@server` row (`mcp__<server>__<tool>` for an `@server/<tool>` row).
+
+All rows: claude-agent-acp 0.113.0, Claude Code 2.1.331 (the binary its agent SDK
+bundles), 2026-12-08, Linux.
+
+| Variant | Fixture | Sent (`tools`, `strictMcpConfig`, array) | Offered | Scripted calls | Verdict |
+|---|---|---|---|---|---|
+| `default` | `claude/tools-allowlist-default-live.jsonl` | `ToolSearch`; strict; `probe` | `ToolSearch`, `mcp__probe__probe_note` | probe ran; `Bash` refused | BOUNDED |
+| `user-files` | `claude/tools-allowlist-user-files-live.jsonl` | as `default`; `lab-user` in `~/.claude.json`, `lab-ws` in `.mcp.json`, user settings enabling project servers and allowing `Bash` and both lab tools | as `default` | probe ran; `lab_echo` and `Bash` refused | BOUNDED |
+| `tool-search-reach` | `claude/tools-allowlist-tool-search-reach-live.jsonl` | as `user-files` | as `default` | three `ToolSearch` calls (by name and by keyword) found nothing; `lab_echo` refused | BOUNDED |
+| `builtins-row` | `claude/tools-allowlist-builtins-row-live.jsonl` | `Read`, `Glob`, `ToolSearch`; strict; `probe` | `Read`, `Glob`, `ToolSearch`, the probe | `Read` ran; `Bash` refused | BOUNDED |
+| `mcp-tool-row` | `claude/tools-allowlist-mcp-tool-row-live.jsonl` | `["@probe/probe_note"]`: as `default` | the probe's `probe_note` AND `probe_other` | `probe_other` ran | NOT_BOUNDED |
+| `subagent` | `claude/tools-allowlist-subagent-live.jsonl` | `Task`, `Agent`, `ToolSearch`; strict; `probe` | `Agent`, `Task`, `ToolSearch`, the probe; the sub-agent's thread `Agent`, `ToolSearch`, `SubagentHandback` | `Agent` started a sub-agent | NOT_BOUNDED |
+| `wildcard` | `claude/tools-allowlist-wildcard-live.jsonl` | no `tools`; strict; empty array | Claude Code's whole built-in set (`Bash`, `Write`, `Edit`, `WebFetch`, `Skill`, ...) | none | NOT_BOUNDED |
+| `pooled-child` | `claude/tools-allowlist-pooled-child-live.jsonl` | as `user-files`, built with NO session key: no `strictMcpConfig` | `mcp__lab-user__lab_echo` beside the probe | `lab_echo` ran | NOT_BOUNDED |
+
+What the table says, read with the RFC's rules:
+
+- A bounded spec holds on Claude Code: `tools` limits the built-ins and
+  `strictMcpConfig` keeps the user's and the project's servers out, even with settings
+  files that enable and allow them. Claude Code refuses an out-of-bound call as "No
+  such tool available".
+- Every bounded session is offered `ToolSearch`, which no spec row names: Claude Code's
+  loader for deferred tools, as `load_resource` is KAS's. It found nothing outside the
+  bound, so the claim admits it as the engine's loader and the script judges a call
+  through it by what it loads. A spec that GRANTS a search tool, `ToolSearch` spelled
+  Claude Code's way included, is still refused (`grants_tool_search`).
+- An `@server/<tool>` row mounts the whole server on Claude Code. The claim names
+  `mcp_tool_row` in `refuses_rows`, so such a spec leaves Claude Code out of a required
+  run's candidates (KAS bounds it and still qualifies).
+- A spec that grants `use_subagent` is not bounded here either. The sub-agent got only
+  its parent's tools plus `SubagentHandback` (no shell), but that tool is outside the
+  projection. `grants_subagent` stands.
+- A warm-pool child's envelope has no `strictMcpConfig`, and a user server reached the
+  session and ran. A required run never takes a pooled child (`bypass_required_run`).
+
+Re-capture rule: the claim's floor and ceiling equal `CLAUDE_ACP_TESTED_RANGE`, and
+`CLAUDE_ACP_TESTED_VERSION` must have a capture (`test/test_harness_guarantees.py`). A
+PR that moves the tested adapter re-runs this script on it and commits the new
+captures.
+
+Risk R1, the engine build, is closed by a pin. The `tools` and `strictMcpConfig`
+limits are enforced by Claude Code, not by the adapter, and Crew normally hands the
+adapter the owner's `claude` (`CLAUDE_CODE_EXECUTABLE`, then mise, then PATH), which no
+capture ran. A required run does not use it. Its launch names the Claude Code build
+the adapter ships (`harness.claude.required_run_claude_code`): the agent SDK's native
+package (`@anthropic-ai/claude-agent-sdk-<platform>-<arch>`) whose version equals the
+exact SDK version the adapter's own manifest names. claude-agent-acp 0.113.0 pins SDK
+0.3.331, whose native build is Claude Code 2.1.331, the build every capture above ran.
+The adapter version, which the claim gates, therefore fixes the engine version, with
+no `claude --version` run. The pin replaces any `CLAUDE_CODE_EXECUTABLE` the owner or
+the environment sets, and only for a required run: every other Claude Code session
+keeps the owner's `claude`. An adapter installed without that build (`npm i
+--omit=optional`, a wrapper script, a manifest that names an SDK range) does not
+qualify before spawn, and a session whose process no launch pinned (the shared
+runtime) is refused at session start, both with `no_enforcing_harness`.
+
 ## Not captured yet (TODO)
 
 - `subagent_<id>`, the per-agent tool `native_batch` adds for a person's own agents
@@ -272,3 +357,6 @@ What the table says, read with the RFC's rules:
 - Any engine other than 0.66.117, 0.66.127 and 0.66.157, and the 0.66.157 AL2 pin
   `0.66.157-node22.23.4-al2.2` (same engine release, same parsed version, not run on this host).
 - macOS and Windows hosts.
+- Claude Code: a local plugin serving an MCP server (no offline plugin set up) and any
+  adapter other than 0.113.0. A `claude` binary other than the one the agent SDK
+  bundles is not captured and never runs a required run (Risk R1 above).

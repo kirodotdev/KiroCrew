@@ -243,7 +243,7 @@ runs, because the wait it declared leans on a loop that wakes nobody. A `wake_at
 that does not parse with a zone, is in the past or is more than a day ahead is
 refused (`wake_at_invalid`, `wake_at_in_past`, `wake_at_too_far`), and so is one
 on any other status (`wake_at_requires_progress`): a longer wait is a `blocked`
-report. Every report replaces it. Nothing wakes the conductor at that time yet; a
+report. Every report replaces it, and binding the item to a new worker clears it. Nothing wakes the conductor at that time yet; a
 worker still idle one window after it is flagged `stale` like any other. A
 remote-dispatch report does not carry it to the hub's board yet.
 
@@ -279,11 +279,14 @@ of memory (`ample`, `tight`, `critical`, as `resource_status` reads it) and disk
 `critical`). When it changes, every conductor with an active `work-ledger`
 patrol is woken once, with the reading:
 `[work-ledger wake] host posture is tight (memory 3.1 GB free; /tmp LOW on space, 6% space free, 40% inodes free (90000 inodes))`.
+When the agents' own memory ceiling is the tighter figure, the reading says so, as
+`resource_status` does: `memory ~0.4 GB left under the 48 GB agent memory ceiling, ~16 GB free on the host`.
 A patrol held because every open item waits on a person is released by a
 posture change too, so the wake still reaches the conductor.
 The same posture again wakes nobody, and `ample` wakes nobody until a worse
 posture was seen. While it stays `tight`, one more wake comes each time free
-memory falls another 1 GB, or the worst temp root another 2 points of free space,
+memory falls another 1 GB, or the worst temp root another 2 points of free space
+(of free inodes, named "inodes free", when roots are short of inodes alone),
 below the reading at the last posture wake (under `critical`, 0.5 GB and 1 point);
 a recovery wakes nobody and leaves that reading where it is, so memory that
 recovers and falls back wakes it at most once while disk space holds, not on
@@ -295,7 +298,8 @@ first holds a quarter of host memory (again only after it drops below a fifth),
 or, while the host is `tight` or `critical`, grows 2 GB since the last wake about it:
 `[work-ledger wake] worker it_1a2b3c4d grew to 16.2 GB (27% of RAM; +3.1 GB since the last wake)`.
 That wake is charged to the item's own budget. It reads the sizes the session
-watchdog already measures, so it is off when `session.watchdog_rss_max_mb` is 0,
+watchdog already measures, and never names a worker the same watchdog pass has
+just recycled. It is off when `session.watchdog_rss_max_mb` is 0,
 and `resource_status` then says so. For a conductor, `resource_status` also lists each worker
 bound to an open item on its own board, by item id: its memory, process count,
 largest test run, whether a turn is running, and the free space of its working

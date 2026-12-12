@@ -273,6 +273,9 @@ class CdpRelay:
         self.on_target_created: Callable[[str], Awaitable[None]] | None = None
         #: Called once when the upstream connection closes for any reason.
         self.on_upstream_closed: Callable[[], Awaitable[None]] | None = None
+        #: Called each time the last daemon client leaves an open relay (a keepalive
+        #: timeout closes the daemon's one link, and its CDP client does not reconnect).
+        self.on_clients_gone: Callable[[], Coroutine[Any, Any, None]] | None = None
         #: Called with ``(target_id, session_id)`` once the relay holds its own
         #: session on an agent tab, and with ``(target_id, session_id, msg)`` for each
         #: event on it: the sign-in guard (``browser_harness.sign_in_guard``).
@@ -384,6 +387,11 @@ class CdpRelay:
     @property
     def closed(self) -> bool:
         return self._closed
+
+    @property
+    def client_count(self) -> int:
+        """Daemon websockets connected now."""
+        return len(self._clients)
 
     async def close(self) -> None:
         """Stop serving, drop every client, close the upstream connection. Idempotent.
@@ -719,6 +727,8 @@ class CdpRelay:
         finally:
             self._clients.discard(ws)
             self._routes = {gid: r for gid, r in self._routes.items() if r[0] is not ws}
+            if not self._clients and not self._closed and self.on_clients_gone is not None:
+                self._spawn_callback(self.on_clients_gone(), "relay-clients-gone")
         return ws
 
     async def _forward_client_message(self, ws: web.WebSocketResponse, raw: str) -> None:

@@ -1,16 +1,17 @@
 /**
- * The pinned card's jump to a prompt above the loaded rows pages older history in
+ * A jump to a prompt above the loaded rows, from any origin, pages older history in
  * without waiting for the rows of the page that just landed, and a scroll event
  * does not abort that page while the jump is pending
  * (pages/chat/page/transcriptPins.ts, pages/chat/page/transcriptPaging.ts).
  *
  * Both hooks run in one component here, sharing the ref the page hands them, over a
- * scroller whose scroll events the test sends. Every other jump keeps its wait for
- * the rows, and every other scroll keeps aborting the in-flight page.
+ * scroller whose scroll events the test sends. A prompt already in the list still waits
+ * for its row, and a scroll event with no jump pending still aborts the in-flight page.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
 import type { ReactNode } from 'react'
 
 const h = vi.hoisted(() => ({
@@ -41,6 +42,9 @@ import { abortActiveOlderFetch } from '../store/chatSlice'
 import { useTranscriptPins } from '../pages/chat/page/transcriptPins'
 import { useTranscriptPaging } from '../pages/chat/page/transcriptPaging'
 import { i18nT } from '../i18n/t'
+import { useTranscriptJumps } from '../pages/chat/page/transcriptJumps'
+import { clearMessageJump, requestMessageJump } from '../lib/pendingMessageJump'
+import { createTestStore } from './helpers'
 
 type PinsProps = Parameters<typeof useTranscriptPins>[0]
 type PagingProps = Parameters<typeof useTranscriptPaging>[0]
@@ -82,13 +86,14 @@ function listProps(messages: ChatMessage[], drawn: ChatMessage[], over: Partial<
   }
 }
 
-function mount(first: Partial<PinsProps>, { withRef = true } = {}) {
+function mount(first: Partial<PinsProps>, { withRef = true, searchJump = false } = {}) {
   const el = scroller()
   h.virt = {
     scrollerRef: { current: el }, getFollow: () => false, scrollToBottom: vi.fn(), farmIsMeasured: () => true,
     mountIndex: () => false, estimateRowTop: () => null, isAtBottom: true, virtualItems: [], retainRange: vi.fn(),
   }
   const walking = withRef ? { current: false } : undefined
+  const reduxStore = createTestStore()
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const base = {
     embedded: false, dispatch: dispatch as never, isMobile: false, activeSlot: 'slot-a', slotRunning: false, splitMode: false, crewWindow: null,
@@ -100,7 +105,14 @@ function mount(first: Partial<PinsProps>, { withRef = true } = {}) {
   } as PinsProps
   const view = renderHook((over: Partial<PinsProps>) => {
     const p = { ...base, ...over }
-    const pins = useTranscriptPins({ ...p, cardJumpWalkingRef: walking })
+    const pins = useTranscriptPins({ ...p, jumpWalkingRef: walking })
+    // Search all chats files its jump through the same hook the chat page runs.
+    useTranscriptJumps({
+      messages: p.messages ?? [], messageToDisplayIdx: new Map(), navToMessage: vi.fn(() => true), rowOfMessage: p.rowOfMessage ?? (() => -1),
+      activeSlot: p.activeSlot ?? 'slot-a', cursorIsForActiveSlot: p.cursorIsForActiveSlot ?? true, slotHasMore: p.slotHasMore ?? true, slotOldestIndex: p.slotOldestIndex ?? 0,
+      initialMsgRef: { current: null }, initialMidRef: { current: null }, initialSidRef: { current: null }, markJump: vi.fn(),
+      handleJumpToPinnedMessage: searchJump ? pins.handleJumpToPinnedMessage : vi.fn(),
+    })
     useTranscriptPaging({
       dispatch: p.dispatch, activeSlot: p.activeSlot, slotRunning: false, slotHasMore: p.slotHasMore, scrollerRef: { current: el as HTMLDivElement },
       canMeasure: () => true, scrollerWidthBucket: 1, vGetFollowRef: { current: () => true }, vScrollerElRef: { current: el }, lastRealInputAtRef: { current: 0 },
@@ -109,10 +121,10 @@ function mount(first: Partial<PinsProps>, { withRef = true } = {}) {
       mountIndexRef: { current: () => false }, estimateRowTopRef: { current: () => null }, displayItemsRef: { current: [{ kind: 'single' } as never] },
       setPinExpanded: vi.fn(), setPinned: vi.fn(), updatePinnedPrompt: vi.fn(), isStreaming: false, setRefusedPress: vi.fn(),
       renderedDisplayItems: [], anchorAltId: () => '', prefetchStartIndex: undefined, stableAnchorId: () => '', virtualKey: (_it, i) => String(i),
-      cardJumpWalkingRef: walking,
+      jumpWalkingRef: walking,
     } as PagingProps)
     return pins
-  }, { initialProps: {} as Partial<PinsProps>, wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> })
+  }, { initialProps: {} as Partial<PinsProps>, wrapper: ({ children }: { children: ReactNode }) => <Provider store={reduxStore}><QueryClientProvider client={client}>{children}</QueryClientProvider></Provider> })
   return { el, base, ...view }
 }
 
@@ -128,6 +140,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.useRealTimers()
+  clearMessageJump(null)
   document.body.replaceChildren()
 })
 
@@ -216,11 +229,31 @@ describe("the pinned card's jump while its prompt is above the loaded rows", () 
   })
 })
 
-describe('every other jump keeps waiting for the rows while they trail the list', () => {
-  it.each(['pin', 'quote', 'link', 'earlier'] as const)('a %s jump asks for no page, and a scroll event still aborts', (origin) => {
+describe('every jump origin whose prompt is above the loaded rows pages on while the rows trail the list', () => {
+  it.each(['pin', 'quote', 'link', 'earlier'] as const)('the %s jump asks for the next older page, and a scroll event does not abort it', (origin) => {
     const { result, el } = mount(listProps(loaded, [loaded[0]]))
     act(() => { result.current.handleJumpToPinnedMessage('t1', 'm1', { origin }) })
+    expect(pageLoads()).toBe(1)
+    expect(scrollAborts(el)).toBe(false)
+  })
+
+  it.each(['pin', 'quote', 'link', 'earlier'] as const)('the %s jump to a prompt already in the list waits for its row', (origin) => {
+    const { result } = mount(listProps([target, ...loaded], loaded))
+    act(() => { result.current.handleJumpToPinnedMessage('t1', 'm1', { origin }) })
     expect(pageLoads()).toBe(0)
-    expect(scrollAborts(el)).toBe(true)
+  })
+
+  it('the split-pane collapse jump pages on too, and a scroll event does not abort it', () => {
+    const { result, el } = mount(listProps(loaded, [loaded[0]]))
+    act(() => { result.current.setPendingPinnedJump({ slotKey: 'slot-a', messageTs: 't1', mid: 'm1', origin: 'earlier' }) })
+    expect(pageLoads()).toBe(1)
+    expect(scrollAborts(el)).toBe(false)
+  })
+
+  it('a jump Search all chats asks for pages on too, and a scroll event does not abort it', () => {
+    const { el } = mount(listProps(loaded, [loaded[0]]), { searchJump: true })
+    act(() => { requestMessageJump({ slotKey: 'slot-a', ts: 't1', mid: 'm1' }) })
+    expect(pageLoads()).toBe(1)
+    expect(scrollAborts(el)).toBe(false)
   })
 })

@@ -16,6 +16,7 @@ type PendingQuestion = {
     question: string
     header?: string
     multiSelect?: boolean
+    choicesOnly?: boolean
     options: { label: string; description?: string }[]
   }[]
   ts?: number

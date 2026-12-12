@@ -1,12 +1,14 @@
-"""Denied-commands REST API — Settings > Security opt-out surface.
+"""Denied-commands REST API — Settings > Security denied-commands surface.
 
-The 6 CRUD endpoints let a user disable/enable individual built-in denied
-commands, disable them all at once, and add/edit/remove their own patterns. Opt-out
-state lives in the KEYSTONE file ``<config_dir>/denied_commands.json`` (on
-``security._SENSITIVE_HOME_DIRS`` — the agent cannot read OR write it), NOT in
-the agent-readable ``config.json``. The file root IS the opt-out object:
+The 6 CRUD endpoints let a user turn individual built-in denied commands on and
+off, turn them all off at once, and add/edit/remove their own patterns. Every
+built-in rule ships off. The state lives in the KEYSTONE file
+``<config_dir>/denied_commands.json`` (on ``security._SENSITIVE_HOME_DIRS`` — the
+agent cannot read OR write it), NOT in the agent-readable ``config.json``. The
+file root IS the state object:
 
     {
+      "enabled_ids": ["<builtin-rule-id>", ...],
       "disable_all": false,
       "disabled_ids": ["<builtin-rule-id>", ...],
       "user_added": [{"id": "user-xxxx", "pattern": "rm -rf /tmp/mine",
@@ -20,10 +22,14 @@ the add's own checks, so an edit cannot store what an add refuses.
 
 Mutations run under the shared config lock, write atomically (owner-only
 before the payload is published), and emit a SEL audit entry (``ok`` on
-success, ``denied`` on reject). Governance
-``commands``-scope pins force a built-in rule enabled even when the user disabled
-it or set disable-all (tightest-wins): a pinned rule cannot be turned off (409)
-and always counts as enabled in the snapshot.
+success, ``denied`` on reject). A built-in rule is on while its id is in
+``enabled_ids``, not in ``disabled_ids`` (an older file's opt-outs), and
+``disable_all`` is false. Governance ``commands``-scope pins force a built-in
+rule on even when the owner left it off, disabled it or set disable-all
+(tightest-wins): a pinned rule cannot be turned off (409). A ceiling pin holds
+for every session and counts as enabled in the snapshot; a pin from a profile
+alone holds only for sessions bound to it, so its row shows the owner's own
+choice and can still be turned on.
 
 All file I/O is offloaded to a thread executor (``build_denied_commands_snapshot_async``
 + ``_write_denied_state``) so the async handlers never block the gateway event
@@ -73,7 +79,7 @@ def _read_denied_data() -> dict:
 
     For the READ/snapshot path only — a corrupt file degrades to empty state so
     GET still renders. Mutations MUST use :func:`_read_denied_strict`. The file
-    root IS the opt-out object (``{disable_all, disabled_ids, user_added}``).
+    root IS the state object (``{enabled_ids, disable_all, disabled_ids, user_added}``).
 
     The read retries the Windows sharing violation a concurrent
     ``_write_denied_state`` replace causes (``loosening_provenance.read_regular_with_retry``), so a
@@ -146,7 +152,7 @@ def _denied_state(data: dict) -> dict:
     """Normalize the denied_commands.json object with defaults filled.
 
     Defensive against a hand-edited file (mirrors ``HooksConfig.from_dict``):
-    ``disabled_ids`` is filtered to non-empty strings so a malformed entry (e.g.
+    ``enabled_ids`` and ``disabled_ids`` are filtered to non-empty strings so a malformed entry (e.g.
     ``[{}]``) can't later raise ``TypeError: unhashable type: 'dict'`` when the
     snapshot builds ``set(...)``, and ``disable_all`` goes through
     ``_coerce_bool`` so a hand-typed ``"false"`` (truthy under plain ``bool()``)
@@ -160,8 +166,12 @@ def _denied_state(data: dict) -> dict:
     disabled_ids = denied.get("disabled_ids", [])
     if not isinstance(disabled_ids, list):
         disabled_ids = []
+    enabled_ids = denied.get("enabled_ids", [])
+    if not isinstance(enabled_ids, list):
+        enabled_ids = []
     user_added = denied.get("user_added", [])
     return {
+        "enabled_ids": [i for i in enabled_ids if isinstance(i, str) and i],
         "disable_all": _coerce_bool(denied.get("disable_all", False), default=False),
         "disabled_ids": [i for i in disabled_ids if isinstance(i, str) and i],
         "user_added": list(user_added) if isinstance(user_added, list) else [],
@@ -204,56 +214,79 @@ async def _pinned_ids_for_snapshot_async() -> set:
     return await _run_off_loop(pinned_builtin_command_ids_for_snapshot)
 
 
-def profile_only_rule_ids(rules, state) -> set[str]:
-    """Ids of built-in rules the owner turned off that stay on only through a profile pin.
+def owner_turned_on(state: dict) -> frozenset[str]:
+    """The built-in rule ids the owner turned on in *state* (``_denied_state``'s result)."""
+    from kiro_crew.security import owner_enabled_rule_ids
 
-    *rules* are snapshot rows and *state* is ``_denied_state``'s result. The
-    snapshot locks a rule any governance profile pins (``lock_reason`` is
-    ``policy``), while the gate keeps a ceiling pin on for every session and a
-    profile pin only for sessions bound to that profile. A rule turned off
-    (``disable_all`` or its id in ``disabled_ids``), locked by policy and not a
-    ceiling pin is therefore not enforced everywhere, and is in this set.
+    return owner_enabled_rule_ids(state["enabled_ids"], state["disabled_ids"], state["disable_all"])
+
+
+def visible_rule_ids(pinned: "set[str] | frozenset[str]", on: frozenset[str]) -> set[str]:
+    """The ids to pass ``builtin_denied_rules`` so it lists every row the owner can act on.
+
+    A pin-only compatibility row is listed while a governance pin names it, and
+    also while the owner has it turned on (*on*, :func:`owner_turned_on`). The
+    resolver enforces that opt-in in every session, so the row must stay listed,
+    with a switch the owner can turn off, after the profile pin that first showed
+    it is removed.
     """
-    from kiro_crew.security import pinned_builtin_command_ids
+    from kiro_crew.security.denied_rules import PIN_ONLY_DENIED_RULES
 
-    ceiling = pinned_builtin_command_ids()
-    disabled = set(state["disabled_ids"])
+    return set(pinned) | {r.id for r in PIN_ONLY_DENIED_RULES if r.id in on}
+
+
+def profile_only_rule_ids(rules, state) -> set[str]:
+    """Ids of built-in rules the owner did not turn on that stay on only through a profile pin.
+
+    *rules* are snapshot rows and *state* is ``_denied_state``'s result. The gate
+    keeps a ceiling pin on for every session and a profile pin only for sessions
+    bound to that profile, so the snapshot marks a rule pinned only by a profile
+    with ``lock_reason`` ``profile``. Such a rule the owner did not turn on
+    (:func:`owner_turned_on`) is not enforced everywhere, and is in this set.
+    """
+    on = owner_turned_on(state)
     return {
-        rid
-        for r in rules
-        if r.get("lock_reason") == "policy"
-        and (rid := r.get("id")) not in ceiling
-        and (state["disable_all"] or rid in disabled)
+        rid for r in rules if r.get("lock_reason") == "profile" and (rid := r.get("id")) not in on
     }
 
 
 def build_denied_commands_snapshot() -> dict:
     """Compute the full snapshot returned by every endpoint.
 
-    ``enabled = pinned OR floor-enforced OR (not disable_all AND id not in
-    disabled_ids)``; ``governance_locked = len(pinned_builtin_command_ids()) > 0``;
+    ``enabled = floor-enforced OR pinned for every session OR (not disable_all
+    AND id in enabled_ids AND id not in disabled_ids)``, so a rule ships off;
+    ``governance_locked`` is true while any ceiling or profile pin exists;
     ``effective_count = #enabled builtins + #enabled user_added``.
 
     Each builtin carries an additive ``lock_reason`` discriminator so the UI can
     say WHY a rule is locked: ``"floor"`` (enforced by an always-on floor,
-    never opt-out-able), ``"policy"`` (governance-pinned), or ``None``
-    (freely toggleable). ``pinned`` keeps its existing governance-only meaning
-    for current consumers.
+    never opt-out-able), ``"policy"`` (pinned for every session: the ceiling,
+    or every pin-only row while a profile cannot load), ``"profile"`` (pinned
+    only by a governance profile, so enforced only for sessions bound to it: the
+    row shows the owner's own choice and the owner can turn it on, but not off),
+    or ``None`` (freely toggleable). ``pinned`` stays true for any governance
+    pin, ceiling or profile.
     """
     from kiro_crew.security import (
         builtin_denied_rules,
         floor_enforced_builtin_command_ids,
+        pinned_builtin_command_ids,
         pinned_builtin_command_ids_for_snapshot,
+        unloadable_profile_pin_ids,
     )
 
     state = _denied_state(_read_denied_data())
     disable_all = state["disable_all"]
-    disabled_ids = set(state["disabled_ids"])
+    on = owner_turned_on(state)
     # Snapshot is surface-agnostic → union pins across ALL profiles so a
-    # profile-pinned rule renders locked (never a no-op opt-out). The ENFORCEMENT
-    # gate uses the ctx-scoped pinned_builtin_command_ids + bound-profile plane,
-    # so this display-only union does not widen enforcement.
+    # profile-pinned rule is marked and its disable is refused (never a no-op
+    # opt-out). The ENFORCEMENT gate uses the ctx-scoped pinned_builtin_command_ids
+    # + bound-profile plane, so this display-only union does not widen enforcement.
     pinned = pinned_builtin_command_ids_for_snapshot()
+    # The pins the gate adds for EVERY session (resolve_effective_denied_regexes):
+    # the ceiling, plus every pin-only row while a profile cannot load. Only these
+    # render forced on; a pin from a profile alone holds just for bound sessions.
+    everywhere = (pinned_builtin_command_ids() | unloadable_profile_pin_ids()) & pinned
     floor_ids = floor_enforced_builtin_command_ids()
 
     builtins: list[dict] = []
@@ -262,7 +295,9 @@ def build_denied_commands_snapshot() -> dict:
     # carry source="edition" so a consumer can tell them apart, and they are
     # never pinned or floor-enforced: a governance pin resolves a pattern to a
     # rule id against the static catalog only, so a pin cannot name one.
-    catalog: list[tuple[dict, bool]] = [(r, False) for r in builtin_denied_rules(pinned)]
+    catalog: list[tuple[dict, bool]] = [
+        (r, False) for r in builtin_denied_rules(visible_rule_ids(pinned, on))
+    ]
     catalog += [
         (
             {
@@ -279,17 +314,20 @@ def build_denied_commands_snapshot() -> dict:
         rid = rule["id"]
         is_pinned = (not from_edition) and rid in pinned
         is_floor = (not from_edition) and rid in floor_ids
-        # Floor-enforced rules render forced-on even when the id somehow sits in
-        # disabled_ids (state persisted before the toggle rejected it): the floor
-        # consults no opt-out state, so honesty requires enabled=true.
-        enabled = is_pinned or is_floor or (not disable_all and rid not in disabled_ids)
+        # Floor-enforced rules render forced-on whatever the file says (an id in
+        # disabled_ids persisted before the toggle rejected it, or no enabled_ids):
+        # the floor consults no keystone state, so honesty requires enabled=true.
+        is_everywhere = is_pinned and rid in everywhere
+        enabled = is_everywhere or is_floor or rid in on
         # "floor" wins over "policy": the floor holds even if every governance
         # pin were removed, so it is the stronger (and always-true) reason.
         lock_reason: str | None
         if is_floor:
             lock_reason = "floor"
-        elif is_pinned:
+        elif is_everywhere:
             lock_reason = "policy"
+        elif is_pinned:
+            lock_reason = "profile"
         else:
             lock_reason = None
         builtins.append(
@@ -367,7 +405,10 @@ async def _write_denied_state(mutate, *, resolving_pending: bool = False) -> dic
     """Read-modify-write the keystone ``denied_commands.json`` atomically.
 
     ``mutate(denied: dict) -> None`` edits the opt-out object (the file root) in
-    place. Runs under the shared config lock. Returns the updated object so the
+    place. Runs under the shared config lock and, from read to publish, the file's
+    cross-process sidecar lock (``denied_commands.json.lock``), so the gateway and
+    the ``kirocrew security ssh-ports`` CLI never lose each other's update. Returns
+    the updated object so the
     caller can hot-reload the live HookManager. *resolving_pending* is True only for the
     owner's Apply or Discard of a pending change; any other save of a pending file
     raises ``PendingEditBlocksSave`` before anything is written. The file is locked
@@ -384,6 +425,14 @@ async def _write_denied_state(mutate, *, resolving_pending: bool = False) -> dic
     path: Path = denied_commands_path()
 
     def _read_modify_write() -> dict:
+        from kiro_crew.config.loader_document import _config_write_lock, _lock_target
+
+        # The asyncio lock serializes one process only; the CLI writes this file from
+        # another, so the whole read-modify-publish holds the file's sidecar lock too.
+        with _config_write_lock(_lock_target(path)):
+            return _read_modify_write_locked()
+
+    def _read_modify_write_locked() -> dict:
         from kiro_crew.config import loosening_provenance
 
         if not resolving_pending:
@@ -529,7 +578,10 @@ async def api_denied_command_builtin_toggle(request: web.Request) -> web.Respons
     # toggleable there, or the UI offers a switch the API 404s.
     # Resolve profile pins off-loop once, for both visibility and the policy lock.
     pinned = await _pinned_ids_for_snapshot_async()
-    known_ids = {r["id"] for r in builtin_denied_rules(pinned)} | {
+    # A pin-only row the owner turned on stays listed after its pin goes, so it
+    # stays toggleable here too: the owner can turn off what they turned on.
+    on = await _run_off_loop(lambda: owner_turned_on(_denied_state(_read_denied_data())))
+    known_ids = {r["id"] for r in builtin_denied_rules(visible_rule_ids(pinned, on))} | {
         r.id for r in edition_denied_rules()
     }
     if rule_id not in known_ids:
@@ -537,9 +589,9 @@ async def api_denied_command_builtin_toggle(request: web.Request) -> web.Respons
         return web.json_response({"error": "unknown builtin rule"}, status=404)
 
     # Floor-enforced rules (always-on git-publish floor) are never opt-out-able:
-    # a disable must be rejected here, before any state write, or disabled_ids
-    # records an id nothing ever reads (silent no-op opt-out). Re-enabling stays
-    # a no-op success below. Pure set lookup — no FS, safe on the event loop.
+    # a disable must be rejected here, before any state write, or the write
+    # records a choice nothing ever reads (silent no-op opt-out). Enabling stays a
+    # harmless write below. Pure set lookup — no FS, safe on the event loop.
     if not enabled and rule_id in floor_enforced_builtin_command_ids():
         _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=floor_enforced")
         return web.json_response(
@@ -561,13 +613,20 @@ async def api_denied_command_builtin_toggle(request: web.Request) -> web.Respons
         )
 
     def _mutate(denied: dict) -> None:
-        current = denied.get("disabled_ids")
+        # A rule is on only while ``enabled_ids`` names it, so the toggle writes
+        # that list. Turning a rule on also drops it from ``disabled_ids``, where an
+        # older file's opt-out would otherwise keep it off.
+        current = denied.get("enabled_ids")
         current = list(current) if isinstance(current, list) else []
         if enabled:
+            if rule_id not in current:
+                current.append(rule_id)
+            opted_out = denied.get("disabled_ids")
+            if isinstance(opted_out, list) and rule_id in opted_out:
+                denied["disabled_ids"] = [rid for rid in opted_out if rid != rule_id]
+        else:
             current = [rid for rid in current if rid != rule_id]
-        elif rule_id not in current:
-            current.append(rule_id)
-        denied["disabled_ids"] = current
+        denied["enabled_ids"] = current
 
     err = await _apply_mutation(request, op, _mutate)
     if err is not None:
@@ -748,11 +807,15 @@ def denied_edit_problem(endorsed: dict, edited: dict) -> str | None:
 
     Applies the save routes' own rules to what the edit CHANGES against *endorsed*
     (the version in force), the way each route judges only the field it sets:
-    ``disable_all`` must be a boolean (the disable-all PATCH); a newly disabled
-    built-in may not be floor-enforced or governance-pinned (the builtin toggle's
-    409s); every new or changed custom rule needs a non-empty string ``id`` unique in
-    the file, a pattern the add accepts, a string note the add accepts and a boolean
-    ``enabled``. Notes are collapsed to one line in *edited* as the add stores them.
+    ``disable_all`` must be a boolean (the disable-all PATCH); ``enabled_ids`` and
+    ``disabled_ids`` must be lists of rule ids; a newly disabled built-in may not be
+    floor-enforced or governance-pinned (the builtin toggle's 409s). Dropping such a
+    rule from ``enabled_ids`` is not refused: a floor rule and a ceiling-pinned rule
+    stay on whatever the list says, but a rule pinned only by a governance profile
+    then holds only for sessions bound to that profile, where the toggle would
+    answer 409. That hand edit is reviewed like any other. Every new or changed
+    custom rule needs a non-empty string ``id`` unique in the file, a pattern the
+    add accepts, a string note the add accepts and a boolean ``enabled``. Notes are collapsed to one line in *edited* as the add stores them.
     Synchronous: the pin check walks the governance profile store.
     """
     from kiro_crew.security import (
@@ -767,6 +830,9 @@ def denied_edit_problem(endorsed: dict, edited: dict) -> str | None:
     ):
         if not isinstance(edited["disable_all"], bool):
             return "disable_all must be a boolean"
+    turned_on = edited.get("enabled_ids", [])
+    if not isinstance(turned_on, list) or not all(isinstance(i, str) for i in turned_on):
+        return "enabled_ids must be a list of rule ids"
     disabled = edited.get("disabled_ids", [])
     if not isinstance(disabled, list) or not all(isinstance(i, str) for i in disabled):
         return "disabled_ids must be a list of rule ids"

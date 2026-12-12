@@ -517,16 +517,32 @@ function mutateSlot(key: string, fn: (b: Bucket) => Bucket, unfocusedShows: stri
   syncUnloadGuard()
 }
 
+/** Whether a tab is a file whose buffer holds edits it never saved: the panel's own
+ *  close rule (`content !== savedContent` on a `file` tab). */
+const holdsUnsavedEdits = (t: PanelTab): boolean => t.kind === 'file' && t.content !== t.savedContent
+
+/** Whether chat `slot`'s side panel holds unsaved edits for the file at `path`. A
+ *  file link's "Pop out to window" reads it (with `subscribePanelTabs`) to stay
+ *  disabled while the panel's own row is: the window reads the file from disk,
+ *  not that buffer. */
+export function panelFileUnsaved(slot: string | null, path: string): boolean {
+  const tab = store[bucketKey(slot)]?.tabs.find(t => t.id === fileTabId(path))
+  return !!tab && holdsUnsavedEdits(tab)
+}
+
+/** Subscribe to every change of the panel tab store, for a reader outside it. */
+export const subscribePanelTabs = (onChange: () => void): (() => void) => subscribe(onChange)
+
 /** A file tab's unsaved buffer lives in memory only: `serializeBucket` strips it, so a
  *  reload or a closed browser tab restores a bare path and the edit is gone. While any
  *  slot holds one, ask before the document unloads, as `RemoteFilesPanel` and the file
- *  pop-out do. Dirty is the panel's own close rule (`content !== savedContent` on a
- *  `file` tab). Re-checked on every store change, so a clean store holds no listener. */
+ *  pop-out do. Dirty is `holdsUnsavedEdits`. Re-checked on every store change, so a
+ *  clean store holds no listener. */
 const warnUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
 let unloadArmed = false
 function syncUnloadGuard(): void {
   if (typeof window === 'undefined') return
-  const dirty = Object.values(store).some(b => b.tabs.some(t => t.kind === 'file' && t.content !== t.savedContent))
+  const dirty = Object.values(store).some(b => b.tabs.some(holdsUnsavedEdits))
   if (dirty === unloadArmed) return
   unloadArmed = dirty
   if (dirty) window.addEventListener('beforeunload', warnUnload)

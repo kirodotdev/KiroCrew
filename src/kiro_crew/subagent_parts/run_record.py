@@ -392,6 +392,12 @@ class SubagentInfo:
     # (``kiro_crew.parent_turns``).
     _inline_state: str = ""
     _inline_token: tuple[str, Any, int] | None = None
+    # A pending mark a pooled ``kirocrew-core`` relayed (``relayed_ids``): the
+    # parent's ACP session and the digest of the reply. Its turn's landing confirms
+    # it only when kiro-cli reported, in that session, a completed call with that
+    # reply (``kiro_crew.spawn_call_receipts``). None for a written mark, which a
+    # later relayed one in the same attempt does not replace.
+    _inline_relay: tuple[str, str] | None = None
     # The attempt holding the parent's turn permit, with its prompt in flight, when
     # the parent's own tool's spawn request arrived (``POST /api/spawn``), or None
     # when no such turn held it then, that attempt did not hold it when the spawn
@@ -474,6 +480,12 @@ class SubagentInfo:
     credits: float = 0.0
     # The run's summed dollar cost, from the same attempts; zero on a credit-billed harness.
     cost_usd: float = 0.0
+    # The run's summed token counts, from the same attempts; zero on a harness
+    # that reports none (kiro-cli).
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_creation_tokens: int = 0
     # Shared with terminal reporters so a reap need not wait for a cancelled
     # consumer's state-write drain before settling the active attempt.
     _credit_accounting: _RunCreditAccounting | None = field(default=None, repr=False, compare=False)

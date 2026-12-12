@@ -108,7 +108,12 @@ def schemas() -> list[dict[str, Any]]:
                 "properties": {
                     "text": {
                         "type": "string",
-                        "description": "Message text. Also used as fallback when blocks are provided.",
+                        # SEND_MESSAGE_SCHEMA refuses a longer text outright, so the
+                        # model is told the bound before it writes the message.
+                        "maxLength": MAX_MEDIUM_STRING,
+                        "description": "Message text. Also used as fallback when blocks are "
+                        f"provided. HARD LIMIT: {MAX_MEDIUM_STRING} characters; send a longer "
+                        "report with file_send.",
                     },
                     "title": {
                         "type": "string",
@@ -498,6 +503,7 @@ def schemas() -> list[dict[str, Any]]:
                     "path": {"type": "string", "description": "Absolute path to the file to send"},
                     "description": {
                         "type": "string",
+                        "maxLength": MAX_MEDIUM_STRING,
                         "description": (
                             "Preamble for the file. On the Slack leg it is the "
                             "file's initial_comment — a signature or a request to "
@@ -513,7 +519,8 @@ def schemas() -> list[dict[str, Any]]:
                             "delivered once without it, and the result ends "
                             "'(description not sent: ...)' naming the limit. Send "
                             "the note with send_message; calling file_send for the "
-                            "same file adds a second dashboard copy."
+                            "same file adds a second dashboard copy. "
+                            f"HARD LIMIT: {MAX_MEDIUM_STRING} characters."
                         ),
                     },
                     "channel": {

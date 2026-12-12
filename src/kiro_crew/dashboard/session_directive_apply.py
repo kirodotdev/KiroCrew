@@ -143,7 +143,7 @@ def refuse_user_origin_directive(session_key: str, kind: str) -> str:
 
 
 def person_only_directive_refuser(
-    session_key: str, refusals: list[str]
+    session_key: str, refusals: list[str], *, completed: set[str] | None = None
 ) -> Callable[[Any], Awaitable[None]]:
     """Return a ``stream_and_collect`` ``on_event`` that refuses person-only directives.
 
@@ -154,7 +154,9 @@ def person_only_directive_refuser(
     the way the dashboard's out-of-band claim names it
     (``directive_tool_from_call``), never from the result body, which a harness
     may reshape (KAS). Nothing is applied, so a forged title buys only a refusal
-    line. Every other directive is left unread.
+    line. Every other directive is left unread, except that each directive
+    tool the turn completes is added to *completed* when the caller passes one
+    (a cron turn reads ``nothing_to_do`` there to tell a quiet run).
     """
     from kiro_crew import session_directive
     from kiro_crew.agent_sdk.context import CONTEXT_EVENT_TOOL_RESULT
@@ -186,6 +188,8 @@ def person_only_directive_refuser(
         if event.tool_final:
             trusted_calls.discard(call_id)
             tool = call_tools.pop(call_id, "")
+            if tool and completed is not None:
+                completed.add(tool)
             if tool in USER_ORIGIN_DIRECTIVES:
                 refusals.append(refuse_user_origin_directive(session_key, tool))
 
@@ -248,6 +252,7 @@ async def apply_session_directive_outcome(
     producer_is_user_facing: bool = False,
     producer_is_self_wake: bool = False,
     producer_is_channel: bool = False,
+    producer_reply_optional: bool = False,
     producer_wake_loop_id: str = "",
     producer_turn_actor: str = "",
 ) -> DirectiveOutcome:
@@ -258,7 +263,9 @@ async def apply_session_directive_outcome(
     ``slot`` is ``None`` for a channel (TurnDriver) caller — see the module
     docstring. ``producer_wake_loop_id`` names the loop whose delivered wake
     this turn is (set with ``producer_is_self_wake`` by ``_fire_dashboard_nudge``);
-    the arming gate reads that row to tell a live wake from a stale one."""
+    the arming gate reads that row to tell a live wake from a stale one.
+    ``producer_reply_optional`` says nobody is owed this turn's reply, which only
+    the quiet end reads."""
     if kind in _DASHBOARD_ONLY_DIRECTIVES and (
         slot is None or not has_dashboard_surface(session_key)
     ):
@@ -436,6 +443,7 @@ async def apply_session_directive_outcome(
                 producer_is_user_facing=producer_is_user_facing,
                 producer_is_self_wake=producer_is_self_wake,
                 producer_is_channel=producer_is_channel,
+                producer_reply_optional=producer_reply_optional,
             )
         else:
             _audit(session_key, kind, "error")

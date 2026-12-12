@@ -1,8 +1,7 @@
 """The overview's ``building`` answer and the build's status file, through the route.
 
-The status file is written only by the build child tied to the gateway
-(:func:`kiro_crew.memory_graph_files.child_tied_to_gateway`): each test here
-says which mode it runs, since the plain child writes none.
+The status file is written by the build child
+(:mod:`kiro_crew.memory_graph_build_child`).
 """
 
 from __future__ import annotations
@@ -20,7 +19,6 @@ from test_memory_graph_layout_api import (
     _HeldBuild,
     _seed,
     _spawned,
-    _tied,
     _tier,
 )
 
@@ -39,7 +37,6 @@ def _building(state: dict) -> dict:
 
 @pytest.mark.asyncio
 async def test_the_building_overview_carries_what_the_build_status_says(env, monkeypatch):
-    _tied(monkeypatch, True)
     name = "member-alice"
     _seed(_tier(env, name), 30)
     _spawned(monkeypatch)
@@ -81,23 +78,7 @@ async def test_the_building_overview_carries_what_the_build_status_says(env, mon
 
 
 @pytest.mark.asyncio
-async def test_the_plain_child_s_build_answers_with_no_progress(env, monkeypatch):
-    # Untied: the plain child writes no status file, so the bar sweeps.
-    _tied(monkeypatch, False)
-    name = "member-alice"
-    _seed(_tier(env, name), 30)
-    _spawned(monkeypatch)
-
-    assert await _get(env, api.api_memory_graph_overview, name) == {"status": "building"}
-    graph = memory_graph_service.graph_for(_db(env, name))
-    assert graph._build is not None
-    assert not gp.progress_path(graph._build.out).exists()
-    assert await _get(env, api.api_memory_graph_overview, name) == {"status": "building"}
-
-
-@pytest.mark.asyncio
 async def test_the_build_status_goes_with_the_build_on_failure_and_on_stop(env, monkeypatch):
-    _tied(monkeypatch, True)
     name = "member-alice"
     _seed(_tier(env, name), 30)
     _spawned(monkeypatch)
@@ -114,7 +95,7 @@ async def test_the_build_status_goes_with_the_build_on_failure_and_on_stop(env, 
     )
 
     graph._build.proc.kill()
-    assert await _get(env, api.api_memory_graph_overview, name) == {"status": "building"}
+    assert await _get(env, api.api_memory_graph_overview, name) == {"status": "failed"}
     assert graph._build is None
     assert not failed.exists() and not stage.exists()
 
@@ -130,8 +111,31 @@ async def test_the_build_status_goes_with_the_build_on_failure_and_on_stop(env, 
 
 
 @pytest.mark.asyncio
+async def test_a_failed_first_build_answers_failed_until_the_next_one_starts(env, monkeypatch):
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    started = _spawned(monkeypatch)
+    assert await _get(env, api.api_memory_graph_overview, name) == {"status": "building"}
+    graph = memory_graph_service.graph_for(_db(env, name))
+    graph._build.proc.kill()
+
+    # No layout file and no build running: every route says the build failed,
+    # through the retry wait, instead of "building" for a build that is not there.
+    assert await _get(env, api.api_memory_graph_overview, name) == {"status": "failed"}
+    assert await _get(env, api.api_memory_graph_overview, name, poll="1") == {"status": "failed"}
+    body = await _get(env, api.api_memory_graph_nodes, name, bbox=EVERYWHERE)
+    assert body["status"] == "failed"
+    assert graph.refresh(_tier(env, name)) == memory_graph_service.STATUS_FAILED
+    assert len(started) == 1
+
+    # Retry (a forced read) starts the next build at once, inside the retry wait.
+    body = await _get(env, api.api_memory_graph_overview, name, reconcile="1")
+    assert body == {"status": "building"}
+    assert len(started) == 2 and graph._build is not None
+
+
+@pytest.mark.asyncio
 async def test_the_build_status_goes_when_the_build_is_adopted(env, monkeypatch):
-    _tied(monkeypatch, True)
     name = "member-alice"
     _seed(_tier(env, name), 30)
     built = await _built_copy(env, name, 1.0)
@@ -153,7 +157,6 @@ async def test_the_build_status_goes_when_the_build_is_adopted(env, monkeypatch)
 
 @pytest.mark.asyncio
 async def test_a_leftover_attempts_progress_is_never_read_as_the_current_builds(env, monkeypatch):
-    _tied(monkeypatch, True)
     name = "member-alice"
     _seed(_tier(env, name), 30)
     outs: list[Path] = []

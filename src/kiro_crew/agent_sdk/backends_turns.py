@@ -150,7 +150,9 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # ``later`` priority), and Crew's reject is the adapter's ``reject`` option, a
 # ``deny`` without ``interrupt`` that does not end the turn. So unlike codex a
 # denial drops nothing, and the steer is reported consumed when the turn ends
-# with ``end_turn``; a cancelled or failed turn queues it. claude runs one adapter per
+# with ``end_turn``; a failed turn queues it, and a cancelled turn queues every
+# steer except the ones a model cycle had already started on, which claude keeps
+# (``acp.steering_wire.ClaudeSteerRuns``). claude runs one adapter per
 # session, so ``AcpClient`` speaks the request for it, and only when the handshake
 # advertised it. A LIVE capture against claude-agent-acp 0.113.0, driven through
 # ``AcpClient``: ``test/fixtures/acp_frames/claude/steering-live.jsonl``. A steer sent
@@ -704,17 +706,20 @@ ACP_BACKENDS_RAW_SDK_TASKS = frozenset({ACP_BACKEND_CLAUDE})
 # (``acp.read_path_arg``, ``AcpEvent.read_path_arg``), the dashboard keeps the mark on
 # the call's tool row (``meta.read_path_arg``), and the row's thumbnail strip previews
 # the file when its name is an image's, as it previews kiro-cli's image-mode read.
-# claude is the member: claude-agent-acp 0.113.0 reports Claude Code's Read as kind
+# claude is a member: claude-agent-acp 0.113.0 reports Claude Code's Read as kind
 # ``read`` with ``rawInput`` ``{file_path, offset?, limit?}``
 # (``tool-calls/reporters/read.js`` ``ReadReporter.toolUse``), the kind on the first
 # ``tool_call`` and the arguments on the ``tool_call_update`` after it; its other
 # ``read``-kind frame, a memory recall (``tool-calls/renderer.js`` ``memoryRecall``),
 # carries no ``file_path`` and previews nothing. Both are standard ACP fields; the
-# shapes are pinned by ``test/fixtures/acp_frames/claude/read-image.jsonl``. kiro-cli
-# and KAS stay out: their read names its images in ``operations[].image_paths``,
-# which the strip reads on any row. So does every harness whose read tool's input no
-# capture shows.
-ACP_BACKENDS_READ_PATH_ARG = frozenset({ACP_BACKEND_CLAUDE})
+# shapes are pinned by ``test/fixtures/acp_frames/claude/read-image.jsonl``.
+# antigravity is a member: ``test/fixtures/acp_frames/antigravity/turn-live-tools.jsonl``
+# captures Antigravity's ``view_file`` ``tool_call`` as kind ``read`` with ``rawInput``
+# ``{file_path, start_line, end_line}``; read-kind calls without ``file_path`` carry
+# no mark and preview nothing. kiro-cli and KAS stay out: their read names its images
+# in ``operations[].image_paths``, which the strip reads on any row. So does every
+# harness whose read tool's input no capture shows.
+ACP_BACKENDS_READ_PATH_ARG = frozenset({ACP_BACKEND_CLAUDE, ACP_BACKEND_ANTIGRAVITY})
 
 # Backends whose launch asks the harness for a readable summary of the model's
 # thinking, so its ``agent_thought_chunk`` updates carry text the chat's thinking

@@ -30,6 +30,7 @@ import {
   historyReportsRunning,
   pushHistory,
   recordEndedTurn,
+  withoutKey,
 } from './runState'
 import { parkActiveTranscript, retainServerTotal, seedContextUsage, setPagingCursor, writeSlotPage } from './slotCache'
 import { hydrateQueuedBubbles } from './queue'
@@ -534,7 +535,7 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
         state.slotActivity[state.activeSlot] = { toolLog: state.toolLog, subagents: state.subagents, activityTab: state.activityTab, activityOpen: state.activityOpen }
       }
       // Always strip target from history: activeSlot ∉ slotHistory
-      state.slotHistory = state.slotHistory.filter(k => k !== target)
+      state.slotHistory = withoutKey(state.slotHistory, target)
       // A PROVISIONAL outgoing view is pushed too: the MRU records where the
       // user aimed, not what finished loading (pinned by the navigation-stack
       // suite), and an MRU jump dispatches a fresh switchSlot that loads the
@@ -984,7 +985,7 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
         // whole failed switch on the MRU: nothing, except the gone target
         // stays stripped -- restoring a deleted key onto the stack is the
         // regression #6260 shipped and this reducer exists to avoid.
-        state.slotHistory = state.slotHistory.filter(k => k !== origin.key)
+        state.slotHistory = withoutKey(state.slotHistory, origin.key)
         // Swap the origin's cached activity back in (pending loaded the target's).
         loadSlotActivity(state, origin.key)
         // The held-off side panel's reopen: `enterActiveSlot` moved it to the

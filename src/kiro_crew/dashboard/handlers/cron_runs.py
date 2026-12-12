@@ -181,6 +181,12 @@ async def api_cron_run(request: web.Request) -> web.Response:
     # not blocked.
     job = await state.crons.get_job_async(job_id)
     if not job:
+        # The lookup above refreshed the unreadable-store latch: an unreadable store loads
+        # as an empty list, so a missing job there is not a job that never existed.
+        try:
+            state.crons.raise_if_store_unreadable()
+        except CronStoreUnreadable as exc:
+            return _cron_unreadable_response(exc)
         return await _run_target_missing(state, job_id)
     # trigger_run is await-free, so although the lookup above awaits and two
     # concurrent requests can both reach it, only one passes its guard.
@@ -207,6 +213,16 @@ async def api_cron_cancel(request: web.Request) -> web.Response:
     jobs = state.crons.list_jobs(include_disabled=True)
     job = next((j for j in jobs if j.id == job_id), None)
     if not job:
+        # A job another process just added is not in the cache until the next timer
+        # refresh: read the store before answering that it is missing. The same read
+        # refreshes the unreadable-store latch, which an empty list cannot tell apart.
+        jobs = await state.crons.list_jobs_async(include_disabled=True)
+        job = next((j for j in jobs if j.id == job_id), None)
+    if not job:
+        try:
+            state.crons.raise_if_store_unreadable()
+        except CronStoreUnreadable as exc:
+            return _cron_unreadable_response(exc)
         return web.json_response({"error": "job not found"}, status=404)
     try:
         cancelled = await state.crons.cancel(job_id)
@@ -335,11 +351,12 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
                             apply_cron_turn_timeout(slot, _meta)
                             apply_cron_source_links_off(slot, _meta)
         else:
-            # No session log — fall back to notification body.
-            notif = next(
-                (n for n in state._notification_log if n.get("job_id") == job_id),
-                None,
-            )
+            # No session log — fall back to the job's bell notes. The log is held
+            # oldest first, so the last result is the newest note carrying one
+            # (``result_ts``), as ``job.last_result`` is for a live job, else the
+            # newest note naming the job.
+            notes = [n for n in reversed(state._notification_log) if n.get("job_id") == job_id]
+            notif = next((n for n in notes if n.get("result_ts")), notes[0] if notes else None)
             if not notif:
                 return web.json_response({"error": "job not found"}, status=404)
             slot = state.get_or_create_slot(name=slot_name, agent="", origin=SlotOrigin.CRON)

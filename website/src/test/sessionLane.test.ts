@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { SESSION_LANES, inferLane, type LaneSlotFields } from '../pages/chat/sessionLane'
+import { SESSION_LANES, hasLiveSessionWork, hasRunningWork, inferLane, showsSubagentWork, type LaneSlotFields } from '../pages/chat/sessionLane'
 import { readIndexCss } from './indexCssSource'
 
 /** The two properties the board depends on, asserted directly rather than
@@ -107,6 +107,25 @@ describe('inferLane working signals', () => {
 
   it('counts sub-agents running under an idle parent', () => {
     expect(inferLane({ subagents_running: true })).toBe('working')
+  })
+
+  it('counts a cron run\'s or a nested child the panel draws here', () => {
+    // The gateway's `subagents_running` stays the exact-key answer Resume all
+    // counts by; the routed field is what the row shows.
+    expect(inferLane({ subagents_running: false, subagents_running_routed: true })).toBe('working')
+    expect(hasRunningWork({ subagents_running_routed: true })).toBe(true)
+    // An older gateway sends no routed field: its exact-key answer still shows.
+    expect(showsSubagentWork({ subagents_running: true })).toBe(true)
+    expect(showsSubagentWork({ subagents_running: false, subagents_running_routed: false })).toBe(false)
+  })
+
+  it('keeps an interrupted row in Waiting while only routed children run', () => {
+    // Resume all offers that row (it counts by `subagents_running`), so the lane
+    // must not file it under Working, and nothing the server gates on reads it.
+    expect(inferLane({ interrupted: true, subagents_running_routed: true })).toBe('waiting')
+    expect(hasLiveSessionWork({ interrupted: true, subagents_running_routed: true })).toBe(false)
+    expect(hasRunningWork({ interrupted: true, subagents_running_routed: true })).toBe(false)
+    expect(inferLane({ interrupted: true, subagents_running: true, subagents_running_routed: true })).toBe('working')
   })
 
   it('counts a queued prompt behind a finished turn', () => {

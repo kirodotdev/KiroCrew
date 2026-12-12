@@ -65,7 +65,6 @@ describe('whole-message joins outside Settings', () => {
   })
 
   it.each([
-    ['components/SourceLinksSubmenu.tsx', "hide_all_source_links_stopped', { done: walkStopped.done, n: walkStopped.total })} ${i18nT("],
     ['pages/chat/BrowserLiveCardViews.tsx', "allow_explainer')} {i18nT("],
     ['pages/overview/TokenStackedAreaChart.tsx', "usageSeriesChart.aria_label')}. ${i18nT("],
     ['components/crew/CrewEditorNextDialog.tsx', "memory_binding_unavailable')} ${i18nT("],

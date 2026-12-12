@@ -11,21 +11,21 @@ What this route serves so far:
   owner's own, or the ones an app's grant opened. Another caller's conversation
   answers ``404 not_found`` before its events are read, as an id nobody was given
   does, so no cursor, ``latest_seq`` or ``410`` of it is ever answered.
-* An app credential needs ``conversations:read`` for a conversation stream
-  (``403 insufficient_scope`` without it, whatever other scope let it through the
-  route's row) and is refused the instance stream (``403 owner_only``): nothing is
-  written to a grant's own instance stream. Both are answered before anything is
-  read or counted.
+* An app credential needs ``conversations:read`` for a conversation stream, and
+  ``chats:list`` for its own grant's instance stream (``403 insufficient_scope``
+  without the one it needs, whatever other scope let it through the route's row).
+  Both are answered before anything is read or counted.
 * The conversation stream, with ``?conversation=conv_...``: the events
   ``turn.started``, ``message.created`` and ``turn.completed`` of the turns
   ``POST /v1/responses`` runs in the conversation (``crew_api_responses``), and the
   approval events of the tool prompts those turns wait on. An event holds ids and a
   result word, never a message's text: the texts are read from
   ``GET /v1/conversations/{conversation_id}/items``.
-* The instance stream, with no ``conversation``: the owner's own
-  (``crew_api_instance_events``), numbered from 1 on its own, with
-  ``conversation.created``, ``conversation.deleted`` and ``grant.revoked``. The
-  ``bot`` parameter is not read.
+* The instance stream, with no ``conversation`` (``crew_api_instance_events``),
+  numbered from 1 on its own for each reader. The owner's holds
+  ``conversation.created``, ``conversation.deleted``, ``grant.revoked`` and
+  ``chat.turn.completed``; a grant's holds ``chat.turn.completed`` for the chats its
+  chat list shows (``crew_api_chat_turn_events``). The ``bot`` parameter is not read.
 * ``since=c``: the events with ``seq > c``, at most ``limit`` of them (0 to
   :data:`LIMIT_MAX`, default :data:`LIMIT_DEFAULT`). Without ``since``: only events
   from now on. ``410 resync_required`` for a cursor past the newest event, for one
@@ -63,6 +63,7 @@ from kiro_crew.dashboard.crew_api_auth import (
     OWNER_ONLY_PUBLIC_ROUTES,
     app_credential_refusal_now,
 )
+from kiro_crew.dashboard.crew_api_chat_names import SCOPE as CHATS_SCOPE
 from kiro_crew.dashboard.crew_api_conversations import (
     CONVERSATIONS_KEY,
     Caller,
@@ -75,7 +76,7 @@ from kiro_crew.dashboard.crew_api_conversations import (
 )
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_event_records import EventLog, Resync
-from kiro_crew.dashboard.crew_api_instance_events import OWNER_STREAM
+from kiro_crew.dashboard.crew_api_instance_events import OWNER_STREAM, is_stream_key
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_reads import _Invalid, _whole_number
 from kiro_crew.dashboard.crew_api_response_records import is_conversation_id
@@ -140,9 +141,10 @@ def _conversation_stream(store: ConversationStore, conversation_id: str, caller:
     return _Stream(store.events, conversation_id, read, f"conversation={conversation_id}")
 
 
-def _instance_stream(store: ConversationStore) -> _Stream:
+def _instance_stream(store: ConversationStore, key: str) -> _Stream:
+    """The instance stream of *key*: the owner's, or a grant's own."""
     log = store.instance
-    return _Stream(log, OWNER_STREAM, log.events_after, "stream=instance")
+    return _Stream(log, key, log.events_after, "stream=instance")
 
 
 def _too_many(request: web.Request) -> web.Response:
@@ -199,19 +201,22 @@ def _release(counter: EventLog, who: str) -> None:
 async def _app_refusal(request: web.Request, conversation_id: str | None) -> web.Response | None:
     """Why an app credential may not read the stream it asks for, or ``None``.
 
-    The route's row lets a credential through that holds any one of its three
-    scopes. A conversation stream is the class ``conversations:read`` names, and a
-    grant's own instance stream is not served.
+    The route's row lets a credential through that holds any one of its scopes. A
+    conversation stream is the class ``conversations:read`` names, and the grant's
+    own instance stream the class ``chats:list`` names: the one event it holds is
+    about the chats that scope lists.
     """
     credential = request.get(CREDENTIAL_KEY)
     if credential is None:
         return None
-    if conversation_id is None:
+    needed = CONVERSATION_SCOPE if conversation_id is not None else CHATS_SCOPE
+    headers: dict[str, str] | None = None
+    if conversation_id is None and not is_stream_key(credential.grant_id):
+        # Not a grant local authorization made: it has no instance stream.
         refusal = Refusal("owner_only", APP_REFUSED, "owner_only")
-        headers: dict[str, str] | None = {"X-Auth-Required": "true"}
-    elif CONVERSATION_SCOPE not in credential.scopes:
-        refusal = Refusal("insufficient_scope", f"needs {CONVERSATION_SCOPE}", "insufficient_scope")
-        headers = None
+        headers = {"X-Auth-Required": "true"}
+    elif needed not in credential.scopes:
+        refusal = Refusal("insufficient_scope", f"needs {needed}", "insufficient_scope")
     else:
         return None
     caller = str(request.get("user") or "unknown")
@@ -286,7 +291,7 @@ async def _events(request: web.Request) -> web.StreamResponse:
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
     if conversation_id is None:
         try:
-            stream = await asyncio.to_thread(_instance_stream, store)
+            stream = await asyncio.to_thread(_instance_stream, store, caller.grant or OWNER_STREAM)
         except OSError as exc:
             logger.warning("Crew API event stream was not read: %s", type(exc).__name__)
             return unavailable(request)
@@ -339,7 +344,15 @@ async def _events(request: web.Request) -> web.StreamResponse:
 
 async def close_event_waits(app: web.Application) -> None:
     """An ``on_shutdown`` step: end every wait and every stream, so no request holds
-    the gateway open, and take away the instance stream's open marker."""
+    the gateway open, and take away the instance stream's open marker.
+
+    The queued chat-turn lines are waited for first (``drain_chat_turn_writes``). When
+    one is still pending at its bound, the markers stay: the next gateway answers the
+    instance streams' readers ``410 resync_required`` rather than let a finished turn
+    go unseen.
+    """
+    from kiro_crew.dashboard.crew_api_chat_turn_events import drain_chat_turn_writes
+
     store: ConversationStore = app[CONVERSATIONS_KEY]
     store.events.close()
     try:
@@ -348,7 +361,11 @@ async def close_event_waits(app: web.Application) -> None:
         # The records cannot be found: no stream of them was opened or written.
         logger.warning("Crew API instance stream was not closed: %s", type(exc).__name__)
         return
+    written = await drain_chat_turn_writes()
     instance.close()
+    if not written:
+        logger.warning("Crew API instance stream markers kept: a chat turn line is unwritten")
+        return
     await asyncio.to_thread(instance.closed_cleanly)
 
 

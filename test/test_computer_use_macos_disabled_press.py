@@ -132,7 +132,7 @@ class TestAPressOnAControlThatIsNowDisabledRefuses:
         _disable_now(fakes, handle)
         result = backend.click(_APP, rec, _LEFT)
         assert result.text == disabled_target.ERR_TARGET_DISABLED.format(
-            action="AXPress", index=rec.index, app=_APP.bundle_id
+            action="AXPress", target=f"element {rec.index}", app=_APP.bundle_id
         )
 
     @pytest.mark.parametrize(
@@ -380,7 +380,7 @@ class TestTheEnclosingControlRungStopsAtADisabledContainer:
         for a disabled control tells it to stop and enable the control first.
         """
         return result.text == disabled_target.ERR_TARGET_DISABLED.format(
-            action="AXPress", index=rec.index, app=_APP.bundle_id
+            action="AXPress", target=f"element {rec.index}", app=_APP.bundle_id
         )
 
     def test_a_disabled_container_is_not_pressed(self, fakes: _Fakes, disabled_target: ModuleType):

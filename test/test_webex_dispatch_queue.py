@@ -20,6 +20,7 @@ from webex_dispatch_helpers import (
 
 from kiro_crew.acp.types import EVENT_COMPLETE, AcpEvent
 from kiro_crew.messaging.queue_drain import reset_drains
+from kiro_crew.messaging.queue_receipt import ATTACHMENT_PLACEHOLDER
 from kiro_crew.webex import transport_dispatch as webex_dispatch
 from kiro_crew.webex.client import WebexInbound
 from kiro_crew.webex.transport_dispatch import _MAX_COLLAPSE
@@ -121,6 +122,28 @@ class TestMidTurnAttachments:
         await d.handle_message(_with_files(""))
 
         assert any(webex_dispatch._QUEUED_ATTACHMENT_LABEL in m for (_, m) in client.sent)
+
+    @pytest.mark.asyncio
+    async def test_an_uncaptioned_attachment_is_still_named_when_its_turn_starts(self) -> None:
+        """The flip lists the stored raw text, which is empty for a file-only message."""
+        sessions = FakeSessions(FakeProvider([]))
+        sessions._busy = True
+        client = FakeClient()
+        d = _dispatcher(sessions, FakeCtx(), client)
+        await d.handle_message(_with_files(""))
+        sessions._busy = False
+
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
+            return None
+
+        with mock.patch.object(type(d), "handle_message", _replay):
+            await d._drain_queue(d._session_key(_EMAIL))
+
+        flips = [m for (_mid, _room, m) in client.edits if "Now answering" in m]
+        assert len(flips) == 1, client.edits
+        assert flips[0].endswith(f"(1): “{ATTACHMENT_PLACEHOLDER}”"), flips
 
     @pytest.mark.asyncio
     async def test_the_drain_replays_the_queued_files_and_not_the_finished_turns(self) -> None:

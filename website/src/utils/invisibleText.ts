@@ -13,6 +13,7 @@
  */
 import type { ChatMessage } from '../types'
 import { extractSteeringAcks } from '../app-sdk/protocol/steering'
+import { gatewayStrip } from '../app-sdk/protocol/gatewayText'
 
 const FORMAT_CHARS_RE = /\p{Cf}/gu
 
@@ -23,9 +24,10 @@ export function isRetractedSteerRow(
   return m.role === 'user' && m.meta?.steer === true && m.meta?.steerState === 'retracted'
 }
 
-/** True when `text` renders as nothing: only Cf format chars and whitespace. */
+/** True when `text` renders as nothing: only Cf format chars and whitespace, by the
+ *  backend's whitespace rule, so both sides skip the same say-nothing reply. */
 export function isInvisibleOnly(text: string): boolean {
-  return text.replace(FORMAT_CHARS_RE, '').trim() === ''
+  return gatewayStrip(text.replace(FORMAT_CHARS_RE, '')) === ''
 }
 
 /**
@@ -52,7 +54,11 @@ export function isHiddenInvisibleAssistantRow(
   if (m.role !== 'assistant') return false
   const changes = m.meta?.file_changes
   if (drawn.fileChips !== false && Array.isArray(changes) && changes.length > 0) return false
-  const empty = (text: string) => isInvisibleOnly(drawn.steerChip === false ? extractSteeringAcks(text).cleaned : text)
-  if (m.variants?.some(v => !empty(v.content))) return false
-  return empty(m.content)
+  // A row is data an app may hand in as it read it, so a `content` that is not a string
+  // is something drawn, as the gateway's `hidden_invisible_assistant_row` reads it.
+  const empty = (text: unknown) =>
+    typeof text === 'string' && isInvisibleOnly(drawn.steerChip === false ? extractSteeringAcks(text).cleaned : text)
+  const variants: unknown = m.variants
+  if (Array.isArray(variants) && variants.some(v => v && typeof v === 'object' && !empty((v as { content?: unknown }).content || ''))) return false
+  return empty(m.content || '')
 }

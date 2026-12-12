@@ -54,6 +54,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from kiro_crew.dashboard import slot_queue_repository as sqr
 from kiro_crew.dashboard.chat_utils import (
     effective_session_key,
     slot_history_key,
@@ -62,10 +63,6 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.slot_buffers import (
     restore_deferred_note_hold,
     sanitize_restored_deferred_notes,
-)
-from kiro_crew.dashboard.slot_queue_repository import (
-    queue_persist_signature,
-    sanitize_restored_queue,
 )
 from kiro_crew.history import transcript_stem, transcript_stems
 from kiro_crew.memory_stores import named_store_or_empty
@@ -549,6 +546,14 @@ def _read_crew_mode_agent(r: _Read) -> None:
         r.slot.crew_mode_agent = value
 
 
+def _read_reply_language(r: _Read) -> None:
+    # The language the chat judged under Auto. Only a value the detector stores is
+    # taken: the line is agent-writable, and this value names the reply language.
+    from kiro_crew.reply_language import stored_code
+
+    r.slot.reply_language = stored_code(r.meta.get("reply_language"))
+
+
 def _read_app_agent_owner(r: _Read) -> None:
     from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
 
@@ -847,7 +852,7 @@ def _read_queued_prompts(r: _Read) -> None:
     # was running and never dispatched. Nothing drains an idle slot on boot, so
     # they wait for the user to send, edit or delete them.
     slot = r.slot
-    queue = sanitize_restored_queue(r.meta.get("queued_prompts"))
+    queue = sqr.sanitize_restored_queue(r.meta.get("queued_prompts"))
     if queue:
         slot._queue[:] = queue
         # ``Resume`` carries no ``name`` (it publishes under the slot's own key);
@@ -856,7 +861,7 @@ def _read_queued_prompts(r: _Read) -> None:
         logger.info("Restored %d queued prompt(s) for slot %s", len(queue), name)
     # Stamped whatever was restored, so the first flush re-persists only a queue
     # that actually changed.
-    slot._queue_persisted_sig = queue_persist_signature(slot.durable_queue_entries())
+    slot._queue_persisted_sig = sqr.queue_persist_signature(slot.durable_queue_entries())
 
 
 def _read_memory_mode(r: _Read) -> None:
@@ -886,29 +891,6 @@ def _read_forked_from(r: _Read) -> None:
     cp._restore_fork_lineage(r.slot, r.meta)
 
 
-def _refuse_foreign_link(history_key: str, link: str) -> None:
-    logger.warning(
-        "Leaving %s unbound: its persisted linked_session_key %r names another transcript",
-        history_key,
-        link,
-    )
-    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
-
-    try:
-        cp.sel().log_governance_decision(
-            session_key=history_key,
-            tool_name="chat:adopt_persisted_binding",
-            scope="chat.linked_session_key",
-            item=link,
-            outcome="denied",
-            rule="own_linked_session_key",
-            layer="hydration",
-            reason="the persisted binding names another transcript",
-        )
-    except Exception:
-        logger.debug("persisted-binding refusal audit failed", exc_info=True)
-
-
 # The line is agent-writable and the client draws a marker from these values, so a
 # value outside the bound reads back as none.
 def _read_fork_point(r: _Read) -> None:
@@ -923,13 +905,15 @@ def _read_linked_session_key(r: _Read) -> None:
     # Rebinds the slot to the session its conversation runs on; skipped, the
     # slot would answer from a dashboard-only session and the channel thread
     # would stop seeing its replies.
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
     slot, meta, purpose = r.slot, r.meta, r.purpose
     history_key = (
         purpose.history_key if isinstance(purpose, Recent) else slot_transcript_key(purpose.name)
     )
     link = own_linked_session_key(meta, history_key)
     if meta.get("linked_session_key") and not link:
-        _refuse_foreign_link(history_key, str(meta["linked_session_key"]))
+        cp._refuse_foreign_link(history_key, str(meta["linked_session_key"]))
     if link:
         slot.linked_session_key = link
     elif isinstance(purpose, Recent):
@@ -1159,6 +1143,14 @@ FIELDS: tuple[Field, ...] = (
         line=_truthy(lambda s: s.app_agent_owner),
         merge=_always(lambda s: s.app_agent_owner),
         read=_read_app_agent_owner,
+    ),
+    Field(
+        "reply_language",
+        _ALL,
+        attr="reply_language",
+        line=_truthy(lambda s: s.reply_language),
+        merge=_always(lambda s: s.reply_language),
+        read=_read_reply_language,
     ),
     Field(
         "project",
@@ -1678,6 +1670,7 @@ LINE_ORDER: tuple[str, ...] = (
     "context_withheld",
     "crew_mode_agent",
     "app_agent_owner",
+    "reply_language",
     "session_title_notice",
     "project",
     "project_picked",
@@ -1755,6 +1748,7 @@ MERGE_ORDER: tuple[str, ...] = (
     "context_withheld",
     "crew_mode_agent",
     "app_agent_owner",
+    "reply_language",
     "session_title_notice",
     "project",
     "project_picked",
@@ -1909,10 +1903,11 @@ class AppliedMeta:
 
         Call once the window is appended and ``_disk_window_len`` set. Drops the
         restored held notes whose delivered row *persisted* already holds (and
-        records their ids, so the next full save retires them row-lessly),
-        reconciles the local-turn marker against *persisted* -- every on-disk
-        row, not just the window -- and then re-bases the title refresh mark,
-        in that order. Returns whether a local-turn marker was present.
+        records their ids, so the next full save retires them row-lessly), puts
+        each restored put-back entry back under its row in the window, reconciles
+        the local-turn marker against *persisted* -- every on-disk row, not just the
+        window -- and then re-bases the title refresh mark, in that order. Returns
+        whether a local-turn marker was present.
         """
         slot = self.slot
         if self.restored_notes and persisted is not None:
@@ -1927,6 +1922,7 @@ class AppliedMeta:
             restore_deferred_note_hold(
                 slot, slot._deferred_notes, persisted, transcript_key, state=self.state
             )
+        sqr.relink_restored_put_backs(slot)
         from kiro_crew.dashboard import chat_persistence as cp  # circular import
 
         if self.purpose.purpose != RESTORE:

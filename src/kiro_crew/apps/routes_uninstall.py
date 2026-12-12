@@ -39,6 +39,8 @@ from kiro_crew.apps.manager import (
 from kiro_crew.apps.registry import is_registry_source, registry_name_from_source
 from kiro_crew.apps.routes_lifecycle import (
     _deregister_app_off_loop,
+    _get_app_or_refuse,
+    _record_damaged_refusal,
     _refuse_while_startup_hook_runs,
     _stop_backend_and_observe,
     _unregister_notification_channels,
@@ -129,7 +131,7 @@ async def handle_uninstall_preview(request: web.Request) -> web.Response:
     # as a ghost installation. Take the per-app lifecycle lock around it, the
     # same lock the uninstall sequence holds.
     async with app_lifecycle_lock(name):
-        info = await asyncio.to_thread(get_app, name)
+        info = await _get_app_or_refuse(name)
     if not info:
         return web.json_response({"error": f"app {name!r} not installed"}, status=404)
 
@@ -185,7 +187,7 @@ async def handle_uninstall_app(request: web.Request) -> web.Response:
         return denied
     name = request.match_info["name"]
     # Off-loop: the row reads the app's provenance (``agent_tools_grant_row``).
-    info = await asyncio.to_thread(get_app, name)
+    info = await _get_app_or_refuse(name)
     if not info:
         # No installed record, but a Bot chat may still run the app's tools.
         from kiro_crew.bot_chat_ending_fence import stop_tracked_bot_chats
@@ -300,6 +302,10 @@ async def _run_uninstall(
     pointer_flush_failed = False
     _uninstall_bot_chat_stop_failed: list[str] = []
     async with app_lifecycle_lock(name):
+        # Capture before teardown: the revoke may remove this lookup, or fail to write.
+        from kiro_crew.apps.crew_api_grant import installed_grant_id
+
+        crew_grant_id = await asyncio.to_thread(installed_grant_id, name)
         if retired_builtin:
             from kiro_crew.apps.manager import migrated_builtin_cleanup_applies
 
@@ -870,6 +876,24 @@ async def _run_uninstall(
         return web.json_response(result.to_dict(), status=400)
     invalidate_app_secret_cache(name)
     _unregister_notification_channels(request, name)
+    # The App is gone even if its grant's revoke could not be written. Stop the
+    # captured grant directly, without asking the stale record whether it ended.
+    from kiro_crew.dashboard.crew_api_response_cancel import (
+        stop_turns_of_ended_grants,
+        stop_turns_of_grant,
+    )
+
+    if crew_grant_id is not None:
+        try:
+            await stop_turns_of_grant(request, crew_grant_id)
+        except Exception as exc:  # noqa: BLE001 - the App is gone; its token is refused
+            logger.warning("could not stop %s's Crew API turns (%s)", name, type(exc).__name__)
+    # The captured id is only the latest live grant; an earlier install's grant
+    # whose revoke failed cannot run a turn either, so the sweep stops it.
+    try:
+        await stop_turns_of_ended_grants(request)
+    except Exception as exc:  # noqa: BLE001 - the App is gone; its token is refused
+        logger.warning("could not stop ended Crew API turns (%s)", type(exc).__name__)
     # Same reason as the line above, for the hook registries: uninstall is the
     # terminal path, so an entry left behind is a closure over a store this
     # handler is about to delete. A surviving slot-close hook makes the app's
@@ -1027,6 +1051,7 @@ async def handle_migrate_cleanup(request: web.Request) -> web.Response:
     """DELETE /api/apps/{name}/migrate-cleanup — uninstall a retired builtin, keeping data."""
     from kiro_crew.apps.manager import (
         AppResult,
+        InstalledRecordShapeError,
         _check_path_safety,
         _read_installed,
         migrated_builtin_cleanup_applies,
@@ -1058,7 +1083,10 @@ async def handle_migrate_cleanup(request: web.Request) -> web.Response:
         ok=False, name=name, error="not a migrated builtin", error_code="not_orphaned"
     )
     if _check_path_safety(name):
-        meta = await asyncio.to_thread(_read_installed, name)
+        try:
+            meta = await asyncio.to_thread(_read_installed, name)
+        except InstalledRecordShapeError as exc:
+            raise _record_damaged_refusal(name, exc) from None
         if meta is None:
             # No installed record, but a Bot chat may still run the app's tools.
             from kiro_crew.bot_chat_ending_fence import stop_tracked_bot_chats

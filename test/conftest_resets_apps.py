@@ -7,6 +7,7 @@ never collected.
 
 from __future__ import annotations
 
+import os
 import sys
 
 from conftest_guards import per_test_guard
@@ -51,3 +52,48 @@ def _forget_hook_load_backoff():
     backoff = sys.modules.get("kiro_crew.apps.hook_load_backoff")
     if backoff is not None:
         backoff.forget_all()
+
+
+@per_test_guard
+def _forget_host_exec_grant_cards():
+    """Give every test no open host-exec grant card and no owner's no remembered.
+
+    ``host_exec_grant_card`` keeps each app's one open card task in ``_pending`` and the
+    apps whose owner said no in ``_declined`` for the gateway's life; left set, the next
+    test on the worker would find its card already open, or no card raised at all.
+    Cleared before and after, an unfinished task cancelled, so a test that never
+    imported the module pays one dict lookup.
+    """
+    card = sys.modules.get("kiro_crew.apps.host_exec_grant_card")
+    if card is not None:
+        card.reset()
+    yield
+    card = sys.modules.get("kiro_crew.apps.host_exec_grant_card")
+    if card is not None:
+        card.reset()
+
+
+@per_test_guard
+def _forget_parsed_app_declarations(_floor_monkeypatch):
+    """Give every test an app declaration engine with no manifest of its own on record.
+
+    ``credential_masks._cache`` keeps each ``credentialMasks`` and ``agentReadOnlyDirs``
+    declaration it parsed, keyed on the manifest's path and kept while the file's
+    ``(dev, ino, size, mtime_ns)`` matches. Tests reuse temporary paths, so a later
+    test's manifest of the same size written in the same clock tick would answer with
+    an earlier test's entries, and the write gate and the backend SDK's write-tier read
+    would fence the wrong rows. So each test gets a fresh dict, and the worker's is put
+    back after it. A test that never imported the module pays one dict lookup.
+
+    The fresh dict keeps the shipped built-ins' entries: the ``security`` import parses
+    those manifests once and a gateway keeps them for its life. An empty dict would make
+    each test's first path check parse them again, through any ``Path.read_text`` the
+    test patched. A kept entry still answers only while its file's identity matches.
+    """
+    masks = sys.modules.get("kiro_crew.apps.credential_masks")
+    if masks is None:
+        return
+    shipped = os.path.join(str(masks._builtins_root()), "")
+    with masks._lock:
+        kept = {key: hit for key, hit in masks._cache.items() if key[1].startswith(shipped)}
+    _floor_monkeypatch.setattr(masks, "_cache", kept)

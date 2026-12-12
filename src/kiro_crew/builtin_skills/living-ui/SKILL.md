@@ -12,8 +12,7 @@ and how to check the result.
 
 They never pick a colour, a font or a shape. The theme, the user's request or the
 author decides the look. Where a rule needs a colour, it names a theme variable:
-`var(--accent)` for the one lit element, `var(--muted)` or a lower opacity for
-everything else.
+`var(--accent)` for the part in focus, `var(--muted)` for quieter parts.
 
 Load the [`widgets`](../widgets/SKILL.md) skill as well. It owns the widget
 format, the theme variables, the frame's CSP and the animation table these rules
@@ -57,18 +56,18 @@ The readout reports where the parts are now (the eased value), not where they ar
 heading. When it shows a phase word and a number, both come from the same
 instant.
 
-## F. Focus is one thing
+## F. Focus follows the story
 
-Exactly one element is lit, in `var(--accent)`. Every other element steps down
-one tone: a lower opacity, or `var(--muted)`. Hover, the keyboard and the idle
-tour all choose the lit element. Nothing lights a second element.
+Light the part the figure is about right now in `var(--accent)`; the rest
+steps down a tone and stays readable. Hover, the keyboard and the idle tour
+move the focus.
 
-## W. Words stay out of the drawing
+## W. Words sit still
 
-- Title, hint and live readout each sit in a fixed corner of the card. They never
-  ride on a moving part.
+- Title, hint and live readout sit in fixed spots on the card, never on a
+  moving part.
+- A still part may carry its name beside it, never on a line.
 - Legend and caption sit below the card.
-- The drawing carries no labels, apart from at most one small label on a part.
 
 ## L. Life without nagging
 
@@ -135,10 +134,11 @@ file.
      once;
    - a slowed run: with `?slow=0.05`, start a change, then take three or four
      shots a second or more apart.
-3. **Read every PNG** before you ship. In each one, check for one lit element,
-   no words in the drawing, a readout that matches the parts, and nothing
-   clipped at 390 px. Light and dark must both read, and the reduced-motion
-   still must be complete on its own. Fix what fails, then shoot again.
+3. **Read every PNG** before you ship. In each one, check that the focus reads
+   first, no label sits on a line or a moving part, the readout matches the
+   parts, and nothing is clipped at 390 px. Light and dark must both read, and
+   the reduced-motion still must be complete on its own. Fix what fails, then
+   shoot again.
 
 `examples/build-queue.html` beside this file passes this check; start from it.
 The preview has no Tailwind runtime, so Tailwind classes show unstyled there.

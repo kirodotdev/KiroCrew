@@ -49,6 +49,7 @@ SETTINGS_CONTRACT_KEYS = (
     "browser.live.quality",
     "browser.live.max_fps",
     "browser.live.mask_passwords",
+    "browser.local_network_access",
     "browser.credentials.enabled",
     "browser.credentials.domains",
     "dashboard.browser_local_origins",
@@ -218,6 +219,7 @@ class TestRoundTrip:
             "choice": "kiro_chromium",
             "isolation": "shared",
             "report_changes": False,
+            "local_network_access": True,
             "live": {"enabled": True, "quality": "medium", "max_fps": 30, "mask_passwords": True},
             # Unset: ``None`` and ``[]`` both mean "follow the edition's default".
             "credentials": {"enabled": None, "domains": []},
@@ -316,6 +318,7 @@ class TestPatchRoute:
             ("browser.live.quality", "low"),
             ("browser.live.max_fps", 30),
             ("browser.live.mask_passwords", False),
+            ("browser.local_network_access", False),
             ("browser.credentials.enabled", True),
             ("browser.credentials.domains", ["example.com", "intranet.example.org"]),
             ("dashboard.browser_local_origins", ["localhost:5173", "127.0.0.1:3000"]),

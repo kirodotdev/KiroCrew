@@ -50,8 +50,8 @@ from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE, is_after
 from kiro_crew.messaging.outbound_files import (
     OutboundFile,
     Rejection,
-    hide_local_refs,
 )
+from kiro_crew.messaging.part_local_refs import hide_part_local_refs
 from kiro_crew.messaging.renderer import (
     THINKING,
     OutputEvent,
@@ -874,17 +874,17 @@ class SlackRenderer(
     async def _shown(self, raw: str) -> str:
         """Model text as a reader may see it outside the sealed reply.
 
-        Options markup, inline thinking, control tags and local image paths
-        removed, then redacted -- in that order, because removing a path rejoins
-        the text around it and the join can spell a credential neither half
-        did. Used for a step's narration and for the reply a dying turn was
-        holding; the sealed reply in ``on_done`` takes the same steps there.
+        Options markup, inline thinking, control tags and local image references
+        (``hide_part_local_refs``) removed, then redacted -- in that order, because
+        removing a path rejoins the text around it and the join can spell a
+        credential neither half did. Used for a step's narration and for the reply
+        a dying turn was holding; the sealed reply in ``on_done`` takes the same steps there.
         """
         text, _ = extract_options(raw)
         text, _ = strip_thinking_tags(text, strip_whitespace=False)
         text = strip_control_comments(text)
         # Off-loop: pure CPU over model-authored text on the gateway's one loop.
-        text = await asyncio.to_thread(hide_local_refs, text)
+        text = await asyncio.to_thread(hide_part_local_refs, text)
         return _display_safe(text)
 
     # -- outbound local-image uploads ---------------------------------------

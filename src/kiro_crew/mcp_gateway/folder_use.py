@@ -228,7 +228,11 @@ def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
     import json
 
     from kiro_crew.agent_spec_format import without_volatile_mcp_entry_env
-    from kiro_crew.mcp_gateway.rewriter_launch import _resolve_target_command, _spec_args
+    from kiro_crew.mcp_gateway.rewriter_launch import (
+        _managed_invocation,
+        _resolve_target_command,
+        _spec_args,
+    )
 
     def sha(value: Any) -> str:
         text = json.dumps(value, sort_keys=True, default=str)
@@ -246,8 +250,17 @@ def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
     # nonce is not a grant. The key, every other env value, the command, the
     # args and ``disabled`` still count.
     stable = without_volatile_mcp_entry_env(entry)
-    command, env = stable.get("command"), stable.get("env")
-    if isinstance(command, str) and command:
+    command, args, env = stable.get("command"), _spec_args(stable), stable.get("env")
+    managed = _managed_invocation(name) if name in KIROCREW_BIN_MCP_SERVERS else None
+    if isinstance(managed, dict) and managed.get("command"):
+        # A reserved name launches the managed invocation, never the declared one
+        # (``rewriter_launch._repair_control_plane_entry``), so a hand-written
+        # ``command`` for ``kirocrew-core`` is not a new launch for the daemon.
+        # Its env counts only as far as the rewriter's ownership rule
+        # (``_owned_control_plane_env``) lets it reach the launch.
+        command, args = str(managed["command"]), _spec_args(managed)
+        env = _owned_env_quietly(env)
+    elif isinstance(command, str) and command:
         # The command as the rewriter resolves it, which is what the daemon runs
         # and what the launch approval records (``rewriter_spec``): a bare name
         # and the absolute path it resolves to are one launch, so a tool that
@@ -256,8 +269,33 @@ def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
         pairs = env if isinstance(env, dict) else {}
         command = _resolve_target_command(command, pairs, None) or command
     # No args and an empty list launch the same argv, as do no env and an empty one.
-    launch = [name, command, _spec_args(stable), env or {}, stable.get("disabled")]
+    launch = [name, command, args, env or {}, stable.get("disabled")]
     return f"{name}:{sha(launch)}:{sha(source)}"
+
+
+def _owned_env_quietly(env: Any) -> dict[str, str]:
+    """What ``rewriter_launch._owned_control_plane_env`` keeps of *env*, without its warnings.
+
+    The digest runs on every declarations read, so the rewriter's per-drop
+    warnings would repeat on each poll. A key this keeps that the rewriter
+    drops costs a needless restart; the reverse would miss a real one, which
+    ``test_the_reserved_digest_env_is_the_one_the_rewriter_launches`` pins.
+    """
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.env import _SPEC_ENV_DENIED_PREFIXES, _SPEC_ENV_RESERVED_PREFIXES
+
+    if not isinstance(env, dict):
+        return {}
+    prefixes = (*_SPEC_ENV_DENIED_PREFIXES, *_SPEC_ENV_RESERVED_PREFIXES)
+    keys = agent_mod._HOME_DERIVING_ENV_KEYS | agent_mod._LAUNCHER_EXEC_ENV_KEYS
+    return {
+        k: v
+        for k, v in env.items()
+        if isinstance(k, str)
+        and isinstance(v, str)
+        and not k.upper().startswith(prefixes)
+        and k.upper() not in keys
+    }
 
 
 #: ``ERROR_SHARING_VIOLATION`` and ``ERROR_LOCK_VIOLATION``: Windows refuses an open

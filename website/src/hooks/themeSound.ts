@@ -4,6 +4,9 @@
  *  trigger to the active theme's `audio/manifest.json` entry — gated on consent,
  *  mute, and reduced-motion INSIDE the layer, so callers need no theme state.
  *  Decoupled by a window CustomEvent so neither side imports the other. */
+
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 export const MC_THEME_SOUND_EVENT = 'mc-theme-sound' as const
 
 export interface ThemeSoundDetail {
@@ -30,6 +33,13 @@ export function emitThemeSound(trigger: string): void {
  *  they agree on who plays a notification. */
 let activeThemeTriggers: ReadonlySet<string> | null = null
 let activeThemeOwner: symbol | null = null
+
+/** Test seam: no theme sound published, as at load. */
+function __resetThemeSoundTriggersForTests(): void {
+  activeThemeTriggers = null
+  activeThemeOwner = null
+}
+registerModuleStateReset(__resetThemeSoundTriggersForTests)
 
 /** Publish the playable trigger names; returns a release that withdraws them
  *  only while this publication is still the current one. */

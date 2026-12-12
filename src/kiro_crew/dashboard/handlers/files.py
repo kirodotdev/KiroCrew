@@ -100,6 +100,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     drained_to_thread,
     effective_session_key,
     run_config_write,
+    slot_history_key,
 )
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     default_session_folder_choosable,
@@ -353,6 +354,10 @@ from kiro_crew.dashboard.handlers.prompts_paths import (  # noqa: F401 - owner: 
     _is_path_too_long_error,
 )
 from kiro_crew.dashboard.origin import is_direct_local_request  # noqa: F401
+from kiro_crew.dashboard.session_files import (  # noqa: F401 - owner: git_panel
+    _read_rows as _read_session_file_rows,
+)
+from kiro_crew.dashboard.session_files import rows_omit_files  # noqa: F401 - owner: git_panel
 from kiro_crew.dashboard.session_folders import (  # noqa: F401
     SESSION_FOLDER_ROOT_MAX_CHARS,
     validate_session_folder_root,
@@ -648,6 +653,11 @@ _MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB per file
 #: Largest file ``/api/file-download`` reads whole into memory. A larger one is
 #: streamed in bounded chunks. The route is owner-only and does not scan content.
 _DOWNLOAD_SCAN_MAX_BYTES = _MAX_UPLOAD_BYTES
+#: The byte count of a ``/api/file-download`` body, sent beside Content-Length.
+#: A proxy that re-frames the body, such as an HTTP/2 tunnel, drops
+#: Content-Length and keeps this header, and the dashboard reads it to choose
+#: between buffering the file in the page and the browser's own download.
+_FILE_SIZE_HEADER = "X-File-Size"
 #: How long one chunk read of an unscanned download may take before the
 #: response is dropped. A healthy disk answers a chunk in milliseconds; a hung
 #: network mount never does, and the read must not hold the response open.

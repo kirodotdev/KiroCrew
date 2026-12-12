@@ -18,7 +18,7 @@ import argparse
 from typing import TYPE_CHECKING
 
 from kiro_crew import cli_help
-from kiro_crew.cli_arg_types import non_negative_int, positive_int
+from kiro_crew.cli_arg_types import interval_secs, non_negative_int, positive_int
 from kiro_crew.cron_service.model import (
     _ALERT_AFTER_DEFAULT,
     _AUTO_PAUSE_MAX,
@@ -269,7 +269,9 @@ Examples:
         "for a --command job it is recorded but not used.",
     )
     cron_add_schedule = cron_add.add_mutually_exclusive_group()
-    cron_add_schedule.add_argument("--every", type=int, help="Interval in seconds")
+    cron_add_schedule.add_argument(
+        "--every", type=interval_secs, help="Interval in seconds, or with a unit: 90s, 30m, 1h, 1d"
+    )
     cron_add_schedule.add_argument(
         "--cron", dest="cron_expr", help='Cron expression (e.g. "0 9 * * MON-FRI")'
     )
@@ -452,7 +454,12 @@ Examples:
     cron_update.add_argument("job_id", help="Job ID to update")
     cron_update.add_argument("--name", help="New job name")
     cron_update.add_argument("--message", help="New message")
-    cron_update.add_argument("--every", type=int, dest="every_secs", help="New interval in seconds")
+    cron_update.add_argument(
+        "--every",
+        type=interval_secs,
+        dest="every_secs",
+        help="New interval in seconds, or with a unit: 90s, 30m, 1h, 1d",
+    )
     cron_update.add_argument(
         "--timeout-secs",
         type=int,
@@ -1046,6 +1053,7 @@ def register_memory_parser(sub: _Commands) -> None:
     mem_backup.add_argument(
         "--keep", type=positive_int, default=None, help="How many backups to keep per store"
     )
+    mem_backup.add_argument("--store", default=None, help="Back up only this store")
     mem_backups = mem_sub.add_parser("backups", help="List memory backups, newest first")
     mem_backups.add_argument("--store", default=None, help="Only this store")
     mem_restore = mem_sub.add_parser("restore", help="Restore a memory store from a backup")
@@ -1239,9 +1247,11 @@ def register_memory_parser(sub: _Commands) -> None:
         choices=[
             "lesson_tier_policy",
             "fact_origin_gate",
+            "pref_kind_routing",
             "member_lesson_dedup",
             "dream",
             "inject_lessons_per_turn",
+            "lesson_triggers",
             "lesson_topic_index",
         ],
         help="Only this stage, with its counts by day",

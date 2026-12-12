@@ -367,6 +367,12 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # spawns; the sessions and forks it creates later are born asking
     # (``approval_posture.trust_carries``). Any direct trust of this slot clears it.
     self._trust_card_scoped = False
+    # True only while ``_trust`` is the one the machine owner set from their own
+    # dashboard (mode picker or a card's Trust press). Every other writer of
+    # ``_trust`` (an app, a cron, a teammate, inheritance, a restart restore)
+    # leaves it False, and only it lets Trust stand in for the owner's click on
+    # an override card (``grant_answers.grant_answering``).
+    self._trust_owner_set = False
     # SafetyOverride scope key holding an EXPIRING, SEL-audited auto-approve
     # grant, for an unattended app worker with no human present to click
     # "trust this session". Empty on an ordinary session, and empty is what
@@ -866,6 +872,7 @@ def enqueue_or_run_prompt(
     *,
     extra_meta: dict[str, Any] | None = None,
     relay_meta: dict[str, Any] | None = None,
+    author: dict[str, Any] | None = None,
     gateway_prompt_kind: str = "",
     at_head: bool = False,
 ) -> bool:
@@ -887,6 +894,10 @@ def enqueue_or_run_prompt(
     immediately has no queue entry and no later drain to tell anything to. The
     containment keys win a collision, since the drain's own authorization
     decision must not be overwritable by a caller's extra fields.
+
+    *author* is the server-derived author of a relay row. It reaches the queued
+    entry for the drain and the direct user row, so busy state does not change
+    attribution.
 
     *gateway_prompt_kind* (a key of ``GATEWAY_PROMPT_INJECT_KINDS``: a
     workflow follow-up, a heartbeat prompt) marks *prompt* as the gateway's
@@ -913,6 +924,7 @@ def enqueue_or_run_prompt(
         GATEWAY_PROMPT_INJECT_KINDS,
         TEXT_INJECTED_META_KEY,
     )
+    from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
 
     # Checked before either arm, so an unknown kind fails the same way
     # whether the slot is idle or busy.
@@ -938,6 +950,8 @@ def enqueue_or_run_prompt(
         # before the containment update so an authorization key still wins.
         if relay_meta:
             _meta["relay"] = dict(relay_meta)
+        if author:
+            _meta[MESSAGE_AUTHOR_META_KEY] = dict(author)
         _meta.update(containment_meta(state, self))
         if gateway_prompt_kind:
             _meta[TEXT_INJECTED_META_KEY] = True
@@ -972,14 +986,14 @@ def enqueue_or_run_prompt(
             meta={"injectKind": GATEWAY_PROMPT_INJECT_KINDS[gateway_prompt_kind]},
         )
     else:
-        # The run arm has no queue entry, so a cross-session sender stamp is
-        # applied directly to the user row it appends (``extra_meta`` is queue-only).
-        self.append(
-            "user",
-            prompt,
-            "msg msg-u",
-            meta={"relay": dict(relay_meta)} if relay_meta else None,
-        )
+        # The run arm has no queue entry, so the relay facts are applied directly
+        # to the user row it appends (``extra_meta`` is queue-only).
+        row_meta: dict[str, Any] = {}
+        if relay_meta:
+            row_meta["relay"] = dict(relay_meta)
+        if author:
+            row_meta[MESSAGE_AUTHOR_META_KEY] = dict(author)
+        self.append("user", prompt, "msg msg-u", meta=row_meta or None)
     task = asyncio.create_task(run_chat_coro(state, self, prompt))
     self.task = task
     state._background_tasks.add(task)

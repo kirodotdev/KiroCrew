@@ -71,9 +71,10 @@ log                     Gateway log stream (broad)
 
 ## Scope declarations are SELF-declared
 
-Every scope above is read from the app's own ``app.json``. Nothing in this module
-consults an install-time approval, so an app can widen itself by writing
-``slots:all`` into its manifest -- which is consistent with the trust model
+Every scope above is read from the app's own ``app.json``. A fresh install grants
+what the manifest declares with no consent step, and only an update's added entries
+wait for the owner (``staged_app_grants``), so an app can widen itself by shipping
+``slots:all`` in its manifest -- which is consistent with the trust model
 (installing an app already grants it in-process gateway privilege) but means the
 tiers are a *structuring* mechanism plus an audit trail, not a barrier against a
 hostile manifest. The one asymmetric check is ``exposeToApps``: cross-app
@@ -242,6 +243,8 @@ _SLOT_SCOPED_EVENTS = frozenset(
         "chat_status",
         "chat_message",
         "chat_done",
+        # One turn ended, with how (``turn_end_event``); ids only.
+        "chat.turn.completed",
         "chat_segment",
         "chat_append",
         "chat_message_update",
@@ -1128,7 +1131,6 @@ def _subagent_visible(
     if getattr(slot, "_app", "") == app:
         return not app_events_revoked(app)
 
-    # subagent:all
     if "subagent:all" in allowed_events:
         return True
 

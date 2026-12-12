@@ -864,6 +864,7 @@ class TestSpawnSubAgentsFailedChildTranscript:
 
         assert blocks == [{
             "agent": "w",
+            "id": "a1",
             "status": "error",
             "error": "Timed out after 30 minutes",
             "text": "step 1 done; step 2 wrote notes.md",

@@ -160,9 +160,12 @@ export type PluginRefusalCopy = {
 
 /** The next step when no command is known, chosen by the refusal's kind: a
  *  root gateway and the strict policy are not fixed by an ownership change, and
- *  another account's file must not be made trusted, so its step is AWS's copy. */
+ *  another account's file must not be made trusted, so its step is AWS's copy.
+ *  A file any account can change may have been changed, so its step is to
+ *  uninstall it before its folders are secured and install it again after. */
 function nextStep(code: string | undefined): string {
   if (code === 'other_owner') return i18nT('pages.settings.remoteCrewPanel.plugin_refused_next_other_owner')
+  if (code === 'world_writable') return i18nT('pages.settings.remoteCrewPanel.plugin_refused_next_world_writable')
   if (code === 'root_gateway') return i18nT('pages.settings.remoteCrewPanel.plugin_refused_next_root_gateway')
   if (code === 'strict_policy') return i18nT('pages.settings.remoteCrewPanel.plugin_refused_next_strict_policy')
   return i18nT('pages.settings.remoteCrewPanel.plugin_refused_next')
@@ -205,6 +208,24 @@ export function pluginRefusalCopy(p: CloudPreflight): PluginRefusalCopy | null {
 
 /** A shell line that runs `sudo` as a command, not merely names it. */
 const RUNS_SUDO = /(^|[\s;&|(])sudo\s/
+
+/** The plugin row's sentence for an installed plugin the gateway's aws and ssh
+ *  children still do not find by name: where it is, the folder left off their PATH
+ *  and why (the check's English reason). Null when the gateway reported no such
+ *  folder. The row keeps its installed state: Launch reads the same flag as before.
+ *  Under the strict check the step names that check's rules, not other accounts. */
+export function pluginLeftOffSentence(p: CloudPreflight): string | null {
+  if (!p.session_manager_plugin || !p.session_manager_plugin_left_off_folder) return null
+  const vars = {
+    path: p.session_manager_plugin_left_off_path ?? '',
+    folder: p.session_manager_plugin_left_off_folder,
+    reason: p.session_manager_plugin_left_off_reason ?? '',
+  }
+  if (p.session_manager_plugin_left_off_code === 'strict_policy') {
+    return i18nT('pages.settings.remoteCrewPanel.plugin_left_off_strict_policy', vars)
+  }
+  return i18nT('pages.settings.remoteCrewPanel.plugin_left_off', vars)
+}
 
 /** The plugin row's next step for a plugin that is simply not installed, or
  *  null when it is installed or refused (refusals have pluginRefusalCopy). Says

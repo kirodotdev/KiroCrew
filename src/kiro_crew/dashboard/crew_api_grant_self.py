@@ -54,8 +54,8 @@ def grant_self(view: dict[str, Any]) -> dict[str, Any]:
         "id": view["grant_id"],
         "object": "grant",
         "client_id": view["client_id"],
-        # Made through local authorization, by this gateway.
-        "kind": "local",
+        # ``local`` or ``installed``, both made by this gateway.
+        "kind": view["kind"],
         "scopes": view["scopes"],
         "entitlements": view["entitlements"],
         "bots": view["bots"],

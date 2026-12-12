@@ -182,6 +182,24 @@ def _doctor_reads_no_installed_service(_floor_monkeypatch):
     _floor_monkeypatch.setattr(controller, "two_scope_unit_note", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def _doctor_reads_roomy_temp_roots(_floor_monkeypatch):
+    """Every temp root the doctor measures reads as mostly free, whatever the host holds.
+
+    ``_doctor_runtime_tmpfs`` measures the host's real ``/tmp``, ``TMPDIR`` and sandbox
+    roots, and a root under 10% free adds "runtime tmpfs ... low on space" to the
+    issues, so every whole-report doctor test exits 1 on a nearly full disk and 0 on
+    CI. The section itself is covered by ``test_cli_doctor.py``.
+    """
+    from kiro_crew import resource_status
+
+    _floor_monkeypatch.setattr(
+        resource_status,
+        "temp_headroom",
+        lambda root: resource_status.TempHeadroom(root, 80.0, 90.0, 1_000_000),
+    )
+
+
 class _TestChatPermissionRequestHarness:
     """The members both permission-request classes read.
 
@@ -292,11 +310,13 @@ class _TestChatPermissionRequestHarness:
     @staticmethod
     def _gate():
         """A gate carrying the REAL HookManager: the built-in sensitive-path and
-        denied-command rules are the thing under test in several cases."""
-        import kiro_crew.cli_chat as cli_chat
-        from kiro_crew.hooks import HookManager, HooksConfig
+        denied-command rules are the thing under test in several cases. Every
+        built-in rule ships off, so the owner here turned them all on."""
+        from denied_builtins_on import manager_with_builtins_on
 
-        return cli_chat._ToolGate(hooks=HookManager(HooksConfig.from_dict({})), agent="cli-tester")
+        import kiro_crew.cli_chat as cli_chat
+
+        return cli_chat._ToolGate(hooks=manager_with_builtins_on(), agent="cli-tester")
 
     @staticmethod
     def _patch_env(monkeypatch, *, tty=True, trace=None, answer="d"):

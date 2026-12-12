@@ -1,8 +1,10 @@
 """What the scheduler does with an available update, and what a restart waits on.
 
 The scheduled update checks (provider-driven and the legacy layout-aware one) only
-stage a managed-venv build or announce an update: no unattended path applies an
-update or restarts a running gateway, and the scheduler has no restart code at all.
+stage a managed-venv build or announce an update. The one unattended restart is
+the overnight update (:mod:`kiro_crew.update_overnight`), which the coordinator loop
+runs after its midnight check; it restarts even while work runs, after a short
+grace, and the chats it cuts resume after the restart.
 Also here: the effect an update would have, the in-flight-work census, and the
 callback drain and pause release the user-clicked restart takes
 (:mod:`kiro_crew.restart_admission`).
@@ -404,14 +406,112 @@ async def _settle_update_work(
         await asyncio.gather(*waits)
 
 
+def _unresumable_work(self: GatewayOrchestrator) -> int:
+    """Work a restart would cut that the next start is not proven to resume.
+
+    An allowlist, not a list of the kinds that are lost: every holder the
+    in-flight census counts (chat turns of every kind, channel turns and
+    handlers, sub-agent work, workflow runs, script crons, the TaskRunner, update
+    builds, callbacks, and anything the census cannot read) counts here, less
+    only the turns of the dashboard chats ``restart_resume.cut_slots`` records
+    for the next start to resume. Those are proven only while the next start's
+    restore budget (``RESTORE_SLOT_BUDGET``) can rebuild every open tab: past it
+    no chat is subtracted. Every cron fire (``_cron_fires_in_flight``, a
+    reminder's send included), message run (``_cron_runs_holding``) and claimed
+    run (``CronService.claimed_run_count``, a jitter wait included) is counted too, and so is every cut chat the record does not resume, whether a
+    census holder names it or not. So work of a kind nothing here names waits;
+    it is never cut. One item can be counted twice: only zero lets it restart.
+    """
+    from kiro_crew.dashboard import restart_resume
+    from kiro_crew.dashboard.slot_retention import RESTORE_SLOT_BUDGET
+
+    state = self.dashboard_state
+    resumed: set[str] = set()
+    lost = 0
+    if state is not None:
+        kept, cut = restart_resume.cut_slots(state)
+        # A cut chat the record does not resume waits even with no census holder
+        # (a resume-all continuation still held behind its bound runs no turn).
+        lost = len(cut)
+        live = getattr(state, "live_slot_count", None)
+        # A one-request API session (the card-exempt mark, a
+        # ``/v1/chat/completions`` one included) may be recorded and resumed,
+        # but the HTTP response its caller waits for is not: it waits.
+        exempt = [n for n, slot in kept if getattr(slot, "_dashboard_card_exempt", False) is True]
+        lost += len(exempt)
+        if callable(live) and int(live()) < RESTORE_SLOT_BUDGET:
+            # Census holders carry the cleaned display name (cut to its cap,
+            # redacted), so match on that form, and only where every cut slot
+            # that cleans to it is resumed: a shared name never lets a lost
+            # chat's turn be subtracted.
+            back = {str(name) for name, _slot in kept} - set(exempt)
+            by_name: dict[str, set[str]] = {}
+            for name, _slot in [*kept, *cut]:
+                by_name.setdefault(work_holders.clean_name(name), set()).add(str(name))
+            resumed = {shown for shown, raw in by_name.items() if shown and raw <= back}
+        else:
+            lost += len(kept) - len(exempt)
+    count = lost + sum(
+        holder.count
+        for holder in self._in_flight_work_census()
+        if not (holder.kind == work_holders.TURN and holder.name and holder.name in resumed)
+    )
+    # Every cron fire for its whole span (a reminder's send included), and a
+    # message run's task: a restart cancels them and nothing reruns them.
+    fires = {
+        id(task): task
+        for task in (
+            *getattr(self, "_cron_fires_in_flight", ()),
+            *getattr(self, "_cron_runs_holding", ()),
+        )
+    }
+    count += sum(1 for task in list(fires.values()) if not task.done())
+    # Every claimed cron run, from its claim on: one still waiting out its jitter
+    # has not reached the callback, and a restart's cron stop cancels it.
+    claimed = getattr(self.cron_svc, "claimed_run_count", None)
+    if callable(claimed):
+        count += max(0, int(claimed()))
+    return count
+
+
 async def _run_update_checks(self: GatewayOrchestrator) -> None:
-    """Run the full check-and-apply coordinator now and every interval."""
+    """Run the full check-and-stage coordinator now, every interval, and each night.
+
+    A night's wake (just after local midnight) also runs the overnight update
+    (:mod:`kiro_crew.update_overnight`) after its check: one task, so the check, a
+    staging build and the night's restart never overlap, and the shutdown that
+    cancels this task stops them all.
+    """
+    from kiro_crew import update_overnight
     from kiro_crew.dashboard.handlers import _UPDATE_CHECK_INTERVAL
 
+    try:
+        await update_overnight.settle_last_night(self.dashboard_state)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.warning("Overnight update: last night's record could not be read", exc_info=True)
+    window_end: float | None = None
+    # The window end of the last night run: a wake inside a night it has not run
+    # yet (a check that ran past the trigger) runs it; one it has run waits.
+    handled: float | None = None
     while True:
         self._update_apply_deferred = False
         try:
             await self._check_for_updates()
+            # A staging build put off for now (busy, memory still preparing) keeps
+            # the night open: its retry may still promote the update tonight.
+            if window_end is not None and not self._update_apply_deferred:
+                handled = window_end
+            if window_end is not None and self.dashboard_state is not None:
+                outcome = await update_overnight.run_night(
+                    self.dashboard_state,
+                    deadline=window_end,
+                    unresumable=self._unresumable_work,
+                )
+                # One line a night, kept at the default log level: why a night
+                # did or did not bring an update in is what a person asks next.
+                logger.warning("Overnight update: %s", outcome)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -420,7 +520,11 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
         delay = (
             self._UPDATE_BUSY_RETRY_SECS if self._update_apply_deferred else _UPDATE_CHECK_INTERVAL
         )
-        await asyncio.sleep(delay)
+        if self._update_apply_deferred and window_end is not None:
+            # The short retry, inside the same night: the window stays this night's.
+            window_end = await update_overnight.retry_in_window(delay, window_end)
+            continue
+        window_end = await update_overnight.sleep_until_next(delay, handled=handled)
 
 
 async def _check_for_updates(self: GatewayOrchestrator) -> None:
@@ -575,7 +679,7 @@ async def _check_for_updates_via_provider(self: GatewayOrchestrator, provider: o
         from kiro_crew.config import KiroCrewConfig
 
         cfg = await asyncio.to_thread(KiroCrewConfig.load)
-        if cfg.auto_update:
+        if cfg.overnight_update:
             logger.info("Auto-update is on, but %s; notifying instead", effect.reason)
         self._publish_provider_update_state(result)
         if self.dashboard_state:
@@ -871,13 +975,9 @@ async def _check_for_updates_legacy(self: GatewayOrchestrator) -> None:
             # and a policy command rewrite the tree this process serves from, so
             # `auto_update_effect` makes them `notify`: a person's Update applies
             # them, and commit distance without a version bump only lights the
-            # badge.
-            from kiro_crew.update_deferral import user_deferred_update
-
-            # "Later" in an update prompt is the user's answer for that version:
-            # it stays offered, and is never staged unattended.
-            deferred = user_deferred_update(cfg, str(info.get("latest_version") or ""))
-            installs = cfg.auto_update and effect.effect == AUTO_EFFECT_INSTALL and not deferred
+            # badge. The `dashboard.update_nudge` "Later" and "Skip" record is not
+            # read: no surface is left that could clear it.
+            installs = cfg.overnight_update and effect.effect == AUTO_EFFECT_INSTALL
             if installs and effect.route == AUTO_ROUTE_WHEEL and _remediation_command(info):
                 # Only the managed venv self-updates: the engine builds the new
                 # version beside the tree serving this process and flips the
@@ -893,16 +993,11 @@ async def _check_for_updates_legacy(self: GatewayOrchestrator) -> None:
                     str(info.get("channel") or ""), str(info.get("latest_version") or "")
                 )
             else:
-                if deferred:
-                    logger.info(
-                        "Update %s was put off by the user — not installing it unattended",
-                        info.get("latest_version"),
-                    )
-                elif cfg.auto_update and effect.manual_only:
+                if cfg.overnight_update and effect.manual_only:
                     # The operator's policy chose this, so it is not a fault: the
                     # provider path logs the same case at INFO.
                     logger.info("Auto-update is on, but %s — notifying instead", effect.reason)
-                elif cfg.auto_update and not installs:
+                elif cfg.overnight_update and not installs:
                     # `kirocrew update` knows a wheel install's shape: the in-place
                     # upgrade for a plain pip environment, the installer for pipx. The
                     # policy source pin refuses it too, so a pinned host gets no step.

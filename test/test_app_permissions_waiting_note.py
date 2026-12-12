@@ -132,7 +132,10 @@ async def test_an_update_holding_back_an_api_entry_rings_one_note(tmp_path, app_
 
     (note,) = _notes(state)
     assert note["source"] == "system"
-    assert note["priority"] == "default"
+    from kiro_crew.notifications.bus import SYSTEM_CHANNELS
+
+    # The channel's default: passive, so no app update pops up.
+    assert note["priority"] == SYSTEM_CHANNELS["system.apps"] == "passive"
     assert note["url"] == f"/apps/detail/{APP}"
     assert note["title"] == f"{APP} has new permissions waiting"
     assert "review and approve them on the app's page" in note["body"]
@@ -532,7 +535,9 @@ async def test_a_store_install_over_an_installed_app_reaches_the_producer(
 
     monkeypatch.setattr(routes_mod, "install_from_registry", _reinstall)
     monkeypatch.setattr(
-        routes_mod, "register_app", lambda _n: SimpleNamespace(to_dict=dict, mcp_servers=[])
+        routes_mod,
+        "register_app",
+        lambda _n: SimpleNamespace(to_dict=dict, mcp_servers=[], left_out=[]),
     )
     monkeypatch.setattr(routes_mod, "deregister_app", route_helpers._deregister_into([]))
     monkeypatch.setattr(routes_mod, "stop_app_backend", lambda _n: None)

@@ -20,11 +20,14 @@ from __future__ import annotations
 
 import contextvars
 import functools
+import posixpath
 import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+
+    from .shell_commands import ShellCommand
 
 # The reader names a test instruments on the facade are reached as attributes of
 # the reader module rather than bound here at import: the facade mirrors a patch
@@ -41,6 +44,7 @@ from .argv_floor_self import (
     _echo_output_words,
     _echo_placements,
     _heredoc_data_view,
+    _is_plain_path,
     _self_frames,
     _static_substitution_output,
 )
@@ -97,6 +101,7 @@ from .argv_floor_ssh_words import (  # noqa: F401  (served under these names fro
     _mask_sq_apostrophes,
     _unmask_separators,
 )
+from .argv_floor_ssh_written import _resolves_no_option_word, _written_bodies, _written_nested
 from .shell_commands import (
     _double_quoted_substitution_bodies,
     _proven_body_spans,
@@ -567,14 +572,17 @@ def _bind_positional_parameters(
     return bound
 
 
-def _function_call_binds_self(text: str) -> bool:
-    """True if a bound (def, call) pair opens an ssh channel to this host."""
+def _function_call_binds_self(text: str, written: "str | None" = None) -> bool:
+    """True if a bound (def, call) pair opens ssh to this host; bodies read in *written*'s case."""
     # The caller hands over masked text: a quoted ``{`` rides as a sentinel
     # byte while its closing ``}`` stays literal, which breaks the DEF
     # regex's balanced-brace body capture on ``"${10}"``.  Restore ONLY the
     # parameter-expansion opener -- ``${`` is an expansion, never a command
     # boundary -- so quoted braced positionals capture and bind.
     text = text.replace("$\x06", "${")
+    written = None if written is None else written.replace("$\x06", "${")  # sliced as *text*
+    if written is not None and (len(written) != len(text) or written.lower() != text):
+        written = None
     for def_count, m in enumerate(_FUNCTION_DEF_RE.finditer(text)):
         if def_count >= _FUNCTION_BIND_CAP:
             # Past the cap the binder cannot resolve what a definition does,
@@ -589,8 +597,11 @@ def _function_call_binds_self(text: str) -> bool:
         body = _unmask_separators(body)
         if "$" not in body:
             continue  # nothing to bind
+        written_body = written and _unmask_separators(written[m.start(3) : m.end(3)])
         call_count = 0
-        for segment in re.split(r"[;&|\n]", text[m.end() :]):
+        segments = re.split(r"[;&|\n]", text[m.end() :])
+        written_segments = segments if written is None else re.split(r"[;&|\n]", written[m.end() :])
+        for segment, written_segment in zip(segments, written_segments):
             words = segment.split()
             # Skip leading assignment words and invocation keywords
             # -- both still invoke the function.  Any OTHER leading word means
@@ -610,7 +621,11 @@ def _function_call_binds_self(text: str) -> bool:
                 return True
             args = [w.strip("\"'") for w in words[idx + 1 :]]
             bound = _bind_positional_parameters(body, args)
-            if bound != body and _is_ssh_to_self(bound):
+            written_args = [w.strip("\"'") for w in written_segment.split()[idx + 1 :]]
+            written_bound = written_body and _bind_positional_parameters(written_body, written_args)
+            if bound != body and _is_ssh_to_self(
+                bound, raw_text=_unsubstituted(_written_nested(bound, written_bound))
+            ):
                 return True
     return False
 
@@ -671,6 +686,15 @@ def _ssh_floor_unmasked_text(text_lower: str, cased: "str | None" = None) -> str
     # can be spliced from statically-known text. Values are separator-free by
     # construction, so the substitution cannot fabricate a command boundary.
     return _resolve_line_assignments(spliced, aligned)
+
+
+def _unsubstituted(written: "str | None", walked: "str | None" = None) -> "str | None":
+    """*written*, or None where its pre-walk (*walked*) changes it or the frame tokens of
+    it or its masked copy put a ``-`` into a word (:func:`_resolves_no_option_word`)."""
+    if written is None or (walked or _ssh_floor_unmasked_text(written)) != written:
+        return None
+    masked = _mask_quoted_separators(written, blank_bodies=True)
+    return written if _resolves_no_option_word(written, masked) else None
 
 
 class _FrameEnvironment:
@@ -959,6 +983,130 @@ def _ssh_to_self_union(text_lower: str, own_line: bool, raw_text: "str | None") 
     return False
 
 
+#: What a plain arithmetic body may hold: digits, letters, ``_``, blanks, ``( ) [ ]``
+#: and operators that start no redirection, list or substitution in any shell.
+_PLAIN_ARITH_CHARS = frozenset("0123456789abcdefghijklmnopqrstuvwxyz_ \t+-*/%=!^~?:,()[]")
+#: Two operands with only blanks between them: a command and its argument, not math.
+_ARITH_SIDE_BY_SIDE_RE = re.compile(r"[\w\]][ \t]+[\w\[]")
+_ARITH_OPERAND_RE = re.compile(r"[\w\[\]]+")
+
+
+def _plain_arithmetic_end(text: str, at: int) -> "int | None":
+    """Where the plain arithmetic body starting at *at* (just past ``$((``) ends, or None.
+
+    The ``(`` before *at* must close right before the ``)`` that ends ``$(``, as bash
+    requires (``$((a) + (b))`` is a command substitution); the body is plain as
+    :func:`_squeeze_plain_arithmetic` says.
+    """
+    depth = 0
+    for i in range(at, len(text)):
+        ch = text[i]
+        if ch not in _PLAIN_ARITH_CHARS:
+            return None
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth == 0:
+                break
+            depth -= 1
+    else:
+        return None
+    body = text[at:i]
+    if not text.startswith(")", i + 1) or _ARITH_SIDE_BY_SIDE_RE.search(body):
+        return None
+    if any(_ssh_family_verbs(word) for word in _ARITH_OPERAND_RE.findall(body)):
+        return None
+    return i
+
+
+def _expanded_dollar_offsets(text: str) -> "frozenset[int]":
+    """Offsets of each ``$`` in *text* that bash expands: unquoted, or a ``$(`` inside
+    double quotes, as :func:`shell_commands.read_commands` reads the line. A ``$`` in
+    single quotes, in ``$'...'``, escaped, in a comment or in a here-document body is
+    text bash keeps as written, so it is not in the set. One body is read as a script
+    of its own, its own quotes counted: a body that ``cat > F`` stores in a plain file
+    (:func:`_body_stored_in_file`), which only a later run of F reads. Any other body
+    can come back as a word (``"$(cat <<'EOF' ...)"``, a pipe into ``xargs``)."""
+    from .shell_commands import SUBST, read_commands
+
+    def _offsets(script: str, base: int) -> "set[int]":
+        found = set()
+        for command in read_commands(script, heredocs=True):
+            found |= {
+                base + step.start
+                for step in command.steps
+                if (step.text == SUBST and step.state == 2)
+                or (step.char == "$" and step.active and step.state == 0)
+            }
+            if base == 0 and _body_stored_in_file(command):
+                doc = command.heredocs[0]
+                found |= _offsets(script[doc.start : doc.end], doc.start)
+        return found
+
+    return frozenset(_offsets(text, 0))
+
+
+def _body_stored_in_file(command: "ShellCommand") -> bool:
+    """True if *command* is ``cat > F <<TAG`` or ``cat >> F <<TAG``, F a plain path
+    outside ``/dev`` and ``/proc``, with no pipe after it: the body goes to F only."""
+    out = [(op.raw, target) for op, target in command.redirects if not op.raw.startswith("<<")]
+    if [word.raw for word in command.argv] != ["cat"] or len(command.redirects) != 2:
+        return False
+    if len(out) != 1 or len(command.heredocs) != 1 or command.separator.startswith("|"):
+        return False
+    op, target = out[0]
+    path = op.lstrip(">") if target is None else (target.raw if op in (">", ">>") else "")
+    device = posixpath.normpath("/" + path.lstrip("/")).startswith(("/dev/", "/proc/"))
+    return op.startswith(">") and _is_plain_path(path) and not device
+
+
+def _squeeze_plain_arithmetic(text_lower: str, raw_text: "str | None") -> "tuple[str, str | None]":
+    """*text_lower* and *raw_text* with the blanks taken out of each plain ``$(( ))`` body.
+
+    bash, zsh, ksh and dash read ``$((X))`` as one word and run no word of *X*, so
+    ``$((CNT * 10))`` multiplies. Split at its blanks, *X* reads as a subshell whose
+    ``*`` is a glob verb and whose ``0`` is the unspecified address. A body is plain
+    when :func:`_plain_arithmetic_end` finds its end, no ``$`` or ``\\`` comes right
+    before the ``$((``, and no operand in it can name an ssh verb. Only a ``$((`` that
+    bash expands is squeezed (:func:`_expanded_dollar_offsets`): bash keeps a quoted
+    ``'$((a * b))'`` as written, the same text as ``\\$\\(\\(a\\ \\*\\ b\\)\\)``, so
+    squeezing one spelling would make two names of one file differ. PowerShell runs a
+    ``$( )`` body as a command, so nothing changes on Windows, nor where *raw_text* is
+    not *text_lower* in another case.
+    """
+    from kiro_crew import platform_compat
+
+    if (
+        "$((" not in text_lower
+        or platform_compat.IS_WINDOWS
+        or (raw_text is not None and raw_text.lower() != text_lower)
+        or (raw_text is not None and len(raw_text) != len(text_lower))
+    ):
+        return text_lower, raw_text
+    cuts: "list[tuple[int, int]]" = []
+    expanded = _expanded_dollar_offsets(text_lower if raw_text is None else raw_text)
+    start = text_lower.find("$((")
+    while start >= 0:
+        escaped = start > 0 and text_lower[start - 1] in "$\\" or start not in expanded
+        end = None if escaped else _plain_arithmetic_end(text_lower, start + 3)
+        if end is None:
+            start = text_lower.find("$((", start + 1)
+            continue
+        cuts.append((start + 3, end))
+        start = text_lower.find("$((", end)
+    if not cuts:
+        return text_lower, raw_text
+
+    def _squeezed(text: str) -> str:
+        out, pos = [], 0
+        for begin, end in cuts:
+            out += [text[pos:begin], text[begin:end].replace(" ", "").replace("\t", "")]
+            pos = end
+        return "".join(out) + text[pos:]
+
+    return _squeezed(text_lower), None if raw_text is None else _squeezed(raw_text)
+
+
 def _judge_ssh_to_self(
     text_lower: str, own_line: bool, raw_text: "str | None" = None, exact_vars: bool = True
 ) -> bool:
@@ -1004,6 +1152,7 @@ def _judge_ssh_to_self(
     # One simple ``gh search`` line runs only gh, which runs none of its words.
     if own_line and raw_text is not None and _argv_rules.is_one_plain_gh_search_line(raw_text):
         return False
+    text_lower, raw_text = _squeeze_plain_arithmetic(text_lower, raw_text)
     # A here-document body that no program on the line runs is data, not argv: the
     # self floor's view blanks it, and the line read that way may allow. The view
     # reads neither a ``\r`` (it drops one from a tag but not from the closing line,
@@ -1013,7 +1162,7 @@ def _judge_ssh_to_self(
     # and only then lowered; without them the view is not taken. These guards only
     # turn the allow off, so the floor never refuses more than without the view.
     cased = raw_text if raw_text is not None and raw_text.lower() == text_lower else None
-    view = text_lower if cased is None else _heredoc_data_view(cased).lower()
+    view = text_lower if cased is None else _heredoc_data_view(cased, python_programs=True).lower()
     if (
         view != text_lower
         and "\r" not in text_lower
@@ -1066,14 +1215,19 @@ def _judge_ssh_to_self(
     # Bind one level of function-call arguments (``f(){ ssh "$1"
     # id; }; f localhost``) and recurse on the bound body -- the literal call
     # argument is the destination the walk below cannot see through ``$1``.
-    if _function_call_binds_self(kept):
+    # The same pre-walk on the words as written, for the frames and nested readings below.
+    written_unmasked = None if cased_text is None else _ssh_floor_unmasked_text(cased_text)
+    nested_written = written_unmasked if _unsubstituted(cased_text, written_unmasked) else None
+    written_kept = None if nested_written is None else _mask_quoted_separators(nested_written)
+    if _function_call_binds_self(kept, written_kept):
         return True
     # The mask above keeps double-quoted text as data, but bash runs a ``$(...)``
     # there, so each such body is judged as a command line of its own. Under the reset,
     # message text is cut only on an own line it left as written: a body and closing
     # line it removed leave a heredoc bash never reads.
     bodies = _double_quoted_substitution_bodies(unmasked, messages)
-    if any(map(_is_ssh_to_self, bodies)):
+    written_bodies = _written_bodies(bodies, unmasked, nested_written, messages)
+    if any(_is_ssh_to_self(b, raw_text=_unsubstituted(w)) for b, w in zip(bodies, written_bodies)):
         return True
     # A self-targeting ``RSYNC_RSH`` set in one frame is inherited by LATER frames
     # (an exported value, or a command-scoped prefix spawning a nested ``sh -c``
@@ -1096,13 +1250,11 @@ def _judge_ssh_to_self(
     # goes through the same rewrites into frames that keep its case.  A line
     # with no upper case is its own cased frames.  Where a cased frame does not
     # lower to the frame read here word for word (a rewrite that only matched
-    # one spelling), that frame keeps today's lowered reading; so does every
-    # line the floor reaches by recursion, which has no submitted text.
+    # one spelling), that frame keeps today's lowered reading; so does a line
+    # the floor reaches by recursion with no submitted text (``_written_nested``).
     cased_frames: "list[list[str] | None]" = [tokens if same_case else None for tokens in frames]
-    if cased_text is not None:
-        cased_text = _mask_quoted_separators(
-            _ssh_floor_unmasked_text(cased_text), blank_bodies=True
-        )
+    if written_unmasked is not None:
+        cased_text = _mask_quoted_separators(written_unmasked, blank_bodies=True)
         cased_framed = _self_frames(cased_text, literal)
         cased_all = [tokens for _source, tokens in cased_framed]
         if len(cased_all) == len(frames):
@@ -1112,7 +1264,7 @@ def _judge_ssh_to_self(
             ]
     # Each frame's source as written, for the case reading below: the lowered
     # source when the line had no upper case, the cased one where its frame lines
-    # up, else none (a line reached by recursion has no submitted text).
+    # up, else none (a line reached by recursion may have no submitted text).
     written_sources: "list[str | None]" = [source if same_case else None for source, _ in framed]
     if cased_text is not None and len(cased_all) == len(frames):
         written_sources = [

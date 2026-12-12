@@ -178,7 +178,7 @@ class TestLowSignalLockSites:
         """A regenerated title comes from the recent tail — not an echo."""
 
         async def _fake_generate(
-            _state, _messages, *, session_key: str = "", memory_gate: bool = True
+            _state, _messages, *, session_key: str = "", memory_gate: bool = True, current_title=""
         ):
             return "Real topic name"
 

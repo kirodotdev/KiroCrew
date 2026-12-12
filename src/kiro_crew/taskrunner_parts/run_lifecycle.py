@@ -43,7 +43,11 @@ from kiro_crew.taskrunner_parts.run_inputs import (
     start_folder,
 )
 from kiro_crew.taskrunner_parts.run_reporting import decompose_recording_refusal
-from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
+from kiro_crew.taskrunner_parts.run_scope import (
+    _SESSION_PREFIX,
+    release_run_runtime_after,
+    release_unexecuted_run_runtime,
+)
 from kiro_crew.taskrunner_parts.run_steps import _MonotonicAge
 from kiro_crew.workflow_memory import capture_admission_execution
 
@@ -64,6 +68,8 @@ def _observe_background_completion(task: asyncio.Task[None]) -> None:
 
 
 _MAX_CONCURRENT_TASKS = 3  # max simultaneous task runs
+#: Finished runs other than cron runs that a start keeps; it prunes the older ones.
+_FINISHED_RUNS_KEPT = 10
 
 
 def _admission_closed(self: TaskRunner) -> bool:
@@ -377,7 +383,6 @@ async def start_background(
     get lessons and project context only. *memory_default* marks a run the
     model's ``task_run`` started without naming it: agent.subagent_memory decides.
     """
-    requested_id = task_id  # the pruning loops below rebind ``task_id``
     execution = await capture_admission_execution(
         self._ctx,
         session_key,
@@ -425,28 +430,26 @@ async def start_background(
             )
 
         completed = [
-            task_id
-            for task_id, run in self._runs.items()
+            done_id
+            for done_id, run in self._runs.items()
             if run.status in ("completed", "failed", "cancelled")
         ]
-        # Always purge completed cron runs; keep last 10 others.
-        cron_done = [task_id for task_id in completed if self._runs[task_id].source == "cron"]
-        for task_id in cron_done:
-            self._runs.pop(task_id, None)
-            self._stall_cancelled_ids.discard(task_id)
-            self._run_session_keys.pop(task_id, None)
-        other_done = [task_id for task_id in completed if task_id in self._runs]
-        for task_id in other_done[:-10]:
-            self._runs.pop(task_id, None)
-            self._stall_cancelled_ids.discard(task_id)
-            self._run_session_keys.pop(task_id, None)
+        # Finished cron runs are always purged.
+        cron_done = [done_id for done_id in completed if self._runs[done_id].source == "cron"]
+        for done_id in cron_done:
+            self._runs.pop(done_id, None)
+            self._stall_cancelled_ids.discard(done_id)
+            self._run_session_keys.pop(done_id, None)
+        other_done = [done_id for done_id in completed if done_id in self._runs]
+        for done_id in other_done[:-_FINISHED_RUNS_KEPT]:
+            self._runs.pop(done_id, None)
+            self._stall_cancelled_ids.discard(done_id)
+            self._run_session_keys.pop(done_id, None)
 
-        if not requested_id:
+        if not task_id:
             task_id = mint_task_id(self, spec_path)
-        elif _task_id_taken(self, requested_id):
-            raise ValueError(f"task id {requested_id} is already in use")
-        else:
-            task_id = requested_id
+        elif _task_id_taken(self, task_id):
+            raise ValueError(f"task id {task_id} is already in use")
         self._start_ids_in_flight.add(task_id)
 
         try:
@@ -547,8 +550,10 @@ async def delete_run(self: TaskRunner, task_id: str) -> bool:
     if run.status == "running":
         run.status = "cancelling"
     bg_task = self._tasks.pop(task_id, None)
-    if bg_task and not bg_task.done():
+    driver_live = bg_task is not None and not bg_task.done()
+    if bg_task is not None and driver_live:
         bg_task.cancel()
+        release_run_runtime_after(self._sessions, task_id, bg_task)
     self._runs.pop(task_id, None)
     origin = self._run_session_keys.get(task_id)
     try:
@@ -559,7 +564,13 @@ async def delete_run(self: TaskRunner, task_id: str) -> bool:
     self._stall_cancelled_ids.discard(task_id)
     if self._run_session_keys.get(task_id) == origin:
         self._run_session_keys.pop(task_id, None)
-    await self._workflow_delete_link(run)
+    try:
+        await self._workflow_delete_link(run)
+    finally:
+        if not driver_live:
+            # A planned run still holds the runtime its decomposition started; for a
+            # run that already ended this is a no-op.
+            await release_unexecuted_run_runtime(self._sessions, task_id)
     try:
         # Resolved from ``kiro_crew.sel`` at call time, not through the
         # module-level binding, so a substituted SEL factory is observed.
@@ -660,6 +671,9 @@ async def cancel_paused(self: TaskRunner, task_id: str) -> bool:
                 for step, status in steps:
                     step.status = status
                 raise
+            # A cancelled plan never runs, so the runtime its decomposition started is
+            # freed here; a paused run's driver already freed its own.
+            await release_unexecuted_run_runtime(self._sessions, task_id)
 
         target.status = "cancelling"
         self._reset_incomplete_tasks(target)

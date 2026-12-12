@@ -8,7 +8,8 @@ import { ExcalidrawBlock } from './ExcalidrawBlock'
 import ErrorNotice from './ErrorNotice'
 import FileDownloadLink from './FileDownloadLink'
 import { useCanOpenFile, useCopyAck } from './FilePathMenu'
-import { fileStreamUrl, fileOfficePreviewUrl, fileOfficeSlidesUrl, fileOfficeSlideUrl } from '../utils/fileReadUrl'
+import { fileStreamUrl, fileOfficePreviewUrl, fileOfficeSlidesUrl } from '../utils/fileReadUrl'
+import { drawDeckInBrowser, useSlideSrc, type SlideManifest } from './officeSlidesSource'
 import { sendErrorToChat } from '../utils/errorReport'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { useIsDark } from '../hooks/useIsDark'
@@ -30,6 +31,7 @@ import {
   MD_UL_CLS,
 } from './markdown/typography'
 import { RadioChipGroup, radioChip } from './RadioChipGroup'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 /* ── extension helpers ── */
 const IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.avif', '.svg', '.ico'])
 const CSV_EXTS = new Set(['.csv', '.tsv'])
@@ -155,6 +157,11 @@ function ViewerBackdrop({ children }: { children?: ReactNode }) {
  * view at fit is the default, so only zoomed views are kept. */
 const IMAGE_ZOOM_MAX = 8
 const imageViews = new Map<string, { w: number; h: number; zoom: number; pan: { x: number; y: number } }>()
+/** Test seam: no zoomed view kept, as at load. */
+function __resetImageViewsForTests(): void {
+  imageViews.clear()
+}
+registerModuleStateReset(__resetImageViewsForTests)
 
 export const ImageViewer = memo(function ImageViewer({ filePath }: { filePath: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
@@ -513,10 +520,12 @@ export const PdfViewer = memo(function PdfViewer({ filePath }: { filePath: strin
  * text (raw ZIP bytes starting with 'PK…').
  *
  * Three rendering states:
- *   0. **Slides** — for .pptx / .ppt, `OfficeSlidesRenderer` asks
- *      /api/file-office-slides for the deck rendered as PNGs (LibreOffice →
- *      PDF → pypdfium2 on the gateway host, cached by content) and shows a
- *      pager with a thumbstrip. When the host has no LibreOffice the endpoint
+ *   0. **Slides** — for .pptx / .ppt, `OfficeSlidesRenderer` draws the deck in
+ *      the browser with @silurus/ooxml (bytes from /api/file-office-deck, which
+ *      screens the deck's text first) and shows a pager with a thumbstrip. A
+ *      deck the browser cannot open goes to /api/file-office-slides, the deck
+ *      rendered as PNGs on the gateway (LibreOffice → PDF → pypdfium2, cached by
+ *      content). When the host has no LibreOffice either, the endpoint
  *      says so and the renderer degrades to state 1 under a row naming the
  *      install command — the product does not install system packages from a
  *      browser request, so the honest answer is to say what is missing.
@@ -976,14 +985,11 @@ function installSlidesPrompt(hint?: string): string {
   return [lead, i18nT('components.fileRenderers.slides_install_agent_prompt_hint', { hint })].join('\n\n')
 }
 
-/** Formats the slides endpoint renders: LibreOffice's Impress import reads
- *  both. `.ppt` has no XML for the text outline, so slides are the only preview
- *  it can get. Mirrors SLIDE_EXTS in dashboard/handlers/office_slides.py. */
+/** Formats drawn as slides: @silurus/ooxml reads both in the browser, and
+ *  LibreOffice's Impress import reads both on the gateway. `.ppt` has no XML
+ *  for the text outline, so slides are the only preview it can get. Mirrors
+ *  SLIDE_EXTS in dashboard/handlers/office_slides.py. */
 const SLIDE_EXTS = new Set(['.pptx', '.ppt'])
-
-type SlideManifest =
-  | { status: 'ready'; digest: string; count: number; truncated?: boolean; slides: { n: number; width: number; height: number }[] }
-  | { status: 'unavailable'; reason: 'soffice_unavailable' | 'content_redacted' | 'platform_unsupported' | string; hint?: string }
 
 /** Why the deck is shown as text (for now): the host cannot render slides, the
  *  render failed (the failure itself is kept so ErrorNotice can hand it to the
@@ -1009,8 +1015,10 @@ export function OfficeViewer({ filePath, hideHint }: { filePath: string; hideHin
 /* ── Slides renderer (.pptx / .ppt as pictures) ──────────────────────────── */
 
 /** The deck as pictures: one slide at a time with prev/next, a thumbstrip, and
- *  the deck's own numbering. The first open of a deck can take 10–30 s (soffice
- *  bootstraps a profile, then converts); every later open answers from cache.
+ *  the deck's own numbering. The browser draws a deck in about a second; a deck
+ *  it cannot open falls back to the gateway, whose first render can take 10–30 s
+ *  (soffice bootstraps a profile, then converts) and whose later opens answer
+ *  from cache.
  *
  *  Degrade is explicit, never silent: `status: 'unavailable'` (no LibreOffice on
  *  the gateway host) and any failure both fall back to `OfficeTextViewer` under
@@ -1022,6 +1030,10 @@ export const OfficeSlidesRenderer = memo(function OfficeSlidesRenderer({ filePat
   const query = useQuery<SlideManifest | { status: 'failed'; message: string }>({
     queryKey: ['office-slides', filePath],
     queryFn: async ({ signal }) => {
+      // The browser draws the deck first; the gateway's LibreOffice render is
+      // the fallback for a deck it cannot open. Both answer the same manifest.
+      const drawn = await drawDeckInBrowser(filePath, extOf(filePath) === '.ppt', signal)
+      if (drawn) return drawn
       const res = await fetch(fileOfficeSlidesUrl(filePath), { signal })
       if (!res.ok) {
         // 415 / 404 / 5xx: nothing to page through; the text preview still
@@ -1040,6 +1052,12 @@ export const OfficeSlidesRenderer = memo(function OfficeSlidesRenderer({ filePat
     // Content-keyed on the server, so a re-open cannot show a stale deck; the
     // only cost of refetching is one manifest round-trip on a cache hit.
     staleTime: 0,
+    // A browser-drawn deck holds its PNGs in the result: drop them as soon as
+    // no panel shows the deck, since a re-open draws it again anyway.
+    gcTime: 0,
+    // A refetch now re-downloads and redraws the whole deck in the browser, so
+    // returning to the window must not trigger one; reopening the file does.
+    refetchOnWindowFocus: false,
     retry: false,
   })
 
@@ -1075,6 +1093,7 @@ function SlidePager({ filePath, filename, manifest, onRerender }: {
 }) {
   const [current, setCurrent] = useState(1)
   const count = manifest.count
+  const slideSrc = useSlideSrc(filePath, manifest)
   // Slides whose image request failed (409 stale_digest after an edit, 404 after
   // eviction). A broken <img> is a dead end; these get the shared ErrorNotice
   // instead, with the way out beside it. Cleared when a new manifest arrives.
@@ -1136,7 +1155,7 @@ function SlidePager({ filePath, filename, manifest, onRerender }: {
             // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- onError is a load-failure hook, not a pointer or keyboard interaction; the notice it swaps in carries the actions
             <img
               key={current}
-              src={fileOfficeSlideUrl(filePath, current, manifest.digest)}
+              src={slideSrc(current)}
               alt={slideLabel(current)}
               className="max-h-full max-w-full rounded shadow-md bg-white"
               draggable={false}
@@ -1183,7 +1202,7 @@ function SlidePager({ filePath, filename, manifest, onRerender }: {
             onClick={() => setCurrent(s.n)}
             className={`shrink-0 p-0 rounded border-2 bg-transparent cursor-pointer ${s.n === current ? 'border-accent' : 'border-transparent hover:border-border-strong'}`}
           >
-            <img src={fileOfficeSlideUrl(filePath, s.n, manifest.digest)} alt="" loading="lazy" width={96} height={Math.round(96 * (s.height / (s.width || 1)))} className="block rounded-[3px] bg-white" draggable={false} />
+            <img src={slideSrc(s.n)} alt="" loading="lazy" width={96} height={Math.round(96 * (s.height / (s.width || 1)))} className="block rounded-[3px] bg-white" draggable={false} />
           </button>
         ))}
       </div>

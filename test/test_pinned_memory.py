@@ -1488,9 +1488,14 @@ def test_the_callers_of_the_pin_internals_are_listed():
 
     A new caller (a call or a function passed by reference, as to ``to_thread``)
     fails here, so it is read against the binding and mode rules before it lands.
+
+    Only files whose text holds ``pinned_memory`` are parsed: a caller reaches the
+    internals through an alias of ``from kiro_crew import pinned_memory``, and that
+    import cannot be written without the word.
     """
     import ast
-    from pathlib import Path
+
+    from source_corpus import parsed_candidates, src_root
 
     names = {
         "chat_binding",
@@ -1504,11 +1509,12 @@ def test_the_callers_of_the_pin_internals_are_listed():
         "_vectors_for",
         "send_block",
     }
-    root = Path(pm.__file__).parent
+    root = src_root()
     found: set[tuple[str, str]] = set()
-    for path in sorted(root.rglob("*.py")):
+    for path, _text, tree in parsed_candidates(
+        require_all=("pinned_memory",), skip_syntax_errors=False
+    ):
         rel = path.relative_to(root).as_posix()
-        tree = ast.parse(path.read_text(encoding="utf-8"))
         aliases = {
             alias.asname or alias.name
             for node in ast.walk(tree)

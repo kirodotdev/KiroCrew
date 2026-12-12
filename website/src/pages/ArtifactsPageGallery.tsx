@@ -20,6 +20,7 @@ import { KindPill, isoToTs } from '../components/library/LibraryTable'
 import type { LibraryDrag } from '../components/library/LibraryTable'
 import { WidgetThumb, ContentThumb, ImageThumb, WebAppThumb } from '../components/library/ArtifactThumbs'
 import { LiveSiteLink } from '../components/library/LiveSiteLink'
+import { ArtifactActionDetails, ArtifactActionsMenu, hasArtifactMenuItems } from '../components/library/artifactActions'
 import ErrorNotice from '../components/ErrorNotice'
 import Clickable from '../components/Clickable'
 import { i18nT } from '../i18n/t'
@@ -165,6 +166,7 @@ function LocalCardBody({ a, context }: { a: Artifact; context: LibCtx }) {
             {author && <span className="block text-[11px] text-muted mt-0.5">{i18nT('pages.artifactsPage.by_author', { author })}</span>}
             <LiveSiteLink slug={a.slug} />
             <PublicationSyncError a={a} />
+            <ArtifactActionDetails artifact={a} surface="list" />
           </div>
           <KindPill kind={a.kind} />
         </div>
@@ -207,6 +209,8 @@ function LocalCardBody({ a, context }: { a: Artifact; context: LibCtx }) {
                 ? <Loader2 size={13} className="animate-spin" />
                 : <Star size={13} className={a.pinned ? 'fill-current' : ''} />}
             </button>
+            {/* With edition actions the pop-out moves into a "More actions" menu beside them. */}
+            {hasArtifactMenuItems() ? <ArtifactActionsMenu artifact={a} /> : (
             <button
               type="button"
               onClick={() => openPopout(a.slug, a.name)}
@@ -216,6 +220,7 @@ function LocalCardBody({ a, context }: { a: Artifact; context: LibCtx }) {
             >
               <ExternalLink size={13} />
             </button>
+            )}
             {/* `aria-disabled` while removing, not `disabled`: the press that
               * started the removal holds focus here, and a disabled button would
               * drop it to <body> when a failed removal leaves the card mounted.

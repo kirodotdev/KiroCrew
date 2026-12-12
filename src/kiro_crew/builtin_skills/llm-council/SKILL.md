@@ -195,8 +195,7 @@ Adjudicate any severity disagreement; cite "Response N" only for a disputed issu
 
 - **mode** — `synthesis` (default) / `vote` / `adversarial`.
 - **members / roster** — user override wins; default is the cross-vendor set above.
-- **options** (vote) — the fixed choice set; keep option text free of commas if you
-  reuse the scripted path.
+- **options** (vote) — the fixed choice set; keep option text free of commas.
 - **target + roles** (adversarial) — the artifact under review; roles default to all
   critics, optionally make one a defender for a red-team/blue-team split.
 - **synthesis model** — the Chairman is you (the main session) by default; to make it

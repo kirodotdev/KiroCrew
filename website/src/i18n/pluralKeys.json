@@ -263,6 +263,7 @@
   "pages.sessionStorage.sweep_preview",
   "pages.sessionStorage.claude_code_kept",
   "pages.sessionsTab.hidden_rows",
+  "pages.sessionsTab.config_mcp_more",
   "pages.settings.aboutPanel.commits_ahead",
   "pages.settings.aboutPanel.commits_behind",
   "pages.settings.botChannelPanel.backfill_failed_all",

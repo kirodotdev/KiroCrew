@@ -45,7 +45,9 @@ from kiro_crew.autonudge_service.model import (
     RUNTIME_BUDGET_REASON,
     SERVICE_SHUTTING_DOWN_MESSAGE,
     STOP_SENTINEL_REASON,
+    UNVERIFIED_ROW_HOLD_DETAIL,
     UNVERIFIED_ROW_REASON,
+    UNVERIFIED_WATCH_HOLD_DETAIL,
     AutoNudgeStaleBaseline,
     MonitorUpdateConflict,
     NudgeAdmissionReason,
@@ -400,6 +402,16 @@ async def _add_unserialized(
                 and not displaces_default
                 and not _stopped_row_is_replaceable(existing)
             ):
+                if existing.stopped_reason == UNVERIFIED_ROW_REASON:
+                    hold_detail = (
+                        UNVERIFIED_WATCH_HOLD_DETAIL
+                        if is_structured_monitor_loop(existing)
+                        else UNVERIFIED_ROW_HOLD_DETAIL
+                    )
+                    raise MonitorUpdateConflict(
+                        "the session's automation is held stopped (stop reason: "
+                        f"{UNVERIFIED_ROW_REASON}): {hold_detail}"
+                    )
                 # Owner ruling (option A): only system-imposed stops are
                 # re-armable. A stop recorded FOR a consumer — a research
                 # tombstone, a manual pause, a user stop, session-close
@@ -1226,7 +1238,8 @@ async def _update_unserialized(
                 loop.id,
             )
         else:
-            self._cancel_timer(loop_id)
+            # New settings replace the timer, not the cycle; only a pause drops an owed wake.
+            self._cancel_timer(loop_id, drop_claims=not loop.active)
             # Arm only when a schedule exists (deadline set) or this update
             # REVIVED the loop (fresh full countdown for a paused loop —
             # nothing else will arm it). An active loop with a cleared

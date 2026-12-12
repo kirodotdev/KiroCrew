@@ -38,7 +38,7 @@ from kiro_crew.embeddings_model import (
 from kiro_crew.embeddings_native import _load_llama_class
 from kiro_crew.embeddings_preempt import PreemptFlag, install_preempt_flag
 from kiro_crew.embeddings_prefix import install_query_prefix_cache
-from kiro_crew.embeddings_rest import rest_if_idle, wake_embedder
+from kiro_crew.embeddings_rest import populate_weight_pages, rest_if_idle, wake_embedder
 from kiro_crew.embeddings_settings import (
     _COLD_LOAD_WAIT_SECS,
     _DEFAULT_DIM,
@@ -871,6 +871,7 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 self._load_failed_at = time.monotonic()
                 self._llm = None
                 return
+            populate_weight_pages(self._model_path)
             logger.info(
                 "Loaded embedding model %s in %.1fs",
                 self._model_path.name,

@@ -206,12 +206,9 @@ def _stop_memory_startup(self: GatewayOrchestrator) -> None:
     # promptness: a child this misses exits when its stdin pipe closes, on Windows
     # when this gateway's pid is gone.
     try:
-        from kiro_crew.memory_graph_files import child_tied_to_gateway
+        from kiro_crew.memory_graph_service import stop_builds
 
-        if child_tied_to_gateway():
-            from kiro_crew.memory_graph_service import stop_builds
-
-            stop_builds()
+        stop_builds()
     except Exception:  # noqa: BLE001 -- the stop goes on
         logger.warning("Memory graph builds not ended at stop", exc_info=True)
     startup = self._memory_startup
@@ -563,7 +560,6 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
     """
     from kiro_crew import memory_dream
     from kiro_crew.executors import memory_background_executor
-    from kiro_crew.memory_graph_files import child_tied_to_gateway
 
     def start_graph_build() -> None:
         # The memory graph's layout of each store with memories, open in this
@@ -641,7 +637,7 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
         # Once the boot's migration and re-embedding are over, so a layout is not
         # built from vectors about to change.
         migrating = self._auto_migrate_task is not None and not self._auto_migrate_task.done()
-        if child_tied_to_gateway() and not migrating and not reembed_progress().is_active():
+        if not migrating and not reembed_progress().is_active():
             try:
                 await loop.run_in_executor(memory_background_executor(), start_graph_build)
             except asyncio.CancelledError:
@@ -665,7 +661,11 @@ async def _start_embeddings(self: GatewayOrchestrator) -> None:
     The embed_fn_factory is wired unconditionally so that _try_embed()
     lazily rebinds embed_fn once the model file lands — no gateway
     restart required. If the model is already present (common case after
-    first boot), embed_fn is bound immediately.
+    first boot), embed_fn is bound immediately. Otherwise it is bound when the
+    background download lands, because nothing else is sure to: session-start
+    recall embeds only through a bound embed_fn and never reaches that lazy
+    rebind, and the repair loop binds a store only when it has a row with no
+    vector, so a fresh install would rank session-start memory by keyword.
     """
     self.vector_memory.embed_fn_factory = make_sync_embed_fn
     if model_file_present():
@@ -684,6 +684,33 @@ async def _start_embeddings(self: GatewayOrchestrator) -> None:
             "memory falls back to keyword search until ready"
         )
     self._model_download_task = start_background_model_download()
+    if self._model_download_task is None:
+        return
+
+    def _bind_when_downloaded(task: "asyncio.Task[bool]") -> None:
+        """Bind embed_fn on every open store once the model file is in place.
+
+        Binding loads nothing: the first embed, or the early load at admission,
+        loads the model. A store that opens after the download binds itself.
+        """
+        if task.cancelled():
+            return
+        failure = task.exception()
+        if failure is not None:
+            # Reading the exception marks it retrieved, so asyncio will not report
+            # it when the task is collected: leave the trace here.
+            logger.debug("Embedding model download raised", exc_info=failure)
+            return
+        if not task.result():
+            return
+        from kiro_crew.context import cached_vector_store_entries
+        from kiro_crew.vector_memory_runtime.embedding import bind_embed_fn_where_unset
+
+        stores = [self.vector_memory, *(store for _name, store in cached_vector_store_entries())]
+        if bind_embed_fn_where_unset(stores, make_sync_embed_fn()):
+            logger.info("In-process embeddings ready (model downloaded)")
+
+    self._model_download_task.add_done_callback(_bind_when_downloaded)
 
 
 async def _auto_migrate_memory(self: GatewayOrchestrator) -> None:

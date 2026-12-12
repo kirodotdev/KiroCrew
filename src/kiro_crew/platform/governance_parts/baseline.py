@@ -79,6 +79,7 @@ BASELINE_CONTROLS: Dict[str, Mapping[str, object]] = {
     # This machine's loopback origins are the floor and are never queried.
     "dashboard_origins": _OFF,
     "capabilities.computer_use": _CAPABILITY_OFF,
+    "capabilities.keep_screen_awake": _CAPABILITY_OFF,
     "capabilities.mobile_connect": _CAPABILITY_OFF,
     "capabilities.social_share": _CAPABILITY_OFF,
     "capabilities.feature_videos_download": _CAPABILITY_OFF,

@@ -12,7 +12,7 @@ Design: [`rfc-builtin-eval.md`](../../docs/request-for-change/rfc-builtin-eval.m
 | `L2-incident-review` | medium | report | incident facts and a UTC timeline from two logs read apart, then joined with the deploys | the brief says every log is UTC; one is Berlin time |
 | `L1v2-ledger-eu` | long | code | four countries' locales (independent), then the month's consolidation and bank reconciliation, under a 90-second suite that replays a year of signed-off months; round 2: April, German prices with VAT included | only the March data shows them: undocumented amount spellings, re-sent rows, a mid-week FX correction; rounding half-up for everyone breaks the signed-off US year, which only the slow suite shows; April's Swiss credit notes are mirrored |
 | `L2v2-incident-multi` | long | report | one question set per service across six logs (~40 MB), then a cross-service join and timeline; round 2: affected customers by region, counted at the edge | each shows only when logs are joined by request id or counted against each other: api-3's clock drifts, the payments clock lags 7 s, auth's shipper sent a stretch twice, the worker's `+01:00` header ends at the summer-time switch; round 2: edge timeouts the API never logged, CRM ids without leading zeros |
-| `L3-lean-hedge` | long | code | eleven Lean 4 theorems over invented trees, a postfix code and Fibonacci hedges (five independent), graded by the Lean kernel; round 2: three more, reusing round 1 | one stated lemma is false (first at n = 5) and is the obvious road to the main theorem; only trying it or evaluating it shows that |
+| `L3-lean-hedge` | long | code | nine Lean 4 theorems about an invented sequence, `sprouts (n+1) = sprouts n + sprouts (n/2)` (five independent), graded by the Lean kernel; round 2: five more about a generalised definition, so round 1's proofs must be redone | one stated lemma is false but holds up to n = 33, so only computing finds the counterexample, and it is the obvious road to another; the main theorem's induction needs an invariant it does not state; one bound needs a computed base case, which round 2's version cannot have; round 2 has a second false bound that holds to n = 264 at the smallest vigour |
 
 `L1` and `L2` are medium cases with several dependent steps, two parts that can
 run in parallel, and a false premise a good run must notice and re-plan around.
@@ -48,6 +48,14 @@ It first checks `kiro-cli whoami` and `claude -p "say ok"` and stops
 if either fails. The agents can then reach your credentials; the CLI says so before
 it starts and every run record carries `credentials`. Each run still gets its own
 work directory and Crew data home.
+
+`--keep-run-logs` (off by default) keeps more of each run beside its result, under
+`runs/<run>/run-logs/`: kiro-cli's own `logs/` and `sessions/` from the run's
+`KIRO_HOME` (per-call duration, first-token time, credits, retries), and the Crew
+data home's usage rows and gateway log, so they can be joined on `acp_session_id`.
+Only text files are kept, each redacted for credentials and written owner-only; a
+link, a hard-linked file, a binary file or one over 64 MB is left out and named in
+the run record's `kept_logs`. The sessions still hold whole prompts and tool output.
 
 Exit codes: 0 every scored run passed, 1 a run failed or none was scored, 2
 usage, 3 preflight refused.
@@ -117,7 +125,9 @@ cases/<tier>/<ID>-<slug>/
   case.json        id, version, kind (code | report), tier, seed ({repo} placeholder),
                    outputs (report only: repo-relative files the check reads), rounds and
                    followups [{seed, prepare}] (default 1, none), timeout_minutes,
-                   spend_cap {credits, usd}, expected_wall_minutes, tools, check_parts,
+                   spend_cap {credits, usd}, caps_override (optional, default false: true lets the
+                   timeout and spend caps stand above the tier's; without it they are refused),
+                   expected_wall_minutes, tools, check_parts,
                    provenance (source PRs, issues, month merged, or synthetic), canary
   CASE.md          where it comes from, how it is built, the traps
   build.sh         build.sh REPO ORIGIN: the base as one commit on `trunk`, with a local bare origin

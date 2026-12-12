@@ -45,6 +45,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -560,6 +561,7 @@ _DISCLOSED_PERMISSIONS = (
     "members",
     "unattended",
     "slack",
+    "pods",
 )
 
 
@@ -571,8 +573,9 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
     of capabilities, each kept to the known ones; ``browser`` (``apps/browser_sdk.py``)
     is a list of verbs too, ``kiroOperations`` a list of the valid operation names
     (``apps/kiro_operations.py``), ``githubCli`` a list of the catalog's ``gh``
-    commands (``apps/github_cli_commands.py``) and ``workflows`` a list of the valid
-    workflow ids (``apps/app_workflows.py``). ``chatLaunch`` is kept only as it
+    commands (``apps/github_cli_commands.py``), ``crewApi`` a list of Crew API scopes
+    (``apps/crew_api_grant.py``) and ``workflows`` a list of the valid workflow ids
+    (``apps/app_workflows.py``). ``chatLaunch`` is kept only as it
     parses (``apps/chat_launch.py``), normalized. ``api`` is kept to its non-empty
     string entries, the ones the scope check can match. A top-level ``agentTools``
     block is kept to each tool's name and description (:func:`_disclosed_agent_tools`).
@@ -607,6 +610,11 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
 
     if gh_commands := github_cli_commands(permissions.get(GITHUB_CLI_KEY)):
         disclosed[GITHUB_CLI_KEY] = gh_commands
+    from kiro_crew.apps.crew_api_grant import GRANT_FAMILY as CREW_API_KEY
+    from kiro_crew.apps.crew_api_grant import declared_scopes as crew_api_scopes
+
+    if crew_scopes := crew_api_scopes(permissions.get(CREW_API_KEY)):
+        disclosed[CREW_API_KEY] = crew_scopes
     from kiro_crew.apps.aws_cli_operations import GRANT_KEY as AWS_CLI_KEY
     from kiro_crew.apps.aws_cli_operations import declared_aws_operations
 
@@ -686,6 +694,27 @@ def _curated_stars(entry: dict[str, Any]) -> int | None:
     if stars < 0 or stars > _STARS_MAX:
         return None
     return stars
+
+
+#: The publisher's ``updatedAt`` spelling: UTC, whole seconds (``2026-10-27T21:33:03Z``).
+_UPDATED_AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
+
+
+def valid_updated_at(value: Any) -> bool:
+    """Whether *value* is a well-formed ``updatedAt`` timestamp.
+
+    Display-ordering data only (the store's "Recently updated" sort), never a
+    trust cue. The shape is pinned so a hostile or garbled value cannot reach
+    the browser; the browser still parses defensively and sorts an unparseable
+    value as undated.
+    """
+    if not isinstance(value, str) or not _UPDATED_AT_RE.match(value):
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return True
 
 
 #: A git object name as the published document must spell it: sha1 (40 hex) or
@@ -853,6 +882,11 @@ def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
             row["links"] = links
         if (stars := _curated_stars(entry)) is not None:
             row["stargazersCount"] = stars
+        # Every row here is git-sourced (`_coordinates` drops the rest). Absence
+        # means unknown: the store's "Recently updated" sort lists it last.
+        updated = entry.get("updatedAt")
+        if valid_updated_at(updated):
+            row["updatedAt"] = updated
         seen.add(name)
         rows.append(row)
     return rows
@@ -1181,6 +1215,10 @@ def list_catalog_rows() -> list[dict[str, Any]]:
             stype = _curated_str(source.get("type"))
             if stype in ("builtin", "git"):
                 row["source"] = {"type": stype}
+        # ``updatedAt`` only orders the "Recently updated" sort, so a poisoned
+        # cache can at worst reorder rows. Git entries only, like ``inventory``.
+        if row.get("source", {}).get("type") == "git" and valid_updated_at(entry.get("updatedAt")):
+            row["updatedAt"] = entry["updatedAt"]
         # ``stargazersCount`` is deliberately NOT projected here: this function
         # reads ``load_official_catalog()``, which serves the agent-writable
         # CACHE — display copy degrading from a poisoned cache is survivable,

@@ -460,6 +460,17 @@ class WarmSessionPool:
                     pre_spawn = await pre_spawn_identity(
                         getattr(self._owner, "spawn_identity_reader", None)
                     )
+                    # The permit wait runs with the fill lock released, so a
+                    # config apply can turn the pool off or swap the factory in
+                    # it. A provider whose pool was turned off, filled or given a
+                    # new factory in that wait is never started; the next
+                    # iteration re-reads the installed shape.
+                    if (
+                        self._owner._provider_factory is not factory
+                        or self._warm_pool.qsize() >= self._pool_size
+                    ):
+                        provider = None  # built, never started: nothing to discard
+                        continue
                     await provider.start()
                 # Fill-time is authentication time for a pooled provider --
                 # a claim months of seconds later must compare against THIS
