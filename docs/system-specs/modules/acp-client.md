@@ -2677,7 +2677,18 @@ end the session rather than let it run as a different agent. Guard (A): when
 the response advertises a `modes` list, the requested agent must be in it
 (`AcpRuntime._mode_available`); an absent id is refused naming the spec file
 and `kirocrew setup --agent-only`, never silently left on the host's default
-mode. Setup writes only the specs Kiro Crew owns (`OWNED_KIRO_AGENT_FILES`), so
+mode. The reader frames `availableModes` through the skill views adopted last,
+which hide an agent whose spec was written after they were prepared, so on
+`session/new` an id those views have neither a view nor a recorded refusal for
+is re-prepared once under the projection lock (`_learn_unprojected_agent`) and
+refused only when it still has no view (a view another start adopted after
+this answer was framed counts without a preparation of its own, and a recorded
+refusal is refused as before); with one, the start goes on to the bracket,
+which prepares, checks and sends its own fresh view as for any other agent.
+A preparation there that raises keeps Guard (A)'s refusal, and one that adopts
+nothing is recorded as unadopted like the bracket's, so a concurrent start
+whose `set_mode` is pending fails closed until a later view is adopted.
+Setup writes only the specs Kiro Crew owns (`OWNED_KIRO_AGENT_FILES`), so
 when the absent id is the configured `agent.default_agent`, is not one of those
 and has no spec file, the refusal names the setting and
 `kirocrew config set agent.default_agent kirocrew` instead, the remedy

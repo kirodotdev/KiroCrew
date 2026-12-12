@@ -214,6 +214,77 @@ def _mode_available(agent: str, resp: dict[str, Any]) -> bool:
     return agent in ids
 
 
+async def _learn_unprojected_agent(self: AcpRuntime, agent: str) -> bool:
+    """Re-prepare the skill views once when the adopted ones have no view for *agent*.
+
+    The reader frames every ``availableModes`` through the projection adopted
+    last, which hides each agent that projection has no view for. A spec written
+    after that preparation (an agent created after this process started) is
+    hidden that way even when the host lists it, and the start bracket that would
+    re-prepare is never reached. Asked only on Guard (A)'s refusal branch, so an
+    advertised agent gains no preparation, and never for an agent whose view the
+    projection refused (``_known_mode_refusal`` words that refusal). Preparation
+    and adoption run under the projection lock as in
+    :func:`_activate_mode_bracketed`; nothing is activated here, and the bracket
+    still prepares, checks and sends only the view it adopts itself.
+
+    Returns whether the projection adopted now has a view for *agent*. A view
+    another start adopted after this start's answer was framed, before or while
+    this one waits for the lock, counts without a preparation of its own: it is
+    the same evidence this preparation would give, and the bracket still checks
+    it. A preparation that raises answers ``False``, so the start keeps Guard
+    (A)'s own refusal. One that adopts nothing is recorded as unadopted, as in
+    the bracket, so a concurrent start whose ``set_mode`` is pending fails
+    closed until a later view is adopted.
+    """
+    projection = getattr(self, "_native_skill_projection", None)
+    if projection is None or agent in projection.errors:
+        return False
+    if agent in projection.aliases:
+        return True
+    from kiro_crew.acp.skill_projection import prepare_native_skill_projection
+
+    async with self._skill_projection_lock():
+        previous = self._native_skill_projection
+        if previous is None or agent in previous.errors:
+            return False
+        if agent in previous.aliases:
+            return True
+        generation = self._issue_skill_projection_generation()
+        adopted = False
+        try:
+            try:
+                prepared, cancelled = await _prepare_projection_to_completion(
+                    prepare_native_skill_projection,
+                    self._work_dir,
+                    enabled=True,
+                    lease_agents=(agent, *_leased_agents(previous)),
+                )
+            except Exception:
+                # Guard (A)'s own refusal stays the answer; the failed
+                # preparation is recorded as unadopted below, as in the bracket.
+                logger.warning(
+                    "skill views for %r could not be re-prepared before refusing it",
+                    agent,
+                    exc_info=True,
+                )
+                return False
+            if prepared is not None:
+                spawn = getattr(self, "_spawn_skill_projection", None)
+                if spawn is not None:
+                    prepared.recognise(spawn)
+                if previous is not None:
+                    prepared.recognise(previous)
+                adopted = self._adopt_skill_projection(prepared, generation)
+            if cancelled:
+                raise asyncio.CancelledError
+        finally:
+            if not adopted:
+                self._note_unadopted_skill_projection(generation)
+        current = self._native_skill_projection
+        return current is not None and agent in current.aliases
+
+
 async def _verify_spawn_agent_active(
     self: AcpRuntime,
     session_id: str,
