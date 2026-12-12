@@ -66,7 +66,7 @@ def _slow_capability(monkeypatch, clock, store):
 
 
 def _slow_hook_policy(monkeypatch, clock, store):
-    def slow(_session_key, _hook):
+    def slow(_session_key, _hook, _command=None):
         clock.now += _SLOW_SECS
         return None
 
@@ -150,7 +150,7 @@ def test_a_hop_splits_pool_wait_from_work_and_loop_resume():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("secs, warnings", [(1.0, 1), (0.999, 0)])
 async def test_the_threshold_is_inclusive(secs, warnings, clock, store, monkeypatch, caplog):
-    def slow(_session_key, _hook):
+    def slow(_session_key, _hook, _command=None):
         clock.now += secs
         return None
 
@@ -211,7 +211,7 @@ async def test_a_slow_fire_cancelled_mid_hook_still_logs(clock, store, monkeypat
     started = asyncio.Event()
     release = threading.Event()
 
-    def slow(_session_key, _hook):
+    def slow(_session_key, _hook, _command=None):
         clock.now += _SLOW_SECS
         loop.call_soon_threadsafe(started.set)
         release.wait(30)
@@ -248,7 +248,7 @@ def _add_guards(hook_store: ScriptHookStore, count: int) -> None:
 
 
 def _each_hook_takes(monkeypatch: pytest.MonkeyPatch, clock: _Clock, secs: float) -> None:
-    def slow(_session_key, _hook):
+    def slow(_session_key, _hook, _command=None):
         clock.now += secs
         return None
 
@@ -321,7 +321,7 @@ async def test_one_slow_hook_among_several_logs_the_event_line(
 ):
     _add_guards(store, 1)
 
-    def one_is_slow(_session_key, hook):
+    def one_is_slow(_session_key, hook, _command=None):
         clock.now += _SLOW_SECS if hook.name == slow_hook else 0.1
         return None
 
@@ -405,7 +405,7 @@ async def test_a_slow_event_cancelled_mid_hook_still_logs_the_event_line(
     started = asyncio.Event()
     release = threading.Event()
 
-    def slow(_session_key, hook):
+    def slow(_session_key, hook, _command=None):
         if hook.name == "guard":
             clock.now += 0.5
             return None

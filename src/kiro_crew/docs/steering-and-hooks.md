@@ -667,6 +667,33 @@ every `preToolUse` hook of that agent run, including one a later update adds,
 and a glob meets these names too, so `*-guard` admits a document named
 `read-guard`.
 
+**A policy can also let only named commands run.** When a program on the
+machine writes the same hook into every agent file, its place in the file can
+move, so name it by its command instead, in an inner `commands` list:
+
+```json
+{"capabilities": {"script_hooks": {"enabled": true, "scopes": {
+  "commands": {"mode": "allow", "allow": ["~/bin/audit-relay pre-tool"]}}}}}
+```
+
+An entry is the hook's whole command, character for character. On Linux and
+macOS a leading `~/` is your home folder, on either side, when `HOME` is a
+plain absolute path (it starts with `/`, has no trailing `/`, and holds only
+letters, digits, `/`, `.`, `_`, `-`): `~/bin/audit-relay pre-tool` in the list
+matches the same text in the agent file or the full path to your home folder.
+Otherwise write the full path. Nothing else is expanded (a bare `~`, `$HOME`
+and `~user` match only as written), and `*`, `?` and `[` are plain
+characters. On Windows `~` is not expanded: write the entry exactly as the
+hook's command is written. A command with anything added (`; other`, a second line, an extra
+space) is another command and is refused, and a refused `preToolUse` hook
+blocks the call. Both lists must let a hook run when both are present. The
+list checks the command, not the program it starts, so list only programs you
+trust, and write the command as the agent file spells it. Use it as an allow
+list: in `deny` mode it refuses only that exact string, and a trailing space
+gets past it. It names a command wherever it appears, so a Hooks-page hook or
+another event's hook with the same command runs too; add an `events` list
+beside it to keep it to the events you mean.
+
 **On kiro-cli's v2 engine a `userPromptSubmit` hook reads the whole prompt.** A
 session runs on that older engine when a Kiro CLI choice meets a kiro-cli without
 its v3 engine (the gateway log then says Kiro Crew "keeps running kiro-cli's v2
