@@ -1902,7 +1902,16 @@
       "default_destination_global_unset": "Use the global default (none)",
       "default_destination_not_registered": "{{id}} (not registered)",
       "default_destination_load_failed": "Crews couldn't load.",
-      "default_destination_retry": "Retry"
+      "default_destination_retry": "Retry",
+      "default_crew": "Default crew",
+      "default_crew_hint": "New chats started from this folder run on this crew. Moving an existing chat here keeps it where it runs.",
+      "default_crew_offline_notice": "This crew is offline. New chat in this folder will say so and offer Local for that one chat.",
+      "default_crew_not_registered_notice": "This crew is no longer registered. New chat in this folder will say so and offer Local for that one chat. Choose another crew to start them there again.",
+      "default_agent_hint_with_crew": "Pre-selected for new chats started on Local. A chat on the folder's crew uses that crew's own default agent.",
+      "crew_local": "Local",
+      "crew_online": "{{name}} (online)",
+      "crew_offline": "{{name}} (offline)",
+      "crew_not_registered": "{{id}} (not registered)"
     },
     "folderColorNames": {
       "amber": "Amber",
@@ -7018,7 +7027,13 @@
       "clear_search_scope": "Search all folders instead of {{folder}}",
       "search_in_folder_placeholder": "Search in {{folder}}…",
       "no_sessions_in_folder_match": "No sessions in {{folder}} match",
-      "search_scan_cut_short_folder": "Searched the {{searched}} most recent of {{total}} sessions in {{folder}}; older sessions there were not searched."
+      "search_scan_cut_short_folder": "Searched the {{searched}} most recent of {{total}} sessions in {{folder}}; older sessions there were not searched.",
+      "folder_crew_offline": "{{name}} is offline. New chats in this folder run on it.",
+      "folder_crew_offline_use_local": "Start this chat on Local instead",
+      "folder_crew_starting": "Starting a chat on {{name}}…",
+      "folder_crew_started_background": "Started a chat on {{name}}. It's listed under {{name}} in the sidebar.",
+      "folder_crew_not_registered": "{{name}} is no longer a registered crew. Choose another in Folder settings.",
+      "folder_crew_new_on_local": "New chat in {{name}} on Local"
     },
     "connectionsPage": {
       "action_failed": "Action failed: {{error}}",

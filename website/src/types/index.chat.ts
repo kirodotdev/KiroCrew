@@ -575,7 +575,7 @@ export interface ChatSlot extends TurnIdentityFields {
 }
 
 export interface ChatFolder {
-  id: string; name: string; collapsed?: boolean; order: number; parent_id?: string; color?: string; icon?: string; default_agent?: string; default_destination_crew?: string; project_dir?: string; hidden?: boolean; history_count?: number
+  id: string; name: string; collapsed?: boolean; order: number; parent_id?: string; color?: string; icon?: string; default_agent?: string; default_destination_crew?: string; default_crew?: string; project_dir?: string; hidden?: boolean; history_count?: number
   /** The folder pin. Sessions filed in this folder or any of its subfolders stay
    *  listed while the status chips, the tag chips or the folder checkboxes
    *  narrow the sidebar; text search still applies. Server-stored like the

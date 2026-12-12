@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { Info, TriangleAlert, X } from 'lucide-react'
 
 import { i18nT } from '../i18n/t'
+import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 
 /**
  * The non-error sibling of `ErrorNotice`'s block variant: the same boxed shape,
@@ -27,6 +28,9 @@ export default function StatusNotice({
   /** Controls under the message, as on `ErrorNotice` (a button per item it names). */
   footer?: ReactNode
 }) {
+  // Rendered by React-Compiler files (ChatPaneNotices), whose cached elements
+  // are a memo boundary: subscribe so the dismiss label follows a language switch.
+  useLanguageGeneration()
   if (!message) return null
   const dismissName = i18nT('components.errorNotice.dismiss')
   const Icon = tone === 'warn' ? TriangleAlert : Info
