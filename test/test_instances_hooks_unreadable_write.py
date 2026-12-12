@@ -321,3 +321,26 @@ def test_a_missing_hooks_file_still_starts_empty(tmp_path: Path) -> None:
     store = ScriptHookStore(config_dir=tmp_path)
     store.create(_hook("h1"))
     assert _hook_ids(tmp_path) == ["h1"]
+
+
+def test_list_all_strict_refuses_while_the_file_is_unreadable(tmp_path: Path) -> None:
+    path = _seed_hooks(tmp_path)
+    original = path.read_bytes()
+    with pytest.MonkeyPatch.context() as patched:
+        _fail_reads_of(path, patched)
+        store = ScriptHookStore(config_dir=tmp_path)
+        with pytest.raises(webhooks.WebhookStoreUnreadable, match="hooks.json"):
+            store.list_all_strict()
+        assert store.list_all() == []
+    assert _bytes_of(path) == original
+
+
+def test_list_all_strict_returns_the_hooks_once_the_file_is_readable_again(tmp_path: Path) -> None:
+    path = _seed_hooks(tmp_path)
+    repaired = path.read_bytes()
+    path.write_text("[]", encoding="utf-8")
+    store = ScriptHookStore(config_dir=tmp_path)
+    assert store.list_all() == []
+    path.write_bytes(repaired)
+    assert [h.id for h in store.list_all_strict()] == ["h1", "h2"]
+    assert [h.id for h in store.list_all()] == ["h1", "h2"]

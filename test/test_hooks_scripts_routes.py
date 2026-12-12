@@ -10,6 +10,7 @@ its own coded status and leaves the store as it was.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -248,3 +249,119 @@ class TestToggle:
 
         assert resp.status == 503
         assert (await _payload(resp))["code"] == "store_unavailable"
+
+
+_HOOK_ROW = {"id": "h1", "name": "fmt", "event": "Stop", "command": "true"}
+
+# Every hooks.json shape the store cannot represent, with a fragment of the reason its
+# load warning must name. ``Expecting`` is the json decoder's message for bytes that are
+# not a document.
+_UNREADABLE = {
+    "truncated": (b'{"hooks": [', "Expecting"),
+    "invalid-text": (b"not json at all", "Expecting"),
+    "list-root": (b"[]", "root is not an object"),
+    "hooks-not-a-list": (b'{"hooks": 5}', "hooks collection is not a list"),
+}
+
+
+def _store_over(wired: Path, content: bytes) -> ScriptHookStore:
+    (wired / "hooks.json").write_bytes(content)
+    return ScriptHookStore(wired)
+
+
+def _failure_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "Failed to load hooks" in r.getMessage()]
+
+
+class TestListWhenHooksFileIsUnreadable:
+    @pytest.mark.parametrize("shape", list(_UNREADABLE), ids=list(_UNREADABLE))
+    async def test_an_unreadable_file_answers_503_and_is_left_alone(
+        self, wired, monkeypatch, shape
+    ):
+        content, _reason = _UNREADABLE[shape]
+        store = _store_over(wired, content)
+        monkeypatch.setattr(H, "_get_hook_store", lambda _state: store)
+
+        resp = await H.api_hooks(_req("GET", "/api/hooks"))
+
+        assert resp.status == 503
+        body = await _payload(resp)
+        assert body["code"] == "store_unreadable"
+        assert "hooks.json" in body["error"]
+        assert (wired / "hooks.json").read_bytes() == content
+
+    async def test_a_file_that_cannot_be_read_answers_503_and_is_left_alone(
+        self, wired, monkeypatch
+    ):
+        path = wired / "hooks.json"
+        path.write_text(json.dumps({"hooks": [_HOOK_ROW]}), encoding="utf-8")
+        original = path.read_bytes()
+        real_read = Path.read_bytes
+        held = {"on": True}
+
+        def read_bytes(self: Path) -> bytes:
+            if held["on"] and self == path:
+                # Path.read_bytes() names the full file in the error it raises, so the
+                # error carries the directory the user's home dir and username live in.
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_read(self)
+
+        # Built while the read is held, so the OSError is the load's own failure; a store
+        # that loaded before the file was locked serves its loaded hooks instead.
+        monkeypatch.setattr(Path, "read_bytes", read_bytes)
+        store = ScriptHookStore(wired)
+        monkeypatch.setattr(H, "_get_hook_store", lambda _state: store)
+
+        resp = await H.api_hooks(_req("GET", "/api/hooks"))
+
+        assert resp.status == 503
+        body = await _payload(resp)
+        assert body["code"] == "store_unreadable"
+        assert "hooks.json" in body["error"]
+        assert "Permission denied" in body["error"]
+        assert str(wired) not in body["error"]
+        held["on"] = False
+        assert real_read(path) == original
+
+    async def test_repairing_the_file_recovers_the_list_without_a_restart(self, wired, monkeypatch):
+        store = _store_over(wired, b'{"hooks": [')
+        monkeypatch.setattr(H, "_get_hook_store", lambda _state: store)
+        assert (await H.api_hooks(_req("GET", "/api/hooks"))).status == 503
+
+        (wired / "hooks.json").write_text(json.dumps({"hooks": [_HOOK_ROW]}), encoding="utf-8")
+        resp = await H.api_hooks(_req("GET", "/api/hooks"))
+
+        assert resp.status == 200
+        assert [h["id"] for h in (await _payload(resp))["hooks"]] == ["h1"]
+        assert [h.id for h in store.list_all()] == ["h1"]
+
+    @pytest.mark.parametrize("shape", list(_UNREADABLE), ids=list(_UNREADABLE))
+    async def test_each_failed_load_logs_one_warning_naming_the_file_and_reason(
+        self, wired, monkeypatch, caplog, shape
+    ):
+        content, reason = _UNREADABLE[shape]
+        store = _store_over(wired, content)
+        monkeypatch.setattr(H, "_get_hook_store", lambda _state: store)
+        caplog.clear()
+
+        with caplog.at_level(logging.WARNING):
+            resp = await H.api_hooks(_req("GET", "/api/hooks"))
+
+        assert resp.status == 503
+        failures = _failure_warnings(caplog)
+        assert len(failures) == 1
+        assert "hooks.json" in failures[0]
+        assert reason in failures[0]
+
+    async def test_a_successful_retry_logs_no_failure_warning(self, wired, monkeypatch, caplog):
+        store = _store_over(wired, b'{"hooks": [')
+        monkeypatch.setattr(H, "_get_hook_store", lambda _state: store)
+        assert (await H.api_hooks(_req("GET", "/api/hooks"))).status == 503
+        (wired / "hooks.json").write_text(json.dumps({"hooks": [_HOOK_ROW]}), encoding="utf-8")
+        caplog.clear()
+
+        with caplog.at_level(logging.WARNING):
+            resp = await H.api_hooks(_req("GET", "/api/hooks"))
+
+        assert resp.status == 200
+        assert _failure_warnings(caplog) == []
