@@ -63,8 +63,9 @@ stalled on whether Trust may be a stored default.
   (`dashboard/chat_api/slot_approval.py`) is the mutation half of
   `POST /api/chat/mode` and the set site the governance spec lists for every
   dashboard, cron `set_session_mode`, crewmate Profile and workflow write. A
-  person's Reads or Trust press through it ends a declared YOLO grant, which is why
-  a default must not use it (section 3.3).
+  person's press through it can end a declared YOLO grant (Normal ends a configured
+  one; Reads or Trust on one chat ends only `--approval yolo`'s), which is why a
+  default must not use it (section 3.3).
 - **The governance cap exists now.** The `approval_modes` scope (governance spec,
   "Which tool-approval modes a deployment may select") governs `trust_reads`,
   `trust` and `yolo`, with `normal` as the non-deniable floor.
@@ -134,9 +135,9 @@ starts today:
 After the slot is minted and before the route answers, the route calls
 `seed_slot_approval(state, slot, mode, caller="chat_default_mode")` with the stored
 value, the same seeder the crewmate and Slack code-channel defaults use. Not
-`apply_approval_mode`: that is a person's press, and it ends a declared YOLO grant
-(an operator's `--approval yolo` or a configured one) whenever it sets Reads or
-Trust. Opening a chat must not end it. Through the seeder:
+`apply_approval_mode`: that is a person's press, and it ends an operator's
+`--approval yolo` grant whenever it sets Reads or Trust (a configured grant only
+on Normal). Opening a chat must not end either. Through the seeder:
 
 - The mode is clamped to the policy. A ceiling whose `approval_modes` rule denies
   Reads leaves the chat on Normal; the create still succeeds, and the reply carries
