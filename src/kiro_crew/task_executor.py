@@ -685,6 +685,10 @@ async def execute_task(
     if not session_key:
         session_key = f"{SESSION_PREFIX}:{run.task_id}:task{task.index}"
     recoveries = 0
+    # The shared-death streak stands in for ``recoveries`` and must share its
+    # lifecycle: a re-run or resume of this step reuses the session key, so a
+    # streak a given-up attempt left would otherwise spend the fresh budget.
+    runtime_death.clear_shared_deaths(session_key)
     compactions = 0
     stop_recoveries = 0
     dependency_waits = 0
