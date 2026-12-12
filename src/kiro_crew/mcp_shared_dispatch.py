@@ -1279,6 +1279,7 @@ def _run_stdio_dispatch_loop(
             if queued_id is None or str(queued_id) not in _cancelled_ids:
                 live.append(queued)
                 continue
+            _pending_since.pop(id(queued), None)  # its wait ends with it
             queued_params = queued.get("params")
             queued_params = queued_params if isinstance(queued_params, dict) else {}
             _sel_audit(
