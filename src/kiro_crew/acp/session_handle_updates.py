@@ -135,9 +135,15 @@ def _no_tool_in_flight(self: AcpSessionHandle) -> bool:
     """
     if getattr(self, "_hook_tasks", None):
         return False
-    if self._tool_tracker.any_active or self._tool_tracker.evicted:
-        return False
-    return all(closed_child_sid(row) for row in self._kas_subagent_roster.values())
+    return not _tool_or_child_running(self)
+
+
+def _tool_or_child_running(handle: AcpSessionHandle) -> bool:
+    """A tracked call (or an evicted one) or a running native sub-agent row: what
+    :func:`_no_tool_in_flight` reads besides a held hook list."""
+    if handle._tool_tracker.any_active or handle._tool_tracker.evicted:
+        return True
+    return not all(closed_child_sid(row) for row in handle._kas_subagent_roster.values())
 
 
 def _release_settled_tool_call(self: AcpSessionHandle, update: object, scope: str) -> None:
@@ -714,10 +720,9 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 batch_guard.note_settled(
                     getattr(self, "_batch_window", None), ev.tool_call_id or "", _guard_output
                 )
-                # The tracker's own calls only: a held postToolUse list is the engine
-                # waiting on Kiro Crew, not a tool running (_stale_eligible counts it).
-                tracker = self._tool_tracker
-                self._tool_dispatched = tracker.any_active or tracker.evicted
+                # A held postToolUse list is the engine waiting on Kiro Crew, not a
+                # tool running (_stale_eligible counts it).
+                self._tool_dispatched = _tool_or_child_running(self)
                 self._stale_eligible = self._no_tool_in_flight()
                 if judged_changed:
                     self._input_wait_emitted = False

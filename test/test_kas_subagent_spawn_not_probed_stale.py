@@ -416,3 +416,39 @@ def test_the_captured_spawn_keeps_the_turn_on_the_tool_branch_until_it_settles()
         in_flight,
         settled,
     ]
+
+
+def test_a_parent_call_ending_while_the_sub_agent_runs_leaves_a_call_dispatched():
+    """The parent's own call ends while the captured spawn still runs: the turn still
+    has a call in flight, so ``_tool_dispatched`` stays set at that call's end."""
+    rt = MagicMock()
+    rt.pid = None
+    rt.acp_backend = ACP_BACKEND_KAS
+    rt.is_alive = MagicMock(return_value=True)
+    rt.send_notification = AsyncMock()
+    rt.send_request = AsyncMock(return_value=1)
+    updates = [
+        frame
+        for frame in (
+            json.loads(line)
+            for line in _SPAWN_FIXTURE.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        )
+        if frame.get("method") == METHOD_SESSION_UPDATE
+    ]
+    sid = updates[0]["params"]["sessionId"]
+    handle = AcpSessionHandle(sid, asyncio.Queue(), rt)
+    for frame in updates:
+        handle._handle_update(JsonRpcMessage(method=METHOD_SESSION_UPDATE, params=frame["params"]))
+        if frame["params"]["update"].get("toolCallId", "").startswith("invoke_subagent"):
+            break  # the spawn's ``pending``: its roster row runs from here
+    for status, kind in (("in_progress", "tool_call"), ("completed", "tool_call_update")):
+        update = {"sessionUpdate": kind, "toolCallId": "parent-own", "status": status}
+        update.update({"title": "Tool Load", "kind": "other", "rawInput": {}})
+        handle._handle_update(
+            JsonRpcMessage(
+                method=METHOD_SESSION_UPDATE, params={"sessionId": sid, "update": update}
+            )
+        )
+
+    assert (handle._tool_dispatched, handle._stale_eligible) == (True, False)
