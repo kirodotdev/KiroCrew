@@ -48,7 +48,7 @@ from typing import Any, Optional
 from kiro_crew import platform_compat
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.mcp_gateway import transport
-from kiro_crew.mcp_gateway.claim_pool import warm_claim_pool
+from kiro_crew.mcp_gateway.claim_pool import ClaimReadTimeout, read_on_claim_pool, warm_claim_pool
 
 logger = logging.getLogger(__name__)
 
@@ -638,7 +638,10 @@ async def send_agent_binding(
     *pid_start_id* is the runtime's process-start token. Left at the sentinel,
     it is read fresh here and cached with the binding; a replay passes the
     cached value back so a recycled pid is never re-authorized as the original
-    runtime.
+    runtime. The start token and the tier are each read within the claim budget,
+    so reads stuck in the kernel on every claim-pool worker cannot hold the chat
+    start that awaits this: an unread start token is unknown, and an unread tier
+    counts as confined (:func:`_read_confinement`).
 
     *acp_backend* and *sandbox_mode* name the runtime's harness and spawn tier.
     When the runtime is confined the token joins :data:`_CONFINED_BINDINGS`, and
@@ -658,30 +661,17 @@ async def send_agent_binding(
         # Read the runtime's start token once, off the loop (a /proc read can
         # wedge on a D-state target), and cache it so a replay reuses it.
         try:
-            pid_start_id = await asyncio.get_running_loop().run_in_executor(
-                await warm_claim_pool(), platform_compat.get_process_start_id, pid
+            pid_start_id = await read_on_claim_pool(
+                _CLAIM_TIMEOUT_SECS, platform_compat.get_process_start_id, pid
             )
+        except ClaimReadTimeout as exc:
+            logger.warning("agent binding: process start id unread: pid=%d: %s", pid, exc)
+            pid_start_id = None
         except Exception:  # graceful: an unknown token never denies a resolution
             pid_start_id = None
     if isinstance(sandbox_mode, str) and sandbox_mode:
-        from kiro_crew.mcp_gateway.runtime_confinement import runtime_confined
-
         backend = acp_backend if isinstance(acp_backend, str) else ""
-        # Off the loop: the tier read can touch the governance profile.
-        try:
-            confined_now = await asyncio.get_running_loop().run_in_executor(
-                await warm_claim_pool(), runtime_confined, backend, sandbox_mode
-            )
-        except (RuntimeError, MemoryError) as exc:
-            # The claim pool could not run the read (the host refused it a thread, or
-            # it refuses new work after shutdown at exit). Read it on the loop's default
-            # executor instead; a tier neither can read counts as confined, as
-            # runtime_confined answers for an unreadable one.
-            logger.warning("agent binding: claim pool cannot read the tier: pid=%d: %s", pid, exc)
-            try:
-                confined_now = await asyncio.to_thread(runtime_confined, backend, sandbox_mode)
-            except (RuntimeError, MemoryError):
-                confined_now = True
+        confined_now = await _read_confinement(pid, backend, sandbox_mode)
         if confined_now:
             _CONFINED_BINDINGS.add(stub_session_token)
         else:
@@ -710,6 +700,41 @@ async def send_agent_binding(
     except (OSError, asyncio.TimeoutError, ValueError) as exc:
         logger.warning("agent binding failed: pid=%d: %s", pid, exc)
         return False
+
+
+async def _read_confinement(pid: int, backend: str, sandbox_mode: str) -> bool:
+    """Whether runtime *pid* is confined, read off the loop within the claim budget.
+
+    Off the loop because the tier read can touch the governance profile. It runs on
+    the claim pool. When the pool cannot run it (the host refused it a thread, or it
+    refuses new work after shutdown at exit), or no worker took it within the budget,
+    the pool's state says nothing about the tier, so it is read once more on the
+    loop's default executor under its own budget. A read that ran and gave no answer,
+    or that neither executor could run, is an unreadable tier and counts as confined,
+    as ``runtime_confined`` answers for one: the cost is a per-chat server, never a
+    fence lost.
+    """
+    from kiro_crew.mcp_gateway.runtime_confinement import runtime_confined
+
+    try:
+        return await read_on_claim_pool(
+            _CLAIM_TIMEOUT_SECS, runtime_confined, backend, sandbox_mode
+        )
+    except ClaimReadTimeout as exc:
+        if exc.started:
+            logger.warning("agent binding: tier unread, counted as confined: pid=%d: %s", pid, exc)
+            return True
+        logger.warning("agent binding: reading the tier off the claim pool: pid=%d: %s", pid, exc)
+    except (RuntimeError, MemoryError) as exc:
+        logger.warning("agent binding: claim pool cannot read the tier: pid=%d: %s", pid, exc)
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(runtime_confined, backend, sandbox_mode),
+            timeout=_CLAIM_TIMEOUT_SECS,
+        )
+    except (asyncio.TimeoutError, RuntimeError, MemoryError):
+        logger.warning("agent binding: tier unread off the pool, counted as confined: pid=%d", pid)
+        return True
 
 
 def _new_generation(recorded: Optional[str], current: Optional[str]) -> bool:
