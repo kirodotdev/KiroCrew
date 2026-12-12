@@ -23,6 +23,14 @@ from test_artifacts_handlers_coverage import _doc_change
 from test_artifacts_handlers_coverage import _FakeLog as _ChatLog
 from test_artifacts_handlers_coverage import _req as _artifact_request
 from test_dashboard_worktree_coverage import _make_app as _worktree_app
+from test_file_grep import _get as _grep_post
+from test_file_grep import (
+    _pin_rg_on_path,
+    _require_rg_engine,
+    _write_docx,
+    _write_pptx,
+    requires_rg,
+)
 from test_project_git_status_log import _git  # noqa: F401
 from test_project_git_status_log import _make_app as _git_app
 from test_project_git_status_log import _repo_template, repo  # noqa: F401
@@ -457,3 +465,101 @@ class TestChatDocumentSave:
         allowed = {(st.st_dev, st.st_ino)}
         read = safe_read_file_bytes_with_identity
         assert await asyncio.to_thread(read, spelled, allowed, canonical_gate=True) is None
+
+
+class TestFileGrep:
+    """The Files rail's content search, ``POST /api/file-grep``, on either engine."""
+
+    @staticmethod
+    def _engine(engine: str, monkeypatch) -> None:
+        if engine == "python":
+            monkeypatch.setattr(handlers.files, "_grep_rg_executable", lambda: None)
+        else:
+            _require_rg_engine()
+            _pin_rg_on_path(monkeypatch)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("engine", ["python", pytest.param("rg", marks=requires_rg)])
+    # A cooldown over the root's prefix reaches the root check, every walk and hit check and the
+    # document screens; one over the home directory's key reaches the root's validator too.
+    @pytest.mark.parametrize("home_key", [False, True], ids=["root", "home-key"])
+    async def test_a_stall_cooldown_searches_a_healthy_tree(
+        self, tmp_path, engine, home_key, monkeypatch, mock_sel  # noqa: F811
+    ):
+        root = tmp_path / "proj"
+        (root / "pkg").mkdir(parents=True)
+        (root / "pkg" / "deep.py").write_text("a needle here\n", encoding="utf-8")
+        _write_docx(root / "pkg" / "spec.docx", ["the needle decision"])
+        _write_pptx(root / "deck.pptx", ["the needle roadmap"])
+        self._engine(engine, monkeypatch)
+        _stall(root)
+        if home_key:
+            _stall(Path.home())
+        status, payload = await _grep_post(root, "needle")
+        assert status == 200, payload
+        assert payload["engine"] == engine
+        assert sorted(os.path.basename(r["file"]) for r in payload["results"]) == [
+            "deck.pptx",
+            "deep.py",
+            "spec.docx",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_fenced_root_is_still_refused(self, mock_sel):  # noqa: F811
+        fenced = Path(os.path.realpath(_fenced("notes")))
+        (fenced / "a.txt").write_text("needle\n", encoding="utf-8")
+        _stall(fenced)
+        status, payload = await _grep_post(fenced, "needle")
+        assert (status, payload["code"]) == (403, "sensitive_path")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("engine", ["python", pytest.param("rg", marks=requires_rg)])
+    async def test_a_fenced_file_under_the_root_is_still_left_out(
+        self, engine, monkeypatch, mock_sel  # noqa: F811
+    ):
+        # The data home is searched; its fenced ``diag`` leaf and its fenced ``.env``
+        # file each hold a match.
+        fenced = Path(os.path.realpath(_fenced("notes")))
+        (fenced / "a.txt").write_text("needle\n", encoding="utf-8")
+        _write_docx(fenced / "b.docx", ["needle"])
+        root = fenced.parent.parent
+        (root / ".env").write_text("needle\n", encoding="utf-8")
+        (root / "ok.txt").write_text("needle\n", encoding="utf-8")
+        self._engine(engine, monkeypatch)
+        # No exclusion globs and no sandbox mask, so ripgrep reports the fenced matches
+        # and the per-hit check is what leaves them out.
+        monkeypatch.setattr(handlers.files, "_grep_sensitive_globs", lambda root: [])
+        monkeypatch.setattr(handlers.files, "wrap_argv", lambda cmd: (cmd, None))
+        _stall(root)
+        status, payload = await _grep_post(root, "needle")
+        assert status == 200, payload
+        assert [os.path.basename(r["file"]) for r in payload["results"]] == ["ok.txt"]
+
+    @requires_symlinks
+    @pytest.mark.asyncio
+    async def test_a_root_spelled_through_a_link_loop_into_the_fence_is_refused(
+        self, tmp_path, mock_sel  # noqa: F811
+    ):
+        # ``loop/../d`` comes back from a non-strict realpath as ``d``, a link into the
+        # fence that was never followed: the root check resolves it again.
+        fenced = Path(os.path.realpath(_fenced("notes")))
+        (fenced / "a.txt").write_text("needle\n", encoding="utf-8")
+        (tmp_path / "loop").symlink_to("loop")
+        (tmp_path / "d").symlink_to(fenced, target_is_directory=True)
+        status, payload = await _grep_post(tmp_path / "loop" / ".." / "d", "needle")
+        assert (status, payload["code"]) == (403, "sensitive_path")
+
+    @requires_symlinks
+    @pytest.mark.asyncio
+    async def test_a_root_whose_expansion_links_into_the_fence_is_refused(
+        self, tmp_path, monkeypatch, mock_sel  # noqa: F811
+    ):
+        # The bounded gate reads ``$KC_DIR`` through its expansion, which links into the fence.
+        fenced = Path(os.path.realpath(_fenced("notes")))
+        monkeypatch.setenv("KC_DIR", "linked")
+        (tmp_path / "r-linked").symlink_to(fenced, target_is_directory=True)
+        literal = tmp_path / "r-$KC_DIR"
+        literal.mkdir()
+        (literal / "a.txt").write_text("needle\n", encoding="utf-8")
+        status, payload = await _grep_post(literal, "needle")
+        assert (status, payload["code"]) == (403, "sensitive_path")

@@ -3977,6 +3977,25 @@ transfer may hold its worker for a long time on a healthy mount.
     stall cooldown over a healthy document's folder, or over the home directory's
     own key, cannot refuse it as not a document from the chat; a wedged mount
     blocks that worker instead of refusing within the bound.
+  - The Files rail's content search, `POST /api/file-grep`
+    (`dashboard/file_api/grep.py`), is a reader of the second shape: the root
+    check (`_grep_resolve_root`, on the probe pool) and the whole search (on the
+    transfer pool) judge each path through `_grep_fenced`: the root's `realpath`,
+    each directory and file the text and document walks reach, and each path
+    ripgrep reports. It asks `is_sensitive_canonical_path` about a path that is
+    its own strict `realpath` and not a spelling the gate expands, and
+    `is_sensitive_path` about any other. The root's validator runs as
+    `validate_file_path(..., canonical_gate=True)`, whose output the root check
+    resolves again, the walks read through
+    `hooks.safe_read_prefix(..., canonical_gate=True)`, which judges the opened
+    descriptor's kernel path too, and the document pass hands a `.docx` or
+    `.pptx` to `doc_parser.extract_text(..., canonical_gate=True)`, whose screens
+    of the path follow the same rule. So a stall cooldown over a healthy root's
+    prefix, or over the home directory's own key, cannot refuse the search or
+    empty its answer; a fenced root is still refused and a fenced file under the
+    root is still left out. If a protected home root sits on a wedged mount,
+    each root check holds a probe-pool worker on it (the probe's stall is
+    charged to the root's own key) instead of refusing within the bound.
   - Concurrent inline callers coalesce target-cache rebuilds under an off-loop
     lock. Cache hits still resolve roots freshly, and a waiter resolves them
     again after acquiring the lock, so a root retargeted while waiting cannot
