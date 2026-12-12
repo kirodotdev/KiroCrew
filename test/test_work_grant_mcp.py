@@ -408,6 +408,20 @@ async def test_closing_the_item_of_an_archived_worker_drops_the_grant(
     assert delivered == []
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="known gap: a tab linked to a channel after it started keeps its record under "
+    "the link key, which a close with no slot cannot derive",
+)
+async def test_closing_the_item_of_an_archived_linked_worker_drops_the_grant(records, delivered):
+    link_key = "slack:1785370133.085469"
+    records.by_key[link_key] = replace(records.by_key[WORKER_KEY], mcp_granted=("slack",))
+
+    await grant.drop_grants(SimpleNamespace(get_slot=lambda name: None), WORKER_KEY)
+
+    assert records.by_key[link_key].mcp_granted == ()
+
+
 async def test_the_record_route_drops_the_grant_at_close(monkeypatch):
     seen: list[str] = []
 
