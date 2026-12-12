@@ -205,6 +205,14 @@ class TestLaunchJobError:
         assert back.error_detail == out.error_detail
         assert back.to_dict()["error_detail"] == out.error_detail
 
+    def test_a_denied_launch_keeps_the_denied_action(self, tmp_path):
+        store = lj.LaunchJobStore(root=tmp_path / "launch-jobs")
+        job = store.create(profile="dev", region="us-east-1", size_key="balanced")
+        out = lj.run_launch(job, store, _DeniedEngine(_deploy_error(_DENIAL)))
+        assert out.missing_action == "cloudformation:CreateChangeSet"
+        back = lj.LaunchJobStore(root=store.root).get(job.id)
+        assert back.to_dict()["missing_action"] == "cloudformation:CreateChangeSet"
+
     def test_a_long_raw_text_survives_whole(self, tmp_path):
         store = lj.LaunchJobStore(root=tmp_path / "launch-jobs")
         job = store.create(profile="dev", region="us-east-1", size_key="balanced")
@@ -225,4 +233,5 @@ class TestLaunchJobError:
         assert out.error[:400] == "x" * 400
         assert "x" * 401 not in out.error
         assert out.error_detail == ""
+        assert out.missing_action == ""
         assert out.step(lj.STEP_PROVISION).detail == "x" * 400
