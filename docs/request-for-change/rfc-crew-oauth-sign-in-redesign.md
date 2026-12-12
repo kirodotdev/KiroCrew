@@ -1,10 +1,10 @@
 ---
 title: Crew-owned MCP sign-in, redesigned for first use, remote gateways and chat
-status: draft
+status: partial
 author: buluoray, with kirocrew agent session
 created: 2026-11-16
-last-audited: 2026-11-20
-audited-at: c157748343
+last-audited: 2026-12-09
+audited-at: e894e08989
 doc-pr: null
 implementation-prs: [41513]
 tracking-issues: []
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Crew-owned MCP sign-in, redesigned for first use, remote gateways and chat
 
-- Status: draft. Phase 3 (section 2) is built in [#41513](https://github.com/kirodotdev/KiroCrew/pull/41513); nothing else is.
+- Status: partial. Accepted 2026-12-09 by the repository owner, the author, with section 1 widened to every card the switch serves and the chat card. Phase 3 (section 2) is built in [#41513](https://github.com/kirodotdev/KiroCrew/pull/41513); nothing else is.
 - Builds on [rfc-crew-owned-oauth.md](rfc-crew-owned-oauth.md) (the gateway runs OAuth and holds the tokens) and its 2026-11-10 Slack amendment, shipped in [#34811](https://github.com/kirodotdev/KiroCrew/pull/34811). It changes how a person reaches and finishes that sign-in. It does not change custody, the bridge or the proxy gate.
 - Per-person Connection tokens in a shared Crew (this RFC's former section 7.4 and Phases 5a and 5b) moved to their own RFC, `rfc-crew-oauth-per-person-connections.md`, proposed in [#39049](https://github.com/kirodotdev/KiroCrew/pull/39049).
 - Measured at `origin/main` `3c9f33cdc80`; re-audited 2026-11-18 at `224959b4ade`. Paths are under `src/kiro_crew/` or `website/src/` unless they start with `docs/`.
@@ -28,7 +28,7 @@ one:
 
 | # | What went wrong | Fix |
 |---|---|---|
-| 1 | Connect only appears after a preview switch in another tab | Turn the switch on from the card, in one click |
+| 1 | Connect only appears after a preview switch in another tab, or fails for Gmail and the other pre-registered cards on a bridged backend | Turn the switch on from the card, in one click, then connect |
 | 2 | Making the Slack app takes five pages | One **Create the Slack app** button that opens the shipped manifest link, with the MCP settings from #38169 |
 | 3 | Connect opened no tab; **Re-open approval** was needed | Keep the tab open from the click; never close it mid-sign-in; make the approve link the main button when no tab is held |
 | 4 | After **Allow**, the browser says "This site can't be reached" | Know the gateway is remote before Connect; show the paste box at once; use an https return address when the gateway has one |
@@ -164,28 +164,80 @@ How the Slack card behaves on main today:
 
 ### 1. Turn Crew sign-in on from the card
 
-The card already knows why it cannot connect: `crewMintRefused` is
-`sign_in_off`. Today that shows a navigation link. It becomes an action:
+The status feed already says, before any press, when a Connection needs MCP
+sign-in by Kiro Crew and the switch can serve it. Today the card turns that into
+a link, or into a red line after a Connect that could not work. It becomes one
+action, the same on the Connections card and on the chat card
+(`connection.connect`, section 7).
 
-- **One switch on the card.** In place of the link, the card shows one
-  checkbox-style button: **Let Kiro Crew handle the Slack sign-in**. One plain
-  line under it says what it does: "Kiro Crew keeps the sign-in for you and
-  passes it to your chats. You can turn this off in Settings → Developer."
-- **What the click writes.** The same config write, behind the same gate, that
-  the Feature previews row uses (`setPreviewFlag(PREVIEW_CREW_OAUTH, true)`).
-  No new route.
-- **Two blockers it cannot clear alone.**
-  - The preview main switch is off (`previewsOff` in
-    `FeaturePreviewsSection.tsx`), or an edition lock pins the flag
-    (`edition_locks.feature_previews`). The card then keeps today's link and
-    names the reason. It never flips a main switch or a lock from a card.
-  - Chats do not run on a bridged backend. The card says which backend chats
-    use and links to that setting, as `needs_crew_sign_in_help` does today.
-- **After the click**, the status poll runs at once, and the card shows
-  **Connect** in the same place.
-- **Live sessions.** Turning the flag on marks every live session for
-  re-projection, the same mark the owner-added path uses after a grant.
-  That way an open chat does not keep the harness's own `slack` entry.
+**Which cards.** The button reads one flag only: `crewSignInOffered` on the
+provider's status row, on a row with no grant (a connected row keeps its
+Reconnect). `_crew_sign_in_offered_slugs` in `connections/status.py` decides
+which slugs qualify: the switch is off, the build lets the owner turn it on (no
+edition lock on `feature_previews`), ordinary chats run on a bridged backend
+(`crew_oauth._chat_backend_bridged`), Crew's sign-in holds the provider's kind
+of grant (`crew_oauth._held_key`), and the provider's configured entry is one
+the bridge serves (`crew_oauth.bridge_serves_entry`). Today
+`collect_connection_statuses` sets the flag only on a row it also marks
+`backendLacksOauth`:
+
+| Row today | Providers | What a Connect does now with the switch off | Change in the feature PR |
+|---|---|---|---|
+| `crewSignInOffered` on a `backendLacksOauth` row | the pre-registered cards Crew's sign-in holds (Gmail, Google Drive, Docs, Sheets, Slides, Calendar, GitHub, Asana); and, while chats run on a bridged backend other than KAS, the DCR cards (`crew_oauth.DCR_SLUGS`) | runs the kiro-cli mint, whose grant a chat on that backend does not read. Google's server sends that mint no challenge, so it ends `mint_no_sign_in_request` | none |
+| `crewMintRefused: "sign_in_off"` (`needsCrewSignIn` with no grant) | Slack (the one vault-only client, `oauth_clients.keeps_user_client`) | refused, 409 `crew_sign_in_required` | `collect_connection_statuses` also sets `crewSignInOffered` on a `sign_in_off` row whose slug is in `_crew_sign_in_offered_slugs`. Today it never does: the `sign_in_off` branch comes first in its `if`/`elif` chain. `_crew_sign_in_off_slugs` alone is wider (`keeps_user_client` and not `crew_oauth.manages`): it is set on a locked build and on a backend the bridge does not serve too, where the button could not work. A test pins Slack's flag: set with the preview off and chats bridged, absent on a locked build and on Kiro CLI |
+
+**The control.** In place of Connect, the card shows one button:
+**Turn on MCP sign-in by {{productName}}** (the setting's own name,
+`pages.developer.featurePreviewsTab.crew_oauth`). No line beside it: the
+button says the action, and no sentence states what the person can already
+see. One press:
+
+1. writes the flag with the same config write, behind the same gate, that the
+   Feature previews row uses (`setPreviewFlag(PREVIEW_CREW_OAUTH, true)`, a
+   PATCH of `dashboard.feature_previews.crew_oauth`). No new route, no restart
+   (the field takes effect on the next read), no approval card;
+2. re-reads the provider's status row;
+3. runs the Connect the person asked for, through Crew's own sign-in. On the
+   chat card that is the card's apply; on the Connections card, `connect`.
+
+If the re-read row is not served yet (the write failed, or another tab turned
+something else off), the card shows the write's error through `ErrorNotice`, as
+the Settings row does, and keeps the button.
+
+**Two blockers it cannot clear alone.**
+- The build locks Feature previews (`edition_locks.local_enable_locked("feature_previews")`,
+  shown in the dashboard as `previewsOff` in `FeaturePreviewsSection.tsx`).
+  `crewSignInOffered` is then not set on any row, so the button never shows,
+  the Slack row included. The card keeps today's line and link; that link
+  leads to a Feature previews section the lock hides, a gap this RFC leaves as
+  it is. The card never flips a lock.
+- Chats do not run on a bridged backend. `crewSignInOffered` is not set either.
+  The card says which backend chats use and links to that setting, as
+  `needs_crew_sign_in_help` does today.
+
+**Shown as a step, not as an error.** Until the press, nothing has failed: the
+switch is off. So the card shows this state as status, never as `ErrorNotice`.
+The repository's rule (`errors-use-error-notice` in `website/AUTOSDE.yaml`) says
+"'Error' here means the outcome of something that FAILED ... It does NOT cover
+... warnings, or status text about something that has not failed — those are
+not errors and must not be dressed as one", and
+[rfc-error-notice-impact.md](rfc-error-notice-impact.md) keeps "Status,
+warnings and validation hints that did not fail" out of `ErrorNotice` as a
+non-goal. A Connect that was pressed and did fail stays an `ErrorNotice`. If a
+press races the row (it turned served between the read and the press), the
+failure line is "Turn on MCP sign-in by {{productName}}, then press Connect
+again."
+
+**The tip beside Connect.** On a `backendLacksOauth` row the Connections card
+says `backend_oauth_caveat`: "Connect still finishes, and the {{provider}}
+sign-in is saved for chats that support it." For the Google cards that is no
+longer true: their Connect ends `mint_no_sign_in_request` and saves nothing. The
+tip is rewritten to the same rule (the action only), and it does not show on a
+row that offers the button.
+
+**Live sessions.** Turning the flag on marks every live session for
+re-projection, the same mark the owner-added path uses after a grant. That way
+an open chat does not keep the harness's own entry for that provider.
 
 ### 2. Make the Slack app with one manifest
 
@@ -439,10 +491,12 @@ Changes to the kind:
   waiting body: the consent button (section 3), the remote warning and paste
   box (section 4), and "Checking…" then Connected (section 6). One shared
   component, not a copy.
-- **What the card can say before Connect.** If the provider needs an app
-  first (`client_not_configured`) or Crew sign-in is off (`sign_in_off`), the
-  chat card shows that same next step with a link to the Slack card in
-  Settings → Connections. It does not take the Client Secret in chat.
+- **What the card can say before Connect.** On a row the feed marks
+  `crewSignInOffered` (section 1), the chat card shows the section 1 button.
+  If the provider needs an app first (`client_not_configured`), or Crew sign-in
+  is off on a row without that flag (`sign_in_off`), the chat card shows that
+  same next step with a link to the Slack card in Settings → Connections. It
+  does not take the Client Secret in chat.
 - **Reconnect.** `connected` is no longer a `no_change` refusal when the
   grant is `needs_auth` or within its expiry warning (section 7.3). The
   card's title says "Reconnect Slack".
@@ -496,7 +550,7 @@ default-off and changes nothing for a user who never turns it on.
 |---|---|---|
 | 0 | Probe, no code: create a Slack app from the section 2 manifest on a throwaway workspace; re-read Google and Asana redirect rules. Verdict written into this RFC. | The RFC states whether Slack accepts `pkce_enabled` and the `localhost` redirect in one manifest, with the date and the error text if not. |
 | 1 | Plain words (section 5) and the consent tab fixes (section 3): reproduce the lost tab in a Mac browser first, then the reclaim fix and the primary approve link. Frontend and locales only. | The waiting card shows the new strings in every locale. A test pins `window.open` before any `await` in `startMint`. A render during the mint never closes the held tab. A refused or lost tab shows **Open Slack to approve** as the primary button. A test pins no server-side browser opener under `connections/`. |
-| 2 | One-click enable on the card (section 1), and live-session marks when the flag turns on. | With previews on and a bridged backend, one click on the Slack card shows **Connect** with no page change. With previews off or locked, the card shows the link and the reason. |
+| 2 | One-click enable on the card (section 1), on the Connections card and the chat card, the corrected `backend_oauth_caveat` tip, and live-session marks when the flag turns on. | With previews on and a bridged backend, one press on the Slack, Gmail or GitHub card (Connections page or chat) turns the switch on and runs the Connect, with no page change and no red line. With previews off or locked, the card shows the link and the reason. Stills of both cards in both themes and on a phone. |
 | 3 | Create and copy the Slack app (section 2): the tip's buttons from `slack_manifest.deep_link()` with the MCP switch on; guide pictures. Built in [#41513](https://github.com/kirodotdev/KiroCrew/pull/41513), after [#38169](https://github.com/kirodotdev/KiroCrew/pull/38169) merged. | The button opens Slack's create page with the MCP settings, PKCE, the redirect and the registry's user scopes, and no bot scopes for the Connection. The guide's section 1 to 3 shrink to that step plus the manual steps. |
 | 4 | Remote mode (section 4.1, 4.2): the `/reachable` route on the sign-in listener, `gatewayHeadless` in the status answer, the warning and the open paste box. | On a gateway the browser cannot reach, the paste box is open before **Allow**. On a local gateway it is closed. The route answers 204 only while a sign-in is pending. |
 | 5 | Verified Connected (section 6): the post-grant `tools/list` and granted-scope check, "Checking…", `on_granted` on the card path, the open-chats line. | A grant whose `tools/list` fails, or that lacks a recommended scope, never shows Connected. An open KAS chat can call a Slack tool after Connect with no reload. |
@@ -608,11 +662,12 @@ security model and an exposure review of each change.
 
 For the repository owner.
 
-1. **One-click enable (section 1).** May the Slack card turn on the Crew
-   sign-in preview with one click, or should it only link to the switch until
-   the flag is default-on? Recommendation: one click, behind the Settings
-   row's own gate, with the
-   plain line naming where to turn it off.
+1. **One-click enable (section 1).** May a card (Slack, the Google cards,
+   GitHub, Asana; on the Connections page and in chat) turn on the Crew
+   sign-in preview with one press, or should it only link to the switch until
+   the flag is default-on? Recommendation: one press, behind the Settings
+   row's own gate, with no extra line: the button names the setting, and the
+   setting's own row says how to turn it off.
 2. **Gateway-raised card (section 7.3).** May the gateway raise the Connect
    card on its own after a `needs_auth` refusal, or only when the agent asks?
    Recommendation: the gateway raises it, once per chat and provider,
