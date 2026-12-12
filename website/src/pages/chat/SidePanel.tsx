@@ -86,7 +86,7 @@ import { pathBasename, stripTrailingSeparators } from '../../utils/pathBasename'
 export { NEW_MENU_DESC_KEY, NEW_MENU_LABEL_KEY, newMenuSections, TabChip }
 export { HydratingFileTab } from './SidePanelTabBodies'
 export type { SidePanelWithholdable }
-export { CHAT_PANE_MIN_W, SIDE_PANEL_MIN_W, SIDE_PANEL_RESERVED_W, sidePanelEffectiveWidth, sidePanelFillWidth } from './useSidePanelSize'
+export { CHAT_PANE_MIN_W, SIDE_PANEL_MIN_W, SIDE_PANEL_RESERVED_W, sidePanelDefaultWidth, sidePanelEffectiveWidth, sidePanelFillWidth } from './useSidePanelSize'
 
 const VIEW_KINDS = new Set<TabKind>(['changes', 'issues', 'links', 'files', 'artifacts', 'subagents', 'workflows', 'logs', 'crewlog', 'context', 'side', 'git', 'summary', 'pins'])
 
@@ -296,8 +296,9 @@ interface SidePanelProps {
    *  page's roster column -- passes their live width so a drag can never fold
    *  the pane beside the panel to nothing. */
   extraReserveW?: number
-  /** Resting width before the user has ever dragged the handle. The chat page
-   *  keeps the built-in 460; the Crewmates page rests at 60% of its row. */
+  /** Resting width before the user has ever dragged the handle. Unset (the
+   *  chat page), it is `sidePanelDefaultWidth` of the row; the Crewmates page
+   *  rests at 60% of its row. */
   defaultWidth?: number
   /** Views this host WITHDRAWS from the strip: dropped from the pinned block
    *  and the + menu alike (a stored tab of such a kind is left in the bucket,
@@ -378,7 +379,7 @@ export default function SidePanel({
   pins, pinsLoading, onJumpToPin, onPutPinInComposer, onUnpin,
   slotTitle, chatMode,
   expanded, fillWidth, canDockBottom = true,
-  leadingTabs, segments, extraReserveW = 0, defaultWidth = 460, hiddenViews: hostHiddenViews, onActiveTabChange, pinSummary = false,
+  leadingTabs, segments, extraReserveW = 0, defaultWidth, hiddenViews: hostHiddenViews, onActiveTabChange, pinSummary = false,
   viewTitles, onOpenHistorySearch, browserFollowKeys, browserFollowTitles, sideTerminalAsk, onSideTerminalAskDone,
 }: SidePanelProps) {
   const { tabs, activeId: storedActiveId, openView, openPanelTab, openTerminal, openFolder, setActive, closeTab, patchTab, setOrder } = tabsCtl
