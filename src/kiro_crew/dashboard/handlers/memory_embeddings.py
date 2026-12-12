@@ -1135,6 +1135,9 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                 return web.json_response(
                     {"error": f"{pip_err}. Click Enable to retry."}, status=500
                 )
+            # Local import: the hash lock is read only when faiss-cpu is installed.
+            from kiro_crew.extras import accelerator_pip_args
+
             try:
                 sandboxed_argv, cleanup = await wrap_argv_async(
                     isolated_python_argv(
@@ -1142,8 +1145,7 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                         "pip",
                         "install",
                         "-q",
-                        "faiss-cpu",
-                        "--only-binary=:all:",
+                        *accelerator_pip_args("faiss-cpu"),
                     ),
                     mode="standard",
                     _prepare=wrap_argv,
