@@ -585,6 +585,13 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
     # stop. An empty lock file is absent-equivalent by definition: its content
     # is never read, only its identity is locked.
     "agent_model_state.json.lock",
+    # The Connections tool-alias ownership record. Criterion 1: ``alias_record.load_claimed``
+    # reads ``{}`` (no matching ``version``) as no claim, exactly as it reads an absent
+    # file. Criterion 2: a reader frozen at ``{}`` claims nothing, so the rebuild keeps
+    # every alias rather than deleting one, the direction ``alias_record`` invariant 4
+    # already takes. The record is written only when the alias map changes, and only by
+    # the gateway, so the file seal rarely sees a rename.
+    "connections-tool-aliases.json",
 )
 
 #: The one masked leaf that carries its own argument (see the sibling-gap note
