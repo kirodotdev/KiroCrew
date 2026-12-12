@@ -629,7 +629,6 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "_format_acp_error",
         "_rejected_model_from_error",
         "corroborate_launcher_refusal",
-        "is_credential_propagation_delay",
         "ACP_BACKENDS_HOST_AUTH_CALLBACK",
         "LAUNCHER_EXIT_PREFIXES",
         "SANDBOX_LAYER_CREW",
@@ -637,6 +636,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "launcher_refusal",
         "sandbox_init_remediation",
     ),
+    "kiro_crew.acp.transport_errors_classification": ("is_credential_propagation_delay",),
     "kiro_crew.acp.runtime_models": (
         "advertised_model_ids",
         "resolve_pin_spelling",
@@ -1117,11 +1117,13 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         classify_provider_error,
         corroborate_launcher_refusal,
         is_auth_failure_output,
-        is_credential_propagation_delay,
         is_registration_throttle_output,
         launcher_refusal,
         sandbox_init_failure_for_runtime,
         sandbox_init_remediation,
+    )
+    from kiro_crew.acp.transport_errors_classification import (  # noqa: F401
+        is_credential_propagation_delay,
     )
     from kiro_crew.acp.transport_framing import (  # noqa: F401
         _OVERSIZE_DRAIN_MAX_BYTES,

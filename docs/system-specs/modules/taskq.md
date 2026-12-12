@@ -1663,7 +1663,7 @@ than 366 days out, from a header or from the error text, is dropped and the
 status-based retry stands, rather than raising out of the adapter or parking
 the task on a wait that never ends) and `acp_provider`
 (reuses the ACP layer's own throttle / usage-limit / auth / 5xx patterns and
-`_is_transient_raw_error`, defined in `acp.transport_errors` and read through
+`_is_transient_raw_error`, defined in `acp.transport_errors_classification` and read through
 `acp.client`, so a third copy cannot drift; an `AcpError` tagged
 `sign_in_needed` or `auth_required` from its raw frame is `auth_failed` for every
 harness, without reading its wording) — and returns the
