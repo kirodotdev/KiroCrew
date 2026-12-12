@@ -144,6 +144,75 @@ def shared_user_ids(raw: object) -> list[str]:
     return out
 
 
+#: How much a listed shared user may do without the owner. ``owner``: under the
+#: owner's approval mode (auto, ``!yolo``). ``prompt``: every tool call asks, and the
+#: shared user answers. ``chat``: no tools.
+SHARED_TRUST_OWNER = "owner"
+SHARED_TRUST_PROMPT = "prompt"
+SHARED_TRUST_CHAT = "chat"
+SHARED_TRUST_LEVELS = (SHARED_TRUST_OWNER, SHARED_TRUST_PROMPT, SHARED_TRUST_CHAT)
+#: The fail-safe level: what a missing or unreadable setting reads as.
+DEFAULT_SHARED_TRUST = SHARED_TRUST_PROMPT
+
+
+def shared_trust_level(raw: object) -> str | None:
+    """*raw* as a trust level, or ``None`` when it names none."""
+    value = raw.strip() if isinstance(raw, str) else ""
+    return value if value in SHARED_TRUST_LEVELS else None
+
+
+def shared_trust_by_user(raw: object) -> dict[str, str]:
+    """``slack.shared_access.trust_by_user`` as stored: well-formed ids, valid levels.
+
+    A non-object reads as empty. A bad id is dropped. A bad level reads as the
+    fail-safe ``prompt`` rather than being dropped, so a typo in one person's
+    entry never falls back to a wider default.
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key, level in raw.items():
+        user = key.strip() if isinstance(key, str) else ""
+        if is_slack_user_id(user):
+            out[user] = shared_trust_level(level) or DEFAULT_SHARED_TRUST
+    return out
+
+
+def shared_trust_problems(raw: object) -> list[str]:
+    """What is wrong with a stored ``slack.shared_access`` section's trust keys, one line each."""
+    if not isinstance(raw, dict):
+        return []
+    allowed = ", ".join(SHARED_TRUST_LEVELS)
+    out: list[str] = []
+    if "trust" in raw and shared_trust_level(raw["trust"]) is None:
+        out.append(
+            f"slack.shared_access.trust is {raw['trust']!r}, not one of {allowed}; "
+            f"reading it as {DEFAULT_SHARED_TRUST!r}"
+        )
+    by_user = raw.get("trust_by_user")
+    if by_user is not None and not isinstance(by_user, dict):
+        out.append("slack.shared_access.trust_by_user must map a Slack member id to a level")
+    elif isinstance(by_user, dict):
+        for key, level in by_user.items():
+            user = key.strip() if isinstance(key, str) else ""
+            if not is_slack_user_id(user):
+                out.append(
+                    f"slack.shared_access.trust_by_user has {key!r}, which is not a Slack "
+                    "member id (U... or W...); ignoring it"
+                )
+            elif user not in shared_user_ids(raw.get("user_ids")):
+                out.append(
+                    f"slack.shared_access.trust_by_user has {user}, which is not on "
+                    "slack.shared_access.user_ids; it does nothing"
+                )
+            elif shared_trust_level(level) is None:
+                out.append(
+                    f"slack.shared_access.trust_by_user[{user}] is {level!r}, not one of "
+                    f"{allowed}; reading it as {DEFAULT_SHARED_TRUST!r}"
+                )
+    return out
+
+
 @dataclass
 class SlackSharedAccessConfig:
     """The owner's opt-in to let named Slack users drive this Crew as the owner.
@@ -181,6 +250,25 @@ class SlackSharedAccessConfig:
             "Check each listed ID with Slack before it is used: same workspace as the "
             "bot, a person, not deactivated. Needs the users:read bot scope. Off by "
             "default: you keep the list right yourself.",
+            tags=["slack"],
+        ),
+    )
+    trust: str = field(
+        default=DEFAULT_SHARED_TRUST,
+        metadata=_meta(
+            "Shared User Trust",
+            "What a listed user's tool calls may do without you. prompt (default): every "
+            "tool call asks and they answer it, even under auto or !yolo. owner: they run "
+            "under your approval mode, so auto and !yolo cover them. chat: no tools.",
+            tags=["slack"],
+        ),
+    )
+    trust_by_user: dict[str, str] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Shared User Trust Overrides",
+            "Slack member ID to owner, prompt or chat, for a listed user who should not get "
+            "the trust default.",
             tags=["slack"],
         ),
     )
@@ -552,7 +640,7 @@ class SlackConfig:
         default_factory=SlackSharedAccessConfig,
         metadata=_meta(
             "Shared Access",
-            "Let other Slack users drive this Crew as you, under your approval mode and any active !yolo. Off by default.",
+            "Let other Slack users drive this Crew as you, at the trust level you set for them. Off by default.",
             tags=["slack"],
         ),
     )

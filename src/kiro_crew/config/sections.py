@@ -485,6 +485,11 @@ from kiro_crew.config.sections_slack import (  # noqa: F401
     CODE_CHANNEL_APPROVAL_ASK,
     CODE_CHANNEL_APPROVAL_MODES,
     CODE_CHANNEL_DEFAULT_MAX,
+    DEFAULT_SHARED_TRUST,
+    SHARED_TRUST_CHAT,
+    SHARED_TRUST_LEVELS,
+    SHARED_TRUST_OWNER,
+    SHARED_TRUST_PROMPT,
     ChannelConfig,
     CodeChannelDefaultsConfig,
     SlackConfig,
@@ -494,6 +499,9 @@ from kiro_crew.config.sections_slack import (  # noqa: F401
     _validate_tracking_channels,
     drop_stale_shared_agents,
     is_slack_user_id,
+    shared_trust_by_user,
+    shared_trust_level,
+    shared_trust_problems,
     shared_user_ids,
 )
 from kiro_crew.config.sections_stt import (  # noqa: F401

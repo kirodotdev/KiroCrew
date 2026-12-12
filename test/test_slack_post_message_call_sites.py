@@ -184,6 +184,11 @@ BASELINE: dict[str, tuple[int, str]] = {
         1,
         "the renderer's Thinking reply, posted above the answer before it opens",
     ),
+    "slack/shared_chat_turn.py": (
+        1,
+        "the fixed note to a chat-only shared user on the native path, which has no"
+        " tool-less turn",
+    ),
     "slack/transport.py": (1, "the Slack transport adapter: forwards content the caller rendered"),
     "slack/transport_dispatch.py": (
         5,

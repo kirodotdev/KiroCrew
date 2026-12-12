@@ -73,6 +73,7 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
         run_in_tool_gate_pool,
         sel,
+        shared_trust_of,
         spec_pre_tool_refusal,
         spec_turn,
         steer_refusal_notice,
@@ -200,6 +201,7 @@ async def _answer_permission_request(
     answer = turn.answer
     task = turn.task
     from kiro_crew import mate_held_rules, person_ask
+    from kiro_crew.config.sections_slack import SHARED_TRUST_OWNER
 
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``),
     # or a call only a person may approve (``person_ask``): no rung
@@ -212,6 +214,10 @@ async def _answer_permission_request(
     # The security gate's verdict first, then the agent spec's own PreToolUse hooks
     # where Crew runs them (``channel_spec_hooks``): a refusal from either outranks
     # every approval below, the gate's own auto-approve included.
+    # A shared user below the ``owner`` trust level (slack.shared_access.trust): the
+    # call asks, whatever the hook verdict, the spawn rung, the approval mode or an
+    # owner !yolo says. Only the person's own !trust grant (below) skips the prompt.
+    _asks = shared_trust_of(getattr(turn, "user_id", "")) not in (None, SHARED_TRUST_OWNER)
     tool_result = None
     if context_builder:
         from kiro_crew.wrapper_chain import effective_agent
@@ -272,7 +278,12 @@ async def _answer_permission_request(
         _blocked_title, _ = redact_credentials(_blocked_title)
         answer.accumulated += f"\n🚫 _Tool `{_blocked_title}` blocked by hooks._"
         return False
-    if tool_result is not None and tool_result.action == TOOL_AUTO_APPROVE and not _held:
+    if (
+        tool_result is not None
+        and tool_result.action == TOOL_AUTO_APPROVE
+        and not _held
+        and not _asks
+    ):
         # The hook granted this by NAME (its `auto_approve_tools`
         # globs, or the read-only allowlist). Honour it only
         # while each program name in the command still resolves
@@ -326,7 +337,7 @@ async def _answer_permission_request(
         )
 
     # auto_approve_subagent_spawn → auto-approve spawn_run tool calls
-    if not _held and _should_auto_approve_spawn(context_builder, event):
+    if not _held and not _asks and _should_auto_approve_spawn(context_builder, event):
         approval_sent = await client.approve_tool(event.request_id)
         if approval_sent is False:
             _outcome, _meta = _batch_refusal_outcome(client, event.request_id)
@@ -352,7 +363,7 @@ async def _answer_permission_request(
         )
         return False
 
-    if approval_mode == APPROVAL_AUTO and not _held:
+    if approval_mode == APPROVAL_AUTO and not _held and not _asks:
         approval_sent = await client.approve_tool(event.request_id)
         if approval_sent is False:
             _outcome, _meta = _batch_refusal_outcome(client, event.request_id)
@@ -382,7 +393,7 @@ async def _answer_permission_request(
     # Session Trust is the owner's grant: a shared user's turn still asks, unless
     # that sender holds a grant of their own on this session and the call is the
     # turn's own, not a helper agent's.
-    _yolo_now = is_yolo_mode()
+    _yolo_now = is_yolo_mode() and not _asks
     if is_shared_listed(turn.user_id):
         from kiro_crew.slack import thread_trust
 

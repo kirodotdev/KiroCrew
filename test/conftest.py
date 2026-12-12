@@ -618,6 +618,7 @@ from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest
 )
 from conftest_resets_slack_shared_marks import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_shared_session_marks,
+    _reset_reported_trust_problems,
 )
 from conftest_resets_slack_thread_replies import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_thread_reply_watermarks,

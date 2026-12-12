@@ -8586,7 +8586,9 @@
         "shared_access": {
           "enabled": false,
           "user_ids": [],
-          "verify_with_slack": false
+          "verify_with_slack": false,
+          "trust": "prompt",
+          "trust_by_user": {}
         }
       }
     },
@@ -9242,13 +9244,15 @@
         "slack"
       ],
       "label": "Shared Access",
-      "help": "Let other Slack users drive this Crew as you, under your approval mode and any active !yolo. Off by default.",
+      "help": "Let other Slack users drive this Crew as you, at the trust level you set for them. Off by default.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
         "enabled": false,
         "user_ids": [],
-        "verify_with_slack": false
+        "verify_with_slack": false,
+        "trust": "prompt",
+        "trust_by_user": {}
       }
     },
     {
@@ -9312,6 +9316,52 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "slack.shared_access.trust",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [
+        "slack"
+      ],
+      "label": "Shared User Trust",
+      "help": "What a listed user's tool calls may do without you. prompt (default): every tool call asks and they answer it, even under auto or !yolo. owner: they run under your approval mode, so auto and !yolo cover them. chat: no tools.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": "prompt"
+    },
+    {
+      "path": "slack.shared_access.trust_by_user",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [
+        "slack"
+      ],
+      "label": "Shared User Trust Overrides",
+      "help": "Slack member ID to owner, prompt or chat, for a listed user who should not get the trust default.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {}
+    },
+    {
+      "path": "slack.shared_access.trust_by_user.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
     },
     {
       "path": "publish",

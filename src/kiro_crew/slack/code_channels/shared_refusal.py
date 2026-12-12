@@ -113,7 +113,14 @@ def opener_admitted(binding: Any, sender: str) -> bool:
     )
     if not sender or not (any_shared or (isinstance(opener, str) and opener == sender)):
         return False
+    from kiro_crew.config.sections_slack import SHARED_TRUST_CHAT
     from kiro_crew.slack import handler, shared_access
+
+    if not any_shared and handler.shared_trust_of(sender) == SHARED_TRUST_CHAT:
+        # A code channel is the opener's tooled session. A Conductor thread stays
+        # open to every shared user; a ``chat`` user's message there is answered by
+        # their own tool-less turn, never the thread's session.
+        return False
 
     return shared_access.still_confirmed(
         handler.slack_cfg(), sender, owner=bool(handler.is_owner(sender))
@@ -123,11 +130,18 @@ def opener_admitted(binding: Any, sender: str) -> bool:
 def opener_of_request(sender: str) -> str | None:
     """The opener a code channel *sender* asks for would record: ``""`` for the owner
     (or anyone who is not a shared user), *sender* for a confirmed shared user, and
-    None for a listed one Slack does not confirm, whose request opens nothing."""
-    from kiro_crew.slack.handler import is_shared_listed, is_shared_user
+    None for a listed one Slack does not confirm, whose request opens nothing.
+
+    None too at the ``chat`` trust level (``slack.shared_access.trust``): a code
+    channel or a new Conductor thread is a session with tools, which that level
+    never opens."""
+    from kiro_crew.config.sections_slack import SHARED_TRUST_CHAT
+    from kiro_crew.slack.handler import is_shared_listed, is_shared_user, shared_trust_of
 
     if not is_shared_listed(sender):
         return ""
+    if shared_trust_of(sender) == SHARED_TRUST_CHAT:
+        return None
     return sender if is_shared_user(sender) else None
 
 
