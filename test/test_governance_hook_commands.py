@@ -419,7 +419,8 @@ async def test_a_profile_without_a_commands_list_behaves_as_before(monkeypatch) 
     from kiro_crew.hooks import run_script_hook
 
     _install(monkeypatch, _profile(None))
-    for hook in _spec_hooks("mate", "exit 0", "true"):
+    # Both commands run under sh -c and cmd /c alike.
+    for hook in _spec_hooks("mate", "exit 0", "echo ok"):
         result = await run_script_hook(hook, "", {"session_key": "cron:job"})
         assert result.exit_code == 0 and not result.refused
 
