@@ -338,6 +338,11 @@ from kiro_crew.dashboard.handlers.memory_graph_layout_api import (  # noqa: E402
     api_memory_graph_search,
     api_memory_graph_select,
 )
+from kiro_crew.dashboard.handlers.memory_kiro import (  # noqa: E402, F401
+    api_memory_kiro_item,
+    api_memory_kiro_list,
+    api_memory_kiro_sync,
+)
 from kiro_crew.dashboard.handlers.memory_member import (  # noqa: E402, F401
     api_memory_recall,
     api_memory_seed,
