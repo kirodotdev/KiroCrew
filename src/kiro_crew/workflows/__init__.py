@@ -62,7 +62,7 @@ class WorkflowStepInterrupted(Exception):
 
 @runtime_checkable
 class Budget(Protocol):
-    """Token budget for a run. ``total`` is a HARD ceiling, not advisory."""
+    """Token budget for a run. Nothing charges it, so ``total`` above 0 only warns."""
 
     total: Optional[int]  # None => no ceiling (remaining() is math.inf)
 
