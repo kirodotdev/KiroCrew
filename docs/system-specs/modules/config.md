@@ -1882,8 +1882,10 @@ file. It then sets `ui_prefs_restored`, only when the archive carried a vetted
 
 A whole-install export (not memory only) carries every roster Bot whole enough to
 rebuild it on the destination. `portability_bot_export.export_bots(mc_real)` reads
-`config.json` once per export and returns an `ExportBots` holding the roster and the
-Bot manifest fields. The roster is each `config.json` `agents` entry except a
+`config.json` with `config.local.json` merged over it
+(`portability_bot_export.read_effective_document`) once per export and returns an
+`ExportBots` holding the roster and the Bot manifest fields. The roster is each
+`agents` entry of that document except a
 reserved name (`portability_bot_types.is_reserved_bot_name`: `default` and the
 mate service agent names; the assistant crewmate `mate`, `ASSISTANT_MEMBER_NAME`, is
 an ordinary Bot), its slug `members.member_slug(name, config)`; an entry whose slug
@@ -1972,7 +1974,7 @@ summary are byte-identical to one built without the Bot work.
   and `memory_store`, read by `portability_bot_types.raw_entry_identity` with the
   loader defaults `""` and `"default"`, equal the entry's; a version-1 Bot matches
   with an empty `member_id` on both sides) is kept when the locked mutation judges it
-  (two cases judge none, below): nothing is written for it. Once `prepare_bots`
+  (three cases judge none, below): nothing is written for it. Once `prepare_bots`
   resolves it (else its roster row is `store_not_owned` or `unreadable_record`, as for
   any Bot the roster step names, below), its roster status is `kept`, which is whole,
   and it is an imported Bot for every
@@ -1983,7 +1985,7 @@ summary are byte-identical to one built without the Bot work.
   record for another data home and no user-level agent file declares the name, else
   with `_candidate_reason`'s first reason: `name_taken`, unless the archive entry does
   not validate (`config_rejected`) or has no `member_id` (`no_member_id`, checked before
-  its store, workspace and other fields). When the locked write judges no Bot (two
+  its store, workspace and other fields). When the locked write judges no Bot (three
   cases, below), it is skipped `write_failed` or `config_rejected` instead. Nothing of
   the destination changes (no entry replaced, no store entry
   dropped, no workspace reused, no `release_for_create` for that name), and the
@@ -2003,7 +2005,10 @@ summary are byte-identical to one built without the Bot work.
   other field must validate as a memory store field of the right type, else
   `config_rejected`. Its `agents`, `memory_stores` and `workspaces` entries land in
   one `update_config_locked` mutation that re-checks every condition under the lock
-  and never changes an existing key. Inside that mutation, per Bot and once every
+  and never changes an existing key. It judges against each of those sections of
+  `config.json` with the `config.local.json` section merged over it, read under the
+  overlay's own lock, which it holds until `config.json` is renamed into place; the
+  overlay is never written. Inside that mutation, per Bot and once every
   check for it passed, `publish_member_workspace` makes its workspace directory (a
   Bot whose workspace directory already exists here is skipped `workspace_taken`),
   then `crew_teams.release_for_create(name)` runs immediately before the Bot's
@@ -2014,14 +2019,17 @@ summary are byte-identical to one built without the Bot work.
   empty workspace directory made for a Bot that did not end up added is removed
   after the mutation. When `update_config_locked` raises, `merge_roster` re-reads
   `config.json`, and Bots whose entries landed as written stay added (their
-  workspace kept). Two cases judge no Bot. Then none is kept or added, every archive
+  workspace kept). Three cases judge no Bot. Then none is kept or added, every archive
   Bot is skipped (even one that is the same Bot as an entry here), and the import
   counts as refused, since neither reason is in `NOT_ADDED_REASONS`: (a) it raises
   before the mutation runs (the lock cannot be taken, for one), with `write_failed`
   for an `OSError`, else `config_rejected`; (b) under the lock no `config.json` exists
   (a symlink there counts, even a dangling one), or its `agents`, `memory_stores` or
-  `workspaces` value is neither an object nor null, with `config_rejected`. An absent
-  or null section reads as empty, and the Bots are judged as usual. A skipped Bot
+  `workspaces` value is neither an object nor null, with `config_rejected`; (c) the
+  overlay's lock cannot be taken, with `write_failed`, or a `config.local.json` that
+  is there cannot be read as an object or holds such a value, with `config_rejected`:
+  a name it may hold cannot be ruled out. An absent overlay, and an absent
+  or null section, read as empty, and the Bots are judged as usual. A skipped Bot
   carries its reason: `name_taken`,
   `slug_taken`, `member_id_taken`, `store_taken`, `store_not_carried`,
   `workspace_taken`, `config_rejected`, `write_failed`, `no_member_id` (a V1 Bot),
@@ -2058,9 +2066,11 @@ summary are byte-identical to one built without the Bot work.
   later step, and `RosterStep.added` is derived from the step's names. The roster's
   locked mutation gets the document `update_config_locked` reads
   (`read_config_for_update`, after it resolves a symlink at `config.json`); the roster
-  write's re-read (`_landed`) and `portability_bots._destination_document` take
-  `config.json` as a document (`portability_bot_export.read_config_document`, a
-  no-follow open, so a symlink there reads as no document). None of these builds the
+  write's re-read (`_landed`) takes `config.json` as a document
+  (`portability_bot_export.read_config_document`, a no-follow open, so a symlink there
+  reads as no document), and `portability_bots._destination_document` takes it with
+  `config.local.json` merged over it (`read_effective_document`, which reads a linked
+  overlay through). None of these builds the
   config or runs its write-back. Every config view a Bot step builds is
   `portability_bots._installed_config()`: the document built
   with the loader's two pure stages (`loader_pipeline.read_config_document`, then

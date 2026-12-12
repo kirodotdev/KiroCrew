@@ -46,18 +46,20 @@ class _Counting:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.rosters = 0
         self.fields = 0
-        real_roster = portability_bot_export.load_roster
+        real_document = portability_bot_export.read_effective_document
         real_fields = portability_bot_export.bot_manifest_fields
 
-        def load_roster(mc_real: str) -> list[tuple[str, str]]:
+        def read_effective_document(mc_real: str) -> object:
             self.rosters += 1
-            return real_roster(mc_real)
+            return real_document(mc_real)
 
         def bot_manifest_fields(bots: list[tuple[str, str]]) -> dict:
             self.fields += 1
             return real_fields(bots)
 
-        monkeypatch.setattr(portability_bot_export, "load_roster", load_roster)
+        monkeypatch.setattr(
+            portability_bot_export, "read_effective_document", read_effective_document
+        )
         monkeypatch.setattr(portability_bot_export, "bot_manifest_fields", bot_manifest_fields)
 
 

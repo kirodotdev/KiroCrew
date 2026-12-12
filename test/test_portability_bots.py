@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew import portability, portability_bot_bindings, portability_bots
 from kiro_crew.portability_bot_types import ImportedBot, PartOutcome
 from kiro_crew.snapshot_components import COMPONENTS
@@ -92,7 +93,7 @@ class Units:
             "portability_bot_crewmates": ("restore_crewmate_files", "crewmate_file_notices"),
             "portability_bot_roster": ("merge_roster", "imported_bots"),
             "portability_bot_stores": ("install_bot_stores",),
-            "portability_bot_export": ("read_config_document",),
+            "portability_bot_export": ("read_config_document", "read_effective_document"),
         }.items():
             module = types.ModuleType(f"kiro_crew.{unit}")
             for func in funcs:
@@ -155,6 +156,10 @@ class Units:
 
     def read_config_document(self, mc_real):
         self.calls.append("read_config_document")
+        return self.destination
+
+    def read_effective_document(self, mc_real):
+        self.calls.append("read_effective_document")
         return self.destination
 
     def install_bot_stores(self, snap, mc, bots, *, allow_unpinned, owned_slugs, notices=None):
@@ -253,7 +258,7 @@ class TestOrder:
         summary = _replace(
             tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas")}
         )
-        quiet = ("member_stem", "crewmate_file_notices", "read_config_document")
+        quiet = ("member_stem", "crewmate_file_notices", "read_effective_document")
         assert [c for c in units.calls if c not in quiet] == [
             "sessions_listing",
             "read_archive_binding_claims",
@@ -377,7 +382,7 @@ class TestOrder:
         for step in ("install_bot_stores", "restore_crewmate_files", "rebuild_bindings"):
             assert units.args[step]["owned_slugs"] == owned, step
         # Read before the Replace installed the archive's config over it.
-        assert units.calls.index("read_config_document") < units.calls.index("imported_bots")
+        assert units.calls.index("read_effective_document") < units.calls.index("imported_bots")
 
     def test_replace_passes_the_instance_components(
         self, tmp_path, dest, monkeypatch, fake_replace
@@ -1433,3 +1438,21 @@ def test_a_merged_entry_keeps_its_starters_and_rejects_a_bad_one():
     # The same entry differing only in `starters` is rejected for that field alone.
     assert portability_bot_roster.merged_entry("Nova", {**base, "starters": ["hi", 3]}) is None
     assert portability_bot_roster.merged_entry("Nova", dict(base)) is not None
+
+
+@pytest.mark.parametrize("linked", [False, pytest.param(True, marks=requires_symlinks)])
+def test_destination_bots_lists_a_bot_only_the_overlay_names(tmp_path, linked):
+    mc = tmp_path / "home"
+    mc.mkdir()
+    atlas = {"member_id": "atlas", "memory_store": "atlas-store"}
+    (mc / "config.json").write_text(json.dumps({"agents": {"Atlas": atlas}}))
+    overlay = {"agents": {"Nova": {"member_id": "nova", "memory_store": "nova-store"}}}
+    target = tmp_path / "elsewhere.json" if linked else mc / "config.local.json"
+    target.write_text(json.dumps(overlay))
+    if linked:
+        (mc / "config.local.json").symlink_to(target)
+
+    assert portability_bots.destination_bots(mc) == {
+        "Atlas": ("atlas", "atlas-store"),
+        "Nova": ("nova", "nova-store"),
+    }

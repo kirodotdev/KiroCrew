@@ -1,0 +1,165 @@
+"""A Merge judges each archive Bot against ``config.json`` with ``config.local.json`` over it.
+
+The same import home as ``test_portability_bot_roster`` (its fixture and helpers are
+reused), with an overlay beside its ``config.json``: a name, slug, ``member_id``, store
+or workspace the overlay holds is taken, the overlay is never written, nothing only it
+holds reaches ``config.json``, and its lock is held until the base file is in place.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import test_portability_bot_roster
+from test_portability_bot_roster import _archive, _bot, _carry, _read, _reasons, _store
+
+from conftest import requires_symlinks
+from kiro_crew import portability_bot_roster as roster
+from kiro_crew.config import loader
+from kiro_crew.config.loader import _config_write_lock
+
+#: The import home those tests use, registered here under the same name.
+home = test_portability_bot_roster.home
+
+NOVA = _bot("nova", "nova-mem", "member-nova")
+VEGA = _bot("vega", "vega-mem", "member-vega")
+
+
+def _overlay(mc: Path, doc: object) -> None:
+    (mc / "config.local.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _merge_nova(mc: Path) -> roster.RosterMerge:
+    return roster.merge_roster(
+        _archive(Nova=(NOVA, _store("nova"))), mc, stores_added=_carry(mc, "nova-mem")
+    )
+
+
+def test_an_overlay_bot_of_the_name_with_another_identity_is_name_taken(home):
+    _overlay(home, {"agents": {"Nova": _bot("other", "other-mem", "member-o")}})
+    before = (home / "config.json").read_bytes()
+
+    result = _merge_nova(home)
+
+    assert _reasons(result) == {"Nova": "name_taken"}
+    assert (home / "config.json").read_bytes() == before
+
+
+def test_the_same_bot_in_the_overlay_is_kept(home):
+    _overlay(home, {"agents": {"Nova": _bot("nova", "nova-mem", "member-nova")}})
+    before = (home / "config.json").read_bytes()
+
+    result = _merge_nova(home)
+
+    assert (result.kept, result.added, result.skipped) == (["Nova"], [], [])
+    assert (home / "config.json").read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("overlay", "reason"),
+    [
+        ({"agents": {"Nova!": {"kiro_agent": "kirocrew"}}}, "slug_taken"),
+        ({"memory_stores": {"x-mem": _store("nova")}}, "member_id_taken"),
+        ({"memory_stores": {"nova-mem": {}}}, "store_taken"),
+        ({"workspaces": {"member-nova": {"dir": "workspace-x"}}}, "workspace_taken"),
+    ],
+    ids=["slug", "member-id", "store", "workspace"],
+)
+def test_what_the_overlay_holds_is_taken(home, overlay, reason):
+    _overlay(home, overlay)
+
+    assert _reasons(_merge_nova(home)) == {"Nova": reason}
+
+
+@pytest.mark.parametrize(
+    "body", ["{not json", '["Nova"]', '{"agents": []}'], ids=["not-json", "list", "agents-list"]
+)
+def test_an_overlay_that_does_not_read_skips_every_bot(home, body):
+    (home / "config.local.json").write_text(body, encoding="utf-8")
+    before = (home / "config.json").read_bytes()
+
+    result = _merge_nova(home)
+
+    assert (result.kept, result.added) == ([], [])
+    assert _reasons(result) == {"Nova": "config_rejected"}
+    assert (home / "config.json").read_bytes() == before
+
+
+def test_no_overlay_adds_the_bot_and_makes_no_overlay(home):
+    result = _merge_nova(home)
+
+    assert result.added == ["Nova"]
+    assert "Nova" in _read(home)["agents"]
+    assert not (home / "config.local.json").exists()
+
+
+@requires_symlinks
+def test_a_linked_overlay_is_read_through(home, tmp_path):
+    target = tmp_path / "elsewhere.json"
+    target.write_text(json.dumps({"agents": {"Nova": _bot("x", "x-mem", "member-x")}}))
+    (home / "config.local.json").symlink_to(target)
+
+    assert _reasons(_merge_nova(home)) == {"Nova": "name_taken"}
+
+
+@pytest.mark.parametrize(
+    ("overlay", "reason"),
+    [
+        ({"workspaces": {"member-vega": {"dir": "workspace-x"}}}, "workspace_taken"),
+        ({"memory_stores": {"x-mem": _store("vega")}}, "member_id_taken"),
+    ],
+    ids=["workspace", "member-id"],
+)
+def test_a_second_bot_is_judged_against_the_overlay_after_an_add(home, overlay, reason):
+    _overlay(home, overlay)
+    archive = _archive(Nova=(NOVA, _store("nova")), Vega=(VEGA, _store("vega")))
+
+    result = roster.merge_roster(archive, home, stores_added=_carry(home, "nova-mem", "vega-mem"))
+
+    assert result.added == ["Nova"]
+    assert _reasons(result) == {"Vega": reason}
+
+
+def test_nothing_only_the_overlay_holds_reaches_config_json(home):
+    _overlay(
+        home,
+        {
+            "agents": {"Local": _bot("local", "local-mem", "member-local")},
+            "memory_stores": {"local-mem": _store("local")},
+            "workspaces": {"member-local": {"dir": "workspace-local"}},
+            "overlay_only": 1,
+        },
+    )
+
+    assert _merge_nova(home).added == ["Nova"]
+    after = _read(home)
+    assert "overlay_only" not in after
+    assert "Local" not in after["agents"]
+    assert "local-mem" not in after["memory_stores"]
+    assert "member-local" not in after["workspaces"]
+
+
+def _overlay_lock_free(mc: Path) -> bool:
+    try:
+        with _config_write_lock(mc / "config.local.json", wait=False):
+            return True
+    except OSError:
+        return False
+
+
+def test_the_overlay_lock_is_held_until_config_json_is_written(home, monkeypatch):
+    _overlay(home, {})
+    free_during_write: list[bool] = []
+    real_write = loader.write_config_atomically
+
+    def probe(*args, **kwargs):
+        free_during_write.append(_overlay_lock_free(home))
+        return real_write(*args, **kwargs)
+
+    monkeypatch.setattr(loader, "write_config_atomically", probe)
+
+    assert _merge_nova(home).added == ["Nova"]
+    assert free_during_write == [False]
+    assert _overlay_lock_free(home)

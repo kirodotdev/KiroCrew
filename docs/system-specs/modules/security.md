@@ -1579,7 +1579,7 @@ Bot is imported and each is `config_rejected`. What the code does
   home and no user-level agent file declares the name (checked first), else the first
   reason the roster checks find: `name_taken`, unless the archive entry does not
   validate (`config_rejected`) or has no `member_id` (`no_member_id`, checked before its
-  store, workspace and other fields). If the locked config write judges no Bot (two
+  store, workspace and other fields). If the locked config write judges no Bot (three
   cases, which [config](config.md) lists), every archive Bot, a same Bot included, is
   skipped `write_failed` or `config_rejected` instead, and the import counts as
   refused. Nothing of the

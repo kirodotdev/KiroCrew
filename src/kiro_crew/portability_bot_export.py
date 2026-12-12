@@ -71,6 +71,7 @@ __all__ = [
     "load_roster",
     "member_records_not_carried",
     "read_config_document",
+    "read_effective_document",
     "roster",
 ]
 
@@ -89,7 +90,7 @@ RECORD_KINDS: tuple[str, ...] = ("member-rules", "member-goals")
 def _agents_and_slug(config: Any) -> tuple[Any, Any]:
     """The ``agents`` table of *config* and the slug rule that reads it.
 
-    A loaded config goes through ``members.member_slug``. A raw ``config.json``
+    A loaded config goes through ``members.member_slug``. A raw config
     document (what the export reads, so it never runs the loader's write-back or its
     publishes) uses the same rule on the entry itself: the stored ``member_id`` as a
     validated slug, else the slug derived from the name.
@@ -109,9 +110,10 @@ def _agents_and_slug(config: Any) -> tuple[Any, Any]:
 def roster(config: Any) -> list[tuple[str, str]]:
     """``(name, slug)`` for every Bot of the config ``agents`` table, in config order.
 
-    *config* is a loaded config or a raw ``config.json`` document; ``slug`` is
-    ``members.member_slug(name, config)`` either way. The reserved ``default`` agent is
-    not a Bot and is never listed. An entry whose slug cannot be
+    *config* is a loaded config or a raw config document
+    (:func:`read_effective_document`); ``slug`` is ``members.member_slug(name, config)``
+    either way. The reserved ``default`` agent is not a Bot and is never listed. An
+    entry whose slug cannot be
     derived (a ``member_id`` that is not a valid slug) is left out: it has no member
     directory an export could name. A second entry deriving an already-listed slug is
     left out too, so no store is carried twice.
@@ -137,17 +139,15 @@ def roster(config: Any) -> list[tuple[str, str]]:
     return out
 
 
-def read_config_document(mc_real: str) -> Mapping[str, Any] | None:
-    """``<mc_real>/config.json`` as a JSON object; ``None`` when absent or unreadable.
+def read_config_document(mc_real: str, leaf: str = "config.json") -> Mapping[str, Any] | None:
+    """``<mc_real>/<leaf>`` as a JSON object; ``None`` when absent or unreadable.
 
     Read as a document through a no-follow open, bounded at
     :data:`MAX_CONFIG_BYTES`, never through the config loader, so the read neither
     rewrites ``config.json`` nor publishes settings.
     """
     try:
-        fd = platform_compat.open_file_no_reparse(
-            os.path.join(mc_real, "config.json"), nonblocking=True
-        )
+        fd = platform_compat.open_file_no_reparse(os.path.join(mc_real, leaf), nonblocking=True)
     except OSError:
         return None
     try:
@@ -160,23 +160,41 @@ def read_config_document(mc_real: str) -> Mapping[str, Any] | None:
         with contextlib.suppress(OSError):
             os.close(fd)
     if raw is None:
-        logger.warning("config.json over %d bytes, read as no roster", MAX_CONFIG_BYTES)
+        logger.warning("%s over %d bytes, read as absent", leaf, MAX_CONFIG_BYTES)
         return None
     try:
         doc = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
-        logger.warning("config.json unreadable, read as no roster")
+        logger.warning("%s unreadable, read as absent", leaf)
         return None
     return doc if isinstance(doc, Mapping) else None
 
 
+def read_effective_document(mc_real: str) -> Mapping[str, Any] | None:
+    """``config.json`` with ``config.local.json`` merged over it, as the loader merges them.
+
+    ``None`` when ``config.json`` reads as ``None`` (:func:`read_config_document`).
+    An overlay that is absent or does not read as an object adds nothing, as the
+    loader ignores it. A linked overlay is resolved once (``os.path.realpath``) and
+    its target read the same way, as the loader reads through it.
+    """
+    from kiro_crew.config.resolution import _deep_merge
+
+    doc = read_config_document(mc_real)
+    if doc is None:
+        return None
+    local = os.path.realpath(os.path.join(mc_real, "config.local.json"))
+    overlay = read_config_document(os.path.dirname(local), os.path.basename(local))
+    return _deep_merge(dict(doc), dict(overlay)) if overlay is not None else doc
+
+
 def load_roster(mc_real: str) -> list[tuple[str, str]]:
-    """:func:`roster` of ``<mc_real>/config.json`` (:func:`read_config_document`).
+    """:func:`roster` of this install's config document (:func:`read_effective_document`).
 
     Empty when the document cannot be read: an export never fails because the roster
     is unreadable; it then carries no Bot stores, exactly as an install with no Bots.
     """
-    doc = read_config_document(mc_real)
+    doc = read_effective_document(mc_real)
     return roster(doc) if doc is not None else []
 
 
@@ -552,10 +570,11 @@ class ExportBots:
 
 
 def export_bots(mc_real: str) -> ExportBots:
-    """Read ``config.json`` once and build the roster and the Bot manifest fields from it.
+    """Build the roster and the Bot manifest fields from one :func:`read_effective_document`.
 
     The export writes and measures the archive from this one value, so the Bot stores
     it carries and the manifest that describes them come from the same read.
     """
-    bots = load_roster(mc_real)
+    doc = read_effective_document(mc_real)
+    bots = roster(doc) if doc is not None else []
     return ExportBots(roster=tuple(bots), fields=bot_manifest_fields(bots))

@@ -21,7 +21,7 @@ from pathlib import Path
 import portability_helpers
 import pytest
 
-from conftest import make_dir_link
+from conftest import make_dir_link, requires_symlinks
 from kiro_crew import platform_compat, portability, portability_bot_export, portability_stream
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.mate_config import minimal_mate_spec
@@ -536,13 +536,13 @@ class TestRoster:
         mc = patched_config_dir
         _write_roster(mc, {"Atlas": _bot("Atlas", "atlas")})
         reads: list[str] = []
-        real = portability_bot_export.read_config_document
+        real = portability_bot_export.read_effective_document
 
         def counted(mc_real):
             reads.append(mc_real)
             return real(mc_real)
 
-        monkeypatch.setattr(portability_bot_export, "read_config_document", counted)
+        monkeypatch.setattr(portability_bot_export, "read_effective_document", counted)
         bots = portability_bot_export.export_bots(str(mc))
 
         assert reads == [str(mc)]
@@ -563,6 +563,51 @@ class TestRoster:
     )
     def test_an_unreadable_config_means_no_roster(self, tmp_path, body):
         (tmp_path / "config.json").write_text(body)
+
+        assert portability_bot_export.load_roster(str(tmp_path)) == []
+
+    def test_a_bot_only_the_overlay_names_is_exported_with_its_files(
+        self, patched_config_dir, mates_dir
+    ):
+        mc = patched_config_dir
+        _write(mc / "config.local.json", json.dumps({"agents": {"Nova": _bot("Nova", "nova")}}))
+        _member_store(mc, "nova", None)
+
+        assert ("Nova", "nova") in portability_bot_export.load_roster(str(mc))
+        assert _under(_names(create_export_zip()[0]), "bot-members/nova") == CARRIED
+
+    def test_an_overlay_member_id_changes_the_exported_slug(self, tmp_path):
+        _write(tmp_path / "config.json", json.dumps({"agents": {"Atlas": {"member_id": "atlas"}}}))
+        _write(
+            tmp_path / "config.local.json",
+            json.dumps({"agents": {"Atlas": {"member_id": "atlas-7"}}}),
+        )
+
+        assert portability_bot_export.load_roster(str(tmp_path)) == [("Atlas", "atlas-7")]
+
+    @pytest.mark.parametrize(
+        "body",
+        ["{not json", '["Nova"]', json.dumps({"agents": {"Nova": {}}, "pad": "x" * 200})],
+        ids=["not-json", "not-an-object", "over-the-cap"],
+    )
+    def test_an_overlay_that_does_not_read_gives_the_base_roster(self, tmp_path, monkeypatch, body):
+        monkeypatch.setattr(portability_bot_export, "MAX_CONFIG_BYTES", 100)
+        _write(tmp_path / "config.json", json.dumps({"agents": {"Atlas": {"member_id": "atlas"}}}))
+        _write(tmp_path / "config.local.json", body)
+
+        assert portability_bot_export.load_roster(str(tmp_path)) == [("Atlas", "atlas")]
+
+    @requires_symlinks
+    def test_a_linked_overlay_is_read_through(self, tmp_path):
+        mc = tmp_path / "home"
+        _write(mc / "config.json", json.dumps({"agents": {}}))
+        _write(tmp_path / "elsewhere.json", json.dumps({"agents": {"Nova": {"member_id": "nova"}}}))
+        (mc / "config.local.json").symlink_to(tmp_path / "elsewhere.json")
+
+        assert portability_bot_export.load_roster(str(mc)) == [("Nova", "nova")]
+
+    def test_no_config_json_gives_no_roster_even_with_an_overlay(self, tmp_path):
+        _write(tmp_path / "config.local.json", json.dumps({"agents": {"Nova": {}}}))
 
         assert portability_bot_export.load_roster(str(tmp_path)) == []
 
