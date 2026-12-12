@@ -1,8 +1,9 @@
 """The slot list's ``needs_full_chat``: a session waits on something ChatEmbed cannot draw.
 
-That is a change card the person can still act on, a live guide offer, or a browser
-``ask`` parked on the live card. Each is read from the store that owns it, never from
-transcript rows, which are agent-writable. The read runs on every slots frame, so it
+That is a change card the person can still act on, a live guide offer, a browser
+``ask`` parked on the live card, or an MCP server's question (an elicitation) still
+open. Each is read from the store that owns it, never from transcript rows, which are
+agent-writable. The read runs on every slots frame, so it
 does no disk work: the change-card store is loaded at gateway start.
 
 The dashboard state imports this module at boot, so every import of a store module
@@ -164,15 +165,64 @@ def _lapsed(state: Any) -> None:
     push_slot_list(state)
 
 
+#: Each slot's open MCP questions: the futures a person's answer resolves, held by
+#: ``chat_turn.elicitation_prompt._put_elicitation`` for as long as it waits on one.
+#: The ask itself pushes the slot list when it opens and when it ends, and its own
+#: window bounds it, so it needs no lapse timer.
+_OPEN_QUESTIONS: "weakref.WeakKeyDictionary[Any, set[asyncio.Future[str]]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def open_question(slot: Any, future: "asyncio.Future[str]") -> None:
+    """Record that *slot* puts an MCP question to a person until *future* resolves."""
+    _OPEN_QUESTIONS.setdefault(slot, set()).add(future)
+
+
+def close_question(slot: Any, future: "asyncio.Future[str]") -> None:
+    """Drop the question :func:`open_question` recorded for *future*."""
+    held = _OPEN_QUESTIONS.get(slot)
+    if held is not None:
+        held.discard(future)
+        if not held:
+            _OPEN_QUESTIONS.pop(slot, None)
+
+
+def holds_open_question(slot: Any) -> bool:
+    """Whether *slot* holds an MCP question nobody has answered yet."""
+    return any(not future.done() for future in _OPEN_QUESTIONS.get(slot, ()))
+
+
+def _holds_store_wait(state: Any, slot_key: str) -> bool:
+    card_store_for, guide_store_for, _ = _readers()
+    return (
+        card_store_for(state).holds_open_card(slot_key)
+        or guide_store_for(state).holds_live_guide(slot_key)
+        or _parked_browser_ask(slot_key)
+    )
+
+
 def needs_full_chat(state: Any, slot_key: str) -> bool:
-    """Whether *slot_key* waits on a change card, a guide offer or a browser ask."""
+    """Whether *slot_key* waits on a change card, a guide offer, a browser ask or an MCP question."""
     try:
-        card_store_for, guide_store_for, _ = _readers()
-        return (
-            card_store_for(state).holds_open_card(slot_key)
-            or guide_store_for(state).holds_live_guide(slot_key)
-            or _parked_browser_ask(slot_key)
+        slot = (getattr(state, "_slots", None) or {}).get(slot_key)
+        return (slot is not None and holds_open_question(slot)) or _holds_store_wait(
+            state, slot_key
         )
     except Exception:
         logger.debug("full-chat flag unreadable for %s", slot_key, exc_info=True)
+        return False
+
+
+def waits_on_question_only(state: Any, slot: Any) -> bool:
+    """Whether *slot*'s one full-chat wait is an open MCP question.
+
+    ChatEmbed draws that question read-only and names it in its own words, which the
+    general copy would replace when a card or an ask is open beside it.
+    """
+    key = str(getattr(slot, "key", ""))
+    try:
+        return holds_open_question(slot) and not _holds_store_wait(state, key)
+    except Exception:
+        logger.debug("full-chat question read failed for %s", key, exc_info=True)
         return False
