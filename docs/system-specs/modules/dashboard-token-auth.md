@@ -1969,6 +1969,21 @@ process's memory (never on disk, in the environment or a log) and rotated on eve
 from an earlier connection is refused. An ingress built off refuses `bind_host`
 and `stamp_headers`.
 
+**A host connection whose hand-offs keep failing.** A failed hand-off ends only its
+own stream, so on its own a Crew whose loopback listener is gone would stay
+connected, keep renewing its host token and answer every request with
+`crew_unreachable`. Each host connection therefore counts consecutive hand-offs
+that failed on this side (`relay_client/handoff_watch.py`): the listener refused,
+reset or timed out the connection, or the hand-off was unbound. A refused access
+token is not counted, and any hand-off the web server answers, a refused WebSocket
+upgrade included, resets the count. At 10 the client checks the listener once
+(`LoopbackIngress.probe`: the hand-off is bound and a plain TCP connect succeeds
+within 3 seconds), at most once per 30 seconds on one connection. A failed check
+logs one warning with its reason and closes the connection with 1000, so the
+client's usual reconnect registers the Crew again and binds the hand-off afresh;
+a passing check logs once and resets the count
+(`test_relay_client_handoff_watch.py`).
+
 **Who a relayed request is.** A relayed request is a clone with every relay header
 removed, `request.remote` set to `kiro-relay` (not an address, so no
 loopback-trusting check reads it as local: the internal-secret branch, the no-Origin
