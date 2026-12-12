@@ -28,6 +28,7 @@ from kiro_crew.member_memory_auth import bind_private_session_store
 from kiro_crew.memory_stores import provision_member_memory
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.session import _session_model as _owner_session_model
+from kiro_crew.start_priority import PrioritySemaphore
 
 #: The eager-spawn tests need a pre-warm allowance, which is zero while the
 #: host's memory posture is critical (see ``ample_host_free_memory``).
@@ -721,7 +722,7 @@ class TestEagerSpawnDefaultModel:
     @pytest.fixture(autouse=True)
     def _no_debounce(self, monkeypatch):
         monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
-        monkeypatch.setattr(chat_runner, "_eager_spawn_sem", asyncio.Semaphore(1))
+        monkeypatch.setattr(chat_runner, "_eager_spawn_sem", PrioritySemaphore(1))
 
     @pytest.mark.asyncio
     async def test_eager_session_starts_on_the_global_default(self, tmp_path, _runner_config):

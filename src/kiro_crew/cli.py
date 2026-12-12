@@ -726,6 +726,12 @@ def main() -> None:
         from kiro_crew.executors import size_path_resolver_for_gateway
 
         size_path_resolver_for_gateway()
+        # One Runtime Fabric value per gateway: one this start inherited (a shell, the
+        # image an in-place restart replaced) is dropped before the first config load,
+        # which then reads the stored switch, and the freeze sets it again.
+        from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
+
+        os.environ.pop(RUNTIME_FABRIC_ENV, None)
 
     # The mcp-* stdio servers run one per agent session, so a gateway hosts
     # dozens. If any import reaches numpy, OpenBLAS/OpenMP start one spinning

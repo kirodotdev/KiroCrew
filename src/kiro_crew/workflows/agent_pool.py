@@ -30,6 +30,7 @@ so this is unit-testable with fakes and never spawns kiro-cli in tests.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import itertools
 import logging
 import time
@@ -37,15 +38,17 @@ from contextvars import ContextVar
 from typing import Any, Callable, Optional
 
 from kiro_crew.acp.worker_pool import WorkerPool
+from kiro_crew.agent_budget import AGENT_BUDGET, PRIORITY_CHILD, workflow_run_key
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.channel_spec_hooks import SessionSpecGate
-from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
+from kiro_crew.llm_helpers_parts.backend_errors import wide_fanout_transient_retries
 from kiro_crew.messaging.identity import publish_turn_identity
 from kiro_crew.security import redact
 from kiro_crew.taskq.adapters.runner import (
     RunnerAdmission,
     RunnerAdmissionRefused,
+    RunnerLane,
     lane_for,
     workflow_task_id,
 )
@@ -74,6 +77,20 @@ from kiro_crew.workflows.agent_exec import (
 from kiro_crew.workflows.shared_nodes import acquire_step_session
 
 logger = logging.getLogger(__name__)
+
+#: The oldest a conversation prepared ahead (:meth:`_WorkflowSessionWorker.prepare_reuse`)
+#: may be when its step starts. Its session-start projection (agent spec, steering,
+#: which MCP servers mount) is from when it was made, and a worker can sit idle
+#: between a workflow's phases; past this the step makes its conversation again.
+PREPARED_MAX_AGE_SECS = 30.0
+
+
+def _config_generation() -> object:
+    """The adopted config object: a new one each time the watcher adopts a change."""
+    from kiro_crew.config import live
+
+    return live.snapshot()
+
 
 #: The ``opts`` of the step ``agent_fn`` is running. Set by ``agent_fn`` around
 #: each call and read by ``_run_step``: a pooled worker's
@@ -136,6 +153,8 @@ async def _run_step(
         prompt,
         approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
         max_turns=_MAX_TURNS_PER_STEP,
+        transient_retries=wide_fanout_transient_retries(),
+        budget_key=key,
         on_complete=watch.on_complete,
         on_event=watch.observe(step_on_event(key, refusals, opts, provider)),
         spec_hooks=SessionSpecGate(provider, key),
@@ -145,6 +164,14 @@ async def _run_step(
     if stop is None:
         watch.raise_if_interrupted()
     return redact(step_text(refusals, text, opts))
+
+
+def _takes_background_end(new_conv: Callable[..., Any]) -> bool:
+    """Whether *new_conv* accepts ``end_old_in_background`` (an ``AcpProvider``'s does)."""
+    try:
+        return "end_old_in_background" in inspect.signature(new_conv).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 class _WorkflowSessionWorker:
@@ -166,10 +193,14 @@ class _WorkflowSessionWorker:
         memory_scope: Any = None,
         context_builder: Any = None,
         effort: Optional[str] = None,
+        budget_parent: str = "",
         parent_session_key: str = "",
         app: str = "",
+        fabric: bool = True,
     ) -> None:
         self._sessions = sessions
+        #: The runtime fabric's pool (``build_pooled_agent_fn``): off, main's reset.
+        self._fabric = fabric
         # The app a run an app started belongs to (``ExecutionContext.app``): its
         # session runs under that app's governance and its calls are judged under it.
         self._app = app
@@ -177,6 +208,8 @@ class _WorkflowSessionWorker:
         # session (``shared_nodes``).
         self._parent_session_key = parent_session_key
         self._key = key
+        #: The run whose slots this worker's turns borrow (``workflow_run_key``).
+        self._budget_parent = budget_parent
         self._agent = agent
         self._model = model
         self._cwd = cwd
@@ -190,11 +223,23 @@ class _WorkflowSessionWorker:
         self._is_new = True
         self._resumed = False
         self._provider: Any = None
+        #: Whether this worker holds its agent-budget slot now: from a start or a
+        #: turn's claim until the turn ends (:meth:`_idle`).
+        self._holds_slot = False
+        #: Whether :meth:`prepare_reuse` already swapped in the next step's fresh
+        #: conversation, so :meth:`reset` runs only the checks that must see the
+        #: moment the next step starts.
+        self._prepared = False
+        #: When the prepared conversation was made, and under which adopted config.
+        self._prepared_at = 0.0
+        self._prepared_config: object = None
 
     async def start(self) -> None:
         """Cold-start THIS worker's session once (the only cold start it pays)."""
         if self._memory_scope is not None:
-            await self._memory_scope.prepare(self._context_builder, self._key)
+            await self._memory_scope.prepare(
+                self._context_builder, self._key, step_agent=self._agent or ""
+            )
         # Read before the session is acquired: a start cancelled in an await after
         # the acquisition would leave the session held with no worker to release it.
         delete_delay = await self._configured_delete_delay()
@@ -211,6 +256,7 @@ class _WorkflowSessionWorker:
             **shared_nodes.owning_app_kwargs(self._app),
         )
         self._provider = provider
+        self._holds_slot = True
         provider.set_delete_delay(delete_delay)
 
     async def _configured_delete_delay(self) -> int:
@@ -225,7 +271,11 @@ class _WorkflowSessionWorker:
 
         def _configured() -> int:
             try:
-                return KiroCrewConfig.load().session.kas_delete_delay_secs
+                # The watcher's snapshot (``live.adopted``): parsing config.json from
+                # disk again for every step was a cost each of 1000 steps paid.
+                from kiro_crew.config import live
+
+                return live.adopted().session.kas_delete_delay_secs
             except Exception:
                 # An unreadable config ends the conversation as before.
                 return 0
@@ -235,6 +285,34 @@ class _WorkflowSessionWorker:
     async def send_message(self, prompt: str, timeout: float = 1800.0) -> str:
         if self._provider is None:
             await self.start()
+        if not self._holds_slot:
+            if self._budget_parent:
+                # Giving the slot back dropped the link; the turn borrows from the run.
+                AGENT_BUDGET.note_parent(self._key, self._budget_parent)
+            from kiro_crew.turn_class import engine_price
+
+            own = engine_price(self._key, None, False)  # asked when it is granted
+            await AGENT_BUDGET.acquire(self._key, priority=PRIORITY_CHILD, own_engine=own)
+            self._holds_slot = True
+        try:
+            return await self._send(prompt, timeout)
+        finally:
+            self._idle()
+
+    def _idle(self) -> None:
+        """Give this worker's slot back between tasks; the next turn claims it again.
+
+        An idle worker kept in the pool is no active work. Held until shutdown, the
+        pool's idle workers could hold every slot the run may borrow, so a worker
+        of another identity, which the run waits on, queued forever (final review
+        D2). The session's one release at shutdown then does nothing
+        (:meth:`AgentBudget.give_back`).
+        """
+        if self._holds_slot:
+            self._holds_slot = False
+            AGENT_BUDGET.give_back(self._key)
+
+    async def _send(self, prompt: str, timeout: float) -> str:
         # Publish this turn's session identity so managed MCP tools resolve
         # X-Session-Key — same point in the turn as every other sending surface
         # (after the session exists, before the prompt is built or streamed).
@@ -302,9 +380,26 @@ class _WorkflowSessionWorker:
         The Kiro account check runs first. The worker holds its session's lease
         from ``start()`` to ``shutdown()``, so it never acquires again and a sweep
         only flags that session. A session the check flagged (``is_retiring``)
-        takes the hard reset, whose re-acquire starts one on the current account."""
+        takes the hard reset, whose re-acquire starts one on the current account.
+
+        After :meth:`prepare_reuse` the fresh conversation already exists; the
+        checks that answer for the moment this step starts (the account check, the
+        sandbox tier, the configured delete delay) still run here, and a session
+        either of them flags takes the same hard reset or fresh process as below."""
+        if self._prepared:
+            self._prepared = False
+            if await self._prepared_still_holds():
+                if self._memory_scope is not None:
+                    await self._memory_scope.prepare(self._context_builder, self._key)
+                return
+            if self._provider is None:
+                # The sandbox check recycled the session: start a fresh one.
+                await self.start()
+                return
         if self._memory_scope is not None:
-            await self._memory_scope.prepare(self._context_builder, self._key)
+            await self._memory_scope.prepare(
+                self._context_builder, self._key, step_agent=self._agent or ""
+            )
         delete_delay = await self._configured_delete_delay()
         # Lifecycle only; EssentialDelivery owns successful delivery evidence.
         self._is_new = True
@@ -336,7 +431,13 @@ class _WorkflowSessionWorker:
                 await self.start()
                 return
             try:
-                await new_conv()
+                # The replaced conversation ends in the background where the provider
+                # can do that (``AcpProvider.new_conversation``), so the next step does
+                # not wait for the engine's ``_kiro/session/delete``.
+                if self._fabric and _takes_background_end(new_conv):
+                    await new_conv(end_old_in_background=True)
+                else:
+                    await new_conv()
                 await self._reapply_effort()
                 return
             except NotImplementedError as exc:
@@ -357,6 +458,77 @@ class _WorkflowSessionWorker:
             logger.debug("workflow pool: hard reset failed for %s", self._key, exc_info=True)
         self._provider = None
         await self.start()
+
+    async def prepare_reuse(self) -> bool:
+        """Swap in the next step's fresh conversation now, while no task waits on it.
+
+        Called by the pool right after a step ends (``WorkerPool(prepare_ahead=)``),
+        so the engine's ``session/new`` and the session start run beside other
+        steps' turns instead of in front of the next one. The previous
+        conversation's sub-agent runs end first, as in :meth:`reset`. Returns False,
+        leaving the conversation as it was, when there is no cheap path or it
+        failed: :meth:`reset` then takes the full path at the next step.
+        """
+        prov = self._provider
+        new_conv = getattr(prov, "new_conversation", None) if prov is not None else None
+        if new_conv is None or self._sessions.is_retiring(self._key):
+            return False
+        try:
+            await self._sessions.end_children_for(self._key)
+        except Exception:
+            logger.debug(
+                "workflow pool: ending %s's children ahead of reuse failed",
+                self._key,
+                exc_info=True,
+            )
+        try:
+            prov.set_delete_delay(await self._configured_delete_delay())
+            if _takes_background_end(new_conv):
+                await new_conv(end_old_in_background=True)
+            else:
+                await new_conv()
+            await self._reapply_effort()
+        except Exception:
+            logger.debug(
+                "workflow pool: %s's conversation was not prepared ahead",
+                self._key,
+                exc_info=True,
+            )
+            return False
+        self._is_new = True
+        self._resumed = False
+        self._prepared = True
+        self._prepared_at = time.monotonic()
+        self._prepared_config = _config_generation()
+        return True
+
+    async def _prepared_still_holds(self) -> bool:
+        """The start-of-step checks for a prepared conversation. True: use it as is."""
+        if (
+            time.monotonic() - self._prepared_at > PREPARED_MAX_AGE_SECS
+            or _config_generation() is not self._prepared_config
+        ):
+            # Made too long ago, or before a config change: the full reset below.
+            return False
+        await self._sessions.run_identity_check()
+        if self._sessions.is_retiring(self._key):
+            return False
+        if await self._sessions.recycle_if_sandbox_tightened(self._key):
+            self._provider = None
+            return False
+        prov = self._provider
+        if prov is None:
+            return False
+        from kiro_crew.agent_sdk.spec_hooks import hook_projection_stale
+
+        if await hook_projection_stale(prov, self._agent or ""):
+            # A PreToolUse hook added since the conversation was made covers what its
+            # batch auto-approves: the full reset makes it again with that hook.
+            return False
+        # The conversation this step's reuse will end waits as long as the setting
+        # says now.
+        prov.set_delete_delay(await self._configured_delete_delay())
+        return True
 
     async def _reapply_effort(self) -> None:
         """Push this worker's effort onto the fresh conversation a cheap reset made.
@@ -450,6 +622,10 @@ def build_pooled_agent_fn(
     ``pool.shutdown()`` tears down every
     sub-pool.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    # Read once per run: with the runtime fabric off every pool of it is main's.
+    fabric = runtime_fabric_on()
     worker_ids = itertools.count()
 
     def _make_pool(
@@ -460,9 +636,13 @@ def build_pooled_agent_fn(
     ) -> WorkerPool:
         def _factory() -> _WorkflowSessionWorker:
             wid = next(worker_ids)
+            # A worker runs on a slot the run reserved (``agent_budget.workflow_run_key``).
+            AGENT_BUDGET.note_parent(f"wf-pool:{run_id}:{wid}", workflow_run_key(run_id))
             return _WorkflowSessionWorker(
                 sessions,
                 key=f"wf-pool:{run_id}:{wid}",
+                budget_parent=workflow_run_key(run_id),
+                fabric=fabric,
                 agent=agent,
                 model=model,
                 cwd=work_dir,
@@ -479,6 +659,13 @@ def build_pooled_agent_fn(
             max_workers=max(1, max_workers),
             max_starting=max(1, max_starting),
             name=f"wf-pool:{run_id}",
+            # A step's fresh conversation is made while other steps run, not in
+            # front of the next step: a reset was 1.2-2.1 s of each 4.5-6.7 s step
+            # (64 steps at width 16). Half the width again in spare workers
+            # covers a reset that takes up to half a turn.
+            # Off (the runtime fabric's switch): main's pool, no spare and nothing ahead.
+            prepare_ahead=fabric,
+            spare=max(1, max_workers // 2) if fabric else 0,
         )
 
     # Default sub-pool (no per-call override) + a registry of identity-keyed
@@ -521,7 +708,15 @@ def build_pooled_agent_fn(
         if memory_scope is not None:
             if named is not None:
                 key = memory_scope.worker_key(f"named:{named}")
-            await memory_scope.prepare(context_builder, key)
+            await memory_scope.prepare(
+                context_builder,
+                key,
+                step_agent=opts.get("agent") or default_agent or "",
+                mcp_servers=opts.get("mcp_servers"),
+                backend=backend_kwargs.get("backend_override"),
+                session=named,
+            )
+        AGENT_BUDGET.note_parent(key, workflow_run_key(run_id))
         effort_kwargs = step_effort_kwargs(opts)
         provider, is_new, _resumed = await sessions.get_or_create(
             key,
@@ -605,7 +800,14 @@ def build_pooled_agent_fn(
         backend_kwargs = step_backend_kwargs(opts)
         # Warm workers run the default harness, and their sessions follow
         # agent.subagent_memory, so a ``memory=True`` step gets a session of its own.
-        unpooled = opts.get("session") is not None or backend_kwargs or opts.get("memory") is True
+        # A step that names its MCP servers runs on a session of its own: a warm
+        # worker carries only what a step naming none carries.
+        unpooled = (
+            opts.get("session") is not None
+            or backend_kwargs
+            or opts.get("memory") is True
+            or opts.get("mcp_servers") is not None
+        )
         # A ``wf-pool:`` worker key is stateless, so the pooled leg always
         # cold-starts and never claims a warm-pool process (session_parts/policy.py);
         # a ``backend=`` step cold-starts too (``bypass_backend_override``). Only
@@ -680,13 +882,20 @@ def admitted_agent_fn(
     session_key: str = "",
     source: str = "",
     workspace: Optional[str] = None,
+    width: Optional[int] = None,
 ) -> Callable[[str, dict], Any]:
     """Wrap ``agent_fn`` so every ``ctx.agent()`` call is a ``workflow_agent`` row.
 
+    *width* gives the run a lane of its own (``RunnerAdmission.with_lane``) that
+    admits at most that many of its calls at once, so runs do not queue behind
+    each other on the shared lane: four runs of 256 had about two running while
+    the rest waited on ``SubagentManager.max_concurrent``. ``None`` keeps the
+    shared lane, the adaptive controller's.
+
     The call is persisted BEFORE it runs (write-before-ack), admitted through
     the shared runner lane (deferred under memory pressure, bounded by the
-    effective cap -- the adaptive controller's actuator for this entry -- and
-    claimed under a lease), and settled from its outcome. A dependency error
+    effective cap -- the run's own lane when *width* is given, else the adaptive
+    controller's shared one -- and claimed under a lease), and settled from its outcome. A dependency error
     the adapters recognise (a 429 with ``Retry-After``, a 5xx, an auth
     failure) parks the row in ``waiting_dependency`` with its slot released
     and re-runs the call when the coordinator wakes it; terminal signals fail
@@ -695,6 +904,8 @@ def admitted_agent_fn(
     """
     call_no = itertools.count(1)
     lane = lane_for(session_key, source)
+    if width is not None and width > 0:
+        admission = admission.with_lane(RunnerLane(width, name=f"wf-lane:{run_id}"))
 
     async def _admitted(prompt: str, opts: dict) -> Any:
         # Measured before the lane slot is taken: a script may pass a non-string

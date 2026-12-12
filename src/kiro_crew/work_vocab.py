@@ -136,16 +136,53 @@ WORK_EVENT_KINDS: tuple[str, ...] = (
     "ask",
     "release",
 )
-#: Item records the ``work`` fold may hold for one board at once: a memory bound on
-#: the fold, not on the board's life. The fold holds the open items (at most 32) plus
-#: :data:`WORK_CLOSED_WINDOW` closed ones, so a board the store admits never reaches
-#: this; it guards a log something else wrote. Here because the fold and the store
-#: may not import each other.
-WORK_STORED_ITEM_LIMIT: int = 256
+#: Item records the ``work`` fold may hold for one board at once. The fold holds the
+#: open items plus :data:`WORK_CLOSED_WINDOW` closed ones, and the conductor's wake
+#: and its board read every open item from it, so this must exceed any board the
+#: store admits. The store's open cap is lifted by default, so this is the count the
+#: gateway treats as unlimited (``limits_off.UNLIMITED``): it guards only a log
+#: something else wrote. Memory is bounded where the fold is kept, by the warm
+#: memo's byte budget (``crew_log.projection_budget``), which refuses a cell past it
+#: rather than holding it. Here because the fold and the store may not import each
+#: other.
+WORK_STORED_ITEM_LIMIT: int = 1_000_000
 #: Closed items the ``work`` fold keeps whole, newest-closed last, for the surfaces
 #: that draw recent history. Older closed items leave the fold; their full history
 #: stays in the crew log.
 WORK_CLOSED_WINDOW: int = 32
+
+#: The summaries the gateway's worker recovery (``dashboard/worker_recovery.py``)
+#: files on a worker's item together with a ``wake_at``: the resume trace
+#: (``Auto-resume 2/6: <why>``) and the sign-in wait. Owned here, so the store's
+#: stale reader (``work_ledger_rules.quiet_since``) and the writer use one spelling.
+RECOVERY_TRACE_PREFIX = "Auto-resume"
+RECOVERY_TRACE_RE = re.compile(r"^Auto-resume (\d+)/\d+")
+RECOVERY_SIGN_IN_WAIT = "Waiting for the Kiro sign-in: the turn resumes by itself once it is back."
+#: How the gateway's two reports on a worker's dead turn start
+#: (``dashboard/worker_recovery.py``): the give-up, which leads with its cause, and the
+#: report filed while ``work_ledger.auto_resume`` is off.
+RECOVERY_GAVE_UP_PREFIX = "Automatic resume gave up after"
+RECOVERY_STOPPED_PREFIX = "Automatic resume is off: Resume the chat, or send the step again."
+
+
+def is_recovery_trace(summary: object) -> bool:
+    """Whether *summary* is one the gateway's worker recovery wrote with a ``wake_at``."""
+    if not isinstance(summary, str):
+        return False
+    return RECOVERY_TRACE_RE.match(summary) is not None or summary == RECOVERY_SIGN_IN_WAIT
+
+
+def is_death_report(summary: object) -> bool:
+    """Whether *summary* is the gateway's report of one worker death: the give-up ("Cause:
+    <why>. Automatic resume gave up ...", or an earlier build's, prefix first) or the
+    switch-off report. Each is filed once per death, so it never repeats the wait before it."""
+    text = summary if isinstance(summary, str) else ""
+    heads = (text, text.partition(". ")[2] if text.startswith("Cause: ") else "")
+    return text.startswith(RECOVERY_STOPPED_PREFIX) or any(
+        s.startswith(RECOVERY_GAVE_UP_PREFIX) for s in heads
+    )
+
+
 #: Ids of items the ``work`` fold has forgotten, oldest first, so a late entry for one
 #: is dropped instead of parked. Past the cap the oldest CREATED id goes first (a late
 #: entry for it then parks and counts in ``omitted``); a baseline-born id goes last,

@@ -190,8 +190,19 @@ async def open_task_session(
     """Open a task session on its run-scoped shared runtime (``start_priority``:
     rule ``kiro_crew.start_priority``), after the Kiro account check
     (:meth:`_acquire_after_identity_check`). *runtime*: a live process the
-    caller chose instead (``SessionAllocationService.open_task_session``)."""
-    async with self._acquire_after_identity_check(identity_checked=False):
+    caller chose instead (``SessionAllocationService.open_task_session``). The step
+    holds a slot in the agent budget as its parent's child (``kiro_crew.agent_budget``)
+    until :meth:`release`."""
+    from kiro_crew.agent_budget import AGENT_BUDGET
+    from kiro_crew.session_parts.claims import _budget_claim, _live_session
+
+    AGENT_BUDGET.note_parent(session_key, parent_session_key)
+    async with (
+        _budget_claim(
+            session_key, start_priority, cold_start=lambda: not _live_session(self, session_key)
+        ),
+        self._acquire_after_identity_check(identity_checked=False),
+    ):
         return await self._allocation_boundary().open_task_session(
             parent_session_key,
             session_key,

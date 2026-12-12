@@ -1114,3 +1114,36 @@ class TestCronReapRefreshesTheTreeBeforeTheHandle:
         assert handles and all(
             8979 in handle.child_pids for handle in handles
         ), "the cron reap's handle missed the child the run started"
+
+
+def test_a_process_another_session_leases_is_no_survivor_to_kill() -> None:
+    """A cron run on a shared process leaves it to its co-tenants: not a kill failure."""
+    import asyncio
+
+    from kiro_crew import runtime_ownership as ro
+    from kiro_crew.cron_service.service.run_kill import _leased_by_another_tenant
+
+    ro._reset_for_tests()
+    try:
+
+        from kiro_crew.testing.ids import unallocatable_pids
+
+        (free_pid,) = unallocatable_pids(1)
+
+        class _Rt:
+            pid = free_pid
+
+            def is_alive(self) -> bool:
+                return True
+
+        rt = _Rt()
+
+        async def spawn():
+            return rt
+
+        handle = ProcessHandle(pid=rt.pid, start_id=None, pgid=None, child_pids={})
+        assert _leased_by_another_tenant(handle) is False
+        asyncio.run(ro.RUNTIME_OWNERSHIP.acquire("k", "dashboard:chat-1", spawn, cap=10))
+        assert _leased_by_another_tenant(handle) is True
+    finally:
+        ro._reset_for_tests()

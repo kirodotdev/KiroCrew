@@ -207,8 +207,13 @@ class TestRunChatTransientRetry:
     @staticmethod
     async def _drain_bg(state, limit=30):
         """Drive the finally-block re-queue cascade (each retry spawns a
-        background _run_chat task) to completion. Bounded by the retry budget."""
+        background _run_chat task) to completion. Bounded by the retry budget.
+        A chat's automatic resume timer (``dashboard/transient_resume.py``) is not
+        part of the cascade: it would hold the drain for its whole backoff."""
         for _ in range(limit):
+            recovery = getattr(state, "_worker_recovery", None)
+            if recovery is not None and recovery.task is not None:
+                recovery.task.cancel()
             pending = [t for t in list(state._background_tasks) if not t.done()]
             if not pending:
                 return

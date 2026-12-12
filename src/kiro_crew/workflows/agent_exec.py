@@ -38,6 +38,7 @@ from kiro_crew.acp_backends import (
     selectable_backends,
     selectable_stored_backend_values,
 )
+from kiro_crew.agent_budget import AGENT_BUDGET, workflow_run_key
 from kiro_crew.agent_sdk.capabilities import capabilities_of
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
     EVENT_COMPLETE,
@@ -62,6 +63,7 @@ from kiro_crew.llm_helpers import (
     provider_model_pin_refused,
     stream_and_collect,
 )
+from kiro_crew.llm_helpers_parts.backend_errors import wide_fanout_transient_retries
 from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.security.redaction_switch import always_scan
 from kiro_crew.session_directive import strip_quoted_markers
@@ -619,7 +621,16 @@ def build_agent_fn(
         if memory_scope is not None:
             if session is not None:
                 key = memory_scope.worker_key(f"named:{session}")
-            await memory_scope.prepare(context_builder, key)
+            await memory_scope.prepare(
+                context_builder,
+                key,
+                step_agent=opts.get("agent") or default_agent or "",
+                mcp_servers=opts.get("mcp_servers"),
+                backend=backend_kwargs.get("backend_override"),
+                session=session,
+            )
+        # The step runs on a slot its run reserved (``agent_budget.workflow_run_key``).
+        AGENT_BUDGET.note_parent(key, workflow_run_key(run_id))
 
         # On a KAS chat's own process when it may host the step (shared_nodes),
         # else a process of its own as before.
@@ -687,6 +698,8 @@ def build_agent_fn(
                     prompt,
                     approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
                     max_turns=_MAX_TURNS_PER_STEP,
+                    transient_retries=wide_fanout_transient_retries(),
+                    budget_key=key,
                     on_complete=stop.on_complete,
                     on_event=stop.observe(step_on_event(key, refusals, opts, provider)),
                     spec_hooks=SessionSpecGate(provider, key),

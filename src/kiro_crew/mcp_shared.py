@@ -138,6 +138,9 @@ def run_mcp_stdio_loop(
     error_prefix_is_error: bool = False,
     reports_inflight: bool = False,
     instructions: str = "",
+    step_workers: int | None = None,
+    pending_wait_max_secs: float | None = None,
+    offload_calls: bool = False,
     tools_owner: Callable[..., Any] | None = None,
 ) -> None:
     """Generic MCP stdio server loop — reads JSON-RPC from stdin, writes to stdout.
@@ -197,6 +200,20 @@ def run_mcp_stdio_loop(
     (:func:`snapshot_stdout_fd`) so responses survive a library's process-wide
     ``dup2`` on fd 1 — see the ``_stdout_fd`` comment block. It is released on
     exit so repeated loops in one process (the test suite) cannot leak fds.
+
+    *step_workers* is how many threads run parked calls' steps (default
+    ``DEFERRED_STEP_WORKERS``): a server whose every call parks (``kirocrew-work``)
+    sizes it for the callers it serves at once.
+
+    A buffered call waits for the worker as long as its caller does: the caller's
+    ``notifications/cancelled`` drops it. *pending_wait_max_secs* bounds that wait
+    for a server whose calls hold something with a life of its own
+    (``kirocrew-secrets``' approved grant); past it the call is answered busy.
+
+    *offload_calls* runs every call whole on the step pool (``OnStepPool``,
+    ``OFFLOAD_STEP_WORKERS`` threads unless *step_workers* says otherwise), for a
+    backend shared by every session: one long call then holds one pool thread, not
+    the tool thread every other session's call waits for.
     """
     # Declare this process's identity for loopback requests FIRST — tool calls
     # dispatched below reach the gateway through mcp_core's request helpers,
@@ -219,6 +236,9 @@ def run_mcp_stdio_loop(
             error_prefix_is_error=error_prefix_is_error,
             reports_inflight=reports_inflight,
             instructions=instructions,
+            step_workers=step_workers,
+            pending_wait_max_secs=pending_wait_max_secs,
+            offload_calls=offload_calls,
             tools_owner=tools_owner,
         )
     finally:
@@ -248,6 +268,9 @@ _OWNERS = (
     "kiro_crew.mcp_shared_calls",
     "kiro_crew.mcp_shared_policy",
     "kiro_crew.mcp_shared_listing",
+    "kiro_crew.mcp_shared_dispatch_requests",
+    "kiro_crew.mcp_shared_dispatch_wake",
+    "kiro_crew.mcp_shared_dispatch_queue",
     "kiro_crew.mcp_shared_dispatch",
 )
 for _owner in _OWNERS:
@@ -263,15 +286,20 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_shared_calls import (  # noqa: F401
         _ANSWER_CODE_CHARS,
         _ANSWER_CODE_MAX,
+        ABANDONED_WHILE_RUNNING,
         CANCELLED_IDS_MAX,
         DEFERRED_PARKED_MAX,
         DEFERRED_STEP_STUCK_SECS,
         DEFERRED_STEP_WORKERS,
         INFLIGHT_REPORT_SECS,
+        OFFLOAD_STEP_WORKERS,
+        PENDING_CALL_WAIT_MAX_SECONDS,
         PENDING_CALLS_MAX,
         PROGRESS_HEARTBEAT_SECS,
         PROGRESS_NOTIFICATION,
         PROGRESS_PHASE_MAX_CHARS,
+        STEP_RANK_DEFAULT,
+        OnStepPool,
         ToolCancelled,
         _answer_code,
         _audit_safe_args,
@@ -288,13 +316,22 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         progress_heartbeat,
         request_progress_token,
     )
-    from kiro_crew.mcp_shared_dispatch import (  # noqa: F401
+    from kiro_crew.mcp_shared_dispatch import LIST_STEP_WORKERS  # noqa: F401
+    from kiro_crew.mcp_shared_dispatch_queue import (  # noqa: F401
+        _answer_waited_too_long,
+        _take_next_call,
+    )
+    from kiro_crew.mcp_shared_dispatch_requests import (  # noqa: F401
+        JSONRPC_METHOD_NOT_FOUND,
+        _approved_tool_call_id,
+        _orders,
+        _tool_call_name,
+        step_rank,
+    )
+    from kiro_crew.mcp_shared_dispatch_wake import (  # noqa: F401
         _EOF_JOIN_SECS,
         _POLL_SECS,
         _WORKER_WAIT_SECS,
-        JSONRPC_METHOD_NOT_FOUND,
-        _approved_tool_call_id,
-        _tool_call_name,
         _WakePipe,
     )
     from kiro_crew.mcp_shared_listing import (  # noqa: F401
@@ -329,6 +366,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         REGISTRY_LOCAL_CONTROL_PLANE_FIELD,
         ToolPolicy,
         _ambient_audit_session,
+        _drop_retired,
         _excluded_tools_by_session,
         _failure_cause,
         _failure_count,
@@ -341,6 +379,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _last_startup_race_time,
         _parse_policy_include,
         _path_is_under,
+        _policy_cache_lock,
         _policy_last_used,
         _policy_session_key,
         _resolve_excluded_tools,

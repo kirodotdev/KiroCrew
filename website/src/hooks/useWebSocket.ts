@@ -222,6 +222,14 @@ export function useWebSocket() {
   }, [dispatch, approvals])
 
   const connect = useCallback(() => {
+    // The look-preview frame draws fixtures and would drop every frame unread,
+    // while a socket it held got every stream of the parent's chats: it never
+    // sends `chunk_watch` (its `send` is fenced). It opens none and reads as
+    // connected, so the picture never shows a disconnected state.
+    if (isLookPreviewFrame()) {
+      markGatewayConnected(dispatch)
+      return
+    }
     const ws = socket.open()
     if (!ws) return
 

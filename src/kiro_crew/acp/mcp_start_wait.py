@@ -13,6 +13,7 @@ from kiro_crew.acp.kas_agents_session_hoist import is_moved_user_element
 from kiro_crew.acp.mcp_mount_check import stub_server
 from kiro_crew.acp.mcp_report_bound import keep
 from kiro_crew.acp.mcp_session_report import STATUS_CAP, active_custom_agent, roster_names
+from kiro_crew.mcp_gateway.http_session import stands_for_stub
 from kiro_crew.start_priority import StartPriority
 
 logger = logging.getLogger(__name__)
@@ -283,11 +284,12 @@ def policy_hidden_servers(agent: str, required: tuple[str, ...]) -> frozenset[st
 def _moved_onto_session(element: Any) -> bool:
     """Whether session-level *element* is one of the agent's own servers moved there.
 
-    A gateway-shared stub (``-m`` the stub module), or one of the agent's own
+    A gateway-shared stub (``-m`` the stub module), the ``http`` element the gateway
+    put in its place (``http_session.stands_for_stub``), or one of the agent's own
     stdio servers the KAS hoist moved there (``is_moved_user_element``).
     """
     return isinstance(element, dict) and (
-        bool(stub_server(element)) or is_moved_user_element(element)
+        bool(stub_server(element)) or stands_for_stub(element) or is_moved_user_element(element)
     )
 
 

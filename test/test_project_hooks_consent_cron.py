@@ -527,6 +527,7 @@ def test_an_in_place_conversation_swap_keeps_the_batch_kind(layout, person):
         close_leaves_mcp_servers=False,
         _handle=SimpleNamespace(kas_folder_hooks_projected=person),
         _runtime=_Runtime(),
+        _work_dir=str(checkout),
         _session_agent="proj",
         _session_key="cron:job-1",
         _harness_options=None,
@@ -670,7 +671,8 @@ def test_a_persons_turn_reprojects_a_scheduled_batch_for_a_folder_targets_hooks(
     assert (resets, _lead_mark(provider)) == (1, (["lead"], True, True))
 
 
-def test_a_persons_turn_reads_a_targets_hooks_from_the_runtimes_folder(layout, tmp_path):
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_persons_turn_reads_a_targets_hooks_from_the_sessions_folder(layout, tmp_path):
     import asyncio
     from types import SimpleNamespace
 
@@ -680,12 +682,13 @@ def test_a_persons_turn_reads_a_targets_hooks_from_the_runtimes_folder(layout, t
     consent.set_choice(checkout, True)
     _lead_with_target(user)
     scheduled = _batch(checkout, "cron:job-1", person=False, agent="lead")
-    # A shared runtime started in the checkout, carrying a session bound elsewhere,
-    # reached as an ``AcpProvider`` reaches it.
+    # A session bound to the checkout on a shared runtime started elsewhere: the
+    # batch was projected from the session's folder, so its targets' hooks are read
+    # there, not from the runtime's.
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    scheduled.cwd = str(elsewhere)
-    scheduled._client = SimpleNamespace(_work_dir=checkout)
+    scheduled.cwd = str(checkout)
+    scheduled._client = SimpleNamespace(_work_dir=elsewhere)
 
     async def _idle():
         return False

@@ -37,7 +37,8 @@ with no `kiro_crew` importable, the script falls back to plain `subprocess.run`.
 
 **What prompts.** Granted by name, so a patrol wake with nobody at the keyboard
 never blocks: `session_create`, `session_read_message`, `session_status`,
-`worker_capabilities`, `work_ledger_read`, `work_ledger_record`, `work_ledger_rebuild`,
+`worker_capabilities`, `work_grant_mcp` (Runtime Fabric feature preview on),
+`work_ledger_read`, `work_ledger_record`, `work_ledger_rebuild`,
 `work_ask_record`, `work_brief`, `work_report`, `accept_eval`, and these
 `@kirocrew-core` verbs only: `monitor_start`, `monitor_update`,
 `autonudge_stop`, `wait`, `resource_status`, `list_sessions`,
@@ -47,7 +48,12 @@ never blocks: `session_create`, `session_read_message`, `session_status`,
 a session you created do not prompt either (`agent.conductor_own_child_verbs`,
 on by default); aimed at any other session they prompt, because a send runs as
 that session's own turn and you ingest external content by design.
-`work_dispatch` prompts once per item, since its last step sends the seed.
+`work_dispatch` prompts once per call, since its last step sends the seed; a call
+with `items` is one prompt for the whole batch. With the Runtime Fabric feature
+preview on, its `mcp_servers` names the worker's MCP servers beyond the two it
+always keeps (none named: `kirocrew-core` and `kirocrew-work` only) and
+`work_grant_mcp` adds more to a worker that asks; off, neither exists and `items`
+is refused.
 `session_stop` (it discards the target's in-flight work), `execute_bash` and
 every other core tool prompt, including `task_run`, `workflow_run` and the
 `spawn_*` family, which you never route an item to. A governance ceiling or an operator `hooks.confirm_tools` pattern can

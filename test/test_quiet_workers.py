@@ -1,0 +1,359 @@
+"""A dispatched worker no person has opened makes no summary or consolidation call.
+
+``dashboard/quiet_workers.py``; the consolidation half is
+``HistoryConsolidator.quiet_worker``. A person's own chat has no binding and is
+untouched; a worker a person opened is an ordinary chat again.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from kiro_crew.config.loader import KiroCrewConfig, SessionSummaryConfig
+from kiro_crew.dashboard import chat_summary, quiet_workers, slot_retention
+from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.history import ConversationLog, HistoryConsolidator
+from kiro_crew.session_map import SessionMap
+from kiro_crew.work_ledger_writes import _write_binding
+
+# Quiet workers are Runtime Fabric behaviour; with it off every chat is ordinary.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
+WORKER = "chat-quiet-w1"
+PERSON = "chat-person-1"
+
+
+def _bind(slot_key: str) -> None:
+    _write_binding(slot_key, "chat-cond", "it_0000abcd")
+
+
+def _consolidator(tmp_path, **kw) -> tuple[ConversationLog, HistoryConsolidator]:
+    log = ConversationLog(base_dir=tmp_path / "sessions")
+    log.init()
+    memory = MagicMock()
+    sessions = SimpleNamespace(_session_map=SessionMap())
+    cons = HistoryConsolidator(
+        log=log, memory=memory, sessions=sessions, migrated=True, history_idle_secs=3600, **kw
+    )
+    cons.worker_check = quiet_workers.has_binding  # what the dashboard installs at startup
+    return log, cons
+
+
+def _rows(log: ConversationLog, key: str, n: int = 40) -> None:
+    for i in range(n):
+        log.append(key, "user" if i % 2 == 0 else "assistant", f"m{i}")
+
+
+class TestConsolidation:
+    def test_unopened_worker_counts_nothing_to_consolidate(self, tmp_path):
+        log, cons = _consolidator(tmp_path)
+        _bind(WORKER)
+        _rows(log, f"dashboard:{WORKER}")
+        _rows(log, f"dashboard:{PERSON}")
+        assert cons._count_rows(f"dashboard:{WORKER}", None)[:2] == (40, 0)
+        assert cons._count_rows(f"dashboard:{PERSON}", None)[:2] == (40, 40)
+
+    def test_opened_worker_and_the_setting_consolidate_again(self, tmp_path):
+        log, cons = _consolidator(tmp_path)
+        _bind(WORKER)
+        _rows(log, f"dashboard:{WORKER}")
+        cons.note_person_opened(f"dashboard:{WORKER}")
+        assert cons._count_rows(f"dashboard:{WORKER}", None)[:2] == (40, 40)
+        _, on = _consolidator(tmp_path, consolidate_dispatched_workers=True)
+        assert on._count_rows(f"dashboard:{WORKER}", None)[:2] == (40, 40)
+
+    def test_restart_seed_skips_an_unopened_worker(self, tmp_path):
+        log, cons = _consolidator(tmp_path)
+        _bind(WORKER)
+        _rows(log, f"dashboard:{WORKER}", 3)
+        _rows(log, f"dashboard:{PERSON}", 3)
+        found = cons._scan_unconsolidated_transcripts()
+        assert f"dashboard:{PERSON}" in found
+        assert f"dashboard:{WORKER}" not in found
+
+    def test_session_end_finds_nothing_for_an_unopened_worker(self, tmp_path):
+        log, cons = _consolidator(tmp_path)
+        _bind(WORKER)
+        _rows(log, f"dashboard:{WORKER}", 3)
+        assert cons._session_end_eligibility(f"dashboard:{WORKER}")[1] == 0
+
+    def test_the_setting_is_read_on_reconfigure(self, tmp_path):
+        _, cons = _consolidator(tmp_path)
+        cfg = KiroCrewConfig()
+        cfg.memory.consolidate_dispatched_workers = True
+        cons.reconfigure(cfg)
+        assert cons._consolidate_workers is True
+
+    def test_opening_drops_the_quiet_clean_stamp_and_tracks_the_key(self, tmp_path):
+        _, cons = _consolidator(tmp_path)
+        key = f"dashboard:{WORKER}"
+        cons._idle_clean[key] = ("stamp", 0)  # recorded from the quiet answer
+        cons.note_person_opened(key)
+        assert key not in cons._idle_clean
+        assert key in cons._last_activity
+
+    def test_turning_the_setting_on_drops_the_quiet_clean_stamps(self, tmp_path):
+        _, cons = _consolidator(tmp_path)
+        cons._idle_clean[f"dashboard:{WORKER}"] = ("stamp", 0)
+        cfg = KiroCrewConfig()
+        cons.reconfigure(cfg)  # off stays off: the stamp stays
+        assert cons._idle_clean
+        cfg.memory.consolidate_dispatched_workers = True
+        cons.reconfigure(cfg)
+        assert cons._idle_clean == {}
+
+
+class _State:
+    def __init__(self, log):
+        self.conversation_log = log
+        self.sessions = object()
+        self.consolidator = None
+        self._slots: dict[str, _ChatSlot] = {}
+        self._person_opened_slots: set[str] = set()
+        self._work_bound_slots: set[str] = set()
+        self._foreground_slots: dict[int, str] = {}
+        self._background_tasks: set = set()
+        self.last_focused_slot = ""
+        self.restoring_open_slots = False
+        self.pushed: list[str] = []
+
+    def get_slot(self, key):
+        return self._slots.get(key)
+
+    def push_session_summary(self, key):
+        self.pushed.append(key)
+
+    def flush_slot_now(self, slot):
+        return None
+
+
+_REPLY = (
+    '{"intents": [{"title": "t", "ranges": [[1, 2]], "status": "completed"}], "constraints": []}'
+)
+
+
+@pytest.fixture
+def summary_env(tmp_path, monkeypatch):
+    log = ConversationLog(base_dir=tmp_path / "sessions")
+    slot = _ChatSlot(WORKER)
+    slot._last_stop_reason = "end_turn"
+    turns = []
+    for i in range(3):
+        turns += [{"role": "user", "content": f"q{i}"}, {"role": "assistant", "content": f"a{i}"}]
+    slot.messages = turns
+    for m in turns:
+        log.append(slot_history_key(slot), m["role"], m["content"])
+    state = _State(log)
+    state._slots[WORKER] = slot
+    calls: list[str] = []
+
+    async def fake(*args, **kwargs):
+        calls.append("summary")
+        return _REPLY
+
+    monkeypatch.setattr(chat_summary, "run_bg_oneliner", fake)
+    cfg = KiroCrewConfig()
+    cfg.session_summary = SessionSummaryConfig(enabled=True)
+    return state, slot, calls, cfg
+
+
+@pytest.mark.asyncio
+class TestSummary:
+    async def test_unopened_worker_gets_no_summary(self, summary_env):
+        state, slot, calls, cfg = summary_env
+        _bind(WORKER)
+        assert await chat_summary.generate_session_summary(state, slot, cfg=cfg) is False
+        assert calls == []
+        assert WORKER in state._work_bound_slots
+
+    async def test_a_person_chat_is_summarized_as_before(self, summary_env):
+        state, slot, calls, cfg = summary_env
+        assert await chat_summary.generate_session_summary(state, slot, cfg=cfg) is True
+        assert calls == ["summary"]
+
+    async def test_opening_the_worker_summarizes_it(self, summary_env, monkeypatch):
+        state, slot, calls, cfg = summary_env
+        _bind(WORKER)
+        monkeypatch.setattr(chat_summary.KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+        slot_retention.note_foreground(state, 1, WORKER)
+        assert WORKER in state._person_opened_slots
+        await asyncio.gather(*list(state._background_tasks))
+        assert calls == ["summary"]
+        assert await quiet_workers.unopened_worker(state, slot) is False
+
+
+def test_opening_tells_the_consolidator(tmp_path):
+    _, cons = _consolidator(tmp_path)
+    state = _State(ConversationLog(base_dir=tmp_path / "s2"))
+    state.consolidator = cons
+    state._slots[PERSON] = _ChatSlot(PERSON)
+    quiet_workers.note_person_opened(state, PERSON)
+    assert f"dashboard:{PERSON}" in cons._person_opened
+
+
+def test_a_focus_before_the_restore_built_the_slot_still_reaches_the_consolidator(tmp_path):
+    _, cons = _consolidator(tmp_path)
+    state = _State(ConversationLog(base_dir=tmp_path / "s2"))
+    state.consolidator = cons
+    quiet_workers.note_person_opened(state, WORKER)  # the restore has not built it yet
+    assert f"dashboard:{WORKER}" in cons._person_opened
+    assert WORKER not in state._person_opened_slots
+    state._slots[WORKER] = _ChatSlot(WORKER)
+    quiet_workers.note_person_opened(state, WORKER)
+    assert WORKER in state._person_opened_slots
+
+
+# -- frames ------------------------------------------------------------------------------
+
+
+class _FakeWS(dict):
+    """A dashboard-user socket that records what it was sent."""
+
+    def __init__(self) -> None:
+        super().__init__(_is_dashboard_user=True)
+        self.closed = False
+        self.sent: list[str] = []
+
+    __hash__ = object.__hash__
+
+    def __eq__(self, other: object) -> bool:
+        return self is other
+
+    async def send_str(self, msg: str) -> None:
+        self.sent.append(msg)
+
+    def types(self) -> list[str]:
+        import json
+
+        return [json.loads(m)["type"] for m in self.sent]
+
+
+def _dash_state(tmp_path):
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.dashboard.state import DashboardState
+
+    sessions = MagicMock(count=0)
+    sessions.get_pid = MagicMock(return_value=None)
+    sessions.remove = AsyncMock()
+    return DashboardState(
+        sessions=sessions,
+        crons=MagicMock(list_jobs=MagicMock(return_value=[]), status=MagicMock(return_value={})),
+        lessons=MagicMock(load_all=MagicMock(return_value=[])),
+        start_time=0.0,
+        conversation_log=ConversationLog(base_dir=tmp_path / "convo"),
+    )
+
+
+def _socket(state, *, capable=True, watch=()):
+    ws = _FakeWS()
+    state.register_ws(ws, owner=True)
+    state.set_chunk_scope_capable(ws, capable)
+    if capable:
+        state.set_chunk_watch(ws, list(watch))
+    return ws
+
+
+async def _settle(state) -> None:
+    pending = [t for t in list(state._background_tasks) if not t.done()]
+    if pending:
+        await asyncio.gather(*pending)
+
+
+def _turn(state, slot: str) -> None:
+    state.broadcast_ws("chat_message", {"slot": slot, "role": "assistant", "content": "x"})
+    state.broadcast_ws("tool_call", {"slot": slot, "tool": "Shell", "tool_call_id": "t1"})
+    state.broadcast_ws("chat_done", {"slot": slot})
+    state.broadcast_ws_owners(
+        "session_projection",
+        {"session_id": "u", "slot": f"dashboard:{slot}", "name": "status", "value": {}},
+    )
+
+
+@pytest.mark.asyncio
+class TestFrames:
+    async def test_a_tab_that_never_showed_a_worker_gets_none_of_its_turn(self, tmp_path):
+        state = _dash_state(tmp_path)
+        quiet_workers.note_bound(state, WORKER)
+        ws = _socket(state)
+        _turn(state, WORKER)
+        _turn(state, PERSON)
+        await _settle(state)
+        assert ws.types() == ["chat_message", "tool_status", "chat_done", "session_projection"]
+
+    async def test_a_tab_that_showed_the_worker_gets_it_from_then_on(self, tmp_path):
+        state = _dash_state(tmp_path)
+        quiet_workers.note_bound(state, WORKER)
+        ws = _socket(state)
+        state.set_chunk_watch(ws, [WORKER])
+        state.set_chunk_watch(ws, [])  # switched away: still a tab that has shown it
+        _turn(state, WORKER)
+        await _settle(state)
+        assert ws.types() == ["chat_message", "tool_status", "chat_done", "session_projection"]
+
+    async def test_a_socket_without_the_capability_gets_everything(self, tmp_path):
+        state = _dash_state(tmp_path)
+        quiet_workers.note_bound(state, WORKER)
+        legacy = _socket(state, capable=False)
+        _turn(state, WORKER)
+        await _settle(state)
+        assert legacy.types() == ["chat_message", "tool_call", "chat_done", "session_projection"]
+
+    async def test_an_unopened_workers_ask_still_reaches_the_tab(self, tmp_path):
+        # A crew member's approval always alerts the person.
+        state = _dash_state(tmp_path)
+        quiet_workers.note_bound(state, WORKER)
+        ws = _socket(state)
+        for role in ("permission", "elicitation"):
+            state.broadcast_ws(
+                "chat_message",
+                {"slot": WORKER, "role": role, "content": "?", "meta": {"request_id": "r"}},
+            )
+        state.broadcast_ws(
+            "chat_message",
+            {"slot": WORKER, "role": "permission", "content": "?", "meta": {"resolved": "x"}},
+        )
+        state.broadcast_ws("approval_resolved", {"id": "r", "approved": True, "slot": WORKER})
+        await _settle(state)
+        assert ws.types() == ["chat_message", "chat_message", "approval_resolved"]
+
+    async def test_a_capable_socket_holds_back_before_its_first_watch(self, tmp_path):
+        # A second socket of one tab never sends chunk_watch: it gets no worker turn.
+        state = _dash_state(tmp_path)
+        quiet_workers.note_bound(state, WORKER)
+        ws = _FakeWS()
+        state.register_ws(ws, owner=True)
+        state.set_chunk_scope_capable(ws, True)
+        _turn(state, WORKER)
+        await _settle(state)
+        assert ws.types() == []
+        ack = state.set_chunk_watch(ws, [WORKER])
+        assert ack == {"slots": [WORKER], "catchup": []}
+        _turn(state, WORKER)
+        await _settle(state)
+        assert ws.types() == ["chat_message", "tool_call", "chat_done", "session_projection"]
+
+
+@pytest.mark.asyncio
+async def test_the_startup_seed_reads_every_binding(tmp_path):
+    state = _State(ConversationLog(base_dir=tmp_path / "s"))
+    _bind(WORKER)
+    _, state.consolidator = _consolidator(tmp_path)
+    state.consolidator.worker_check = None
+    await quiet_workers.startup_seed({"state": state})
+    await asyncio.gather(*list(state._background_tasks))
+    assert state._work_bound_slots == {WORKER}
+    assert state.consolidator.worker_check is quiet_workers.has_binding
+
+
+def test_without_a_worker_check_no_session_is_a_worker(tmp_path):
+    log, cons = _consolidator(tmp_path)
+    cons.worker_check = None
+    _bind(WORKER)
+    _rows(log, f"dashboard:{WORKER}")
+    assert cons._count_rows(f"dashboard:{WORKER}", None)[:2] == (40, 40)

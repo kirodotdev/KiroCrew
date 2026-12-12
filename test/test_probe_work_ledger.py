@@ -12,6 +12,8 @@ out of the probe: a probe defect cannot look like a policy defect.
 from __future__ import annotations
 
 import functools
+import json
+import os
 
 import pytest
 
@@ -373,8 +375,8 @@ class TestTwoWatchesShareOneRateFile:
         armed = [True]
         answers: list[bool] = []
 
-        def read(conductor_key):
-            snapshot = real_read(conductor_key)
+        def read(conductor_key, **kwargs):
+            snapshot = real_read(conductor_key, **kwargs)
             if armed:
                 armed.clear()
                 answers.append(other_watch())
@@ -437,6 +439,70 @@ class TestTwoWatchesShareOneRateFile:
     def test_a_quiet_close_takes_no_lock_and_creates_no_directory(self):
         assert lw.forget_items(CONDUCTOR, [ITEM]) is True
         assert not lw._rate_path(CONDUCTOR).parent.exists()
+
+
+class TestRateFileParsedOncePerWrite:
+    """A charge does not re-parse the file its own write just put there."""
+
+    @staticmethod
+    def _counting_loads(monkeypatch):
+        calls = []
+        real = lw.json.loads
+
+        def loads(text, *args, **kwargs):
+            calls.append(len(text))
+            return real(text, *args, **kwargs)
+
+        monkeypatch.setattr(lw.json, "loads", loads)
+        return calls
+
+    @staticmethod
+    def _spend(item, token, at):
+        # The probe's own order for one wake (``WorkLedgerProbe._spend``).
+        assert not lw.already_woke(CONDUCTOR, item, token, watcher="w")
+        assert lw.within_rate_limit(CONDUCTOR, item, now=at)
+        assert lw.note_wake(CONDUCTOR, item, token=token, watcher="w", now=at)
+
+    def test_k_spends_parse_the_file_no_more_than_once(self, monkeypatch):
+        for index in range(20):
+            lw.note_wake(CONDUCTOR, f"it_{index:08x}", token="seed", watcher="w", now=1000.0)
+        calls = self._counting_loads(monkeypatch)
+        for index in range(10):
+            self._spend(f"it_{index:08x}", f"tok-{index}", 1000.0 + index)
+        assert len(calls) <= 1
+        for index in range(10):
+            assert lw.already_woke(CONDUCTOR, f"it_{index:08x}", f"tok-{index}", watcher="w")
+
+    def test_a_replace_by_another_writer_is_read(self, monkeypatch):
+        lw.note_wake(CONDUCTOR, ITEM, token="mine", watcher="w", now=1000.0)
+        path = lw._rate_path(CONDUCTOR)
+        other = path.with_name("other-writer.tmp")
+        other.write_text(
+            '{"%s": {"wakes": [1000.0], "seen": {"w": ["theirs"]}}}' % ITEM, encoding="utf-8"
+        )
+        os.replace(other, path)
+        assert lw.already_woke(CONDUCTOR, ITEM, "theirs", watcher="w")
+        assert not lw.already_woke(CONDUCTOR, ITEM, "mine", watcher="w")
+        assert lw.note_wake(CONDUCTOR, OTHER_ITEM, token="next", watcher="w", now=1001.0)
+        assert lw.already_woke(CONDUCTOR, ITEM, "theirs", watcher="w")
+
+    def test_a_failed_write_stores_nothing(self, monkeypatch):
+        lw.note_wake(CONDUCTOR, ITEM, token="first", watcher="w", now=1000.0)
+
+        def refuse(src, dst):
+            raise OSError("no space")
+
+        monkeypatch.setattr(lw, "replace_with_retry", refuse)
+        assert lw.note_wake(CONDUCTOR, ITEM, token="lost", watcher="w", now=1001.0) is False
+        assert not lw.already_woke(CONDUCTOR, ITEM, "lost", watcher="w")
+        assert lw.already_woke(CONDUCTOR, ITEM, "first", watcher="w")
+
+    def test_a_charge_never_changes_the_shared_map(self):
+        lw.note_wake(CONDUCTOR, ITEM, token="first", watcher="w", now=1000.0)
+        shared = lw._read_rate(CONDUCTOR, shared=True)
+        before = json.dumps(shared, sort_keys=True)
+        lw.note_wake(CONDUCTOR, ITEM, token="second", watcher="w", now=1001.0)
+        assert json.dumps(shared, sort_keys=True) == before
 
 
 class TestBriefs:

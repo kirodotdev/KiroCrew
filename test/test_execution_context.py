@@ -583,6 +583,14 @@ def test_every_binder_declares_whether_it_vouches():
             "_pin_private_agent_assignment",
         ): "True",
         ("dashboard/handlers/hooks.py", "bind_captured"): "False",
+        # A grant rewrites only the MCP fields of the worker's own record, whose store
+        # that record names, so none of the three vouches.
+        ("mcp_grant_record.py", "grant"): "False",
+        ("mcp_grant_record.py", "restore"): "False",
+        ("dashboard/handlers/work_grant_mcp.py", "_clear"): "False",
+        # A workflow step's record: the run's own record, narrowed to the step's MCP
+        # servers, on the step's key; it vouches as the run's record does.
+        ("workflow_memory.py", "_bind_step"): "ABSENT",
         ("cli_chat_run_session.py", "bind_run_session"): "ABSENT",
         ("dashboard/session_control_parts/session_create.py", "_persist_birth"): "True",
         ("member_memory_auth.py", "bind_private_session_store"): "True",

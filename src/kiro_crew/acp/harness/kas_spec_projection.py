@@ -125,6 +125,24 @@ def resolve_projected_spec(
     project_hooks: bool = True,
     read_from: list[Path] | None = None,
 ) -> tuple[dict[str, Any], Path]:
+    """:func:`_resolve_projected_spec`, an app's agent given the loader (``kas_app_loader``)."""
+    from kiro_crew.acp.kas_app_loader import with_app_tool_search_loader
+
+    spec, prompt_dir = _resolve_projected_spec(
+        agents_dir, agent, work_dir, notices, project_hooks=project_hooks, read_from=read_from
+    )
+    return with_app_tool_search_loader(agent, spec), prompt_dir
+
+
+def _resolve_projected_spec(
+    agents_dir: Path,
+    agent: str,
+    work_dir: str | Path | None,
+    notices: list[str] | None = None,
+    *,
+    project_hooks: bool = True,
+    read_from: list[Path] | None = None,
+) -> tuple[dict[str, Any], Path]:
     """The spec KAS is handed for *agent*, and the directory its prompt anchors to.
 
     A name the user level declares resolves to the user-level spec in

@@ -48,6 +48,7 @@ from kiro_crew.dashboard.state import (
     NATIVE_SUBAGENT_TERMINAL_KEEP,
     NATIVE_SUBAGENT_TERMINAL_TTL_SECS,
 )
+from kiro_crew.runtime_ownership import is_shared_chat_runtime
 from kiro_crew.security import redact, redact_and_truncate
 from kiro_crew.validation import ValidationError, validate_ask_user_question
 
@@ -672,6 +673,11 @@ async def _on_subagent_list(turn: _ChatTurn, event) -> None:
     )
     # A co-tenant's roster, fanned out by a shared runtime, is not this turn's.
     turn._turn_native_activity = turn._turn_native_activity or not event.runtime_global
+    if event.runtime_global and is_shared_chat_runtime(turn.client):
+        # A roster that names no session, on a process other chats share, may be
+        # any of them: its rows (names, tasks) are drawn on no chat. A lone chat
+        # and a parent sharing only with its own sub-agents keep drawing it.
+        return
     _rows = event.subagents
     # Every KAS turn: a dispatch's approval card shows the task (approval_card_fields).
     remember_dispatch_tasks(turn._engine_dispatch_tasks, _rows)

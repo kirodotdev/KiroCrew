@@ -269,9 +269,9 @@ def _repeats_status(item: "dict[str, Any]") -> bool:
     rows = [event for event in events if isinstance(event, dict)]
     for index in range(len(rows) - 1, 0, -1):
         if rows[index].get("kind") == "report":
-            before = rows[index - 1]
+            b, n = rows[index - 1], rows[index]  # the report before, and this one
             return ledger_wake.repeats_status(
-                before.get("kind"), before.get("status"), rows[index].get("status")
+                b.get("kind"), b.get("status"), n.get("status"), n.get("text"), b.get("text")
             )
     return False
 

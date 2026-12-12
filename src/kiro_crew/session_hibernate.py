@@ -1,0 +1,143 @@
+"""Idle hibernation: a session leaves its process before its idle timeout.
+
+The idle sweep (``session_cleanup._expire_idle``) ends a resumable KAS session's
+resident copy once it has been idle past ``session_idle_clock.hibernate_limit``
+(five minutes; at once after a turn no person sent). The end is the ordinary
+``reset``: on a shared process it evicts the session with ``session/close`` and
+returns its lease (the process dies with its last holder), on a process of its
+own it ends the process. The conversation stays on disk, and the next message
+reaches it through the usual resume: the session map still names the session
+id, so the start loads it (``session/load``). Nothing is shown to the person,
+because nothing about the conversation changed.
+
+What hibernation must NOT do is run the session's expiry early. Expiry
+(``on_session_expire``: consolidating the transcript into memory) belongs to the
+idle timeout the operator set, so a hibernated session's expiry is recorded here
+and fired by a later sweep once that timeout has passed, unless the session came
+back first (a returning session is live again and on its own clock).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # pragma: no cover
+    from kiro_crew.session_cleanup import SessionCleanup
+
+
+def keeps_resident(cleanup: SessionCleanup, key: str, session: Any) -> bool:
+    """Whether *session* holds live work that an early hibernation would end.
+
+    Two holds, both read synchronously: background work its harness launched (a
+    backgrounded command or Workflow, at any age: the hold window only bounds the
+    ordinary expiry), and an armed monitor loop bound to its slot. Such a session
+    keeps the ordinary idle timeout and the hold, exactly as without hibernation.
+    A turn, and so an open approval, holds the semaphore and is skipped before
+    this is asked. An unreadable answer keeps the session resident.
+    """
+    try:
+        if cleanup._harness_background_launch(session) is not None:
+            return True
+        from kiro_crew import autonudge
+
+        binding = autonudge.binding_key_for(key)
+        if binding is None:
+            return False
+        service = autonudge.get_instance()
+        return service is not None and service.get_by_slot(binding) is not None
+    except Exception:
+        cleanup._deps.logger.debug("Hibernation hold probe failed for %s", key, exc_info=True)
+        return True
+
+
+def limit_for(cleanup: SessionCleanup, key: str, session: Any, full_limit: int) -> int:
+    """The idle seconds after which the sweep ends *session*'s resident copy."""
+    from kiro_crew.session_idle_clock import hibernate_limit
+
+    limit = hibernate_limit(session, full_limit)
+    if limit < full_limit and keeps_resident(cleanup, key, session):
+        return full_limit
+    return limit
+
+
+def defer_expiry(
+    cleanup: SessionCleanup, key: str, session: Any, full_limit: int, last_activity: float
+) -> bool:
+    """Whether this sweep's reset of *key* is a hibernation, recording its expiry.
+
+    A hibernation is a reset before *full_limit* (the ordinary idle timeout) has
+    passed. Its expiry is due at ``last_activity + full_limit``.
+    """
+    if full_limit <= 0 or cleanup._deps.monotonic() - last_activity > full_limit:
+        return False
+    cleanup.state.hibernated[key] = last_activity + full_limit
+    cleanup._deps.logger.info("Idle sweep: hibernating %s (its conversation stays on disk)", key)
+    return True
+
+
+async def expire_hibernated(cleanup: SessionCleanup, now: float) -> None:
+    """Fire the expiry of every hibernated session whose idle timeout has passed.
+
+    A key that is live again came back before its timeout and is dropped: its
+    own idle clock decides from here. Never raises.
+    """
+    hibernated = cleanup.state.hibernated
+    if not hibernated:
+        return
+    live = cleanup._owner._sessions
+    for key, due in list(hibernated.items()):
+        if key in live:
+            hibernated.pop(key, None)
+            continue
+        if now < due:
+            continue
+        hibernated.pop(key, None)
+        callback = cleanup._owner.on_session_expire
+        if not callback:
+            continue
+        try:
+            cleanup._deps.sel_factory().log_api_access(
+                caller="session_manager",
+                operation="consolidate_session_expire",
+                outcome="allowed",
+                source="idle_sweep_hibernated",
+                resources=key,
+            )
+            callback(key)
+        except Exception:
+            cleanup._deps.logger.debug(
+                "on_session_expire (or SEL) failed for hibernated %s", key, exc_info=True
+            )
+
+
+def scan_stamp(session: Any) -> float | None:
+    """The backend frame stamp *session* had when the sweep's scan judged it."""
+    at = getattr(getattr(session, "provider", None), "session_activity_at", None)
+    return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None
+
+
+def on_shared_process(session: Any) -> bool:
+    """Whether *session* is a tenant of a process other chats share."""
+    from kiro_crew.runtime_ownership import is_shared_chat_runtime
+
+    return is_shared_chat_runtime(getattr(session, "provider", None))
+
+
+def recheck_activity(session: Any, limit: int, stamp: float | None, cotenant_ended: bool) -> float:
+    """The idle clock the sweep re-reads for *session* before it acts.
+
+    Ending one tenant of a shared process makes the engine send frames to the
+    tenants beside it, which stamp them as active; read live, every co-tenant the
+    scan found expired was then left running, one hibernation per sweep (a test
+    host: "4 checked, 4 expired", one hibernated). So once this sweep has
+    ended a tenant of a shared process (*cotenant_ended*), a tenant of a shared
+    process is re-read with the frame stamp its scan saw. A turn still counts: it
+    moves ``last_used`` and takes the semaphore, both read live.
+    """
+    from kiro_crew.session_idle_clock import last_activity
+
+    if not (cotenant_ended and on_shared_process(session)):
+        return last_activity(session, limit)
+    if stamp is None:
+        return float(session.last_used)
+    return max(session.last_used, min(stamp, session.last_used + limit))

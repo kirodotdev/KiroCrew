@@ -56,6 +56,8 @@ async def probe_host_posture() -> str:
     """
     from kiro_crew import resource_status
 
+    if resource_status._host_memory_lifted():
+        return _AMPLE  # no memory reading paces the wakes (limits_off.HOST_MEMORY)
     try:
         return str((await asyncio.to_thread(resource_status.probe)).decision_posture)
     except Exception:  # noqa: BLE001 - a failed probe is an unknown posture

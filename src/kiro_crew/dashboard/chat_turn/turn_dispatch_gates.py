@@ -6,6 +6,7 @@ import asyncio
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import turn_timing
 from kiro_crew.agent_files import ASSISTANT_MEMBER_NAME
 from kiro_crew.context_blocks import (
     PHASE_PER_TURN,
@@ -110,6 +111,7 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
             responsive_chat.prompt_context, _responsive_recovery
         )
         turn._request_prefix_context = _request_prefix_context
+        turn_timing.lap("prompt", "to_thread_prompt_context")
 
     # ── $skill expansion: resolve $name tokens anywhere → load skill body ──
     # Operates ONLY on the user's typed message, never on @prompt-substituted
@@ -137,6 +139,7 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
         expanded_message, _n_skills = await asyncio.to_thread(
             _expand_dollar_skills, message, state, slot, session_key, _turn_project
         )
+        turn_timing.lap("prompt", "to_thread__expand_dollar_skills")
         message, skill_context = _detach_appended_context(message, expanded_message)
         turn.message = message
         _request_prefix_context += skill_context
@@ -165,6 +168,7 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
 
             _card_store = card_store_for(state)
             await _card_store.warm()
+            turn_timing.lap("prompt", "warm")
             _card_outcomes = _card_store.take_unreported(slot.key)
             _card_block = render_change_card_results(
                 _card_outcomes, open_cards=_card_store.holds_open_card(slot.key)
@@ -174,6 +178,7 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
                 turn._request_prefix_context = _request_prefix_context
             if _card_outcomes:
                 await _card_store.flush()
+                turn_timing.lap("prompt", "flush")
         except Exception:
             logger.debug("change-card results block skipped", exc_info=True)
         # Likewise an Undo the user pressed on a change the crewmate made to
@@ -198,6 +203,7 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
             # Counted again now: copies an undo, a delete or an edit took away
             # since the send are not named.
             _received, _dropped = await memory_send_notice.take_live(turn.state, slot.key)
+            turn_timing.lap("prompt", "take_live")
             if _received or _dropped:
                 _request_prefix_context += render_memory_received(_received, _dropped)
                 turn._request_prefix_context = _request_prefix_context

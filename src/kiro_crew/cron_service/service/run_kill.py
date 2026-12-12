@@ -384,7 +384,13 @@ async def _reset_and_kill_once(
     else:
         targets, missing = kill_set(handles, popped, seen=seen)
         # Off the loop: the scan walks every recorded child.
-        survivors = [handle for handle in targets if await process_survived_async(handle)]
+        # A process another session still leases is a shared one this reset left on
+        # purpose: it outlives this run's session, and is no kill failure.
+        survivors = [
+            handle
+            for handle in targets
+            if not _leased_by_another_tenant(handle) and await process_survived_async(handle)
+        ]
         if survivors:
             logger.warning(
                 "%s: process survived the reset for cron %s, attempting SIGKILL", who, job_id
@@ -392,6 +398,14 @@ async def _reset_and_kill_once(
             failure = await self._sigkill_sessions(session_key, survivors, who=who, popped=popped)
         failure = join_failures(failure, missing)
     return failure, [session for session, _handle in popped]
+
+
+def _leased_by_another_tenant(handle: ProcessHandle) -> bool:
+    """Whether *handle*'s process is a shared runtime another session still leases."""
+    from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+
+    pid = getattr(handle, "pid", None)
+    return isinstance(pid, int) and RUNTIME_OWNERSHIP.leases_on_pid(pid) > 0
 
 
 async def _sigkill_sessions(

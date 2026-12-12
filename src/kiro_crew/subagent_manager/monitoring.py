@@ -82,13 +82,13 @@ if TYPE_CHECKING:
         has_dashboard_surface,
         list_leaked_processes,
         list_orphans,
+        liveness_executor,
         logger,
         maintenance_executor,
         prune_stale_tombstones,
         read_learned_costs_checked,
         sel,
         single_completion_meta,
-        subprocess_executor,
         time,
         write_tombstone,
     )
@@ -1780,7 +1780,7 @@ class OrphanStallMonitor(ManagerComponent):
             info,
             info._stall_oracle.check_tool,
             (info._pid, tool),
-            executor_factory=subprocess_executor,
+            executor_factory=liveness_executor,
             log_label=f"stall consult for {info.id}",
         )
         # The consult awaits, so fresh activity, a final tool result, or the next

@@ -41,7 +41,8 @@ from kiro_crew.metrics.session_control_calls import (
 )
 from kiro_crew.sel import sel
 from kiro_crew.tracing import workers as trace_workers
-from kiro_crew.validation import MAX_BROADCAST_TARGETS, MAX_SHORT_STRING
+from kiro_crew.validation import MAX_SHORT_STRING
+from kiro_crew.validation_parts.input_bounds import max_broadcast_targets
 
 logger = logging.getLogger(__name__)
 
@@ -476,6 +477,15 @@ async def _create(request: web.Request) -> web.Response:
                 "backend is taken only for a session on this gateway, not with crew",
                 code="backend_with_crew",
             )
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        fabric = runtime_fabric_on()  # off, ``mcp_servers`` is ignored, as on main
+        elsewhere = crew_routes.has_crew(body) or "work_item" in body
+        if fabric and body.get("mcp_servers") is not None and elsewhere:
+            raise sc.SessionControlError(
+                "mcp_servers is taken only for a session on this gateway, not with crew",
+                code="mcp_servers_with_crew",
+            )
         # A `crew` create, or (Wave 5) a work item with no crew, placed on one by
         # the hub; decided once with the replay record (`routed_to_crew`).
         if await session_control_replay.routed_to_crew("create", body):
@@ -555,11 +565,23 @@ async def _create(request: web.Request) -> web.Response:
             # may be bound to a member's private store.
             caller_fenced=_carried_fence(request),
             backend=backend,
+            # The work item this create opens the worker for (``work_dispatch``);
+            # the verb checks it on the caller's own ledger.
+            ledger_item_id=str(body.get("ledger_item_id") or ""),
             # Typed and checked against the child's scope by `create_session`.
             trigger_skills=body.get("skills"),
+            # Typed and checked against the child's spec by `create_session`.
+            mcp_servers=body.get("mcp_servers") if fabric else None,
             context_withheld=context_withheld,
         )
     except sc.SessionControlError as exc:
+        from kiro_crew.dashboard.session_control_parts.caller_access import (
+            release_ledger_exempt,
+        )
+
+        release_ledger_exempt(
+            state, _read_session_key(request), str(body.get("ledger_item_id") or "")
+        )
         return _refusal(exc)
     if not dry_run and isinstance(result, dict):
         # Before the first message: that starts the worker's first turn, which takes
@@ -1219,9 +1241,9 @@ async def _broadcast(request: web.Request) -> web.Response:
             # short strings is therefore millions of synchronous passes that occupy
             # the event loop first and are refused second. Refusing the length here
             # makes the cost of an oversized list one integer comparison.
-            if len(targets) > MAX_BROADCAST_TARGETS:
+            if len(targets) > (limit := max_broadcast_targets()):
                 raise sc.SessionControlError(
-                    f"a broadcast reaches at most {MAX_BROADCAST_TARGETS} sessions "
+                    f"a broadcast reaches at most {limit} sessions "
                     f"and this one names {len(targets)}; send to a named subset "
                     "instead",
                     code="too_many_targets",

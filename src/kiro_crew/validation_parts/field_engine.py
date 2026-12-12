@@ -419,7 +419,13 @@ def _accepted_fields_hint(schema: ToolSchema) -> str:
 
 
 def validate_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, Any]:
-    """Validate all tool arguments against a schema. Returns cleaned args dict."""
+    """Validate all tool arguments against a schema. Returns cleaned args dict.
+
+    With the runtime fabric off the schema is main's (``kiro_crew.fabric_fields.narrowed``).
+    """
+    from kiro_crew.fabric_fields import narrowed
+
+    schema = narrowed(schema)
     if not isinstance(args, dict):
         raise ValidationError("args", "must be a JSON object")
 

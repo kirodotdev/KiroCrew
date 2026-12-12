@@ -698,7 +698,7 @@ class TestAcpRuntimeLoadSession:
         monkeypatch.setattr(
             rt,
             "_guard_unresolved_mcp_refs",
-            lambda handle, spec, agent, wire, mcp_json=(): reported.append(wire),
+            lambda handle, spec, agent, wire, *_rest: reported.append(wire),
         )
         # The wait for mounted servers is best effort and no frame here mounts one;
         # this test is about the array the resume sent, so the wait returns at once.

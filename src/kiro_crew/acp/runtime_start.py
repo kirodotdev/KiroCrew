@@ -18,6 +18,7 @@ import weakref
 from collections import deque
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
+from kiro_crew import limits_off
 from kiro_crew.acp.types import JsonRpcMessage
 from kiro_crew.config import live
 from kiro_crew.session_start_sizing import (
@@ -372,8 +373,53 @@ def _widen_auto_gate(gate: SessionStartGate) -> None:
         gate.widen_to(cached_session_start_concurrency(AUTO))
 
 
+#: ``session/new`` requests one runtime process answers at once under ``auto``.
+#: The gate was one per event loop, sized for a start that was a process tree of
+#: its own (3 GB, 4 cores: ``session_start_sizing``); with chat processes shared,
+#: most starts are a join to a running process, and one loop-wide gate of 8 made
+#: every process's starts wait for every other's. A KAS engine answers on one
+#: node thread, so the bound that protects it is per process.
+PER_RUNTIME_SESSION_STARTS = 8
+
+_runtime_session_start_gates: weakref.WeakKeyDictionary[object, SessionStartGate] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def runtime_session_start_gate(runtime: object) -> SessionStartGate:
+    """*runtime*'s own ``session/new`` gate, made the first time it is asked for.
+
+    ``auto`` (the default) gives each runtime :data:`PER_RUNTIME_SESSION_STARTS`;
+    an explicit ``agent.session_start_concurrency`` is that many per runtime;
+    ``KIROCREW_NO_LIMITS=start_gates`` lifts it. Read from the armed live snapshot
+    only (no I/O): before one exists the ``auto`` width applies. Keyed weakly by
+    the runtime object, so a gate lives exactly as long as its process's runtime.
+    """
+    with _session_start_gates_lock:
+        gate = _runtime_session_start_gates.get(runtime)
+        if gate is None:
+            gate = SessionStartGate(_per_runtime_width())
+            _runtime_session_start_gates[runtime] = gate
+    return gate
+
+
+def _per_runtime_width() -> int:
+    if limits_off.lifted(limits_off.START_GATES) or limits_off.lifted(limits_off.START_BURST):
+        return limits_off.UNLIMITED
+    snap = live.snapshot()
+    try:
+        raw = snap.agent.session_start_concurrency if snap is not None else AUTO
+        return PER_RUNTIME_SESSION_STARTS if is_auto(raw) else max(1, int(raw))
+    except Exception:
+        return PER_RUNTIME_SESSION_STARTS
+
+
 async def session_start_gate() -> SessionStartGate:
     """The current loop's gate, sized from config the first time it is asked for.
+
+    The ``session/new`` gate with the runtime fabric off; with it on,
+    :func:`runtime_session_start_gate` is, and this one still sizes the sub-agent
+    in-startup cap's diagnostics and tests.
 
     Config is resolved off-loop (``KiroCrewConfig.load`` is disk I/O) unless the
     live watcher's snapshot is armed. An explicit size is fixed for the loop's
@@ -440,7 +486,11 @@ async def bg_runtime_session_start_gate() -> SessionStartGate:
     with _session_start_gates_lock:
         gate = _bg_runtime_session_start_gates.get(loop)
         if gate is None:
-            gate = SessionStartGate(_BG_RUNTIME_SESSION_START_CONCURRENCY)
+            gate = SessionStartGate(
+                limits_off.UNLIMITED
+                if limits_off.lifted(limits_off.START_GATES)
+                else _BG_RUNTIME_SESSION_START_CONCURRENCY
+            )
             _bg_runtime_session_start_gates[loop] = gate
     return gate
 

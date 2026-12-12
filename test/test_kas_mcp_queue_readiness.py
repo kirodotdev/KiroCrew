@@ -651,6 +651,47 @@ async def test_a_session_not_launched_through_the_gateway_never_reads_the_gate(m
     assert len(left) == 2
 
 
+def _on_front(monkeypatch, handle: AcpSessionHandle) -> None:
+    """Grant *handle*'s required server on Crew's HTTP front, as ``serve_over_http`` does.
+
+    The session's element is then an ``http`` element with no argv, so the roster
+    holds only the agent spec's direct launch, never the stub's.
+    """
+    from kiro_crew.mcp_gateway import http_session
+
+    handle.stub_session_token = "stub-tok"
+    frame = {"token": "front-tok", "servers": [_CORE]}
+    granted = http_session._Granted("/run/gw.sock", frame, 40000, 1)
+    monkeypatch.setitem(http_session._GRANTED, "stub-tok", granted)
+
+
+@pytest.mark.asyncio
+async def test_a_server_served_on_the_front_extends_while_the_spawn_gate_grants(monkeypatch):
+    # The front opens it through the daemon's stub handler, so it waits in the same gate.
+    steps = [
+        *_no_movement(),
+        (_BUDGET, None),
+        (100, _status(_crew("connected"), *_agent_servers(0))),
+    ]
+    handle, left = _gated(monkeypatch, steps, [(10, 23), (28, 5)], stubbed=False)
+    _on_front(monkeypatch, handle)
+    await _wait(handle)
+    assert left == []
+
+
+@pytest.mark.asyncio
+async def test_a_server_served_on_the_front_fails_at_the_budget_when_the_gate_grants_nothing(
+    monkeypatch,
+):
+    handle, left = _gated(
+        monkeypatch, [*_no_movement(), (_BUDGET, None)], [(10, 23), (10, 23)], stubbed=False
+    )
+    _on_front(monkeypatch, handle)
+    with pytest.raises(AcpRequestTimeout, match=r"timed out after 90s: kirocrew-core: connecting$"):
+        await _wait(handle)
+    assert left == []
+
+
 # ── where this session's servers stood in the spawn gate ────────────────────
 
 _CRON = "kirocrew-cron"

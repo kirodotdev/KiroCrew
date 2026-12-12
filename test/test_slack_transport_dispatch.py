@@ -1027,6 +1027,30 @@ class TestTransportNativeParity:
         # maybe_consolidate receives the canonical namespaced session key.
         assert cons.calls == [canonical_key(_MSG_TS)]
 
+    @pytest.mark.parametrize("priority, person", [("FOREGROUND", True), ("BACKGROUND", False)])
+    def test_a_persons_message_is_a_person_turn_and_a_trusted_bots_is_not(
+        self, monkeypatch, priority, person
+    ):
+        from kiro_crew.start_priority import StartPriority
+
+        self._prep(monkeypatch)
+        cb = _CapturingCtxBuilder()
+        asyncio.run(
+            transport_dispatch.handle_message_transport(
+                slack=RecordingSlackClient(),
+                sessions=_CapturingSessions(self._provider()),
+                channel="C1",
+                text="hi",
+                thread_ts=None,
+                msg_ts=_MSG_TS,
+                user_id="U_OWNER",
+                context_builder=cb,
+                conversation_log=None,
+                start_priority=StartPriority[priority],
+            )
+        )
+        assert cb.captured.get("person_turn") is person
+
     def test_user_display_name_reaches_build_message(self, monkeypatch):
         self._prep(monkeypatch)
         cb = _CapturingCtxBuilder()

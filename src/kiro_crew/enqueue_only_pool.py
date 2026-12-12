@@ -137,10 +137,14 @@ class EnqueueOnlyThreadPoolExecutor(ThreadPoolExecutor):
         self,
         max_workers: int | None = None,
         thread_name_prefix: str = "",
+        gate: Any = None,
         *,
         join_at_exit: bool = True,
     ) -> None:
         super().__init__(max_workers=max_workers, thread_name_prefix=thread_name_prefix)
+        #: ``cpu_lane.ThreadGate`` or ``None``: background calls wait there for a place
+        #: while a person's turn runs (the loop's default executor only).
+        self._gate = gate
         self._join_at_exit = join_at_exit
         # One release per worker the grower should try to start.
         self._wanted = threading.Semaphore(0)
@@ -169,10 +173,28 @@ class EnqueueOnlyThreadPoolExecutor(ThreadPoolExecutor):
                 raise RuntimeError("cannot schedule new futures after shutdown")
             if _exiting:
                 raise RuntimeError("cannot schedule new futures after interpreter shutdown")
+            gate = self._gate
+            if gate is None or not gate.background_now():
+                self._work_queue.put((future, fn, args, kwargs, _monotonic()))
+                gate = None
+        if gate is None:
+            self._wake_a_worker()
+            return future
+
+        def start() -> bool:
+            if future.done():  # cancelled while it waited for a place
+                return False
+            future.add_done_callback(lambda _f: gate.done())
             self._work_queue.put((future, fn, args, kwargs, _monotonic()))
+            self._wake_a_worker()
+            return True
+
+        gate.admit(start)
+        return future
+
+    def _wake_a_worker(self) -> None:
         if not self._idle_semaphore.acquire(timeout=0):
             self._wanted.release()
-        return future
 
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
         with self._shutdown_lock:
@@ -185,6 +207,10 @@ class EnqueueOnlyThreadPoolExecutor(ThreadPoolExecutor):
                         break
                     if item is not None:
                         item[0].cancel()
+        if self._gate is not None:
+            # A call held for a place still runs: queue it ahead of the stop.
+            self._gate.release_all()
+        with self._shutdown_lock:
             self._work_queue.put(None)
         self._wanted.release()
         if wait:

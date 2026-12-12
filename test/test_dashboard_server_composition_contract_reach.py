@@ -791,7 +791,8 @@ _DASHBOARD_BOOT = tuple("""
     _apply_builtin_adoptions
     _register_mcp_routes _deferred _deferred setup_spawn_resume_routes _deferred
     _deferred _deferred _deferred _deferred _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
-    _deferred_work_ledger _deferred_work_ledger _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred_work_ledger _deferred_work_ledger _deferred _deferred_work_ledger _deferred _deferred _deferred
+    _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
@@ -837,7 +838,7 @@ _DASHBOARD_BOOT = tuple("""
     _start_unix_site
     _start_secondary_loopback_site subprocess_executor _note_listener_sidecar
     _reconcile_listener_publication _kick_workflow_initialization
-    _kick_connections_warm_scavenge _kick_session_search_index _kick_config_watch
+    _kick_connections_warm_scavenge _kick_tab_index_warm _kick_session_search_index _kick_config_watch
     _kick_local_decision_model _kick_knowledge_orphan_reclaim _kick_owner_only_sweep
     _kick_display_verdicts _kick_otel_crew_log_subscriber
     load_loop_stall_exit_after hosted_by_desktop register_pre_exec_stop
@@ -881,7 +882,7 @@ _API_BOOT = tuple("""
     _insert_lts_gate _register_mcp_routes _deferred _deferred setup_spawn_resume_routes
     _deferred _deferred _deferred _deferred _deferred
     _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
-    _deferred_work_ledger _deferred_work_ledger _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred_work_ledger _deferred_work_ledger _deferred _deferred_work_ledger _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
@@ -908,7 +909,7 @@ _API_BOOT = tuple("""
     _resolved_bound_port _start_unix_site _resolved_bound_host _start_secondary_loopback_site
     subprocess_executor _resolved_bound_host _resolved_bound_host _note_listener_sidecar
     _resolved_bound_host _reconcile_listener_publication _kick_workflow_initialization
-    _kick_connections_warm_scavenge _kick_session_search_index _kick_config_watch
+    _kick_connections_warm_scavenge _kick_tab_index_warm _kick_session_search_index _kick_config_watch
     _kick_local_decision_model _kick_owner_only_sweep _kick_display_verdicts
     _arm_prevent_sleep_poll
     register_pre_exec_stop record_boot_to_ready _dispatch_healthy_boot_marker
@@ -1089,7 +1090,7 @@ async def _traced_api(
 
 @pytest.mark.asyncio
 async def test_the_dashboard_boot_keeps_its_chain_hooks_and_order(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime_fabric_on: None
 ) -> None:
     import test_dashboard_server_startup_coverage as harness
 
@@ -1114,7 +1115,7 @@ async def test_the_dashboard_boot_keeps_its_chain_hooks_and_order(
 
 @pytest.mark.asyncio
 async def test_the_headless_boot_keeps_its_chain_hooks_and_order(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime_fabric_on: None
 ) -> None:
     import test_dashboard_server_startup_coverage as harness
 
@@ -1153,7 +1154,9 @@ def _routes(app: web.Application) -> list[tuple[str, str, str]]:
 _MCP_TABLE_FILE = Path(__file__).resolve().parent / "fixtures" / "dashboard_mcp_route_table.txt"
 
 
-def test_the_mcp_route_table_keeps_its_rows_and_order() -> None:
+def test_the_mcp_route_table_keeps_its_rows_and_order(runtime_fabric_on: None) -> None:
+    """The whole table: the runtime fabric's three routes are registered only with it on
+    (``test_runtime_fabric_routes_off`` holds the off table)."""
     app = web.Application()
     server._register_mcp_routes(app)
     rows = [" ".join(row) for row in _routes(app)]

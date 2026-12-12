@@ -304,11 +304,11 @@ def append(
         self._invalidate_cache(key)
 
         # A newly-created file carrying a tab_id adds a fresh key to that
-        # tab_id's chain — drop the cached tab_id→[keys] index so the next
-        # chained read rebuilds it and actually sees this session (a stale
-        # index would silently omit it from the chain).
-        if created_with_tab_id:
-            self.invalidate_tab_id_cache()
+        # tab_id's chain: it goes into a built index in place, so the next chained
+        # read sees this session without rescanning every transcript.
+        if created_with_tab_id and tab_id:
+            if not self._read_projection.note_created_tab_key(key, tab_id):
+                self._read_projection.invalidate_tab_id_cache()
 
         # Rotate if file exceeds size limit. Pass the logical key so the
         # rotation's invalidation reaches every cache-key spelling; the

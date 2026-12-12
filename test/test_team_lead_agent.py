@@ -195,14 +195,17 @@ class TestTheLeadCanDispatch:
             assert entry["env"]["KIROCREW_HOME"] == "/pinned/home", server
 
     def test_its_grants_are_the_goal_conductors_tuples_reused(self, installed):
-        for ref in (*agent._CONDUCTOR_DASHBOARD_GRANTS, *agent._LEDGER_CONDUCTOR_WORK_GRANTS):
+        from kiro_crew.fabric_fields import granted
+
+        dashboard = granted(agent._CONDUCTOR_DASHBOARD_GRANTS)
+        for ref in (*dashboard, *agent._LEDGER_CONDUCTOR_WORK_GRANTS):
             assert ref in installed["allowedTools"], ref
         added = {
             r
             for r in installed["allowedTools"]
             if r.startswith(("@kirocrew-dashboard/", "@kirocrew-work/"))
         }
-        assert added == {*agent._CONDUCTOR_DASHBOARD_GRANTS, *agent._LEDGER_CONDUCTOR_WORK_GRANTS}
+        assert added == {*dashboard, *agent._LEDGER_CONDUCTOR_WORK_GRANTS}
 
     def test_the_grants_pass_through_the_governance_ceiling(self, tmp_path, monkeypatch):
         """A ceiling that withholds ``session_create`` keeps it off ``allowedTools``

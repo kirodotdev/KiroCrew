@@ -413,3 +413,21 @@ async def test_a_server_that_fails_fast_in_the_child_ends_the_wait_without_the_p
 
     assert client._mcp_report.declared_not_ready() == ("dead",)
     assert client._mcp_report.declared_unreported() == ()
+
+
+# ── The bound: longer on a shared process ───────────────────────────────────
+
+
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_a_run_on_a_shared_process_waits_longer_for_its_servers(request, fabric):
+    """One engine starts every co-tenant's servers; a wave of runs on it comes up slower.
+    With the runtime fabric off a shared-process run waits main's 30 s."""
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
+    assert mcp_problems.unattended_mcp_wait(shared_runtime=False) == (
+        mcp_problems.UNATTENDED_MCP_WAIT_SECS
+    )
+    assert mcp_problems.unattended_mcp_wait(shared_runtime=True) == (
+        mcp_problems.SHARED_RUNTIME_MCP_WAIT_SECS if fabric else 30.0
+    )
+    assert mcp_problems.SHARED_RUNTIME_MCP_WAIT_SECS > mcp_problems.UNATTENDED_MCP_WAIT_SECS

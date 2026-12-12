@@ -1,0 +1,107 @@
+"""Per-test resets of module-level memos and caches, each fresh for every test.
+
+Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
+each fixture as the suite conftest's own; see the import block there. Plain module,
+never collected.
+"""
+
+from __future__ import annotations
+
+import sys
+
+from conftest_guards import per_test_guard
+
+#: ``(module, memo)``: each memo is keyed on a path, a session key or a data home that
+#: tests reuse, so an answer one test left would answer for the next test's own.
+_MEMOS = (
+    ("kiro_crew.acp.chat_runtime_sharing", "_LAST_KAS_READY"),
+    ("kiro_crew.apps.manager_lookup", "_DECLARED_MEMO"),
+    ("kiro_crew.ledger_wake", "_RATE_MEMO"),
+    ("kiro_crew.turn_class", "_CACHE"),
+)
+
+
+@per_test_guard
+def _fresh_keyed_memos(_floor_monkeypatch):
+    """Give each test empty copies of the memos in :data:`_MEMOS`.
+
+    Only an imported module can hold one, so a run that never imports it pays nothing
+    and is not made to import it.
+    """
+    for module_name, memo in _MEMOS:
+        module = sys.modules.get(module_name)
+        if module is not None:
+            _floor_monkeypatch.setattr(module, memo, {})
+
+
+#: ``(module, name)``: a container emptied in place, so a facade that binds the same
+#: object (``kiro_crew.agent._SCANNED_NAMES``, ``session_control._LEDGER_EXEMPT_USED``)
+#: is emptied with it. Each is empty at import.
+_CONTAINERS = (
+    ("kiro_crew.acp.kas_hook_coverage", "_HELD_GRANTS"),
+    ("kiro_crew.acp.kas_mcp_list_ask", "_IN_FLIGHT"),
+    ("kiro_crew.acp.kas_mcp_session_scope", "_OWNER_GENERATIONS"),
+    ("kiro_crew.acp.kas_mcp_session_scope", "_PARENT_SCOPES"),
+    ("kiro_crew.acp.liveness_proc", "_last_scans"),
+    ("kiro_crew.acp.liveness_proc", "_running_scans"),
+    ("kiro_crew.acp.liveness_proc", "_running_walks"),
+    ("kiro_crew.acp.liveness_proc", "_tree_samples"),
+    ("kiro_crew.acp.liveness_proc", "_tree_pruned"),
+    ("kiro_crew.acp.liveness_proc", "_tree_walk_locks"),
+    ("kiro_crew.agent_parts.spec_lookup", "_SCANNED_NAMES"),
+    ("kiro_crew.context_assembly.turn", "_PROBE_HELD"),
+    ("kiro_crew.dashboard.create_rate_limit", "_waiters"),
+    ("kiro_crew.dashboard.work_dispatch_batch", "_TASKS"),
+    ("kiro_crew.dashboard.session_control_parts.caller_access", "_LEDGER_EXEMPT_USED"),
+    ("kiro_crew.mcp_gateway.http_front", "_GRANTS"),
+    ("kiro_crew.mcp_gateway.http_per_chat", "_COPIES"),
+    ("kiro_crew.mcp_gateway.http_per_chat", "_HOLDERS"),
+    ("kiro_crew.mcp_gateway.http_session", "_GRANTED"),
+    ("kiro_crew.mcp_gateway.http_session", "_PASS_TOLD"),
+    ("kiro_crew.mcp_gateway.per_chat_copy", "_LIVE_SCOPES"),
+    ("kiro_crew.proc_walk_shared", "_RECENT"),
+    ("kiro_crew.providers.chat_share", "_FRESH_MCP_FAILURES"),
+)
+
+#: ``(module, name)``: a memo that is ``None`` at import and filled on first use.
+_NONE_AT_IMPORT = (
+    ("kiro_crew.agent_scratch_trees", "_INDEX_PARSED"),
+    ("kiro_crew.limits_off", "_DEFAULTS"),
+    ("kiro_crew.mcp_gateway.backend_record", "_PUBLISH_LOCK"),
+)
+
+#: ``(module, name, class)``: an instance replaced by a fresh one of its class; the
+#: batch start lane holds an ``asyncio.Lock`` bound to the loop that first used it.
+_FRESH_INSTANCES = (("kiro_crew.dashboard.work_dispatch_batch", "STARTS", "_Starts"),)
+
+
+def _to_import_state() -> None:
+    for module_name, name in _CONTAINERS:
+        module = sys.modules.get(module_name)
+        if module is not None:
+            getattr(module, name).clear()
+    for module_name, name in _NONE_AT_IMPORT:
+        module = sys.modules.get(module_name)
+        if module is not None:
+            setattr(module, name, None)
+    for module_name, name, cls in _FRESH_INSTANCES:
+        module = sys.modules.get(module_name)
+        if module is not None:
+            setattr(module, name, getattr(module, cls)())
+
+
+@per_test_guard
+def _fresh_fabric_caches():
+    """Put the caches in :data:`_CONTAINERS`, :data:`_NONE_AT_IMPORT` and
+    :data:`_FRESH_INSTANCES` back as import left them.
+
+    Each is keyed on a session key, a grant token, a path, a pid or a prompt that tests
+    reuse, or holds an asyncio object bound to the loop of the test that made it, so a
+    value one test left would answer for the next. Done before and after each test, and
+    only for an imported module, so a run that never imports one pays nothing.
+    """
+    _to_import_state()
+    try:
+        yield
+    finally:
+        _to_import_state()

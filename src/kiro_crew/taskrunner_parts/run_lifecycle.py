@@ -365,6 +365,7 @@ async def start_background(
     execution_context: ExecutionContext | None = None,
     input_content: str | None = None,
     task_id: str = "",
+    mcp_servers: list[str] | None = None,
     include_memory: bool = True,
     memory_default: bool = False,
 ) -> str:
@@ -379,6 +380,9 @@ async def start_background(
     *task_id*, from :func:`mint_task_id`, is the id a caller recorded before
     the start (fair admission links it first); one already in use is refused.
 
+    *mcp_servers* are the MCP servers every step carries; on the default agent a
+    step carries nothing else (``automated_mcp_scope.step_execution``). The run's
+    record holds the result, so a restored run keeps it.
     *include_memory* (default on) gives every step the memory group; off, steps
     get lessons and project context only. *memory_default* marks a run the
     model's ``task_run`` started without naming it: agent.subagent_memory decides.
@@ -389,6 +393,10 @@ async def start_background(
         execution_context=execution_context,
         capture_fn=self._capture_execution,
     )
+    from kiro_crew.automated_mcp_scope import scopes_task_run, step_execution
+
+    if scopes_task_run(source, mcp_servers):
+        execution = await asyncio.to_thread(step_execution, execution, mcp_servers, agent=agent)
     if self._admission_closed():
         raise ValueError("gateway admission is closed")
     self._require_workflow_ready()

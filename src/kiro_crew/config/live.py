@@ -1507,6 +1507,22 @@ def snapshot() -> "KiroCrewConfig | None":
     return w.snapshot() if w is not None else None
 
 
+def adopted() -> "KiroCrewConfig":
+    """The config the gateway runs on, for a hot read-only path.
+
+    The watcher's snapshot when it is armed, which every in-process write wakes
+    (:func:`notify_config_written`) and a hand edit reaches within one poll; else
+    ``KiroCrewConfig.load()``. The snapshot is shared, so a caller reads it and
+    never changes it. Raises what the load raises.
+    """
+    snap = snapshot()
+    if snap is not None:
+        return snap
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    return KiroCrewConfig.load()
+
+
 def current(fallback: "KiroCrewConfig", *, log_prefix: str) -> "KiroCrewConfig":
     """The config in force NOW, for a per-turn read.
 

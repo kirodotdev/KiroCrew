@@ -307,7 +307,7 @@ def share_declared_servers() -> list[str]:
             return None
         # Decided again on the locked document: a global off, a decision or a
         # folder answer saved since the first read wins.
-        gateway = _build_mcp_gateway_config(_deep_merge(section, overlay))
+        gateway = _build_mcp_gateway_config(_deep_merge(section, overlay), data)
         overrides = section.get("stub_overrides")
         overrides = dict(overrides) if isinstance(overrides, dict) else {}
         fresh = candidates(declarations, gateway)

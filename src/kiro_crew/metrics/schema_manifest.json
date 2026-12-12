@@ -603,8 +603,10 @@
       "attributes": {
         "reason": {
           "values": [
+            "age",
             "other",
-            "rss"
+            "rss",
+            "unconfirmed_close"
           ]
         }
       }

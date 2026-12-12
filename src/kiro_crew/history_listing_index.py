@@ -10,8 +10,11 @@ history refresh.
 :class:`SessionListingIndex` keeps one row per transcript, read by the same per-file
 code the scan uses (``SessionCatalogProjection._listing_row``). A directory that
 holds more than :data:`MAX_ROWS` transcripts, or whose rows hold more than
-:data:`MAX_RETAINED_BYTES`, gets no rows: the index logs one warning, each listing is
-the direct scan, and a build is tried again at most every :data:`RECONCILE_SECS`. The
+:data:`MAX_RETAINED_BYTES`, gets no rows: each listing is the direct scan, a build is
+tried again at most every :data:`OFF_RETRY_SECS`, and the index logs one warning each
+time it goes off and one line when it is built again. With the runtime fabric off the
+budget is main's 256 MiB, the retry main's :data:`RECONCILE_SECS`, and the index logs
+main's one warning and no other line (:func:`_byte_budget`, ``runtime_fabric_on``). The
 index keeps a running total of its rows' charged bytes, each row's serialized JSON
 length plus a fixed per-row overhead, moved on every insert, replace and drop, so the
 check costs one comparison. Rows are never clamped: the
@@ -69,6 +72,7 @@ import weakref
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.history_files import CacheIdentity, _safe_key
 from kiro_crew.history_search import _jsonl_stem
 
@@ -81,14 +85,19 @@ logger = logging.getLogger(__name__)
 #: process goes unseen, plus one listing and the reconcile's own run.
 RECONCILE_SECS = 5.0
 
+#: Least time between two build attempts while the index is off: each failed attempt
+#: reads every transcript head before the listing scans them all again.
+OFF_RETRY_SECS = 300.0
+
 #: Most transcripts a directory may hold for the index to keep rows for it. It bounds
 #: the row count only; :data:`MAX_RETAINED_BYTES` bounds what the rows hold.
 MAX_ROWS = 100_000
 
 #: Most bytes the index's rows may hold, as :func:`_retained_bytes` charges them:
 #: compact JSON, each non-ASCII string's allocation and index overhead. A typical
-#: row is charged about 4.3 KB, so this budget binds first, at about 62,000 rows.
-MAX_RETAINED_BYTES = 256 * 2**20
+#: row is charged about 4.5 KB against about 2 KB of measured heap, so
+#: :data:`MAX_ROWS` binds first, at about 200 MB of real heap.
+MAX_RETAINED_BYTES = 512 * 2**20
 
 #: Bytes one entry keeps besides its row's charge, the stem and canonical
 #: key a filename bounds included. Measured once with ``sys.getsizeof`` over a built
@@ -182,8 +191,14 @@ def _retained_bytes(row: dict | None) -> int:
     )
 
 
+def _byte_budget() -> int:
+    """:data:`MAX_RETAINED_BYTES` with the runtime fabric on; main's 256 MiB off (a lower
+    patched budget still holds). Read per check, so it follows the frozen switch."""
+    return MAX_RETAINED_BYTES if runtime_fabric_on() else min(MAX_RETAINED_BYTES, 256 * 2**20)
+
+
 def _over_budget(held: int) -> str:
-    return f"its rows hold {held} bytes, over the {MAX_RETAINED_BYTES}-byte budget"
+    return f"its rows hold {held} bytes, over the {_byte_budget()}-byte budget"
 
 
 def _log_warm(outcome: str, transcripts: int, started: float) -> None:
@@ -260,7 +275,6 @@ class SessionListingIndex:
         self._bytes = 0
         #: The last pass went over MAX_ROWS or MAX_RETAINED_BYTES; never set while built.
         self._over = False
-        self._warned = False
         #: The journal dropped a record this index had not replayed.
         self._rebuild_due = False
         #: The directory write epoch the last bump replay read up to.
@@ -321,7 +335,9 @@ class SessionListingIndex:
                         self._names_due = True
                     if self._names_due:
                         self._names_pass(stamp)
-            elif not self._over or self._clock() - self._last_reconcile >= RECONCILE_SECS:
+            elif not self._over or self._clock() - self._last_reconcile >= (
+                OFF_RETRY_SECS if runtime_fabric_on() else RECONCILE_SECS  # off: main's 5 s
+            ):
                 self._build(self._dir_stamp())
             self._within_budget()
             over = self._over
@@ -542,7 +558,7 @@ class SessionListingIndex:
                         continue
             entry = fresh[stem] = self._make_entry(de.path, stem, de)
             fresh_bytes += entry.size
-            if fresh_bytes > MAX_RETAINED_BYTES:
+            if fresh_bytes > _byte_budget():
                 raise _OverCeiling(_over_budget(fresh_bytes))
         return order, fresh
 
@@ -584,6 +600,10 @@ class SessionListingIndex:
             logger.debug("Session listing index could not read %s", self._base, exc_info=True)
             return
         self._replayed(epoch)
+        if self._over and runtime_fabric_on():  # off: main logs no "on again" line
+            logger.info(
+                "Session listing index on again for %s: %d transcripts", self._base, len(order)
+            )
         self._built = True
         self._over = False
         self._rebuild_due = False
@@ -597,7 +617,7 @@ class SessionListingIndex:
 
         Under the index lock.
         """
-        if self._built and self._bytes > MAX_RETAINED_BYTES:
+        if self._built and self._bytes > _byte_budget():
             self._stop(_over_budget(self._bytes))
             return False
         return True
@@ -606,9 +626,11 @@ class SessionListingIndex:
         """Drop every row: the directory is over a bound, as *reason* says.
 
         Listings then serve the direct scan, and the next build is tried at most
-        :data:`RECONCILE_SECS` later. Under the index lock.
+        :data:`OFF_RETRY_SECS` later. Warns when an index that was not off goes off.
+        Under the index lock.
         """
-        if not self._warned:
+        # Off, main's one warning for the index; on, one each time it goes off.
+        if not self._over and (runtime_fabric_on() or not getattr(self, "_warned", False)):
             self._warned = True
             logger.warning(
                 "Session listing index off for %s: %s; each listing scans the directory",
@@ -805,13 +827,17 @@ class SessionListingIndex:
         self._bytes = sum(e.size for e in entries.values())
         self._order = order
         self._retry = {k for k, e in entries.items() if e.volatile or e.status == "unreadable"}
-        known = self._safe_of
-        safe_of = {stem: known.get(stem) or _safe_key(stem) for stem in order}
-        by_safe: dict[str, list[str]] = {}
-        for stem, safe in safe_of.items():
-            by_safe.setdefault(safe, []).append(stem)
-        self._safe_of = safe_of
-        self._by_safe = by_safe
+        # Only the names that came or went edit the two key maps; finding them takes
+        # one set of every name and two differences. A stem list's order is not read.
+        safe_of, by_safe, named = self._safe_of, self._by_safe, set(order)
+        for stem in safe_of.keys() - named:
+            safe = safe_of.pop(stem)
+            by_safe[safe].remove(stem)
+            if not by_safe[safe]:
+                del by_safe[safe]
+        for stem in named - safe_of.keys():
+            safe_of[stem] = _safe_key(stem)
+            by_safe.setdefault(safe_of[stem], []).append(stem)
 
     def _build_snapshot(self) -> list[dict]:
         """The scan's dedup and sort, over the indexed rows in directory order."""
@@ -829,4 +855,4 @@ class SessionListingIndex:
         return sessions
 
 
-__all__ = ["RECONCILE_SECS", "SessionListingIndex"]
+__all__ = ["OFF_RETRY_SECS", "RECONCILE_SECS", "SessionListingIndex"]

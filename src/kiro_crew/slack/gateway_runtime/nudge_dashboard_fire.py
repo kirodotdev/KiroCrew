@@ -264,7 +264,9 @@ async def _fire_dashboard_nudge(
         # loop's generation and wrongly stop it. The generation recorded with
         # the verdict must be the one that goes with the message the turn
         # actually runs.
-        _fired_message = loop.message
+        from kiro_crew.conductor_patrol import fire_text
+
+        _fired_message = fire_text(loop)
         _fired_sentinel = loop.stop_sentinel_path
         _fired_generation = loop.config_generation
         msg = await compose_nudge_body(_fired_message, _fired_sentinel, loop.slot_key)
@@ -414,10 +416,12 @@ async def _start_dashboard_wake_turn(
     # A turn of the conductor's work-ledger watch (tracing: its patrol turn).
     patrol = self._work_ledger_wake_loop(loop, wake_message)
     # Asked again after the last await before the turn is spawned: a Pause all
-    # that landed during the body's ledger read or the admission check holds it.
-    # From here to the spawn nothing suspends, and a spawned turn is one Pause
-    # all sees running and stops.
-    if crew_pause.holds_slot(slot):
+    # that landed during the body's ledger read or the admission check holds it,
+    # and a turn that started meanwhile (a person's send) owns the slot, as the
+    # idle check before the hop would have found. This wake has reserved nothing,
+    # so ``running`` is another turn. From here to the spawn nothing suspends, and
+    # a spawned turn is one Pause all sees running and stops.
+    if crew_pause.holds_slot(slot) or slot.running:
         return MonitorDispatchResult.BUSY
     # Show nudge as a distinct "nudge" role message in the slot history.
     # The structured meta lets the dashboard render a compact cycle chip

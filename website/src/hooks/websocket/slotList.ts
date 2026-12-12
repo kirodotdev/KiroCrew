@@ -38,13 +38,16 @@ export interface SlotsDiffRow {
 
 /** Payload of the `slots_diff` frame: what changed in the slot list since list
  *  `base`, the one this tab last received. Rebuilt from that list, it is the list
- *  a full `slots` frame numbered `seq` would have carried. */
+ *  a full `slots` frame numbered `seq` would have carried. `added` (`slot_diff.2`)
+ *  is the rows that joined the end of the list, in order: a new session, or a row
+ *  the gateway took out and put back, which `removed` names too. */
 export interface SlotsDiffFrame {
   base?: number
   seq?: number
   rows?: SlotsDiffRow[]
   removed?: string[]
   envelope?: Record<string, unknown>
+  added?: SlotsDiffRow[]
 }
 
 /** The last slot list the gateway sent this tab, as sent, and its sequence. */
@@ -67,7 +70,15 @@ export function applySlotsDiff(held: ServerSlotList, frame: SlotsDiffFrame): Cha
     rows.push(next ?? row)
   }
   // A delta for a row the held list does not have means the two disagree.
-  return changed.size ? null : rows
+  if (changed.size) return null
+  const keys = new Set(rows.map(row => row.key))
+  for (const { key, row } of frame.added ?? []) {
+    // An added row the list still holds means the two disagree too.
+    if (keys.has(key)) return null
+    keys.add(key)
+    rows.push(row)
+  }
+  return rows
 }
 
 /** What a row says about its transcript: the row count and the last line. */
@@ -500,7 +511,7 @@ export function useSlotListSync(
         return
       }
       const envelope = frame.envelope ?? {}
-      const unchanged = !frame.rows?.length && !frame.removed?.length && !Object.keys(envelope).length
+      const unchanged = !frame.rows?.length && !frame.removed?.length && !frame.added?.length && !Object.keys(envelope).length
       // The list goes through the full-frame handler, as the full frame would.
       // An empty delta is that frame's repeat, so it carries the repeat's raw text.
       onSlots(

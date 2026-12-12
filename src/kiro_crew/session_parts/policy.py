@@ -142,11 +142,14 @@ _STATELESS_PREFIXES = (
 
 # Heartbeat and history extraction have separate keys so their longer turns
 # cannot hold the semaphore used by lightweight background jobs.
+from kiro_crew.consolidation_gate import CONSOLIDATE_KEYS as _CONSOLIDATE_KEYS  # noqa: E402
+
 BACKGROUND_KEY = "_bg"
 CONSOLIDATE_KEY = "_consolidate"
-# Singleton stateless keys, matched exactly: the extraction session mints no
-# suffixed keys, so a prefix would only claim names it never uses.
-_STATELESS_KEYS = frozenset({CONSOLIDATE_KEY})
+# Stateless keys, matched exactly: the consolidation lanes
+# (``consolidation_gate.CONSOLIDATE_KEYS``, ``CONSOLIDATE_KEY`` the first of them).
+_STATELESS_KEYS = frozenset(_CONSOLIDATE_KEYS)
+del _CONSOLIDATE_KEYS  # the facade mirrors this module's names; add none
 
 # Kiro agent the background session runs as. Both the provider factory call and
 # the ``_Session`` record need it, or readers of ``sess.agent`` (``runtime_pids``)

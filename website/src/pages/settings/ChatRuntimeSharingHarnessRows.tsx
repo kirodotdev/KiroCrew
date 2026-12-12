@@ -13,6 +13,9 @@
  * (`agent_sdk/backends_sessions.py`): a harness that may share is one row there
  * and one row here. The default here only fills the gap before the config read
  * answers; the gateway's own config read always carries every row.
+ *
+ * Shown under the Runtime Fabric switch while it is on: KAS shares by default, and
+ * every other harness once its own switch here is on.
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'

@@ -74,8 +74,9 @@ async def test_same_request_cannot_widen_hard_cap(tmp_path):
     cfg = tmp_path / "config.json"
     # Security: the ceiling MUST come from persisted config only. A request that
     # tries to raise subagent_auto_max in the same payload must NOT widen the
-    # bound — with no persisted value the default hard cap (32) applies, so 40 is
-    # rejected (deny-by-default; prevents {auto_max:9999, max_subagents:9999}).
+    # bound — the persisted 24 applies, so 40 is rejected (deny-by-default;
+    # prevents {auto_max:9999, max_subagents:9999}).
+    cfg.write_text(json.dumps({"agent": {"subagent_auto_max": 24}}), encoding="utf-8")
     res = await _put({"subagent_auto_max": 64, "max_subagents": 40}, cfg)
     assert res.status == 400
 
@@ -83,9 +84,9 @@ async def test_same_request_cannot_widen_hard_cap(tmp_path):
 @pytest.mark.asyncio
 async def test_default_config_accepts_the_cap_the_page_shows(tmp_path):
     cfg = tmp_path / "config.json"
-    # With nothing persisted the page shows the loader's default cap (32) as the
+    # With nothing persisted the page shows the loader's default cap (64) as the
     # input's max and sends it back on Save; a count under it must save.
-    res = await _put({"subagent_max_turns": 100, "max_subagents": 20, "subagent_auto_max": 32}, cfg)
+    res = await _put({"subagent_max_turns": 100, "max_subagents": 20, "subagent_auto_max": 64}, cfg)
     assert res.status == 200
     assert _written(cfg)["agent"]["max_subagents"] == 20
 
@@ -93,7 +94,7 @@ async def test_default_config_accepts_the_cap_the_page_shows(tmp_path):
 @pytest.mark.asyncio
 async def test_hard_cap_honors_persisted_config(tmp_path):
     cfg = tmp_path / "config.json"
-    # An already-persisted higher ceiling DOES raise the bound.
+    # An already-persisted ceiling is the bound; a count under it saves.
     cfg.write_text(json.dumps({"agent": {"subagent_auto_max": 32}}), encoding="utf-8")
     res = await _put({"max_subagents": 30}, cfg)
     assert res.status == 200

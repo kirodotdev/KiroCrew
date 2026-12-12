@@ -389,27 +389,58 @@ def _spawn_many(creator_sid: str, creator: str, children: list[str]) -> None:
     assert_drained()
 
 
-def test_a_cut_read_keeps_the_newest_spawns_and_says_it_was_cut(_floor_monkeypatch):
-    """Past the per-unit bound the NEWEST child still nests, and a seed built from the
-    cut read reports itself incomplete instead of complete."""
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_read_past_the_cap_keeps_every_spawn_that_is_a_childs_only_edge(_floor_monkeypatch):
+    """Past the per-unit bound a child with no record of its own still nests, oldest
+    included: its spawn is the only source of its edge, so the read keeps it, says it
+    hit the cap (never cached) and is not cut."""
     _floor_monkeypatch.setattr(stp_session_tree, "SPAWNED_PER_UNIT_CAP", 3)
     _spawn_many("s-l", "L", ["W1", "W2", "W3", "W4", "W5"])
 
     directory = crew_store.unit_dir_for(lg.KIND_SESSION, "s-l")
     entries, cut, hit_cap = crew_store.find_spawned_entries(directory, 3)
-    assert [e.data["child"]["slot"] for e in entries] == ["W3", "W4", "W5"]
-    assert cut is True and hit_cap is True
+    assert [e.data["child"]["slot"] for e in entries] == ["W1", "W2", "W3", "W4", "W5"]
+    assert cut is False and hit_cap is True
 
     reading = SessionTree().reading(with_edges=True)
-    assert reading.nodes["W5"].parent_slot == "L"
-    assert reading.incomplete is True
-    assert "s-l" in reading.suspect_sids
+    assert reading.nodes["W1"].parent_slot == "L"
+    assert reading.incomplete is False
 
     revived = _restart()
-    assert revived.nodes()["W5"].parent_slot == "L"
-    assert revived.reading().incomplete is True
+    assert revived.nodes()["W1"].parent_slot == "L"
+    assert revived.reading().incomplete is False
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_the_load_bearing_spawns_a_read_holds_stop_at_the_total_cap(_floor_monkeypatch):
+    """The projection keeps at most ``TREE_UNIT_CAP`` spawns, so a read holds no more
+    load-bearing ones than that: past it the oldest goes and the read says it was cut."""
+    _floor_monkeypatch.setattr(stp_session_tree, "TREE_UNIT_CAP", 4)
+    _spawn_many("s-l", "L", ["W1", "W2", "W3", "W4", "W5", "W6"])
+
+    directory = crew_store.unit_dir_for(lg.KIND_SESSION, "s-l")
+    entries, cut, hit_cap = crew_store.find_spawned_entries(directory, 3)
+    assert [e.data["child"]["slot"] for e in entries] == ["W3", "W4", "W5", "W6"]
+    assert cut is True and hit_cap is True
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_spare_spawns_stay_within_the_limit_after_many_load_bearing_ones(_floor_monkeypatch):
+    """Load-bearing spawns past the limit first, then spare ones: the spare ones are still
+    held to the per-unit limit, whatever the load-bearing count."""
+    bearing = ["W1", "W2", "W3", "W4", "W5"]
+    spare = ["P1", "P2", "P3", "P4", "P5"]
+    _spawn_many("s-l", "L", bearing + spare)
+
+    directory = crew_store.unit_dir_for(lg.KIND_SESSION, "s-l")
+    entries, cut, hit_cap = crew_store.find_spawned_entries(directory, 3, set(spare))
+    held = [e.data["child"]["slot"] for e in entries]
+    assert [slot for slot in held if slot in bearing] == bearing
+    assert len([slot for slot in held if slot in spare]) <= 3
+    assert cut is False and hit_cap is True
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_cut_read_of_spawns_whose_children_self_record_stays_complete(_floor_monkeypatch):
     """A creator past the per-unit bound whose children have ALL opened their own log
     naming a parent is not a cut answer the fold needs: those spawns are dead weight the
@@ -444,11 +475,11 @@ def test_a_cut_read_of_spawns_whose_children_self_record_stays_complete(_floor_m
     )
     assert [e.data["child"]["slot"] for e in kept_known] == ["W3", "W4", "W5"]
     assert cut_when_known is False and hit_cap_known is True
-    # Without that knowledge the same held set reports cut -- the signal is intact for a
-    # caller that cannot name self-parented children.
+    # Without that knowledge every spawn may be a child's only edge, so the read keeps
+    # them all rather than cutting one.
     kept_blind, cut_when_blind, hit_cap_blind = crew_store.find_spawned_entries(directory, 3)
-    assert [e.data["child"]["slot"] for e in kept_blind] == ["W3", "W4", "W5"]
-    assert cut_when_blind is True and hit_cap_blind is True
+    assert [e.data["child"]["slot"] for e in kept_blind] == children
+    assert cut_when_blind is False and hit_cap_blind is True
 
     reading = SessionTree().reading(with_edges=True)
     assert all(reading.nodes[c].parent_slot == "L" for c in children)
@@ -546,7 +577,8 @@ def test_a_capped_scan_is_never_cached_even_when_self_parented_suppresses_the_cu
     assert "s-l" not in first._marks
 
 
-def test_a_cut_replay_is_not_cached_as_the_units_whole_answer(_floor_monkeypatch):
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_capped_replay_is_not_cached_as_the_units_whole_answer(_floor_monkeypatch):
     """A checkpoint replay that hit the bound must read the unit again next boot."""
     _spawn_many("s-l", "L", ["W1"])
     first = _restart()
@@ -561,7 +593,8 @@ def test_a_cut_replay_is_not_cached_as_the_units_whole_answer(_floor_monkeypatch
     revived = SessionTreeProjection()
     revived.ensure_seeded()
     assert revived.nodes()["W3"].parent_slot == "L"
-    assert revived.reading().incomplete is True
+    assert revived.nodes()["W2"].parent_slot == "L"
+    assert revived.reading().incomplete is False
     assert "s-l" not in revived._marks
 
 
@@ -596,6 +629,7 @@ def test_eviction_past_the_cap_is_not_undone_by_the_replay_scan_cache(_floor_mon
 # ── session_control's call ─────────────────────────────────────────────────
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_session_control_records_only_a_witnessed_mint(_floor_monkeypatch):
     from kiro_crew.dashboard import session_control as sc
 
@@ -612,13 +646,15 @@ def test_session_control_records_only_a_witnessed_mint(_floor_monkeypatch):
     assert calls == [("s-l", {"creator_slot": "L", "child_slot": "W"})]
 
     calls.clear()
-    # Restored (no witness), no creator session, or a caller that is not the minter.
+    # Restored (no witness), or a caller that is not the minter: nothing to record.
     for caller, child in [
         ("L", SimpleNamespace(**{**vars(minted), "_lineage_minted": False})),
-        ("L", SimpleNamespace(**{**vars(minted), "_created_by_sid": ""})),
         ("OTHER", minted),
     ]:
         assert asyncio.run(sc._record_spawn(caller, child)) is True
+    # A minted child whose creator has no session id: nothing recorded, and it says so.
+    no_sid = SimpleNamespace(**{**vars(minted), "_created_by_sid": ""})
+    assert asyncio.run(sc._record_spawn("L", no_sid)) is False
     assert calls == []
 
 
@@ -658,3 +694,555 @@ def test_the_creator_log_is_a_real_unit_with_the_entry_type_registered():
     )
     written = handle.append("session/spawned", {"child": {"slot": "W"}}, src=GATEWAY)
     assert written is not None and written.type == "session/spawned"
+
+
+# ── With the runtime fabric off: main's cut read, cache rule and witnessed-mint answer ──
+
+
+def test_a_cut_read_keeps_the_newest_spawns_and_says_it_was_cut_with_the_fabric_off(
+    _floor_monkeypatch,
+):
+    """Past the per-unit bound the NEWEST child still nests, and a seed built from the
+    cut read reports itself incomplete instead of complete."""
+    _floor_monkeypatch.setattr(stp_session_tree, "SPAWNED_PER_UNIT_CAP", 3)
+    _spawn_many("s-l", "L", ["W1", "W2", "W3", "W4", "W5"])
+
+    directory = crew_store.unit_dir_for(lg.KIND_SESSION, "s-l")
+    entries, cut, hit_cap = crew_store.find_spawned_entries(directory, 3)
+    assert [e.data["child"]["slot"] for e in entries] == ["W3", "W4", "W5"]
+    assert cut is True and hit_cap is True
+
+    reading = SessionTree().reading(with_edges=True)
+    assert reading.nodes["W5"].parent_slot == "L"
+    assert reading.incomplete is True
+    assert "s-l" in reading.suspect_sids
+
+    revived = _restart()
+    assert revived.nodes()["W5"].parent_slot == "L"
+    assert revived.reading().incomplete is True
+
+
+def test_a_cut_read_of_spawns_whose_children_self_record_stays_complete_with_the_fabric_off(
+    _floor_monkeypatch,
+):
+    """A creator past the per-unit bound whose children have ALL opened their own log
+    naming a parent is not a cut answer the fold needs: those spawns are dead weight the
+    child's own ``session/opened.parent`` wins over, so dropping them past the cap must
+    leave the reading complete and keep adopt/release lineage working."""
+    _floor_monkeypatch.setattr(stp_session_tree, "SPAWNED_PER_UNIT_CAP", 3)
+    children = ["W1", "W2", "W3", "W4", "W5"]
+    _spawn_many("s-l", "L", children)
+    # Every child then took its first turn and opened its own log, naming L as parent --
+    # the ordinary life of a child once it starts, which makes its spawn redundant.
+    for i, child in enumerate(children):
+        emit.on_session_opened(
+            f"s-{child.lower()}",
+            agent="kirocrew",
+            slot=child,
+            model="opus",
+            cwd="/w",
+            owner="o",
+            parent_slot="L",
+            parent_sid="s-l",
+        )
+    assert_drained()
+
+    directory = crew_store.unit_dir_for(lg.KIND_SESSION, "s-l")
+    # The held set is ALWAYS the newest ``limit`` spawns -- a pure function of the
+    # creator's own log, so it caches soundly by that log's identity. ``self_parented``
+    # relaxes only the cut flag: every dropped spawn here is a self-parented child, so
+    # the scan is NOT cut even though it dropped two -- but hit_cap stays True, so a
+    # caller still refuses to cache the scan (a child's own log can later vanish).
+    kept_known, cut_when_known, hit_cap_known = crew_store.find_spawned_entries(
+        directory, 3, set(children)
+    )
+    assert [e.data["child"]["slot"] for e in kept_known] == ["W3", "W4", "W5"]
+    assert cut_when_known is False and hit_cap_known is True
+    # Without that knowledge the same held set reports cut -- the signal is intact for a
+    # caller that cannot name self-parented children.
+    kept_blind, cut_when_blind, hit_cap_blind = crew_store.find_spawned_entries(directory, 3)
+    assert [e.data["child"]["slot"] for e in kept_blind] == ["W3", "W4", "W5"]
+    assert cut_when_blind is True and hit_cap_blind is True
+
+    reading = SessionTree().reading(with_edges=True)
+    assert all(reading.nodes[c].parent_slot == "L" for c in children)
+    assert reading.incomplete is False
+    assert "s-l" not in reading.suspect_sids
+
+    revived = _restart()
+    assert all(revived.nodes()[c].parent_slot == "L" for c in children)
+    assert revived.reading().incomplete is False
+
+
+def test_a_cut_replay_is_not_cached_as_the_units_whole_answer_with_the_fabric_off(
+    _floor_monkeypatch,
+):
+    """A checkpoint replay that hit the bound must read the unit again next boot."""
+    _spawn_many("s-l", "L", ["W1"])
+    first = _restart()
+    assert first.flush_checkpoint() is True
+    _floor_monkeypatch.setattr(stp_session_tree, "SPAWNED_PER_UNIT_CAP", 1)
+    for child in ["W2", "W3"]:
+        emit.on_session_spawned("s-l", creator_slot="L", child_slot=child)
+    assert_drained()
+
+    stp.reset_for_tests()
+    emit.reset_caches()
+    revived = SessionTreeProjection()
+    revived.ensure_seeded()
+    assert revived.nodes()["W3"].parent_slot == "L"
+    assert revived.reading().incomplete is True
+    assert "s-l" not in revived._marks
+
+
+def test_session_control_records_only_a_witnessed_mint_with_the_fabric_off(_floor_monkeypatch):
+    from kiro_crew.dashboard import session_control as sc
+
+    calls: list[tuple] = []
+
+    def _fake(sid, **kw):
+        settled = kw.pop("on_settled")
+        calls.append((sid, kw))
+        settled(True)
+
+    _floor_monkeypatch.setattr(sc.crew_log_emit, "on_session_spawned", _fake)
+    minted = SimpleNamespace(key="W", _lineage_minted=True, _created_by="L", _created_by_sid="s-l")
+    assert asyncio.run(sc._record_spawn("L", minted)) is True
+    assert calls == [("s-l", {"creator_slot": "L", "child_slot": "W"})]
+
+    calls.clear()
+    # Restored (no witness), no creator session, or a caller that is not the minter.
+    for caller, child in [
+        ("L", SimpleNamespace(**{**vars(minted), "_lineage_minted": False})),
+        ("L", SimpleNamespace(**{**vars(minted), "_created_by_sid": ""})),
+        ("OTHER", minted),
+    ]:
+        assert asyncio.run(sc._record_spawn(caller, child)) is True
+    assert calls == []
+
+
+# What the merge base (7c8d101d998) answered, from a run of it: ``<log> <self_parented>
+# <limit>: <held, oldest first> <cut> <hit_cap>``. With the runtime fabric off the read
+# holds the newest *limit* spawns of every child whatever *self_parented* says.
+_MAIN_SPAWNED_READS = """
+six none 0: . - -
+six none 1: W6 cut hit
+six none 3: W4,W5,W6 cut hit
+six none 6: W1,W2,W3,W4,W5,W6 - -
+six none 7: W1,W2,W3,W4,W5,W6 - -
+six W1 0: . - -
+six W1 1: W6 cut hit
+six W1 3: W4,W5,W6 cut hit
+six W1 6: W1,W2,W3,W4,W5,W6 - -
+six W1 7: W1,W2,W3,W4,W5,W6 - -
+six W2 0: . - -
+six W2 1: W6 cut hit
+six W2 3: W4,W5,W6 cut hit
+six W2 6: W1,W2,W3,W4,W5,W6 - -
+six W2 7: W1,W2,W3,W4,W5,W6 - -
+six W5 0: . - -
+six W5 1: W6 cut hit
+six W5 3: W4,W5,W6 cut hit
+six W5 6: W1,W2,W3,W4,W5,W6 - -
+six W5 7: W1,W2,W3,W4,W5,W6 - -
+six W6 0: . - -
+six W6 1: W6 cut hit
+six W6 3: W4,W5,W6 cut hit
+six W6 6: W1,W2,W3,W4,W5,W6 - -
+six W6 7: W1,W2,W3,W4,W5,W6 - -
+six W2W4 0: . - -
+six W2W4 1: W6 cut hit
+six W2W4 3: W4,W5,W6 cut hit
+six W2W4 6: W1,W2,W3,W4,W5,W6 - -
+six W2W4 7: W1,W2,W3,W4,W5,W6 - -
+six W1W2W3 0: . - -
+six W1W2W3 1: W6 cut hit
+six W1W2W3 3: W4,W5,W6 - hit
+six W1W2W3 6: W1,W2,W3,W4,W5,W6 - -
+six W1W2W3 7: W1,W2,W3,W4,W5,W6 - -
+six W4W5W6 0: . - -
+six W4W5W6 1: W6 cut hit
+six W4W5W6 3: W4,W5,W6 cut hit
+six W4W5W6 6: W1,W2,W3,W4,W5,W6 - -
+six W4W5W6 7: W1,W2,W3,W4,W5,W6 - -
+six W5W6 0: . - -
+six W5W6 1: W6 cut hit
+six W5W6 3: W4,W5,W6 cut hit
+six W5W6 6: W1,W2,W3,W4,W5,W6 - -
+six W5W6 7: W1,W2,W3,W4,W5,W6 - -
+six all 0: . - -
+six all 1: W6 - hit
+six all 3: W4,W5,W6 - hit
+six all 6: W1,W2,W3,W4,W5,W6 - -
+six all 7: W1,W2,W3,W4,W5,W6 - -
+six W1W3 0: . - -
+six W1W3 1: W6 cut hit
+six W1W3 3: W4,W5,W6 cut hit
+six W1W3 6: W1,W2,W3,W4,W5,W6 - -
+six W1W3 7: W1,W2,W3,W4,W5,W6 - -
+two none 0: . - -
+two none 1: W2 cut hit
+two none 3: W1,W2 - -
+two none 6: W1,W2 - -
+two none 7: W1,W2 - -
+two W1 0: . - -
+two W1 1: W2 - hit
+two W1 3: W1,W2 - -
+two W1 6: W1,W2 - -
+two W1 7: W1,W2 - -
+two W2 0: . - -
+two W2 1: W2 cut hit
+two W2 3: W1,W2 - -
+two W2 6: W1,W2 - -
+two W2 7: W1,W2 - -
+two W5 0: . - -
+two W5 1: W2 cut hit
+two W5 3: W1,W2 - -
+two W5 6: W1,W2 - -
+two W5 7: W1,W2 - -
+two W6 0: . - -
+two W6 1: W2 cut hit
+two W6 3: W1,W2 - -
+two W6 6: W1,W2 - -
+two W6 7: W1,W2 - -
+two W2W4 0: . - -
+two W2W4 1: W2 cut hit
+two W2W4 3: W1,W2 - -
+two W2W4 6: W1,W2 - -
+two W2W4 7: W1,W2 - -
+two W1W2W3 0: . - -
+two W1W2W3 1: W2 - hit
+two W1W2W3 3: W1,W2 - -
+two W1W2W3 6: W1,W2 - -
+two W1W2W3 7: W1,W2 - -
+two W4W5W6 0: . - -
+two W4W5W6 1: W2 cut hit
+two W4W5W6 3: W1,W2 - -
+two W4W5W6 6: W1,W2 - -
+two W4W5W6 7: W1,W2 - -
+two W5W6 0: . - -
+two W5W6 1: W2 cut hit
+two W5W6 3: W1,W2 - -
+two W5W6 6: W1,W2 - -
+two W5W6 7: W1,W2 - -
+two all 0: . - -
+two all 1: W2 - hit
+two all 3: W1,W2 - -
+two all 6: W1,W2 - -
+two all 7: W1,W2 - -
+two W1W3 0: . - -
+two W1W3 1: W2 - hit
+two W1W3 3: W1,W2 - -
+two W1W3 6: W1,W2 - -
+two W1W3 7: W1,W2 - -
+dup none 0: . - -
+dup none 1: W4 cut hit
+dup none 3: W3,W2,W4 cut hit
+dup none 6: W1,W2,W1,W3,W2,W4 - -
+dup none 7: W1,W2,W1,W3,W2,W4 - -
+dup W1 0: . - -
+dup W1 1: W4 cut hit
+dup W1 3: W3,W2,W4 cut hit
+dup W1 6: W1,W2,W1,W3,W2,W4 - -
+dup W1 7: W1,W2,W1,W3,W2,W4 - -
+dup W2 0: . - -
+dup W2 1: W4 cut hit
+dup W2 3: W3,W2,W4 cut hit
+dup W2 6: W1,W2,W1,W3,W2,W4 - -
+dup W2 7: W1,W2,W1,W3,W2,W4 - -
+dup W5 0: . - -
+dup W5 1: W4 cut hit
+dup W5 3: W3,W2,W4 cut hit
+dup W5 6: W1,W2,W1,W3,W2,W4 - -
+dup W5 7: W1,W2,W1,W3,W2,W4 - -
+dup W6 0: . - -
+dup W6 1: W4 cut hit
+dup W6 3: W3,W2,W4 cut hit
+dup W6 6: W1,W2,W1,W3,W2,W4 - -
+dup W6 7: W1,W2,W1,W3,W2,W4 - -
+dup W2W4 0: . - -
+dup W2W4 1: W4 cut hit
+dup W2W4 3: W3,W2,W4 cut hit
+dup W2W4 6: W1,W2,W1,W3,W2,W4 - -
+dup W2W4 7: W1,W2,W1,W3,W2,W4 - -
+dup W1W2W3 0: . - -
+dup W1W2W3 1: W4 - hit
+dup W1W2W3 3: W3,W2,W4 - hit
+dup W1W2W3 6: W1,W2,W1,W3,W2,W4 - -
+dup W1W2W3 7: W1,W2,W1,W3,W2,W4 - -
+dup W4W5W6 0: . - -
+dup W4W5W6 1: W4 cut hit
+dup W4W5W6 3: W3,W2,W4 cut hit
+dup W4W5W6 6: W1,W2,W1,W3,W2,W4 - -
+dup W4W5W6 7: W1,W2,W1,W3,W2,W4 - -
+dup W5W6 0: . - -
+dup W5W6 1: W4 cut hit
+dup W5W6 3: W3,W2,W4 cut hit
+dup W5W6 6: W1,W2,W1,W3,W2,W4 - -
+dup W5W6 7: W1,W2,W1,W3,W2,W4 - -
+dup all 0: . - -
+dup all 1: W4 - hit
+dup all 3: W3,W2,W4 - hit
+dup all 6: W1,W2,W1,W3,W2,W4 - -
+dup all 7: W1,W2,W1,W3,W2,W4 - -
+dup W1W3 0: . - -
+dup W1W3 1: W4 cut hit
+dup W1W3 3: W3,W2,W4 cut hit
+dup W1W3 6: W1,W2,W1,W3,W2,W4 - -
+dup W1W3 7: W1,W2,W1,W3,W2,W4 - -
+"""
+
+_SPAWN_LOGS = {
+    "six": ["W1", "W2", "W3", "W4", "W5", "W6"],
+    "two": ["W1", "W2"],
+    "dup": ["W1", "W2", "W1", "W3", "W2", "W4"],
+}
+_SELF_PARENTED_SETS = {
+    "none": [],
+    "W1": ["W1"],
+    "W2": ["W2"],
+    "W5": ["W5"],
+    "W6": ["W6"],
+    "W2W4": ["W2", "W4"],
+    "W1W2W3": ["W1", "W2", "W3"],
+    "W4W5W6": ["W4", "W5", "W6"],
+    "W5W6": ["W5", "W6"],
+    "all": ["W1", "W2", "W3", "W4", "W5", "W6"],
+    "W1W3": ["W1", "W3"],
+}
+
+
+def test_with_the_fabric_off_the_spawned_read_is_mains_for_every_input():
+    """Every log, self-parented set and limit of the table: the held spawns, ``cut``
+    and ``hit_cap`` are the merge base's, a spare arriving at a full window included."""
+    dirs = {}
+    for name, kids in _SPAWN_LOGS.items():
+        _spawn_many(f"s-{name}", f"L{name}", kids)
+        dirs[name] = crew_store.unit_dir_for(lg.KIND_SESSION, f"s-{name}")
+    wrong = []
+    for row in _MAIN_SPAWNED_READS.strip().splitlines():
+        key, _, answer = row.partition(": ")
+        name, sp, limit = key.split()
+        entries, cut, hit_cap = crew_store.find_spawned_entries(
+            dirs[name], int(limit), set(_SELF_PARENTED_SETS[sp])
+        )
+        held = ",".join(e.data["child"]["slot"] for e in entries) or "."
+        got = f"{held} {'cut' if cut else '-'} {'hit' if hit_cap else '-'}"
+        if got != answer:
+            wrong.append(f"{key}: {got} != {answer}")
+    assert wrong == []
+
+
+# The merge base's (7c8d101d998) release and adopt decisions, from a run of it: L spawns the
+# children with the per-unit cap at 3, the listed ones have their own log naming L.
+# ``<input> <child>: <release by L> <adoption by X>``.
+_MAIN_TREE_DECISIONS = """
+none W1: tree_not_ready tree_not_ready
+none W2: tree_not_ready tree_not_ready
+none W3: tree_not_ready tree_not_ready
+none W4: tree_not_ready tree_not_ready
+none W5: tree_not_ready tree_not_ready
+none W6: tree_not_ready tree_not_ready
+W5 W1: tree_not_ready tree_not_ready
+W5 W2: tree_not_ready tree_not_ready
+W5 W3: tree_not_ready tree_not_ready
+W5 W4: tree_not_ready tree_not_ready
+W5 W5: tree_not_ready tree_not_ready
+W5 W6: tree_not_ready tree_not_ready
+W4W5W6 W1: tree_not_ready tree_not_ready
+W4W5W6 W2: tree_not_ready tree_not_ready
+W4W5W6 W3: tree_not_ready tree_not_ready
+W4W5W6 W4: tree_not_ready tree_not_ready
+W4W5W6 W5: tree_not_ready tree_not_ready
+W4W5W6 W6: tree_not_ready tree_not_ready
+W2W4 W1: tree_not_ready tree_not_ready
+W2W4 W2: tree_not_ready tree_not_ready
+W2W4 W3: tree_not_ready tree_not_ready
+W2W4 W4: tree_not_ready tree_not_ready
+W2W4 W5: tree_not_ready tree_not_ready
+W2W4 W6: tree_not_ready tree_not_ready
+all W1: allowed checked
+all W2: allowed checked
+all W3: allowed checked
+all W4: allowed checked
+all W5: allowed checked
+all W6: allowed checked
+undercap W1: allowed checked
+undercap W2: allowed checked
+"""
+
+_OWN_LOGS = {
+    "none": [],
+    "W5": ["W5"],
+    "W4W5W6": ["W4", "W5", "W6"],
+    "W2W4": ["W2", "W4"],
+    "all": ["W1", "W2", "W3", "W4", "W5", "W6"],
+    "undercap": [],
+}
+
+
+@pytest.mark.parametrize("own", list(_OWN_LOGS))
+def test_with_the_fabric_off_release_and_adopt_read_the_tree_as_main(own, _floor_monkeypatch):
+    """With the runtime fabric off any incomplete reading is "tree not known": release and
+    adopt are refused ``tree_not_ready`` as on the merge base, whatever caused it."""
+    from kiro_crew.dashboard.session_control_parts import session_tree as sct
+
+    _floor_monkeypatch.setattr(stp_session_tree, "SPAWNED_PER_UNIT_CAP", 3)
+    kids = ["W1", "W2"] if own == "undercap" else ["W1", "W2", "W3", "W4", "W5", "W6"]
+    _open_creator("s-x", "X")
+    _spawn_many("s-l", "L", kids)
+    for child in _OWN_LOGS[own]:
+        emit.on_session_opened(
+            f"s-{child.lower()}",
+            agent="kirocrew",
+            slot=child,
+            model="opus",
+            cwd="/w",
+            owner="o",
+            parent_slot="L",
+            parent_sid="s-l",
+        )
+    assert_drained()
+    stp.reset_for_tests()
+    emit.reset_caches()
+    stp.projection().ensure_seeded()
+
+    def decide(known: bool, parent: str) -> str:
+        if not known:
+            return "tree_not_ready"
+        return "already_root" if not parent else ("allowed" if parent == "L" else "not_parent")
+
+    got = []
+    for child in kids:
+        release = decide(*sct._slot_tree_parent(child)[:2])
+        adopt = "checked" if sct._slot_tree_parent(child, "X")[0] else "tree_not_ready"
+        got.append(f"{own} {child}: {release} {adopt}")
+    want = [row for row in _MAIN_TREE_DECISIONS.strip().splitlines() if row.startswith(f"{own} ")]
+    assert got == want
+
+
+# The merge base's (7c8d101d998) answers past the projection's total spawn cap, from a run
+# of it: TREE_UNIT_CAP at 3, L spawns W1..W5, the listed children have their own log
+# naming L; live, and after a restart.
+_MAIN_TOTAL_CAP = """
+live all flags: incomplete=True over_cap=True
+live all W1: creator=- release=tree_not_ready adopt=tree_not_ready
+live all W2: creator=- release=tree_not_ready adopt=tree_not_ready
+live all W3: creator=L release=tree_not_ready adopt=tree_not_ready
+live all W4: creator=L release=tree_not_ready adopt=tree_not_ready
+live all W5: creator=L release=tree_not_ready adopt=tree_not_ready
+restart all flags: incomplete=True over_cap=True
+restart all W1: creator=- release=tree_not_ready adopt=tree_not_ready
+restart all W2: creator=- release=tree_not_ready adopt=tree_not_ready
+restart all W3: creator=L release=tree_not_ready adopt=tree_not_ready
+restart all W4: creator=L release=tree_not_ready adopt=tree_not_ready
+restart all W5: creator=L release=tree_not_ready adopt=tree_not_ready
+live none flags: incomplete=True over_cap=True
+live none W1: creator=- release=tree_not_ready adopt=tree_not_ready
+live none W2: creator=- release=tree_not_ready adopt=tree_not_ready
+live none W3: creator=L release=tree_not_ready adopt=tree_not_ready
+live none W4: creator=L release=tree_not_ready adopt=tree_not_ready
+live none W5: creator=L release=tree_not_ready adopt=tree_not_ready
+restart none flags: incomplete=True over_cap=True
+restart none W1: creator=- release=tree_not_ready adopt=tree_not_ready
+restart none W2: creator=- release=tree_not_ready adopt=tree_not_ready
+restart none W3: creator=L release=tree_not_ready adopt=tree_not_ready
+restart none W4: creator=L release=tree_not_ready adopt=tree_not_ready
+restart none W5: creator=L release=tree_not_ready adopt=tree_not_ready
+live W2W4 flags: incomplete=True over_cap=True
+live W2W4 W1: creator=- release=tree_not_ready adopt=tree_not_ready
+live W2W4 W2: creator=L release=tree_not_ready adopt=tree_not_ready
+live W2W4 W3: creator=L release=tree_not_ready adopt=tree_not_ready
+live W2W4 W4: creator=L release=tree_not_ready adopt=tree_not_ready
+live W2W4 W5: creator=L release=tree_not_ready adopt=tree_not_ready
+restart W2W4 flags: incomplete=True over_cap=True
+restart W2W4 W1: creator=- release=tree_not_ready adopt=tree_not_ready
+restart W2W4 W2: creator=L release=tree_not_ready adopt=tree_not_ready
+restart W2W4 W3: creator=L release=tree_not_ready adopt=tree_not_ready
+restart W2W4 W4: creator=L release=tree_not_ready adopt=tree_not_ready
+restart W2W4 W5: creator=L release=tree_not_ready adopt=tree_not_ready
+live W1 flags: incomplete=True over_cap=True
+live W1 W1: creator=L release=tree_not_ready adopt=tree_not_ready
+live W1 W2: creator=- release=tree_not_ready adopt=tree_not_ready
+live W1 W3: creator=L release=tree_not_ready adopt=tree_not_ready
+live W1 W4: creator=L release=tree_not_ready adopt=tree_not_ready
+live W1 W5: creator=L release=tree_not_ready adopt=tree_not_ready
+restart W1 flags: incomplete=True over_cap=True
+restart W1 W1: creator=L release=tree_not_ready adopt=tree_not_ready
+restart W1 W2: creator=- release=tree_not_ready adopt=tree_not_ready
+restart W1 W3: creator=L release=tree_not_ready adopt=tree_not_ready
+restart W1 W4: creator=L release=tree_not_ready adopt=tree_not_ready
+restart W1 W5: creator=L release=tree_not_ready adopt=tree_not_ready
+live W5 flags: incomplete=True over_cap=True
+live W5 W1: creator=- release=tree_not_ready adopt=tree_not_ready
+live W5 W2: creator=- release=tree_not_ready adopt=tree_not_ready
+live W5 W3: creator=L release=tree_not_ready adopt=tree_not_ready
+live W5 W4: creator=L release=tree_not_ready adopt=tree_not_ready
+live W5 W5: creator=L release=tree_not_ready adopt=tree_not_ready
+restart W5 flags: incomplete=True over_cap=True
+restart W5 W1: creator=- release=tree_not_ready adopt=tree_not_ready
+restart W5 W2: creator=- release=tree_not_ready adopt=tree_not_ready
+restart W5 W3: creator=L release=tree_not_ready adopt=tree_not_ready
+restart W5 W4: creator=L release=tree_not_ready adopt=tree_not_ready
+restart W5 W5: creator=L release=tree_not_ready adopt=tree_not_ready
+"""
+
+_CAP_OWN = {
+    "all": ["W1", "W2", "W3", "W4", "W5"],
+    "none": [],
+    "W2W4": ["W2", "W4"],
+    "W1": ["W1"],
+    "W5": ["W5"],
+}
+
+
+@pytest.mark.parametrize("mode", ["live", "restart"])
+@pytest.mark.parametrize("own", list(_CAP_OWN))
+def test_with_the_fabric_off_the_total_spawn_cap_evicts_as_main(mode, own, _floor_monkeypatch):
+    """With the runtime fabric off the projection's total cap evicts the oldest spawns
+    whoever their children are and marks the reading incomplete, as on the merge base:
+    the flags, the creation parent and the release and adopt answers per child."""
+    from kiro_crew.dashboard.session_control_parts import session_tree as sct
+    from kiro_crew.dashboard.session_control_parts.session_status import _creation_parent
+
+    _floor_monkeypatch.setattr(stp, "TREE_UNIT_CAP", 3)
+    kids = ["W1", "W2", "W3", "W4", "W5"]
+    proj = stp.projection()
+    proj.ensure_seeded()
+    _open_creator("s-l", "L")
+    _open_creator("s-x", "X")
+    for child in kids:
+        emit.on_session_spawned("s-l", creator_slot="L", child_slot=child)
+        if child in _CAP_OWN[own]:
+            emit.on_session_opened(
+                f"s-{child.lower()}",
+                agent="kirocrew",
+                slot=child,
+                model="opus",
+                cwd="/w",
+                owner="o",
+                parent_slot="L",
+                parent_sid="s-l",
+            )
+    assert_drained()
+    if mode == "restart":
+        stp.reset_for_tests()
+        emit.reset_caches()
+        proj = stp.projection()
+        proj.ensure_seeded()
+    reading = proj.reading()
+    got = [f"{mode} {own} flags: incomplete={reading.incomplete} over_cap={proj._over_cap}"]
+    for child in kids:
+        known, parent, _ = sct._slot_tree_parent(child)
+        release = (
+            "tree_not_ready"
+            if not known
+            else ("already_root" if not parent else ("allowed" if parent == "L" else "not_parent"))
+        )
+        adopt = "checked" if sct._slot_tree_parent(child, "X")[0] else "tree_not_ready"
+        got.append(
+            f"{mode} {own} {child}: creator={_creation_parent(child) or '-'} "
+            f"release={release} adopt={adopt}"
+        )
+    want = [row for row in _MAIN_TOTAL_CAP.strip().splitlines() if row.startswith(f"{mode} {own} ")]
+    assert got == want

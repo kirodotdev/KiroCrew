@@ -172,6 +172,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "mtime_of": ("function", "eed46331c744", "history"),
     "newest_session_stems": ("function", "37c4401320a5", "history"),
     "note_tab_id": ("function", "d619a539dc08", "history"),
+    "note_first_tab_id": ("function", "f14d0cca0cee", "history"),
     "prefs_position": ("function", "8a8352d8863e", "history_marker"),
     "publication_hold": ("function", "71bd4ae68dce", "history_derivation"),
     "read_file_change_messages": ("function", "8e98e41596fe", "history"),

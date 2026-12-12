@@ -1824,3 +1824,26 @@ def test_a_dispatcher_without_directives_builds_no_consumer(monkeypatch, drift, 
         if consumes
         else []
     )
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_channel_persons_window_closes_before_the_stream(monkeypatch) -> None:
+    """The person waits on the claim and the prompt build; the background work the
+    turn itself starts while it streams (its sub-agents, its steps) is not held."""
+    from kiro_crew import cpu_lane, limits_off
+
+    monkeypatch.delenv(limits_off.ENV, raising=False)
+    seen: dict[str, int] = {}
+
+    class _Watching(RecordingRenderer):
+        async def on_turn_start(self) -> None:
+            seen.setdefault("start", cpu_lane._background_gate().people)
+            await super().on_turn_start()
+
+        async def dispatch(self, event: Any) -> None:
+            seen.setdefault("stream", cpu_lane._background_gate().people)
+            await super().dispatch(event)
+
+    _answer(_turns(FakeSessions()), renderer=_Watching())
+    # The gate is per loop, and this turn's loop counts nobody else.
+    assert seen == {"start": 1, "stream": 0}

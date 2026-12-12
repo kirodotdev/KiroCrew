@@ -853,10 +853,19 @@ class AcpProvider(LLMProvider):
         if backend == ACP_BACKEND_KAS and backend in ACP_BACKENDS_SESSION_SHARING:
             from kiro_crew.acp.kas_subagent_sharing import runtime_hosts_subagents
 
-            return runtime_hosts_subagents(
-                getattr(self._client, "_runtime", None),
-                chat_shared=getattr(self._client, "_shared_runtime", False) is True,
-            )
+            # Deliberate difference from main: a process that serves several chats
+            # (``chat_runtime_sharing``) hosts its chats' sub-agents too. Main
+            # refuses it (``chat_shared``) because there a chat's process is
+            # normally its own; on this line chats share one by default, keyed to
+            # one trust scope (``ChatRuntimeKey``), so the refusal would give every
+            # sub-agent of a pooled chat a process of its own. Every other refusal
+            # of ``runtime_hosts_subagents`` applies unchanged. Two passages of
+            # ``kas_subagent_sharing``'s module docstring, kept as main has them,
+            # are false here: a child joins the chat's user servers through
+            # ``kas_mcp_session_scope.share_parent_scope`` rather than the
+            # engine's dedupe (lines 4-7), and the process may serve other chats
+            # (lines 22-23).
+            return runtime_hosts_subagents(getattr(self._client, "_runtime", None))
         return backend in ACP_BACKENDS_SESSION_SHARING
 
     @property
@@ -866,10 +875,10 @@ class AcpProvider(LLMProvider):
         if backend == ACP_BACKEND_KAS and backend in ACP_BACKENDS_SESSION_SHARING:
             from kiro_crew.acp.kas_subagent_sharing import subagent_host_refusal
 
-            return subagent_host_refusal(
-                getattr(self._client, "_runtime", None),
-                chat_shared=getattr(self._client, "_shared_runtime", False) is True,
-            )
+            # The same deliberate difference as ``is_session_sharing_eligible``: a
+            # process that serves several chats hosts their sub-agents, so the reason
+            # is asked without ``chat_shared`` and says "" exactly when that says True.
+            return subagent_host_refusal(getattr(self._client, "_runtime", None))
         if backend in ACP_BACKENDS_SESSION_SHARING:
             return ""
         return f"the parent's {backend} harness hosts no sub-agent sessions"
@@ -1342,8 +1351,12 @@ class AcpProvider(LLMProvider):
             return None
         return await call(command, params)
 
-    async def new_conversation(self) -> None:
+    async def new_conversation(self, *, end_old_in_background: bool = False) -> None:
         """Clean-slate reset on the SAME warm process (no cold start).
+
+        ``end_old_in_background`` reaches the shared-runtime arm only
+        (``AcpSessionProvider.new_conversation``): the replaced session is ended in a
+        task instead of before this returns.
 
         Delegates to the backing client, which issues a fresh ``session/new`` on the
         already-running process, skipping subprocess spawn + the ``initialize``
@@ -1386,6 +1399,7 @@ class AcpProvider(LLMProvider):
                     else ""
                 ),
                 channel_id=self._owning_channel_id() or "",
+                end_old_in_background=end_old_in_background,
             )
             self.essential_delivery.invalidate()
             await self._apply_initial_effort()

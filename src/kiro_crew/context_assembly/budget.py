@@ -114,7 +114,7 @@ def _startup_recall_timeout_secs() -> float:
     """``memory.startup_recall_timeout_secs``, read at call time; 0 turns it off."""
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
-    return ctx.KiroCrewConfig.load().memory.startup_recall_timeout_secs
+    return (ctx.live.snapshot() or ctx.KiroCrewConfig.load()).memory.startup_recall_timeout_secs
 
 
 @contextmanager
@@ -134,12 +134,8 @@ def _prompt_build_embedding_deadline(enabled: bool, *, query: str = "") -> Itera
     # Lazy on purpose: context.py already keeps the embedding backend behind
     # call-time seams so imports that only inspect context do not initialize it.
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
-    from kiro_crew.embeddings import (
-        PRIORITY_INTERACTIVE,
-        EmbeddingWork,
-        embedding_in_flight,
-        embedding_work,
-    )
+    from kiro_crew import cpu_lane
+    from kiro_crew.embeddings import EmbeddingWork, embedding_in_flight, embedding_work
 
     inherited_work = embedding_work.get()
     wait = ctx._PROMPT_BUILD_EMBED_TIMEOUT_SECS
@@ -151,7 +147,7 @@ def _prompt_build_embedding_deadline(enabled: bool, *, query: str = "") -> Itera
     work = EmbeddingWork(
         deadline=deadline,
         cancelled=(inherited_work.cancelled if inherited_work is not None else threading.Event()),
-        priority=PRIORITY_INTERACTIVE,
+        priority=cpu_lane.embed_priority(),
     )
     token = embedding_work.set(work)
     try:

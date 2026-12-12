@@ -337,9 +337,23 @@ def spawn(
     _depth: int | None = None,
     _root_session_key: str | None = None,
     _card_turn: bool = False,
+    _person_child: bool | None = None,
     _first_run_key: str | None = None,
 ) -> SubagentInfo | None:
-    result = self._admission.spawn_impl(
+    from kiro_crew.agent_budget import admitting, person_child
+
+    if _person_child is None:
+        # The agent budget's line class (``agent_budget.person_child``), read on the
+        # FIRST entry only, inside the parent's turn. Every re-entry (a queue drain,
+        # the store's accept, a claim, a memory read, a restart survivor) carries it
+        # in its params, so the parent's turn is never read again, and a row queued
+        # before the field existed reads False.
+        again = _from_queue or _store_accepted or _recovering_row or _claimed is not None
+        _person_child = _memory_reading is None and not again
+        _person_child = _person_child and person_child(parent_session_key, self._sessions)
+    result = admitting(
+        _person_child,
+        self._admission.spawn_impl,
         task,
         parent_session_key,
         agent,
@@ -391,6 +405,7 @@ def spawn(
         _depth=_depth,
         _root_session_key=_root_session_key,
         _card_turn=_card_turn,
+        _person_child=_person_child,
         _first_run_key=_first_run_key,
     )
     assert not isinstance(result, PreparedSpawn)
@@ -439,7 +454,13 @@ def prepare_spawn(
     here, and with ``_stop_before_memory_read`` stops at its memory read."""
     kwargs.pop("_from_queue", None)
     kwargs.pop("_store_accepted", None)
-    prepared = self._admission.spawn_impl(task, _prepare_only=True, **kwargs)
+    from kiro_crew.agent_budget import admitting, person_child
+
+    if kwargs.get("_person_child") is None:  # a first entry: latched as ``spawn`` does
+        kwargs["_person_child"] = person_child(kwargs.get("parent_session_key", ""), self._sessions)
+    # Every record this pass builds, a run it starts at once included, carries the latch.
+    latch = bool(kwargs["_person_child"])
+    prepared = admitting(latch, self._admission.spawn_impl, task, _prepare_only=True, **kwargs)
     assert not isinstance(prepared, ClaimPoint)  # never requested here
     return prepared
 

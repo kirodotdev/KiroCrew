@@ -14,6 +14,7 @@ from typing import Any
 from kiro_crew.acp.kas_settings_mcp import KIRO_CLI_MCP_TIMEOUT_MS, _with_timeout
 from kiro_crew.acp.mcp_mount_check import stub_server
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+from kiro_crew.mcp_gateway.http_session import stands_for_stub
 
 _MANAGED_MCP_SERVER_NAMES = frozenset(KIROCREW_BIN_MCP_SERVERS)
 
@@ -37,13 +38,34 @@ def _pin_legacy_negotiation(
     *stub_timeout_ms*. It also gets the ``waitForReady`` its declaration sets,
     unless *unwaited* names it (a server the session's own agent does not load):
     KAS drops that key at the top level of a session-level element, so without it
-    there the engine does not wait for the server. Any other server keeps the
-    host's defaults. Copies, never mutates: the caller's entries are shared.
+    there the engine does not wait for the server. An ``http`` element Crew's front
+    put in a stub's place (``http_session.stands_for_stub``) gets the ``timeout``
+    and ``waitForReady`` that stub would get. Any other server keeps the host's
+    defaults. Copies, never mutates: the caller's entries are shared.
     """
     out: list[dict[str, Any]] = []
     for element in servers:
         pin: dict[str, Any] = {}
-        if (
+        if isinstance(element, dict) and stands_for_stub(element):
+            # Crew's HTTP front put this in a stub's place, with no argv: the stub's timeout.
+            # Its declared ``timeout``/``timeoutMs`` rides the element (``http_element``);
+            # read as for the stub, never with the url default a remote server gets.
+            crew = element.get("name") in _MANAGED_MCP_SERVER_NAMES
+            declared = {k: element[k] for k in ("timeout", "timeoutMs") if k in element}
+            pin = {
+                "timeout": (
+                    KIRO_CLI_MCP_TIMEOUT_MS
+                    if crew
+                    else _with_timeout(declared, stub_timeout_ms)["timeout"]
+                )
+            }
+            if (
+                not crew
+                and element.get("waitForReady") is True
+                and element.get("name") not in unwaited
+            ):
+                pin["waitForReady"] = True
+        elif (
             isinstance(element, dict)
             and element.get("name") in _MANAGED_MCP_SERVER_NAMES
             and element.get("command")

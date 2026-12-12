@@ -16,7 +16,8 @@
  *   installed: ordinary tabs keep today's behaviour (the gateway is the source
  *   of truth for the theme; a second tab converges on its next boot).
  * - it shows one demo session from fixtures (`lookPreviewFixtures.ts`) and
- *   drops every socket frame unread;
+ *   opens no `/api/ws` socket and reads as connected (`useWebSocket`), so
+ *   none of the parent's streams reach it;
  * - it cannot change anything the parent or the gateway owns: `lookPreviewBoot.ts`
  *   fences its `localStorage` and `sessionStorage` (reads fall through, writes
  *   stay in the frame), answers every non-GET/HEAD `fetch` locally, silences

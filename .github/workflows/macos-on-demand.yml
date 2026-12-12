@@ -200,6 +200,7 @@ jobs:
               - "src/kiro_crew/sandbox_wrap.py"
               - "src/kiro_crew/sandbox_cgroup.py"
               - "src/kiro_crew/sandbox_slice.py"
+              - "src/kiro_crew/sandbox_slice_reclaim.py"
               - "src/kiro_crew/sandbox_rlimit.py"
               - "src/kiro_crew/sandbox_spawn.py"
               - "src/kiro_crew/sandbox_plan.py"

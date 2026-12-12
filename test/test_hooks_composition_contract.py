@@ -290,6 +290,9 @@ _FACADE_DEFS = (
     # The ``spec-parent-limits`` gate row, kept here for the same two reasons: its body
     # is imported at call time from ``platform.spec_parent_gate``.
     "_tier_spec_parent_limits",
+    # The ``mcp-not-given`` gate row, kept here for the same two reasons: its body is
+    # imported at call time from ``worker_mcp_selection.gate_refusal``.
+    "_tier_mcp_not_given",
 )
 
 #: Collaborators the facade re-offers that belong to another module. Their identity is

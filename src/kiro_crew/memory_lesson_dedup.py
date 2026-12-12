@@ -132,9 +132,9 @@ _LIVE_LESSONS_SQL: Final = (
 def configured_mode() -> str:
     """``memory.member_lesson_dedup`` from the live config; the default when unreadable."""
     try:
-        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config import live
 
-        raw = getattr(KiroCrewConfig.load().memory, "member_lesson_dedup", None)
+        raw = getattr(live.adopted().memory, "member_lesson_dedup", None)
     except Exception:
         logger.debug("Could not read memory.member_lesson_dedup; using the default", exc_info=True)
         raw = None

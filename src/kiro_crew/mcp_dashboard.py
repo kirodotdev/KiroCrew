@@ -271,6 +271,12 @@ from kiro_crew.mcp_dashboard_caller_scope import (  # noqa: E402, F401
     _refuse_tree_shaping_if_unverifiable,
     _visible_chat_slots,
 )
+from kiro_crew.mcp_dashboard_dispatch_batch import (  # noqa: E402, F401
+    _BATCH_CREATE_TIMEOUT_SECS,
+    _WORK_DISPATCH_ROUTE,
+    _dispatch_outcome,
+    run_work_dispatch_batch,
+)
 from kiro_crew.mcp_dashboard_folder_runs import (  # noqa: E402, F401
     _run_chat_folder_create,
     _run_chat_folder_delete,
@@ -319,6 +325,7 @@ from kiro_crew.mcp_dashboard_references import (  # noqa: E402, F401
     _walk_chat_folder_segments,
 )
 from kiro_crew.mcp_dashboard_session_runs import (  # noqa: E402, F401
+    _CREATE_TIMEOUT_SECS,
     _PROFILE_COPY_NOTE,
     _WORK_RECORD_ROUTE,
     GENERATE_TITLE_TIMEOUT_SECS,
@@ -330,8 +337,8 @@ from kiro_crew.mcp_dashboard_session_runs import (  # noqa: E402, F401
     _Created,
     _dispatch_cleanup,
     _dispatch_failed,
-    _dispatch_outcome,
     _first_message_line,
+    _mcp_receipt_line,
     _pending_approval_phrase,
     _RefusalCodes,
     _render_session_queue,
@@ -368,6 +375,7 @@ from kiro_crew.mcp_dashboard_session_runs import (  # noqa: E402, F401
     _worker_capabilities_line,
 )
 from kiro_crew.mcp_dashboard_session_tools import (  # noqa: E402, F401
+    _MCP_SERVERS_PROPERTY,
     _TRIGGER_SKILLS_PROPERTY,
     _session_tools,
 )
@@ -486,6 +494,7 @@ _OWNERS = (
     "kiro_crew.mcp_dashboard_folder_tree",
     "kiro_crew.mcp_dashboard_references",
     "kiro_crew.mcp_dashboard_caller_scope",
+    "kiro_crew.mcp_dashboard_dispatch_batch",
     "kiro_crew.mcp_dashboard_session_runs",
     "kiro_crew.mcp_dashboard_session_tools",
     "kiro_crew.mcp_dashboard_folder_runs",
@@ -501,6 +510,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # the project names this module imported that only its owners read
+    from kiro_crew import budget_report  # noqa: F401
     from kiro_crew.conductor_patrol import reply_line  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
     from kiro_crew.config.sections import FOLDER_SORT_DEFAULT, FOLDER_SORT_MODES  # noqa: F401
@@ -518,6 +528,7 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
     )
     from kiro_crew.mcp_session_read_fit import fit_read_reply  # noqa: F401
     from kiro_crew.mcp_tools.dashboard_client import DashboardClient, DashboardError  # noqa: F401
+    from kiro_crew.mcp_work_grant_mcp import work_grant_mcp_tool  # noqa: F401
     from kiro_crew.mcp_worker_capabilities import worker_capabilities_tool  # noqa: F401
     from kiro_crew.platform import redact_via_context as redact  # noqa: F401
     from kiro_crew.sel import sel  # noqa: F401

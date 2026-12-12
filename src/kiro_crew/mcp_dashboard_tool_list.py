@@ -21,6 +21,7 @@ from kiro_crew.config.sections import AUTOCOMPACT_PCT_MAX, AUTOCOMPACT_PCT_MIN
 from kiro_crew.mcp_instructions import SESSION_CONTROL
 from kiro_crew.mcp_shared_listing import StdioServer
 from kiro_crew.mcp_tool_titles import with_titles
+from kiro_crew.platform.tool_paths import _TARGET_PATH_MAX_PATHS
 from kiro_crew.validation_parts.input_bounds import MAX_TRIGGER_SKILL_KEY_LEN, MAX_TRIGGER_SKILLS
 
 SERVER_NAME = "kirocrew-dashboard"
@@ -38,6 +39,19 @@ _TRIGGER_SKILLS_PROPERTY = {
         "Nothing else narrows: skill_search and $key reach its whole scope. A key "
         "outside that scope refuses the create (`unknown_skills`). Omit for today's "
         "matching."
+    ),
+}
+
+_MCP_SERVERS_PROPERTY = {
+    "type": "array",
+    "items": {"type": "string", "maxLength": 128},
+    "maxItems": 64,
+    "description": (
+        "Only narrows the new session's MCP servers, to names in [WORKER MCP]; "
+        "kirocrew-core and kirocrew-work are always kept (and a conductor's "
+        "kirocrew-dashboard). An unknown name, or a harness that cannot narrow, "
+        "refuses. Omitted: a `kirocrew-worker` gets only the always-kept servers, a "
+        "narrowed caller passes its narrowing on, other agents keep theirs."
     ),
 }
 
@@ -736,6 +750,7 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                     ),
                 },
                 "skills": _TRIGGER_SKILLS_PROPERTY,
+                "mcp_servers": _MCP_SERVERS_PROPERTY,
                 "include_lessons": {
                     "type": "boolean",
                     "description": (
@@ -1300,9 +1315,30 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                         "session_create, and the item is closed."
                     ),
                 },
+                "items": {
+                    "type": "array",
+                    "maxItems": 1000,
+                    "items": {"type": "object"},
+                    "description": (
+                        "Batch: one {{name}} values object per item. A call names under "
+                        f"{_TARGET_PATH_MAX_PATHS} paths in all (path, file_path, filePath, "
+                        "targetFile keys, acceptance too): split a larger batch into calls."
+                    ),
+                },
+                "retry_unbound": {
+                    "type": "boolean",
+                    "description": (
+                        "Call again with the same templates: restarts the open batch "
+                        "items that have no worker and no start queued."
+                    ),
+                },
                 "skills": {
                     **_TRIGGER_SKILLS_PROPERTY,
                     "description": "As session_create takes it.",
+                },
+                "mcp_servers": {
+                    **_MCP_SERVERS_PROPERTY,
+                    "description": ("As session_create takes it. A refused list closes the item."),
                 },
                 "guidance": {
                     "type": "string",
@@ -1685,6 +1721,33 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
         },
     },
     {
+        "name": "work_grant_mcp",
+        "description": "Add MCP servers to the worker an open item on your ledger is bound to, "
+        "when that worker asked for them (a work_report question carrying "
+        "mcp_request). Each name must be one [WORKER MCP] lists. It lands at the "
+        "worker's turn boundary; the worker keeps its conversation and its item and "
+        "is told. Closing the item takes the grant back.",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "item_id": {"type": "string", "description": "The worker's open item."},
+                "servers": {
+                    "type": "array",
+                    "items": {"type": "string", "maxLength": 128},
+                    "minItems": 1,
+                    "maxItems": 16,
+                    "description": "Server names to add, exactly as [WORKER MCP] lists them.",
+                },
+                "reason": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "Why, kept in the audit record; the worker does not see it.",
+                },
+            },
+            "required": ["item_id", "servers"],
+        },
+    },
+    {
         "name": "session_run_queued",
         "description": "Run one of YOUR queued messages on a session you manage now, instead of "
         "after the turn in front of it: the queue card's Run now button. On a "
@@ -1743,6 +1806,28 @@ def _tool_definitions() -> list[dict[str, Any]]:
     ]
 
 
+#: The runtime fabric's part of the surface. Off, each tool lists as main's: these
+#: arguments and ``work_grant_mcp`` are left out, and work_dispatch's description is
+#: main's (on, the trunk's, ``fabric_texts``).
+_FABRIC_ARGS = {
+    "session_create": ("mcp_servers",),
+    "work_dispatch": ("items", "retry_unbound", "mcp_servers"),
+}
+_FABRIC_TOOLS = ("work_grant_mcp",)
+
+
+def with_fabric_schema(tools: list[dict[str, Any]], on: bool) -> list[dict[str, Any]]:
+    """*tools* as the runtime fabric's switch says (:data:`_FABRIC_ARGS`)."""
+    for tool in tools:
+        if on and tool["name"] == "work_dispatch":
+            from kiro_crew import fabric_texts
+
+            tool["description"] = fabric_texts.text("desc:work_dispatch", tool["description"])
+        for name in () if on else _FABRIC_ARGS.get(tool["name"], ()):
+            tool["inputSchema"]["properties"].pop(name, None)
+    return [tool for tool in tools if on or tool["name"] not in _FABRIC_TOOLS]
+
+
 def _list_tools() -> list[dict[str, Any]]:
     """The tool surface, unconditionally.
 
@@ -1752,10 +1837,12 @@ def _list_tools() -> list[dict[str, Any]]:
     ``crew_list`` tool, advertised only while ``work_ledger.remote_dispatch`` is
     on, and ``backend`` on
     ``session_create`` / ``work_dispatch``, only while the ``session_harness``
-    feature preview is on, and ``guidance`` on ``work_dispatch``, only while the
-    ``conductor_worker_guidance`` preview is on.
+    feature preview is on, ``guidance`` on ``work_dispatch``, only while the
+    ``conductor_worker_guidance`` preview is on, and the runtime fabric's part
+    (:func:`with_fabric_schema`), only while that switch is on.
     """
     from kiro_crew import worker_guidance
+    from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.remote_dispatch import remote_dispatch_enabled
     from kiro_crew.session_harness_preview import session_harness_enabled, with_backend_schema
 
@@ -1763,6 +1850,7 @@ def _list_tools() -> list[dict[str, Any]]:
     tools = with_crew_list(
         with_crew_schema(with_titles(SERVER_NAME, _tool_definitions()), crew), crew
     )
+    tools = with_fabric_schema(tools, runtime_fabric_on())
     tools = with_backend_schema(tools, session_harness_enabled())
     return worker_guidance.with_guidance_schema(tools, worker_guidance.enabled())
 
@@ -1788,5 +1876,8 @@ SERVER = StdioServer(
     list_tools=_list_tools,
     advertise_caller_identity=True,
     instructions=SESSION_CONTROL,
+    # One backend serves every session: each call runs off the tool thread.
+    reports_inflight=True,
+    offload_calls=True,
     before_first_request=_redeem_pickup,
 )

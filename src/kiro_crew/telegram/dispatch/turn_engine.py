@@ -59,8 +59,10 @@ from kiro_crew.messaging.dispatch import (
     rearm_reinjection,
     requested_model_sid,
     rollback_skill_bodies,
+    session_conversation_generation,
     slot_workspace,
     store_predecessor,
+    turn_still_due,
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE
 from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
@@ -331,6 +333,7 @@ async def _run_turn(
             model=(None if resumed_key is not None else _pick_before or None),
         )
         _acquired = True
+        _conv_gen = session_conversation_generation(self.sessions, session_key)  # at the claim
         # Whose chat this turn answers and on which provider, for the mid-turn
         # steer check. A tuple of this turn's own, so the finally removes this
         # record and never a later turn's that took the key after a reset.
@@ -541,6 +544,7 @@ async def _run_turn(
             resumed=resumed,
             needs_reinjection=_needs_reinjection,
             runtime_source="telegram",
+            person_turn=msg.person_origin,
             context_provider=provider,
             # Temporary mode reads NO memory, which is the half the transcript
             # gate cannot cover: refusing to WRITE still leaves yesterday's
@@ -627,6 +631,7 @@ async def _run_turn(
             script_hooks=hook_turn,
             hook_agent=session_agent or "",
             is_new_session=is_new,
+            still_due=turn_still_due(self.sessions, session_key, _claim_token.stop_gen, _conv_gen),
         )
         accumulated = await driver.run(full_message)
         if resumed_key is None:

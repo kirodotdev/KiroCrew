@@ -1157,3 +1157,47 @@ class TestTheWelcomePageShowsTheGreeting:
             encoding="utf-8"
         )
         assert "agentWelcome={currentSlot?.welcome_message}" in view
+
+
+class TestWelcomeReadsTheParsedSnapshot:
+    """The user-level greeting comes off the directory's parsed snapshot."""
+
+    def test_a_repeat_reads_no_spec_and_equals_a_fresh_walk(self, fake_home, monkeypatch) -> None:
+        from kiro_crew import agent_discovery
+        from kiro_crew.agent_discovery_parts import spec_reads
+
+        d = _agents_dir(fake_home)
+        (d / "helper.json").write_text(json.dumps({"name": "helper", "welcomeMessage": _HINT}))
+        (d / "other.json").write_text(json.dumps({"name": "other", "welcomeMessage": "no"}))
+        clear_list_agents_cache()
+        fresh = spec_reads.declared_spec_claim(
+            d, "helper", operation="agent_welcome_message", source="unknown"
+        )
+        assert fresh is not None
+        assert (
+            agent_welcome_message("helper", agents_dir=d)
+            == spec_welcome_message(fresh.spec)
+            == _HINT
+        )
+        reads: list[str] = []
+        real = spec_reads._read_agent_spec
+
+        def counted(path, **kwargs):
+            reads.append(str(path))
+            return real(path, **kwargs)
+
+        # Through the facade: its mirror reaches every owner holding the name.
+        monkeypatch.setattr(agent_discovery, "_read_agent_spec", counted)
+        assert agent_welcome_message("helper", agents_dir=d) == _HINT
+        assert reads == []
+
+    def test_an_edit_is_read_again(self, fake_home) -> None:
+        d = _agents_dir(fake_home)
+        spec = d / "helper.json"
+        spec.write_text(json.dumps({"name": "helper", "welcomeMessage": _HINT}))
+        clear_list_agents_cache()
+        assert agent_welcome_message("helper", agents_dir=d) == _HINT
+        spec.write_text(json.dumps({"name": "helper", "welcomeMessage": "changed"}))
+        st = spec.stat()
+        os.utime(spec, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+        assert agent_welcome_message("helper", agents_dir=d) == "changed"

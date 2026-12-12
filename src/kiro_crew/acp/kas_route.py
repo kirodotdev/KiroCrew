@@ -11,7 +11,8 @@ and the gateway installs the pinned engine if it is missing
 The rule, in order:
 
 1. ``agent.kas_bundle`` on: the bundle route, as configured.
-1a. The ``chat_runtime_sharing`` feature preview on, the route open to the switch
+1a. The ``chat_runtime_sharing`` feature preview turned on by hand (sharing on by
+   default moves no route), the route open to the switch
    (rule 2) and no ``KIROCREW_KIRO_BIN`` (rule 4): the bundle route
    (:func:`sharing_preview_selects_bundle`). A spawn whose engine cannot be
    installed or started continues with the rules below.
@@ -307,7 +308,7 @@ def sharing_preview_selects_bundle(
 ) -> bool:
     """Whether the ``chat_runtime_sharing`` preview moves this KAS spawn onto the bundle.
 
-    True only with the preview on, a route still open to the switch (rule 2: a
+    True only with the preview turned on by hand (an exact ``True``), a route still open to the switch (rule 2: a
     stored Kiro CLI pick stays on kiro-cli), no ``KIROCREW_KIRO_BIN`` (rule 4:
     the operator's binary is never second-guessed), a usable Kiro Crew sign-in
     (the bundle runs no kiro-cli, so it starts on Crew's sign-in alone; a host
@@ -322,17 +323,18 @@ def sharing_preview_selects_bundle(
         return False
     try:
         from kiro_crew.acp.chat_runtime_sharing import (
-            chat_runtime_sharing_enabled,
             chat_runtime_sharing_harness_enabled,
+            chat_runtime_sharing_preview_on,
         )
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config import live
 
-        # KAS's own switch under the preview off: no KAS chat can share, so the
-        # spawn keeps its default route rather than moving to the bundle.
-        cfg = KiroCrewConfig.load()
+        # Only a preview turned on by hand moves the spawn: sharing on by default
+        # shares on the route the spawn already takes, where its engine allows.
+        # KAS's own switch off: no KAS chat can share, so the route stays.
+        cfg = live.adopted()
         if not (
-            chat_runtime_sharing_enabled(cfg)
+            chat_runtime_sharing_preview_on(cfg)
             and chat_runtime_sharing_harness_enabled(cfg, ACP_BACKEND_KAS)
         ):
             return False
@@ -508,12 +510,12 @@ def resolve_kas_route(
     a stored Kiro CLI pick answers the plain relay.
 
     """
-    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config import live
 
     environ = os.environ if environ is None else environ
     home = Path.home() if home is None else home
     try:
-        if KiroCrewConfig.load().agent.kas_bundle:
+        if live.adopted().agent.kas_bundle:
             return KasRoute(bundle=True, reason=REASON_CONFIGURED)
     except Exception:  # noqa: BLE001 - unreadable config keeps the default route rules
         logger.debug("could not read agent.kas_bundle", exc_info=True)

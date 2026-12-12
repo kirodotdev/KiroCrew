@@ -97,6 +97,7 @@ from typing import Any, Final
 from kiro_crew.constants import MAX_SHORT_STRING
 from kiro_crew.crew_log.errors import CrewLogError
 from kiro_crew.crew_log.schema import KIND_SESSION, Entry
+from kiro_crew.crew_log.session_tree_cycles import _cycle_members
 from kiro_crew.crew_log.store import (
     find_last_tree_edge,
     find_spawned_entries,
@@ -133,9 +134,10 @@ EDGE_TYPES: Final[frozenset[str]] = frozenset({TYPE_ADOPTED, TYPE_RELEASED})
 #: entries names a parent (see :func:`fold_tree`).
 TYPE_SPAWNED: Final[str] = "session/spawned"
 
-#: How many ``session/spawned`` entries one unit contributes. Far above any real
-#: creator (``MAX_SLOTS_PER_CREATOR`` caps live children much lower); a reader holds
-#: what it reads, so the read is bounded here rather than by the log's length.
+#: How many SPARE ``session/spawned`` entries one unit contributes: spawns of children
+#: whose own record names a parent. A spawn that is a child's only edge is never cut by
+#: it (``store_retention.SpawnWindow``): one creator can hold more live children than
+#: this when the per-creator session cap is lifted.
 SPAWNED_PER_UNIT_CAP: Final[int] = 1024
 
 #: How many session-log units one scan ADMITS -- probes, lists, reads, caches
@@ -367,6 +369,15 @@ class TreeReading:
     #: CHILD's slot and the creator's unit. Empty when the caller did not ask for edges,
     #: for the reason ``edges`` is.
     spawned: tuple[EdgeRecord, ...] = ()
+    #: ``incomplete``, and its ONLY cause is a load-bearing ``session/spawned`` evicted
+    #: past a cap. That hides children with no log the fold then holds no node for, and a
+    #: logless child can be a parent (a handoff's receiver), so only a chain whose every
+    #: parent is a node reads as a whole read would. A reader deciding about one chain
+    #: may read that; every other reader keeps ``incomplete``.
+    spawns_only: bool = False
+    #: Not ``incomplete``: a record left while spares were evicted, so a chain may pass a
+    #: child this state does not hold. Only a chain check reads it, as ``spawns_only``.
+    spawns_hidden: bool = False
 
 
 @dataclass
@@ -375,6 +386,10 @@ class _ScanFaults:
 
     sids: list[str] = field(default_factory=list)
     unattributed: bool = False
+    #: A load-bearing spawn was evicted past the per-unit cap (``TreeReading.spawns_only``).
+    spawns_cut: bool = False
+    #: A capped read dropped a spawn (``hit_cap``), spare or not.
+    spare_evicted: bool = False
 
 
 @dataclass(frozen=True)
@@ -779,31 +794,6 @@ def fold_tree(
         slot: TreeNode(slot=slot, parent_slot=placement.parent, cycle=placement.cycle)
         for slot, placement in placements.items()
     }
-
-
-def _cycle_members(edge: Mapping[str, str]) -> set[str]:
-    """Every node that lies ON a cycle of *edge* (child -> parent), by colouring.
-
-    A node that merely leads INTO a cycle is not a member: its chain ends at a
-    member, which the fold then treats as that chain's root.
-    """
-    white, grey, black = 0, 1, 2
-    colour: dict[str, int] = {}
-    members: set[str] = set()
-    for start in edge:
-        if colour.get(start, white) != white:
-            continue
-        path: list[str] = []
-        cursor: str | None = start
-        while cursor is not None and colour.get(cursor, white) == white:
-            colour[cursor] = grey
-            path.append(cursor)
-            cursor = edge.get(cursor)
-        if cursor is not None and colour.get(cursor) == grey:
-            members.update(path[path.index(cursor) :])
-        for node in path:
-            colour[node] = black
-    return members
 
 
 @dataclass(frozen=True)
@@ -1468,6 +1458,8 @@ class SessionTree:
         self._heads: dict[str, _Head] = {}
         self._edges: dict[str, _Edge] = {}
         self._over_cap = False
+        #: The last scan's per-unit cap dropped a spawn, spare or not (``hit_cap``).
+        self.spare_evicted = False
 
     @property
     def over_cap(self) -> bool:
@@ -1544,6 +1536,7 @@ class SessionTree:
                 KIND_SESSION, limit=TREE_UNIT_CAP - len(named), exclude=seen
             )
             self._over_cap = over_cap
+            self.spare_evicted = False
             if listing_faulted and faults is not None:
                 faults.unattributed = True
             if listing_faulted:
@@ -1590,17 +1583,22 @@ class SessionTree:
                     # projection's cold seed asks, once per process, and the
                     # projection keeps the answer from then on.
                     try:
-                        entries, cut, _hit_cap = find_spawned_entries(
+                        entries, cut, hit_cap = find_spawned_entries(
                             directory, SPAWNED_PER_UNIT_CAP, self_parented
                         )
+                        self.spare_evicted = self.spare_evicted or hit_cap
                     except (OSError, ValueError):
-                        entries, cut = [], True
-                    if cut:
+                        entries, cut = [], None
+                    if cut is not False:
                         # A fault, or more LOAD-BEARING spawns than the bound: either
                         # way this unit's children are not all here, so the reading
-                        # says so. This cold scan holds no per-unit identity cache, so
-                        # it needs no hit_cap signal -- it always re-reads.
-                        faulted = True
+                        # says so, and a fault is a fault of the whole reading. This
+                        # cold scan holds no per-unit identity cache, so it needs no
+                        # hit_cap signal -- it always re-reads.
+                        if cut is None or faults is None:
+                            faulted = True
+                        else:
+                            faults.spawns_cut = True
                         if faults is not None:
                             faults.sids.append(record.sid)
                     for entry in entries:
@@ -1847,10 +1845,12 @@ class SessionTree:
                 faults=faults,
                 spawned_out=spawned if with_edges else None,
             )
+            beyond_spawns = faulted or over_cap
             return TreeReading(
                 nodes=fold_tree(records, edges, spawned),
                 spawned=tuple(spawned),
-                incomplete=faulted or over_cap,
+                incomplete=beyond_spawns or faults.spawns_cut,
+                spawns_only=faults.spawns_cut and not beyond_spawns,
                 records=tuple(records),
                 edges=tuple(edges),
                 suspect_sids=tuple(faults.sids),

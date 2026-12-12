@@ -41,14 +41,14 @@ WORKER_B = "chat-b-worker"
 
 
 @pytest.fixture(autouse=True)
-def _isolated_home(tmp_path, monkeypatch):
+def _isolated_home(tmp_path, _floor_monkeypatch):
     """Every test writes into its own data home, never the live one."""
-    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     yield
 
 
 @pytest.fixture(autouse=True)
-def _open_route(monkeypatch):
+def _open_route(_floor_monkeypatch):
     """Bypass session recognition/restriction (their own suites cover them).
 
     Several tests below re-patch these to assert the refusals still fire, so the
@@ -65,16 +65,16 @@ def _open_route(monkeypatch):
     async def _recognized(*a: Any, **k: Any) -> None:
         return None
 
-    monkeypatch.setattr(routes, "_recognize_session", _recognized)
-    monkeypatch.setattr(routes, "_is_restricted_session", lambda *a: False)
-    monkeypatch.setattr(routes, "reaches_a_channel", lambda state, sk: False)
+    _floor_monkeypatch.setattr(routes, "_recognize_session", _recognized)
+    _floor_monkeypatch.setattr(routes, "_is_restricted_session", lambda *a: False)
+    _floor_monkeypatch.setattr(routes, "reaches_a_channel", lambda state, sk: False)
     # The routes record every write into the caller's crew log and refuse when
     # they cannot: a ``MagicMock`` state resolves no unit, so the gate is opened
     # here and the append is swallowed. ``test_work_ledger_projection.py`` drives
     # the gate and the recorded entries themselves.
-    monkeypatch.setattr(routes.crew_log_emit, "enabled", lambda: True)
-    monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: f"unit:{key}")
-    monkeypatch.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: True)
+    _floor_monkeypatch.setattr(routes.crew_log_emit, "enabled", lambda: True)
+    _floor_monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: f"unit:{key}")
+    _floor_monkeypatch.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: True)
 
 
 class _Slot:
@@ -595,19 +595,28 @@ async def test_a_cap_past_its_ceiling_is_refused_400():
     assert status == 400
 
 
-def test_the_tool_schemas_spell_the_stores_cap_ceilings():
-    """The MCP schema and the validator quote the store's own ceilings, so a value the
-    schema admits is never one the store then refuses under a different code."""
+@pytest.mark.parametrize("fabric", [False, True])
+def test_the_tool_schemas_spell_the_stores_cap_ceilings(fabric, monkeypatch):
+    """The validator is built at import with the fabric's ceiling and narrowed per call
+    to main's bound with the fabric off (``fabric_fields.narrowed``). The MCP schema is
+    built per list, so it quotes the bound in force: main's off, the fabric's on."""
     from kiro_crew import mcp_work
+
+    if fabric:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    ceiling = wl.FABRIC_MAX_GOAL_CONCURRENCY_CAP if fabric else wl.MAX_GOAL_CONCURRENCY_CAP
 
     record = validation.WORK_LEDGER_RECORD_SCHEMA
     assert all(f.name != "item_cap" for f in record.fields)
     concurrency = next(f for f in record.fields if f.name == "concurrency_cap")
-    assert (concurrency.min_val, concurrency.max_val) == (1, wl.MAX_GOAL_CONCURRENCY_CAP)
+    assert (concurrency.min_val, concurrency.max_val) == (1, wl.FABRIC_MAX_GOAL_CONCURRENCY_CAP)
     tool = next(t for t in mcp_work._tool_definitions() if t["name"] == "work_ledger_record")
     props = tool["inputSchema"]["properties"]
     assert "item_cap" not in props and "item_cap" not in mcp_work._RECORD_FIELDS
-    assert props["concurrency_cap"]["maximum"] == wl.MAX_GOAL_CONCURRENCY_CAP
+    assert props["concurrency_cap"]["maximum"] == ceiling == wl.max_goal_concurrency_cap()
+    default = "default none." if fabric else f"default {ceiling}, the store's own bound."
+    assert default in props["concurrency_cap"]["description"]
+    assert wl.MAX_GOAL_CONCURRENCY_CAP == 32
     assert "concurrency_cap" in mcp_work._RECORD_FIELDS
 
 

@@ -197,6 +197,19 @@ the run's newest row is the chat's newest error, as that row would. A row whose
 limit, a failed session start, a capability refusal) is never folded, and the
 app-sdk default rows an embedded app draws are unchanged.
 
+## Automatic resume after a transient provider answer
+
+A dashboard chat with no work item whose turn ended on a provider throttle or a
+provider 5xx that is not a dropped connection, once the in-turn retries were spent,
+does not wait for a person: its error card is followed by the pending
+"retrying…" row and the chat is resumed by itself, up to
+`work_ledger.auto_resume_tries` times, before the dead-turn bell rings and Resume is
+the way on (`dashboard/transient_resume.py`,
+[learn-cron-dashboard](../modules/learn-cron-dashboard.md)). A typed row (sign-in,
+usage limit, unentitled model, failed start, content refusal) and every other
+dead-turn note keep today's card and bell. A messaging-channel thread is not resumed
+this way.
+
 ## Backend Error Classification
 
 `acp/transport_errors.py` (re-exported by `acp/client.py`) rewrites raw JSON-RPC
@@ -485,6 +498,13 @@ automatic title takes its failed-call path, while the title refresh, tips and
 suggestions stand down and keep their milestone or cache; the chat's own retry
 ladders, the user's "Regenerate title" and every other background caller are
 unchanged (`modules/learn-cron-dashboard.md`).
+
+What a throttle does to the turns that come after it is the agent budget's: a
+per-account rate throttle (`user_rate_limit`, no retry-after) teaches the
+learned throttle cap on concurrent agent turns; a throttle with a retry-after
+holds new agent turns for that long; any other holds them for
+`THROTTLE_HOLD_SECS`. A person's turn is never held by either
+([adaptive-concurrency](../modules/adaptive-concurrency.md#learned-throttle-cap)).
 
 **Model-switch advice is per row.** The throttle, 5xx and two kiro-cli wrapper rows
 tell the user to switch model because the failure each one matches can belong to the

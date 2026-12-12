@@ -34,7 +34,6 @@ import errno
 import hashlib
 import json
 import os
-import shutil
 import stat
 import subprocess
 import sys
@@ -43,6 +42,7 @@ import time
 from typing import Any, NoReturn
 
 from kiro_crew.bounded_read import bounded_read
+from kiro_crew.kas_mcp_lazy import windows_child_command
 from kiro_crew.platform_compat_native import _JobObjectExtendedLimitInformation
 
 #: The crew data-home leaf the snapshots live in.
@@ -244,24 +244,6 @@ def _unstartable(command: str, exc: OSError) -> NoReturn:
         flush=True,
     )
     raise SystemExit(127) from None
-
-
-def windows_child_command(command: str, env: dict[str, str]) -> str | None:
-    """The file a Windows launcher should start for *command*, or ``None``.
-
-    A bare name is looked up only in the absolute entries of *env*'s ``PATH``, by
-    full path: on Windows a bare-name ``shutil.which`` searches the current
-    directory first, and so does ``CreateProcess``, so neither is given a bare
-    name. ``PATHEXT`` still applies. A command with a directory part is used as
-    given. ``None`` means nothing was found, and the caller must not start it.
-    """
-    if os.path.dirname(command):
-        return shutil.which(command) or command
-    for entry in env.get("PATH", "").split(os.pathsep):
-        found = shutil.which(os.path.join(entry, command)) if os.path.isabs(entry) else None
-        if found:
-            return found
-    return None
 
 
 def _on_windows() -> bool:

@@ -80,10 +80,12 @@ _SLOT_FOLD_ROW_BYTES: Final[dict[str, int]] = {
 #: Default ceiling on the bytes EVERY warm slot cell may hold together, across every
 #: data home, slot and fold. 256 MiB.
 #:
-#: Sized so every fold at its caps FITS: ``work`` at 256 items x 200 events is 165.6 MiB
-#: (133.6 for rows, 32 for ``acceptance`` and ``artifacts``, :func:`_work_opaque`),
-#: ``panel`` 10.1 MiB, ``ledger`` 2.8 MiB. Smaller would refuse the biggest work board,
-#: the costliest to cold-fold.
+#: Sized so every fold at its caps FITS except a ``work`` board with full 200-event
+#: tails on hundreds of items, which is refused (:func:`_remember_slot_fold`): ``work``
+#: at 256 items x 200 events is about 134 MiB of rows, plus its ``acceptance`` and
+#: ``artifacts`` weighed by their own size (``_work_opaque_bytes``), ``panel`` 10.1 MiB,
+#: ``ledger`` 2.8 MiB. A 4,000-item board of small reports fits. A refused board is
+#: folded cold on each read instead.
 #:
 #: A ceiling on CHARGES, which run about 4x a cell's serialized size, so a full table is
 #: nearer 60 MiB resident.
@@ -177,6 +179,8 @@ def slot_fold_cell_bytes(name: str, state: "Mapping[str, Any] | None" = None) ->
     if state is not None and fold is not None:
         if fold.count_rows is not None:
             rows = max(0, fold.count_rows(state))
+        if fold.weigh_opaque is not None:
+            return (rows + 1) * slot_fold_row_bytes(name) + max(0, fold.weigh_opaque(state))
         if fold.count_opaque is not None:
             opaque = max(0, fold.count_opaque(state))
     return (rows + 1) * slot_fold_row_bytes(name) + opaque * MAX_ENTRY_BYTES

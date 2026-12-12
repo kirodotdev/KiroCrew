@@ -836,6 +836,11 @@ async def stop_slot_turn(
         if not slot.running:
             logger.info("Stop: slot %s not running, ignoring", name)
             _info = "not running"
+            from kiro_crew.dashboard import worker_recovery
+
+            if worker_recovery.stop_held(state, slot):
+                _info = "held retry dropped"  # a worker's throttle retry, held off the turn
+                state.push_slots_update()
         else:
             _info = "stop already in progress"
         _meta: dict[str, Any] = {"slot": name, "via": source, "reason": _info}

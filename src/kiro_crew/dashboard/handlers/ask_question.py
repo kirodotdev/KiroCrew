@@ -858,7 +858,8 @@ async def api_agent_ask_open(request: web.Request) -> web.Response:
 async def api_agent_ask_wait(request: web.Request) -> web.Response:
     """POST /api/agent-ask/{ask_id}/wait — wait one fixed slice for the answer.
 
-    No body. Responds ``{status: "pending"}`` or the final outcome
+    Body ``{}``, or ``{"peek": true}`` to answer at once without waiting: a caller
+    told by ``/api/agent-ask/watch`` that the card ended reads it that way. Responds ``{status: "pending"}`` or the final outcome
     ``{status, questions, answers}``; 404 once dropped or for another session.
     """
     state: DashboardState = request.app["state"]
@@ -867,7 +868,12 @@ async def api_agent_ask_wait(request: web.Request) -> web.Response:
         return _unattested(request, "agent_ask_wait")
     ask_id = request.match_info["ask_id"]
     ask = state._agent_asks.get(ask_id)
-    outcome = await state.wait_agent_ask(ask_id, session_key, ASK_WAIT_SLICE_SECS)
+    try:
+        body = await request.json() if request.can_read_body else {}
+    except (ValueError, UnicodeDecodeError):
+        body = {}
+    peek = isinstance(body, dict) and body.get("peek") is True
+    outcome = await state.wait_agent_ask(ask_id, session_key, 0.0 if peek else ASK_WAIT_SLICE_SECS)
     if outcome is None:
         if ask is not None and ask["session_key"] != session_key:
             message = "no such ask for this session"

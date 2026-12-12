@@ -263,6 +263,7 @@ indistinguishable from one that is broken.
 | `stop_reason:<r>` | The turn did not cleanly end |
 | `too_few_turns` | Below `min_user_turns` |
 | `cadence` | Fewer than `regenerate_after_turns` since the last pass |
+| `unopened worker` | Runtime Fabric only (`edition_locks.runtime_fabric_on`; off, no slot is an unopened worker and every `quiet_workers` entry point is a no-op). The slot is bound to a work item (its `work_ledger` binding file exists) and no person's dashboard has focused it (`dashboard/quiet_workers.py`). Checked after the gates above, off the loop, and never under `force`. The first owner `slot_focused` frame that finds such a slot built (`slot_retention.note_foreground` → `quiet_workers.note_person_opened`; a focus before the open-tab restore built it tells only the consolidator) runs the pass it skipped, so the person sees a summary with the rest of the chat. "Opened" is held in memory, so after a restart the worker is quiet again until it is opened again |
 
 **Only a clean `end_turn` qualifies — and the marker is fail-closed.** Timeout,
 cancel-unacked, tool-stall and stale-recover all describe a turn that was cut

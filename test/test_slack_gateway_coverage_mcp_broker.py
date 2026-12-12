@@ -13,6 +13,7 @@ import builtins
 import contextlib
 import importlib
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -82,7 +83,9 @@ class TestInitMcpGateway:
         orch = _make_orchestrator()
         orch._cfg.mcp_gateway.enabled = False
         orch._cfg.mcp_gateway.stub_servers = ["alpha-mcp"]
-        orch._mcp_gateway_manager = object()  # a broker is currently up
+        orch._mcp_gateway_manager = SimpleNamespace(
+            socket_path="/nonexistent/gateway.sock"
+        )  # a broker is currently up
         orch._mcp_stub_servers_started = frozenset({"alpha-mcp"})  # serving that stub
         calls: list[str] = []
 
@@ -110,7 +113,7 @@ class TestInitMcpGateway:
         orch = _make_orchestrator()
         orch._cfg.mcp_gateway.enabled = False
         orch._cfg.mcp_gateway.stub_servers = []
-        orch._mcp_gateway_manager = object()
+        orch._mcp_gateway_manager = SimpleNamespace(socket_path="/nonexistent/gateway.sock")
         calls: list[str] = []
 
         async def _stop() -> None:
@@ -128,6 +131,38 @@ class TestInitMcpGateway:
                 await orch._apply_mcp_gateway_enabled(False)
 
         assert calls == ["stop"]
+
+    @pytest.mark.usefixtures("runtime_fabric_on")
+    @pytest.mark.asyncio
+    async def test_a_stop_for_good_marks_open_kas_chats_to_re_send_their_servers(self):
+        """An open KAS chat holds http elements on the front gatewayd served.
+
+        Stopped for good, nothing answers that port, so each such chat re-sends its
+        projection at its next turn (and keeps stubs). A chat that does not re-send
+        is left alone: a relaunching one would restart its process for nothing.
+        """
+        orch = _make_orchestrator()
+        orch._cfg.mcp_gateway.enabled = False
+        orch._cfg.mcp_gateway.stub_servers = []
+        orch._mcp_gateway_manager = SimpleNamespace(socket_path="/nonexistent/gateway.sock")
+        kas = MagicMock(mcp_config_wire_reinject=True)
+        other = MagicMock(mcp_config_wire_reinject=False, mcp_config_relaunch_reload=True)
+        orch.sessions = MagicMock()
+        orch.sessions.active_providers.return_value = [kas, other]
+        orch.sessions.refresh_defaults = AsyncMock()
+
+        async def _stop() -> None:
+            orch._mcp_gateway_manager = None
+
+        with patch("kiro_crew.config.loader.KiroCrewConfig.load", return_value=orch._cfg):
+            with (
+                patch.object(orch, "_stop_mcp_broker", _stop),
+                patch.object(orch, "_init_mcp_gateway", AsyncMock()),
+            ):
+                await orch._apply_mcp_gateway_enabled(False)
+
+        kas.mark_mcp_config_changed.assert_called_once_with()
+        other.mark_mcp_config_changed.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_unsupported_platform_returns_early(self):

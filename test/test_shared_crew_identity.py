@@ -164,6 +164,29 @@ def test_loopback_alone_is_not_the_operator_when_a_forwarding_header_is_present(
     assert p.is_unknown
 
 
+@pytest.mark.parametrize(
+    "unix_self,forwarded,local", [(True, False, True), (False, False, False), (True, True, False)]
+)
+def test_the_kernel_checked_unix_socket_is_the_local_operator(unix_self, forwarded, local):
+    """``kirocrew chat`` reaches the gateway over its unix socket, with no ``remote``.
+
+    A peer the kernel confirms runs as this user is the local operator; without that
+    confirmation, or behind a proxy, it stays unknown and its chats share with nobody.
+    """
+    p = identity.derive_principal(
+        internal=False,
+        app="",
+        token_subject="local-app",
+        serve_peer=None,
+        direct_peer=None,
+        remote="",
+        forwarded=forwarded,
+        unix_self=unix_self,
+    )
+    assert (p.provenance is Provenance.LOCAL_OPERATOR) is local
+    assert p.is_unknown is not local
+
+
 def test_a_non_loopback_unverified_peer_is_unknown():
     p = identity.derive_principal(
         internal=False,

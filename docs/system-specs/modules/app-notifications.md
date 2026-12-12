@@ -329,6 +329,8 @@ and the note that a stored Kiro CLI pick now runs on Kiro Agent
 and the note that unpinned Bots now follow the Settings harness instead of Kiro Agent
 (`bots_follow_settings_harness`, `crewmate_harness_notice.py::deliver_moved`, with the
 `harness` param);
+and the note that a failing work-ledger patrol keeps trying, less often
+(`patrol_backing_off`, `slack/gateway_runtime/nudge_wiring.py`, the `backing_off` observer);
 and the note on `system.terminal` that a terminal shell exited non-zero, one id per way
 it ended under one shared title (`terminal_exited_code` with the `code` param,
 `terminal_exited_signal` and `terminal_exited_signal_number` with the `signal` param,

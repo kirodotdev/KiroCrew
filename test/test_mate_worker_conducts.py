@@ -19,7 +19,7 @@ import json
 
 import pytest
 
-from kiro_crew import agent, crewmate_prompts, mate_worker, members
+from kiro_crew import agent, crewmate_prompts, fabric_fields, mate_worker, members
 from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_PI
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
@@ -120,6 +120,11 @@ def _dashboard_allows(out: dict) -> set[str]:
     return allowed
 
 
+def _conductor_grants() -> tuple[str, ...]:
+    """The conductor's dashboard verbs the kit carries under the switch in force."""
+    return fabric_fields.granted(agent._CONDUCTOR_DASHBOARD_GRANTS)
+
+
 def _bare(refs) -> set[str]:
     return {ref.removeprefix("@") for ref in refs}
 
@@ -164,7 +169,7 @@ class TestOnTheWorkerGetsTheKit:
         plain = mate_worker.resolve_worker_spec(dict(BASE), "pixel-id")["allowedTools"]
         # Today's grants first and in order, then the conductor's ledger grants and
         # its conductor-mode dashboard verbs, each once.
-        kit = (*agent._LEDGER_CONDUCTOR_WORK_GRANTS, *agent._CONDUCTOR_DASHBOARD_GRANTS)
+        kit = (*agent._LEDGER_CONDUCTOR_WORK_GRANTS, *_conductor_grants())
         added = [g for g in kit if g not in plain]
         assert spec["allowedTools"] == [*plain, *added]
         assert set(kit) <= set(spec["allowedTools"])
@@ -305,9 +310,7 @@ class TestABotFileThatAlreadyMountsTheDashboardServer:
         out = to_client_custom_agent(
             "kirocrew-mate-worker", spec, "p", member_dispatch=True, session_key=WORKER
         )
-        assert _dashboard_allows(out) == _bare(_FILE_DASHBOARD_GRANTS) | _bare(
-            agent._CONDUCTOR_DASHBOARD_GRANTS
-        )
+        assert _dashboard_allows(out) == _bare(_FILE_DASHBOARD_GRANTS) | _bare(_conductor_grants())
 
     def test_a_grandchild_keeps_todays_spec_whatever_the_switch(self, dashboard_file):
         dashboard_file.worker_conducts = True
@@ -389,7 +392,7 @@ class TestTheBotsLimitsReachTheDashboardVerbs:
             lambda member, fid: ["@kirocrew-dashboard/session_create"],
         )
         out = _project(_spec())
-        assert _dashboard_allows(out) == _bare(agent._CONDUCTOR_DASHBOARD_GRANTS) - {
+        assert _dashboard_allows(out) == _bare(_conductor_grants()) - {
             "kirocrew-dashboard/session_create"
         }
 
@@ -448,23 +451,21 @@ class TestTheKasKitFollowsTheStartsMount:
         spec = await self._projected(
             monkeypatch, tmp_path, member_dispatch=member_dispatch, key=key
         )
-        conductor_verbs = {*agent._CONDUCTOR_DASHBOARD_GRANTS, "@kirocrew-work/work_ledger_record"}
+        conductor_verbs = {*_conductor_grants(), "@kirocrew-work/work_ledger_record"}
         assert ("You may conduct." in spec["prompt"]) is kit
         assert (conductor_verbs <= set(spec["allowedTools"])) is kit
         if not kit:
             assert not conductor_verbs & set(spec["allowedTools"])
 
 
-_CONDUCTOR_VERBS = {*agent._CONDUCTOR_DASHBOARD_GRANTS, "@kirocrew-work/work_ledger_record"}
-
-
 def _has_kit(spec: dict | None) -> bool:
     """Whether *spec* carries the conducting kit, which comes whole or not at all."""
+    verbs = {*_conductor_grants(), "@kirocrew-work/work_ledger_record"}
     spec = spec or {}
     piece = "You may conduct." in (spec.get("prompt") or "")
     allowed = set(spec.get("allowedTools") or [])
-    assert piece is (_CONDUCTOR_VERBS <= allowed)
-    assert piece or not _CONDUCTOR_VERBS & allowed
+    assert piece is (verbs <= allowed)
+    assert piece or not verbs & allowed
     return piece
 
 

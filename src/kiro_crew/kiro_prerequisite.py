@@ -166,6 +166,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.kiro_prerequisite_identity_tracking import (  # noqa: F401
         _AUTH_FINGERPRINT_CACHE_SECS,
         _SEED_BASELINE_TIMEOUT_SECS,
+        TEST_RIG_SPAWN_IDENTITY_ENV,
         _maybe_latch_interim_identity,
         _read_identity_fingerprint,
         current_identity_fingerprint,

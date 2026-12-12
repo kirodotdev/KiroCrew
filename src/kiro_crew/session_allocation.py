@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+from kiro_crew import cpu_lane
 from kiro_crew import keepalive_route as _keepalive_route
 from kiro_crew.agent_sdk.kas_default_model import serve_kiro_cli_default_model
 from kiro_crew.agent_spec_format import iter_agent_spec_files
@@ -180,7 +181,8 @@ class SessionRegistryState:
     """Mutable state exclusively owned by the allocation boundary."""
 
     sessions: dict[str, Any] = field(default_factory=dict)
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    #: A person's claim takes it, so a holder's calls are never held back (``cpu_lane``).
+    lock: asyncio.Lock = field(default_factory=cpu_lane.ClaimPathLock)
     closing: bool = False
     update_pause_owned: bool = False
     update_restart_fenced: bool = False
@@ -1036,6 +1038,12 @@ class SessionAllocationService:
             if host_chosen
             else {}
         )
+        if host_chosen:
+            # A step on its chat's own process joins that chat's user servers, as
+            # the engine's dedupe does on main (``kas_mcp_session_scope``).
+            from kiro_crew.agent_sdk.kas_mcp_sessions import share_parent_scope
+
+            share_parent_scope(key, parent_session_key)
         try:
             handle = await runtime.create_session(
                 cwd=cwd or None,
@@ -1321,7 +1329,7 @@ class SessionAllocationService:
     def conversation_provider(self, key: str) -> str:
         return self._owner._session_map.get_provider(self._owner._fold_key(key))
 
-    def release(self, key: str, *, cleanup: bool = False, wake_queue: bool = False) -> None:
+    def release(self, key: str, *, cleanup: bool = False, wake_queue: bool = False) -> bool:
         """Release the current registry occupant's semaphore.
 
         This intentionally preserves the existing key-only lease identity: it
@@ -1333,6 +1341,9 @@ class SessionAllocationService:
         of its own turn, so a message queued while such a holder ran would wait for
         the person's next message. With it set, the drains of the channels whose
         entries are queued on the key are woken once the lease is free.
+
+        Returns whether a held permit was released: the caller's agent-budget claim
+        ends with it (``session_parts.claims.release``), and not otherwise.
         """
         key = self._owner._fold_key(key)
         # Read first, as reading clears it: the work this release schedules runs turns.
@@ -1345,7 +1356,8 @@ class SessionAllocationService:
                 "release(%s): permit already died with a reset session; not unlocking the successor",
                 key,
             )
-            return
+            return False
+        released = False
         session = self._sessions.get(key)
         if session:
             if (
@@ -1376,6 +1388,7 @@ class SessionAllocationService:
                     key,
                 )
             else:
+                released = True
                 # The holding this release ends is over, so its record goes in the
                 # same step. A waiter the permit was just handed to names itself
                 # when it next runs; until then the record names nobody, rather
@@ -1430,6 +1443,7 @@ class SessionAllocationService:
                         )
                     self._owner._background_tasks.add(task)
                     task.add_done_callback(self._owner._background_tasks.discard)
+        return released
 
     async def _safe_cleanup(self, provider: LLMProvider, session_id: str) -> None:
         try:

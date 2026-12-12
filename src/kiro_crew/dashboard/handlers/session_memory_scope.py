@@ -220,10 +220,11 @@ def _measures_as_test_runner(cmdline: bytes) -> bool:
 
 def _session_child_map() -> dict[int, list[int]] | None:
     """The RSS ceiling's measuring map: a run the worker's shell left behind
-    (reparented to init, still in the runtime's session) is still its tree."""
-    from kiro_crew import platform_compat
+    (reparented to init, still in the runtime's session) is still its tree. Shared
+    with every other measuring caller (``proc_walk_shared``)."""
+    from kiro_crew.proc_walk_shared import measured_child_map
 
-    return platform_compat.proc_child_map(session_members=True)
+    return measured_child_map(session_members=True)
 
 
 def _largest_test_tree_mb(

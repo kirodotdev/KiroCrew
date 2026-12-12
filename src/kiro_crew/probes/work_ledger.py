@@ -496,7 +496,7 @@ class WorkLedgerProbe(irq.Probe):
                 ):
                     continue
             elif previous is not None and ledger_wake.repeats_status(
-                previous.kind, previous.status, event.status
+                previous.kind, previous.status, event.status, event.text, previous.text
             ):
                 # Same status as the report just before: the conductor already woke
                 # on that one (``ledger_wake.repeats_status``).

@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from acp_runtime_helpers import one_session_start_gate_for_every_runtime
 from test_start_priority import bounded, settle_tasks, until
 from test_update_provider import _UNALLOCATABLE_PID
 
@@ -43,6 +44,9 @@ def _fresh_gates(monkeypatch):
     # ``_bg`` start stalls every person's start on the gateway.
     monkeypatch.setattr(live_mod, "snapshot", lambda: None)
     monkeypatch.setattr(runtime_mod, "_resolve_session_start_concurrency", lambda: 1)
+    monkeypatch.setattr(
+        runtime_mod, "runtime_session_start_gate", one_session_start_gate_for_every_runtime
+    )
     yield
     runtime_mod._session_start_gates.clear()
     runtime_start._bg_runtime_session_start_gates.clear()

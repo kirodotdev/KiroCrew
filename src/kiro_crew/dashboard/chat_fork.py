@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from aiohttp import web
 
@@ -17,6 +17,7 @@ from kiro_crew.dashboard.chat_folders import _unhide_folder
 from kiro_crew.dashboard.chat_fork_conductor import conductor_root_fork_template
 from kiro_crew.dashboard.chat_fork_memory_mode import fork_child_memory_mode
 from kiro_crew.dashboard.chat_fork_pins import carry_pins
+from kiro_crew.dashboard.chat_fork_withdraw import _withdraw_fork_child
 from kiro_crew.dashboard.chat_persistence import (
     DeleteWitness,
     _coerce_requested_mode,
@@ -34,6 +35,7 @@ from kiro_crew.dashboard.chat_utils import (
     drained_to_thread,
     effective_session_key,
     history_corpus_unreadable,
+    run_to_completion,
     slot_history_key,
 )
 from kiro_crew.dashboard.handlers._shared import cron_slot_creator, is_cron_creator
@@ -57,6 +59,7 @@ from kiro_crew.dashboard.state import (
     VALID_MEMORY_MODES,
     DashboardState,
     _safe_folder_tree,
+    live_slot_cap,
     request_slot_origin,
 )
 from kiro_crew.dashboard.token_auth_callers import folder_principal
@@ -181,36 +184,13 @@ def _bind_fork_execution(
         execution = execution.promoted_to_persistent()
     elif memory_mode:
         execution = execution.with_mode(memory_mode)
+    # A grant of MCP servers ends with its item, so a fork keeps the selection only; with
+    # the Runtime Fabric off the fields are carried as found (``worker_mcp_selection``).
+    from kiro_crew.worker_mcp_selection import selection_of
+
+    if selection_of(execution) is not None:
+        execution = replace(execution, mcp_granted=())
     bind_session_execution(child_key, execution, vouch=source_vouch_agrees(source[0], execution))
-
-
-def _forget_fork_child_binding(child_key: str) -> None:
-    """Withdraw what the memory bind published for a fork child that failed.
-
-    The bind writes the live execution carrier and, for a persistent child, the
-    identity fields of a transcript record that holds no message yet. The child
-    key is freshly minted, so a record with no message row is the bind's own and
-    goes with the child. A record that holds messages is left alone. File IO, so
-    callers run it off the loop.
-
-    Best-effort: the caller is already answering a failure, and its structured
-    response and audit record must still go out if this cleanup raises too.
-    """
-    from kiro_crew.execution_context import clear_session_execution
-    from kiro_crew.history import ConversationLog
-
-    clear_session_execution(child_key)
-    try:
-        # The same log the bind wrote through (``bind_session_execution``).
-        log = ConversationLog()
-        if log.has_log(child_key) and not log.has_messages(child_key):
-            log.delete_session(child_key)
-    except Exception:
-        logger.warning(
-            "chat_fork: removing the failed fork child's record for %s raised",
-            child_key,
-            exc_info=True,
-        )
 
 
 def _own_stored_pictures(
@@ -238,40 +218,6 @@ def _own_stored_pictures(
             )
             for t in texts
         ]
-
-
-async def _withdraw_fork_child(
-    state: DashboardState, new_slot: "_ChatSlot", *, announced: bool
-) -> None:
-    """Undo a fork child whose fork is answered with a failure.
-
-    One rollback for every failure path (bind, shape, stamp, the destination
-    save, a source deleted during that save), so none of them can leave a
-    memory identity under a key that the live slot table does not list. The slot
-    and its restricted key leave synchronously, before any await, so nothing on
-    the loop sees the child half withdrawn. ``announced`` is true once the mint
-    block has exited and its flush listed the child; the withdrawal is then
-    pushed too, or other sidebars keep the row until the next frame. Never
-    raises, so the caller's response and audit always run.
-    """
-    from kiro_crew.members import note_session_backend_pick
-
-    child_key = effective_session_key(new_slot)
-    state._slots.pop(new_slot.key, None)
-    state._restricted_keys.discard(child_key)
-    # The harness pick the shape published for the child goes with it.
-    note_session_backend_pick(new_slot.key, "")
-    if announced:
-        state.push_slots_update()
-    try:
-        await drained_to_thread(_forget_fork_child_binding, child_key)
-    except Exception:
-        # ``clear_session_execution`` raised, or the worker hand-off failed.
-        logger.warning(
-            "chat_fork: withdrawing the failed fork child %s raised",
-            new_slot.key,
-            exc_info=True,
-        )
 
 
 #: SEL operation name the human fork route records under. The session-control
@@ -497,7 +443,11 @@ async def api_chat_slot_fork(
     # under construction too (``live_slot_count``): the import path retracts a
     # slot from ``_slots`` while it is built, and those are allocated memory this
     # cap would otherwise ignore.
-    if state.live_slot_count() >= MAX_LIVE_SLOTS:
+    from kiro_crew.worker_mcp_selection import arriving_as_child_of
+
+    with arriving_as_child_of(name, slot.backend):  # the parent's pick, else a Bot's pin
+        over = state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS)
+    if over:
         sel().log_api_access(
             caller=request_app or "dashboard",
             operation=_operation,
@@ -843,6 +793,7 @@ async def fork_slot(
     audit_operation: str = FORK_AUDIT_OPERATION,
     stamp: "Callable[[_ChatSlot], None] | None" = None,
     recheck: "Callable[[_ChatSlot | None], None] | None" = None,
+    before_birth: "Callable[[_ChatSlot], Awaitable[object]] | None" = None,
     reveal_folder: bool = True,
     to_template: str = "",
     memory_mode: object = None,
@@ -886,6 +837,11 @@ async def fork_slot(
     eligibility, the source's addressability, the folder's existence -- true at
     the act rather than at the moment they were first read, across the
     suspensions this function takes for the transcript read and the memory bind.
+
+    ``before_birth``, when given, is awaited on the child right before its birth save,
+    in one unit with it: a cancel waits for both. ``session_control.fork_session``
+    commits the creating edge there, so no fork transcript names a creator the crew
+    log cannot confirm after a crash.
 
     ``to_template``, when given, replaces the parent's agent (``chat_fork_conductor``).
 
@@ -1575,12 +1531,18 @@ async def fork_slot(
             for row, before, after in zip(pictured, texts, owned):
                 if row.get("content") == before:  # only a row the copy started from
                     row["content"] = after
+
         # Every row is a copy of a parent row, so the parent's stored display
         # verdicts already judge them. Without this the birth save rescans the
         # whole copied window whenever the process cache has gone cold (a
         # restart, or other sessions' renders): 1,624 scans and 2.7 s of a
         # 2.9 s fork for a 25 MB parent.
-        await save_slot_off_loop(state, new_slot, verdict_source=slot_history_key(slot))
+        async def _birth() -> None:
+            if before_birth is not None:
+                await before_birth(new_slot)
+            await save_slot_off_loop(state, new_slot, verdict_source=slot_history_key(slot))
+
+        await run_to_completion(_birth())
         new_slot._resumed_count = len(new_slot.messages)
         await asyncio.to_thread(
             carry_pins, state.conversation_log, slot_history_key(slot), slot_history_key(new_slot)

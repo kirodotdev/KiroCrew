@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.validation_parts.input_bounds import MAX_MEDIUM_STRING
 
 
@@ -57,6 +58,14 @@ def schemas() -> list[dict[str, Any]]:
                 "with workflow_status / workflow_result; restart parts with "
                 "workflow_rerun_subtree. Check workflow_library_list for a saved "
                 "workflow before authoring a new one."
+                # The runtime fabric's per-step ``mcp_servers``; off, as main's.
+                + (
+                    " In a script, pass mcp_servers=[...] to each ctx.agent() call that "
+                    "needs an MCP server: on the default agent a step carries no MCP "
+                    "server it was not named."
+                    if runtime_fabric_on()
+                    else ""
+                )
             ),
             "inputSchema": {
                 "type": "object",

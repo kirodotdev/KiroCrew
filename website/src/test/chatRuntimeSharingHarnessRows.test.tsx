@@ -11,7 +11,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { api } from '../api/client'
 import { __resetPreviewFlagServerSyncForTests } from '../hooks/usePreviewFlagServerSync'
 import { FeaturePreviewsSection } from '../pages/settings/FeaturePreviewsSection'
-import { PREVIEW_CHAT_RUNTIME_SHARING, setPreviewFlag } from '../utils/previewFlags'
+import { PREVIEW_RUNTIME_FABRIC, setPreviewFlag } from '../utils/previewFlags'
 
 function renderSection() {
   return render(
@@ -55,20 +55,20 @@ describe('ACP runtime sharing per-harness switches', () => {
   it('are hidden while the preview is off', async () => {
     mockConfig()
     renderSection()
-    await waitFor(() => expect(screen.getByRole('switch', { name: /ACP runtime sharing/i })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('switch', { name: /Runtime Fabric/i })).toBeTruthy())
     expect(screen.queryByTestId('chat-sharing-harnesses')).toBeNull()
   })
 
   it('show KAS on when nothing is stored, once the preview is on', async () => {
     mockConfig()
-    act(() => { setPreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING, true) })
+    act(() => { setPreviewFlag(PREVIEW_RUNTIME_FABRIC, true) })
     renderSection()
     await waitFor(() => expect(kasSwitch().getAttribute('aria-checked')).toBe('true'))
   })
 
   it('show the stored value', async () => {
     mockConfig({ kas: false })
-    act(() => { setPreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING, true) })
+    act(() => { setPreviewFlag(PREVIEW_RUNTIME_FABRIC, true) })
     renderSection()
     await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalled())
     await act(async () => {})
@@ -78,7 +78,7 @@ describe('ACP runtime sharing per-harness switches', () => {
   it('write the harness key on toggle', async () => {
     mockConfig({ kas: true })
     const patch = vi.spyOn(api, 'patchConfig').mockResolvedValue({} as never)
-    act(() => { setPreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING, true) })
+    act(() => { setPreviewFlag(PREVIEW_RUNTIME_FABRIC, true) })
     renderSection()
     await waitFor(() => expect(kasSwitch().getAttribute('aria-checked')).toBe('true'))
     await act(async () => { kasSwitch().click() })
@@ -87,7 +87,7 @@ describe('ACP runtime sharing per-harness switches', () => {
 
   it('show a load error and an unchecked switch when the config read fails', async () => {
     vi.spyOn(api, 'kirocrewConfig').mockRejectedValue(new Error('boom'))
-    act(() => { setPreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING, true) })
+    act(() => { setPreviewFlag(PREVIEW_RUNTIME_FABRIC, true) })
     renderSection()
     await waitFor(() => expect(screen.getByTestId('chat-sharing-harness-load-error')).toBeTruthy())
     expect(screen.getByTestId('chat-sharing-harness-load-error').textContent).toMatch(/Couldn't load these switches/)
@@ -97,7 +97,7 @@ describe('ACP runtime sharing per-harness switches', () => {
   it('show codex off when nothing is stored, and write its own key', async () => {
     mockConfig()
     const patch = vi.spyOn(api, 'patchConfig').mockResolvedValue({} as never)
-    act(() => { setPreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING, true) })
+    act(() => { setPreviewFlag(PREVIEW_RUNTIME_FABRIC, true) })
     renderSection()
     await waitFor(() => expect(codexSwitch().getAttribute('aria-checked')).toBe('false'))
     // Enabled once the config read answers.
@@ -109,7 +109,7 @@ describe('ACP runtime sharing per-harness switches', () => {
   it('show claude off when nothing is stored, and write its own key', async () => {
     mockConfig()
     const patch = vi.spyOn(api, 'patchConfig').mockResolvedValue({} as never)
-    act(() => { setPreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING, true) })
+    act(() => { setPreviewFlag(PREVIEW_RUNTIME_FABRIC, true) })
     renderSection()
     await waitFor(() => expect(claudeSwitch().getAttribute('aria-checked')).toBe('false'))
     // Enabled once the config read answers.
@@ -121,7 +121,7 @@ describe('ACP runtime sharing per-harness switches', () => {
   it('show goose off when nothing is stored, and write its own key', async () => {
     mockConfig()
     const patch = vi.spyOn(api, 'patchConfig').mockResolvedValue({} as never)
-    act(() => { setPreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING, true) })
+    act(() => { setPreviewFlag(PREVIEW_RUNTIME_FABRIC, true) })
     renderSection()
     await waitFor(() => expect(gooseSwitch().getAttribute('aria-checked')).toBe('false'))
     // Enabled once the config read answers.
@@ -133,7 +133,7 @@ describe('ACP runtime sharing per-harness switches', () => {
   it('show deepseek off when nothing is stored, and write its own key', async () => {
     mockConfig()
     const patch = vi.spyOn(api, 'patchConfig').mockResolvedValue({} as never)
-    act(() => { setPreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING, true) })
+    act(() => { setPreviewFlag(PREVIEW_RUNTIME_FABRIC, true) })
     renderSection()
     await waitFor(() => expect(deepseekSwitch().getAttribute('aria-checked')).toBe('false'))
     // Enabled once the config read answers.

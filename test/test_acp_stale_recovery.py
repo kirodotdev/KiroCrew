@@ -1407,7 +1407,7 @@ async def test_a_real_submission_is_recorded_and_gates_the_next_tick():
         return await _real_wait_for(awaitable, timeout=0.01)
 
     with (
-        patch("kiro_crew.acp.session_handle.subprocess_executor", return_value=pool),
+        patch("kiro_crew.acp.session_handle_watchdog.liveness_executor", return_value=pool),
         patch("kiro_crew.acp.session_handle.asyncio.wait_for", _fast_timeout),
     ):
         assert await handle._consult_oracle_offloaded(model_wait=False) == (
@@ -1439,7 +1439,7 @@ async def test_failed_submission_reports_unknown_without_latching_the_gate():
     handle._oracle = MagicMock()
 
     with patch(
-        "kiro_crew.acp.session_handle.subprocess_executor",
+        "kiro_crew.acp.session_handle_watchdog.liveness_executor",
         side_effect=RuntimeError("cannot schedule new futures after shutdown"),
     ):
         assert await handle._consult_oracle_offloaded(model_wait=False) == (
@@ -1470,7 +1470,7 @@ async def test_pending_walk_exception_is_consumed_without_any_boundary():
         return await _real_wait_for(awaitable, timeout=0.01)
 
     with (
-        patch("kiro_crew.acp.session_handle.subprocess_executor", return_value=pool),
+        patch("kiro_crew.acp.session_handle_watchdog.liveness_executor", return_value=pool),
         patch("kiro_crew.acp.session_handle.asyncio.wait_for", _fast_timeout),
     ):
         await handle._consult_oracle_offloaded(model_wait=False)
@@ -1499,7 +1499,7 @@ async def test_cancelled_consult_still_consumes_a_later_failure():
     handle._oracle = MagicMock()
     pool, thread_future = _stub_pool()
 
-    with patch("kiro_crew.acp.session_handle.subprocess_executor", return_value=pool):
+    with patch("kiro_crew.acp.session_handle_watchdog.liveness_executor", return_value=pool):
         task = asyncio.ensure_future(handle._consult_oracle_offloaded(model_wait=False))
         while handle._consult_future is None:
             await asyncio.sleep(0)
@@ -1612,7 +1612,7 @@ async def test_the_submitted_walk_is_bound_to_the_oracle_it_sampled():
         return await _real_wait_for(awaitable, timeout=0.01)
 
     with (
-        patch("kiro_crew.acp.session_handle.subprocess_executor", return_value=pool),
+        patch("kiro_crew.acp.session_handle_watchdog.liveness_executor", return_value=pool),
         patch("kiro_crew.acp.session_handle.asyncio.wait_for", _fast_timeout),
     ):
         await handle._consult_oracle_offloaded(model_wait=False)

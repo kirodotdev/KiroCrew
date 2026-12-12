@@ -29,7 +29,7 @@ from kiro_crew.validation_parts.input_bounds import (
     CHANNEL_ID_RE,
     CHANNEL_MAX_LEN,
     CRON_SESSION_RE,
-    MAX_BROADCAST_TARGETS,
+    FABRIC_MAX_BROADCAST_TARGETS,
     MAX_LONG_STRING,
     MAX_MEDIUM_STRING,
     MAX_TRIGGER_SKILL_KEY_LEN,
@@ -470,6 +470,10 @@ SESSION_CREATE_SCHEMA = ToolSchema(
         # A worker's trigger list (``worker_trigger_skills``). Bounded here; the
         # route checks each key against the worker's scope.
         _TRIGGER_SKILLS_FIELD,
+        # The worker's MCP servers; each name is checked against its spec at create.
+        FieldSpec(
+            "mcp_servers", list, required=False, item_type=str, item_max_len=128, max_items=64
+        ),
         # The new session's context scope (``session_context_scope``). No
         # ``default``: an absent switch keeps its group, and only ``False`` is sent.
         FieldSpec("include_memory", bool, required=False),
@@ -679,7 +683,16 @@ WORK_DISPATCH_SCHEMA = ToolSchema(
         ),
         FieldSpec("reasoning_effort", str, required=False, max_len=32),
         FieldSpec("backend", str, required=False, max_len=MAX_SHORT_STRING),
+        # Batch form: the title, acceptance and seed above are templates whose
+        # ``{{name}}`` placeholders each item fills; the gateway starts the sessions
+        # (``dashboard/work_dispatch_batch.py``, which bounds each value).
+        FieldSpec("items", list, required=False, item_type=dict, max_items=1000),
+        FieldSpec("retry_unbound", bool, required=False),
         _TRIGGER_SKILLS_FIELD,
+        # The worker's MCP servers; each name is checked against its spec at create.
+        FieldSpec(
+            "mcp_servers", list, required=False, item_type=str, item_max_len=128, max_items=64
+        ),
         # A worker guidance file's name (``kiro_crew.worker_guidance``). Accepted here
         # whatever the ``conductor_worker_guidance`` preview says, so the tool answers
         # a call carrying it with the typed ``guidance_preview_off`` rather than this
@@ -706,16 +719,18 @@ SESSION_BROADCAST_SCHEMA = ToolSchema(
         ),
         # Names the audience. An absent, null or empty list selects nobody: the
         # backend (``broadcast_to_targets``) is the one place that refuses a call
-        # with no audience, so the rule cannot drift between two copies. Bounded to
-        # the same number the API enforces, so an oversized list is refused at the
-        # schema with the field named rather than after a round trip.
+        # with no audience, so the rule cannot drift between two copies. Bounded by
+        # the runtime fabric's number, the widest the API ever enforces, so a list
+        # past it is refused at the schema with the field named rather than after a
+        # round trip; the verb refuses past the bound in force
+        # (``input_bounds.max_broadcast_targets``).
         FieldSpec(
             "targets",
             list,
             required=False,
             item_type=str,
             item_max_len=MAX_SHORT_STRING,
-            max_items=MAX_BROADCAST_TARGETS,
+            max_items=FABRIC_MAX_BROADCAST_TARGETS,
         ),
         # The explicit opt-in to every session this caller created. A boolean is a
         # scalar, so it survives clients that drop empty containers.
@@ -739,6 +754,19 @@ WORKER_CAPABILITIES_SCHEMA = ToolSchema(
         FieldSpec("agent", str, max_len=128),
         FieldSpec("backend", str, max_len=64),
         FieldSpec("query", str, max_len=100),
+    ],
+)
+
+#: ``work_grant_mcp``: the same bounds as its route (``handlers/work_grant_mcp.py``),
+#: which also refuses an empty ``servers``.
+WORK_GRANT_MCP_SCHEMA = ToolSchema(
+    tool_name="work_grant_mcp",
+    fields=[
+        FieldSpec(
+            "item_id", str, required=True, max_len=16, pattern=re.compile(r"^it_[0-9a-f]{8}$")
+        ),
+        FieldSpec("servers", list, required=True, item_type=str, item_max_len=128, max_items=16),
+        FieldSpec("reason", str, max_len=200),
     ],
 )
 

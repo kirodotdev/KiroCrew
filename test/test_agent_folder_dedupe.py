@@ -637,6 +637,20 @@ def test_a_spent_create_budget_refuses_the_dry_run(tmp_path, _session_control_on
     assert exc.value.code == "create_rate_limited"
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_spent_create_budget_does_not_refuse_the_dry_run(tmp_path, _session_control_on) -> None:
+    """A create past the window waits for room instead of being refused, so the
+    preview of one is not refused either, and the preview spends no budget."""
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    for _ in range(create_rate_limit.MAX_SESSION_CREATES_PER_WINDOW):
+        assert create_rate_limit.allow_create(create_rate_limit.SESSION_CREATE, caller.key)
+    before = create_rate_limit.has_create_budget(create_rate_limit.SESSION_CREATE, caller.key)
+    asyncio.run(sc.create_session(state, caller_session_key=slot_history_key(caller), dry_run=True))
+    after = create_rate_limit.has_create_budget(create_rate_limit.SESSION_CREATE, caller.key)
+    assert before is after is False
+
+
 @pytest.mark.asyncio
 async def test_a_refused_duplicate_is_audited() -> None:
     """The 409 leaves a denied SEL line, like the ownership refusal beside it."""

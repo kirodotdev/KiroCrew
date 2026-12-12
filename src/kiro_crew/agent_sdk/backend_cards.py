@@ -379,6 +379,11 @@ OPERATOR_LINES: Tuple[_LineSpec, ...] = (
 #: DEFECT rather than an absent feature, and a card that listed defect classes in
 #: front of someone choosing a harness would be worse than one line shorter.
 OFF_CARD_SETS: Mapping[str, str] = {
+    "ACP_BACKENDS_HTTP_CREW_MCP": (
+        "how Kiro Crew's own MCP servers reach the harness: over loopback HTTP, or "
+        "through a stub process per server. Both serve the same tools, so a card line "
+        "would name a transport the person never picks a harness by"
+    ),
     "ACP_BACKENDS_CREW_OAUTH_BRIDGE": (
         "which harness reaches a Crew-held Connection through the gateway bridge. It is "
         "behind the crew_oauth preview, and the Connections page states which sign-in "
@@ -770,6 +775,12 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "a harness added without the end-of-turn marker holds its slot until the "
         "stale-turn gate or the prompt timeout, so either wrong membership is a defect"
     ),
+    "ACP_BACKENDS_REQUEST_STARTED_TURNS": (
+        "whether a permission request that arrives while no turn reads opens a turn "
+        "with the chat's approval policy, or is refused between turns. A member "
+        "missing from it refuses a workflow step's request after the parent's turn "
+        "ends, which is a defect, not a feature a reader picks a harness by"
+    ),
     "ACP_BACKENDS_SEED_LOCAL_SETTINGS": (
         "whether a settings file is re-seeded on a model switch. Invisible when "
         "right, a stale model when wrong"
@@ -829,6 +840,11 @@ OFF_CARD_SETS: Mapping[str, str] = {
     "ACP_BACKENDS_STRUCTURED_REFUSAL": (
         "whether a refusal card gains a category line. Visible, and nothing a "
         "reader can act on or would pick a harness for"
+    ),
+    "ACP_BACKENDS_LEARNED_THROTTLE_CAP": (
+        "whose throttle teaches the agent budget's learned cap. Every harness's turns "
+        "meet the same budget, and a throttle elsewhere holds new agent turns instead; a "
+        "wrong membership is a defect"
     ),
     "ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR": (
         "how a harness that writes a turn's provider failure as message text is "

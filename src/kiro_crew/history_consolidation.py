@@ -223,6 +223,7 @@ class HistoryConsolidator:
         archive_after_days: int = 90,
         generate_scripts: bool = True,
         judge_model: str = "",
+        consolidate_dispatched_workers: bool = False,
     ) -> None:
         self._log = log
         self._memory = memory
@@ -242,6 +243,14 @@ class HistoryConsolidator:
         self._archive_after_days = archive_after_days
         self._generate_scripts = generate_scripts
         self._judge_model = judge_model
+        # A dispatched worker no person has opened is not consolidated unless this
+        # is on (quiet_worker); _person_opened holds the keys a person has opened.
+        self._consolidate_workers = consolidate_dispatched_workers
+        self._person_opened: set[str] = set()
+        # ``(session key) -> bool``, called off the loop: whether the key is a worker
+        # bound to a work item. The dashboard installs it (``quiet_workers``); without
+        # one no session is a worker.
+        self.worker_check: Callable[[str], bool] | None = None
         # Captured on the first _consolidate (the gateway loop) so the sync,
         # thread-offloaded _process_auto_skills can bridge the async dedupe
         # judge back onto the loop. Throttle guards the autonomous lifecycle.
@@ -323,6 +332,7 @@ class HistoryConsolidator:
             "skills",
             "memory.history_idle_hours",
             "memory.migrated",
+            "memory.consolidate_dispatched_workers",
             name="HistoryConsolidator",
         )
 
@@ -338,6 +348,12 @@ class HistoryConsolidator:
         memory = getattr(cfg, "memory")
         self._history_idle_secs = float(getattr(memory, "history_idle_hours")) * 3600
         self._migrated = bool(getattr(memory, "migrated"))
+        workers = bool(getattr(memory, "consolidate_dispatched_workers"))
+        if workers and not self._consolidate_workers:
+            # A worker's clean stamp may be the quiet answer, not a real count.
+            # shortcut: drops every stamp (one recount each), not only the quiet ones.
+            self._idle_clean.clear()
+        self._consolidate_workers = workers
         self._auto_skills_enabled = bool(getattr(skills, "auto_create_from_sessions"))
         self._auto_refine_enabled = bool(getattr(skills, "auto_refine_on_deviation"))
         self._auto_min_tool_calls = int(getattr(skills, "auto_min_tool_calls"))
@@ -724,6 +740,35 @@ class HistoryConsolidator:
             return None
         return identity, self._log._cache_gen(key)
 
+    def note_person_opened(self, key: str) -> None:
+        """A person opened session *key*: consolidate it like any other from now on.
+
+        A clean stamp recorded while it was quiet counted it as having nothing to
+        do, so it goes; and the idle sweep tracks the key, which the restart seed
+        skipped while it was quiet. A live activity time wins.
+        """
+        self._person_opened.add(key)
+        self._idle_clean.pop(key, None)
+        self._last_activity.setdefault(key, _time.time())
+
+    def quiet_worker(self, key: str) -> bool:
+        """Worker thread: True for a dispatched worker that is not consolidated.
+
+        A session :attr:`worker_check` says is bound to a work item that no person
+        has opened, while ``memory.consolidate_dispatched_workers`` is off. Its
+        item's report is the record. Every automatic entry point counts through
+        here (the per-turn and idle counts, the restart seed, the session end), so
+        such a key costs a binding read per check and no model call.
+        """
+        check = self.worker_check
+        if check is None or self._consolidate_workers or key in self._person_opened:
+            return False
+        try:
+            return bool(check(key))
+        except Exception:
+            _HISTORY_LOGGER.debug("worker check failed for %s", key, exc_info=True)
+            return False
+
     def _forget_key(self, key: str) -> None:
         """Stop tracking *key* in the idle sweep, dropping every record held for it."""
         self._last_activity.pop(key, None)
@@ -769,7 +814,9 @@ class HistoryConsolidator:
                 if mtime < _time.time() - _SEED_MAX_AGE_SECS:
                     continue
                 mode = self._log.get_metadata(key).get("memory_mode") or "persistent"
-                if mode == "persistent" and self._log.unconsolidated_count(key) > 0:
+                if mode != "persistent" or self.quiet_worker(key):
+                    continue
+                if self._log.unconsolidated_count(key) > 0:
                     found[key] = mtime
             except Exception:
                 _HISTORY_LOGGER.debug("idle seed skipped %s", path.name, exc_info=True)
@@ -1040,6 +1087,8 @@ class HistoryConsolidator:
         # rather than pairing its offset with another generation's rows.
         if self._log.rotation_generation(key) != generation:
             return None
+        if self.quiet_worker(key):
+            return total, 0, generation
         return total, max(0, total - floor), generation
 
     async def _idle_pass(
@@ -1230,8 +1279,8 @@ class HistoryConsolidator:
         is a tail, by a scan that does not hold a long transcript in memory.
         """
         total, unconsolidated = self._log.consolidation_counts(key)
-        if unconsolidated < 1:
-            return total, unconsolidated, False
+        if unconsolidated < 1 or self.quiet_worker(key):
+            return total, 0, False
         sensitive = self._log.read_newest_first(key, _session_touched_sensitive)
         return total, unconsolidated, sensitive
 

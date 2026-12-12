@@ -62,14 +62,26 @@ person, it records what the item needs, why, each option with what it leads to,
 and its pick with `work_ask_record`, a deferred tool it loads first; the
 person's welcome shows that record, and `decide` or `close` clears it. A patrol
 cycle reads it with `compact=true`
-(status columns and derived flags only); `item_id`, `state`, `since` and
+(status columns and derived flags only), or, with the Runtime Fabric feature preview
+on, with `summary=true` past about 30
+items or once a compact read comes back truncated; `item_id`, `state`, `since` and
 `events` narrow a full read. A compact or `item_id` read carries only the goal's
 first line, at most 200 characters and ending in `…` when cut; a read without
 either carries the whole goal, and `goal_id` / `goal_version` say whether it
 changed. A reply over the tool-result limit comes back as
 valid JSON marked `truncated`: event tails go first, then oversized acceptances
 are elided, then rows are dropped (closed first, then open oldest-created), and
-the newest open item is always kept. A worker writes its half with
+the newest open item is always kept. With the Runtime Fabric feature preview on, a
+large board is read with `summary=true` instead, whose size does not grow with the board: counts by
+state, open status and flag; a `reconcile` block (closed, open and working,
+open and queued to start, open and listed, open with no worker, open and
+silent, and `balanced`, false when an item was created but is no longer on the
+board); and one page of only the open items whose next move is the
+conductor's, each naming its `needs` (question, blocked, a person's steer newer
+than the last decision, an undelivered report, orphaned, no worker, a worker
+that never reported and has no turn running, stale, done, pending overdue, a
+bar that is not concrete). `limit` (default 50, at most 200) sizes a page and
+`after=<next_after>` reads the next. A worker writes its half with
 `work_report` and reads its own item with `work_brief`. A conductor whose ledger
 files read as damaged or missing rewrites them from the crew log with
 `work_ledger_rebuild`: every accepted write was recorded there, so the files are a
@@ -112,7 +124,9 @@ hand after looking at it. A worker's claimed `pr` is never read as the bar,
 because a worker that could fill in its own bar could point it at somebody
 else's already-green pull request.
 
-Limits: 32 open items per conductor (an item in a terminal state -- accepted,
+Limits: 32 open items per conductor; with the Runtime Fabric feature preview on,
+no cap on open items per conductor by default (256 with
+`KIROCREW_MEMORY_GUARDS=1`, 32 where chats do not share processes) (an item in a terminal state -- accepted,
 rejected, abandoned -- does not count toward the open cap). There is no limit on
 how many items a board creates over its life. Every item stays on the board, listed
 and readable. In a conductor mode chat's Milestones list you can hide a milestone
@@ -176,6 +190,23 @@ A bound item with no seed is visible, and gets seeded on the next cycle.
 
 The seed is the worker's whole contract. A worker session inherits no context
 from the conductor beyond it.
+
+With the Runtime Fabric feature preview on, many items go in one `@kirocrew-dashboard/work_dispatch` call with `items`: the title, acceptance
+and seed are templates whose `{{name}}` placeholders each item's values fill;
+`agent`, `model`, `reasoning_effort` and `skills` reach every item's session as a
+one-item dispatch hands them on. The gateway (`POST /api/work-ledger/dispatch`) creates every item and answers at
+once, then opens, binds and seeds the sessions in the same order, one at a time.
+A start that fails is written on its item: a failed open or bind as a decision
+naming the step and the error (the item stays open with no worker), a failed
+seed as a `blocked` report on the bound item. `retry_unbound=true` starts again
+every open item of an earlier batch that has no worker and no start queued.
+The tool gate refuses a call whose arguments name 256 paths or more (every
+`path`, `file_path`, `filePath` or `targetFile` value at any depth, the
+acceptance template's included), so the `items` description states that bound
+and a larger batch goes in several calls.
+A gateway that stops starts no more of a batch, and after the restart it starts
+those items again by itself, by the same rule, while your session is open; close
+an item you do not want started.
 
 ## `work_brief` — what a worker reads
 
@@ -350,8 +381,26 @@ its budget also carries `pending_overdue`, the conductor's last `decision` and i
 stored `acceptance`, and a bar that is not concrete yet comes back with its stored
 `acceptance` too. A reply too large for the tool-result limit leaves those fields
 out, stored bars first, and says so (`truncated`); if it is still too large it
-names the last items under `omitted` for a call of their own. A `pass` is
+names the last items under `omitted` for a call of their own, and past that drops
+the last skip reasons, counted under `skipped_omitted`. A `pass` is
 then recorded and closed by one write, a `close` that carries the `verdict`.
+With the Runtime Fabric feature preview on, with `settle=true` the tool makes those writes itself, from the evaluator's
+answers only: it records each verdict (a `fail` counts one more in `fails`),
+closes each `pass` `accepted`, leaves a `fail` it already recorded alone until
+the worker reports `done` again (a `done` report after that verdict in the item's
+event list, by position, not by time stamp), and answers with counts and only the items that
+did not close (too large, it drops rows from the end of `skipped`, `not_settled`,
+`worker_open` and `write_failed`, in that order: cut `not_settled` ids are named under
+`omitted`, other cut rows are counted under `<list>_omitted`); `close_workers=true` also closes each accepted item's worker
+chat, and names under `worker_open` a chat it could not close (the item is still
+closed; `session_close` can close the chat). A ledger-fed call evaluates its items a few at a time without holding the
+server's other calls (a worker's `work_report` included), reads the items
+without their event tails, evaluates an item already recorded `pending`, `fail`,
+`refused` or `error` (a check that timed out) after the ones not judged yet, and
+stops after 2 minutes, well inside the time a
+caller waits for a tool call: it counts what it did not reach under `left` and
+names the first 50 under `not_evaluated`, so the conductor calls again until
+`left` is 0.
 The tool runs the
 goal-conductor skill's bundled script in-process with typed arguments, takes no
 command or path to run, and is auto-approved for the conductor and the team
@@ -404,9 +453,12 @@ they cannot infer, or a choice the person said they want to make.
 
 Parallel work is bounded in code, not only in the prompt. Each goal may hold at
 most `concurrency_cap` items open at once. `resource_status` decides the wave;
-a bound the user set is `concurrency_cap`, written by a `goal` write (1 to 32).
-With none set it is 32, the store's own open bound, which refuses first with
-`item_cap_exceeded`. A `create` past a lower cap is refused
+a bound the user set is `concurrency_cap`, written by a `goal` write (1 to
+1,000,000). With none set it is 256, the store's own open bound, which refuses
+first with `item_cap_exceeded`. Where that bound is lifted (the default on a
+gateway whose chats share an engine), a goal whose cap is a shipped default (256,
+or 32 from an earlier version) has no cap, and any other number holds, larger or
+smaller. A `create` past a lower cap is refused
 `goal_concurrency_cap_reached`, and the board writes nothing. That is not a
 stop: the next item that lands frees a seat, and the conductor waits for it
 (or merges two lines that stopped being two) rather than asking to raise the
@@ -466,6 +518,16 @@ An explicit model pick on the worker file is the one thing carried across.
 `work_brief` and `work_report` are auto-approved: a worker that must ask
 permission to say it is blocked will not say it, and an unattended dispatch is
 exactly the case the ledger exists for.
+
+**With the Runtime Fabric feature preview on, its MCP servers are named per item.** The spec on disk keeps every server, but
+a worker a conductor dispatches on claude, codex, KAS or pi starts with only
+`kirocrew-core` and `kirocrew-work`, plus the servers the conductor names in
+`mcp_servers` when it dispatches (elsewhere it starts with every server, and the
+reply says so). A worker that finds one missing reports `question` with
+`artifacts` `mcp_request`; its conductor grants the server to the same session at
+its next turn boundary ([session-control](session-control.md)), and closing the
+item (or binding a new one) takes it back. This saves memory and start time; it is not
+a permission fence, and every call still meets the permission gate.
 
 ## Crew board
 

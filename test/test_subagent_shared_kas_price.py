@@ -1,0 +1,55 @@
+"""A sub-agent that joins its parent's KAS process is priced at one more session.
+
+The spawn gate priced a start that shares its parent's runtime at the dedicated
+projection less the kiro-cli process it skips (about 0.65 GiB unlearned), while one
+more session on a live KAS engine costs the agent budget's measured figure. On a
+host with 16 GiB or less that bar never cleared and shared sub-agents starved
+(a test host), and the two gates counted the same session two ways.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from admission_gate_helpers import (  # noqa: F401 -- the autouse fixture registers by import
+    _close_managers,
+    _TestSpawnAdmissionGateHarness,
+)
+
+import kiro_crew.subagent as subagent_mod
+from kiro_crew.agent_budget import SESSION_COST_MB
+
+
+def test_a_shared_start_on_a_kas_parent_costs_one_session():
+    from kiro_crew.agent_budget import shared_session_price_gb
+
+    kas = SimpleNamespace(acp_backend="kas")
+    assert shared_session_price_gb(kas) == pytest.approx(SESSION_COST_MB / 1024)
+    # kiro-cli starts every declared server again per session: its price stands.
+    assert shared_session_price_gb(SimpleNamespace(acp_backend="kiro")) is None
+    assert shared_session_price_gb(None) is None
+
+
+class TestSharedKasStartClearsTheFloor(_TestSpawnAdmissionGateHarness):
+    @pytest.mark.parametrize("backend,admitted", [("kas", True), ("kiro", False)])
+    def test_a_shared_start_clears_a_floor_a_dedicated_price_would_not(
+        self, monkeypatch: pytest.MonkeyPatch, backend: str, admitted: bool
+    ) -> None:
+        available = 2.5  # floor 2.0: clears 2.0 + one session, not 2.0 + 0.65
+        monkeypatch.setattr(subagent_mod, "session_mcp_roster_gb", lambda: 0.0)
+        monkeypatch.setattr(
+            subagent_mod,
+            "check_memory_available",
+            lambda min_gb=0.0, **_k: (available >= min_gb, available),
+        )
+        mgr = self._mgr()
+        monkeypatch.setattr(mgr, "_sharing_plan", lambda *_a, **_k: SimpleNamespace(shared=True))
+        monkeypatch.setattr(
+            mgr, "_get_parent_runtime", lambda _key: SimpleNamespace(acp_backend=backend)
+        )
+
+        info, _events, _sel = self._spawn_capturing_queued(mgr, floor_gb=2.0)
+
+        assert info is not None
+        assert (info.queued_reason == "low_memory") is not admitted

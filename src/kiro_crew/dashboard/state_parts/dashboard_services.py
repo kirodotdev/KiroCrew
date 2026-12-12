@@ -28,6 +28,7 @@ import time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Callable
 
+from kiro_crew import turn_timing
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import (
     _raw_config,
@@ -316,6 +317,10 @@ def effective_max_background_turns(self: DashboardState) -> int:
     except Exception:
         self._log.debug("background-turn cap config unavailable; using default", exc_info=True)
         val = self.MAX_BACKGROUND_TURNS
+    from kiro_crew import limits_off
+
+    if limits_off.lifted(limits_off.BACKGROUND_TURNS):
+        return limits_off.UNLIMITED
     return max(1, min(val, self.MAX_BACKGROUND_TURNS_CEIL))
 
 
@@ -413,6 +418,7 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
         if queued:
             self._bg_turns_waiting -= 1
     self._bg_turns_running += 1
+    turn_timing.mark("background_admitted")
     try:
         if start_limit is not None:
             try:

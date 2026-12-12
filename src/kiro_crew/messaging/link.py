@@ -137,11 +137,14 @@ _TELEMETRY_LOCAL_PREFIXES: tuple[tuple[str, str], ...] = (
     ("cli_chat", "cli"),
 )
 
-#: Exact keys for singleton sessions.
+#: Exact keys for singleton sessions. A consolidation lane's key
+#: (``consolidation_gate.CONSOLIDATE_KEYS``) is labelled ``_CONSOLIDATION_LABEL`` by
+#: :func:`telemetry_channel_of`, which reads that tuple only when asked, so a module
+#: importing this one does not load the gate.
+_CONSOLIDATION_LABEL = "consolidation"
 _TELEMETRY_EXACT_KEYS: dict[str, str] = {
     "_bg": "background",
     "_hb": "heartbeat",
-    "_consolidate": "consolidation",
     # The CLI chat session's fixed key. Present so this function is a strict
     # SUPERSET of the labels ``validation.infer_use_case`` produced: the turn
     # histogram switched to this helper to gain the background surfaces, and
@@ -164,7 +167,7 @@ TELEMETRY_CHANNELS: frozenset[str] = frozenset(
     list(CHANNEL_SESSION_NAMESPACES)
     + [label for _, label in _TELEMETRY_LOCAL_PREFIXES]
     + list(_TELEMETRY_EXACT_KEYS.values())
-    + ["unknown", "other"]
+    + [_CONSOLIDATION_LABEL, "unknown", "other"]
 )
 
 
@@ -189,6 +192,11 @@ def telemetry_channel_of(key: str | None) -> str:
         return "unknown"
     if key in _TELEMETRY_EXACT_KEYS:
         return _TELEMETRY_EXACT_KEYS[key]
+    if key.startswith("_consolidate"):
+        from kiro_crew.consolidation_gate import CONSOLIDATE_KEYS
+
+        if key in CONSOLIDATE_KEYS:
+            return _CONSOLIDATION_LABEL
     ns = channel_namespace_of(key)
     if ns:
         return ns

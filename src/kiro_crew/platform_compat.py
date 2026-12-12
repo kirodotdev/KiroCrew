@@ -727,6 +727,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         darwin_session_pids,
         flock_owner_pid,
         linux_pgroup_members,
+        linux_process_environ,
         linux_session_members,
         parent_pid,
         pids_holding_file,

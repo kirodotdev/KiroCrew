@@ -30,7 +30,9 @@ from kiro_crew.acp.liveness import (
     LivenessOracle,
     ToolCallState,
     consult_offloaded,
+    iter_descendants,
     match_fragment,
+    read_pid_stat,
 )
 
 
@@ -54,6 +56,25 @@ class FakeProc:
         self.root = root
         root.mkdir(parents=True, exist_ok=True)
         (root / "uptime").write_text("5000.00 9000.00\n")
+        # pid -> parent pid, from every ``children`` list written, so each stat
+        # line carries the parent field the kernel would (stat field 4).
+        self._parent: dict[int, int] = {}
+
+    def _write_stat(self, pid: int, fields: list[str]) -> None:
+        fields[1] = str(self._parent.get(pid, 0))  # ppid (field 4)
+        (self.root / str(pid) / "stat").write_text(f"{pid} (fake proc) {' '.join(fields)}\n")
+
+    def _reparent(self, pid: int, children: list[int]) -> None:
+        dropped = [c for c, p in self._parent.items() if p == pid and c not in children]
+        for child in dropped:
+            del self._parent[child]
+        for child in children:
+            self._parent[child] = pid
+        for child in [*children, *dropped]:
+            stat = self.root / str(child) / "stat"
+            if stat.exists():
+                raw = stat.read_text()
+                self._write_stat(child, raw[raw.rfind(")") + 1 :].split())
 
     def add_pid(
         self,
@@ -80,7 +101,8 @@ class FakeProc:
         fields[11] = str(cpu)  # utime (field 14)
         fields[12] = "0"  # stime (field 15)
         fields[19] = str(int(starttime))  # starttime (field 22)
-        (d / "stat").write_text(f"{pid} (fake proc) {' '.join(fields)}\n")
+        self._write_stat(pid, fields)
+        self._reparent(pid, children or [])
         (d / "cmdline").write_bytes(cmdline.replace(" ", "\0").encode() + b"\0")
         (d / "io").write_text(f"rchar: {io_bytes}\nwchar: 0\n")
         (d / "wchan").write_text(wchan)
@@ -186,6 +208,65 @@ def test_matched_child_exit_flips_dead_after_grace(tmp_path):
     verdict, evidence = oracle.check_tool(100, tool)
     assert verdict == VERDICT_DEAD
     assert "exited" in evidence
+
+
+def _shared_runtime(fake: FakeProc, sessions: int) -> None:
+    """Runtime 100 with *sessions* other sessions' shells beside session 200's."""
+    others = list(range(1000, 1000 + sessions))
+    fake.add_pid(100, children=[200, *others])
+    fake.add_pid(200, children=[201])
+    fake.add_pid(201, cmdline="bash -c long-build release > build.log 2>&1")
+    for pid in others:
+        fake.add_pid(pid, cmdline="bash -c sleep 600")
+
+
+def test_a_tracked_child_check_reads_no_other_sessions_processes(tmp_path, monkeypatch):
+    """Once matched, a check reads the child's own ancestry, never the runtime's whole
+    tree: on a runtime 300 workers share, each check would otherwise read every other
+    worker's processes, and every check of every worker does."""
+    from kiro_crew.acp import liveness_proc
+
+    clock = _Clock()
+    fake = FakeProc(tmp_path / "proc")
+    _shared_runtime(fake, sessions=50)
+    oracle = _oracle(fake, clock)
+    tool = _shell_tool("long-build release > build.log 2>&1", clock)
+    assert oracle.check_tool(100, tool)[0] == VERDICT_WORKING  # matched by the walk
+
+    reads: list[str] = []
+    real_read = liveness_proc._read_text
+    monkeypatch.setattr(
+        liveness_proc, "_read_text", lambda path: reads.append(path) or real_read(path)
+    )
+    clock.advance(1.0)
+    assert oracle.check_tool(100, tool)[0] == VERDICT_WORKING
+    others = {f"/proc/{pid}/" for pid in range(1000, 1050)}
+    assert reads and not [p for p in reads if any(o in p for o in others)]
+
+
+@pytest.mark.parametrize("change", ["exits", "reparented", "stays"])
+def test_a_tracked_child_reads_alive_exactly_when_the_whole_tree_walk_would(tmp_path, change):
+    """The ancestry read answers what membership in the runtime's tree answered."""
+    clock = _Clock()
+    fake = FakeProc(tmp_path / "proc")
+    _shared_runtime(fake, sessions=3)
+    oracle = _oracle(fake, clock)
+    tool = _shell_tool("long-build release > build.log 2>&1", clock)
+    assert oracle.check_tool(100, tool)[0] == VERDICT_WORKING
+    if change == "exits":
+        fake.remove_pid(201)
+    elif change == "reparented":
+        fake.add_pid(200, children=[])  # its parent died; 201 now hangs off init
+    # What the whole-tree walk answered: a live stat, and a place in the tree.
+    stat = read_pid_stat(str(fake.root), 201)
+    in_tree = stat is not None and 201 in iter_descendants(str(fake.root), 100)
+    clock.advance(CHILD_EXIT_GRACE_SECS + 1.0)
+    oracle.check_tool(100, tool)  # starts the exit grace when gone
+    clock.advance(CHILD_EXIT_GRACE_SECS + 1.0)
+    verdict, _ = oracle.check_tool(100, tool)
+    assert in_tree is (change == "stays")
+    assert (verdict == VERDICT_WORKING) is in_tree
+    assert (verdict == VERDICT_DEAD) is not in_tree
 
 
 def test_zombie_child_is_not_working(tmp_path):
@@ -337,7 +418,11 @@ def test_a_lookalike_sharing_only_the_program_name_is_not_bound(tmp_path):
 # everywhere.
 _needs_tick_rate = pytest.mark.skipif(
     not hasattr(os, "sysconf"),
-    reason="start-time attribution needs SC_CLK_TCK (Linux); fail-open covered separately",
+    reason=(
+        "start-time attribution needs SC_CLK_TCK: without os.sysconf"
+        " platform_compat_runtime.process_start_boot_secs answers None and the oracle"
+        " fails open; fail-open covered separately"
+    ),
 )
 
 

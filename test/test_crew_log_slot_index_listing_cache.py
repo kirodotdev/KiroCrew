@@ -15,6 +15,7 @@ No test waits on a clock. The elapsed-time clock the confirming listing waits on
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -445,66 +446,836 @@ def test_the_suite_teardown_forgets_the_index_between_tests(
     result.assert_outcomes(passed=2)
 
 
-def test_callers_that_miss_the_cache_together_share_one_scan(
-    listings: list[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Startup asks from many pool threads at once. While one caller reads the headers,
-    the others wait for its listing instead of reading every header again beside it."""
+class _ArrivalCondition:
+    """The listing gate's condition, counting each caller that starts to wait on it."""
+
+    def __init__(self, real: Any) -> None:
+        import threading
+
+        self.real = real
+        self.waiting = threading.Semaphore(0)
+
+    def __enter__(self) -> Any:
+        return self.real.__enter__()
+
+    def __exit__(self, *exc: object) -> Any:
+        return self.real.__exit__(*exc)
+
+    def wait(self, timeout: "float | None" = None) -> bool:
+        """Bounded, so a regression that leaves a listing marked running fails the
+        test instead of hanging the worker."""
+        self.waiting.release()
+        if not self.real.wait(FALLBACK_TIMEOUT_SECS if timeout is None else timeout):
+            raise AssertionError("a caller waited past the bound: is a listing left running?")
+        return True
+
+    def notify_all(self) -> None:
+        self.real.notify_all()
+
+
+@pytest.fixture(autouse=True)
+def _bounded_scan_waits(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every wait on the listing gate in this file is bounded (:class:`_ArrivalCondition`),
+    so a listing left marked running fails the test that meets it."""
+    _floor_monkeypatch.setattr(
+        store, "_SLOT_SCAN_DONE", _ArrivalCondition(store_units._SLOT_SCAN_DONE)
+    )
+
+
+def _held_first_listing(monkeypatch: pytest.MonkeyPatch, fail: "BaseException | None" = None):
+    """Hold the first listing inside the gate until released; count every listing."""
     import threading
 
-    for index in range(5):
-        _create(f"acp-flight-{index}")
+    real_list = store_units._list_slot_index
+    inside, release = threading.Event(), threading.Event()
+    listed: list[int] = []
+
+    def held_list(*args: Any, **kwargs: Any) -> Any:
+        listed.append(1)
+        if len(listed) == 1:
+            inside.set()
+            assert release.wait(FALLBACK_TIMEOUT_SECS), "the test never released the listing"
+            if fail is not None:
+                raise fail
+        return real_list(*args, **kwargs)
+
+    gate = _ArrivalCondition(store_units._SLOT_SCAN_DONE)
+    monkeypatch.setattr(store, "_list_slot_index", held_list)
+    monkeypatch.setattr(store, "_SLOT_SCAN_DONE", gate)
+    return inside, release, listed, gate
+
+
+def _forget_the_map() -> None:
     store._slot_index = None  # type: ignore[attr-defined]
     store_units._SLOT_INDEX_TRUST[0] = None
     store_units._PROVED_ROWS[0] = None
 
-    real_proved = store_units._proved_header
-    inside = threading.Event()
-    release = threading.Event()
-    reads: list[str] = []
 
-    def held_proved(directory: Path) -> "dict[str, Any] | None":
-        reads.append(directory.name)
-        if len(reads) == 1:
-            inside.set()
-            assert release.wait(FALLBACK_TIMEOUT_SECS), "the test never released the first scan"
-        return real_proved(directory)
+def test_callers_that_miss_the_cache_together_share_one_scan(
+    listings: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Many callers miss while one lists: they share the NEXT listing, so N misses cost
+    two listings, and every caller's own new unit is in the map it gets."""
+    import threading
 
-    real_lock = store_units._SLOT_INDEX_BUILD
-    arrived = threading.Semaphore(0)
-
-    class _ArrivalLock:
-        def __enter__(self) -> None:
-            arrived.release()
-            real_lock.acquire()
-
-        def __exit__(self, *exc: object) -> None:
-            real_lock.release()
-
-    monkeypatch.setattr(store, "_proved_header", held_proved)
-    monkeypatch.setattr(store, "_SLOT_INDEX_BUILD", _ArrivalLock())
+    for index in range(5):
+        _create(f"acp-flight-{index}")
+    _forget_the_map()
+    inside, release, listed, gate = _held_first_listing(monkeypatch)
 
     answers: list[dict[str, tuple[str, ...]]] = []
     first = threading.Thread(target=lambda: answers.append(store.session_units_by_slot()))
     first.start()
     assert inside.wait(FALLBACK_TIMEOUT_SECS)
-    assert arrived.acquire(timeout=FALLBACK_TIMEOUT_SECS)
-    others = [
-        threading.Thread(target=lambda: answers.append(store.session_units_by_slot()))
-        for _ in range(4)
-    ]
+
+    def late(index: int) -> None:
+        _create(f"acp-late-{index}")
+        answers.append(store.session_units_by_slot())
+
+    others = [threading.Thread(target=late, args=(index,)) for index in range(4)]
     for thread in others:
         thread.start()
     for _ in others:
-        assert arrived.acquire(
-            timeout=FALLBACK_TIMEOUT_SECS
-        ), "a waiting caller never reached the listing"
+        assert gate.waiting.acquire(timeout=FALLBACK_TIMEOUT_SECS), "a caller never waited"
     release.set()
     for thread in [first, *others]:
         thread.join(FALLBACK_TIMEOUT_SECS)
         assert not thread.is_alive()
 
-    assert len(reads) == 5, "one header read per unit, however many callers asked"
+    assert len(listed) == 2, "the waiting callers share one listing after the first"
     assert len(answers) == 5
-    assert all(answer == answers[0] for answer in answers)
-    assert len(answers[0][SLOT]) == 5
+    late_maps = answers[1:]
+    for answer in late_maps:
+        assert {f"acp-late-{index}" for index in range(4)} <= set(answer[SLOT])
+
+
+def test_an_interrupted_listing_is_no_answer_and_its_waiters_list_again(
+    listings: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two callers wait for the next listing and its runner dies of something that is not
+    an OSError: the runner re-raises, and the other caller gets the real map from a
+    listing of its own, never an empty one taken for the store."""
+    import threading
+
+    _create("acp-cut-0")
+    _forget_the_map()
+    real_list = store_units._list_slot_index
+    inside, release, listed, gate = _held_first_listing(monkeypatch)
+    died = threading.Event()
+
+    def dies_once(*args: Any, **kwargs: Any) -> Any:
+        listed.append(1)
+        if not died.is_set():
+            died.set()
+            raise KeyboardInterrupt
+        return real_list(*args, **kwargs)
+
+    outcomes: list[Any] = []
+
+    def caller() -> None:
+        try:
+            outcomes.append(store.session_units_by_slot())
+        except KeyboardInterrupt:
+            outcomes.append("interrupted")
+
+    first = threading.Thread(target=store.session_units_by_slot)
+    first.start()
+    assert inside.wait(FALLBACK_TIMEOUT_SECS)
+    waiters = [threading.Thread(target=caller) for _ in range(2)]
+    for thread in waiters:
+        thread.start()
+    for _ in waiters:
+        assert gate.waiting.acquire(timeout=FALLBACK_TIMEOUT_SECS)
+    monkeypatch.setattr(store, "_list_slot_index", dies_once)
+    release.set()
+    for thread in [first, *waiters]:
+        thread.join(FALLBACK_TIMEOUT_SECS)
+        assert not thread.is_alive()
+
+    assert "interrupted" in outcomes
+    maps = [outcome for outcome in outcomes if outcome != "interrupted"]
+    assert len(maps) == 1 and SLOT in maps[0], "the waiter read the real store"
+    assert len(listed) == 3, "the held one, the one that died, the waiter's own"
+    assert store_units._SLOT_SCAN_STATE["running"] is False
+
+
+def test_a_shared_listing_still_refuses_each_strict_caller_an_unprovable_unit(
+    listings: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A unit whose header cannot be proved but which holds entries: the strict caller
+    sharing the listing is refused, the reading caller sharing it gets the map."""
+    import threading
+
+    from kiro_crew.crew_log.errors import CrewLogError
+
+    _create("acp-good-0")
+    _forget_the_map()
+    inside, release, listed, gate = _held_first_listing(monkeypatch)
+    results: dict[str, Any] = {}
+
+    def strict_call() -> None:
+        try:
+            results["strict"] = store.session_units_by_slot(strict=True)
+        except CrewLogError as exc:
+            results["strict"] = exc
+
+    first = threading.Thread(target=store.session_units_by_slot)
+    first.start()
+    assert inside.wait(FALLBACK_TIMEOUT_SECS)
+    broken = _root() / "acp-broken-0"
+    broken.mkdir()
+    (broken / "log.jsonl").write_text("not a header\n", encoding="utf-8")
+    waiters = [
+        threading.Thread(target=strict_call),
+        threading.Thread(
+            target=lambda: results.setdefault("reader", store.session_units_by_slot())
+        ),
+    ]
+    for thread in waiters:
+        thread.start()
+    for _ in waiters:
+        assert gate.waiting.acquire(timeout=FALLBACK_TIMEOUT_SECS)
+    release.set()
+    for thread in [first, *waiters]:
+        thread.join(FALLBACK_TIMEOUT_SECS)
+        assert not thread.is_alive()
+
+    assert isinstance(results["strict"], CrewLogError)
+    assert SLOT in results["reader"]
+    assert len(listed) == 2
+
+
+def _unstattable_unit(name: str) -> None:
+    """A unit whose header cannot be read and whose segment's ``stat`` fails with an
+    OSError that is not ENOENT: owner mode 0600 on its directory, put back afterwards."""
+    _create(name)
+    directory = _root() / store_units._store_name(name)
+    directory.chmod(0o600)
+    request_restore.append(directory)
+
+
+request_restore: list[Path] = []
+
+
+@pytest.fixture
+def restore_modes() -> Iterator[None]:
+    yield
+    while request_restore:
+        request_restore.pop().chmod(0o700)
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
+def test_an_oserror_inside_the_unprovable_check_reaches_only_a_strict_caller(
+    listings: list[str], monkeypatch: pytest.MonkeyPatch, restore_modes: None
+) -> None:
+    """Main: a reading caller gets the map, a strict caller the OSError from its own
+    unprovable-unit check. The same, alone and as waiters on one shared listing."""
+    import threading
+
+    _create("acp-ok-0")
+    _unstattable_unit("acp-perm-0")
+    _forget_the_map()
+    assert SLOT in store.session_units_by_slot()
+    with pytest.raises(PermissionError):
+        store.session_units_by_slot(strict=True)
+
+    _forget_the_map()
+    inside, release, listed, gate = _held_first_listing(monkeypatch)
+    results: dict[str, Any] = {}
+
+    def strict_call() -> None:
+        try:
+            results["strict"] = store.session_units_by_slot(strict=True)
+        except OSError as exc:
+            results["strict"] = exc
+
+    first = threading.Thread(target=store.session_units_by_slot)
+    first.start()
+    assert inside.wait(FALLBACK_TIMEOUT_SECS)
+    waiters = [
+        threading.Thread(target=strict_call),
+        threading.Thread(
+            target=lambda: results.setdefault("reader", store.session_units_by_slot())
+        ),
+    ]
+    for thread in waiters:
+        thread.start()
+    for _ in waiters:
+        assert gate.waiting.acquire(timeout=FALLBACK_TIMEOUT_SECS)
+    release.set()
+    for thread in [first, *waiters]:
+        thread.join(FALLBACK_TIMEOUT_SECS)
+        assert not thread.is_alive()
+    assert isinstance(results["strict"], PermissionError)
+    assert SLOT in results["reader"]
+
+
+def test_a_root_that_cannot_be_listed_fails_a_strict_waiter_and_empties_a_reading_one(
+    listings: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real ``os.listdir`` of the root fails for the listing two waiters share: the
+    strict one raises it, the reading one reads the empty map, as each would on main."""
+    import threading
+
+    _create("acp-list-0")
+    _forget_the_map()
+    root = _root()
+    refuse = threading.Event()
+    counted_listdir = os.listdir  # the ``listings`` fixture's counter
+
+    def failing_listdir(path: "os.PathLike[str] | str" = ".") -> list[str]:
+        if refuse.is_set() and Path(path) == root:
+            raise PermissionError(13, "listing refused", str(path))
+        return counted_listdir(path)
+
+    monkeypatch.setattr(os, "listdir", failing_listdir)
+    inside, release, listed, gate = _held_first_listing(monkeypatch)
+    results: dict[str, Any] = {}
+
+    def strict_call() -> None:
+        try:
+            results["strict"] = store.session_units_by_slot(strict=True)
+        except OSError as exc:
+            results["strict"] = exc
+
+    first = threading.Thread(target=store.session_units_by_slot)
+    first.start()
+    assert inside.wait(FALLBACK_TIMEOUT_SECS)
+    waiters = [
+        threading.Thread(target=strict_call),
+        threading.Thread(
+            target=lambda: results.setdefault("reader", store.session_units_by_slot())
+        ),
+    ]
+    for thread in waiters:
+        thread.start()
+    for _ in waiters:
+        assert gate.waiting.acquire(timeout=FALLBACK_TIMEOUT_SECS)
+    refuse.set()
+    release.set()
+    for thread in [first, *waiters]:
+        thread.join(FALLBACK_TIMEOUT_SECS)
+        assert not thread.is_alive()
+    assert isinstance(results["strict"], PermissionError)
+    assert results["reader"] == {}
+    assert len(listed) == 2
+
+
+def test_a_cache_write_inside_the_window_changes_no_answer(
+    listings: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Something sets the cached map to None while a strict caller's check runs (a
+    teardown, a test's forget): main gives the reader the map and the strict caller the
+    refusal. The gate reads no module global for its answer, so it gives the same."""
+    from kiro_crew.crew_log.errors import CrewLogError
+
+    _create("acp-good-1")
+    broken = _root() / "acp-broken-1"
+    broken.mkdir()
+    (broken / "log.jsonl").write_text("not a header\n", encoding="utf-8")
+    real_refuse = store_units._refuse_unprovable_unit
+
+    def refuse_with_forget(*args: Any, **kwargs: Any) -> None:
+        store._slot_index = None  # type: ignore[attr-defined]
+        real_refuse(*args, **kwargs)
+
+    monkeypatch.setattr(store, "_refuse_unprovable_unit", refuse_with_forget)
+    _forget_the_map()
+    assert SLOT in store.session_units_by_slot()
+    _forget_the_map()
+    with pytest.raises(CrewLogError):
+        store.session_units_by_slot(strict=True)
+
+
+def test_the_shared_listing_reads_the_clock_before_the_root_stat(
+    listings: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The order main takes and ``_next_trust`` states: clock, then stat, then list."""
+    _create("acp-order-0")
+    _forget_the_map()
+    calls: list[str] = []
+    real_clock, real_stat, real_list = (
+        store_units._monotonic_ns,
+        store_units._root_stat_key,
+        store_units._list_slot_index,
+    )
+
+    def clock() -> int:
+        calls.append("clock")
+        return real_clock()
+
+    def stat(root: Path) -> Any:
+        calls.append("stat")
+        return real_stat(root)
+
+    def listing(*args: Any, **kwargs: Any) -> Any:
+        calls.append("list")
+        return real_list(*args, **kwargs)
+
+    monkeypatch.setattr(store, "_monotonic_ns", clock)
+    monkeypatch.setattr(store, "_root_stat_key", stat)
+    monkeypatch.setattr(store, "_list_slot_index", listing)
+    store.session_units_by_slot()
+    at = calls.index("list")
+    assert calls[at - 2 : at] == ["clock", "stat"], calls
+
+
+def test_a_strict_caller_checks_the_names_its_own_listing_returned(
+    listings: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Something replaces the cached triple between the listing's return and the strict
+    caller's check: the check uses the listing's own unproven names, not the global."""
+    _create("acp-own-0")
+    stray = _root() / "acp-stray-0"
+    _forget_the_map()
+    real_list = store_units._list_slot_index
+
+    def listing_then_replaced(*args: Any, **kwargs: Any) -> Any:
+        result = real_list(*args, **kwargs)
+        stray.mkdir(exist_ok=True)
+        (stray / "log.jsonl").write_text("not a header\n", encoding="utf-8")
+        cached = store_units._slot_index
+        assert cached is not None
+        store._slot_index = (cached[0], cached[1], ("acp-stray-0",))  # type: ignore[attr-defined]
+        return result
+
+    monkeypatch.setattr(store, "_list_slot_index", listing_then_replaced)
+    assert SLOT in store.session_units_by_slot(strict=True)
+
+
+# --------------------------------------------------------------------------- #
+# A rebuild after the listing only GAINED names reads just those and changes only
+# the slots they joined; any other change rebuilds in full. The kept map must equal
+# the full rebuild at every step.
+# --------------------------------------------------------------------------- #
+
+_SLOTS = ("chat-k0", "chat-k1", "chat-k2", "")
+
+
+def _state() -> "tuple[Any, Any, Any]":
+    return store_units._slot_index, store_units._PROVED_ROWS[0], store_units._SLOT_INDEX_TRUST[0]
+
+
+def _set_state(state: "tuple[Any, Any, Any]") -> None:
+    store._slot_index = state[0]  # type: ignore[attr-defined]
+    store_units._PROVED_ROWS[0] = state[1]
+    store_units._SLOT_INDEX_TRUST[0] = state[2]
+
+
+def _cold_map() -> "dict[str, tuple[str, ...]]":
+    """Every provable unit of the root, read from scratch: the answer with no memo at all."""
+    root = _root()
+    found: "dict[str, list[tuple[int, str]]]" = {}
+    for name in sorted(os.listdir(root)):
+        parsed = store_units._proved_header(root / name)
+        if parsed is None or not parsed.get("slot") or not isinstance(parsed.get("id"), str):
+            continue
+        created = parsed.get("createdAt")
+        order = created if isinstance(created, int) and not isinstance(created, bool) else 0
+        found.setdefault(parsed["slot"], []).append((order, parsed["id"]))
+    return {key: tuple(unit for _o, unit in sorted(pairs)) for key, pairs in found.items()}
+
+
+def _without(
+    by_slot: "dict[str, tuple[str, ...]]", units: "set[str]"
+) -> "dict[str, tuple[str, ...]]":
+    kept = {key: tuple(u for u in found if u not in units) for key, found in by_slot.items()}
+    return {key: found for key, found in kept.items() if found}
+
+
+@contextlib.contextmanager
+def _full_rebuild(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The next listing rebuilds over every name with the SAME memo: the memo is handed
+    over as a new process's file rows, which never extend a map."""
+    from kiro_crew.crew_log import slot_index_file
+
+    held = store_units._PROVED_ROWS[0]
+    rows = {} if held is None else dict(held[1])
+    with monkeypatch.context() as patched:
+        store_units._PROVED_ROWS[0] = None
+        patched.setattr(slot_index_file, "load", lambda _root, _root_id: rows)
+        yield
+
+
+def _kept_and_full(monkeypatch: pytest.MonkeyPatch) -> "tuple[Any, Any]":
+    """One read as the code runs it, and the full rebuild from the same starting state.
+
+    Returns both triples; the state left behind is the one the real read left."""
+    before = _state()
+    store.session_units_by_slot()
+    kept = _state()
+    _set_state(before)
+    with _full_rebuild(monkeypatch):
+        store.session_units_by_slot()
+    full = store_units._slot_index
+    _set_state(kept)
+    return kept[0], full
+
+
+def _segment_of(unit_id: str) -> Path:
+    directory = _root() / store._store_name(unit_id)
+    return next(p for p in directory.iterdir() if store_units._segment_first_seq(p) is not None)
+
+
+def _rewrite_header(unit_id: str, **fields: Any) -> None:
+    """Rewrite line 1 of *unit_id*'s crew log in place (what no writer does)."""
+    import json
+
+    segment = _segment_of(unit_id)
+    first, _sep, rest = segment.read_text(encoding="utf-8").partition("\n")
+    header = json.loads(first)
+    header.update(fields)
+    segment.write_text(json.dumps(header) + "\n" + rest, encoding="utf-8")
+
+
+def _step(rng: Any, live: "list[str]", gone: "list[str]", serial: "list[int]") -> "str | None":
+    """One random change to the root. Returns the unit id whose row a memo may now hold
+    stale (a change no listing can see), else None."""
+    import shutil
+
+    kind = rng.choice(
+        [
+            "add",
+            "add",
+            "add",
+            "remove",
+            "readd",
+            "replace_unseen",
+            "rewrite",
+            "pending",
+            "misnamed",
+            "twin",
+        ]
+    )
+    serial[0] += 1
+    if kind == "add" or not live and kind in ("remove", "replace_unseen", "rewrite", "twin"):
+        unit = f"acp-k{serial[0]:04d}"
+        _create(unit, slot=rng.choice(_SLOTS))
+        live.append(unit)
+    elif kind == "remove":
+        unit = live.pop(rng.randrange(len(live)))
+        assert store.remove_unit(KIND_SESSION, unit, guard=lambda _p: True) == store.REMOVE_REMOVED
+        gone.append(unit)
+    elif kind == "readd" and gone:
+        unit = gone.pop(rng.randrange(len(gone)))
+        _create(unit, slot=rng.choice(_SLOTS))
+        live.append(unit)
+    elif kind == "replace_unseen":
+        unit = rng.choice(live)
+        assert store.remove_unit(KIND_SESSION, unit, guard=lambda _p: True) == store.REMOVE_REMOVED
+        _create(unit, slot=rng.choice(_SLOTS))
+        return unit
+    elif kind == "rewrite":
+        unit = rng.choice(live)
+        _rewrite_header(unit, slot=rng.choice(_SLOTS[:3]), createdAt=rng.randrange(10))
+        return unit
+    elif kind == "pending":
+        # ``create``'s first half: the directory, no header yet; published on a later step.
+        unit = f"acp-k{serial[0]:04d}"
+        (_root() / store._store_name(unit)).mkdir()
+        gone.append(unit)
+    elif kind == "misnamed":
+        # A header whose id does not fold to its directory's name.
+        unit = f"acp-k{serial[0]:04d}"
+        _create(unit, slot=rng.choice(_SLOTS))
+        os.rename(_root() / store._store_name(unit), _root() / f"misnamed-{serial[0]:04d}")
+    elif kind == "twin" and live:
+        # Two directories carrying one header id.
+        unit = rng.choice(live)
+        shutil.copytree(_root() / store._store_name(unit), _root() / f"twin-{serial[0]:04d}")
+    return None
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_the_kept_map_equals_a_full_rebuild_after_every_change(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch, seed: int
+) -> None:
+    import random
+
+    rng = random.Random(seed)
+    _forget_the_map()
+    for index in range(6):
+        _create(f"acp-seed-{index}", slot=_SLOTS[index % 4])
+    live = [f"acp-seed-{index}" for index in range(6)]
+    gone: "list[str]" = []
+    serial = [0]
+    stale: "set[str]" = set()
+    store.session_units_by_slot()
+    for _ in range(40):
+        held = store_units._slot_index
+        held_copy = None if held is None else dict(held[1])
+        changed = _step(rng, live, gone, serial)
+        if changed is not None:
+            stale.add(changed)
+        kept, full = _kept_and_full(monkeypatch)
+        assert kept[1] == full[1] and kept[2] == full[2], "the kept map is not the full rebuild"
+        assert held is None or dict(held[1]) == held_copy, "a map a caller holds was changed"
+        # Rows a memo keeps across a change no listing saw are the documented shortcut,
+        # the same before and after; every other unit must be what the root holds.
+        assert _without(kept[1], stale) == _without(_cold_map(), stale), "not what the root holds"
+        # A unit that left a listing is read again when it comes back.
+        stale &= set(live)
+
+
+def test_a_rebuild_after_a_create_reads_only_the_new_header(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forget_the_map()
+    for index in range(20):
+        _create(f"acp-many-{index}", slot=_SLOTS[index % 3])
+    store.session_units_by_slot()
+    reads: "list[str]" = []
+    real = store_units._proved_header
+
+    def counting(directory: Path) -> Any:
+        reads.append(directory.name)
+        return real(directory)
+
+    monkeypatch.setattr(store, "_proved_header", counting)
+    _create("acp-many-new", slot="chat-k9")
+    assert store.session_units_by_slot()["chat-k9"] == ("acp-many-new",)
+    assert reads == [store._store_name("acp-many-new")]
+
+
+def test_a_planted_map_is_never_extended_by_the_kept_path(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The memo belongs to the map it built; any other map rebuilds in full."""
+    _forget_the_map()
+    _create("acp-plant-a")
+    store.session_units_by_slot()
+    held = store_units._slot_index
+    assert held is not None
+    store._slot_index = (("other",), {SLOT: ("planted",)}, ())  # type: ignore[attr-defined]
+    _create("acp-plant-b")
+    assert store.session_units_by_slot() == _cold_map()
+
+
+def test_a_map_built_on_another_data_home_is_never_extended(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The memo held is another root's (another data home), so it gives no rows: the
+    read after the switch is the new root's own answer, with no slot only the old root had."""
+    _forget_the_map()
+    _create("acp-home-a", slot="chat-only-on-a")
+    _create("acp-home-a2", slot=SLOT)
+    assert "chat-only-on-a" in store.session_units_by_slot()
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home-b"))
+    _root()
+    _create("acp-home-b", slot=SLOT)
+    assert store.session_units_by_slot() == _cold_map()
+    cached = store_units._slot_index
+    assert cached is not None and cached[2] == ()
+    assert "chat-only-on-a" not in cached[1] and cached[1] == {SLOT: ("acp-home-b",)}
+
+
+def test_rows_loaded_from_the_file_never_extend_a_map(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new process (no memo of its own) holding a map it did not list: the rows the
+    file gives are used for a full rebuild only, never to extend that map."""
+    from kiro_crew.crew_log import slot_index_file
+
+    _forget_the_map()
+    _create("acp-file-a")
+    store.session_units_by_slot()
+    held = store_units._PROVED_ROWS[0]
+    assert held is not None
+    rows = dict(held[1])
+    store_units._PROVED_ROWS[0] = None
+    planted = {SLOT: ("planted",), "chat-ghost": ("ghost",)}
+    store._slot_index = (("other",), planted, ())  # type: ignore[attr-defined]
+    monkeypatch.setattr(slot_index_file, "load", lambda _root, _root_id: rows)
+    _create("acp-file-b")
+    assert store.session_units_by_slot() == _cold_map()
+
+
+@pytest.mark.parametrize("fail_at", range(3))
+def test_one_failed_header_read_gives_the_full_rebuilds_answer_and_is_read_again(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch, fail_at: int
+) -> None:
+    """The header read of a new unit fails once: that read equals the full rebuild
+    under the same failure (the unit is not proved yet), and the next read has it."""
+    _forget_the_map()
+    _create("acp-fail-old")
+    store.session_units_by_slot()
+    for index in range(3):
+        _create(f"acp-fail-{index}", slot=_SLOTS[index])
+    real = store_units._read_header_line
+    calls = [0]
+
+    def failing(path: Path) -> Any:
+        calls[0] += 1
+        if calls[0] == fail_at + 1:
+            raise OSError("injected")
+        return real(path)
+
+    monkeypatch.setattr(store, "_read_header_line", failing)
+    before = _state()
+    store.session_units_by_slot()
+    kept = _state()
+    assert calls[0] >= fail_at + 1
+    _set_state(before)
+    calls[0] = 0
+    with _full_rebuild(monkeypatch):
+        store.session_units_by_slot()
+    assert kept[0][1] == store_units._slot_index[1] and kept[0][2] == store_units._slot_index[2]
+    _set_state(kept)
+    monkeypatch.setattr(store, "_read_header_line", real)
+    restored_at = calls[0]
+    assert store.session_units_by_slot() == _cold_map()
+    assert calls[0] == restored_at
+
+
+def test_an_error_inside_the_kept_path_writes_nothing(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forget_the_map()
+    _create("acp-raise-old")
+    store.session_units_by_slot()
+    before = _state()
+    memo_copy = dict(before[1][1])
+    _create("acp-raise-new", slot="chat-k1")
+    monkeypatch.setattr(
+        store, "_proved_header", lambda _d: (_ for _ in ()).throw(RuntimeError("x"))
+    )
+    with pytest.raises(RuntimeError):
+        store_units._list_slot_index(_root(), store_units._root_stat_key(_root()), clock())
+    assert _state() == before and before[1][1] == memo_copy, "a global moved before the tail"
+
+
+def test_a_listing_error_is_mains_empty_answer_then_the_full_map(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forget_the_map()
+    _create("acp-list-old")
+    store.session_units_by_slot()
+    _create("acp-list-new", slot="chat-k2")
+    root = _root()
+    real = os.listdir
+
+    def failing(path: "os.PathLike[str] | str" = ".") -> list[str]:
+        if Path(path) == root:
+            raise PermissionError("injected")
+        return real(path)
+
+    monkeypatch.setattr(store_units.os, "listdir", failing)
+    assert store.session_units_by_slot() == {}
+    with pytest.raises(PermissionError):
+        store.session_units_by_slot(strict=True)
+    monkeypatch.setattr(store_units.os, "listdir", real)
+    assert store.session_units_by_slot() == _cold_map()
+
+
+# --------------------------------------------------------------------------- #
+# A workers read lists the unit root for the crewmate's own units and once for all
+# of its workers, not once per worker.
+# --------------------------------------------------------------------------- #
+
+CREWMATE = "chat-crewmate"
+WORKERS = tuple(f"chat-worker-{index}" for index in range(6))
+
+
+def _worker_unit(slot: str, parent: str = "") -> str:
+    unit = f"acp-w-{slot}-{len(os.listdir(_root()))}"
+    handle = CrewLog.create(KIND_SESSION, unit, owner="owner", agent="kirocrew", slot=slot)
+    opened: "dict[str, Any]" = {
+        "agent": "kirocrew-worker",
+        "slot": slot,
+        "model": "",
+        "cwd": "/tmp",
+    }
+    opened.update({"owner": "owner", "resumed": False})
+    if parent:
+        opened["parent"] = {"slot": parent}
+    handle.append("session/opened", opened, src="gateway")
+    return unit
+
+
+@pytest.fixture
+def crewmate(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.crew_log import projection as crew_log
+    from kiro_crew.crew_log import session_tree_projection as stp
+
+    monkeypatch.setattr(stp, "created_children", lambda slot: WORKERS if slot == CREWMATE else ())
+    monkeypatch.setattr(crew_log, "tree_seeded", lambda: True)
+    _forget_the_map()
+    _worker_unit(CREWMATE)
+    for worker in WORKERS:
+        _worker_unit(worker, CREWMATE)
+
+
+def test_a_workers_read_after_a_start_lists_the_root_twice(
+    crewmate: None, listings: list[str], clock: _Clock
+) -> None:
+    from kiro_crew.crew_log import projection as crew_log
+
+    crew_log.read_slot_projection(CREWMATE, "workers")
+    _worker_unit("chat-elsewhere")
+    listings.clear()
+    crew_log.read_slot_projection(CREWMATE, "workers")
+    assert listings == ["listdir", "listdir"], "own units, then one for every worker"
+
+
+def test_a_unit_created_during_a_workers_read_shows_on_the_next_read(
+    crewmate: None, clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.crew_log import projection as crew_log
+    from kiro_crew.crew_log import projection_readers
+
+    seen: "dict[str, list[tuple[str, ...]]]" = {}
+    real = projection_readers.worker_units
+    created: "list[str]" = []
+
+    def spying(child: str, units: "tuple[str, ...]") -> Any:
+        seen.setdefault(child, []).append(tuple(units))
+        if child == WORKERS[0] and not created:
+            created.append(_worker_unit(WORKERS[-1], CREWMATE))
+        return real(child, units)
+
+    monkeypatch.setattr(crew_log, "worker_units", spying)
+    crew_log.read_slot_projection(CREWMATE, "workers")
+    crew_log.read_slot_projection(CREWMATE, "workers")
+    first, second = seen[WORKERS[-1]]
+    assert created[0] not in first, "one listing serves the whole read"
+    assert created[0] in second
+
+
+def _set_created_at(unit_id: str, created_at: int) -> None:
+    _rewrite_header(unit_id, createdAt=created_at)
+
+
+def test_the_listing_a_workers_read_hands_over_orders_a_worker_like_its_own(
+    crewmate: None, clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker with units the succession chain cannot relate (roots, so the clock and
+    then the store's listing order decide), whose clock order is not their id order and
+    two of which tie: the order a workers read folds them in is the order the worker's
+    own listing gives. It pins that the tie between roots of equal createdAt follows the
+    handed-over listing's order, the same as the worker's own listing."""
+    from kiro_crew.crew_log import projection as crew_log
+    from kiro_crew.crew_log import projection_readers
+
+    worker = WORKERS[1]
+    for _ in range(3):
+        _worker_unit(worker, CREWMATE)
+    ids = sorted(store.session_units_for_slot(worker))
+    assert len(ids) == 4
+    for unit, created_at in zip(reversed(ids), (10, 20, 20, 30)):
+        _set_created_at(unit, created_at)
+    _forget_the_map()
+    projection_readers._NEWEST_UNITS.clear()
+    own = projection_readers.units_in_succession(worker)
+    assert own != tuple(ids), "the clock order must not be the id order"
+    seen: "list[tuple[str, ...]]" = []
+    real = projection_readers.worker_units
+
+    def spying(child: str, units: "tuple[str, ...]") -> Any:
+        if child == worker:
+            seen.append(tuple(units))
+        return real(child, units)
+
+    projection_readers._NEWEST_UNITS.clear()
+    monkeypatch.setattr(crew_log, "worker_units", spying)
+    crew_log.read_slot_projection(CREWMATE, "workers")
+    assert seen == [own]

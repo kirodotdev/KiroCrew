@@ -26,7 +26,11 @@ from kiro_crew.dashboard.handlers import api_sessions
 from kiro_crew.dashboard.handlers.sessions_parts.history_reads import _is_user_listed_row
 from kiro_crew.history import ConversationLog
 from kiro_crew.history_cache import _LRUCache
-from kiro_crew.history_listing_index import RECONCILE_SECS, SessionListingIndex
+from kiro_crew.history_listing_index import (
+    OFF_RETRY_SECS,
+    RECONCILE_SECS,
+    SessionListingIndex,
+)
 from kiro_crew.history_search import SessionCatalogProjection
 
 _BASE_NS = 1_700_000_000 * 10**9
@@ -637,8 +641,21 @@ def test_a_delete_drops_the_row_and_create_delete_cycles_keep_only_the_files(tmp
     assert _journal(d) == 0
 
 
-def test_over_the_ceiling_the_listing_is_the_direct_scan_and_warns_once(
-    indexed, monkeypatch, caplog
+@pytest.fixture(params=[False, True], ids=["off", "on"])
+def fabric(request) -> bool:
+    """The runtime fabric off (main: a 5 s retry, one warning per index, a 256 MiB
+    budget) or on (a 300 s retry, a warning each time it goes off, 512 MiB)."""
+    if request.param:
+        request.getfixturevalue("runtime_fabric_on")
+    return request.param
+
+
+def _retry_secs(fabric: bool) -> float:
+    return OFF_RETRY_SECS if fabric else RECONCILE_SECS
+
+
+def test_over_the_ceiling_the_listing_is_the_direct_scan_and_warns_once_per_off(
+    indexed, monkeypatch, caplog, fabric
 ) -> None:
     log, index, d = indexed.log, indexed.index, indexed.dir
     files = len(list(d.glob("*.jsonl")))
@@ -653,7 +670,7 @@ def test_over_the_ceiling_the_listing_is_the_direct_scan_and_warns_once(
         for _ in range(3):
             _assert_same(log)
             # Past the retry interval: the retry counts the names again and stops again.
-            indexed.clock.now += RECONCILE_SECS
+            indexed.clock.now += _retry_secs(fabric)
         assert direct.call_count == 3
     assert (index._built, index._entries, index._order, index._by_safe) == (False, {}, [], {})
     assert index.has_messages("dashboard_chat-2-2") is None
@@ -675,7 +692,8 @@ def test_over_the_ceiling_the_listing_is_the_direct_scan_and_warns_once(
         for r in caplog.records
         if r.name == history_listing_index.__name__ and r.levelno == logging.WARNING
     ]
-    assert len(warnings) == 1, [r.getMessage() for r in warnings]
+    # Off, main's one warning for the index; on, one each time it goes off.
+    assert len(warnings) == (2 if fabric else 1), [r.getMessage() for r in warnings]
 
 
 def _index_warnings(caplog) -> list[str]:
@@ -686,8 +704,8 @@ def _index_warnings(caplog) -> list[str]:
     ]
 
 
-def test_over_the_byte_budget_the_listing_is_the_direct_scan_and_warns_once(
-    tmp_path, monkeypatch, caplog
+def test_over_the_byte_budget_the_listing_is_the_direct_scan_and_warns_once_per_off(
+    tmp_path, monkeypatch, caplog, fabric
 ) -> None:
     d = _plain_dir(tmp_path, 10)
     env = _attach(ConversationLog(base_dir=d))
@@ -704,7 +722,7 @@ def test_over_the_byte_budget_the_listing_is_the_direct_scan_and_warns_once(
         for _ in range(3):
             _assert_same(log)
             # Past the retry interval: the retry builds, passes the budget, stops again.
-            env.clock.now += RECONCILE_SECS
+            env.clock.now += _retry_secs(fabric)
         assert direct.call_count == 3
     assert (index._built, index._entries, index._bytes) == (False, {}, 0)
     assert index.has_messages("dashboard_chat-2-2") is None
@@ -714,7 +732,7 @@ def test_over_the_byte_budget_the_listing_is_the_direct_scan_and_warns_once(
 
     # Within the budget again, the next retry builds the rows.
     monkeypatch.setattr(history_listing_index, "MAX_RETAINED_BYTES", 10**9)
-    env.clock.now += RECONCILE_SECS
+    env.clock.now += _retry_secs(fabric)
     _assert_same(log)
     assert index._built
 
@@ -726,7 +744,7 @@ def test_over_the_byte_budget_the_listing_is_the_direct_scan_and_warns_once(
     assert env.jobs.run() == 1
     assert (index._built, index._entries, index._bytes) == (False, {}, 0)
     _assert_same(log)
-    assert len(_index_warnings(caplog)) == 1, _index_warnings(caplog)
+    assert len(_index_warnings(caplog)) == (2 if fabric else 1), _index_warnings(caplog)
 
 
 def test_a_nested_title_is_charged_its_keys_and_containers(tmp_path, monkeypatch, caplog) -> None:
@@ -751,10 +769,138 @@ def test_a_nested_title_is_charged_its_keys_and_containers(tmp_path, monkeypatch
         for _ in range(3):
             _assert_same(log)
             # Past the retry interval: the retry builds, passes the budget, stops again.
-            env.clock.now += RECONCILE_SECS
+            env.clock.now += OFF_RETRY_SECS
         assert direct.call_count == 3
     assert (index._built, index._entries, index._bytes) == (False, {}, 0)
     assert len(_index_warnings(caplog)) == 1, _index_warnings(caplog)
+
+
+def test_57000_rows_of_the_box_shape_fit_the_byte_budget(tmp_path) -> None:
+    # A Crew worker transcript of the shape 56,522 measured ones had: six 400-character turns, the
+    # worker agent and the crew stamps. The index charges its one row; 57,000 such
+    # rows must fit both bounds, which proves the build without writing 57,000 files.
+    d = tmp_path / "s"
+    d.mkdir()
+    meta = {
+        **_META,
+        "agent": "kirocrew-worker",
+        "created_by": "p_dda497926a972e1df0f48319a2c305a8",
+        "agent_kind": "crew",
+        "crew_mode_agent": "kirocrew-conductor",
+    }
+    turns = [
+        {"role": ("user", "assistant")[j % 2], "content": f"step {j} " + "x" * 400}
+        for j in range(6)
+    ]
+    _write(d / "dashboard_chat-100000-1796389020.jsonl", [meta, *turns], _stamp(1))
+    env = _attach(ConversationLog(base_dir=d))
+    env.log.list_sessions_indexed()
+    assert env.index._built
+    per_row = env.index._bytes
+    # The measured 268,479,459 bytes over 56,522 rows came to 4,750 a row.
+    assert 4_500 < per_row < 5_500, per_row
+    assert 57_000 <= history_listing_index.MAX_ROWS
+    assert 57_000 * per_row <= history_listing_index.MAX_RETAINED_BYTES
+
+
+def _over_bound(monkeypatch, d, bound: str) -> None:
+    """Put the 10 rows of *d* over *bound*, with room for 8 of them."""
+    if bound == "rows":
+        monkeypatch.setattr(history_listing_index, "MAX_ROWS", 8)
+        return
+    one_row = history_listing_index._retained_bytes(ConversationLog(base_dir=d).list_sessions()[0])
+    monkeypatch.setattr(history_listing_index, "MAX_RETAINED_BYTES", one_row * 17 // 2)
+
+
+@pytest.mark.parametrize("bound", ["rows", "bytes"])
+def test_an_off_index_tries_one_build_per_retry_window(
+    tmp_path, monkeypatch, bound, fabric
+) -> None:
+    window = _retry_secs(fabric)
+    d = _plain_dir(tmp_path, 10)
+    os.utime(d, ns=(_stamp(100), _stamp(100)))
+    _over_bound(monkeypatch, d, bound)
+    env = _attach(ConversationLog(base_dir=d))
+    builds = _Count()
+    monkeypatch.setattr(SessionListingIndex, "_build", builds.wrap(SessionListingIndex._build))
+    for _ in range(10):
+        _assert_same(env.log)
+        env.clock.now += (window - 1) / 10
+    assert len(builds.calls) == 1
+    assert not env.index._built
+
+    # The home shrinks under the bound: still off inside the window, built past it.
+    for i in range(3):
+        (d / f"dashboard_chat-{i}-{i}.jsonl").unlink()
+    _assert_same(env.log)
+    assert not env.index._built
+    # One second and a little: ten float steps of the window can sum below it.
+    env.clock.now += 1.01
+    _assert_same(env.log)
+    assert env.index._built
+    assert len(builds.calls) == 2
+
+
+def test_a_boot_warm_build_over_a_bound_starts_the_retry_window(
+    tmp_path, monkeypatch, fabric
+) -> None:
+    d = _plain_dir(tmp_path, 10)
+    _over_bound(monkeypatch, d, "rows")
+    env = _attach(ConversationLog(base_dir=d))
+    assert env.index.warm() is False
+    builds = _Count()
+    monkeypatch.setattr(SessionListingIndex, "_build", builds.wrap(SessionListingIndex._build))
+    env.clock.now += _retry_secs(fabric) - 1
+    _assert_same(env.log)
+    assert builds.calls == []
+    env.clock.now += 1
+    _assert_same(env.log)
+    assert len(builds.calls) == 1
+
+
+def test_off_on_off_logs_a_warning_then_info_then_a_warning(
+    tmp_path, monkeypatch, caplog, fabric
+) -> None:
+    """On: a warning each time the index goes off and a line when it is built again.
+    Off, main's: one warning for the index, nothing more."""
+    d = _plain_dir(tmp_path, 10)
+    env = _attach(ConversationLog(base_dir=d))
+    caplog.set_level(logging.INFO, logger=history_listing_index.__name__)
+    # Off from the build's stat pass.
+    _over_bound(monkeypatch, d, "bytes")
+    for _ in range(3):
+        _assert_same(env.log)
+    # On again past the retry window.
+    monkeypatch.setattr(history_listing_index, "MAX_RETAINED_BYTES", 10**9)
+    env.clock.now += _retry_secs(fabric)
+    _assert_same(env.log)
+    assert env.index._built
+    # Off from the running total, after a long title written here.
+    monkeypatch.setattr(history_listing_index, "MAX_RETAINED_BYTES", env.index._bytes + 1000)
+    env.log.set_title("dashboard:chat-2-2", "a long title " * 100)
+    _assert_same(env.log)
+    assert not env.index._built
+    lines = [
+        (r.levelname, r.getMessage().split(" for ")[0])
+        for r in caplog.records
+        if r.name == history_listing_index.__name__
+    ]
+    want = [
+        ("WARNING", "Session listing index off"),
+        ("INFO", "Session listing index on again"),
+        ("WARNING", "Session listing index off"),
+    ]
+    assert lines == (want if fabric else want[:1])
+
+
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_the_byte_budget_is_mains_with_the_fabric_off(request, tmp_path, caplog, fabric) -> None:
+    """Off, main's 256 MiB budget, named in the warning; on, 512 MiB."""
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
+    held = 300 * 2**20
+    want = history_listing_index.MAX_RETAINED_BYTES if fabric else 256 * 2**20
+    assert history_listing_index._over_budget(held).endswith(f"over the {want}-byte budget")
 
 
 def _deep_size(value: object) -> int:
@@ -1059,3 +1205,111 @@ def test_a_numeric_string_close_time_reads_as_epoch_seconds(tmp_path) -> None:
     line = {**_META, "title": "T", "closed": True, "closed_at": "1700000000"}
     _write(d / "dashboard_chat-1-1.jsonl", [line], _stamp(1))
     assert ConversationLog(base_dir=d).list_sessions()[0]["closed_at"] == 1_700_000_000.0
+
+
+def test_a_names_pass_moves_only_the_names_that_came_or_went(tmp_path) -> None:
+    d = _plain_dir(tmp_path, 200)
+    env = _attach(ConversationLog(base_dir=d))
+    _assert_same(env.log)
+    safe_of, by_safe = env.index._safe_of, env.index._by_safe
+    appended: list[str] = []
+    real_setdefault = dict.setdefault
+
+    class _Watched(dict):
+        def setdefault(self, key, default=None):  # type: ignore[override]
+            appended.append(key)
+            return real_setdefault(self, key, default)
+
+    env.index._by_safe = _Watched(by_safe)
+    by_safe = env.index._by_safe
+    _write(d / "dashboard_chat-900-900.jsonl", [{**_META, "title": "new"}], _stamp(900))
+    os.remove(d / "dashboard_chat-7-7.jsonl")
+    _assert_same(env.log)
+    assert env.index._safe_of is safe_of and env.index._by_safe is by_safe
+    assert appended == ["dashboard_chat-900-900"]
+    assert "dashboard_chat-7-7" not in safe_of and "dashboard_chat-7-7" not in by_safe
+
+
+def _same_rows(log: ConversationLog, locked: set[str]) -> None:
+    """The listing is the direct scan's, row for row and in order; ``has_messages``
+    agrees for every transcript that can be read."""
+    scan = ConversationLog(base_dir=log._dir)
+    expected = scan.list_sessions()
+    assert log.list_sessions_indexed() == expected
+    for row in expected:
+        if row["key"].replace(":", "_", 1) + ".jsonl" not in locked:
+            assert log.listing_has_messages(row["key"]) == scan.has_messages(row["key"])
+
+
+def _settled_wall(monkeypatch: pytest.MonkeyPatch, settled: bool) -> None:
+    if settled:
+        monkeypatch.setattr(history_listing_index, "_wall_ns", lambda: _stamp(10**6))
+    else:
+        monkeypatch.setattr(history_listing_index, "_wall_ns", lambda: 0)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_random_add_drop_rename_rewrite_and_failed_reads_list_as_the_scan(
+    tmp_path, monkeypatch, seed
+) -> None:
+    import random
+
+    rng = random.Random(seed)
+    d = _plain_dir(tmp_path, 12)
+    env = _attach(ConversationLog(base_dir=d))
+    _settled_wall(monkeypatch, False)
+    _assert_same(env.log)
+    locked: set[str] = set()
+    can_lock = os.name == "posix" and os.geteuid() != 0
+    serial = 1000
+    for step in range(300):
+        names = sorted(p.name for p in d.glob("*.jsonl"))
+        op = rng.choice(["add", "drop", "rename", "rewrite", "append", "fail", "settle"])
+        serial += 1
+        outside_content = False
+        if op == "add" or not names:
+            _write(d / f"dashboard_chat-{serial}-{serial}.jsonl", [{**_META}], _stamp(serial))
+        elif op == "drop":
+            victim = rng.choice(names)
+            locked.discard(victim)
+            os.remove(d / victim)
+        elif op == "rename":
+            victim = rng.choice(names)
+            renamed = f"dashboard_chat-{serial}-{serial}.jsonl"
+            if victim in locked:
+                locked.discard(victim)
+                locked.add(renamed)
+            os.rename(d / victim, d / renamed)
+        elif op == "rewrite" and rng.choice(names) not in locked:
+            target = rng.choice([n for n in names if n not in locked] or names)
+            if target not in locked:
+                _write(d / target, [{**_META, "title": f"r{serial}"}], _stamp(serial))
+                outside_content = True
+        elif op == "append":
+            target = rng.choice(names)
+            if target not in locked:
+                env.log.append(target[: -len(".jsonl")].replace("_", ":", 1), "user", "more")
+        elif op == "fail" and can_lock:
+            target = rng.choice(names)
+            # A rewrite the next read cannot open (a permission-only change keeps the
+            # stat identity, which no reread follows, so the mode moves with a write).
+            if target in locked:
+                os.chmod(d / target, 0o600)
+                locked.discard(target)
+            _write(d / target, [{**_META, "title": f"f{serial}"}], _stamp(serial))
+            if rng.random() < 0.5:
+                os.chmod(d / target, 0)
+                locked.add(target)
+            outside_content = True
+        elif op == "settle":
+            _settled_wall(monkeypatch, rng.random() < 0.5)
+        if outside_content:
+            # A write from outside the process is seen by the next reconcile.
+            env.clock.now += RECONCILE_SECS
+            env.log.list_sessions_indexed()
+            env.jobs.run()
+        else:
+            env.jobs.pending.clear()
+        _same_rows(env.log, locked)
+    for name in locked:
+        os.chmod(d / name, 0o600)

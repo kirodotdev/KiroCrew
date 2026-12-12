@@ -166,14 +166,14 @@ an injectable ``now`` clock.
 
 from __future__ import annotations
 
-import asyncio
+import asyncio  # noqa: F401 - re-exported: tests patch asyncio.wait_for through it
 import logging
 import os
 import sys  # noqa: F401 - re-exported: tests patch sys.platform through it
 import time
 from collections.abc import Mapping
-from concurrent.futures import Executor
-from typing import Any, Callable, Iterable, Protocol
+from copy import copy
+from typing import Any, Callable, Iterable
 
 from kiro_crew import platform_compat
 from kiro_crew.acp.liveness_cleanup import (  # noqa: F401 - re-exported for existing importers
@@ -195,6 +195,13 @@ from kiro_crew.acp.liveness_command import (  # noqa: F401 - re-exported for exi
     match_fragment,
     parse_wait_seconds,
 )
+from kiro_crew.acp.liveness_consult import (  # noqa: F401 - re-exported for existing importers
+    OFFLOADED_CONSULT_TIMEOUT_SECS,
+    ConsultFutureHolder,
+    _consume_future_exception,
+    _rerun_after_walks,
+    consult_offloaded,
+)
 from kiro_crew.acp.liveness_evidence import (  # noqa: F401 - re-exported for existing importers
     _DISPATCH_START_TOLERANCE_SECS,
     _GENERIC_PROGRAMS,
@@ -215,6 +222,7 @@ from kiro_crew.acp.liveness_evidence import (  # noqa: F401 - re-exported for ex
     EVIDENCE_SAMPLING,
     EVIDENCE_SHARED_TREE,
     EVIDENCE_SHELL_CHILD_ABSENT,
+    EVIDENCE_SHELL_CHILD_UNMATCHED,
     VERDICT_DEAD,
     VERDICT_STUCK_INPUT,
     VERDICT_UNKNOWN,
@@ -255,21 +263,41 @@ from kiro_crew.acp.liveness_interactive import (  # noqa: F401 - re-exported for
     classify_interactive_command,
     non_interactive_hint,
 )
+from kiro_crew.acp.liveness_owner import own_candidates, read_shell_session_id
 from kiro_crew.acp.liveness_proc import (  # noqa: F401 - re-exported for existing importers
     _DARWIN_CPU_FLOOR_NANOS,
     _DARWIN_CPU_KEY,
     _DARWIN_CPU_LABEL,
     _FILETIME_UNIX_OFFSET_SECS,
     _NET_TCP_PASSES,
+    _TREE_SAMPLE_KEEP_SECS,
     _WINDOWS_CPU_LABEL,
+    SHELL_SCAN_SHARE_SECS,
+    TREE_SAMPLE_SHARE_SECS,
     DarwinProcessBackend,
     LibprocBackend,
     ProcessRow,
+    WalkDone,
+    WalkInFlight,
     WinProcessBackend,
+    _end_scan,
+    _hands_back_its_thread,
     _is_loopback_hex,
+    _last_scans,
     _read_text,
+    _running_scans,
+    _running_walks,
+    _scans_lock,
+    _tree_pruned,
+    _tree_samples,
+    _tree_samples_lock,
+    _tree_walk_locks,
+    _waited,
+    after_walk,
+    after_walk_since,
     blocked_read_fd,
     children_interface_readable,
+    descends_from,
     direct_children,
     established_inodes,
     fd_target,
@@ -278,10 +306,13 @@ from kiro_crew.acp.liveness_proc import (  # noqa: F401 - re-exported for existi
     read_cmdline,
     read_io_bytes,
     read_pid_stat,
+    read_ppid,
     read_wchan,
     remote_established_inodes,
     select_darwin_backend,
     select_windows_backend,
+    shared_shell_scan,
+    shared_tree_sample,
     socket_inodes,
     steady_now,
     strict_descendants,
@@ -329,6 +360,7 @@ class LivenessOracle(_ShellCleanupMixin):
 
     # The Windows shell-tool backend, chosen on first use (see :meth:`_windows`).
     _windows_backend: Any = _WINDOWS_UNSELECTED
+    shares_readings = False  # takes others' shell scans; on only where acts are marked
 
     def __init__(
         self,
@@ -345,6 +377,7 @@ class LivenessOracle(_ShellCleanupMixin):
         engine_is_child: Callable[[], bool] | None = None,
         server_launches: Callable[[], LaunchRoster | None] | None = None,
         attribution_launches: Callable[[], LaunchRoster | None] | None = None,
+        session_id: Callable[[], str | None] | None = None,
     ) -> None:
         self._proc = str(proc_root)
         self._now = now
@@ -361,6 +394,8 @@ class LivenessOracle(_ShellCleanupMixin):
             darwin_backend if darwin_backend is not None else select_darwin_backend(self._proc)
         )
         self._tracked_child: int | None = None
+        # Whether this check found the tracked child's subtree free of input readers.
+        self._input_reader_free = False
         self._tracked_child_start_id: str | None = None
         self._tracked_tool: ToolCallState | None = None
         self._child_gone_ts: float | None = None
@@ -403,6 +438,11 @@ class LivenessOracle(_ShellCleanupMixin):
         # that server's subtree alone (:meth:`_attributed_server_root`).
         # ``None`` samples the whole runtime tree, as before.
         self._attribution_launches = attribution_launches
+        # The ACP id of the session this oracle judges, which its shell tool writes
+        # into every command's environment (:mod:`liveness_owner`). It lets a scan
+        # skip another session's same-text child. ``None`` reads no environment and
+        # matches by cmdline alone.
+        self._session_id = session_id
         # sample key -> (ts, counter). Keys: "io", "cpu".
         self._samples: dict[str, tuple[float, int]] = {}
 
@@ -410,7 +450,7 @@ class LivenessOracle(_ShellCleanupMixin):
         """Clear tracked child + samples in place.
 
         Safe only when no detached worker still holds this instance. A consult
-        offloaded to ``subprocess_executor()`` keeps a bound reference to the
+        offloaded to ``liveness_executor()`` keeps a bound reference to the
         oracle it sampled into, so clearing in place leaves that writer pointed at
         the live baseline — where a late write becomes the next generation's
         starting point and any delta reads as movement. Prefer :meth:`fresh`.
@@ -436,7 +476,7 @@ class LivenessOracle(_ShellCleanupMixin):
         so a late write would otherwise land on the live baseline and read as
         movement.
         """
-        return LivenessOracle(
+        return type(self)(
             self._proc,
             now=self._now,
             sample_min_secs=self._sample_min_secs,
@@ -449,6 +489,7 @@ class LivenessOracle(_ShellCleanupMixin):
             engine_is_child=self._engine_is_child,
             server_launches=self._server_launches,
             attribution_launches=self._attribution_launches,
+            session_id=self._session_id,
         )
 
     # ── Public checks ──
@@ -484,6 +525,7 @@ class LivenessOracle(_ShellCleanupMixin):
     # ── Tool-in-flight evidence ──
 
     def _check_tool(self, runtime_pid: int | None, tool: ToolCallState) -> tuple[str, str]:
+        self._input_reader_free = False
         if not runtime_pid:
             return VERDICT_UNKNOWN, "no runtime pid"
 
@@ -726,32 +768,45 @@ class LivenessOracle(_ShellCleanupMixin):
                 VERDICT_UNKNOWN,
                 f"{EVIDENCE_PLATFORM_LIMITED}: no process-tree backend on this platform",
             )
-        descendants = iter_descendants(self._proc, runtime_pid)
-
-        # Exact exit detection once a child was matched.
+        # Exact exit detection once a child was matched. Its ancestry is read
+        # upward, one stat per generation: walking the runtime's whole tree here
+        # costs every session of a shared runtime a pass over every other one's
+        # processes on each check.
         if self._tracked_child is not None:
             stat = read_pid_stat(self._proc, self._tracked_child)
-            alive = stat is not None and stat[0] != "Z" and self._tracked_child in descendants
+            alive = (
+                stat is not None
+                and stat[0] != "Z"
+                and descends_from(self._proc, self._tracked_child, runtime_pid)
+            )
             return self._tracked_child_verdict(self._tracked_child, alive)
-
         # Not matched yet: scan for a live non-zombie descendant whose cmdline
         # matches this session's cached command. The same pass answers a second,
         # cmdline-INDEPENDENT question — is any live descendant young enough to
         # have been started by this dispatch — which is what separates "the
         # command already exited" from "the command is running unrecognized".
-        matched, live_descendants, possibly_running = self._scan_for_child(
-            self._proc_rows(runtime_pid, descendants), tool
+        # An oracle that ``shares_readings`` may take another's (``shared_shell_scan``).
+        rows = shared_shell_scan(
+            self._proc,
+            runtime_pid,
+            lambda: list(self._proc_rows(runtime_pid, iter_descendants(self._proc, runtime_pid))),
+            since=max(tool.dispatch_ts, getattr(self, "_scan_done_at", 0.0)) or None,
+            clock=self._now if self.shares_readings else None,
+            trusted=lambda r: (a := self._scan_for_child(r, copy(tool)))[::2] == (None, True) and a,
         )
+        self._scan_done_at = self._now()
+        found = WalkDone.take_answer() or self._scan_for_child(rows, tool)  # a shared reading's
+        matched, live_descendants, possibly_running = found
         if matched is not None:
             return self._track_child(matched, tool, runtime_pid)
         if possibly_running:
-            return VERDICT_UNKNOWN, "no matching shell child"
+            return VERDICT_UNKNOWN, EVIDENCE_SHELL_CHILD_UNMATCHED
         if not live_descendants and not children_interface_readable(self._proc, runtime_pid):
             # No live descendant AND no readable child list: the tree is not
             # observable (no procfs, no CONFIG_PROC_CHILDREN, a sandbox hiding
             # the subtree), which is indistinguishable from an empty one. Absence
             # is not assertable, so nothing narrows.
-            return VERDICT_UNKNOWN, "no matching shell child"
+            return VERDICT_UNKNOWN, EVIDENCE_SHELL_CHILD_UNMATCHED
         return self._absent_child_verdict(live_descendants)
 
     def _check_shell_child_darwin(
@@ -776,13 +831,13 @@ class LivenessOracle(_ShellCleanupMixin):
             return self._tracked_child_verdict(self._tracked_child, alive)
 
         if descendants is None:
-            return VERDICT_UNKNOWN, "no matching shell child"
+            return VERDICT_UNKNOWN, EVIDENCE_SHELL_CHILD_UNMATCHED
         rows = (row for row in map(backend.row, descendants) if row is not None)
         matched, live_descendants, possibly_running = self._scan_for_child(rows, tool)
         if matched is not None:
             return self._track_child(matched, tool, runtime_pid)
         if possibly_running:
-            return VERDICT_UNKNOWN, "no matching shell child"
+            return VERDICT_UNKNOWN, EVIDENCE_SHELL_CHILD_UNMATCHED
         return self._absent_child_verdict(live_descendants)
 
     def _windows(self) -> WinProcessBackend | None:
@@ -924,7 +979,9 @@ class LivenessOracle(_ShellCleanupMixin):
         no single root, such as two sibling commands under a shared runtime,
         still track that first match for liveness, but either sibling can be
         another session's, so the call loses cleanup authority for good: a
-        sibling exiting later cannot restore it. ``possibly_running`` is True
+        sibling exiting later cannot restore it. A match another session's
+        ``KIRO_SESSION_ID`` names is never the tracked one (:mod:`liveness_owner`).
+        ``possibly_running`` is True
         when something that could be this command is running unrecognized; it
         vetoes the absent-child claim.
         """
@@ -969,17 +1026,39 @@ class LivenessOracle(_ShellCleanupMixin):
                 matched_but_older = True
                 continue
             matched_rows.append(row)
-        topmost = self._unique_topmost_shell_match(matched_rows)
+        # Another session's same-text child is never this call's; the session's own
+        # rows win over rows whose owner cannot be read. Cleanup still judges the
+        # whole matched set, so excluding a row never grants authority.
+        candidates, saw_other = own_candidates(
+            matched_rows, self._own_session_id() if matched_rows else None, self._shell_owner_id
+        )
+        topmost = self._unique_topmost_shell_match(candidates)
         if topmost is not None:
-            if topmost.pid in non_authoritative_match_pids:
+            if topmost.pid in non_authoritative_match_pids or (
+                candidates is not matched_rows
+                and getattr(self._unique_topmost_shell_match(matched_rows), "pid", None)
+                != topmost.pid
+            ):
                 tool.shell_cleanup_disqualified = True
             return topmost, live_descendants, True
-        if matched_rows:
+        if candidates:
             # No single matching root: never cleanup authority, but still the
             # first fresh match as liveness evidence, as before cleanup existed.
             tool.shell_cleanup_disqualified = True
-            return matched_rows[0], live_descendants, True
-        return None, live_descendants, started_since_dispatch or matched_but_older
+            return candidates[0], live_descendants, True
+        # Only other sessions' lookalikes: not this call's, but a live one still
+        # vetoes the absence claim.
+        return None, live_descendants, started_since_dispatch or matched_but_older or saw_other
+
+    def _own_session_id(self) -> str | None:
+        try:
+            value = self._session_id() if self._session_id is not None else None
+        except Exception:
+            return None
+        return value if isinstance(value, str) and value else None
+
+    def _shell_owner_id(self, pid: int) -> str | None:
+        return WalkDone.owner(pid, lambda: read_shell_session_id(pid, self._proc, self._darwin))
 
     def _unique_topmost_shell_match(self, matches: list[ProcessRow]) -> ProcessRow | None:
         """The sole matching tree root, or None when the matches are ambiguous."""
@@ -1017,6 +1096,8 @@ class LivenessOracle(_ShellCleanupMixin):
         # can already compare deltas (otherwise stuck detection needs three
         # ticks: match, baseline, compare).
         self._tree_movement(pid, key_prefix="stuck")
+        if self._darwin is None:
+            self._input_reader(iter_descendants(self._proc, pid))
         return VERDICT_WORKING, f"shell child {pid} matched command"
 
     def _capture_tracked_child_start_id(
@@ -1209,13 +1290,27 @@ class LivenessOracle(_ShellCleanupMixin):
         """
         subtree = iter_descendants(self._proc, pid)
         moved, move_evidence = self._tree_movement(pid, key_prefix="stuck")
+        blocked = self._input_reader(subtree)
         if moved or move_evidence == "sampling":
             # Moving, or no second sample yet — cannot claim a flat subtree.
             return ""
-        blocked = None
+        if blocked is None:
+            return ""
+        return f"stuck_input: pid {blocked[0]} blocked reading {blocked[1]} with flat subtree"
+
+    def _input_reader(self, subtree: list[int]) -> tuple[int, str] | None:
+        """The first process in *subtree* blocked reading a tty or its stdin pipe.
+
+        Reads no movement sample. Sets ``_input_reader_free`` to whether every
+        process's wchan was read and none is such a reader, which is what lets
+        the dispatch loop ask a tracked child less often.
+        """
+        self._input_reader_free = False
+        read_all = bool(subtree)
         for p in subtree:
-            wchan = read_wchan(self._proc, p)
-            if wchan not in _STUCK_INPUT_WCHANS:
+            raw = _read_text(f"{self._proc}/{p}/wchan")
+            read_all = read_all and raw is not None
+            if (raw or "").strip() not in _STUCK_INPUT_WCHANS:
                 continue
             fd = blocked_read_fd(self._proc, p)
             if fd is None:
@@ -1230,11 +1325,9 @@ class LivenessOracle(_ShellCleanupMixin):
                 if target.startswith("pipe:") and os.path.isdir(self._proc):
                     if pipe_writer_pid(self._proc, subtree, target, p) is not None:
                         continue
-                blocked = (p, target)
-                break
-        if blocked is None:
-            return ""
-        return f"stuck_input: pid {blocked[0]} blocked reading {blocked[1]} with flat subtree"
+                return (p, target)
+        self._input_reader_free = read_all
+        return None
 
     # ── Model-wait evidence ──
 
@@ -1371,24 +1464,42 @@ class LivenessOracle(_ShellCleanupMixin):
         """
         if self._darwin is not None:
             return self._darwin_tree_movement(self._darwin, root_pid, key_prefix)
-        io_total = 0
-        cpu_total = 0
-        io_seen = False
-        for pid in iter_descendants(self._proc, root_pid):
-            io = read_io_bytes(self._proc, pid)
-            if io is not None:
-                io_total += io
-                io_seen = True
-            stat = read_pid_stat(self._proc, pid)
-            if stat is not None:
-                cpu_total += stat[2]
-        if not io_seen and cpu_total == 0:
-            return False, "no readable counters"
-        now = self._now()
+
+        def _walk() -> tuple[int, bool, int]:
+            io_total, io_seen, cpu_total = 0, False, 0
+            for pid in iter_descendants(self._proc, root_pid):
+                io = read_io_bytes(self._proc, pid)
+                if io is not None:
+                    io_total += io
+                    io_seen = True
+                stat = read_pid_stat(self._proc, pid)
+                if stat is not None:
+                    cpu_total += stat[2]
+            return io_total, io_seen, cpu_total
+
         io_key = f"{key_prefix}:io" if key_prefix else "io"
         cpu_key = f"{key_prefix}:cpu" if key_prefix else "cpu"
         prev_io = self._samples.get(io_key)
         prev_cpu = self._samples.get(cpu_key)
+        # A walk shared on the host clock started a full sample interval after this
+        # oracle's baseline started (both are stamped with when their walk started
+        # reading), so it lands in the normal branch and the early branch walks for
+        # itself. An injected clock (a test) always walks.
+        if self._now is time.monotonic:
+            now, (io_total, io_seen, cpu_total) = shared_tree_sample(
+                self._proc,
+                root_pid,
+                _walk,
+                newer_than=prev_io[0] + self._sample_min_secs if prev_io is not None else None,
+                # A tracked shell child's own subtree is never shared, and its check
+                # writes the tracked state before it samples: it never defers.
+                may_defer=key_prefix != "stuck",
+            )
+        else:
+            io_total, io_seen, cpu_total = _walk()
+            now = self._now()
+        if not io_seen and cpu_total == 0:
+            return False, "no readable counters"
         if prev_io is None or prev_cpu is None:
             self._samples[io_key] = (now, io_total)
             self._samples[cpu_key] = (now, cpu_total)
@@ -1488,98 +1599,3 @@ def _darwin_cpu_moved(cpu_delta: int) -> bool:
     :data:`_DARWIN_CPU_FLOOR_NANOS` up, so idle housekeeping reads flat.
     """
     return cpu_delta < 0 or cpu_delta >= _DARWIN_CPU_FLOOR_NANOS
-
-
-# ── Offloaded-consult guard (shared by AcpClient and AcpSessionHandle) ──
-
-# Upper bound on one awaited oracle consult. A /proc walk wedged on a stuck fd
-# does not stop when this expires — the shield below detaches the awaiter and
-# the guard answers "prior consult still in flight" until the worker finishes.
-OFFLOADED_CONSULT_TIMEOUT_SECS = 10.0
-
-
-def _consume_future_exception(future: asyncio.Future[tuple[str, str]]) -> None:
-    """Retrieve a liveness consult's exception so asyncio does not report it.
-
-    The /proc walk keeps running after its awaiter goes away, so it can finish
-    with an exception nobody reads. ``Future.__del__`` reports that through the
-    loop exception handler, which the gateway records as an unhandled-asyncio
-    crash for what is an ordinary probe failure.
-    """
-    if not future.cancelled():
-        future.exception()
-
-
-class ConsultFutureHolder(Protocol):
-    """The one field :func:`consult_offloaded` needs on its caller.
-
-    Both consumers (``AcpClient`` and ``AcpSessionHandle``) track their single
-    outstanding oracle walk in an attribute of this exact shape; the guard
-    reads and writes it through the holder so the handle stays where each
-    caller's liveness-state boundary (turn start, ``_reset_state`` /
-    ``_retire_liveness_state``) can retire it.
-    """
-
-    _consult_future: asyncio.Future[tuple[str, str]] | None
-
-
-async def consult_offloaded(
-    holder: ConsultFutureHolder,
-    call: Callable[..., tuple[str, str]],
-    args: tuple[Any, ...],
-    *,
-    executor_factory: Callable[[], Executor],
-    log_label: str = "liveness consult",
-) -> tuple[str, str]:
-    """One guarded oracle consult, offloaded off the event loop. Never raises.
-
-    The oracle's evidence gathering is a synchronous /proc filesystem walk that
-    can block on a wedged fd, so ``call`` runs on ``executor_factory()`` under a
-    bounded ``wait_for``. This helper owns the full non-obvious sequence both
-    watchdog paths depend on, so a fix to it lands at both call sites at once:
-
-    - **One outstanding walk per holder.** A timed-out await does not stop its
-      executor thread, so the submitted future is tracked on the holder and any
-      poll that finds it unfinished answers UNKNOWN without submitting again —
-      otherwise a permanently wedged /proc read grows a new blocked worker per
-      tick and starves the shared pool teardown also draws from. The holder's
-      liveness-state boundary retires the handle so a walk abandoned by one
-      generation never gates the next.
-    - **Submission stays inside the guard.** The callers are silent-read polls
-      and watchdog ticks, so a refused executor job (shut down during teardown,
-      thread creation refused under load) must read as UNKNOWN rather than
-      abort the live turn.
-    - **Exception retrieval rides a callback attached at SUBMISSION**, not only
-      an ``except`` arm: a turn that ends on this verdict returns with the walk
-      still running and may never look again, and ``CancelledError`` is a
-      ``BaseException`` an ``except Exception`` arm would miss. ``wait_for``
-      cancels the shield's outer future and shield detaches its inner-done
-      callback in exactly that case, so the pre-submission consume below
-      additionally covers an already-completed prior that never went through
-      the callback. Retrieval is not destructive — the await still sees the
-      result.
-    - **Any failure degrades to UNKNOWN**, never to a raise: the callers fail
-      toward their own timeout policy (reaping at the cutoff), never toward
-      hanging or killing on a probe error.
-
-    ``executor_factory`` is passed by the caller (not resolved here) so each
-    call site keeps its own module-level ``subprocess_executor`` binding — the
-    seam its tests patch.
-    """
-    prior = holder._consult_future
-    if prior is not None:
-        if not prior.done():
-            return VERDICT_UNKNOWN, "prior consult still in flight"
-        _consume_future_exception(prior)
-
-    try:
-        loop = asyncio.get_running_loop()
-        future = loop.run_in_executor(executor_factory(), call, *args)
-        future.add_done_callback(_consume_future_exception)
-        holder._consult_future = future
-        return await asyncio.wait_for(
-            asyncio.shield(future), timeout=OFFLOADED_CONSULT_TIMEOUT_SECS
-        )
-    except Exception:
-        logger.debug("%s failed/timed out", log_label, exc_info=True)
-        return VERDICT_UNKNOWN, "oracle offload error"

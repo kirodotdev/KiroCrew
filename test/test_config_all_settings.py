@@ -280,6 +280,9 @@ _REVIEWED_EDITABLE = frozenset(
         # How many chat sessions one shared agent process serves before another
         # starts: a pooling size, not sharing with another person.
         "agent.chat_runtime_sharing_max_sessions",
+        # One process per person, off by default (one local user). Turning it on
+        # only splits processes; off is the shipped default either way.
+        "agent.chat_runtime_sharing_isolate_people",
         # Whether one harness's chats may pool into one agent process: the same
         # pooling, per harness, still under the preview. Not sharing with a person.
         "agent.chat_runtime_sharing_harnesses.kas",

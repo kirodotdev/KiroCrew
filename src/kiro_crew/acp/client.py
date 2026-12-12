@@ -433,7 +433,7 @@ from kiro_crew.env import (  # noqa: F401
     describe_search_path,
     resolve_krb5_ccname,
 )
-from kiro_crew.executors import subprocess_executor  # noqa: F401
+from kiro_crew.executors import liveness_executor, subprocess_executor  # noqa: F401
 from kiro_crew.hooks import (  # noqa: F401
     HOOK_EVENT_POST_TOOL_USE,
     fire_tool_hooks,

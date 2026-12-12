@@ -505,9 +505,9 @@ def canonical_member_key(name: str, config=None) -> str:
 def member_slug(name: str, config=None) -> str:
     """Use persisted member identity; legacy members retain their existing slug."""
     if config is None:
-        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config import live
 
-        config = KiroCrewConfig.load()
+        config = live.adopted()
     # Through the roster's own spelling first. A caller that holds `atlas` for the key
     # `Atlas` otherwise reads no `member_id` and derives a second slug for one member.
     agent = config.agents.get(canonical_member_key(name, config))
@@ -516,9 +516,9 @@ def member_slug(name: str, config=None) -> str:
 
 
 def _stable_member_slug(slug: str, name: str) -> bool:
-    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config import live
 
-    cfg = KiroCrewConfig.load()
+    cfg = live.adopted()
     agent = cfg.agents.get(canonical_member_key(name, cfg))
     return bool(agent and getattr(agent, "member_id", "") == slug)
 

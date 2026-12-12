@@ -74,7 +74,7 @@ def _malformed(labels: Mapping[Route, RouteAccess]) -> list[Route]:
 
 @pytest.mark.asyncio
 async def test_every_registered_route_is_labelled_or_baselined(
-    tmp_path: Path, monkeypatch: Any
+    tmp_path: Path, monkeypatch: Any, runtime_fabric_on: None
 ) -> None:
     """Checked against one live router: ``_dashboard`` runs a full startup per use."""
     from test_dashboard_server_startup_coverage import _dashboard

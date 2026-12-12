@@ -1598,6 +1598,14 @@ For an internal/mixed-internal request arriving on that socket **and carrying
 `X-Session-Key`**, `token_auth_middleware` kernel-verifies the claim before
 either auth flavor can grant (see `_verify_unix_peer`):
 
+Every such request waits on these steps, so their two executor hops (the
+ancestry walk and the token check) run on `internal_caller_pool.peer_identity_executor()` and never on
+`subprocess_executor()`: that pool carries starts and teardowns, and it carried
+the liveness oracle's /proc tree walks (now on `liveness_executor()`) when its
+eight workers walking a shared runtime's tree made each internal request queue
+for minutes (4 conductors x 1000 workers).
+The steps and their outcomes are unchanged by the pool they run on.
+
 1. `socketsec.check_peer_is_self` — anything but a positive `MATCH` (foreign
    uid, or credentials unreadable) → deny, mirroring gatewayd's
    deny-by-default register policy. On supported POSIX platforms an accepted

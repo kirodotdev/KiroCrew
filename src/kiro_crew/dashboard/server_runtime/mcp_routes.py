@@ -151,6 +151,11 @@ def _register_mcp_routes(app: web.Application) -> None:
     # The same shape: the listing relay's code stamp is read off-loop at startup, and
     # until it is in, a server that asks builds its own list.
     app.on_startup.append(mcp_listing_gateway.startup_stamp)
+    # The workers a restart brings back are read from their bindings off-loop, so
+    # their frames stay quiet from the first turn (``quiet_workers``).
+    from kiro_crew.dashboard import quiet_workers
+
+    app.on_startup.append(quiet_workers.startup_seed)
     app.router.add_post("/api/spawn", handlers.api_spawn)
     app.router.add_post("/api/spawn/lost", handlers.api_spawn_lost)
     app.router.add_post("/api/spawn/mark-collected", handlers.api_spawn_mark_collected)
@@ -207,11 +212,26 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post("/api/session-ledger/record", handlers.api_session_ledger_record)
     app.router.add_get("/api/work-ledger", _deferred_work_ledger("api_work_ledger_get"))
     app.router.add_post("/api/work-ledger/record", _deferred_work_ledger("api_work_ledger_record"))
+    # The runtime fabric's two routes (the batch dispatch and work_grant_mcp): main has
+    # neither, so with the switch off (frozen before the app is built) they are not
+    # registered, and a caller gets what main answers for any path it does not have.
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    fabric = runtime_fabric_on()
+    if fabric:
+        app.router.add_post(
+            "/api/work-ledger/dispatch", _deferred_work_ledger("api_work_dispatch_batch")
+        )
     app.router.add_get("/api/work-ledger/brief", _deferred_work_ledger("api_work_brief"))
     app.router.add_get(
         "/api/work-ledger/accept-eval", _deferred_work_ledger("api_work_ledger_accept_eval")
     )
     app.router.add_post("/api/work-ledger/report", _deferred_work_ledger("api_work_report"))
+    # work_grant_mcp: a conductor adds servers to its bound worker (handlers/work_grant_mcp.py).
+    if fabric:
+        app.router.add_post(
+            "/api/work-ledger/grant-mcp", _deferred("work_grant_mcp", "api_work_grant_mcp")
+        )
     app.router.add_post(
         "/api/work-ledger/rebuild", _deferred_work_ledger("api_work_ledger_rebuild")
     )
@@ -839,6 +859,12 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post("/api/ask-question/dismiss", api_ask_question_dismiss)
     app.router.add_post("/api/ask-question/{ask_id}/answer", api_ask_question_answer)
     app.router.add_post("/api/agent-ask/open", api_agent_ask_open)
+    # Literal, so registered before {ask_id}: one long-poll over many parked cards.
+    # The runtime fabric's route: main has none, so off it is not registered.
+    from kiro_crew.dashboard.handlers.agent_ask_watch import api_agent_ask_watch
+
+    if fabric:
+        app.router.add_post("/api/agent-ask/watch", api_agent_ask_watch)
     app.router.add_post("/api/agent-ask/{ask_id}/wait", api_agent_ask_wait)
     app.router.add_post("/api/agent-ask/{ask_id}/withdraw", api_agent_ask_withdraw)
 

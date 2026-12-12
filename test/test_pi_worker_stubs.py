@@ -77,12 +77,14 @@ def _install(agents_dir, tmp_path, monkeypatch, *, tools=_LISTED, core=False):
     monkeypatch.setattr("kiro_crew.execution_context.read_session_execution", records.get)
     monkeypatch.setattr(member_sessions, "_CREWMATE_WORKER_SLOTS", {KEY})
     overlay = tmp_path / "overlay"
+    routed = frozenset({"wx", CORE} if core else {"wx"})
+    codex_session_mcp_helpers.write_stub_roster(routed)
     rewrite_agents(
         source_dir=agents_dir,
         overlay_dir=overlay,
         socket_path=tmp_path / "gateway.sock",
         work_dir=tmp_path,
-        stub_servers=frozenset({"wx", CORE} if core else {"wx"}),
+        stub_servers=routed,
         mate_source_dir=mates,
     )
     return SimpleNamespace(overlay=overlay, pub=mates / "pub.json")

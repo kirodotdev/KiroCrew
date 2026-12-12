@@ -112,16 +112,15 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
             except Exception:
                 logger.debug("workflow on_done injection failed", exc_info=True)
 
-        # Workflow agent concurrency stays at this fixed cap ON PURPOSE. Sizing it
-        # from resolve_max_subagents() looks tempting (it is the sizing authority
-        # in mcp_core / slack gateway / context), but the warm pool keeps a
-        # SEPARATE sub-pool per agent/model/CWD identity and its own documented
-        # aggregate bound is ``(max_identities + 1) * max_workers`` — 9 * this
-        # value (see workflows/agent_pool.py). Feeding an auto-sized cap in here
-        # would raise the worst-case resident kiro-cli workers from 9*4=36 to
-        # 9*subagent_auto_max=288 and OOM the gateway on a large host. Revisit
-        # only once the pool enforces ONE aggregate worker limit.
-        _wf_concurrency = 4
+        # With the runtime fabric on, no fixed cap: a run's agent calls are bounded
+        # by the gateway's agent budget, which every step claims before its session
+        # starts (``kiro_crew.agent_budget``), and the warm pool is sized from it.
+        # Off, there is no budget, so main's fixed cap of 4 stays: the warm pool
+        # keeps a sub-pool per agent/model/CWD identity, bounded in aggregate by
+        # ``(max_identities + 1) * max_workers`` (workflows/agent_pool.py).
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        _wf_concurrency = None if runtime_fabric_on() else 4
         # The run ceiling is unaffected by that and IS config-driven.
         _wf_timeout_secs: int | None = None
         try:

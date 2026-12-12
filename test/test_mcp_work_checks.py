@@ -76,11 +76,16 @@ def test_the_check_is_advertised_and_granted_to_the_conductor_and_team_lead():
         assert tool in channel.CHANNEL_AGENT_BLOCKED_TOOLS
 
 
-def test_no_advertised_field_carries_a_command_or_path_to_run():
+def test_no_advertised_field_carries_a_command_or_path_to_run(runtime_fabric_on):
     """``items`` is a document to judge and ``item_id`` names one ledger item.
     Neither is a command, an argv or a path to run."""
     defs = {t["name"]: t for t in mcp_work._list_tools()}
-    assert set(defs["accept_eval"]["inputSchema"]["properties"]) == {"items", "item_id"}
+    assert set(defs["accept_eval"]["inputSchema"]["properties"]) == {
+        "items",
+        "item_id",
+        "settle",
+        "close_workers",
+    }
 
 
 def test_the_tool_loads_the_packaged_script():
@@ -254,3 +259,74 @@ def test_a_subagent_identity_is_refused(tool, monkeypatch):
     monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "")
     monkeypatch.setattr(mcp_work, "_skill_script", lambda name: pytest.fail("ran"))
     assert mcp_work._call_tool_inner(tool, {}).startswith("Error:")
+
+
+def _planted_default(tmp_path, monkeypatch) -> Path:
+    """A backend folder holding a file named like a chat's own, made the cwd."""
+    backend = tmp_path / "_default"
+    backend.mkdir()
+    (backend / "report.md").write_text("another session's file", encoding="utf-8")
+    monkeypatch.chdir(backend)
+    return backend
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_relative_file_bar_is_refused_never_judged_against_the_backend_folder(
+    caller, argvs, tmp_path, monkeypatch
+):
+    """A shared backend runs in ``<workspace>/_default``, so a relative path would be
+    judged against another session's file there. It is refused before any probe, and
+    an absolute path is judged as before."""
+    backend = _planted_default(tmp_path, monkeypatch)
+    out = json.loads(
+        _call(
+            "accept_eval",
+            {
+                "items": [
+                    {"id": "rel", "accept": {"kind": "file", "path": "report.md"}},
+                    {"id": "abs", "accept": {"kind": "file", "path": str(backend / "report.md")}},
+                ]
+            },
+        )
+    )
+    rel, absolute = out["results"]
+    assert rel["verdict"] == "refused" and "absolute path" in rel["evidence"]
+    assert absolute["verdict"] == "pass"
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_stored_relative_file_bar_gets_the_same_refusal(tmp_path, monkeypatch):
+    """A bar stored before this refusal, with a relative path, is answered the same way
+    when the conductor checks its board: refused, never pass."""
+    _planted_default(tmp_path, monkeypatch)
+    accept = {"kind": "file", "path": "report.md"}
+    board = {
+        "items": [{"item_id": "it_1", "state": "open", "status": "done", "acceptance": accept}],
+        "accept_batch": {"items": [{"id": "it_1", "accept": accept}]},
+    }
+    out = json.loads(mcp_work._accept_eval({}, board))
+    (only,) = out["results"]
+    assert only["id"] == "it_1" and only["verdict"] == "refused"
+
+
+def test_with_the_fabric_off_a_relative_file_bar_is_judged_as_on_main(
+    caller, argvs, tmp_path, monkeypatch
+):
+    """No Crew server runs on a shared backend with the runtime fabric off: a relative
+    bar, given or stored, is judged as main judges it, not refused."""
+    _planted_default(tmp_path, monkeypatch)
+    out = json.loads(
+        _call(
+            "accept_eval",
+            {"items": [{"id": "rel", "accept": {"kind": "file", "path": "report.md"}}]},
+        )
+    )
+    (rel,) = out["results"]
+    assert rel["verdict"] != "refused" and "absolute path" not in rel.get("evidence", "")
+    accept = {"kind": "file", "path": "report.md"}
+    board = {
+        "items": [{"item_id": "it_1", "state": "open", "status": "done", "acceptance": accept}],
+        "accept_batch": {"items": [{"id": "it_1", "accept": accept}]},
+    }
+    (only,) = json.loads(mcp_work._accept_eval({}, board))["results"]
+    assert only["verdict"] != "refused"

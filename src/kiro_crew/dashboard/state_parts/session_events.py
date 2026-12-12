@@ -881,6 +881,17 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
 
     self.sessions.on_idle_expired = _on_idle_expired
 
+    def _turn_waiting(key: str) -> bool:
+        """Whether a live turn is admitting onto *key*: the marker set at admission and
+        cleared at its end, and the slot's turn still running, so a marker a failed
+        teardown left behind keeps no session."""
+        from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+
+        slot = self.get_slot(dashboard_slot_key(key) or "")
+        return slot is not None and slot.running and slot._active_turn_session_key == key
+
+    self.sessions.turn_waiting = _turn_waiting
+
     def _on_leftover_memory(key: str, message: str) -> None:
         """Tell whoever watches *key* that leftover processes hold its memory mid-turn.
 

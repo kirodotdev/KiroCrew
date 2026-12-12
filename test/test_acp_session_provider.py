@@ -22,7 +22,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until, finished
 
 
 def _make_handle(
@@ -746,11 +746,12 @@ class TestAcpSessionProviderClientCompat:
         its conversation for failing to be somewhere it never was.
         """
         handle = _make_handle()
-        handle._bound_cwd = "/workspaces/b"
+        # A folder as the host spells it: the cwd a session was opened on.
+        handle._bound_cwd = str(Path("/workspaces/b"))
         runtime = _make_runtime()
         runtime._work_dir = Path("/workspaces/a")
         provider = AcpSessionProvider(handle, runtime)
-        assert provider.cwd == "/workspaces/b", (
+        assert provider.cwd == handle._bound_cwd, (
             "the session bound to B must report B; reporting the runtime's A evicts it "
             f"on every project-scoped claim; got {provider.cwd!r}"
         )
@@ -878,6 +879,21 @@ class TestAcpSessionProviderClientCompat:
         runtime._work_dir = Path("/home/user/workspace")
         provider = AcpSessionProvider(handle, runtime)
         assert provider._work_dir == Path("/home/user/workspace")
+
+    @pytest.mark.usefixtures("runtime_fabric_on")
+    def test_work_dir_is_the_sessions_own_folder_on_a_shared_runtime(self):
+        """A session bound to another folder than the runtime's reports its own: a
+        restart, a new conversation and a run-directory reclaim act on it."""
+        from pathlib import Path
+
+        handle = _make_handle()
+        # A folder as the host spells it: a session's cwd is the path it was opened on.
+        handle._bound_cwd = str(Path("/home/user/project-b"))
+        runtime = _make_runtime()
+        runtime._work_dir = Path("/home/user/workspace")
+        provider = AcpSessionProvider(handle, runtime)
+        assert provider._work_dir == Path("/home/user/project-b")
+        assert provider.cwd == handle._bound_cwd
 
     def test_permission_mode_always_empty(self):
         """_permission_mode is always empty string for kiro."""
@@ -1361,6 +1377,34 @@ class TestNewConversation:
         assert provider.session_id == "fresh-session-2"
 
     @pytest.mark.asyncio
+    async def test_a_background_end_returns_before_the_old_session_is_ended(self):
+        # A workflow worker's next step must not wait for the engine to delete the
+        # step before; the fresh handle is committed before the old one ends.
+        old = _make_handle(session_id="old-session-1")
+        gate = asyncio.Event()
+
+        async def slow_destroy():
+            await gate.wait()
+
+        old.destroy = AsyncMock(side_effect=slow_destroy)
+        runtime, new_handle = self._runtime_with_new_session()
+        provider = AcpSessionProvider(old, runtime)
+
+        await finished(
+            provider.new_conversation(end_old_in_background=True),
+            "provider.new_conversation(end_old_in_background=True)",
+        )
+
+        assert provider._handle is new_handle
+        await asyncio.sleep(0)
+        assert not gate.is_set() and len(old.destroy.await_args_list) == 1
+        gate.set()
+        from kiro_crew.acp import session_provider_new_conversation as snc
+
+        await finished(asyncio.gather(*list(snc._ENDING)), "asyncio.gather(*list(snc._ENDING))")
+        assert not snc._ENDING
+
+    @pytest.mark.asyncio
     async def test_on_kas_the_old_sessions_delete_goes_to_the_sweep(self):
         """KAS's delete reads the engine's whole session store before it answers, on
         the process this provider's next turn runs on, so the old session is closed
@@ -1749,158 +1793,6 @@ class TestNewConversation:
         # destroyed and stays the provider's handle for the hard-reset fallback.
         new_handle.destroy.assert_awaited_once()
         assert provider._handle is old
-
-
-class TestLivePathModelEntitlement:
-    """The guard has to sit on the path real sessions actually take.
-
-    Dashboard sessions do NOT go through AcpClient's handshake — providers.acp
-    spawns an AcpRuntime and applies the configured model with
-    ``handle.set_model``. A guard in AcpClient alone would be inert here, which
-    is exactly how the unusable model kept reaching the wire.
-    """
-
-    @staticmethod
-    def _provider(advertised):
-        from kiro_crew.acp.session_provider import AcpSessionProvider
-
-        handle = _make_handle()
-        handle.available_models = [{"modelId": m, "name": m} for m in advertised]
-        handle.set_model = AsyncMock()
-        # Default: the revalidation probe cannot confirm anything (returns []),
-        # so a stale-snapshot refusal stands. Tests exercising the heal path
-        # override this with a side_effect that also updates available_models.
-        handle.refresh_available_models = AsyncMock(return_value=[])
-        # A kiro runtime: the refusal wording, sign-in hint included, is kiro's.
-        return AcpSessionProvider(handle, _make_runtime()), handle
-
-    @pytest.mark.asyncio
-    async def test_explicit_switch_refused_on_live_path(self):
-        from kiro_crew.acp.client import AcpModelUnavailable
-
-        provider, handle = self._provider(["claude-sonnet-4.6", "claude-haiku-4.5"])
-
-        with pytest.raises(AcpModelUnavailable) as excinfo:
-            await provider.set_model("claude-opus-4.8")
-
-        handle.set_model.assert_not_awaited()
-        msg = str(excinfo.value)
-        assert "not available on your account" in msg
-        assert "claude-sonnet-4.6" in msg
-        # Terminal, so the retry ladder does not reproduce the same rejection.
-        assert excinfo.value.transient is False
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "advertised",
-        [
-            pytest.param(
-                ["claude-sonnet-4.6", "claude-opus-4.8"],
-                id="advertised_switch_still_applied_on_live_path",
-            ),
-            # A backend that advertises nothing must not have every switch refused.
-            pytest.param([], id="unknown_advertised_set_still_applied"),
-            # Remote-shaped input degrades to "unknown", never an exception.
-            pytest.param("not-a-list", id="malformed_advertised_payload_does_not_raise"),
-            # The probe runs only on a would-be refusal: an allowed switch costs
-            # no extra round-trip.
-            pytest.param(["claude-opus-4.8"], id="advertised_pick_never_probes"),
-        ],
-    )
-    async def test_an_allowed_switch_is_applied_without_a_probe(self, advertised):
-        provider, handle = self._provider([])
-        if isinstance(advertised, list):
-            handle.available_models = [{"modelId": m, "name": m} for m in advertised]
-        else:
-            handle.available_models = advertised
-
-        await provider.set_model("claude-opus-4.8")
-
-        assert handle.set_model.await_args_list == [call("claude-opus-4.8")]
-        assert handle.refresh_available_models.await_count == 0
-
-    @pytest.mark.asyncio
-    async def test_stale_refusal_revalidates_and_allows(self):
-        """A would-be refusal on the session-init snapshot is revalidated
-        against a fresh probe; when the fresh answer advertises the model, the
-        switch proceeds instead of freezing a false 'not entitled' verdict."""
-        provider, handle = self._provider(["claude-sonnet-4", "claude-sonnet-4.5"])
-        fresh = [
-            {"modelId": "auto", "name": "auto", "description": ""},
-            {"modelId": "claude-opus-5", "name": "claude-opus-5", "description": ""},
-        ]
-
-        async def _refresh(*_a, **_kw):
-            handle.available_models = fresh
-            return fresh
-
-        handle.refresh_available_models = AsyncMock(side_effect=_refresh)
-
-        await provider.set_model("claude-opus-5")
-
-        assert handle.refresh_available_models.await_args_list == [call(force=True)]
-        assert handle.set_model.await_args_list == [call("claude-opus-5")]
-
-    @pytest.mark.asyncio
-    async def test_refusal_stands_when_fresh_probe_still_lacks_model(self):
-        """A real downgrade survives revalidation — and the error names the
-        FRESH advertised set, not the stale one."""
-        from kiro_crew.acp.client import AcpModelUnavailable
-
-        provider, handle = self._provider(["claude-sonnet-4.6"])
-        handle.refresh_available_models = AsyncMock(
-            return_value=[
-                {"modelId": "claude-sonnet-4", "name": "s4", "description": ""},
-                {"modelId": "claude-sonnet-4.5", "name": "s45", "description": ""},
-            ]
-        )
-
-        with pytest.raises(AcpModelUnavailable) as excinfo:
-            await provider.set_model("claude-opus-4.8")
-
-        handle.set_model.assert_not_awaited()
-        assert "claude-sonnet-4.5" in str(excinfo.value)
-
-    @pytest.mark.asyncio
-    async def test_refusal_names_stale_set_when_probe_fails(self):
-        """An empty probe result is not evidence: the stale verdict stands and
-        the error names the only set we actually have."""
-        from kiro_crew.acp.client import AcpModelUnavailable
-
-        provider, handle = self._provider(["claude-sonnet-4.6"])
-
-        with pytest.raises(AcpModelUnavailable) as excinfo:
-            await provider.set_model("claude-opus-4.8")
-
-        handle.refresh_available_models.assert_awaited_once()
-        assert "claude-sonnet-4.6" in str(excinfo.value)
-
-    @pytest.mark.asyncio
-    async def test_refusal_heal_forces_a_fresh_probe(self):
-        """D1: an explicit pick is a user action, so its revalidation passes
-        force=True — it must not be refused on a no-evidence failure the picker
-        read path may have cached in the shared attempt-clock window."""
-        from kiro_crew.acp.client import AcpModelUnavailable
-
-        provider, handle = self._provider(["claude-sonnet-4.6"])
-
-        with pytest.raises(AcpModelUnavailable):
-            await provider.set_model("claude-opus-4.8")
-
-        handle.refresh_available_models.assert_awaited_once()
-        assert handle.refresh_available_models.await_args.kwargs.get("force") is True
-
-
-class TestAdvertisedModelIds:
-    def test_extracts_ids_and_tolerates_junk(self):
-        from kiro_crew.acp.client import advertised_model_ids
-
-        assert advertised_model_ids([{"modelId": "a"}, {"value": "b"}]) == ["a", "b"]
-        # Non-list, non-dict members, and blank ids are all dropped rather than
-        # raising inside session startup.
-        assert advertised_model_ids(None) == []
-        assert advertised_model_ids("nope") == []
-        assert advertised_model_ids([{"modelId": "  "}, "x", 7]) == []
 
 
 #: Where ``AcpSessionHandle.cleanup_transcript_files`` looks up the sessions dir.

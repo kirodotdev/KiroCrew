@@ -95,3 +95,19 @@ def subagent_host_refusal(runtime: Any, *, chat_shared: bool = False, log: bool 
         if log:
             logger.debug("kas-subagent-sharing: host check failed", exc_info=True)
         return "the parent's KAS process could not be checked"
+
+
+def parent_places_capped() -> bool:
+    """Whether main's bound of 8 sub-agents on a KAS chat's own process applies.
+
+    The one read of ``limits_off.PARENT_PLACES``, for the sub-agent bound
+    (``run_start.KAS_SHARED_CHILDREN_PER_PARENT``) alone. Deliberate difference from
+    main: lifted by default where chats share processes, because there the ninth
+    sub-agent has no shared process to go to. Workflow steps keep main's bound
+    (``shared_nodes.KAS_SHARED_NODES_PER_PARENT``): a ninth step takes the dedicated
+    path, which on this line is pooled and may place it on any process of the
+    pool, the chat's own included.
+    """
+    from kiro_crew import limits_off
+
+    return not limits_off.lifted(limits_off.PARENT_PLACES)

@@ -1,0 +1,193 @@
+"""After a restart the start pass binds and decides through the real record path.
+
+The shape a test host showed: a conductor dispatches a batch, the gateway stops while the batch is
+starting, and at the next start the pass runs before the conductor's session is loaded,
+so the session registry names no crew-log unit for it. Every write the pass makes as
+the conductor goes through ``_batch_record`` into a real crew log on a temp data home.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from pace_helpers import instant_pace
+
+from kiro_crew import crew_log as lg
+from kiro_crew import shutdown_event
+from kiro_crew import work_ledger as wl
+from kiro_crew.crew_log import CrewLog
+from kiro_crew.crew_log import eager as crew_log_eager
+from kiro_crew.crew_log import emit as crew_log_emit
+from kiro_crew.crew_log import projection as crew_log
+from kiro_crew.dashboard import work_dispatch_batch as batch
+from kiro_crew.dashboard.handlers import work_ledger as routes
+
+#: The agent budget and the start pass are the runtime fabric's (``conftest_limits_on``).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
+CONDUCTOR = "chat-restart-lead"
+UNIT = "u-restart-lead"
+
+
+@pytest.fixture(autouse=True)
+def _instant_pace(_floor_monkeypatch):
+    instant_pace(_floor_monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _live_crew_log(tmp_path, _floor_monkeypatch):
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+    _floor_monkeypatch.setenv("KIROCREW_CREW_LOG", "1")
+    crew_log_emit.reset_caches()
+    crew_log_eager.stop_for_tests()
+    crew_log.forget_slot_folds()
+    shutdown_event.clear()
+
+    async def recognized(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def admitted(state, sk) -> str:
+        return ""
+
+    _floor_monkeypatch.setattr(routes, "_recognize_session", recognized)
+    _floor_monkeypatch.setattr(routes, "_is_restricted_session", lambda *a: False)
+    _floor_monkeypatch.setattr(routes, "reaches_a_channel", lambda state, sk: False)
+    # The entry gate's own suites (and test_batch_restart_gate_pairing.py) cover it.
+    _floor_monkeypatch.setattr(
+        routes, "caller_admission_with_route", lambda state, sk: ("", None, None, False)
+    )
+
+    async def passes(state, slot, sk, *, answers=None) -> str:
+        return ""
+
+    _floor_monkeypatch.setattr(batch, "_session_refusal", admitted)
+    _floor_monkeypatch.setattr(batch, "_tool_gate_refusal", passes)
+    _floor_monkeypatch.setattr(batch, "scope_fence", lambda key: (None, ""))
+    yield
+    shutdown_event.clear()
+    crew_log_emit.flush()
+    crew_log_eager.stop_for_tests()
+    crew_log.forget_slot_folds()
+    crew_log_emit.reset_caches()
+
+
+class _Slot:
+    def __init__(self, key: str, created_by: str = "") -> None:
+        self.key, self._created_by, self.workspace, self.running = key, created_by, "default", False
+
+
+class _Gateway:
+    """The gateway's slot table and session verbs; the record path stays real."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.slots: dict[str, _Slot] = {CONDUCTOR: _Slot(CONDUCTOR)}
+        self.sent: list[str] = []
+        self.closed: list[str] = []
+        self.live_unit = UNIT
+        sc = routes.session_control
+        monkeypatch.setattr(sc, "create_session", self.create)
+        monkeypatch.setattr(sc, "send_to_target", self.send)
+        monkeypatch.setattr(sc, "close_target", self.close)
+        monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
+        monkeypatch.setattr(batch, "_seat_refusal", lambda *a, **k: None)
+        monkeypatch.setattr(routes, "unit_for_session_key", self.unit)
+        self.state = MagicMock()
+        self.state._slots = self.slots
+        self.state.get_slot = MagicMock(side_effect=lambda key: self.slots.get(key))
+
+    def unit(self, sessions, key: str) -> str:
+        return self.live_unit if key == CONDUCTOR else ""
+
+    async def create(self, state, *, caller_session_key: str, ledger_item_id: str, **_kw):
+        worker = f"chat-{len(self.slots) + 100}-w"
+        self.slots[worker] = _Slot(worker, created_by=caller_session_key)
+        return {"target": worker}
+
+    async def send(self, state, *, target: str, **_kw) -> None:
+        self.sent.append(target)
+
+    async def close(self, state, *, caller_session_key: str, target: str) -> None:
+        self.closed.append(target)
+
+
+def _dispatch(gateway: _Gateway, n: int) -> list[str]:
+    """The conductor's batch call, made while its session is live; the stop starts none."""
+    CrewLog.create(lg.KIND_SESSION, UNIT, owner="owner", agent="lead", slot=CONDUCTOR)
+    app = web.Application()
+    app["state"] = gateway.state
+
+    def req(path: str, body: dict) -> web.Request:
+        r = make_mocked_request("POST", path, app=app, headers={"X-Session-Key": CONDUCTOR})
+        r["internal_auth"] = True
+        r.json = AsyncMock(return_value=body)  # type: ignore[method-assign]
+        return r
+
+    async def run() -> None:
+        resp = await routes.api_work_ledger_record(
+            req("/api/work-ledger/record", {"action": "goal", "goal": "fleet", "round": 1})
+        )
+        assert resp.status == 200, resp.text
+        shutdown_event.set()
+        resp = await routes.api_work_dispatch_batch(
+            req(
+                "/api/work-ledger/dispatch",
+                {
+                    "title": "w {{n}}",
+                    "acceptance": {"kind": "human_approval"},
+                    "agent": "kirocrew-worker",
+                    "seed": "do {{n}}",
+                    "items": [{"n": str(i)} for i in range(n)],
+                },
+            )
+        )
+        assert resp.status == 200, resp.text
+        await asyncio.gather(*list(batch._TASKS))
+
+    asyncio.run(run())
+    crew_log_emit.flush()
+    return [item.item_id for item in wl.list_work_items(CONDUCTOR)]
+
+
+def _restart(gateway: _Gateway) -> int:
+    """The next start: no stop signal, the conductor's session not loaded yet."""
+    shutdown_event.clear()
+    gateway.live_unit = ""
+
+    async def run() -> int:
+        queued = await batch.restart_unstarted(gateway.state)
+        await asyncio.gather(*list(batch._TASKS))
+        return queued
+
+    queued = asyncio.run(run())
+    crew_log_emit.flush()
+    return queued
+
+
+def test_the_start_pass_binds_and_seeds_before_the_conductor_is_loaded(monkeypatch) -> None:
+    gateway = _Gateway(monkeypatch)
+    ids = _dispatch(gateway, 3)
+    assert all(not wl.read_work_item(CONDUCTOR, i).worker_session_key for i in ids)
+    assert _restart(gateway) == 3
+    items = [wl.read_work_item(CONDUCTOR, i) for i in ids]
+    assert all(item.worker_session_key for item in items)
+    assert sorted(gateway.sent) == sorted(item.worker_session_key for item in items)
+    assert gateway.closed == []
+
+
+def test_a_refused_bind_is_logged_and_leaves_the_item_unstarted(monkeypatch, caplog) -> None:
+    gateway = _Gateway(monkeypatch)
+    ids = _dispatch(gateway, 2)
+    monkeypatch.setattr("kiro_crew.session_ledger.newest_work_unit", lambda slot: "", raising=True)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.work_dispatch_batch"):
+        _restart(gateway)
+    assert all(not wl.read_work_item(CONDUCTOR, i).worker_session_key for i in ids)
+    assert gateway.sent == [] and len(gateway.closed) == 2
+    refused = [r for r in caplog.records if "was refused" in r.getMessage()]
+    assert len(refused) == 4  # each item's bind, then its decide
+    assert all("crew log unit is not known" in r.getMessage() for r in refused)

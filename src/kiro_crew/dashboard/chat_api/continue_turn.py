@@ -231,6 +231,8 @@ async def continue_slot_turn(
     dispatch_guard: Callable[[], AbstractContextManager[Any]] | None = None,
     extra_meta: dict[str, Any] | None = None,
     replaced: Callable[[], bool] | None = None,
+    resume_body: str | None = None,
+    count_start_failures: bool = True,
 ) -> str:
     """Queue the Resume/Continue body at the head of *slot* and dispatch it.
 
@@ -262,6 +264,12 @@ async def continue_slot_turn(
     each await (the lock, the sub-agent probe) and refuses with a 404
     ``slot_not_found`` when it returns True: the Continue endpoint passes
     ``_slot_replaced_while_queued`` for its slot name.
+
+    ``resume_body`` replaces the interrupted pick-up's text (the worker recovery
+    names why the turn stopped); a never-delivered message is still re-sent
+    verbatim instead. ``count_start_failures=False`` skips the
+    ``session_start_repeat`` refusal: the worker recovery bounds its own retries
+    of a failed start (``dashboard/worker_recovery.py``).
     """
     async with slot._lock:
         # Same-name registration can change while the lock or child probe waits.
@@ -380,7 +388,7 @@ async def continue_slot_turn(
         # message is still allowed -- a user row ends the streak, so a typed
         # retry that fails once gets its Resume back. The first failure keeps
         # today's behaviour exactly: one Resume, same continuation, same words.
-        failures = session_start_failure_streak(slot.messages)
+        failures = session_start_failure_streak(slot.messages) if count_start_failures else 0
         if failures >= _SESSION_START_REPEAT_REFUSAL_AT:
             raise SlotContinueRefusal(
                 f"the agent session failed to start {failures} times in a "
@@ -405,6 +413,8 @@ async def continue_slot_turn(
                 "turn_not_failed",
             )
         resume = _MANUAL_RESUME_MSG if interrupted else _MANUAL_CONTINUE_MSG
+        if interrupted and resume_body:
+            resume = resume_body
         resume_payload = ""
         resend_meta: dict[str, Any] = {}
         unsent = unsent_resend(slot.messages, slot._unsent_resends) if interrupted else None

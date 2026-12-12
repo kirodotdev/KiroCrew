@@ -93,7 +93,7 @@ def test_the_item_cap_holds_under_concurrent_creates():
     refused: list[str] = []
 
     def create() -> None:
-        for _ in range(12):
+        for _ in range(wl.MAX_ITEMS_PER_CONDUCTOR // 4 + 4):
             try:
                 wl.apply_conductor_action(CONDUCTOR, "create", title="t", acceptance={})
             except wl.WorkLedgerError as exc:

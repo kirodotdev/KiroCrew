@@ -1,0 +1,41 @@
+{
+ "base_public_names": [
+  "Acquisition",
+  "CHAT_RUNTIME_CAP",
+  "ENGINE_MEMORY_SHARE",
+  "ENGINE_MIB",
+  "OwnedRuntime",
+  "PLACE_RECHECK_SECS",
+  "PidRefcount",
+  "REAP_BOUND_SECS",
+  "RUNTIME_OWNERSHIP",
+  "RUNTIME_TENANCY",
+  "RuntimeOwnership",
+  "RuntimeTeardownCommitted",
+  "RuntimeTenancy",
+  "START_BURST",
+  "START_BURST_WINDOW_SECS",
+  "acquire_session_lease",
+  "authorize_runtime_kill",
+  "burst_processes",
+  "claim_runtime_tenancy",
+  "commit_runtime_teardown",
+  "engine_ceiling",
+  "holds_runtime_lease",
+  "is_shared_chat_runtime",
+  "logger",
+  "note_runtime_kill",
+  "outstanding_leases",
+  "release_runtime_teardown",
+  "release_runtime_tenancy",
+  "release_session_lease",
+  "runtime_spread",
+  "session_keys_bound_to_pid",
+  "spread_processes",
+  "start_burst",
+  "tenancy_epoch"
+ ],
+ "rebound": {
+  "RUNTIME_OWNERSHIP": "kiro_crew.runtime_ownership_leases"
+ }
+}

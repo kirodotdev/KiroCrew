@@ -63,3 +63,13 @@ async def test_the_next_telegram_turn_carries_the_stopped_turn_once() -> None:
     await d.handle_message(_dm("next"))
     assert d.ctx_builder.build_calls[-1]["text"] == "next", "the restore is one-shot"
     assert "user_text_range" not in d.ctx_builder.build_calls[-1]
+
+
+@pytest.mark.parametrize("person", [True, False])
+@pytest.mark.asyncio
+async def test_a_telegram_turn_is_a_person_turn_only_from_its_person_origin(person) -> None:
+    from dataclasses import replace
+
+    d, _, _sess = _dispatcher({7})
+    await d.handle_message(replace(_dm("start two sub-agents"), person_origin=person))
+    assert d.ctx_builder.build_calls[-1]["person_turn"] is person

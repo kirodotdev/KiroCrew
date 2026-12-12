@@ -101,6 +101,9 @@ class _PendingRequest:
     # ``tool_name`` is ``params.name`` for a tools/call. Both empty for
     # non-tools/call requests and gateway-internal sentinels.
     session_key: str = ""
+    #: The session that sent it when that is not ``session_key``: a per-chat copy
+    #: forwards every session's request as the copy's caller. Audit rows only.
+    sent_by: str = ""
     tool_name: str = ""
     # True when a ``tools/list`` request carried a pagination ``cursor``, so its
     # response is a CONTINUATION page rather than the session's whole tool set.

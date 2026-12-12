@@ -629,13 +629,16 @@ class TestAdvertisedSet:
     """
 
     def test_the_whole_set_is_advertised(self) -> None:
+        from kiro_crew.fabric_fields import FABRIC_TOOLS
         from kiro_crew.mcp_crew_list import NAME as CREW_LIST
         from kiro_crew.mcp_dashboard import _tool_definitions
 
         # Every tool the server's table defines is listed, with no caller filter;
-        # ``crew_list`` alone follows the ``work_ledger.remote_dispatch`` switch.
+        # ``crew_list`` follows the ``work_ledger.remote_dispatch`` switch and the
+        # runtime fabric's tools (unset here, so off) the fabric's.
         defined = {t["name"] for t in _tool_definitions()}
         assert defined, "the dashboard MCP table defines no tool"
         advertised = {t["name"] for t in _list_tools()}
-        assert sorted(defined - {CREW_LIST} - advertised) == []
+        assert sorted(defined - {CREW_LIST} - FABRIC_TOOLS - advertised) == []
+        assert not FABRIC_TOOLS & advertised
         assert sorted(advertised - defined) == []

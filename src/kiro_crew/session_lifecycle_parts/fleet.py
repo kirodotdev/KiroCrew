@@ -389,6 +389,13 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
         ]
         owner._bg_runtime = None
         owner._draining_bg_runtimes = []
+    from kiro_crew import runtime_spare
+    from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+
+    try:
+        await runtime_spare.kill_spares(RUNTIME_OWNERSHIP)
+    except Exception:
+        logger.debug("close_all: warm spare kill failed", exc_info=True)
     for bg_runtime in bg_doomed:
         try:
             await bg_runtime.kill(expected=True, reason="graceful shutdown")

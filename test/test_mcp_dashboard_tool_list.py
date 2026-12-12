@@ -37,11 +37,12 @@ def test_a_row_naming_no_listed_tool_fails_at_build() -> None:
         mcp_dashboard_tool_list.listed("no_such_tool")
 
 
+@pytest.mark.parametrize("fabric", [False, True])
 @pytest.mark.parametrize("crew", [False, True])
 @pytest.mark.parametrize("harness", [False, True])
 @pytest.mark.parametrize("guidance", [False, True])
 def test_the_early_list_is_the_tables_list_byte_for_byte(
-    crew: bool, harness: bool, guidance: bool, monkeypatch: pytest.MonkeyPatch
+    fabric: bool, crew: bool, harness: bool, guidance: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Under every preview switch, the list the server answers before its handlers load is
     the one the table it serves calls with builds."""
@@ -53,6 +54,9 @@ def test_the_early_list_is_the_tables_list_byte_for_byte(
     from_table = with_crew_schema(mcp_dashboard.TABLE.list(), crew)
     if not crew:
         from_table = [t for t in from_table if t["name"] != "crew_list"]
+    if fabric:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    from_table = mcp_dashboard_tool_list.with_fabric_schema(from_table, fabric)
     from_table = with_guidance_schema(with_backend_schema(from_table, harness), guidance)
     early = mcp_dashboard_tool_list.SERVER.list_tools()
     assert json.dumps(early) == json.dumps(from_table)

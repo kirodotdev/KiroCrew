@@ -1,0 +1,232 @@
+"""``spawn_continue(mcp_servers=...)``: add servers a sub-agent reported missing.
+
+The fence and the record write are :mod:`kiro_crew.mcp_grant_record`'s, the ones
+``work_grant_mcp`` uses, with the continuing parent as the granter: a run never gains
+a server its parent lacks. Order: the conversation must be free and its record on
+disk before anything is written; the route puts the record back when the dispatch
+after the write fails. The names last for the conversation (``mcp_granted`` on its
+record, until ``spawn_release`` or prune); a child the run opens takes its
+``mcp_selection`` without them (``worker_mcp_servers.mcp_selection_for_child``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+from aiohttp import web
+
+#: The reply line for a run whose record has no selection.
+NOT_APPLIED = "mcp_servers not applied: this run already has every MCP server of its agent"
+
+#: The reply line for a kept session still loaded on a backend with no wire
+#: re-injection: nothing reloads it, so this run continues without the new servers.
+logger = logging.getLogger(__name__)
+
+#: The code a continue answers when the run's record may be wider than asked.
+OUTCOME_UNKNOWN = "outcome_unknown"
+#: A continue naming servers from a session that is not the run's recorded parent.
+NOT_PARENT_CODE = "not_the_runs_parent"
+
+NEXT_LOAD = "They apply when this session next loads; this run continues without them"
+
+
+def _grant(conv_key: str, conv_id: str, names: tuple[str, ...], parent: str) -> Any:
+    """The record write for the run, on the backend it ran on. Blocking."""
+    from kiro_crew import mcp_grant_record
+    from kiro_crew import worker_mcp_selection as sel
+    from kiro_crew.automated_mcp_scope import read_child_spec
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.execution_context import read_session_execution
+    from kiro_crew.mate_worker import subagent_start_backend
+    from kiro_crew.subagent_persistence import read_state
+
+    row = read_state(conv_id) or {}
+    if not row:
+        raise sel.SelectionRefused("the run's state is gone", "worker_record_unavailable")
+    if not parent or row.get("parent_session") != parent:
+        # Only the session that spawned the run may widen it; nothing is written.
+        raise sel.SelectionRefused(
+            "only the session that spawned this run may add MCP servers to it",
+            NOT_PARENT_CODE,
+        )
+    recorded = row.get("backend")
+    execution = read_session_execution(conv_key)
+    backend = (
+        subagent_start_backend(
+            KiroCrewConfig.load(), execution, recorded if isinstance(recorded, str) else None
+        )
+        if execution is not None
+        else ""
+    )
+    cwd = str(row.get("cwd") or "") or None
+    agent = str(row.get("agent") or "")
+    return (
+        mcp_grant_record.grant(
+            conv_key,
+            names,
+            granter=parent,
+            backend=backend,
+            spec_of=lambda record: read_child_spec(
+                agent or record.template_id, backend, cwd, named=True
+            ),
+        ),
+        backend,
+    )
+
+
+async def grant_for_continue(
+    state: Any, raw: object, conv_id: str, parent: str
+) -> tuple[Any, dict[str, Any], web.Response | None]:
+    """``(grant, reply_keys, refusal)`` for a continue naming *raw* ``mcp_servers``.
+
+    ``(None, {}, None)`` when *raw* is ``None``, or with the runtime fabric off, where
+    main reads no ``mcp_servers`` on a continue: the continue is today's.
+    """
+    from kiro_crew import worker_mcp_selection as sel
+    from kiro_crew.agent import DerivedSpecStale
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if raw is None or not runtime_fabric_on():
+        return None, {}, None
+    try:
+        names = sel.parse(raw)
+    except sel.SelectionRefused as exc:
+        return None, {}, web.json_response({"error": str(exc), "code": exc.code}, status=400)
+    conv_key = f"subagent:{conv_id}"
+    if state.subagents._conversation_busy(conv_key) is not None:
+        return (
+            None,
+            {},
+            web.json_response(
+                {
+                    "error": "conversation_busy: the run is in flight; nothing was written",
+                    "code": "conversation_busy",
+                },
+                status=409,
+            ),
+        )
+    try:
+        done, backend = await asyncio.to_thread(_grant, conv_key, conv_id, names or (), parent)
+    except sel.SelectionRefused as exc:
+        if exc.code == "worker_record_unavailable":
+            return (
+                None,
+                {},
+                web.json_response(
+                    {
+                        "error": "conversation_gone: the run's record is gone; nothing was written",
+                        "code": "conversation_gone",
+                    },
+                    status=404,
+                ),
+            )
+        return (
+            None,
+            {},
+            web.json_response(
+                {"error": f"{exc}; nothing was written", "code": exc.code},
+                status=403 if exc.code == NOT_PARENT_CODE else 400,
+            ),
+        )
+    except DerivedSpecStale:
+        return (
+            None,
+            {},
+            web.json_response(
+                {"error": f"{sel.STALE_TEXT}; nothing was written", "code": sel.STALE_CODE},
+                status=400,
+            ),
+        )
+    except (OSError, ValueError):
+        # A compare-and-set miss: another write landed on the run's record first.
+        logger.warning("continue grant on %s raced another write", conv_key, exc_info=True)
+        return None, {}, _outcome_unknown("the run's record changed while the servers were added")
+    if not done.applies:
+        return done, {"mcp_note": NOT_APPLIED}, None
+    keys: dict[str, Any] = {"mcp_servers_added": list(done.added)}
+    if done.added and not _mark_live(state, conv_key, backend):
+        keys["mcp_note"] = NEXT_LOAD
+    return done, keys, None
+
+
+def _mark_live(state: Any, conv_key: str, backend: str) -> bool:
+    """Whether the run's next turn reads the new set.
+
+    A session that is not loaded reads the new record at its ``session/load``; a kept
+    session still loaded re-projects at its next turn on a backend with wire
+    re-injection (KAS), and is marked for it. One still loaded anywhere else keeps
+    the servers it loaded with until it next loads: no reload is built for it.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MCP_WIRE_REINJECT
+
+    provider = state.sessions.get_provider(conv_key)
+    if provider is None:
+        return True
+    if backend not in ACP_BACKENDS_MCP_WIRE_REINJECT:
+        return False
+    provider.mark_mcp_config_changed()
+    return True
+
+
+def _outcome_unknown(what: str) -> web.Response:
+    return web.json_response(
+        {
+            "error": f"{what}; read the run before adding servers again",
+            "code": OUTCOME_UNKNOWN,
+        },
+        status=503,
+    )
+
+
+async def undo(conv_key: str, done: Any) -> web.Response | None:
+    """Put the record back after a continue that failed past the write.
+
+    ``None`` when it was put back (or nothing was written); a 503 ``outcome_unknown``
+    when it could not be, as ``work_grant_mcp`` answers: another write landed on the
+    record in between, so it may still hold the servers this continue added.
+    """
+    from kiro_crew import mcp_grant_record
+
+    if done is None:
+        return None
+    try:
+        await asyncio.to_thread(mcp_grant_record.restore, conv_key, done)
+    except (OSError, ValueError):
+        logger.warning("continue grant on %s could not be put back", conv_key, exc_info=True)
+        return _outcome_unknown("the continue failed and the run's record could not be put back")
+    return None
+
+
+async def abandon_and_undo(admission: Any, conv_key: str, done: Any) -> web.Response | None:
+    """Abandon the admitted child of a continue that did not start, then :func:`undo`.
+
+    The undo runs whatever the abandon does: an abandon that raises is logged, so the
+    record never keeps a grant the run did not get and the route still answers its
+    own refusal.
+    """
+    try:
+        await admission.abandon()
+    except Exception:  # noqa: BLE001 - the grant is put back whatever abandon did
+        logger.warning("abandon of the continue on %s raised", conv_key, exc_info=True)
+    return await undo(conv_key, done)
+
+
+def dispatch_raised(taken_back: bool) -> web.Response:
+    """The answer to a continue whose dispatch raised: its run may have started.
+
+    *taken_back*: the servers this call named were written and then put back. A run
+    that did start keeps going without them (``undo``): its record holds the set it
+    had before this call, so its next load and its "not given" block read the set without them.
+    """
+    what = "the continue raised in its dispatch and its run may have started"
+    if taken_back:
+        what += "; the servers this call named were taken back"
+    return web.json_response(
+        {
+            "error": f"{what}; read the run before continuing or adding servers again",
+            "code": OUTCOME_UNKNOWN,
+        },
+        status=503,
+    )

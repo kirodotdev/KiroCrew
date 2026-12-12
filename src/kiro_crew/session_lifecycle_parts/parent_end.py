@@ -15,6 +15,7 @@ Instance fields read: ``_deps``, ``_owner``.
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, AbstractSet
 
@@ -25,7 +26,9 @@ if TYPE_CHECKING:
 #: Budget for cancelling one parent's sub-agent runs at a parent end. A parent
 #: end is on a user-facing path (a closed tab, a switched model), so an
 #: unresponsive child must not hold it open; the companion-runtime release that
-#: follows is the backstop for whatever the cancel does not reach in time.
+#: follows is the backstop for whatever the cancel does not reach in time, and on
+#: a process several chats hold, where that release is refused, the child's own
+#: session close is (``close_live_shared_sessions``).
 _CHILD_CANCEL_TIMEOUT_SECS = 20.0
 
 
@@ -208,6 +211,10 @@ async def _cancel_parent_children(
     Bounded and best-effort, matching :meth:`_fire_recycle_callback`: a
     parent end must not hang or fail on an unresponsive child, and the
     release below is the backstop for anything the cancel does not reach.
+    On a process several chats hold the release is refused, so a run the
+    cancel left live there is ended by its session, never by its process:
+    the handler's ``close_live_shared_sessions`` runs after the wait, in the
+    background, and closes only the named runs still live on a shared process.
 
     ``close_all`` is deliberately NOT a caller. Gateway shutdown cancels
     every run at once through ``SubagentManager.cancel_all``, which also
@@ -253,3 +260,11 @@ async def _cancel_parent_children(
         )
     except Exception:
         self._deps.logger.exception("Parent end: cancelling sub-agents %s failed", list(agent_ids))
+    # A run whose cancel failed (raised, or is still running past the bound) is still
+    # live here. A run that ended is skipped, so after a clean cancel this closes nothing.
+    close_live_shared = getattr(handler, "close_live_shared_sessions", None)
+    # A handler without the coroutine (a test double, a MagicMock) has no backstop.
+    if agent_ids and inspect.iscoroutinefunction(close_live_shared):
+        closing = asyncio.ensure_future(close_live_shared(agent_ids))
+        self._owner._background_tasks.add(closing)
+        closing.add_done_callback(self._owner._background_tasks.discard)

@@ -55,6 +55,9 @@ GATED_PROBES: dict[str, str] = {
     # only under `if IS_POSIX`.
     "platform_compat_liveness.py::pid_exists": "the shim's own POSIX branch (under IS_POSIX)",
     "platform_compat_liveness.py::pid_liveness": "the shim's own POSIX branch (under IS_POSIX)",
+    # The lazy MCP launcher runs as ``python -I -S`` and cannot import platform_compat;
+    # its turn files are flock files, so the sweep runs only where fcntl exists.
+    "kas_mcp_lazy.py::_sweep": "flock turn files: reached only where fcntl imports (POSIX)",
 }
 
 

@@ -31,7 +31,10 @@ from kiro_crew.acp.types import (
     STOP_REASON_CANCELLED,
     STOP_REASON_END_TURN,
 )
-from kiro_crew.agent_sdk.backends import ACP_BACKENDS_AGENT_STARTED_TURNS
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKENDS_AGENT_STARTED_TURNS,
+    ACP_BACKENDS_REQUEST_STARTED_TURNS,
+)
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER
 from kiro_crew.constants import COMPACT_WAIT_TIMEOUT_SECS
 from kiro_crew.process_identity import record_live_children_after_turn
@@ -354,7 +357,13 @@ def watch_agent_turns(self: AcpProvider, callback: Callable[[], None] | None) ->
     read with :func:`stream_unsolicited`.
     """
     client = self._client
-    if getattr(client, "backend", None) not in ACP_BACKENDS_AGENT_STARTED_TURNS:
+    backend = getattr(client, "backend", None)
+    if backend in ACP_BACKENDS_REQUEST_STARTED_TURNS:
+        # Only on the shared runtime, where the session's queue sees the request.
+        from kiro_crew.acp.session_provider import AcpSessionProvider
+
+        return isinstance(client, AcpSessionProvider) and client.watch_agent_turns(callback)
+    if backend not in ACP_BACKENDS_AGENT_STARTED_TURNS:
         return False
     if not isinstance(client, AcpClient):
         # A chat on the shared runtime: its session handle sees such a turn in

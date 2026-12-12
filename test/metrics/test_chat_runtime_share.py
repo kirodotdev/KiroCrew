@@ -81,7 +81,9 @@ def _leases(runtime: Any, n: int, *, key: Any = "share-key") -> None:
         for i in range(n):
             await ro.RUNTIME_OWNERSHIP.acquire(key, f"dashboard:chat-{i}-1", spawn, cap=10)
 
-    asyncio.run(take())
+    # Leases placed over time, not as one start burst (``START_BURST``).
+    with patch.object(ro, "START_BURST", n + 1):
+        asyncio.run(take())
 
 
 # -- closed value lists ---------------------------------------------------------
@@ -182,11 +184,13 @@ def test_bucket_edges_are_inclusive():
     assert crs.tenants_bucket(3) == "3"
     assert crs.tenants_bucket(4) == "4-7"
     assert crs.tenants_bucket(7) == "4-7"
-    # The default per-process cap is 10: a full process reads apart from a half-full one.
+    # The default per-process cap is 64: a full process reads apart from a half-full one.
     assert crs.tenants_bucket(8) == "8-10"
     assert crs.tenants_bucket(10) == "8-10"
-    assert crs.tenants_bucket(11) == "11+"
-    assert crs.tenants_bucket(64) == "11+"
+    assert crs.tenants_bucket(11) == "11-32"
+    assert crs.tenants_bucket(64) == "33-64"
+    assert crs.tenants_bucket(32) == "11-32"
+    assert crs.tenants_bucket(65) == "65+"
     assert crs.tenants_bucket(True) == crs.OTHER
 
 
@@ -207,7 +211,8 @@ def _cfg(on: bool):
     from kiro_crew.config.loader import KiroCrewConfig
 
     cfg = KiroCrewConfig()
-    cfg.dashboard.feature_previews = {CHAT_RUNTIME_SHARING_PREVIEW: True} if on else {}
+    # Sharing is on unless the preview holds False, its debugging switch.
+    cfg.dashboard.feature_previews = {CHAT_RUNTIME_SHARING_PREVIEW: on}
     return cfg
 
 
@@ -224,14 +229,16 @@ def _toggle_applier():
     return subs["dashboard.chat_runtime_sharing_toggle"].callback()
 
 
-def test_the_dashboard_counts_each_flip_from_any_writer_and_no_held_value(rec):
+def test_a_flip_of_the_retired_preview_counts_nothing(rec):
+    """Sharing follows the runtime fabric, frozen at gateway start, so no edit of the
+    retired ``chat_runtime_sharing`` preview moves it."""
     from kiro_crew.config.live import ConfigChange
 
     apply = _toggle_applier()
     changed = frozenset({"dashboard.feature_previews.chat_runtime_sharing"})
     for old, new in ((False, True), (True, True), (True, False)):
         apply(ConfigChange(old=_cfg(old), new=_cfg(new), changed=changed))
-    assert _named(rec, crs.TOGGLED) == [{"state": "on"}, {"state": "off"}]
+    assert _named(rec, crs.TOGGLED) == []
 
 
 # -- placement --------------------------------------------------------------------
@@ -249,7 +256,7 @@ def test_a_founding_and_a_joining_placement_are_counted_with_their_tenants(rec):
         for n in (1, 2):
             p = make_placement(
                 session_key=f"dashboard:chat-{n}-1790000000",
-                tree_root="dashboard:chat-1-1790000000",
+                principal="owner-1",
             )
             p._read_confirmation = confirming(("gen-1", "acct-A", "auto", False, True))
             await p.place(spawn)
@@ -261,6 +268,7 @@ def test_a_founding_and_a_joining_placement_are_counted_with_their_tenants(rec):
     ]
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_refused_start_is_counted_with_its_reason(rec):
     from chat_runtime_sharing_helpers import _PlacementProvider
 
@@ -298,6 +306,7 @@ def test_a_refused_start_is_counted_with_its_reason(rec):
     ]
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_harness_switched_off_is_counted_under_that_harness(rec):
     from chat_runtime_sharing_helpers import _PlacementProvider
 
@@ -534,8 +543,10 @@ async def test_a_turn_counts_its_start_delay_and_how_it_ended(
     async def spawn():
         return runtime
 
-    for i in range(leases):
-        await ro.RUNTIME_OWNERSHIP.acquire("key-a", f"dashboard:chat-{i}-1", spawn, cap=10)
+    # Leases placed over time, not as one start burst (``START_BURST``).
+    with patch.object(ro, "START_BURST", leases + 1):
+        for i in range(leases):
+            await ro.RUNTIME_OWNERSHIP.acquire("key-a", f"dashboard:chat-{i}-1", spawn, cap=10)
     handle = AcpSessionHandle("sA", queue, runtime, session_key=session_key)
     # Through the facade: it mirrors the patch onto every session_handle owner.
     with patch.object(handle_facade, "time", clock):
@@ -613,6 +624,12 @@ def test_registration_marks_a_client_that_owns_its_process():
         assert client._registered_session is False
         asyncio.run(ro.acquire_session_lease(SimpleNamespace(_client=client)))
         assert client._registered_session is True, key
+    # The stand-in above names the client where the real provider keeps it.
+    from kiro_crew.providers.acp import AcpProvider
+
+    provider = AcpProvider(acp_backend="goose", session_key="dashboard:chat-0-1")
+    asyncio.run(ro.acquire_session_lease(provider))
+    assert provider._client._registered_session is True
     stand_in = MagicMock()
     asyncio.run(ro.acquire_session_lease(stand_in))
     assert stand_in._registered_session is not True

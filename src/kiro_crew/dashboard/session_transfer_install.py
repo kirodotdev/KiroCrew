@@ -59,7 +59,7 @@ from kiro_crew.dashboard.session_transfer_staging import (
     _SUPPORTED_BUNDLE_VERSIONS,
     _VISIBLE_ROLES,
 )
-from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, DashboardState
+from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, DashboardState, live_slot_cap
 from kiro_crew.dashboard.token_auth import effective_request_app
 from kiro_crew.history import mint_row_mid, monotonic_transcript_ts
 from kiro_crew.instances.constants import SESSION_BUNDLE_CONTEXT_KEYS
@@ -395,7 +395,7 @@ async def _install_arrived_bundle(
     # and its meaning is not this one's.
     folder_app = effective_request_app(state, request)
 
-    if state.live_slot_count() >= MAX_LIVE_SLOTS:
+    if state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS):
         sel().log_api_access(
             caller=caller,
             operation="chat.slot_import",
@@ -495,7 +495,7 @@ async def _install_arrived_bundle(
     # Distinct from the construction accounting the materialiser opens: that keeps
     # a RETRACTED slot counted, which is a different window (after creation). Both
     # are needed.
-    if state.live_slot_count() >= MAX_LIVE_SLOTS:
+    if state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS):
         sel().log_api_access(
             caller=caller,
             operation="chat.slot_import",

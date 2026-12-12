@@ -49,6 +49,7 @@ The `crew-log` root is established EAGERLY, and that is what makes the mask non-
 | `crew_log/store_tail_repair.py` | the closers `open(repair=True)` appends to an interrupted tail (`_close_interrupted_tail`, `_open_tail`, `_closer_entries`) and the orphan chunk group it drops |
 | `crew_log/store_results.py` | what a read returns: `Page`, `Resolution` and its `STATUS_*` outcomes, `ReadCursor`, `ResumePoint`, and the page limits |
 | `crew_log/store_units.py` | proving a unit's header, the unit listings (`unit_ids`, `unit_dirs`, `unit_dir_for`), the header reads, and the slot index (`session_units_by_slot`, `session_units_for_slot`) |
+| `crew_log/slot_index_file.py` | the slot index's proved header rows kept across restarts, in `.<kind>.slot-index.json` beside the unit root inside the fenced crew-log tree: a new process reads it once and proves only units new since, because the first scan of a 20,000-session home read every header on a pool thread and stalled the event loop 8.1 s; rewritten when one scan reads `WRITE_AFTER_READS` (256) headers, each row checked to fold back to its own name, ignored for another root |
 | `crew_log/store_removal.py` | `remove_unit` and its `REMOVE_*` outcomes, trash holds, and staging a unit out of and back into the live tree |
 | `crew_log/store_retention.py` | `sweep_expired` and `closed_for_good`; the whole-log first-match scan `first_entry_of_types`, `uncarried_entry_types` and `holds_uncarried_entry`, the sweep guard's keep of a unit holding an entry no carry holds or a session-tree or creation record; and the session tree's reads of a unit's log: `read_last_tree_edge` (the tail window the sweep reads), `find_last_tree_edge` (every segment) and `find_spawned_entries` (the whole log) |
 | `crew_log/store_handle.py` | `CrewLog`, the handle on one unit's log |
@@ -225,7 +226,7 @@ its types render.
 | `session/released` | `{previous_parent?}` — the session was released from its parent, retracting the edge | yes |
 | `session/class` | `{memory, app?, channel?, workspace?}` — the session's class changed after its log was opened; written only when it differs from the last one recorded | yes |
 | `session/unrestored` | `{listed, restored, kept}` — the session's tab was listed as open at startup and did not come back | yes |
-| `session/spawned` | `{child {slot}}` — written on the CREATOR's log when `session_create` or `session_fork` commits, so the creating edge is durable before the child's first turn opens its own log | yes |
+| `session/spawned` | `{child {slot}}` — written on the CREATOR's log by `session_create` or `session_fork` BEFORE the child's birth record, so no transcript names a creator the tree cannot confirm and the edge is durable before the child's first turn opens its own log | yes |
 | `turn/started` | `{turn, actor, depth, message_seq?, attempt?}` | yes |
 | `turn/refused` | `{turn, actor, reason, depth}` | yes |
 | `turn/completed` | `{turn, depth, stop_reason, duration_ms, credits, model, provider, tokens{input,output,cache_read,cache_write}, context?{used, window}}`; `error?` and no `credits`/`tokens` on a turn that ended without its terminal event | yes |

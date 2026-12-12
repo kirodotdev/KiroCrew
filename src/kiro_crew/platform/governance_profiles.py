@@ -1659,9 +1659,14 @@ def resolve_active_scope(
     # ceiling alone governs), NOT deny-all.  Making it deny-all here would break
     # the gate's ungoverned no-op contract on every standalone host.  The
     # unattended sentinels (_bg/_hb) and unattended surfaces ARE contained.
-    identity_proven = bool(session_key) and session_key not in ("", "_bg", "_hb", "_consolidate")
-    if surface in _UNATTENDED_SURFACES and not identity_proven:
-        return deny_all_profile(f"_deny_all:{surface}")
+    if surface in _UNATTENDED_SURFACES:
+        # Imported only here, so an attended caller (an MCP server listing its
+        # tools) never loads the consolidation gate.
+        from kiro_crew.consolidation_gate import CONSOLIDATE_KEYS
+
+        unproven = ("", "_bg", "_hb", *CONSOLIDATE_KEYS)
+        if not session_key or session_key in unproven:
+            return deny_all_profile(f"_deny_all:{surface}")
 
     # Attended/proven surface with no profile → policy ceiling alone governs. This
     # "no profile bound" verdict is trustworthy because resolution was confirmed

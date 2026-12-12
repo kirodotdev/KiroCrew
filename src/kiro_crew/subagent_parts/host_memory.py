@@ -747,11 +747,23 @@ def _agents_slice_available_gb() -> float:
 
 
 def _auto_ceiling(cfg: KiroCrewConfig) -> int:
-    """``agent.subagent_auto_max``, never below 3: the auto cap's count ceiling."""
+    """``agent.subagent_auto_max``, never below 3: the auto cap's count ceiling.
+
+    The configured value, as main reads it. With the runtime fabric on, chats that
+    share (or a structural refusal) and nothing stored, it is
+    ``FABRIC_SUBAGENT_AUTO_MAX`` (``limits_off.unless_unshared``). The route to more
+    is an ``agent.max_subagents`` pin."""
+    from kiro_crew import limits_off
+    from kiro_crew.config.sections_defaults import FABRIC_SUBAGENT_AUTO_MAX
+
     try:
-        return max(_LEGACY_DEFAULT_MAX, int(cfg.agent.subagent_auto_max))
+        value = int(cfg.agent.subagent_auto_max)
     except (AttributeError, TypeError, ValueError):
         return _LEGACY_DEFAULT_MAX
+    key = "agent.subagent_auto_max"
+    return max(
+        _LEGACY_DEFAULT_MAX, limits_off.unless_unshared(key, FABRIC_SUBAGENT_AUTO_MAX, value)
+    )
 
 
 def _configured_max_subagents(cfg: KiroCrewConfig) -> int:
@@ -767,7 +779,8 @@ def subagent_count_ceiling(cfg: KiroCrewConfig) -> int:
 
     An explicit pin (floored at 3), else the auto ceiling. It never reads host
     memory, so the gateway boot path can size the MCP spawn gate's ceiling with
-    it before the subagent manager exists; the gate only needs an upper bound,
+    it before the subagent manager exists (where chats share nothing it reads
+    ``config.json`` once, through ``limits_off``); the gate only needs an upper bound,
     and the resolved cap (memory-dependent only in its fallbacks) never exceeds
     this figure.
     """
@@ -778,17 +791,16 @@ def subagent_count_ceiling(cfg: KiroCrewConfig) -> int:
 
 
 def compute_max_subagents(cfg: KiroCrewConfig) -> int:
-    """The AUTO subagent cap (``agent.max_subagents == 0``): a high count ceiling.
+    """The AUTO subagent cap (``agent.max_subagents == 0``): a fixed runaway bound.
 
-    ``agent.subagent_auto_max`` (32 by default, never below 3) as written. It is
-    NOT sized from host memory: memory is bounded per start by the spawn floor
-    (``agent.spawn_min_memory_gb``), which prices every start at what it will
-    settle at and queues the ones that would not leave the floor free. A count
-    cap sized from the same memory on top of that floor only made a second
+    ``agent.subagent_auto_max`` (64 by default, 32 where chats share nothing but 64
+    on a KAS gateway whose engine cannot share, never below 3; :func:`_auto_ceiling`). It is NOT sized from host memory:
+    memory is the agent budget's job (``kiro_crew.agent_budget``), which prices
+    every start against free memory at grant and queues what does not fit. A
+    count cap sized from the same memory on top of it only made a second
     chat's subagents wait for slots the first chat's wave held while memory was
-    still free. The ceiling stands in for what the floor does not model -- the
-    LLM provider's concurrency, and fd / PID limits -- so on any 16-32 GB host
-    the floor is reached long before it.
+    still free. The ceiling bounds one message's fan-out and stands in for the
+    LLM provider's concurrency and fd / PID limits.
 
     Where host memory cannot be read at all (no probe on this platform, or the
     read failed) the floor fails open, so the count is the only guard left and
@@ -841,8 +853,7 @@ def compute_memory_sized_parallel_cap(cfg: KiroCrewConfig, *, settled: bool = Fa
     TaskRunner never does: nothing re-checks memory when a step starts, so its
     figure keeps the whole-run reserve for what its steps build and test.
     """
-    agent = cfg.agent
-    hard_cap = max(_LEGACY_DEFAULT_MAX, agent.subagent_auto_max)
+    hard_cap = _auto_ceiling(cfg)
     lo = _LEGACY_DEFAULT_MAX
     mem_term = _host_mem_term(cfg, settled=settled)
     if mem_term is None:
@@ -902,8 +913,8 @@ def resolve_max_subagents(cfg: KiroCrewConfig) -> int:
     """Resolve the subagent count ceiling: the explicit value when > 0, else auto.
 
     ``agent.max_subagents == 0`` is the "auto" sentinel: :func:`compute_max_subagents`,
-    the high ``agent.subagent_auto_max`` ceiling that memory (the spawn floor)
-    reaches first. Never 0, so every consumer -- the manager, the prompt's
+    the fixed ``agent.subagent_auto_max`` bound, with memory left to the agent
+    budget. Never 0, so every consumer -- the manager, the prompt's
     ``{{MAX_SUBAGENTS}}``, the spawn tool description -- has a defined figure.
     See ``dynamic-subagent-sizing.md``.
     """

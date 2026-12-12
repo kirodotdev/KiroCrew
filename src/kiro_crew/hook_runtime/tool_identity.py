@@ -392,6 +392,20 @@ class ToolCall:
             "spawn_target": self.spawn_target,
         }
 
+    @property
+    def path_base_dir(self) -> str | None:
+        """The session's own folder (``spec_write_cwd``, where KAS resolves a relative
+        path) for a KAS built-in (``kas_builtin_ids``, trusted, no server), with the
+        runtime fabric preview on; ``None`` for every other call, which keeps the process
+        directory as the anchor."""
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if not runtime_fabric_on():
+            return None
+        cwd = self.spec_write_cwd
+        builtin = self.kas_builtin_ids and self.identity_trusted and not self.mcp_server
+        return cwd if builtin and cwd and os.path.isabs(cwd) else None
+
     def names_fetch_url(self, text: str) -> bool:
         """*text* is this call's proven fetch URL (:attr:`fetch_url`) or ``Fetch <url>``."""
         return is_fetch_url_text(text, self.fetch_url)

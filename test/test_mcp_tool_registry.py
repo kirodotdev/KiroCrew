@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import mcp_core
+from kiro_crew import mcp_core, mcp_dashboard_tool_list
 from kiro_crew.mcp_tools import DOMAIN_MODULES, build_tool_list, dispatch
 
 
@@ -133,7 +133,9 @@ def test_handler_signature(domain: str) -> None:
 
 #: Modules in the package that are not tool domains: the tool table and its
 #: dashboard port. Every other module must be a registered domain.
-_SUPPORT_MODULES = frozenset({"table", "dashboard_client"})
+#: ``ask_watch`` is the watch mixin a parked ``ask_question`` or browser card call
+#: shares with its dispatch loop (``mcp_ask_watch``); it declares no tool.
+_SUPPORT_MODULES = frozenset({"table", "dashboard_client", "ask_watch"})
 
 
 def test_domain_modules_covers_the_package() -> None:
@@ -209,7 +211,8 @@ def test_the_session_control_rows_are_the_strict_rows() -> None:
     session_rows = {
         n
         for n in table.names()
-        if n.startswith("session_") or n in ("work_dispatch", "crew_list", "worker_capabilities")
+        if n.startswith("session_")
+        or n in ("work_dispatch", "work_grant_mcp", "crew_list", "worker_capabilities")
     }
     assert session_rows == set(SESSION_CONTROL_TOOLS)
 
@@ -229,7 +232,7 @@ def test_every_dashboard_row_is_well_formed() -> None:
             assert path.startswith("/api/") and "?" not in path, (tool.name, route)
 
 
-def test_the_dashboard_advertises_its_rows_in_order(monkeypatch) -> None:
+def test_the_dashboard_advertises_its_rows_in_order(monkeypatch, runtime_fabric_on) -> None:
     """``tools/list`` is the rows in order, titled; ``_tool_definitions`` is untitled."""
     from kiro_crew import mcp_dashboard
     from kiro_crew.mcp_tool_titles import with_titles
@@ -246,9 +249,14 @@ def test_the_dashboard_advertises_its_rows_in_order(monkeypatch) -> None:
     names = [n for n in table.names() if n != "crew_list"]
     assert [t["name"] for t in mcp_dashboard._list_tools()] == names
     assert all("title" not in d for d in mcp_dashboard._tool_definitions())
-    assert mcp_dashboard._list_tools() == with_titles(
-        mcp_dashboard.SERVER_NAME,
-        [d for d in mcp_dashboard._tool_definitions() if d["name"] != "crew_list"],
+    # Held on: the fabric's part is the one transform past the titles (its own test,
+    # test_runtime_fabric_tools_off.py, pins it off).
+    assert mcp_dashboard._list_tools() == mcp_dashboard_tool_list.with_fabric_schema(
+        with_titles(
+            mcp_dashboard.SERVER_NAME,
+            [d for d in mcp_dashboard._tool_definitions() if d["name"] != "crew_list"],
+        ),
+        True,
     )
 
 

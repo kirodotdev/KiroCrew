@@ -218,14 +218,21 @@ export const PREVIEW_SESSION_HARNESS = `${PREVIEW_FLAG_PREFIX}session-harness`
 export const PREVIEW_DASHBOARD_STALE_WAKE = `${PREVIEW_FLAG_PREFIX}dashboard-stale-wake`
 
 /**
- * Chat runtime sharing: dashboard chats on kiro-cli or KAS share one agent
- * process (up to `agent.chat_runtime_sharing_max_sessions` each) instead of
- * one process per chat. Server-only: the gateway reads
- * `dashboard.feature_previews.chat_runtime_sharing` at each session start, so
- * nothing in the dashboard reads this key. Default OFF, and OFF is one process
- * per chat as before; a change applies to chats started after it.
+ * Chat runtime sharing, retired: chats share agent processes exactly when
+ * {@link PREVIEW_RUNTIME_FABRIC} is on, so a stored value of this key has no
+ * effect and Settings shows no switch for it. Kept in {@link PREVIEW_FLAGS} so a
+ * value stored by an earlier build still loads.
  */
 export const PREVIEW_CHAT_RUNTIME_SHARING = `${PREVIEW_FLAG_PREFIX}chat-runtime-sharing`
+
+/**
+ * Runtime Fabric: many automated sessions share a few agent engines, with the
+ * limits and defaults sized for that, and chats share processes. Server-only:
+ * the gateway reads `dashboard.feature_previews.runtime_fabric` once at start
+ * (`edition_locks.freeze_runtime_fabric`), so a change takes effect after a
+ * restart. Default OFF, and OFF keeps one process per chat as before.
+ */
+export const PREVIEW_RUNTIME_FABRIC = `${PREVIEW_FLAG_PREFIX}runtime-fabric`
 
 /**
  * KAS sub-agents: a KAS dashboard chat on the default agent runs the sub-agents
@@ -338,6 +345,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_DASHBOARD_STALE_WAKE,
   PREVIEW_BRIDGE_APPROVALS,
   PREVIEW_CHAT_RUNTIME_SHARING,
+  PREVIEW_RUNTIME_FABRIC,
   PREVIEW_KAS_SUBAGENTS,
   PREVIEW_POD_HOST_SIGN_IN,
   PREVIEW_WORKER_GRILL,

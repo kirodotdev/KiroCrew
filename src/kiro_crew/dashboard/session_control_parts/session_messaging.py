@@ -48,12 +48,13 @@ from kiro_crew.dashboard.session_control_parts.target_authorization import (
     refuse_caller_surface,
 )
 from kiro_crew.sel import sel
-from kiro_crew.validation import (
+from kiro_crew.validation import (  # noqa: F401 - main's bound, the facade serves it
     BROADCAST_DELIVERY_BUDGET_SECS,
     BROADCAST_TARGET_ALLOWANCE_SECS,
     MAX_BROADCAST_TARGETS,
     MAX_LONG_STRING,
 )
+from kiro_crew.validation_parts.input_bounds import max_broadcast_targets
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState
@@ -1107,7 +1108,7 @@ def _too_many_targets(count: int) -> SessionControlError:
     will never think to check.
     """
     return SessionControlError(
-        f"a broadcast reaches at most {MAX_BROADCAST_TARGETS} sessions and this "
+        f"a broadcast reaches at most {max_broadcast_targets()} sessions and this "
         f"one names {count}; send to a named subset instead",
         code="too_many_targets",
         status=400,
@@ -1283,7 +1284,7 @@ async def broadcast_to_targets(
         # The route bounds this too, and both are deliberate: the route is the
         # boundary an in-sandbox shell reaches, this is the boundary every
         # in-process caller reaches.
-        if len(targets or []) > MAX_BROADCAST_TARGETS:
+        if len(targets or []) > max_broadcast_targets():
             raise _too_many_targets(len(targets or []))
         # De-duplicated by an AUTHORIZED resolved slot while PRESERVING the
         # caller's order, so two spellings of one session still deliver once.
@@ -1323,14 +1324,14 @@ async def broadcast_to_targets(
     else:
         audience = broadcast_audience(state, caller_key)
 
-    if len(audience) > MAX_BROADCAST_TARGETS:
+    if len(audience) > max_broadcast_targets():
         # The DEFAULT audience's own bound. An explicit list was already refused
         # above, before resolution, and deduplication only ever shrinks it -- so
         # this now guards the fence-built audience, whose size the caller did not
         # choose. Unreachable at the default per-creator cap: ``broadcast_audience``
         # returns the live slots this caller created, which
         # ``MAX_SLOTS_PER_CREATOR`` bounds at or below this cap (see
-        # ``MAX_BROADCAST_TARGETS``). Reachable once the owner raises
+        # ``max_broadcast_targets``). Reachable once the owner raises
         # ``session.max_per_creator`` above it, and the refusal then tells the
         # caller to send to a named subset: truncating a fleet-wide send is the
         # failure that must not be the fallback.

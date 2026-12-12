@@ -70,10 +70,10 @@ def native_batch(
     batch = [*custom_agents, *targets]
     if agents_dir is not None and not mount_nothing:
         from kiro_crew.acp import kas_engine_subagents as engine
-        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config import live
 
         try:
-            cfg = KiroCrewConfig.load()
+            cfg = live.adopted()
         except Exception:  # noqa: BLE001 - an unreadable config keeps Kiro Crew's own
             logger.warning("config unreadable; KAS sub-agents stay off", exc_info=True)
             cfg = None

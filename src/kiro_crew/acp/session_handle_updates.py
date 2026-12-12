@@ -8,10 +8,10 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_input_wait_emitted``,
-``_native_child_tool_call_ids``, ``_prompt_or_tool_seen``, ``_stale_eligible``,
+``_native_child_call_subtask``, ``_native_child_tool_call_ids``, ``_prompt_or_tool_seen``, ``_stale_eligible``,
 ``_status_rejected``, ``_tool_dispatched``, ``_tool_output_seen``, ``last_infra_error``.
 
-Instance fields read: ``_parked_total``, ``_runtime``, ``_session_id``,
+Instance fields read: ``_hook_tasks``, ``_park_state``, ``_parked_total``, ``_runtime``, ``_session_id``,
 ``_tool_call_cache_overflow``, ``_tool_call_diff_path``,
 ``_tool_call_harness_tool_name``, ``_tool_call_identity_unreadable``,
 ``_tool_call_input_redacted``, ``_tool_call_inputs``, ``_tool_call_is_shell``,
@@ -44,6 +44,7 @@ from kiro_crew.acp.liveness import (
     classify_interactive_command,
     steady_now,
 )
+from kiro_crew.acp.turn_park import MODEL_WRITING_UPDATE, note_park_state
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
     ACP_BACKEND_KAS,
@@ -114,8 +115,11 @@ def _no_tool_in_flight(self: AcpSessionHandle) -> bool:
     UNKNOWN and the tool branch keeps its full build-scale forbearance
     (``tool_stall_suspect_secs`` under the hard cap) before the non-lethal
     tool-stall recovery, the same window any opaque in-flight tool gets.
-    The stale clock gives up nothing it could prove.
+    The stale clock gives up nothing it could prove. A KAS hook request still being
+    answered (``_hook_tasks``) is the engine waiting on Kiro Crew, so it counts too.
     """
+    if getattr(self, "_hook_tasks", None):
+        return False
     return not self._tool_tracker.any_active and not self._tool_tracker.evicted
 
 
@@ -363,6 +367,9 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         return out
 
     session_update = update.get("sessionUpdate", "")
+    if self._park_state and session_update == MODEL_WRITING_UPDATE:
+        # The model is writing a call's input: it is running.
+        note_park_state(self, parkable=False)
     # A frame naming one of this turn's calls is that call's own activity, the
     # one thing that restarts its silence timer (``acp.tool_silence``), and one
     # of a kind the timer does not read retires it. A KAS sub-agent's nested
@@ -443,16 +450,19 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         if session_update in ("tool_call", "tool_call_update"):
             kas_sub_events = self._handle_kas_subagent(update)
             if kas_sub_events is not None:
+                # A native sub-agent runs in this turn: it never parks.
+                note_park_state(self, parkable=False)
                 # A pipeline frame names no subtask of its own, so it is
                 # stamped here as well as by note_kas_subtask_frame above.
                 self.note_subagent_frame()
                 return kas_sub_events
             _child_prefix = self._build_child_tool_activity_prefix(update)
             if _child_prefix:
+                note_park_state(self, parkable=False)
                 child_tool_call_id = _child_prefix[0].tool_call_id
-                self._native_child_tool_call_ids.add(
-                    scoped_tool_cache_key(self._session_id, child_tool_call_id)
-                )
+                child_key = scoped_tool_cache_key(self._session_id, child_tool_call_id)
+                self._native_child_tool_call_ids.add(child_key)
+                self._native_child_call_subtask[child_key] = _child_prefix[0].sub_session_id
                 # Child nested tool: run the shared parser for its cache
                 # SIDE EFFECTS ONLY — the trusted _tool_call_is_shell signal
                 # + redacted input that a later permission/result reads — but
@@ -523,6 +533,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         # the hard cap keep them. A call its harness never terminates gets no
         # timer at all (``tool_silence.HARNESS_UNTERMINATED_TOOLS``).
         self._retire_silence_timers(update)
+        # The model is running: whatever the tracker still holds, the turn counts.
+        note_park_state(self, parkable=False)
     if (
         session_update == "agent_message_chunk"
         and not update.get("messageId")
@@ -633,6 +645,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
             )
             self._retire_liveness_state()
             batch_guard.note_dispatched(getattr(self, "_batch_window", None), ev)
+            # The model just ran: its wait in this call starts now.
+            note_park_state(self, restart=True)
         elif ev.kind == EVENT_TOOL_CALL_UPDATE and ev.is_shell:
             # A refinement may be the first frame to carry the shell command
             # (an empty first ``rawInput``), so the batch window classifies the
@@ -678,11 +692,17 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 batch_guard.note_settled(
                     getattr(self, "_batch_window", None), ev.tool_call_id or "", _guard_output
                 )
-                self._tool_dispatched = not self._no_tool_in_flight()
+                # The tracker's own calls only: a held postToolUse list is the engine
+                # waiting on Kiro Crew, not a tool running (_stale_eligible counts it).
+                tracker = self._tool_tracker
+                self._tool_dispatched = tracker.any_active or tracker.evicted
                 self._stale_eligible = self._no_tool_in_flight()
                 if judged_changed:
                     self._input_wait_emitted = False
                     self._retire_liveness_state()
+                # A model step may follow this call's end, even with calls left
+                # open: the wait starts again (none left: not parkable).
+                note_park_state(self, restart=True)
             # L1 of the recovery ladder: classify the result text ONCE, at
             # the layer that owns the protocol. A ``-32001 capacity``
             # refusal from the MCP stub or a gateway ``recoverable_infra``

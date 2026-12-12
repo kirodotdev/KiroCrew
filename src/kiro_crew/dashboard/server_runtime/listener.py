@@ -281,7 +281,9 @@ def _bind_once(host: str, port: int) -> socket.socket:
         # serve anything: connections queue in the backlog until
         # SockSite.start() attaches the HTTP protocol, so the boot pass stays
         # race-free and an early child callback waits instead of being refused.
-        sock.listen(128)
+        from kiro_crew.dashboard.listen_backlog import dashboard_listen_backlog
+
+        sock.listen(dashboard_listen_backlog())
     except BaseException:
         sock.close()
         raise
@@ -499,7 +501,9 @@ async def _start_secondary_loopback_site(
         )
         return None
     try:
-        site = web.SockSite(runner, sock)
+        from kiro_crew.dashboard.listen_backlog import site_backlog_kwargs
+
+        site = web.SockSite(runner, sock, **site_backlog_kwargs())
         await site.start()
     except Exception as exc:
         with contextlib.suppress(OSError):
@@ -575,7 +579,9 @@ async def _start_dashboard_unix_site(runner: web.AppRunner, port: int) -> Path |
             subprocess_executor(), platform_compat.make_owner_only_dir, path.parent
         )
         await loop.run_in_executor(subprocess_executor(), _remove_stale_unix_socket, path)
-        unix_site = web.UnixSite(runner, str(path))
+        from kiro_crew.dashboard.listen_backlog import site_backlog_kwargs
+
+        unix_site = web.UnixSite(runner, str(path), **site_backlog_kwargs())
         await unix_site.start()
         await loop.run_in_executor(subprocess_executor(), chmod_socket_0600, path)
         logger.info("dashboard internal API also listening on unix socket %s", path)

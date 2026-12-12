@@ -263,7 +263,7 @@ async def _spawn_argv(monkeypatch, tmp_path, *, watch=(), **spec):
 
     async def launch(*argv, **_kwargs):
         launched.append(list(argv))
-        return SimpleNamespace(returncode=None)
+        return SimpleNamespace(returncode=None, pid=UNALLOCATABLE_PID)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
     m = _manager(tmp_path, **spec)
@@ -309,7 +309,7 @@ async def test_the_daemon_env_carries_agent_env_without_credential_names(monkeyp
 
     async def launch(*_argv, **kwargs):
         envs.append(kwargs["env"])
-        return SimpleNamespace(returncode=None)
+        return SimpleNamespace(returncode=None, pid=UNALLOCATABLE_PID)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
     monkeypatch.setattr(

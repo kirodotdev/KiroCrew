@@ -125,8 +125,13 @@ def resolve_limits(
     already bounds the reservation and a second bound on the same estimate would
     double-count it.
     """
+    from kiro_crew import limits_off
+
     procs = max_procs
-    if procs == 0:
+    # Lifted (the default, ``limits_off.HOST_MEMORY``): no memory reading sets the
+    # process ceiling, so an automatic one stays ``0``, unbounded. The descriptor
+    # ceiling below keeps the daemon from EMFILE either way.
+    if procs == 0 and not limits_off.lifted(limits_off.HOST_MEMORY):
         if memory_mb is not None and memory_mb > 0:
             procs = int(memory_mb // DEFAULT_BACKEND_RSS_MB)
         procs = max(procs, _AUTO_PROCS_FLOOR, max_backends)

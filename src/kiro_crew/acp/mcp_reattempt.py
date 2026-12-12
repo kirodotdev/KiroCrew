@@ -160,6 +160,40 @@ def is_start_timeout_failure(error_message: object) -> bool:
     return _TIMED_OUT.search(error_message) is not None
 
 
+#: Node's fetch error for a request whose connection was refused, reset or closed
+#: under it; KAS reports a failed connect's ``error.message`` whole, so the cause
+#: that names which never reaches the status entry.
+_FETCH_FAILED = "fetch failed"
+
+
+def is_front_connection_failure(
+    error_message: object, stub_session_token: str, server: str
+) -> bool:
+    """Whether a failed server lost its connection to Crew's loopback HTTP front.
+
+    A stopping gatewayd closes its keep-alive connections, and a POST the engine
+    writes onto one fails with :data:`_FETCH_FAILED`; the next connect waits on the
+    socket the gateway holds and reaches the next daemon. Only for a *server* this
+    session (*stub_session_token*) was granted on the front: an engine-run http
+    server's ``fetch failed`` says nothing about gatewayd.
+    """
+    if error_message != _FETCH_FAILED:
+        return False
+    from kiro_crew.mcp_gateway import http_session
+
+    return http_session.served_on_front(stub_session_token, server)
+
+
+def start_reattempt_reason(error_message: object, handle: Any, server: str) -> str:
+    """Why the readiness barrier's one re-attempt may fire, as its log line says, or ``""``."""
+    if is_start_timeout_failure(error_message):
+        return "timed out starting"
+    token = getattr(handle, "stub_session_token", "") or ""
+    if is_front_connection_failure(error_message, token, server):
+        return "lost its front connection starting"
+    return ""
+
+
 #: How the legacy SSE transport reports a stream request answered with anything but
 #: 200; the status code follows in parentheses.
 _SSE_NON_200 = "SSE error: Non-200 status code"

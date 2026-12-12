@@ -488,7 +488,10 @@ def _member_session_element(
 
     The single writer of the shape both member mounts use. Two servers reach a
     member session and each needs the same three things: the managed home
-    override, this session's identity, and the port this gateway actually bound.
+    override, this session's identity, and the port this gateway actually bound;
+    with the Runtime Fabric on, also that gateway's frozen switch, since a harness
+    whose launcher clears the environment (codex) would otherwise start the server
+    reading it off. Off, nothing is added.
     Composing the element twice is how one of them would later be built without
     one of them.
 
@@ -499,6 +502,7 @@ def _member_session_element(
     # circular import: agent's module graph is heavy and imports config, which
     # sits below this module for the thread-endpoint path.
     from kiro_crew.agent import _kirocrew_mcp_invocation, _managed_mcp_env
+    from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV, runtime_fabric_on
 
     # circular import, same shape: port_resolution reaches config.loader, whose
     # provider-backend path imports this module.
@@ -527,6 +531,8 @@ def _member_session_element(
     # resolve_serving_port() prefers an exported KIROCREW_BOUND_PORT and ignores
     # a malformed one, so the child never gets a bad port forwarded.
     env.append({"name": "KIROCREW_BOUND_PORT", "value": str(resolve_serving_port())})
+    if runtime_fabric_on():
+        env.append({"name": RUNTIME_FABRIC_ENV, "value": "1"})
     return {
         "name": server_name,
         "command": command,

@@ -117,6 +117,9 @@ def ensure_seeded(self: SessionTreeProjection, live_sids: "tuple[str, ...]" = ()
                 self._marks = {}
                 self._nodes = None
                 self._incomplete = False
+                self._spawns_cut = False
+                self._spare_evicted = False
+                self._spawns_hidden = False
                 self._fault_sids = set()
                 self._over_cap = False
                 self._suspect_sids = set()
@@ -229,7 +232,10 @@ def _install_seed_locked(self: SessionTreeProjection, scanned: "dict[str, Opened
     """
     merged = dict(scanned)
     for sid in self._forgotten_while_seeding:
-        merged.pop(sid, None)
+        dropped = merged.pop(sid, None)
+        if dropped is not None and dropped.parent_slot and self._spare_evicted:
+            # As :meth:`forget` marks it: the child may be cited from a dropped spawn.
+            self._spawns_hidden = True
     for sid, held in self._records.items():
         scanned_record = merged.get(sid)
         if (
@@ -336,9 +342,13 @@ def _seed_inner(self: SessionTreeProjection, live_sids: "tuple[str, ...]") -> No
         with self._lock:
             # Flags first, then the merge: eviction can only escalate them, so
             # assigning the scan's values afterwards would undo that escalation.
-            self._incomplete = reading.incomplete
+            self._incomplete = reading.incomplete and not reading.spawns_only
+            self._spawns_cut = reading.spawns_only
+            self._spare_evicted = scanner.spare_evicted
+            self._spawns_hidden = False
             self._fault_sids = set()
-            self._over_cap = scanner.over_cap
+            # A read cut at the total cap is that cap, as the projection's own eviction is.
+            self._over_cap = scanner.over_cap or reading.spawns_only
             self._suspect_sids = set(reading.suspect_sids)
             self._unattributed_gap = reading.unattributed_fault
             self._install_seed_locked({r.sid: r for r in reading.records if r.sid})
@@ -364,8 +374,11 @@ def _seed_inner(self: SessionTreeProjection, live_sids: "tuple[str, ...]") -> No
     )
     with self._lock:
         self._incomplete = incomplete
+        self._spawns_cut = faults.spawns_cut
+        self._spare_evicted = faults.spare_evicted
+        self._spawns_hidden = False
         self._fault_sids = set()
-        self._over_cap = over_cap
+        self._over_cap = over_cap or faults.spawns_cut
         self._suspect_sids = set(faults.sids)
         self._unattributed_gap = faults.unattributed
         self._install_seed_locked(records)
@@ -612,10 +625,16 @@ def _replay_tail(
             if spawn is not None:
                 spawned[(spawn.slot, spawn.sid)] = spawn
         if read.cut:
-            # A load-bearing cut is not this unit's whole answer: report it.
-            incomplete = True
+            # A load-bearing cut is not this unit's whole answer: report it, apart from
+            # the other causes when the caller collects them (``TreeReading.spawns_only``).
+            if faults is not None:
+                faults.spawns_cut = True
+            else:
+                incomplete = True
             if faults is not None:
                 faults.sids.append(record.sid)
+        if read.hit_cap and faults is not None:
+            faults.spare_evicted = True
         if not read.hit_cap and read.mark is not None:
             # A capped read is never marked: a self-parented child whose spawn the cap
             # evicted can later lose its own log without this log changing, and only a
@@ -641,17 +660,12 @@ def _read_unit(
     replaced or shorter file, or spawns past *limit* read the whole log instead.
     ``None`` when the unit has no log.
     """
-    from collections import deque
     from types import SimpleNamespace
 
     from kiro_crew.crew_log.errors import CODE_NO_LEDGER, CrewLogError
     from kiro_crew.crew_log.store import CrewLog, ReadCursor, ResumePoint, read_cuts
     from kiro_crew.crew_log.store_paths import _segment_first_seq
-    from kiro_crew.crew_log.store_retention import (
-        _SPAWNED_TYPE,
-        _TREE_EDGE_TYPES,
-        _spawned_child_slot,
-    )
+    from kiro_crew.crew_log.store_retention import _SPAWNED_TYPE, _TREE_EDGE_TYPES, SpawnWindow
 
     segments = sorted(
         (first, p.name) for p in directory.iterdir() if (first := _segment_first_seq(p))
@@ -693,8 +707,7 @@ def _read_unit(
     cursor = ReadCursor()
     spawned = 0 if resume is None else mark[5]  # type: ignore[index]
     edge: "Entry | None" = None
-    kept: "deque[Entry]" = deque(maxlen=max(limit, 0))
-    cut = hit_cap = False
+    window = SpawnWindow(limit, parented)
     # A full walk starts one before the oldest segment's declared first seq, so a
     # skipped leading record shows as a gap too.
     walked = segments[0][0] - 1 if resume is None else resume.seq
@@ -713,10 +726,7 @@ def _read_unit(
             if resume is not None and spawned > limit:
                 # Only a whole read keeps the newest *limit*, as main's full read does.
                 return _read_unit(sid, directory, None, limit, parented)
-            if kept.maxlen and len(kept) == kept.maxlen:
-                hit_cap = True
-                cut = cut or _spawned_child_slot(kept[0]) not in parented
-            kept.append(entry)
+            window.add(entry)
     at = cursor.at if cursor.at is not None else resume
     if at is None:
         # A full walk that took no record cannot prove what it skipped.
@@ -735,7 +745,12 @@ def _read_unit(
         first = _segment_first_seq(directory / at.segment) or 0
         new_mark = (*held[:1], first, at.offset, at.seq, held[1], spawned, *ident)
     return SimpleNamespace(
-        mark=new_mark, edge=edge, spawns=list(kept), cut=cut, hit_cap=hit_cap, full=resume is None
+        mark=new_mark,
+        edge=edge,
+        spawns=window.entries(),
+        cut=window.cut,
+        hit_cap=window.hit_cap,
+        full=resume is None,
     )
 
 

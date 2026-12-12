@@ -429,7 +429,12 @@ def _idle_gap_before(index: int, slot: _ChatSlot) -> None:
 
 def _estimate(monkeypatch, on: bool) -> None:
     """A backend with a 1 ms cache lifetime, and the setting *on* or off."""
-    cfg = SimpleNamespace(dashboard=SimpleNamespace(turn_cache_estimate=on))
+    # A whole config, as the watcher's snapshot always is: the turn reads its other
+    # sections (the slash gate's ``agent``) from the same snapshot.
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = KiroCrewConfig()
+    cfg.dashboard.turn_cache_estimate = on
     monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: cfg)
     monkeypatch.setattr(
         "kiro_crew.dashboard.chat_runner.provider_prompt_cache_lifetime", lambda _provider: 1.0e-3

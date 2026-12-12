@@ -949,6 +949,8 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 blocks_reads=_slack_blocks_reads,
                 model_window=_model_window,
                 runtime_source="slack",
+                person_turn=start_priority is StartPriority.FOREGROUND
+                and _compaction_replay is None,
                 user_text_range=_user_text_range,
                 context_provider=client,
                 tab_notices=_tab_notices,

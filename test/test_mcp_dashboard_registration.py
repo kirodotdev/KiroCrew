@@ -402,6 +402,8 @@ class TestWhatThisSetGrants:
         # The before-dispatch worker lookup: a session-control read on the same
         # strict gate and route family.
         "worker_capabilities",
+        # A conductor's grant of MCP servers to its bound worker, on the strict gate.
+        "work_grant_mcp",
     }
     GRANTED_TOOLS = FOLDER_TOOLS | TAG_TOOLS | COLUMN_TOOLS | MOVE_TOOLS | PIN_TOOLS | SESSION_TOOLS
 
@@ -410,7 +412,7 @@ class TestWhatThisSetGrants:
 
         assert {t["name"] for t in mcp_dashboard._tool_definitions()} == self.GRANTED_TOOLS
 
-    def test_the_advertised_list_is_the_set(self) -> None:
+    def test_the_advertised_list_is_the_set(self, runtime_fabric_on) -> None:
         """Reaching the process means the set was assigned; nothing is hidden but
         ``crew_list``, which only the remote-dispatch preview advertises."""
         from kiro_crew import mcp_dashboard, remote_dispatch
@@ -444,6 +446,8 @@ class TestWhatThisSetGrants:
         session |= {n for n in names if n == "crew_list"}
         # The before-dispatch worker lookup, on the session-control strict gate.
         session |= {n for n in names if n == "worker_capabilities"}
+        # The grant to a running worker, fenced to the caller's own bound items.
+        session |= {n for n in names if n == "work_grant_mcp"}
         assert folder, "the folder-organization tools left this set"
         assert tags, "the tag-organization tools left this set"
         assert pins, "the pin and pinned-order tools left this set"

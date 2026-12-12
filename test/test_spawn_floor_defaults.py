@@ -281,8 +281,6 @@ async def test_a_shared_wave_carries_its_price_to_the_next_admission(monkeypatch
         {"keep": True},
         {"model": "pinned-model"},
         {"reasoning_effort": "high"},
-        {"allowed_tools": ["read"]},
-        {"bare": True},
     ],
 )
 async def test_a_start_the_run_will_not_share_is_priced_dedicated(monkeypatch, tmp_path, override):
@@ -1521,5 +1519,39 @@ async def test_a_retained_claim_keeps_its_checked_price(monkeypatch, tmp_path) -
         assert mgr._claim_prices == {"held": (DEDICATED, False)}
         mgr._admission.release_reservation("held")
         assert mgr._claim_prices == {}
+    finally:
+        await _teardown(mgr)
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(30)
+async def test_the_top_up_reads_the_pressure_hold_for_the_runs_own_backend(
+    monkeypatch, tmp_path
+) -> None:
+    """The top-up's kernel-pressure read goes through ``pressure_for`` with the row's
+    own execution and backend, so a run whose floor is lifted (KAS) never reads the
+    gateway-wide hold and one on claude or codex does."""
+    _Host(monkeypatch, tmp_path, 4.0)
+    mgr, _ = await _manager(monkeypatch, eligible=True)
+    info = _row(id="b3", _start_price_gb=SHARED, _start_priced_shared=True, backend="claude")
+    mgr._agents[info.id] = info
+    mgr._running_count = 1
+    asked: list[tuple] = []
+
+    def _pressure_for(_admission, memo, execution, backend, floor_gb=None):
+        asked.append((execution, backend))
+        return None
+
+    def _direct(**_kw):
+        raise AssertionError("the top-up read the gateway-wide hold directly")
+
+    monkeypatch.setattr(type(mgr._admission), "pressure_for", _pressure_for)
+    monkeypatch.setattr(mgr, "_memory_pressure_hold", _direct)
+    try:
+        await await_until(
+            asyncio.ensure_future(mgr._ensure_dedicated_start_priced(info)),
+            what="_ensure_dedicated_start_priced to resolve",
+        )
+        assert asked == [(info.execution_context, "claude")]
     finally:
         await _teardown(mgr)

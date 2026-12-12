@@ -41,7 +41,7 @@ unreachable in production because the caller's `X-Internal-Secret` is ignored.
 | `session_release` | `POST /api/session-control/release` | Let a session the caller holds, or the caller itself, out from under its parent; the released session keeps its own subtree |
 | `session_read_message` | `GET /api/session-control/read` | Read another session's transcript tail + liveness; `running` covers all current session-owned execution and `activity` names which kind, `turn` for the model turn itself |
 | `session_summary` | `GET /api/session-control/summary` | Read another session's cached intent summary + the same liveness fields as `session_read_message`, authorized as that verb is; never generates one |
-| `work_dispatch` | `POST /api/work-ledger/record`, then `POST /api/session-control/create`, `record` again and `POST /api/session-control/send` | Create a work item, open its worker, bind it and seed it in one call ([rfc-work-dispatch](../../request-for-change/rfc-work-dispatch.md)). No route of its own: the MCP process calls the four routes in order as the caller, sends the seed only after `bind` succeeded and only to the key `create` returned, and on a failure names the step and closes what it made (session, then item). The step-1 create carries `dispatch`; `/api/work-ledger/record` strips it before schema validation and refuses `no_ledger` when the verified caller owns no ledger, so `work_dispatch` never opens one and only `kirocrew-work`'s `work_ledger_record` does (rfc-work-dispatch amendment 2026-10-28); not auto-approved |
+| `work_dispatch` | `POST /api/work-ledger/record`, then `POST /api/session-control/create`, `record` again and `POST /api/session-control/send` | Create a work item, open its worker, bind it and seed it in one call ([rfc-work-dispatch](../../request-for-change/rfc-work-dispatch.md)). No route of its own: the MCP process calls the four routes in order as the caller, sends the seed only after `bind` succeeded and only to the key `create` returned, and on a failure names the step and closes what it made (session, then item). The step-1 create carries `dispatch`; `/api/work-ledger/record` strips it before schema validation and refuses `no_ledger` when the verified caller owns no ledger, so `work_dispatch` never opens one and only `kirocrew-work`'s `work_ledger_record` does (rfc-work-dispatch amendment 2026-10-28); not auto-approved. With `items` (or `retry_unbound`) it is one `POST /api/work-ledger/dispatch` instead (the `items` description states the tool gate's path bound, `tool_paths._TARGET_PATH_MAX_PATHS`, so a batch naming more paths goes in several calls): the gateway creates every item from the `{{name}}` templates as marked dispatch creates, answers with counts and the items not created (and, since the tool always sends the batch's size as `forecast_n`, the agent budget's forecast for the items it created, which the tool prints as one line: a forecast, not a grant), then opens, binds and seeds each session in the gateway one at a time (one start lane for the gateway; a conductor at its own live-session cap waits for a seat before it enters that lane, so it holds no other conductor's starts, and checks the seat again inside: a seat another of its own starts took meanwhile sends it back to wait, up to `SEAT_WAIT_MAX_SECS` (1 h) in each wait, after which the create's own gate decides; `dashboard/work_dispatch_batch.py`, the session-control verbs in-process as the caller, the record route's bind checks bar the ownership check the batch's own create satisfies), and writes a failed start on its item: a `decide` for `session_create` or `bind`, the setup-failure `blocked` report for the seed. Once the gateway is stopping (`shutdown_event`) the queue starts nothing more and a start that has not bound yet ends not started (no `decide`, its new session closed); the check is the last step before the bind, so only a bind whose own await crosses the stop is started, and that item keeps the seed path above. The gateway start's `restart_unstarted` starts the rest again ([learn-cron-dashboard](learn-cron-dashboard.md)). Each automated start in that lane first waits `cpu_lane.THREAD_HOLD_MAX_SECS` (2 s), whether or not a person is chatting (`cpu_lane.pace_background_start`): with the lane's own part about 27 starts a minute, so 300 starts take about 11 minutes and 1,000 about 37; a person's own start does not wait, and `KIROCREW_NO_LIMITS=cpu_lane` paces no start |
 | `session_queue` | `POST /api/session-control/queue` | List or move queue entries on a session the caller manages (its creator until `session_handoff` names another manager; with `agent.session_manager_chain` on, any manager up the line); move reaches only entries the caller queued (sender stamp), and a move earlier may pass only the caller's own entries |
 | `session_run_queued` | `POST /api/session-control/run-queued` | Run one entry the caller queued on a session it manages now, through the queue card's Run-now path: a running target is stopped cooperatively with the entry promoted and marked chosen (the turn's end drains exactly it, past the sub-agent hold) and the rest of the queue kept; an idle one dispatches it, refused `queue_held` while an edit or teardown hold is on. Same manager fence as `session_queue` and its rule for which entries qualify, but unlike a move it puts the caller's entry ahead of a person's waiting message |
 
@@ -49,7 +49,11 @@ unreachable in production because the caller's `X-Internal-Secret` is ignored.
 through `authorize_target` like every other verb and add tree checks of their
 own. Adopt refuses 409 `would_cycle` when the target is an ancestor of the
 caller, and 409 `tree_unavailable` / `tree_not_ready` when the tree cannot be
-read. Both also refuse 409 `target_replaced` when the slot under the target
+read. A reading that is incomplete only because spawns past a cap were evicted
+(`TreeReading.spawns_only`), or a whole one marked `spawns_hidden` (a record left
+while spares were evicted), still answers when the target, the caller and every
+parent up their chains are nodes of the fold; `tree_not_ready` is then for a chain
+that names a slot it holds no node for. That is with the runtime fabric on; with it off `_slot_tree_parent` answers as main: any incomplete reading is "tree not known" (`tree_not_ready`), and `spawns_only`, `spawns_hidden` and `_chain_held` play no part. Both also refuse 409 `target_replaced` when the slot under the target
 key, compared by object identity after the final authorization, is a
 different session from the one captured before the first suspension (a close
 plus a same-key reopen); nothing is appended and a retry acts on the current
@@ -166,7 +170,7 @@ reporting contract: the `all: true` audience is the caller's OWN created session
 reads, so it is a subset of what the fence admits by construction), deliveries
 are SEQUENTIAL rather than gathered, one target's refusal is COLLECTED as a row
 instead of aborting the rest, and the audience is capped at
-`MAX_BROADCAST_TARGETS` (50) with an over-cap request refused rather than
+`input_bounds.max_broadcast_targets()`: `MAX_BROADCAST_TARGETS` (50) with the runtime fabric off, `FABRIC_MAX_BROADCAST_TARGETS` (256; the worst-case request budget is 256 x 5 s + 10 s) with it on. The `targets` schema is built at import, before the switch is frozen, so it carries 256 in both states and the route and `broadcast_to_targets` refuse past the bound in force, before any delivery. An over-cap request is refused rather than
 truncated — a silently-cut broadcast is one the caller believes reached everyone.
 That cap sits at `MAX_SLOTS_PER_CREATOR`, the default per-creator slot cap, and
 must never fall below it: the `all: true` audience is bounded by the per-creator
@@ -244,9 +248,10 @@ to just them.
 answers a question no source can answer alone: live slots know what is RUNNING
 but forget a session the moment it is closed or lost with its process; the crew
 log's session tree (`session_tree_projection`, an in-memory fold, no I/O) is
-DURABLE and gateway-attested but receives its creator edge only when the first
-turn opens; persisted transcript metadata records `created_by` at birth, before
-that edge can exist, but is a weaker, agent-editable source. The union is the
+DURABLE and gateway-attested, and receives a created child's edge
+(`session/spawned` on the creator's log) before the child's birth record is
+written; persisted transcript metadata records `created_by` at birth, but is a
+weaker, agent-editable source. The union is the
 answer, and every row names the sources that placed it (`crew_log`, `history`,
 `live`, joined with `+`).
 
@@ -822,7 +827,13 @@ same create with `dry_run: true` against the deepest folder that already
 exists. `create_session(dry_run=True)` runs every gate up to the allocation,
 including both slot ceilings, and returns `{"dry_run": true}` without minting a
 slot or spending a rate-limit token. A refusal there is returned before any
-segment exists. The folder endpoint refuses an agent caller (the internal
+segment exists. The rate window itself: with the runtime fabric off (`edition_locks.runtime_fabric_on`)
+it is main's, 20 creates per caller per 300 s (`dashboard.session_create_rate` is not
+read): a create past it, and a dry run that finds it full, is refused
+`create_rate_limited` at the rate guard, and a create for the caller's own ledger item
+counts like any other (`caller_access._spend_create_rate` spends nothing then). With the
+fabric on, a create past the window waits for room instead and an own-ledger dispatch
+is not counted, once per item. The folder endpoint refuses an agent caller (the internal
 transport) a sibling whose trimmed, case-folded name is already taken under the
 same parent, tested under the folder-store lock (`folder_name_exists`, 409). `PATCH /api/chat/folders/{id}` applies the same test, under the same lock, to an agent rename and to an agent reparent (`chat_folder_move` sends a `parent_id`-only PATCH), comparing the folder's resulting name with the destination's children; a write that changes neither the name nor the parent is not tested.
 When the one colliding sibling belongs to the caller's own principal, the
@@ -1092,6 +1103,180 @@ so restore brings it back. With `crew` the remote create refuses it as a
 local-only field. What the list does at each turn is in
 [context-management](../../architecture/context-management.md).
 
+`session_create` and `work_dispatch` also take an optional `mcp_servers`: the MCP
+server names the child may use (`kiro_crew.worker_mcp_selection`, checked by
+`worker_mcp_servers.mcp_selection_for_child` before the dry-run return, so a refusal
+creates nothing; `work_dispatch` then closes the item it opened). The rules:
+
+- **Only narrows.** Each name must be one the child's spec gives
+  (`worker_mcp_selection.offer`: `mate_capability_catalog.callable_servers` over the
+  spec `automated_mcp_scope.read_child_spec` reads, which on KAS is the order KAS
+  runs: a user-level spec of that name with only the switch-off keys of a checkout
+  spec of the same name (`agent_sdk.worker_session_spec`), a Bot's worker over its own kit,
+  narrowed by the caller's own selection), less any server an MCP config scope
+  switches off. Names are exact: another case, a server the spec switches off, or a
+  name it lacks is refused `unknown_mcp_server`, naming the valid ones. A named list
+  on an agent whose derived spec cannot be verified is refused `worker_spec_stale`
+  (on `session_create`, `work_dispatch`, `work_grant_mcp`, `spawn_run`,
+  `spawn_continue` and `POST /api/taskrunner`; `worker_capabilities` answers 409
+  with the same code).
+  Duplicates are dropped. Nothing is ever added.
+- **One list, everywhere it is shown.** `offer` is also what the conductor's
+  `[WORKER MCP]` block, a narrowed child's not-given block, the reply's
+  `mcp_servers_left_out` and `worker_capabilities` list, each over the spec its
+  dispatch would read (so a server the config gained or lost by any route, even a
+  hand edit with no rebuild, is listed as dispatch answers), and a grant
+  (`mcp_grant_record.grant`) checks against it. Each is cut by the scope of the
+  session that can give the names: the caller's own selection without its grants
+  (`starter_scope`) for the block, `worker_capabilities`, dispatch and a grant; for
+  the not-given block, the session's starter (`starter_ceiling`): the session that
+  created a worker (`created_by`), a run's recorded parent, the run caller of any
+  workflow session (`wf:`, `wf-pool:`, `wf-unpooled:`, `wf-worker:`, `wf-author:`).
+  With no starter recorded (a session nobody created) the not-given block lists the
+  session's whole offer. A task-runner step lists it too: its run persists the step's
+  own record, not the caller's, so a run started by a narrowed session lists servers
+  that session cannot name, and a re-run naming one is refused with the reason (a
+  known limit). Known limit: after a handoff or an
+  adopt the item's conductor is another session, so a worker's block still follows
+  its creator while a grant is fenced by the conductor that sends it. A name is shown only as it is
+  (`shown_names`: the catalog's plain character set, at most 128 characters, not an
+  instruction); any other is counted, never shown cut, because a cut name is one
+  dispatch refuses. A count past a cap says how to look one up
+  (`worker_capabilities` with a query word) where the reader is a conductor.
+- **Always kept: what a worker needs to talk to its conductor**
+  (`CONDUCTOR_CHANNEL_SERVERS`: `kirocrew-work`, which carries `work_brief` and
+  `work_report`, and `kirocrew-core`, which carries `skill_search`, `wait` and the
+  rest a worker's prompt and briefs use). They are not names the list takes, and a
+  Crew name of them in the list is accepted and dropped. Kiro Crew's other servers
+  (`kirocrew-cron`, `-guide`, `-mate`, `-computer`, and the opt-in ones when a spec
+  carries them) are named at dispatch or granted like any other, so `[WORKER MCP]`
+  and the not-given block list them. `mcp_servers: []` leaves `kirocrew-core` and
+  `kirocrew-work`. The kept set is by kind, in one place (`always_kept(agent)`): a
+  goal conductor child (`CONDUCTOR_AGENTS`) also keeps `kirocrew-dashboard`, which
+  carries the `session_create` and `work_dispatch` it exists to call. Nothing else
+  needs the others mounted: the worker prompt names
+  only `kirocrew-work` and `kirocrew-core` tools, `CONTROL_PLANE_SERVERS`' managed
+  re-add in `session_mcp_servers` is filtered by the same switch-off set, and the
+  worker spec on disk (its heartbeat freshness check and its cron grant rule) is
+  unchanged.
+- **Backends.** Allowed only on `SELECTION_BACKENDS`, an alias of
+  `ACP_BACKENDS_MATE_WORKER_KIT` (kas, claude, codex, pi), whose per-session worker
+  spec is captured live. Elsewhere a list is refused `mcp_selection_unsupported`,
+  naming the backend and the ones that can carry it.
+- **Where it lives.** The validated names are the child's execution record's
+  `mcp_selection` (`ExecutionContext`; the record omits the key when there is
+  none). Every reader narrows from it: KAS's projection (`narrowed_for_session` on
+  the agent's spec, `narrowed_batch_with` on its engine sub-agent targets) and the array
+  hosts' `session_mcp_crewmate._crewmate_worker_spec`. A withheld server's entry
+  stays as `disabled: true` and its `@server` refs leave `tools` and `allowedTools`,
+  so every projection withholds it as it withholds a person's switch-off; no grant,
+  allowed tool or auto-approve is added.
+- **Inherited.** `derive_execution` keeps it for a sub-agent run, a crew member
+  target included; a narrowed caller's `session_create` child keeps it, and a list
+  it names is checked against its own narrowed set. A narrowed session's sub-agent
+  run, or a child it dispatches, on a backend outside the set is refused
+  `mcp_selection_unsupported` (`worker_mcp_selection.run_refusal`, in
+  `subagent_manager/run_turn.py`).
+- **No list.** `DEFAULT_SELECTION` (`()`: the always-kept servers only) applies when
+  any session opens `kirocrew-worker` (`DEFAULT_TEMPLATES`, decided by
+  `worker_mcp_selection.takes_default`): a goal conductor's worker (`work_dispatch`
+  included), a Bot conductor's worker on the template, and a worker any other agent
+  opens; and to a Bot's own worker (`kirocrew-mate-worker`), so it mounts what a
+  plain worker mounts and its claim is priced as a plain worker's
+  (`LEAN_TEMPLATES`). A Bot's own worker is checked against that Bot's own kit
+  (`mate_worker.member_worker_spec`), never another Bot's: its Bot names the kit
+  servers a task needs in `mcp_servers` or grants one with `work_grant_mcp` when the
+  worker's `question` carries `mcp_request`. A kit that cannot be read leaves the
+  default to the worker's own start, which refuses it; a list on it is refused at
+  create. A capability card adds a server to the kit: it is offered, not mounted.
+  A Bot's conducting worker (`members.conducting_worker_session`) also keeps
+  `kirocrew-dashboard` under any selection (`session_scope` adds
+  `CONDUCTOR_KEPT_SERVERS`), so it dispatches as before; a Bot's worker that does not
+  conduct does not. A worker a narrowed session opens keeps that session's narrowing
+  instead, a Bot's included, and never a grant of it. A child on any other
+  template, and every session nothing opens (a person's chat, a cron run) take none,
+  and with no selection every reader returns the object it read. Sub-agent runs and workflow and task steps follow their own
+  kinds' defaults (`automated_mcp_scope`). On claude, codex and pi, where a sub-agent's
+  or step's default does not hold, one a narrowed session starts with nothing named
+  keeps that narrowing. On the default agent or the worker mirror, not for a Bot or
+  a member, its `mcp_servers_note` then names the Kiro Crew servers it carries
+  (`worker_mcp_selection.inherited_note`), never "every MCP server kept"; any other
+  agent's child gets no note. On a backend outside the set the default
+  cannot hold: the worker keeps every server, and the reply's `mcp_servers_note`
+  (one line in the tool's reply) says so; a list it names is still refused there.
+
+A narrowed worker knows what it lacks, by name only: the reply's
+`mcp_servers_left_out` lists the valid names its selection left out that may be
+shown, and `mcp_servers_left_out_more` counts the rest (the tool's reply spells out
+30 and counts the rest), its context carries a `[WORKER MCP]`
+block naming them once per context window
+([context-management](../../architecture/context-management.md)), and Crew's gate
+refuses a call to one with `mcp_server_not_given`, naming the server and how its
+conductor grants it (the `mcp-not-given` row,
+[memory-skills-hooks](memory-skills-hooks.md)).
+
+With `crew` or `work_item` the remote create refuses it (`mcp_servers_with_crew`).
+
+**On the Runtime Fabric line.** The gateway reads the selection once per KAS start
+and carries it on `kas_projection.ProjectionRequest.mcp_scope`, read on the event
+loop before the projection's worker thread runs. A
+withheld server's HTTP front entry (`mcp_gateway.http_session.http_element`) keeps
+its stub's name, so the withdrawn names drop it from the session array as they drop
+the stub, before `kas_mcp_session_scope.scope_stdio_servers` hands the remaining
+stdio servers to the lazy launcher.
+`work_dispatch_batch` takes `mcp_servers` as a template field, handed to every
+item's create.
+
+**What it is not.** Narrowing is a memory and start-time measure, not a permission fence. A worker that rewrites its own record gets at most what every worker has on main today. The record sits in the session's own metadata
+line, which code in the worker's sandbox can write, and every reader (the projections, the
+gate row, the not-given block) fails open to no selection when it cannot read it
+(`session_scope`, logged). Permissions stay `POLICY ∩ PROFILE` at the gate, unchanged.
+
+`work_grant_mcp` (`kirocrew-dashboard`, `mcp_work_grant_mcp.py`; route
+`POST /api/work-ledger/grant-mcp`, `dashboard/handlers/work_grant_mcp.py`; its fence and
+record write are `mcp_grant_record.grant`, shared with `spawn_continue(mcp_servers=...)`) adds
+servers to a running narrowed worker. It is listed, like every `mcp_servers` argument
+and `work_dispatch`'s batch, only with the Runtime Fabric on (`mcp.md`, "With the
+Runtime Fabric off"). It names an item, never a session. Its fence,
+in order, each refusal writing nothing: the caller's own ledger (`no_ledger`), the
+item on it (`item_not_found`, also for another conductor's item), open
+(`item_not_open`) and bound to an open local session (`item_not_bound`); each name
+one the worker's own spec gives, narrowed by the conductor's own selection without
+its grants (`starter_scope`, the list dispatch and `[WORKER MCP]` read), so a grant
+never passes on (`unknown_mcp_server`, the dispatch check); the
+backend in `SELECTION_BACKENDS` (`mcp_selection_unsupported`). Names already held
+answer `already_granted` and write nothing. It then appends the names to the
+record's `mcp_granted` (`selection_of` reads selection plus grants), then writes a
+`decide` naming them ahead of the earlier decision, through the record route's
+one commit-and-record path (`_record_conductor_write`: the board lock and the
+crew-log entry the ledger is rebuilt from, so a rebuild keeps it; refused
+`crew_log_off` with the crew log off, as every ledger write); a failed ledger write,
+or a store error answered as the record route answers it, puts the record back. Delivery is at a turn boundary: KAS marks the provider
+(`mark_mcp_config_changed`, applied by `apply_pending_mcp_reinjection` at the next
+turn), claude, codex and pi go through `crewmate_worker_reload.reload_if_idle`. A
+fixed automation notice built from the names is queued and an idle worker is
+drained, so it holds without the conductor sending anything. A delivery that raises
+after both writes answers 200 with `delivery: not_delivered` and a `note` that the grant
+stands and the notice was not delivered, never a 500. No `allowedTools` or
+`autoApprove` entry is added. Closing the item clears `mcp_granted`, and so does
+binding a new item to the session, which covers a retire, a destroy, a revived slot
+and a failed clear (`drop_grants`, called from the record route); the session is
+brought back the same way, and on claude, codex and pi its reload row says servers
+were removed (`WITHDRAWN_ROW`), where a grant's says they were added (`GRANTED_ROW`). A child the worker opens (`mcp_selection_for_child`)
+and a fork of it (`chat_fork._bind_fork_execution`) take its `mcp_selection`
+without the grants. So does a sub-agent run it spawns: `derive_execution` copies
+both, and the run's start selection (`automated_mcp_scope.child_selection`) drops
+the grants. The verb is in `_CONDUCTOR_DASHBOARD_GRANTS`.
+
+What each side is told (`agent_parts/spec_prompts.py`, the goal-conductor skill's
+`references/dispatch.md` and `references/tools-and-evaluator.md`): the conductor's
+`dispatch_mcp_servers` section says a worker starts with Crew's own servers and to
+name the ones an item calls; its `act_by_status` rule answers a `question` carrying
+`mcp_request` with `work_grant_mcp`; the conductor's `[WORKER MCP]` block ends by
+saying a worker starts with none of the listed servers. The worker's prompt
+(`all_tools`) and its not-given block give the ask: `question` with `artifacts`
+`mcp_request` (names, comma-separated) and `mcp_request_why`.
+
 `session_create` also takes `include_memory` and `include_lessons`, the two
 switches `spawn_run` has under the same names (`kiro_crew.session_context_scope`).
 Only a literal `false` leaves a group out; an absent switch, `true` and `null` keep
@@ -1202,8 +1387,18 @@ A fork spends the `session_create` rate budget and is bounded by the same live
 and per-creator slot ceilings; it is a session the caller manufactured, whatever
 it starts with.
 
-**The per-creator ceiling is a setting.** `session.max_per_creator` (default 50,
-`MAX_SLOTS_PER_CREATOR`; 10-450) is how many live slots one creator may be charged.
+**The per-creator ceiling is a setting.** It is a memory guard, lifted by default
+(`limits_off.SESSIONS_PER_CREATOR`) and enforced with `KIROCREW_MEMORY_GUARDS=1`.
+`session.max_per_creator` (10-450) is how many live slots one creator may be
+charged, and with nothing stored the number depends on the placement. Where the
+gateway shares engines there is no per-creator cap unless the owner set one
+(`limits_off.lifted_unless_set`). Where a session is refused a shared engine for
+a structural reason (`limits_off.STRUCTURAL_REFUSALS`), the count lift stays and
+the session pays the own-engine price. Anywhere else (`limits_off.unless_unshared`:
+the operator's switch off, a default backend outside the sharing set) it is
+`UNSHARED_MAX_PER_CREATOR`, 50. With `KIROCREW_MEMORY_GUARDS=1` the first two
+placements read the schema value, `MAX_SLOTS_PER_CREATOR` (256), which is not a
+shipped default. A number the owner stored wins in every state.
 Create, fork, revive and handoff all decide through one function,
 `creator_slot_cap_refusal` (`dashboard/state_parts/slot_directory.py`), so they
 refuse at the same number with the same sentence: how many sessions the creator
@@ -1634,7 +1829,21 @@ Two rules give a member caller its shape:
   crew log's creation records name the same one (`metadata_codec._read_created_by`;
   the restore prefetch folds the tree first, `restore_inputs._seed_session_tree`).
   Otherwise the slot comes back as `unverified:creator`: fenced and matching no
-  caller. That sentinel is never written over a claim the line holds (whichever
+  caller. So the edge is committed BEFORE the birth record (`spawn_edge._record_spawn`
+  ahead of the birth write in `session_create`, and `fork_slot`'s `before_birth` for
+  `session_fork`), one unit a cancel waits out, and the birth's two refusals
+  (`caller_memory_changed`, `UnknownMemoryStore`) are asked before the edge as well
+  as at the write: a crash never leaves a child whose claim the crew log cannot
+  confirm. The edge goes into the log of the creator's session: its live handle's
+  while its turn runs, else the id the session map holds for the key its turns run
+  on (`spawn_edge.creator_sid_at_mint`), so a create the gateway runs between the
+  creator's turns (a batch `work_dispatch`'s starts) records it too. A creator with
+  neither has no log: no edge, and the create's SEL row says `lineage_recorded:
+  "false"` (with the runtime fabric off, main's answer: `_record_spawn` reports
+  `True` with nothing written, so the row says `"true"`). A birth write that still fails after its edge leaves the edge, since no
+  record withdraws one: the creator's `workers` fold and Crew panel show that child
+  (`starting`, or closed) the way they show an unseeded child the creator closed,
+  and no cap, admission, revive or posture walk counts it. That sentinel is never written over a claim the line holds (whichever
   path set it: this restore, a revive, a History reopen), so the next restore
   judges the claim again. A cron's `cron:<job id>` stamp names no session and is
   kept as written, except on a slot under a name the gateway gives its own tabs
@@ -3544,13 +3753,16 @@ goes to its owner, and the owners import each other lowest layer first, in this 
 - `src/kiro_crew/dashboard/session_control_parts/crew_filing.py`: the conductor mode filing
   rule `session_create` and `session_fork` share: whether the caller is in a turned-on
   conductor mode tree, and the `folder_ignored` / `crew_mode` reply keys.
-- `src/kiro_crew/dashboard/session_control_parts/session_create.py`: `session_create` and
-  the spawn record a created or forked child gets.
+- `src/kiro_crew/dashboard/session_control_parts/session_create.py`: `session_create`.
+- `src/kiro_crew/dashboard/session_control_parts/spawn_edge.py`: the spawn record a
+  created or forked child gets (`_record_spawn`, `session/spawned` on the creator's log).
 - `src/kiro_crew/dashboard/session_control_parts/session_create_pins.py`: the model-pin
   checks `session_create` runs: the refusal of an explicit pin, and whether an inherited
   pin can follow the child onto its harness.
 - `src/kiro_crew/dashboard/session_control_parts/worker_skills.py`: the create route's
   check of a worker's trigger list (`skills`).
+- `src/kiro_crew/dashboard/session_control_parts/worker_mcp_servers.py`: the create
+  route's check of a worker's MCP servers (`mcp_servers`).
 - `src/kiro_crew/dashboard/session_control_parts/session_tree.py`: `session_fork`,
   `session_adopt` and `session_release`, the tree-mutation lock and append fence, and
   the transcript notice adopt, release and handoff write.

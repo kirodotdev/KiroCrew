@@ -361,7 +361,7 @@ def embed_startup_query(
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
-    cfg = ctx.KiroCrewConfig.load()
+    cfg = ctx.live.snapshot() or ctx.KiroCrewConfig.load()
     if not cfg.memory.inject_activity or not _inclusion._group_included(
         ctx._config_scoped_groups(None, cfg), _inclusion.CONTEXT_GROUP_MEMORY
     ):
@@ -669,7 +669,7 @@ def prefetch_session_memory(
     entry.work = embedding_work.get()
     entry.started.set()
     try:
-        cfg = ctx.KiroCrewConfig.load()
+        cfg = ctx.live.snapshot() or ctx.KiroCrewConfig.load()
         if _inclusion._group_included(
             ctx._config_scoped_groups(None, cfg), _inclusion.CONTEXT_GROUP_MEMORY
         ):

@@ -772,7 +772,7 @@ SITES = {
         "_steer_user_reply -> steer_notice_into_refused_turn",
     ],
     "messaging/driver.py": [
-        "_drive -> continue_timed_out_calls",
+        "_events -> continue_timed_out_calls",
         "_steer_host_deny -> steer_refusal_notice",
     ],
     "slack/handler_runtime/turn.py": ["_run_turn -> continue_timed_out_calls"],
@@ -834,6 +834,12 @@ SITES = {
         "<module> -> marker POSTTOKEN_RECOVERY_PREFIX",
         "<module> -> marker PROMISE_ONLY_RECOVERY_PREFIX",
     ],
+    # A dispatched worker's automatic resume: fixed wording, a reason from a fixed
+    # table and the stop's short error detail, queued as a recovery entry like the
+    # ones above.
+    "dashboard/worker_recovery.py": ["resume_body -> marker POSTTOKEN_RECOVERY_PREFIX"],
+    # Fixed text with no quoted call or refusal: the automatic resume's own body.
+    "dashboard/transient_resume.py": ["resume_body -> marker POSTTOKEN_RECOVERY_PREFIX"],
     "dashboard/chat_utils_turn_recovery.py": [
         "<module> -> marker MANUAL_RESUME_RECOVERY_PREFIX",
         "<module> -> marker MANUAL_RESUME_RECOVERY_PREFIX",

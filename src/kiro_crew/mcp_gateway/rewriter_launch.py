@@ -424,7 +424,10 @@ def _owned_control_plane_env(
     # ``declared.items()`` as-is: ``sanitize_spec_env`` validates key and value
     # types itself, and stringifying first would turn a malformed value (a dict,
     # ``None``) into a live variable instead of a dropped one.
-    env = sanitize_spec_env(declared.items())
+    # The gateway's own pin (``agent._managed_mcp_env``) is no declaration, so it is
+    # not reported as one; its keys are all reserved, so the sanitizer drops them anyway.
+    pinned = agent_mod._managed_mcp_env()
+    env = sanitize_spec_env((k, v) for k, v in declared.items() if (k, v) not in pinned.items())
     for key in [k for k in env if k.upper() in agent_mod._HOME_DERIVING_ENV_KEYS]:
         env.pop(key, None)
         logger.warning(

@@ -86,6 +86,8 @@ class TestDeferredSubmission:
                 "parent_session": "dashboard:owner", "cwd": "/workspace/project",
                 "include_memory": False, "include_lessons": False, "include_project": False,
                 "call_id": call_id,
+                # The wave's first request asks the agent budget for its forecast.
+                **({"forecast_n": 4} if index == 0 else {}),
             })
         get.assert_not_called()
         assert step.deadline == manual_clock.monotonic() + step.max_wait

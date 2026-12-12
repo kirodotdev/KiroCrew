@@ -212,7 +212,7 @@ class TestTheSpawnPlan:
             acp_server=tmp_path / "s",
         )
         monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
-        monkeypatch.setattr(kas_harness, "_chat_sharing_preview_on", lambda: False)
+        monkeypatch.setattr(kas_harness, "_chat_sharing_on", lambda: False)
         monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: bundle)
         monkeypatch.setattr(kas_bundle, "_probe_node", lambda node_bin, version: None)
         harness = kas_harness.KasHarness()
@@ -232,7 +232,7 @@ class TestTheSpawnPlan:
             raise _RelayReached
 
         monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
-        monkeypatch.setattr(kas_harness, "_chat_sharing_preview_on", lambda: False)
+        monkeypatch.setattr(kas_harness, "_chat_sharing_on", lambda: False)
         monkeypatch.setattr(kas_harness.KasHarness, "_bundle_spawn_plan", no_engine)
         monkeypatch.setattr(client_mod, "_resolve_kiro_bin_for_spawn", relay_bin)
         harness = kas_harness.KasHarness()
@@ -251,7 +251,7 @@ class TestTheSpawnPlan:
             raise _RelayReached
 
         monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
-        monkeypatch.setattr(kas_harness, "_chat_sharing_preview_on", lambda: False)
+        monkeypatch.setattr(kas_harness, "_chat_sharing_on", lambda: False)
         monkeypatch.setattr(client_mod, "_resolve_kiro_bin_for_spawn", relay_bin)
         kas_build_default.note_first_switch_failed("node exited 1")
         harness = kas_harness.KasHarness()
@@ -267,7 +267,7 @@ class TestTheSpawnPlan:
             raise _RelayReached
 
         monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
-        monkeypatch.setattr(kas_harness, "_chat_sharing_preview_on", lambda: False)
+        monkeypatch.setattr(kas_harness, "_chat_sharing_on", lambda: False)
         monkeypatch.setattr(client_mod, "_resolve_kiro_bin_for_spawn", relay_bin)
         monkeypatch.setattr(kas_route, "_crew_signed_in", lambda: False)
         harness = kas_harness.KasHarness()
@@ -284,7 +284,7 @@ class TestTheSpawnPlan:
 
         kas_build_default.remember_engine_ran()
         monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
-        monkeypatch.setattr(kas_harness, "_chat_sharing_preview_on", lambda: False)
+        monkeypatch.setattr(kas_harness, "_chat_sharing_on", lambda: False)
         monkeypatch.setattr(kas_harness.KasHarness, "_bundle_spawn_plan", no_engine)
         with pytest.raises(AcpRuntimeError, match="exited 126"):
             await kas_harness.KasHarness().resolve_spawn(_ctx(tmp_path))
@@ -304,7 +304,7 @@ class TestTheSpawnPlan:
         kas_build_default.remember_engine_ran()
         monkeypatch.setattr(client_mod, "_resolve_kiro_bin", lambda **_kw: None)
         monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
-        monkeypatch.setattr(kas_harness, "_chat_sharing_preview_on", lambda: False)
+        monkeypatch.setattr(kas_harness, "_chat_sharing_on", lambda: False)
         monkeypatch.setattr(kas_harness.KasHarness, "_bundle_spawn_plan", plan)
         harness = kas_harness.KasHarness()
         await harness.resolve_spawn(_ctx(tmp_path))

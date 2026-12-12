@@ -729,6 +729,9 @@ class SubagentManager:
         "agent.subagent_mem_buffer_pct",
         "agent.subagent_cost_gb",
         "session.pool_size",
+        "agent.acp_backend",
+        "agent.chat_runtime_sharing_harnesses",
+        "dashboard.feature_previews",
         "agent.subagent_max_turns",
         "agent.subagent_timeout_secs",
         "agent.subagent_stall_idle_secs",
@@ -739,7 +742,8 @@ class SubagentManager:
         "agent.subagent_queue_max_wait_secs",
     )
 
-    #: The subset of ``LIVE_CONFIG_PATHS`` that feeds :func:`resolve_max_subagents`.
+    #: The subset of ``LIVE_CONFIG_PATHS`` that feeds :func:`resolve_max_subagents`; the
+    #: last three decide whether chats share, and so the auto bound (``_auto_ceiling``).
     #: A reload touching none of these cannot change the resolved cap, so it skips
     #: that function's memory probe.
     SIZING_CONFIG_PATHS: tuple[str, ...] = (
@@ -749,6 +753,9 @@ class SubagentManager:
         "agent.subagent_mem_buffer_pct",
         "agent.subagent_cost_gb",
         "session.pool_size",
+        "agent.acp_backend",
+        "agent.chat_runtime_sharing_harnesses",
+        "dashboard.feature_previews",
     )
 
     @property
@@ -1071,5 +1078,6 @@ class SubagentManager:
     commit_identity_sweep_retire = _cancellation_surface.commit_identity_sweep_retire
     snapshot_teardown_children_only = _cancellation_surface.snapshot_teardown_children_only
     cancel_for_teardown = _cancellation_surface.cancel_for_teardown
+    close_live_shared_sessions = _cancellation_surface.close_live_shared_sessions
     retry_owed_teardown_sweeps = _cancellation_surface.retry_owed_teardown_sweeps
     cancel_all = _cancellation_surface.cancel_all

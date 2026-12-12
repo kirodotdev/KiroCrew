@@ -14,6 +14,10 @@ from aiohttp import web
 from kiro_crew import turn_timing
 
 if TYPE_CHECKING:
+    from kiro_crew.dashboard.chat_api.send_prep import (
+        _send_harness_command,
+        _sweep_stale_permissions,
+    )
     from kiro_crew.dashboard.chat_handlers import (
         _CREATABLE_MODES,
         _CREW_PERSON_STEER,
@@ -36,12 +40,10 @@ if TYPE_CHECKING:
         _arm_pending_reset_retry,
         _build_stream_chunk,
         _channel_pin_refusal,
-        _ChatSlot,
         _committed_if_accepted,
         _composer_locked_answer,
         _deny_app_session_settings,
         _emit_agent_assignment,
-        _forwards_harness_command,
         _history_key_for,
         _loading_refusal,
         _maybe_auto_title,
@@ -70,7 +72,6 @@ if TYPE_CHECKING:
         effective_session_key,
         fork_title_pending,
         hold_crew_steer,
-        is_claude_code,
         is_registered_agent_name,
         knowledge_meta,
         load_window_off_loop,
@@ -111,62 +112,6 @@ if TYPE_CHECKING:
         warn_if_not_durable,
         write_sse_or_abort,
     )
-
-
-def _sweep_stale_permissions(slot: "_ChatSlot") -> None:
-    """Mark unresolved permissions from prior turns as stale.
-
-    Called once at turn-start, before the new user message is appended.
-    Safe: if we're starting a new turn, any prior unresolved permission
-    is definitionally orphaned — the LLM that requested it is gone.
-
-    Note: if the same slot is open in multiple tabs, an in-flight pending
-    approval in tab A may be marked stale by a turn-start in tab B. The
-    failure mode is benign (user re-clicks approve); single-tab use is
-    unaffected.
-    """
-    for msg in slot.messages:
-        if msg.get("role") != "permission":
-            continue
-        try:
-            cls = json.loads(msg.get("cls", "{}"))
-        except (json.JSONDecodeError, TypeError):
-            continue
-        if not isinstance(cls, dict):
-            # Valid JSON but not an object (e.g. [], "x", 123, null) — cannot
-            # carry a "resolved" key; skip rather than raise TypeError and
-            # abort the whole sweep. Mirrors parse_cls_meta() in state_parts/transcript_rows.py.
-            continue
-        if "resolved" in cls:
-            continue
-        cls["resolved"] = "stale"
-        msg["cls"] = json.dumps(cls)
-        slot._dirty = True
-        sel().log_api_access(
-            caller="gateway",
-            operation="permission.resolve_stale",
-            outcome="allowed",
-            source="turn_start_sweep",
-            resources=cls.get("request_id", ""),
-        )
-
-
-async def _send_harness_command(message: str, state: DashboardState, slot: _ChatSlot) -> str:
-    """The harness slash command *message* opens with, or ``""`` for plain text.
-
-    The same predicate the runner forwards on (``_forwards_harness_command``), so
-    what this refuses is exactly what would reach the harness as a command. The
-    config is read only for a first word that starts with ``/``.
-    """
-    first_word = message.split()[0] if message.strip() else ""
-    if not first_word.startswith("/"):
-        return ""
-    cfg = await asyncio.to_thread(KiroCrewConfig.load)
-    cc_provider = is_claude_code(cfg.agent.provider)
-    forwarded = await _forwards_harness_command(
-        state, effective_session_key(slot), first_word, cc_provider=cc_provider, message=message
-    )
-    return first_word if forwarded else ""
 
 
 async def api_chat(request: web.Request) -> web.StreamResponse:
@@ -558,6 +503,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # origin conjunct in state_parts/slot_directory.py still excludes app-token callers. A
             # slot an attested cron opens is not a person's and is not counted.
             count_user_session=_person_send,
+            crew_log_fresh=True,
         )
     except ValueError as exc:
         sel().log_api_access(
@@ -1209,6 +1155,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         )
         channel_prompt.stamp_queued(slot, qid, body)
         _send_race.commit_request(request, message_id=qid)
+        logger.info("chat send: queued a send on slot %s as %s", slot.key, qid)  # never its text
         # The admission await (a config refresh included, even when admission
         # turns out off) may have outlived the running turn's handoff: the
         # guarded drain starts the entry if the slot went idle meanwhile.
@@ -1643,6 +1590,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             _actor,
             prior_user_turns=sum(1 for m in slot.messages if m.get("role") == "user"),
         )
+        from kiro_crew.shared_crew.attribution import restamp_live_creator
+
+        # A slot restored from disk shares again once its recorded creator sends.
+        restamp_live_creator(slot, _actor)
         from kiro_crew.dashboard import slot_buffers
 
         # A hold a restart restored into this idle slot is owed to this turn.

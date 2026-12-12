@@ -151,6 +151,7 @@
     "session_queue": "Manage session queue",
     "crew_list": "List remote crews",
     "worker_capabilities": "Check worker tools",
+    "work_grant_mcp": "Grant worker MCP servers",
     "session_run_queued": "Run queued message now"
   },
   "kirocrew-cron": {

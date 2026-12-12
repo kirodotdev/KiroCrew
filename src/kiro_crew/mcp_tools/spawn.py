@@ -28,7 +28,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from kiro_crew import _facade_mirror, mcp_core
+from kiro_crew import _facade_mirror, budget_report, mcp_core
 from kiro_crew import resource_status as host_status
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.mcp_caller import heartbeat_fields
@@ -288,6 +288,8 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
     reasoning_effort = args.get("reasoning_effort") or ""
     backend = args.get("backend") or ""
     label = normalize_spawn_label(args.get("label"))
+    # Batch-wide: every child carries these beside its kind's kept set.
+    mcp_servers = args.get("mcp_servers")
     keep = bool(args.get("keep"))
     silent = args.get("silent") is True
     light = args.get("light") is True
@@ -323,6 +325,8 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
     queued_reasons: dict[str, str] = {}
     errors: list[str] = []
     transport_errors: list[str] = []
+    # The agent budget's forecast for this wave, asked on its first request only.
+    forecast: list[str] = []
     # Forward this session's own approval_mode (set as an env var at
     # process spawn -- see _cron_extra_env in slack/gateway_runtime/cron_fire.py, mirroring
     # KIROCREW_SESSION_KEY/KIROCREW_CHANNEL_ID) so a cron running with
@@ -401,6 +405,8 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
         if batch_id:
             body["batch_id"] = batch_id
             body["batch_total"] = len(task_list)
+            if i == 0:
+                body["forecast_n"] = len(task_list)
         if max_turns:
             body["max_turns"] = max_turns
         if cwd:
@@ -420,6 +426,8 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
             # Only a light run reads a named true (agent.subagent_light_lean_context
             # keeps that block); any other body stays as it was.
             body.update({f"include_{g}": True for g in named_true})
+        if mcp_servers is not None:
+            body["mcp_servers"] = mcp_servers
         if keep:
             body["keep"] = True
         if silent:
@@ -437,6 +445,8 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
         if approval_mode:
             body["approval_mode"] = approval_mode
         d = mcp_core._post("/api/spawn", body)
+        if i == 0 and (line := budget_report.forecast_line(d.get("forecast"))):
+            forecast.append(line)
         can_work = can_work and d.get("parent_work_supported") is True
         if d.get("error"):
             error_line = f"{t[:60]}: {d['error']}"
@@ -489,6 +499,8 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
             effort_pendings.append((str(d.get("id", "?")), (t_effort, str(d["effort_pending"]))))
         if d.get("runtime_note"):
             runtime_notes.append((str(d.get("id", "?")), ("", str(d["runtime_note"]))))
+        if isinstance(d.get("mcp_note"), str) and d["mcp_note"]:
+            runtime_notes.append((str(d.get("id", "?")), ("", d["mcp_note"][:400])))
         # What a ``light`` flag did, or why it did nothing: the gateway words both.
         for light_key in ("light", "warning"):
             if isinstance(d.get(light_key), str) and d[light_key]:
@@ -518,6 +530,7 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
             parent_session=parent_session,
             can_work=can_work,
             keep=keep,
+            forecast=forecast[0] if forecast else "",
         )
 
     return _SpawnRunStep(
@@ -554,8 +567,12 @@ def _spawn_run_receipt(
     keep: bool,
     agent_labels: list[str] | None = None,
     runtime_notes: list[tuple[str, tuple[str, str]]] | None = None,
+    forecast: str = "",
 ) -> str:
-    """Render the accumulated background-run receipt without gateway requests."""
+    """Render the accumulated background-run receipt without gateway requests.
+
+    *forecast* is the agent budget's one forecast line for the wave, printed once.
+    """
     spawn_lines: list[str] = []
     # Server-computed effort verdicts (never a rejection — gated on agent_ids
     # so a total-failure result keeps its "Error:" first line, which SEL and
@@ -643,6 +660,8 @@ def _spawn_run_receipt(
                 label = f"{aid} ({a})" if a else aid
                 note = "" if queued_reasons[aid] == head_reason else f" [{queued_reasons[aid]}]"
                 spawn_lines.append(f"  {label}: {t[:80]}{note}")
+        if forecast:
+            spawn_lines.append(forecast)
         if keep:
             spawn_lines.append(
                 "These conversations have GUARANTEED continuability: after "
@@ -756,20 +775,28 @@ def spawn_continue(name: str, args: dict[str, Any]) -> str:
         body["model"] = args["model"]
     if args.get("max_turns"):
         body["max_turns"] = args["max_turns"]
+    if args.get("mcp_servers") is not None:
+        body["mcp_servers"] = args["mcp_servers"]
     d = mcp_core._post(f"/api/spawn/{conv}/continue", body)
     if d.get("error"):
         return f"Error: {d['error']}"
+    # What a named mcp_servers did, said before the yield line below.
+    added = d.get("mcp_servers_added")
+    note = d.get("mcp_note")
+    mcp = (
+        f"MCP servers added: {', '.join(added)}. " if isinstance(added, list) and added else ""
+    ) + (f"{note}. " if isinstance(note, str) and note else "")
     if _completion_ends_in_bell(parent_session):
         # spawn_sub_agents cannot wait on a continued run (no conversation
         # parameter), so this caller is pointed at the run's own record.
         run_id = d.get("id", "?")
-        return (
+        return mcp + (
             f"Continued conversation {conv} as run {run_id}. This caller is a subagent: "
             "[Subagent completion event] messages will not reach it, and nothing resumes "
             "it after its turn ends. Read the result with "
             f"spawn_status(agent_id={run_id!r}) once the run has finished."
         )
-    return (
+    return mcp + (
         f"Continued conversation {conv} as run {d.get('id', '?')}. "
         "The result will arrive as a [Subagent completion event] — "
         "reply with one line saying what you continued, then END YOUR TURN and wait for it."
@@ -852,7 +879,30 @@ def spawn_stop(name: str, args: dict[str, Any]) -> str:
     return f"Stop sent to run {agent_id}. The run's completion event carries its outcome."
 
 
-def _live_adaptive_state() -> dict[str, Any] | None:
+#: :func:`_live_adaptive_state` was handed no fetched payload: it fetches its own.
+_UNFETCHED: Any = object()
+
+
+def _gateway_spawn_reading() -> dict[str, Any] | None:
+    """``GET /api/spawn/adaptive``'s payload, fetched once, or ``None`` when it does not answer.
+
+    One fetch serves both the adaptive block and the agent budget's report (``budget``).
+    """
+    try:
+        payload = mcp_core._get("/api/spawn/adaptive", timeout=5)
+    except Exception:
+        logger.debug("adaptive state read failed in transport", exc_info=True)
+        return None
+    if not isinstance(payload, dict) or payload.get("error"):
+        logger.debug(
+            "adaptive state read refused: %s",
+            payload.get("error") if isinstance(payload, dict) else type(payload).__name__,
+        )
+        return None
+    return payload
+
+
+def _live_adaptive_state(payload: Any = _UNFETCHED) -> dict[str, Any] | None:
     """The adaptive controller's state, however this process can reach it.
 
     In the GATEWAY process the controller is a module-level registry read. A
@@ -875,16 +925,9 @@ def _live_adaptive_state() -> dict[str, Any] | None:
     state = host_status.adaptive_state()
     if state:
         return state
-    try:
-        payload = mcp_core._get("/api/spawn/adaptive", timeout=5)
-    except Exception:
-        logger.debug("adaptive state read failed in transport", exc_info=True)
-        return None
-    if not isinstance(payload, dict) or payload.get("error"):
-        logger.debug(
-            "adaptive state read refused: %s",
-            payload.get("error") if isinstance(payload, dict) else type(payload).__name__,
-        )
+    if payload is _UNFETCHED:
+        payload = _gateway_spawn_reading()
+    if payload is None:
         return None
     remote = payload.get("adaptive")
     if isinstance(remote, dict) and remote:
@@ -910,13 +953,15 @@ def _caller_runs_remotely() -> bool:
 
 
 def resource_status(name: str, args: dict[str, Any]) -> str:
+    payload = _gateway_spawn_reading()
+    report = payload.get("budget") if payload is not None else None
     rstatus = host_status.probe()
     out = rstatus.summary_lines()
     # ``summary_lines`` already appended the adaptive block when this process
     # OWNS the controller. It does not in a tool server, so fetch it and render
     # it with the same helper rather than a second formatting of the same facts.
     have_block = any(line.startswith("Adaptive concurrency") for line in out)
-    state = None if have_block else _live_adaptive_state()
+    state = None if have_block else _live_adaptive_state(payload)
     if state:
         out.extend(host_status.adaptive_summary_lines(state))
     elif not have_block:
@@ -929,12 +974,17 @@ def resource_status(name: str, args: dict[str, Any]) -> str:
                 f"  Sub-agent ceiling: {cap} (configured max; the cap actually in "
                 "force could not be read from the gateway)"
             )
+    if budget_report.answered(report):
+        # Beside the host lines, never instead of them: the gateway's one budget reading.
+        out.extend(budget_report.summary_lines(report))
     out.extend(session_memory_lines())
     # The posture reads a looser figure than the spawn gate and knows nothing of
     # ``agent.spawn_min_memory_gb``, so it can read AMPLE while every start waits.
     spawn = host_status.spawn_floor_reading(remote=_caller_runs_remotely())
     out.append(spawn.summary_line())
     blocked = spawn.blocked_sentence()
+    if budget_report.answered(report) and (full := budget_report.guidance(report)):
+        out.append("\n" + full)  # first: it holds for new waves whatever the host says
     if rstatus.posture == "critical":
         out.append(
             "\nGuidance: memory is critically low — do NOT start heavy work "
@@ -1068,6 +1118,7 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         UNVERIFIED_MODEL_NOTE,
     )
     from kiro_crew.context_management import COMPLETION_KEEP_DEFAULT_CHARS  # noqa: F401
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: F401
     from kiro_crew.execution_context import read_session_execution  # noqa: F401
     from kiro_crew.mcp_core_parts.identity import _resolve_session_key  # noqa: F401
     from kiro_crew.mcp_listing_relay import built_for_a_tool_server  # noqa: F401

@@ -1,5 +1,6 @@
 """Per-test reset of the process-global crewmate worker and Bot seat registries,
-and of the harness bell the Bot cold-start notes ring on.
+of the harness bell the Bot cold-start notes ring on, and of the worker's cached
+prompt.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -94,3 +95,18 @@ def _reset_bound_harness_bell():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _forget_runtime_fabric_prompt_cache():
+    """Forget the crewmate worker's prompt before each test.
+
+    ``mate_worker.mate_worker_prompt`` keeps one string per process, and it carries
+    ``worker.principles``, whose text the Runtime Fabric switch chooses
+    (``fabric_texts.text``), so a test that ran on would hand its prompt to the next
+    test on the worker, which runs off. Reached through ``sys.modules``, so a worker
+    that never imported it imports nothing here.
+    """
+    module = sys.modules.get("kiro_crew.mate_worker")
+    if module is not None:
+        module.mate_worker_prompt.cache_clear()

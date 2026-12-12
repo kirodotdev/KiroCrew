@@ -475,6 +475,7 @@ X_FEATURE_SETS: dict[str, frozenset[str] | None] = {
     # The set above under the name of what it means; the same three captures.
     "ACP_BACKENDS_COMPACTION_REPORTED": frozenset({"codex", "kas", "kiro"}),
     "ACP_BACKENDS_APPROVE_FOR_ME": None,
+    "ACP_BACKENDS_REQUEST_STARTED_TURNS": None,
     # kiro-cli: the tool_call `_meta.kiro` server and tool names and the terminal
     # update's `rawOutput` MCP result text a relayed spawn mark is confirmed by.
     "ACP_BACKENDS_SPAWN_CALL_RECEIPTS": None,
@@ -496,6 +497,10 @@ X_REGISTRATION_PENDING: dict[str, str] = {
 # membership rides standard ACP, routing, or something off the wire.
 HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_KNOWN": "routing-only: the acp_backend vocabulary",
+    "ACP_BACKENDS_LEARNED_THROTTLE_CAP": (
+        "standard ACP: a session/prompt JSON-RPC error (message, data); "
+        "Crew-side: whose per-user rate-limit reason Crew learns a cap from"
+    ),
     "ACP_BACKENDS_KIRO_FAMILY": "routing-only: kiro-cli and KAS as a family",
     "ACP_BACKENDS_ACP_RUNTIME": "routing-only: AcpRuntime vs AcpClient transport",
     "ACP_BACKENDS_ACP_CLIENT_SPAWNABLE": "routing-only: which spawn branch runs",
@@ -505,6 +510,7 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_RELAY_INTERNAL_SANDBOX": "off the wire: OS sandbox nesting on the kiro-cli relay",
     "ACP_BACKENDS_POD_HOME_REMAP": "off the wire: pod HOME relocation",
     "ACP_BACKENDS_SESSION_SHARING": "standard ACP: a restore after teardown",
+    "ACP_BACKENDS_HTTP_CREW_MCP": "standard ACP: an http mcpServers element (mcpCapabilities.http)",
     "ACP_BACKENDS_CHAT_RUNTIME_SHARING": "Crew-side: which chats Crew places on one AcpRuntime process",
     "ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS": "routing-only: AcpRuntime only for a shared dashboard chat",
     "ACP_BACKENDS_HARNESS_OWNED_SESSIONS": "standard ACP: a restore by id",

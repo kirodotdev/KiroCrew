@@ -2,17 +2,20 @@
 
 ``run_turn._run_inner_impl`` calls these in order: a continuation's protected memory mode
 (``restore_memory_mode``, before any session exists), the tool-approval policy the run
-inherits (``resolve_parent_policy``), the factory kwargs of its session start and the
-sharing plan they follow (``start_kwargs``), the session it runs on, shared or dedicated
+inherits (``resolve_parent_policy``), the refusal of a run whose narrowed MCP selection
+does not hold (``refuse_unheld_mcp_selection``), the factory kwargs of its session start
+and the sharing plan they follow (``start_kwargs``), the session it runs on, shared or
+dedicated
 (``acquire_session``, which holds a new session until its agent spec's MCP servers report,
-at most ``UNATTENDED_MCP_WAIT_SECS``), the cleanup identity of that session (``capture_cleanup_identity``),
+at most ``mcp_problems.unattended_mcp_wait``), the cleanup identity of that session (``capture_cleanup_identity``),
 the child's memory, crew activity and folder steering (``prepare_child_context``), the
 records and the spawn event a restart and the panel read (``persist_spawn_records``), and
 the ``AgentSpawn`` and ``UserPromptSubmit`` hooks with their clock bookkeeping
 (``fire_prompt_hooks``). Each takes the run's ``RunEventCoordinator`` as ``self``, except
 ``restore_memory_mode``, which needs only the run's record, and
 ``spec_builtin_tools_notice``, the line naming a named agent's ``model`` pin a claude
-session does not apply, which needs only the session.
+session does not apply, which needs only the session, and ``harness_servers``, the servers
+a fused-name harness was handed, read at each tool dispatch, which needs only the client.
 
 The turn body runs on ``kiro_crew.subagent``'s globals (``bind_component_globals``), and
 tests patch names there (``sel``, ``time``, ``_redact``, the session re-projection
@@ -37,7 +40,7 @@ from collections.abc import Callable
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
+from kiro_crew.agent_sdk.mcp_problems import unattended_mcp_wait, wait_for_declared_mcp
 
 if TYPE_CHECKING:
     from ..subagent import SubagentInfo
@@ -281,6 +284,17 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
         lineage = ()
     info._approval_lineage = (lineage or ()) if parent_policy == "auto" else None
     return parent_policy, ask_key
+
+
+async def refuse_unheld_mcp_selection(execution: Any, backend: str | None) -> None:
+    """Stop the run when its session's narrowed MCP selection does not hold here.
+
+    Raises ``RuntimeError`` with ``worker_mcp_selection.run_refusal``'s text.
+    """
+    from kiro_crew.worker_mcp_selection import run_refusal
+
+    if refused := await run_refusal(execution, backend):
+        raise RuntimeError(refused)
 
 
 async def start_kwargs(
@@ -568,7 +582,9 @@ async def _start_session(
         # parent's session on this host has given up on (failed, or hung): a
         # dead server would cost every spawn the whole bound.
         parent = _parent_provider(self._manager, info.parent_session_key)
-        await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS, seen_by=parent)
+        # Longer on a shared process, whose one engine starts every co-tenant's servers.
+        bound = unattended_mcp_wait(shared_runtime=use_session_sharing)
+        await wait_for_declared_mcp(client, bound, seen_by=parent)
     return client, is_new, _resumed, is_cc, use_session_sharing
 
 
@@ -950,3 +966,15 @@ async def spec_builtin_tools_notice(
         return ""
     _facade().logger.warning("Subagent %s (agent %s): %s", info.id, info.agent, text)
     return f"[Session notice] {text}\n\n"
+
+
+def harness_servers(client: Any, fused_names: Any) -> tuple[str, ...]:
+    # A harness with ``names_crew_tools_by_fused_name`` (pi, claude) names a
+    # Crew tool only by a fused name, read as Crew's only for a server the
+    # session handed the harness; read at each dispatch, since a respawn hands
+    # the servers again.
+    names = getattr(getattr(client, "client", None), "_harness_mcp_server_names", None)
+    if not fused_names or not callable(names):
+        return ()
+    found = names()
+    return tuple(found) if isinstance(found, (tuple, list)) else ()

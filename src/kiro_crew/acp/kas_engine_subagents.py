@@ -157,14 +157,21 @@ def engine_subagents_on(
     thread among them (:func:`hands_work_to_sessions`), never an app's turn for one
     of its own Bots (``members.is_member_app_turn_key``), which starts no other work
     (``mate_worker_app_turns``), never a Kiro Crew sub-agent
-    run, a workflow, a task runner or a heartbeat session, and never while the
-    chat-runtime-sharing preview is on: a chat whose agent can start native
-    sub-agents keeps its own process
-    (``chat_runtime_sharing.spec_grants_native_subagents``), and this mount is not
-    in the spec that check reads, so the preview keeps it off instead.
-    *member_dispatch* and *crew_panel* do not narrow it.
+    run, a workflow, a task runner or a heartbeat session. With the
+    chat-runtime-sharing preview on, only where the engine routes every native
+    sub-agent frame to its parent's session
+    (``chat_runtime_sharing.KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE``, read for the
+    default route): on an older engine a chat whose agent starts them keeps its own
+    process, and this mount is not in the spec that check reads, so the mount stays
+    off there instead. *member_dispatch* and *crew_panel* do not narrow it.
+    Blocking with the preview on (reads the engine's version); call it off the loop.
     """
-    from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_enabled
+    from kiro_crew.acp.chat_runtime_sharing import (
+        KAS_CHAT_SHARING_MIN_ENGINE,
+        KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE,
+        chat_runtime_sharing_enabled,
+        kas_chat_sharing_ready,
+    )
     from kiro_crew.members import is_member_app_turn_key
 
     del member_dispatch, crew_panel
@@ -174,7 +181,14 @@ def engine_subagents_on(
         and not hands_work_to_sessions(agent)
         and _is_chat_key(session_key)
         and not is_member_app_turn_key(session_key)
-        and not chat_runtime_sharing_enabled(cfg)
+        and (
+            # An engine below the native floor shares no chat at all when the
+            # chat floor is at or above it, so the mount cannot reach a shared
+            # process there.
+            KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE <= KAS_CHAT_SHARING_MIN_ENGINE
+            or not chat_runtime_sharing_enabled(cfg)
+            or kas_chat_sharing_ready("", KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE)
+        )
     )
 
 
@@ -256,9 +270,9 @@ def contract_engine_subagent_mode(
     if provider_label != PROVIDER_LABEL_KAS or not agent or not session_key:
         return ""
     try:
-        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config import live
 
-        cfg = KiroCrewConfig.load()
+        cfg = live.adopted()
         if not engine_subagents_on(
             cfg, agent, session_key, member_dispatch=False, crew_panel=False
         ):

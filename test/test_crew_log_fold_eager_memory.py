@@ -766,3 +766,43 @@ def test_the_refused_cell_record_is_bounded(monkeypatch):
     held = {key[1] for key in crew_log._oversize_slot_cells}
     assert held == set(slots[1:]), f"held {sorted(held)}; the oldest refusal must go first"
     assert not crew_log.slot_fold_over_ceiling(slots[0], "work")
+
+
+def test_a_4000_item_board_is_kept_warm():
+    """A conductor's 4,000-item board was refused by the table (350 MiB charged against
+    256 MiB: each item's small ``acceptance`` and ``artifacts`` charged a whole 64 KiB
+    entry), so every wake folded it cold. A value kept whole is charged its own size."""
+    slot = "dashboard:fleet"
+    unit = "s-fleet"
+    handle = _slot_log(unit, slot)
+    entries = []
+    for i in range(4000):
+        item = f"it-{i:05d}"
+        created = {
+            "slot": slot,
+            "actor": "conductor",
+            "by": slot,
+            "action": "create",
+            "item_id": item,
+            "title": f"part {i}",
+            "acceptance": {"kind": "file", "path": f"/w/{i}.md"},
+        }
+        reported = {
+            "slot": slot,
+            "actor": "worker",
+            "by": slot,
+            "action": "report",
+            "item_id": item,
+            "status": "done",
+            "summary": "wrote it",
+            "artifacts": {"path": f"/w/{i}.md"},
+        }
+        entries += [{"type": "work/recorded", "data": data} for data in (created, reported)]
+    # The same 8,000 entries in order, in one durable write: one fsync, not 8,000,
+    # which is what a Windows runner spends its time on.
+    handle.append_many(entries, src=GATEWAY)
+    folded = crew_log.fold_slot_warm("work", (unit,), slot=slot)
+    assert len(folded.state["items"]) == 4000
+    charged = crew_log.slot_fold_cell_bytes("work", folded.state)
+    assert charged < crew_log.slot_fold_cache_bytes() // 4, charged
+    assert (slot, "work") in _memo_keys()

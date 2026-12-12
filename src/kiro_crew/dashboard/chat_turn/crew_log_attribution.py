@@ -93,9 +93,33 @@ async def _slot_predecessor_store(sessions: Any, slot: Any, session_key: str) ->
         # the store rather than with this slot. Undecided is false because nothing was
         # read to be undecided ABOUT -- the record, not a refusal, is what answers.
         return CrewLogPrevious(sid="", undecided=False)
-    derived, decided, complete = await asyncio.to_thread(
-        crew_log_emit.slot_previous_store, slot.key
-    )
+    if (
+        getattr(slot, "_crew_log_fresh_answered", False) is True
+        and getattr(slot, "_crew_log_previous_undecided", None) is False
+    ):
+        # The mark answered an earlier read of this slot (the eager prefetch) and the
+        # latch took that decided answer. The latch is write-once, so a listing now
+        # would be discarded: the record answers, as in tier 1.
+        return CrewLogPrevious(sid="", undecided=False)
+    if getattr(slot, "_crew_log_fresh", False) is True:
+        # A key this process minted, no claim read yet: the store holds no unit
+        # under it, so this is the read's answer for an empty store. Consumed
+        # here, so a later claim (after a first open that failed) reads.
+        # shortcut: a restart, a mint in the same unix second an earlier process minted
+        # this key with the same counter in (a backward clock step, or a restart inside
+        # one second), and that slot's units still on disk repeat the key. This chat's
+        # first unit then states it starts the chain;
+        # while it holds only that unit the store read names the old chain's head, so a
+        # restart then makes the next unit cite it, and at the second unit the read is
+        # UNDECIDED. Without this skip the first unit cites the old head instead.
+        # Accepted (crew-log-emitter.md, "Identity").
+        slot._crew_log_fresh = False
+        slot._crew_log_fresh_answered = True
+        derived, decided, complete = "", True, True
+    else:
+        derived, decided, complete = await asyncio.to_thread(
+            crew_log_emit.slot_previous_store, slot.key
+        )
     if derived:
         return CrewLogPrevious(sid=derived, undecided=False)
     if decided:

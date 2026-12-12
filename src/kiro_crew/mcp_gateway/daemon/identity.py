@@ -10,6 +10,7 @@ gateway can answer instead.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import time
 from collections import OrderedDict
@@ -17,9 +18,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Collection, Optional
 
 from kiro_crew import platform_compat
+from kiro_crew.call_origin import origin_from_frame
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_caller import CallerContext, new_tenant_nonce
-from kiro_crew.mcp_gateway import socketsec
+from kiro_crew.mcp_gateway import live_bound, socketsec
 from kiro_crew.mcp_gateway.claim import MAX_SESSION_BINDINGS
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.daemon.audit import (
@@ -31,6 +33,7 @@ from kiro_crew.mcp_gateway.daemon.audit import (
 from kiro_crew.mcp_gateway.mount_query import MOUNT_NAME_CAP, MOUNT_SERVERS_CAP
 from kiro_crew.mcp_gateway.pool import PoolKey
 from kiro_crew.peer_resolve import resolve_peer_identity
+from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway import gatewayd as facade
@@ -88,6 +91,8 @@ class _StubConn:
         "resource_holder",
         "bound_agents",
         "attested_pids",
+        "per_chat",
+        "request_callers",
         "control_plane_target",
     )
 
@@ -151,6 +156,11 @@ class _StubConn:
         #: factor :func:`_token_agents` is asked with again when a binding
         #: arrives after this connection registered (:func:`_refresh_bound_agents`).
         self.attested_pids: tuple[int, ...] = ()
+        #: The chat engine's launch of a per-chat copy's front session
+        #: (``per_chat_copy.PerChatLaunch``); ``None`` on every other connection.
+        self.per_chat: Any = None
+        #: A per-chat copy's request id -> its calling session (``http_front``).
+        self.request_callers: Any = None
         #: Whether the target the daemon resolves for this connection passed the
         #: control-plane check before any spawn (``connection._attest_control_plane``):
         #: the one target a confined caller may start.
@@ -185,10 +195,9 @@ def _conn_index_add(conn: _StubConn) -> None:
         _CONN_INDEX.setdefault(pid, set()).add(conn)
 
 
-#: Cap on remembered token bindings. Each entry is one live-ish ACP session, so
-#: a few hundred covers any real host; the oldest is dropped past the cap rather
-#: than letting a long-running daemon accumulate them without bound. Dropping a
-#: binding only costs a re-claim — the identity itself is never invented here.
+#: Bound on remembered token bindings. Past it, only bindings whose runtime is
+#: gone are dropped (``live_bound``): a live session's binding is kept, since a
+#: stub of it that connects later is refused without one.
 #: ONE named bound, shared with the gateway-side binding cache
 #: (``mcp_gateway.claim.MAX_SESSION_BINDINGS``), so the gateway never replays a
 #: binding this table has already evicted.
@@ -215,8 +224,9 @@ def _bind_token(
         return
     _TOKEN_BINDINGS.pop(token, None)
     _TOKEN_BINDINGS[token] = (caller, pid, pid_start_id)
-    while len(_TOKEN_BINDINGS) > _MAX_TOKEN_BINDINGS:
-        _TOKEN_BINDINGS.popitem(last=False)
+    live_bound.drop_gone_over(
+        _TOKEN_BINDINGS, _MAX_TOKEN_BINDINGS, lambda v: (v[1], v[2]), "token bindings"
+    )
 
 
 def _pid_live_tenants(pid: int, exclude_token: str = "") -> set[str]:
@@ -409,30 +419,16 @@ def _bind_agents(
     Over the cap, entries whose runtime pid is gone are dropped first, the rule
     the gateway's own cache keeps (``claim._evict_dead_bindings_over_cap``): a
     live session's binding outlives newer ones, because losing it leaves a
-    reconnecting stub's private backend with no declared env. Only when the
-    table is still over the cap is the oldest entry dropped, with a warning.
+    reconnecting stub's private backend with no declared env. When every entry
+    is live, all are kept and the overflow is logged once.
     """
     if not token:
         return
     _AGENT_BINDINGS.pop(token, None)
     _AGENT_BINDINGS[token] = (agents, pid, pid_start_id)
-    if len(_AGENT_BINDINGS) <= _MAX_TOKEN_BINDINGS:
-        return
-    for old_token, (_agents, old_pid, _start) in list(_AGENT_BINDINGS.items()):
-        if len(_AGENT_BINDINGS) <= _MAX_TOKEN_BINDINGS:
-            return
-        if old_token != token and not platform_compat.pid_exists(old_pid):
-            _AGENT_BINDINGS.pop(old_token, None)
-    while len(_AGENT_BINDINGS) > _MAX_TOKEN_BINDINGS:
-        evicted, (_agents, evicted_pid, _start) = _AGENT_BINDINGS.popitem(last=False)
-        # The key is a bearer token: name it by its hash, never the token itself.
-        logger.warning(
-            "agent-binding table over its %d cap with every entry live; evicted the "
-            "oldest binding (token sha256 %s, pid %d)",
-            _MAX_TOKEN_BINDINGS,
-            _mount_key(evicted)[:16],
-            evicted_pid,
-        )
+    live_bound.drop_gone_over(
+        _AGENT_BINDINGS, _MAX_TOKEN_BINDINGS, lambda v: (v[1], v[2]), "agent bindings"
+    )
 
 
 def _refresh_bound_agents(token: str, pid: int) -> int:
@@ -641,12 +637,17 @@ def _caller_from_register(register: dict[str, Any]) -> Optional[CallerContext]:
     session_key = str(src.get("session_key") or src.get("sessionKey") or "")
     if not session_key:
         return None
+    # A stub whose session start a person waited on says so
+    # (``session_servers.attach_stub_start_priority``): its calls go first on a
+    # shared backend's queue.
+    person = register.get("start_priority") == StartPriority.FOREGROUND.value
     return CallerContext(
         session_key=session_key,
         session_type=str(src.get("session_type") or src.get("sessionType") or "unknown"),
         principal_id=str(src.get("principal_id") or src.get("principalId") or ""),
         channel_id=str(src.get("channel_id") or src.get("channelId") or ""),
         from_gateway=True,
+        origin=origin_from_frame(register, src, person=person),
     )
 
 
@@ -899,6 +900,13 @@ async def _resolve_register_identity(
             stub_uuid=stub_uuid,
         )
 
+    stub_origin = origin_from_frame(
+        register, {}, person=register.get("start_priority") == StartPriority.FOREGROUND.value
+    )
+    if caller is not None and stub_origin and caller.origin != stub_origin:
+        # The claim that names this session carries no origin; the stub's own
+        # start says who it is for (queue order only).
+        caller = dataclasses.replace(caller, origin=stub_origin)
     conn = _StubConn(
         stub_uuid,
         indexed_pids,

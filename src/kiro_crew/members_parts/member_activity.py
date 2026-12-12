@@ -116,16 +116,12 @@ def record_activity(
             # can hold two members. Only participation entries carry `session`;
             # routing decisions are distinct events and are not deduped.
             #
-            # The scan is UNBOUNDED on purpose: the whole log is loaded either
-            # way, so a limit saves no I/O and only misses a session resumed
-            # after many later events, writing a duplicate record.
-            recent = svc.history(slug, before=None, limit=None)
-            for ev in recent:
-                if ev.get("type") != ACTIVITY_RECORD:
-                    continue
-                rec = ev.get("data") or {}
-                if rec.get("session") == session_key and rec.get("member") == member:
-                    return False
+            # Over the WHOLE log, not a window: a limit would miss a session
+            # resumed after many later events and write a duplicate record. The
+            # service answers from its index of the log's entries
+            # (``eventlog.activity_index``).
+            if svc.session_recorded(slug, session_key, member):
+                return False
         svc.append(slug, ACTIVITY_RECORD, entry)
         return True
     except Exception as exc:

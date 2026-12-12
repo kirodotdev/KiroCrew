@@ -169,7 +169,7 @@ async def test_shutdown_confirms_unconfirmed_when_process_tree_fully_dead(monkey
         process_tree_confirmed_dead=True,
     )
 
-    async def _release(lease):
+    async def _release(lease, **_kw):
         return last_runtime
 
     confirm_called: list = []
@@ -224,7 +224,7 @@ async def test_shutdown_preserves_unconfirmed_when_process_tree_not_fully_dead(m
         process_tree_confirmed_dead=False,
     )
 
-    async def _release(lease):
+    async def _release(lease, **_kw):
         return last_runtime
 
     confirm_called: list = []

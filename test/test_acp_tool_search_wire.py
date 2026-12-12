@@ -976,6 +976,12 @@ class TestLoaderReachabilityOnSharedProcess:
                 id="nothing_is_refused_when_deferral_is_off_or_unsent-unsent",
             ),
             pytest.param(ON, None, False, id="a_host_with_no_projection_is_never_refused"),
+            pytest.param(
+                ON,
+                [{"id": "worker", "tools": [], "mcpServers": {"x": {"command": "x"}}}],
+                True,
+                id="an_agent_that_still_mounts_a_server_is_refused",
+            ),
         ],
     )
     def test_a_later_agent_on_the_shared_process(self, wire, agents, refused):
@@ -985,6 +991,22 @@ class TestLoaderReachabilityOnSharedProcess:
                 rt._refuse_if_loader_unreachable("worker", agents)
         else:
             assert rt._refuse_if_loader_unreachable("worker", agents) is None
+
+    @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+    def test_an_agent_with_no_tool_has_nothing_to_defer_with_the_fabric_on(self, request, fabric):
+        """With the runtime fabric on an entry granting no tool, no server and no grant
+        starts on a deferring process. Off, main's answer: refused, and the caller gives
+        the session a runtime of its own."""
+        if fabric:
+            request.getfixturevalue("runtime_fabric_on")
+        rt = _bare_runtime(agent="kirocrew", wire=self.ON)
+        for agent in ("worker", "kirocrew"):
+            entry = [{"id": agent, "tools": []}]
+            if fabric:
+                assert rt._refuse_if_loader_unreachable(agent, entry) is None
+            else:
+                with pytest.raises(AcpToolSurfaceBindingError, match=agent):
+                    rt._refuse_if_loader_unreachable(agent, entry)
 
     def test_the_refusal_is_the_binding_error_the_run_runtime_caller_handles(self):
         """Callers that already fall back to a dedicated runtime on a workspace
@@ -997,7 +1019,7 @@ class TestLoaderReachabilityOnSharedProcess:
         deferred with no loader, so the name buys no bypass."""
         rt = _bare_runtime(agent="kirocrew", wire=self.ON)
         with pytest.raises(AcpToolSurfaceBindingError):
-            rt._refuse_if_loader_unreachable("kirocrew", [{"id": "kirocrew", "tools": []}])
+            rt._refuse_if_loader_unreachable("kirocrew", [{"id": "kirocrew", "tools": ["fs_read"]}])
         # The unchanged spec, as projected (possibly widened), passes.
         rt._refuse_if_loader_unreachable(
             "kirocrew", [{"id": "kirocrew", "tools": ["tool_search", "@kirocrew-dashboard"]}]

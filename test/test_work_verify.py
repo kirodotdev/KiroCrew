@@ -226,16 +226,26 @@ def ledger(monkeypatch, tmp_path):
 
 
 def _call(name: str, args: dict[str, Any]) -> str:
-    return mcp_work._call_tool_inner(name, mcp_work._validate_args(name, args))
+    """The tool's answer; a ledger-fed ``accept_eval`` is a parked call, driven inline."""
+    from kiro_crew.mcp_shared_calls import DeferredTool, drive_deferred
+
+    result = mcp_work._call_tool_inner(name, mcp_work._validate_args(name, args))
+    return drive_deferred(result) if isinstance(result, DeferredTool) else result
 
 
-def test_with_no_document_the_callers_done_items_are_evaluated(ledger):
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_with_no_document_the_callers_done_items_are_evaluated(ledger, request, fabric):
     """One read of the caller's own ledger, as the caller, feeds the evaluator: the
     two ``done`` items get a verdict each and the one still in progress gets none,
-    though its bar is already true."""
+    though its bar is already true. With the runtime fabric off the read is main's
+    whole board and the answer comes back from one call."""
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
     _board_doc, reads = ledger
     out = json.loads(_call("accept_eval", {}))
-    assert reads == [("/api/work-ledger", "chat-conductor")]
+    # Rows and bars only: no event tails, which grow with the board (fabric on).
+    want = "/api/work-ledger?events=0" if fabric else "/api/work-ledger"
+    assert reads == [(want, "chat-conductor")]
     assert [(r["id"], r["verdict"]) for r in out["results"]] == [(ITEM_A, "pass"), (ITEM_C, "fail")]
     assert "skipped" not in out, "nothing was left out that the caller is owed a reason for"
 
@@ -277,14 +287,20 @@ def test_a_failed_bar_comes_back_with_what_the_worker_reported(ledger):
     ]
 
 
-def test_an_item_with_no_concrete_bar_comes_back_with_the_claimed_pull_request(ledger):
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_an_item_with_no_concrete_bar_comes_back_with_the_claimed_pull_request(
+    ledger, request, fabric
+):
     """Promoting the bar rewrites the whole stored object with the number the worker
     claimed, so both come back: the stored bar as ``acceptance`` and the claim under
     ``reported``, apart from it. The evaluator was handed neither."""
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
     board, _reads = ledger
     board["items"] = [_row(ITEM_A, acceptance={"kind": "pr_checks", "pr": "TBD"}, pr=77)]
     board["accept_batch"] = {"items": []}
     out = json.loads(_call("accept_eval", {}))
+    # ``left`` is the stepped call's (fabric on); main's one call has none.
     assert out == {
         "results": [],
         "skipped": [
@@ -296,6 +312,7 @@ def test_an_item_with_no_concrete_bar_comes_back_with_the_claimed_pull_request(l
                 "worker_session_key": f"chat-{ITEM_A}",
             }
         ],
+        **({"left": 0} if fabric else {}),
     }
 
 
@@ -414,11 +431,15 @@ def test_every_text_that_skips_the_read_for_a_done_says_the_report_comes_back():
         assert field in described["description"]
 
 
-def test_a_worker_that_never_reports_leaves_nothing_to_evaluate(ledger):
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_a_worker_that_never_reports_leaves_nothing_to_evaluate(ledger, request, fabric):
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
     board, _reads = ledger
     board["items"] = [_row(ITEM_A, None)]
     board["accept_batch"] = {"items": [{"id": ITEM_A, "accept": {"kind": "file"}, "status": None}]}
-    assert json.loads(_call("accept_eval", {})) == {"results": []}
+    want = {"results": [], "left": 0} if fabric else {"results": []}
+    assert json.loads(_call("accept_eval", {})) == want
 
 
 def test_the_path_screen_guards_a_bar_read_from_the_ledger(ledger, monkeypatch):
@@ -552,9 +573,14 @@ def test_a_ledger_read_slower_than_the_telemetry_budget_still_answers(tool, args
     assert socket.timeouts and min(socket.timeouts) >= socket.route_seconds
 
 
-def test_accept_eval_still_takes_no_field_that_names_a_command():
+def test_accept_eval_still_takes_no_field_that_names_a_command(runtime_fabric_on):
     defs = {t["name"]: t for t in mcp_work._list_tools()}
-    assert set(defs["accept_eval"]["inputSchema"]["properties"]) == {"items", "item_id"}
+    assert set(defs["accept_eval"]["inputSchema"]["properties"]) == {
+        "items",
+        "item_id",
+        "settle",
+        "close_workers",
+    }
     assert "required" not in defs["accept_eval"]["inputSchema"]
     with pytest.raises(ValidationError):
         mcp_work._validate_args("accept_eval", {"item_id": "../../etc"})
@@ -698,3 +724,17 @@ def test_every_acceptance_argument_shows_the_condition_objects():
         assert f'"kind": "{kind}"' in ACCEPTANCE_SHAPES
         for field in fields:
             assert f'"{field}"' in ACCEPTANCE_SHAPES
+
+
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_with_the_fabric_off_a_ledger_eval_is_one_inline_call(ledger, request, fabric):
+    """Off, main's shape: the ledger-fed evaluation answers in the call that asked,
+    with no parked call and no ``left``. On, a ``DeferredTool`` the stdio loop steps."""
+    from kiro_crew.mcp_shared_calls import DeferredTool
+
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
+    result = mcp_work._call_tool_inner("accept_eval", mcp_work._validate_args("accept_eval", {}))
+    assert isinstance(result, DeferredTool) is fabric
+    if not fabric:
+        assert "left" not in json.loads(result)

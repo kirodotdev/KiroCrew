@@ -133,6 +133,9 @@ from kiro_crew.config.sections import (
     shared_user_ids,
 )
 from kiro_crew.config.service_sections import (
+    AUTO_RESUME_TRIES_DEFAULT,
+    AUTO_RESUME_TRIES_MAX,
+    AUTO_RESUME_TRIES_MIN,
     CronConfig,
     CronHistoryConfig,
     HeartbeatConfig,
@@ -287,6 +290,13 @@ def _positive_gb(data: dict, key: str) -> float:
 def _build_work_ledger_config(work_ledger_data: dict) -> WorkLedgerConfig:
     return WorkLedgerConfig(
         max_depth=_work_ledger_max_depth(work_ledger_data),
+        auto_resume=_safe_bool(work_ledger_data.get("auto_resume"), True),
+        auto_resume_tries=_safe_int(
+            work_ledger_data.get("auto_resume_tries"),
+            AUTO_RESUME_TRIES_DEFAULT,
+            AUTO_RESUME_TRIES_MIN,
+            AUTO_RESUME_TRIES_MAX,
+        ),
         remote_dispatch=_safe_bool(work_ledger_data.get("remote_dispatch"), False),
         remote_dispatch_memory_gb=_positive_gb(work_ledger_data, "remote_dispatch_memory_gb"),
         remote_dispatch_disk_gb=_positive_gb(work_ledger_data, "remote_dispatch_disk_gb"),
@@ -420,6 +430,7 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         recency_boost=section.read("recency_boost", _safe_float, lo=0.0, hi=1.0),
         history_idle_hours=_history_idle_hours(section),
         history_max_days=section.read("history_max_days", _safe_nonnegative_int),
+        consolidate_dispatched_workers=section.read("consolidate_dispatched_workers", _safe_bool),
         backup_enabled=section.read("backup_enabled", _safe_bool),
         backup_keep=section.read("backup_keep", _safe_int, 1, None),
         persistence_enabled=section.read("persistence_enabled", _safe_bool),
@@ -591,7 +602,9 @@ def _entry_list(value: Any) -> list[str]:
     return [s.strip() if isinstance(s, str) else "" for s in value]
 
 
-def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
+def _build_mcp_gateway_config(mcp_gateway_data: dict, document: object = None) -> McpGatewayConfig:
+    """*document* is the whole raw config, which the stub set reads the Runtime Fabric
+    from while the switch is not yet frozen (``_resolve_stub_servers``)."""
     section = SectionReader(McpGatewayConfig, mcp_gateway_data)
     # An unreadable resource_subscriptions value takes every default; the cap never drops below 0.
     subscriptions_data = mcp_gateway_data.get("resource_subscriptions")
@@ -646,7 +659,13 @@ def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
         host_budget_max_rss_mb=section.read("host_budget_max_rss_mb", _safe_int, 0),
         host_budget_max_fds=section.read("host_budget_max_fds", _safe_int, 0),
         poolable_servers=[s for s in section.get("poolable_servers") if isinstance(s, str)],
-        stub_servers=_resolve_stub_servers(mcp_gateway_data),
+        # The raw document only when a load passes one: the reader's one-argument
+        # seam stays as it was for every other caller.
+        stub_servers=(
+            _resolve_stub_servers(mcp_gateway_data)
+            if document is None
+            else _resolve_stub_servers(mcp_gateway_data, document=document)
+        ),
         # The operator's deviations, kept ALONGSIDE the resolved set above
         # rather than folded away: ``stub_servers`` here is already the
         # effective answer, so a writer that wants to record a new

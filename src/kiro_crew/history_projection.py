@@ -510,13 +510,15 @@ class SessionMetadataProjection:
         not wait on the flush; a write that landed in between is merged again under
         the lock.
         """
+        before = self._log.get_metadata(key).get("tab_id") if "tab_id" in fields else None
         rewrite_metadata_line(
             self._log,
             key,
             lambda _path, head, _rows: self._metadata_replacement(key, head, fields),
         )
-        if "tab_id" in fields:
-            self._log.invalidate_tab_id_cache()
+        # Only a tab id that changed moves the key between chains.
+        if "tab_id" in fields and before != fields["tab_id"]:
+            self._index_new_tab_id(key, before, fields["tab_id"])
 
     def update_metadata_if(
         self,
@@ -592,9 +594,27 @@ class SessionMetadataProjection:
                 return not require_write
             if after_commit_under_lock is not None:
                 after_commit_under_lock()
-        if "tab_id" in fields:
-            self._log.invalidate_tab_id_cache()
+        # Only a tab id that changed can move the key between chains. Every slot save
+        # writes the one it already has (``merge_empty_window``), and dropping the
+        # index for each made a burst of chats rebuild it, under the log's lock, while
+        # every chained read waited (100 chats: 254 drops, one rebuild of 29 s).
+        if "tab_id" in fields and metadata.get("tab_id") != fields["tab_id"]:
+            self._index_new_tab_id(key, metadata.get("tab_id"), fields["tab_id"])
         return True
+
+    def _index_new_tab_id(self, key: str, before: Any, after: Any) -> None:
+        """Keep the tab-id index right after *key*'s tab id changed from *before*.
+
+        A key's FIRST tab id (a session control birth, a save's ``merge_empty_window``,
+        a backfill) joins its chain in place, as a new file's does, so a burst of
+        worker starts does not make every chained read rebuild the index under the
+        log's lock (400 starts: 400 drops). A tab id that moves from one value to
+        another, or one the in-place add cannot prove, drops the index as before.
+        """
+        if not before and isinstance(after, str) and after:
+            if self._log.note_first_tab_id(key, after):
+                return
+        self._log.invalidate_tab_id_cache()
 
     def _update_metadata_locked(self, key: str, fields: dict, *, durable: bool = False) -> bool:
         """Merge or upsert one metadata line while the owner lock is held.
@@ -833,3 +853,4 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         drop_persisted_tail_prefix,
     )
     from kiro_crew.history_projection_reads import TranscriptReadProjection  # noqa: F401
+    from kiro_crew.history_projection_reads import _index_key_filename  # noqa: F401

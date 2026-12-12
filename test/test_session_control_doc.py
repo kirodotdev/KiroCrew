@@ -305,10 +305,17 @@ def test_the_documented_limits_match_their_constants(doc_text: str) -> None:
     assert f"**{MAX_FOLDER_CREATES_PER_WINDOW}** folder" in doc_text
     assert f"**{MAX_TAG_CREATES_PER_WINDOW}** tag" in doc_text
     assert f"**{MAX_TAG_COLUMN_CREATES_PER_WINDOW}** board-column" in doc_text
+    from kiro_crew.config.sections_defaults import FABRIC_MAX_PER_CREATOR, UNSHARED_MAX_PER_CREATOR
+
     assert (
         f"{MAX_LIVE_SLOTS} live sessions, {MAX_SLOTS_PER_CREATOR} per creator, "
         f"{MAX_CHAT_FOLDERS} folders" in doc_text
     )
+    # With the runtime fabric on, the per-creator count follows the placement.
+    prose = " ".join(doc_text.split())
+    assert f"Anywhere else the per-creator cap is {UNSHARED_MAX_PER_CREATOR}." in prose
+    assert f"per-creator cap is then {FABRIC_MAX_PER_CREATOR} unless the owner set one" in prose
+    assert f"{FABRIC_MAX_PER_CREATOR} per creator" not in prose, "256 is not a shipped default"
     assert (
         f"({int(STOP_WINDOW_SECS)} seconds)" in doc_text
     ), "the stop-retry window the page quotes must be stop_retry.WINDOW_SECS"

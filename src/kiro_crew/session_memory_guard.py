@@ -205,18 +205,29 @@ def _rss_mb(pid: int) -> float:
     return float(_process_mb(pid))
 
 
-#: The variable kiro-cli sets on the commands its shell tool runs and on no MCP server
-#: it starts. shortcut: kiro-cli only; another harness's shell trees stay out of tier 2
-#: (its test runners stay in tier 1) until its own marker is listed here.
-SHELL_TOOL_MARKERS = (b"KIRO_SESSION_ID=",)
+#: The variable kiro-cli and KAS set on the commands their shell tool runs, to the ACP
+#: id of the session that ran it, and on no MCP server they start. shortcut: those two
+#: harnesses only; another harness's shell trees stay out of tier 2 (its test runners
+#: stay in tier 1) until its own marker is listed here.
+SHELL_TOOL_SESSION_MARKER = b"KIRO_SESSION_ID="
+SHELL_TOOL_MARKERS = (SHELL_TOOL_SESSION_MARKER,)
+
+
+def shell_tool_session_id(env: list[bytes] | None) -> str | None:
+    """The ACP session id *env* names as its shell tool's, or None.
+
+    None both when the variable is unset or empty and when *env* could not be
+    read: a caller treats either as "no id", never as a different session's.
+    """
+    for item in env or ():
+        if item.startswith(SHELL_TOOL_SESSION_MARKER):
+            value = item[len(SHELL_TOOL_SESSION_MARKER) :]
+            return value.decode("utf-8", errors="replace") or None
+    return None
 
 
 def _linux_environ(pid: int) -> list[bytes] | None:
-    try:
-        with open(f"/proc/{pid}/environ", "rb") as handle:
-            return handle.read().split(b"\x00")
-    except OSError:
-        return None
+    return platform_compat.linux_process_environ(pid)
 
 
 def _linux_is_shell_tool(pid: int) -> bool:

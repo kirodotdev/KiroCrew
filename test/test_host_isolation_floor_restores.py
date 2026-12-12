@@ -700,6 +700,7 @@ class TestBootWiredGlobalsGoBack:
         from kiro_crew.decisions import impl_llm
 
         return [
+            chat_runtime_sharing._principal_reader,
             chat_runtime_sharing._tree_placement_reader,
             subagent._parent_project_resolver,
             impl_llm._runner_factory,
@@ -717,6 +718,7 @@ class TestBootWiredGlobalsGoBack:
         from kiro_crew.decisions import impl_llm
 
         inherited = object()
+        monkeypatch.setattr(chat_runtime_sharing, "_principal_reader", inherited)
         monkeypatch.setattr(chat_runtime_sharing, "_tree_placement_reader", inherited)
         monkeypatch.setattr(subagent, "_parent_project_resolver", inherited)
         monkeypatch.setattr(impl_llm, "_runner_factory", inherited)
@@ -732,7 +734,7 @@ class TestBootWiredGlobalsGoBack:
 
         with pytest.raises(StopIteration):
             next(cycle)  # the restore under test
-        assert self._values() == [inherited] * 3
+        assert self._values() == [inherited] * 4
 
     def test_the_resolver_lives_on_the_facade_not_on_its_part(self, tmp_path) -> None:
         """Pins WHICH module the floor must restore for the parent-project resolver.

@@ -238,6 +238,9 @@ with no row here.
    * - ``ACP_BACKENDS_AGENT_STARTED_TURNS``
      - driver-internal (whether ``AcpClient`` reads stdout between turns and hands a
        turn the agent started on its own to its ``on_agent_turn`` callback)
+   * - ``ACP_BACKENDS_REQUEST_STARTED_TURNS``
+     - driver-internal (whether a session's queue opens an agent-started turn on a
+       permission request that arrives while no turn reads, ending it on a quiet poll)
    * - ``ACP_BACKENDS_KIRO_SLASH_COMMANDS``
      - semantic question (``SessionCapabilities.effort_via_slash_command``), and
        driver-internal everywhere else (whether ``_kiro.dev/commands/execute`` exists)
@@ -308,6 +311,9 @@ with no row here.
      - driver-internal (whether ``initialize`` carries ``_meta.kiro.settings``)
    * - ``ACP_BACKENDS_MCP_CONFIG_HOT_RELOAD``
      - pre-session registry query (whether the dashboard may skip a session reset)
+   * - ``ACP_BACKENDS_HTTP_CREW_MCP``
+     - driver-internal (whether Kiro Crew's own servers reach the session as
+       loopback HTTP elements instead of stub processes)
    * - ``ACP_BACKENDS_MCP_WIRE_REINJECT``
      - pre-session registry query (whether the dashboard may skip a session reset
        because Crew re-sends the projection at the next turn boundary)
@@ -326,6 +332,10 @@ with no row here.
        not own is refused while the file's grants exceed the ceiling)
    * - ``ACP_BACKENDS_STRUCTURED_REFUSAL``
      - driver-internal (whether the metadata refusal parser is consulted)
+   * - ``ACP_BACKENDS_LEARNED_THROTTLE_CAP``
+     - pre-session registry query (whether the gateway's configured harness reports
+       the per-user rate reason the agent budget's learned throttle cap learns from;
+       the session handle also asks it of its runtime before reporting a parked turn)
    * - ``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``
      - driver-internal (whether an adapter-authored text chunk that ends a turn
        is the turn's provider failure rather than an answer)
@@ -1467,6 +1477,7 @@ from kiro_crew.agent_sdk.backends_mcp import (  # noqa: E402,F401 - re-exported 
     ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY,
     ACP_BACKENDS_EFFORT_OVERLAY,
     ACP_BACKENDS_HONOR_ZERO_TOOL_BAN,
+    ACP_BACKENDS_HTTP_CREW_MCP,
     ACP_BACKENDS_MARKDOWN_AGENT_SPECS,
     ACP_BACKENDS_MCP_CONFIG_HOT_RELOAD,
     ACP_BACKENDS_MCP_RELAUNCH_RELOAD,
@@ -1612,6 +1623,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKENDS_INLINE_COMPACTION,
     ACP_BACKENDS_KIRO_FAMILY,
     ACP_BACKENDS_KIRO_SLASH_COMMANDS,
+    ACP_BACKENDS_LEARNED_THROTTLE_CAP,
     ACP_BACKENDS_LOCAL_CLEAR,
     ACP_BACKENDS_LOCAL_HARNESS_COMMANDS,
     ACP_BACKENDS_NATIVE_CHILD_CANCEL,
@@ -1621,6 +1633,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKENDS_RAW_SDK_TASKS,
     ACP_BACKENDS_READ_PATH_ARG,
     ACP_BACKENDS_REPORT_USAGE,
+    ACP_BACKENDS_REQUEST_STARTED_TURNS,
     ACP_BACKENDS_SENT_IMAGE_RECORD,
     ACP_BACKENDS_STEER,
     ACP_BACKENDS_STEER_CONCURRENT_PROMPT,

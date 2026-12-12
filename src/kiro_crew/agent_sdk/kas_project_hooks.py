@@ -327,11 +327,15 @@ async def person_turn_reprojects(
         return False
     agent_id = spec_hooks.session_agent(provider, agent_id)
     cwd = getattr(provider, "cwd", "")
-    # The batch projects its sub-agent targets from the runtime's folder, which a
-    # shared runtime keeps apart from the session's (``project_subagent_targets``);
-    # an ``AcpProvider`` reaches that runtime through its ``_client``.
+    # With the runtime fabric preview on, the batch projects its sub-agent targets
+    # from the session's own folder (``AcpRuntime._kas_custom_agents``,
+    # ``project_subagent_targets``), the one its provider reports as ``cwd``; off,
+    # from the runtime's folder, as on main, which an ``AcpProvider`` reaches through
+    # its ``_client``.
+    from kiro_crew.edition_locks import runtime_fabric_on
+
     runtime = getattr(provider, "_client", provider)
-    target_dir = str(getattr(runtime, "_work_dir", "") or cwd)
+    target_dir = str(cwd) if runtime_fabric_on() else str(getattr(runtime, "_work_dir", "") or cwd)
     targets = [
         target
         for a in getattr(provider, "kas_registered_agents", None) or ()

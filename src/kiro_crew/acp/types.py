@@ -504,11 +504,13 @@ KIRO_CLI_CLIENT_APPLICATION = "kirocrew"
 # ``tools`` list, which the engine applies, and Crew's own gate still answers
 # each call.
 #
-# ``hooks`` stays undeclared although ``acp/kas_wire.py`` serves all three of its
-# methods. Kiro Crew's own turn loop already fires every hook event this surface
-# can serve for a KAS session, and its PreToolUse can BLOCK a tool on exit 2;
-# announcing would run each hook twice and hand the agent a path whose output is
-# only a context note.
+# ``hooks`` stays out of this constant, so ``kas_wire.hooks_announced`` keeps
+# ``executeHook`` refused. Kiro Crew's own turn loop fires every hook event this
+# surface can serve for a KAS session, and its PreToolUse can BLOCK a tool on exit
+# 2, so every hooks list is answered empty. The spawn adds ``hooks`` to a copy on an
+# engine no person waits on, while the learned throttle cap is on: its
+# ``postToolUse`` list is the return gate's hold point
+# (``runtime_spawn_launch._with_return_gate``).
 #
 # ``openExternalUrl`` is declared because it is the only channel an MCP OAuth
 # consent URL reaches the client on: without it the engine has nowhere to send

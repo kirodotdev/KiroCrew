@@ -25,7 +25,7 @@ from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_relevance_rule as _relevance_rule
 from kiro_crew import memory_schema, memory_v2
 from kiro_crew.config.memory_sections import relevance_rule_mode_from
-from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_INTERACTIVE, stop_if_abandoned
+from kiro_crew.embeddings import PRIORITY_BULK, query_priority, stop_if_abandoned
 from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES, order_by_request_relevance
 from kiro_crew.memory_index import recall_rows as _index_rows
 from kiro_crew.user_json import strict_json_equal
@@ -897,7 +897,7 @@ def semantic_candidates_v1(
     if recall_query is not None:
         query_embedding = recall_query.vector
     elif store.embed_fn:
-        query_embedding = store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True)
+        query_embedding = store._try_embed(query_text, query_priority(), query=True)
     else:
         query_embedding = None
 
@@ -1355,7 +1355,7 @@ def semantic_candidates_v2(
     if recall_query is not None:
         query_embedding = recall_query.vector
     elif query_text and store.embed_fn:
-        query_embedding = store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True)
+        query_embedding = store._try_embed(query_text, query_priority(), query=True)
     else:
         query_embedding = None
     query_terms = memory_v2.terms(query_text)

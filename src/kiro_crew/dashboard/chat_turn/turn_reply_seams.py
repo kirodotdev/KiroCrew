@@ -817,6 +817,20 @@ _TURN_DIED_BODIES: dict[_TurnDiedNote, str] = {
 
 
 def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
+    """The dead-turn bell, unless the worker recovery carries the turn on.
+
+    A session bound to an open work item has nobody watching it: its dead turn is
+    resumed by ``dashboard/worker_recovery.py`` instead, and the conductor hears
+    through the item. Every other session rings :func:`_ring_turn_died` as before.
+    """
+    from kiro_crew.dashboard import worker_recovery
+
+    if worker_recovery.takes_dead_turn(turn, note):
+        return
+    _ring_turn_died(turn, note)
+
+
+def _ring_turn_died(turn, note: _TurnDiedNote) -> None:
     """Raise a notification-bell entry for a turn that DIED and needs the user.
 
     *note* names why, as a key of :data:`_TURN_DIED_BODIES`. When a turn ends in

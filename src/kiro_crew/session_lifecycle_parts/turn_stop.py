@@ -180,6 +180,13 @@ def retire_turn_permit(self: SessionLifecycleService, key: str, session: Any) ->
     if self._orphan_turn_holder(key, session):
         session.turn_owner = None
         self._wake_turn_waiters(session)
+        # The holder's agent-budget claim dies with its permit: its late release is
+        # absorbed (``absorb_orphaned_release``) and ends no claim, and a claim it
+        # makes on the successor is a claim of its own. A holder that took no count
+        # (a compaction or recycle task) ends none.
+        from kiro_crew.session_parts.claims import end_turn_claim
+
+        end_turn_claim(getattr(session, "turn_owner", None), key)
 
 
 def _calling_task() -> asyncio.Task[Any] | None:

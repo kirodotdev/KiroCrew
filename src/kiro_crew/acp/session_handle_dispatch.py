@@ -16,7 +16,7 @@ Instance fields written: ``_awaiting_permission``, ``_cancel_unacked``,
 
 Instance fields read: ``_awaited_responses``, ``_cancel_grace_secs``, ``_cancel_ts``,
 ``_cancelled``, ``chat_shared``, ``_engine_fallback``, ``_ingress_seq``, ``_kas_compact_turn``,
-``_keepalive_parked``, ``_keepalive_ts``, ``_own_ingress_seq``, ``_parked_total``, ``_queue``,
+``_keepalive_parked``, ``_keepalive_ts``, ``_oracle``, ``_own_ingress_seq``, ``_park_state``, ``_parked_total``, ``_queue``,
 ``_runtime``, ``_session_id``, ``_skill_reads``, ``_steers_proven``,
 ``_tool_call_diff_path``, ``_tool_call_harness_tool_name``, ``_tool_call_input_redacted``,
 ``_tool_call_inputs``, ``_tool_call_is_shell``, ``_tool_call_mcp_server``,
@@ -56,13 +56,17 @@ from kiro_crew.acp.liveness import (
     EVIDENCE_PLATFORM_LIMITED,
     EVIDENCE_REMOTE_FLAT,
     EVIDENCE_SHELL_CHILD_ABSENT,
+    EVIDENCE_SHELL_CHILD_UNMATCHED,
     INTERACTIVE_NARROWING_RISKS,
     VERDICT_DEAD,
     VERDICT_STUCK_INPUT,
     VERDICT_UNKNOWN,
     VERDICT_WORKING,
 )
-from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID
+from kiro_crew.acp.session_handle_agent_turns import (
+    AGENT_STARTED_REQUEST_ID,
+    agent_turn_ends_on_quiet,
+)
 from kiro_crew.acp.session_handle_native_children import (
     AUTO_REJECT_MISSING_SECURITY_CONTEXT,
     flush_closed_child_text,
@@ -71,6 +75,7 @@ from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
 from kiro_crew.acp.session_handle_watchdog import INTERACTIVE_POLICY_WAIT
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
 from kiro_crew.acp.tool_silence import named_tool_call_id
+from kiro_crew.acp.turn_park import MODEL_WRITING_UPDATE, note_park_state
 from kiro_crew.acp.types import (
     ACP_BACKEND_KIRO,
     EVENT_AGENT_SWITCHED,
@@ -104,6 +109,7 @@ from kiro_crew.acp.types import (
     claude_steer_runs,
 )
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 if TYPE_CHECKING:
@@ -195,6 +201,12 @@ async def _dispatch_events(
     tool_moved_ts = float("-inf")
     # When the per-call silence timers are next read (``acp.tool_silence``).
     silence_due = float("-inf")
+    # Steady readings of the in-flight tool in a row, and the time before
+    # which it is not asked again. An own frame or keepalive restarts the
+    # idle gate, which lasts at least as long and clears the run.
+    steady_run = 0
+    steady_kind = ""
+    working_recheck_at = float("-inf")
 
     _buffered: list[JsonRpcMessage] = []
     _last_yield = time.monotonic()
@@ -391,6 +403,23 @@ async def _dispatch_events(
                     )
                 msg = await asyncio.wait_for(self._queue.get(), timeout=_get_wait)
             except asyncio.TimeoutError:
+                # An observed turn shares the request id; it ends as on main.
+                quiet_ends = observe_idle is None and agent_turn_ends_on_quiet(self._queue)
+                if req_id == AGENT_STARTED_REQUEST_ID and quiet_ends:
+                    # A turn a request opened on a backend that marks no cycle
+                    # end (``ACP_BACKENDS_REQUEST_STARTED_TURNS``): one empty poll
+                    # after its answers ends it, and the next request opens another.
+                    self._tool_dispatched = False
+                    self._last_stop_reason = (
+                        STOP_REASON_CANCELLED if self._cancelled else STOP_REASON_END_TURN
+                    )
+                    self._turn_done.set()
+                    yield AcpEvent(
+                        kind=EVENT_COMPLETE,
+                        stop_reason=self._last_stop_reason,
+                        usage=self.last_prompt_stats.to_turn_usage(),
+                    )
+                    return
                 if (
                     observe_idle is not None
                     and not _observe_started
@@ -455,6 +484,9 @@ async def _dispatch_events(
                 if self._tool_dispatched:
                     _tool_idle = max(0.0, (now - last_own_data_ts) - _own_parked)
                     if _tool_idle <= wd.check_after_secs:
+                        steady_run = 0
+                        continue
+                    if now < working_recheck_at:
                         continue
                     # TOCTOU guard: two complementary signals cover
                     # the two delivery paths for a frame that arrives DURING
@@ -479,6 +511,8 @@ async def _dispatch_events(
                     _own_ingress_before = self._own_ingress_seq
                     _q_depth_before = self._queue.qsize()
                     _keepalive_before = self._keepalive_ts
+                    if _tool_idle > min(wd.tool_stall_suspect_secs, wd.tool_stall_hard_cap_secs):
+                        self._oracle._scan_done_at = float("inf")  # may act: no shared reading
                     verdict, evidence = await self._consult_oracle_offloaded(model_wait=False)
                     # TOCTOU recheck — activity on either path prevents the cancel.
                     if (
@@ -507,6 +541,33 @@ async def _dispatch_events(
                         last_own_data_ts = self._keepalive_ts
                         parked_at_own_data = self._keepalive_parked
                         continue
+                    # A steady reading: a WORKING that rests on the tool
+                    # existing, not on movement since the last sample (a
+                    # trusted wait inside its duration, or a /proc shell
+                    # child the oracle tracks whose subtree this consult
+                    # found with no tty or stdin reader: a reader's WORKING
+                    # rests on movement). After two in a row, the second
+                    # on the next wake so a child blocked on input from its
+                    # start reads STUCK_INPUT as before, it is asked again
+                    # once per check_after_secs: each wake is a /proc read.
+                    # An unmatched shell command (an existence scan, no
+                    # movement sample) is steady the same way, as its own run.
+                    # With the runtime fabric off every wake consults.
+                    _steady = verdict == VERDICT_WORKING and (
+                        (self._inflight_tool is not None and self._inflight_tool.is_trusted_wait())
+                        or (
+                            self._oracle._tracked_child is not None
+                            and self._oracle._input_reader_free
+                            and self._oracle._darwin is None
+                        )
+                    )
+                    _kind = verdict if _steady or evidence == EVIDENCE_SHELL_CHILD_UNMATCHED else ""
+                    steady_run = (
+                        steady_run + 1 if _kind and _kind == steady_kind else int(bool(_kind))
+                    )
+                    steady_kind = _kind
+                    if steady_run >= 2 and runtime_fabric_on():
+                        working_recheck_at = time.monotonic() + wd.check_after_secs
                     if verdict == VERDICT_WORKING:
                         # Stamped after the consult returns: the probe
                         # observed the tool at the end of its await, so
@@ -1494,8 +1555,11 @@ async def _dispatch_events(
                 own_session = bool(ssid) and ssid == self._session_id
                 if own_session:
                     # kiro-cli's preview of this session's own call
-                    # (``tool_call_chunk``) is that call's frame.
+                    # (``tool_call_chunk``) is that call's frame, and the
+                    # model writing it is running.
                     self._note_call_frame(upd)
+                    if self._park_state and su_kind == MODEL_WRITING_UPDATE:
+                        note_park_state(self, parkable=False)
                     continue
                 if ssid and tcid:
                     # A child's tool call is this session's side effect for

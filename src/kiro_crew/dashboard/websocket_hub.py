@@ -13,6 +13,7 @@ from aiohttp import WSCloseCode, web
 
 from kiro_crew.dashboard import redaction_audience
 from kiro_crew.dashboard import ws_chunk_scope as chunk_scope
+from kiro_crew.dashboard import ws_quiet_scope as quiet_scope
 from kiro_crew.dashboard import ws_snapshot_hold as snapshot_hold
 from kiro_crew.dashboard.turn_heartbeat import TurnHeartbeat
 from kiro_crew.dashboard.ws_close_log import CLOSE_SIDE_KEY, close_from_server
@@ -36,6 +37,13 @@ SLOT_DIFF_CAPABILITY = "slot_diff.1"
 #: coalesced slot list as a ``slots_diff`` frame, or as a sequenced full frame
 #: when it holds no base; the generic and owner ``slots`` fan-outs skip it.
 SLOT_DIFF_WS_FLAG = "_slot_diff"
+
+#: Capability a ``slot_diff.1`` tab adds when it also applies ``added``: rows that
+#: joined the end of the list, so a new slot is a delta instead of a full list.
+SLOT_DIFF_ADDS_CAPABILITY = "slot_diff.2"
+
+#: Socket attribute recording that declaration (only on a ``SLOT_DIFF_WS_FLAG`` socket).
+SLOT_DIFF_ADDS_WS_FLAG = "_slot_diff_adds"
 
 #: Socket attribute holding the ``(view, seq)`` of the slot list a diff socket was
 #: last sent. Popping it makes the next coalesced list reach the socket in full.
@@ -647,9 +655,13 @@ class WebSocketHub:
             data.get("slot") if isinstance(data, dict) and msg_type != "chat_thinking" else None
         )
         held_text: dict[str, str] = {}
+        # A bound worker's per-turn frame skips tabs that never showed it (ws_quiet_scope).
+        quiet = quiet_scope.quiet_slot(self._owner, msg_type, data)
         for ws in list(self._owner._ws_clients):
             if ws.closed:
                 dead.append(ws)
+                continue
+            if quiet is not None and quiet_scope.holds_back(ws, quiet):
                 continue
             if skip_owners and ws in owners:
                 continue
@@ -937,8 +949,30 @@ class WebSocketHub:
                 self._send_slot_fold(_LazyFrame(msg_type, data), slot)
                 return
         msg = json.dumps({"type": msg_type, "data": data})
+        quiet = quiet_scope.quiet_slot(self._owner, msg_type, data)
+        if quiet is not None:
+            self._send_quiet_owners(msg, quiet)
+            return
         send_owners = self._owner_method("_send_ws_owners", self._send_ws_owners)
         send_owners(msg)
+
+    def _send_quiet_owners(self, msg: str, slot: str) -> None:
+        """Send a bound worker's frame to the owner sockets that have shown *slot*."""
+        dead: list[web.WebSocketResponse] = []
+        spawn = self._owner_method("_spawn_ws_send", self._spawn_ws_send)
+        remove = self._owner_method("_remove_ws", self._remove_ws)
+        for ws in list(self._owner._owner_ws_clients):
+            if ws.closed:
+                dead.append(ws)
+                continue
+            if quiet_scope.holds_back(ws, slot):
+                continue
+            try:
+                spawn(ws, msg)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            remove(ws)
 
     # -- per-tab fold watch ------------------------------------------------- #
 
@@ -1135,6 +1169,7 @@ class WebSocketHub:
         watched = chunk_scope.clean_watch(slots)
         before = ws.get(chunk_scope.CHUNK_WATCH_WS_KEY) or frozenset()
         ws[chunk_scope.CHUNK_WATCH_WS_KEY] = watched
+        quiet_scope.note_watch(ws, watched)
         phases = ws.get(chunk_scope.CHUNK_PHASE_WS_KEY)
         if isinstance(phases, dict):
             for slot in before ^ watched:

@@ -926,3 +926,28 @@ def validate_acp_failover(value: object) -> dict:
     if unusable:
         raise ValueError(f"chain names {unusable}, which cannot be selected here")
     return dict(value)
+
+
+def resolve_model(self, role: str) -> str:
+    """Effective model id for a task ``role`` — INDEPENDENT of the chat model.
+
+    Returns the role's own pin (``role_models[role]``) or :data:`DEFAULT_MODEL`
+    (``"auto"``). It deliberately does NOT inherit ``agent.model``: background
+    workers (lite / heartbeat) run unattended, so riding the interactive chat
+    flagship on every cycle would be a silent cost regression. ``"auto"`` lets
+    the provider pick a served model, entitlement-safe on every tier. Callers
+    that write a kiro agent spec / cc_model store this verbatim.
+    """
+    return normalize_agent_model(self.role_models.get(role, "")) or DEFAULT_MODEL
+
+
+def resolve_effort(self, role: str) -> str:
+    """Effective reasoning effort for a task ``role`` — INDEPENDENT of the chat
+    default.
+
+    Returns ``role_efforts[role]`` or ``""`` (the provider/model default). It
+    does not inherit ``agent.reasoning_effort``, for the same reason
+    :meth:`resolve_model` does not inherit ``agent.model``. Effort only takes
+    effect on reasoning-capable models; on others it is ignored downstream.
+    """
+    return self.role_efforts.get(role, "")

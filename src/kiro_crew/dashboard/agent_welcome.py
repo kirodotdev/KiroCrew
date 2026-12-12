@@ -87,11 +87,12 @@ def _read_preview(binding: tuple[str, str, str], read: Callable[..., str]) -> st
     name the agent snapshot does not resolve yet is read as itself, which is how
     the turn's rescan finds a spec that is on disk.
     """
-    from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_bindings
+    from kiro_crew.config import live
+    from kiro_crew.config.loader import resolve_agent_bindings
 
     agent, agent_kind, project = binding
     chosen = resolve_agent_bindings(
-        KiroCrewConfig.load(),
+        live.adopted(),
         agent or None,
         project or None,
         validate_memory_files=False,

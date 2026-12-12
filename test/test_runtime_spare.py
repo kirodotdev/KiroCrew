@@ -1,0 +1,115 @@
+"""Warm spare shared KAS processes wait for the next chats, then die when idle.
+
+The last chat leaving a shared KAS process keeps it (signed in, started) as a
+spare, up to one per process a burst spreads over (``spread_processes``): the next
+chats with the same key join them at once instead of waiting for a start. With nobody on it for ``SPARE_IDLE_SECS`` it is killed, so cold idle
+reaches no agent process, and a gateway shutdown kills it and keeps no new one.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+
+import pytest
+
+import kiro_crew.runtime_ownership as ro
+from kiro_crew import runtime_spare
+from kiro_crew.acp_backends import ACP_BACKEND_KAS
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.wait import finished
+
+
+class _Runtime:
+    acp_backend = ACP_BACKEND_KAS
+
+    def __init__(self, offset: int) -> None:
+        self.pid = UNALLOCATABLE_PID + offset
+        self.killed = asyncio.Event()
+
+    def is_alive(self) -> bool:
+        return not self.killed.is_set()
+
+    async def kill(self, *, expected: bool, reason: str) -> None:
+        self.killed.set()
+
+
+@pytest.fixture(autouse=True)
+def _table():
+    ro._reset_for_tests()
+    yield
+    ro._reset_for_tests()
+
+
+def _spawner():
+    counter = itertools.count(1)
+
+    async def spawn():
+        return _Runtime(next(counter))
+
+    return spawn
+
+
+async def _place(key: str, session_key: str, spawn, cap: int = 16) -> ro.Acquisition:
+    return await ro.RUNTIME_OWNERSHIP.acquire(key, session_key, spawn, cap=cap)
+
+
+@pytest.mark.asyncio
+async def test_the_last_chat_out_leaves_a_spare_the_next_chat_joins():
+    spawn = _spawner()
+    first = await _place("k", "dashboard:chat-1-1", spawn)
+    assert await ro.RUNTIME_OWNERSHIP.release(first.lease, keep_spare=True) is None
+    assert first.runtime.is_alive()
+    second = await _place("k", "dashboard:chat-2-1", spawn)
+    assert second.runtime is first.runtime and second.joined
+    assert runtime_spare._spares(ro.RUNTIME_OWNERSHIP) == []
+
+
+@pytest.mark.asyncio
+async def test_an_idle_spare_is_killed(monkeypatch):
+    monkeypatch.setattr(runtime_spare, "SPARE_IDLE_SECS", 0.0)
+    acq = await _place("k", "dashboard:chat-1-1", _spawner())
+    await ro.RUNTIME_OWNERSHIP.release(acq.lease, keep_spare=True)
+    await finished(acq.runtime.killed.wait(), "acq.runtime.killed.wait()")
+    assert ro.RUNTIME_OWNERSHIP._entries == []
+
+
+@pytest.mark.asyncio
+async def test_spares_up_to_the_burst_width_are_kept_and_a_plain_release_keeps_none(
+    monkeypatch,
+):
+    monkeypatch.setattr(ro, "spread_processes", lambda: 2)
+    spawn = _spawner()
+    a = await _place("k1", "dashboard:chat-1-1", spawn)
+    b = await _place("k2", "dashboard:chat-2-1", spawn)
+    c = await _place("k3", "dashboard:chat-3-1", spawn)
+    d = await _place("k4", "dashboard:chat-4-1", spawn)
+    assert await ro.RUNTIME_OWNERSHIP.release(a.lease, keep_spare=True) is None
+    assert await ro.RUNTIME_OWNERSHIP.release(b.lease, keep_spare=True) is None
+    assert await ro.RUNTIME_OWNERSHIP.release(c.lease, keep_spare=True) is c.runtime
+    assert await ro.RUNTIME_OWNERSHIP.release(d.lease) is d.runtime
+    assert len(runtime_spare._spares(ro.RUNTIME_OWNERSHIP)) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_burst_after_a_burst_joins_the_spares_it_left(monkeypatch):
+    monkeypatch.setattr(ro, "spread_processes", lambda: 3)
+    spawn = _spawner()
+    first = [await _place("k", f"dashboard:chat-{i}-1", spawn, cap=1) for i in range(3)]
+    assert len({a.runtime for a in first}) == 3
+    for acq in first:
+        assert await ro.RUNTIME_OWNERSHIP.release(acq.lease, keep_spare=True) is None
+    again = [await _place("k", f"dashboard:chat-{i}-2", spawn, cap=1) for i in range(3, 6)]
+    assert {a.runtime for a in again} == {a.runtime for a in first}
+    assert all(a.joined for a in again)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_kills_the_spare_and_keeps_no_new_one():
+    spawn = _spawner()
+    a = await _place("k1", "dashboard:chat-1-1", spawn)
+    b = await _place("k2", "dashboard:chat-2-1", spawn)
+    await ro.RUNTIME_OWNERSHIP.release(a.lease, keep_spare=True)
+    await runtime_spare.kill_spares(ro.RUNTIME_OWNERSHIP)
+    assert a.runtime.killed.is_set()
+    assert await ro.RUNTIME_OWNERSHIP.release(b.lease, keep_spare=True) is b.runtime

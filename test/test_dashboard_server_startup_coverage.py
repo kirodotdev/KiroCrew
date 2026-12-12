@@ -214,7 +214,7 @@ def _fake_reserved_socket(port: int = 18321, host: str = "127.0.0.1") -> MagicMo
 class _FakeSockSite:
     """Inert web.SockSite double: accepts the runner+socket, serves nothing."""
 
-    def __init__(self, runner: Any, sock: Any) -> None:  # noqa: ARG002
+    def __init__(self, runner: Any, sock: Any, **_kw: Any) -> None:  # noqa: ARG002
         self._runner = runner
 
     async def start(self) -> None:

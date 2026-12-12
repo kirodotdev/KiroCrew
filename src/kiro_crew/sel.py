@@ -1110,7 +1110,9 @@ def _infer_source(session_key: str) -> str:
         return "taskrunner"
     if session_key == "_bg":
         return "background"
-    if session_key == "_consolidate":
+    from kiro_crew.consolidation_gate import CONSOLIDATE_KEYS
+
+    if session_key in CONSOLIDATE_KEYS:
         return "background"
     if session_key == "_hb":
         return "heartbeat"

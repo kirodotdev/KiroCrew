@@ -64,7 +64,7 @@ def clock(tmp_path, monkeypatch) -> _Clock:
     fake = c.module()
     # Through the facade: ``time`` is bound by several token_auth owners.
     monkeypatch.setattr("kiro_crew.dashboard.token_auth.time", fake)
-    monkeypatch.setattr("kiro_crew.apps.manager_records.time", fake)
+    monkeypatch.setattr("kiro_crew.apps.manager.time", fake)
     return c
 
 

@@ -282,6 +282,7 @@ from kiro_crew.dashboard.state_parts.slot_directory import (  # noqa: E402,F401 
     _normalize_slot_key,
     _slot_index_from_key,
     creator_slot_cap_refusal,
+    live_slot_cap,
     max_slots_per_creator,
     native_subagent_output_tail,
     request_slot_origin,
@@ -350,9 +351,11 @@ from kiro_crew.dashboard.state_parts.slots_frame import (  # noqa: E402,F401 -- 
     _slots_serialization_note,
     _slots_ws_frame,
 )
+from kiro_crew.dashboard.state_parts.slots_patch import (  # noqa: E402,F401 -- re-exported; see state_parts
+    _SLOT_PATCH_FIELDS,
+)
 from kiro_crew.dashboard.state_parts.slots_push import (  # noqa: E402,F401 -- re-exported; see state_parts
     _DEFERRED_SLOTS_FLUSH_DELAY_S,
-    _SLOT_PATCH_FIELDS,
     _new_card_store,
     _slots_broadcast_clock,
 )
@@ -528,6 +531,7 @@ _OWNERS = (
     "kiro_crew.dashboard.state_parts.sidebar_stores",
     "kiro_crew.dashboard.state_parts.slots_diff",
     "kiro_crew.dashboard.state_parts.slots_frame",
+    "kiro_crew.dashboard.state_parts.slots_patch",
     "kiro_crew.dashboard.state_parts.slots_push",
     "kiro_crew.dashboard.state_parts.refresh_coalesce",
     "kiro_crew.dashboard.state_parts.slot_list_hold",

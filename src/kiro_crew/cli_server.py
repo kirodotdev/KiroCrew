@@ -524,6 +524,7 @@ async def _run_task(args: argparse.Namespace) -> None:
         sessions=sessions,
         lesson_store=lessons,
         history_idle_secs=cfg.memory.history_idle_hours * 3600,
+        consolidate_dispatched_workers=cfg.memory.consolidate_dispatched_workers,
         vector_store=vector_memory,
         migrated=cfg.memory.migrated,
         skills_loader=skills,

@@ -96,6 +96,8 @@ def workflow_author(name: str, args: dict[str, Any]) -> str:
 
 
 def workflow_run(name: str, args: dict[str, Any]) -> str:
+    from kiro_crew.worker_mcp_selection import step_receipt_line
+
     args = validate_tool_args(args, WORKFLOW_RUN_SCHEMA)
     source = args.get("source") or ""
     workflow_ref = (args.get("workflow") or "").strip()
@@ -164,7 +166,8 @@ def workflow_run(name: str, args: dict[str, Any]) -> str:
             f"Started workflow run `{d.get('run_id')}`. It is authoring the workflow "
             "from your request now (watch the Authoring phase in the Workflows tab / "
             "chat activity), then runs in the background. Its result will be injected "
-            f"here on completion — or check progress with workflow_status('{d.get('run_id')}').",
+            f"here on completion — or check progress with workflow_status('{d.get('run_id')}')."
+            + step_receipt_line(d, "ctx.agent(mcp_servers=[...])"),
         )
     wf_body["source"] = source
     d = mcp_core._post("/api/workflows/run", wf_body, session_key=session_key)
@@ -175,7 +178,8 @@ def workflow_run(name: str, args: dict[str, Any]) -> str:
         f"Started workflow run `{d.get('run_id')}` (name: {d.get('name') or '—'}). "
         "It runs in the background — monitor with workflow_status, and its result "
         "will be injected here on completion. You can keep working; check back with "
-        f"workflow_status('{d.get('run_id')}').",
+        f"workflow_status('{d.get('run_id')}')."
+        + step_receipt_line(d, "ctx.agent(mcp_servers=[...])"),
     )
 
 

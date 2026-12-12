@@ -50,7 +50,9 @@ from kiro_crew.messaging.dispatch import (
     driver_turn_landed,
     rearm_reinjection,
     rollback_skill_bodies,
+    session_conversation_generation,
     session_stop_generation,
+    turn_still_due,
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE, TurnDriver
 from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
@@ -861,6 +863,7 @@ async def handle_message_transport(
         )
         _acquired = True
         _stop_gen_at_entry = _claim_token.stop_gen
+        _conv_gen_at_entry = session_conversation_generation(sessions, session_key)
         hook_turn = (
             ScriptHookTurn.stoppable(sessions, session_key, text)
             if runs_script_hooks(channel, user_id)
@@ -1125,6 +1128,7 @@ async def handle_message_transport(
                 # between the two modes.
                 blocks_reads=is_thread_temporary(session_key),
                 runtime_source="slack",
+                person_turn=start_priority is StartPriority.FOREGROUND,
                 context_provider=client,
                 thread_parent_text=(
                     parent_prompt_text(_thread_parent) if _thread_parent is not None else None
@@ -1224,6 +1228,7 @@ async def handle_message_transport(
             closing_gate=turn_ceiling.gate(session_key, lambda: sessions.begin_turn(session_key)),
             undelivered_watch_key=session_key,
             event_tap=_live.observe if _live is not None else None,
+            still_due=turn_still_due(sessions, session_key, _stop_gen_at_entry, _conv_gen_at_entry),
             script_hooks=hook_turn,
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,

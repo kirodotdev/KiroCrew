@@ -299,6 +299,8 @@ class AcpClient:
         # read cannot happen there. None = not snapshotted (or unreadable), which makes
         # the guard a no-op. Cleared on reset so the next spawn re-reads both.
         self._mcp_ref_spec: dict[str, Any] | None = None
+        #: ``(selection, bare)`` the last composed array was narrowed by, for the ref guard.
+        self._mcp_ref_scope: tuple[tuple[str, ...] | None, bool] = (None, False)
         self._mcp_json_names: tuple[str, ...] = ()
         # What the pre-spawn freshness gate verified for THIS child, captured in
         # _spawn and re-verified in _initialize_session once the child has read its

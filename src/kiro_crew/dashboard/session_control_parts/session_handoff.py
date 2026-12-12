@@ -88,7 +88,7 @@ async def _move_tree_edge(state: "DashboardState", slot: "_ChatSlot", parent: st
     if not crew_log_emit.enabled() or not target_sid:
         return False
     async with _tree_mutation_lock():
-        known, previous_parent, nodes = _slot_tree_parent(slot.key)
+        known, previous_parent, nodes = _slot_tree_parent(slot.key, parent)
         if not known or previous_parent == parent:
             return False
         if _reaches_through_pending(slot.key, parent, nodes):

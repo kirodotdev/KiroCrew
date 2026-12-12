@@ -917,6 +917,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_turn/permission_prompt.py",
         "dashboard/chat_turn/prompt_assembly.py",
         "dashboard/chat_turn/prompt_file_notice.py",
+        "dashboard/chat_turn/prompt_mentions.py",
         "dashboard/chat_turn/queue_drain.py",
         "dashboard/chat_turn/recipient.py",
         "dashboard/chat_turn/session_events.py",
@@ -1148,6 +1149,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # RESULTS and agent-authored names before they are persisted or returned,
         # but the egress boundary itself is the transport the result crosses, not
         # these modules.
+        "mcp_dashboard_dispatch_batch.py",
         "mcp_dashboard_folder_runs.py",
         "mcp_dashboard_references.py",
         "mcp_dashboard_session_runs.py",

@@ -38,6 +38,7 @@ from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeDead, AcpRun
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_KAS_MCP_STATUS, JsonRpcMessage
 from kiro_crew.agent_sdk.mcp_problems import TurnMcpStatesReader, session_mcp_states
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+from kiro_crew.mcp_gateway import http_session
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import (
     DEFAULT_PROGRESS_WINDOW_SECS,
@@ -266,6 +267,32 @@ class TestTheStart:
             await finished(task, "foreground start")
         finally:
             task.cancel()
+
+    @pytest.mark.asyncio
+    async def test_a_person_waiting_holds_for_crews_http_served_server(self, runtime):
+        """A person's first turn was told kirocrew-core was still starting, so
+        6 of 10 new chats called ``mcp_server_wait`` before ``spawn_run`` (main: 0
+        of 10) and one gave up. The start holds for Crew's own server, as on main,
+        so its tools are callable from the first turn."""
+        handle = _handle(_status(bridge="connected"))
+        params = {
+            **_PARAMS,
+            "mcpServers": [
+                {"type": "http", "name": _CORE, "url": f"http://127.0.0.1:40123/mcp/{_CORE}"},
+                {"name": "bridge"},
+            ],
+        }
+        task = asyncio.ensure_future(
+            runtime._wait_managed_mcp(handle, params, _AGENT, FALLBACK_TIMEOUT_SECS, 0, FOREGROUND)
+        )
+        try:
+            await async_wait_until(lambda: _parked(handle))
+            assert not task.done()
+            _deliver(handle, _status(**{_CORE: "connected", "bridge": "connected"}))
+            await finished(task, "foreground start")
+        finally:
+            task.cancel()
+        assert _CORE not in handle._mcp_report.left_to_turn
 
     @pytest.mark.asyncio
     async def test_a_person_waiting_still_waits_briefly_for_a_session_sent_server(self, runtime):
@@ -915,6 +942,90 @@ class TestASharedServer:
             hold.cancel()
 
 
+#: The token of a grant this gateway holds, and one no grant names.
+_FRONT_TOKEN = "front-token-of-a-live-grant"
+_FORGED_TOKEN = "front-token-no-grant-names"
+_FRONT_PORT = 45678
+
+
+@pytest.fixture
+def _live_grant(monkeypatch):
+    """One live grant in the gateway's table, as ``serve_over_http`` records it."""
+    granted = http_session._Granted("/sock", {"type": "http_grant", "token": _FRONT_TOKEN}, 1, 2)
+    monkeypatch.setitem(http_session._GRANTED, "stub-session-token", granted)
+
+
+def _over_http(stub: dict, token: str = _FRONT_TOKEN) -> dict:
+    return http_session.http_element(stub, _FRONT_PORT, token)
+
+
+def _params_with(*elements: dict) -> dict:
+    return {**_PARAMS, "mcpServers": [{"name": _CORE}, {"name": "bridge"}, *elements]}
+
+
+@pytest.mark.usefixtures("_live_grant")
+class TestASharedServerOverHttp:
+    """With sharing on, the gateway serves a shared stub as an ``http`` element instead.
+
+    A start must treat that element exactly as it treats the stub it replaced: the
+    same brief wait, the same servers left to the first turn, for every start.
+    """
+
+    @pytest.mark.parametrize("priority", [FOREGROUND, BACKGROUND])
+    def test_the_start_answers_as_it_does_for_the_stub(self, priority):
+        stub_params = _params_with(_SHARED_STUB)
+        http_params = _params_with(_over_http(_SHARED_STUB))
+
+        assert first_prompt_brief_wait(
+            http_params, _AGENT, (_CORE,), priority
+        ) == first_prompt_brief_wait(stub_params, _AGENT, (_CORE,), priority)
+        assert left_to_first_turn(http_params, _AGENT, (_CORE,), priority) == left_to_first_turn(
+            stub_params, _AGENT, (_CORE,), priority
+        )
+
+    def test_a_person_waiting_does_not_wait_for_it(self):
+        params = _params_with(_over_http(_SHARED_STUB))
+
+        assert first_prompt_brief_wait(params, _AGENT, (_CORE,), FOREGROUND) == ("bridge",)
+        assert left_to_first_turn(params, _AGENT, (_CORE,), FOREGROUND)[0] == (*_USERS, "shared")
+
+    def test_a_start_nobody_waits_on_still_waits_for_it(self):
+        params = _params_with(_over_http(_SHARED_STUB))
+
+        assert "shared" in first_prompt_brief_wait(params, _AGENT, (_CORE,), BACKGROUND)
+        assert left_to_first_turn(params, _AGENT, (_CORE,), BACKGROUND) == ((), 0)
+
+    def test_kiro_crews_own_server_over_http_stays_required(self):
+        core = _over_http({**_SHARED_STUB, "name": _CORE})
+        params = {**_PARAMS, "mcpServers": [core, {"name": "bridge"}]}
+
+        assert required_managed_servers(params, _AGENT) == (_CORE,)
+        assert _CORE not in left_to_first_turn(params, _AGENT, (_CORE,), FOREGROUND)[0]
+
+    def test_a_per_chat_stub_beside_it_is_unchanged(self):
+        unshared = {**_SHARED_STUB, "name": "per-chat"}
+        params = _params_with(_over_http(_SHARED_STUB), unshared)
+
+        assert first_prompt_brief_wait(params, _AGENT, (_CORE,), FOREGROUND) == ("bridge",)
+        assert left_to_first_turn(params, _AGENT, (_CORE,), FOREGROUND)[0] == (
+            *_USERS,
+            "shared",
+            "per-chat",
+        )
+
+    def test_an_http_element_no_grant_names_is_not_one(self):
+        """The same shape with a token the gateway never minted is a server Kiro Crew sent."""
+        params = _params_with(_over_http(_SHARED_STUB, _FORGED_TOKEN))
+
+        assert first_prompt_brief_wait(params, _AGENT, (_CORE,), FOREGROUND) == ("bridge", "shared")
+
+    def test_after_the_grant_ends_it_is_not_one(self, monkeypatch):
+        element = _over_http(_SHARED_STUB)
+        monkeypatch.delitem(http_session._GRANTED, "stub-session-token")
+
+        assert not http_session.stands_for_stub(element)
+
+
 # ── An app agent's own app server ──
 #: A built-in app whose agent is the app: its server is in the agent's own block,
 #: beside a user's server and another app's, where a person-waited start would
@@ -1246,3 +1357,19 @@ class TestAnAppAgentsOwnServer:
         left = handle.mcp_session_report().left_to_turn
         assert _APP_SERVER not in left
         assert "users-fast" in left
+
+
+def test_a_conductors_start_requires_its_work_and_dashboard_servers() -> None:
+    """In a 1000-worker run a fresh conductor's first turn ran before
+    ``kirocrew-work`` connected and dispatched 0 of its first 100 items. Every
+    Crew server a conductor's spec mounts is required at its start, HTTP-served
+    or not (``http_control_plane_deferred`` is gone), so its first turn has them."""
+    from kiro_crew.acp.mcp_session_report import required_managed_servers
+
+    servers = [
+        {"type": "http", "name": n, "url": f"http://127.0.0.1:40123/mcp/{n}"}
+        for n in ("kirocrew-core", "kirocrew-work", "kirocrew-dashboard")
+    ]
+    params = {"sessionId": "s", "mcpServers": servers}
+    required = required_managed_servers(params, "kirocrew-conductor")
+    assert {"kirocrew-core", "kirocrew-work", "kirocrew-dashboard"} <= set(required)

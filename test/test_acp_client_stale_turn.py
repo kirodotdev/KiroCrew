@@ -376,7 +376,7 @@ class TestAcpClientStaleTurnOracleGate:
         client._liveness_oracle = MagicMock()
 
         with patch(
-            "kiro_crew.acp.client.subprocess_executor",
+            "kiro_crew.acp.client.liveness_executor",
             side_effect=RuntimeError("cannot schedule new futures after shutdown"),
         ):
             assert await client._consult_liveness_model_wait() == (
@@ -566,7 +566,7 @@ class TestAcpClientStaleTurnOracleGate:
             return await _real_wait_for(awaitable, timeout=0.01)
 
         with (
-            patch("kiro_crew.acp.client.subprocess_executor", return_value=pool),
+            patch("kiro_crew.acp.client.liveness_executor", return_value=pool),
             patch("kiro_crew.acp.client.asyncio.wait_for", _fast_timeout),
         ):
             await client._consult_liveness_model_wait()
@@ -608,7 +608,7 @@ class TestAcpClientStaleTurnOracleGate:
             return await _real_wait_for(awaitable, timeout=0.01)
 
         with (
-            patch("kiro_crew.acp.client.subprocess_executor", return_value=pool),
+            patch("kiro_crew.acp.client.liveness_executor", return_value=pool),
             patch("kiro_crew.acp.client.asyncio.wait_for", _fast_timeout),
         ):
             assert await client._consult_liveness_model_wait() == (
@@ -689,7 +689,7 @@ class TestAcpClientStaleTurnOracleGate:
 
         _real_wait_for = asyncio.wait_for
         with (
-            patch("kiro_crew.acp.client.subprocess_executor", return_value=pool),
+            patch("kiro_crew.acp.client.liveness_executor", return_value=pool),
             patch("kiro_crew.acp.client.asyncio.wait_for", _always_times_out),
         ):
             assert await client._consult_liveness_model_wait() == (
@@ -726,7 +726,7 @@ class TestAcpClientStaleTurnOracleGate:
         pool = MagicMock()
         pool.submit.return_value = thread_future
 
-        with patch("kiro_crew.acp.client.subprocess_executor", return_value=pool):
+        with patch("kiro_crew.acp.client.liveness_executor", return_value=pool):
             task = asyncio.ensure_future(client._consult_liveness_model_wait())
             while client._consult_future is None:
                 await asyncio.sleep(0)

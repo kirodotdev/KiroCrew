@@ -17,11 +17,13 @@ Instance fields read: ``_native_child_rows``, ``_native_child_turn``, ``_session
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew.acp import kas_wire
 from kiro_crew.acp._dispatch import liveness_key, parse_text_chunk, redact_text
 from kiro_crew.acp.codex_subagent_wire import UPDATE_SUBAGENT_SPAWNED, UPDATE_SUBAGENT_STATE
+from kiro_crew.acp.turn_park import note_park_state
 from kiro_crew.acp.types import (
     EVENT_SUBAGENT_ACTIVITY,
     EVENT_SUBAGENT_LIST,
@@ -163,7 +165,10 @@ def _handle_kas_subagent(self: AcpSessionHandle, update: dict) -> list[AcpEvent]
         note_start_frame(self, update)
         subtask_id = str(agent_subtask_id)
         status = _bounded_label(update.get("status") or "in_progress")
-        title = _bounded_label(update.get("title") or "")
+        # A dispatch's ``tool_call_update`` frames carry no title (0.66.117): keep the
+        # one its ``tool_call`` gave, else this row loses the name every card reads.
+        prior = self._kas_subagent_roster.get(subtask_id) or {}
+        title = _bounded_label(update.get("title") or prior.get("sessionName") or "")
         name = title.replace("Sub-agent: ", "") if title.startswith("Sub-agent: ") else title
         # Native-subtask residency seam (RFC §14.8): counted on the
         # parent, never charged — see native_child_sessions. Same
@@ -178,6 +183,7 @@ def _handle_kas_subagent(self: AcpSessionHandle, update: dict) -> list[AcpEvent]
                 "agentName": name,
                 "initialQuery": title,
                 "status": {"type": status, "message": ""},
+                **{k: prior[k] for k in ("dispatch_call", "target", "prompt") if k in prior},
                 **_dispatch_details(update, status),
             }
         return _kas_roster_event(self)
@@ -236,6 +242,8 @@ def _kept_to_show(text: str, shown: int) -> str:
     return text[: shown + NATIVE_CHILD_SHOWN_LOOKAHEAD]
 
 
+logger = logging.getLogger("kiro_crew.acp.session_handle")
+
 #: The longest asking sub-agent's name a permission card shows.
 REQUESTER_NAME_CAP = 80
 
@@ -255,6 +263,69 @@ def kas_requesting_subagent(params: object) -> str:
     child = requester.get("subagent") if isinstance(requester, dict) else None
     name = child.get("agentName") if isinstance(child, dict) else None
     return _kept_to_show(name, REQUESTER_NAME_CAP) if isinstance(name, str) else ""
+
+
+def kas_asking_subagent(handle: AcpSessionHandle, params: object, tool_call_id: str) -> str:
+    """The sub-agent that raised a KAS permission request on *handle*, or ``""``.
+
+    The engine's own ``requester`` when it sends one (:func:`kas_requesting_subagent`).
+    An engine that does not (0.66.117 sends none) still names the call: every child
+    ``tool_call`` frame carrying its ``agentSubtaskId`` arrives before the request
+    for that call, so the call id leads to the sub-agent and the roster to its name.
+    Display only, like :func:`kas_requesting_subagent`.
+    """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    named = kas_requesting_subagent(params)
+    # With the runtime fabric off, main's label: the engine's own requester or none.
+    if named or not runtime_fabric_on():
+        return named
+    from kiro_crew.acp._dispatch import scoped_tool_cache_key
+
+    roster = getattr(handle, "_kas_subagent_roster", None) or {}
+    # The sub-agent's id where the request itself carries one without a name.
+    subtask = _requested_subtask(params)
+    if not subtask and tool_call_id:
+        calls = getattr(handle, "_native_child_call_subtask", None) or {}
+        subtask = str(calls.get(scoped_tool_cache_key(handle._session_id, tool_call_id)) or "")
+    row = roster.get(subtask) if subtask else None
+    # The dispatch's title names it; a dispatch with no title still named its agent.
+    name = (row.get("agentName") or row.get("target")) if isinstance(row, dict) else None
+    if isinstance(name, str) and name:
+        return _kept_to_show(name, REQUESTER_NAME_CAP)
+    if roster:
+        # Sub-agents are running and this request named none of them: say what the
+        # request carried (field names only), so the engine's shape can be read.
+        kiro = kas_wire.kiro_meta(params) if isinstance(params, dict) else None
+        logger.info(
+            "KAS permission request with %d sub-agent(s) running names no sub-agent: "
+            "meta=%s call_known=%s",
+            len(roster),
+            sorted(kiro) if isinstance(kiro, dict) else [],
+            bool(subtask),
+        )
+    return ""
+
+
+def _requested_subtask(params: object) -> str:
+    """The ``agentSubtaskId`` a KAS request names without a name, or ``""``.
+
+    ``_meta.kiro.requester.subagent.agentSubtaskId``, else the request's own
+    ``toolCall._meta.kiro.agentSubtaskId`` (the shape the child's ``tool_call``
+    frame carries).
+    """
+    if not isinstance(params, dict):
+        return ""
+    kiro = kas_wire.kiro_meta(params)
+    requester = kiro.get("requester") if isinstance(kiro, dict) else None
+    child = requester.get("subagent") if isinstance(requester, dict) else None
+    sid = child.get(kas_wire.FIELD_AGENT_SUBTASK_ID) if isinstance(child, dict) else None
+    if isinstance(sid, str) and sid:
+        return sid
+    call = params.get("toolCall")
+    call_kiro = kas_wire.kiro_meta(call) if isinstance(call, dict) else None
+    sid = call_kiro.get(kas_wire.FIELD_AGENT_SUBTASK_ID) if isinstance(call_kiro, dict) else None
+    return sid if isinstance(sid, str) and sid else ""
 
 
 def _handle_kas_subagent_chunk(self: AcpSessionHandle, update: dict) -> list[AcpEvent] | None:
@@ -625,8 +696,11 @@ def _note_native_child(self: NativeChildIds, child_sid: object) -> bool:
         return True
     if len(self._native_child_sids) >= NATIVE_CHILD_ROSTER_CAP:
         self._native_child_overflow += 1
+        note_park_state(self, parkable=False)
         return False
     self._native_child_sids.add(child_sid)
+    # A native sub-agent runs in this turn: it never parks.
+    note_park_state(self, parkable=False)
     return True
 
 

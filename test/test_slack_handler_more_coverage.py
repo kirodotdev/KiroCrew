@@ -1002,6 +1002,36 @@ class TestCompactionReinjection:
         # Landed: consumed exactly once, and NOT put back.
         assert ledger["marks"] == 0 and ledger["armed"] is False
 
+    @pytest.mark.parametrize(
+        "priority, replay, person",
+        [
+            ("FOREGROUND", False, True),  # a person's message (events: not a trusted bot)
+            ("BACKGROUND", False, False),  # a trusted bot's post, an option tap
+            ("FOREGROUND", True, False),  # a recovery replay keeps the waiting line
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_only_a_persons_first_attempt_is_a_person_turn(self, priority, replay, person):
+        from kiro_crew.start_priority import StartPriority
+
+        builder = _RecordingBuilder()
+        sessions = FakeSessions(FakeProvider([AcpEvent(kind=EVENT_TEXT_CHUNK, text="ok")]))
+        await handle_message(
+            MockSlackClient(),
+            sessions,
+            "C1",
+            "go",
+            None,
+            "m1",
+            "U1",
+            context_builder=builder,
+            start_priority=StartPriority[priority],
+            _compaction_replay=(
+                h._CompactionReplay(attempt=1, stop_gen_at_entry=0) if replay else None
+            ),
+        )
+        assert builder.build_calls[-1]["person_turn"] is person
+
     @pytest.mark.asyncio
     async def test_a_session_stand_in_without_the_flag_gets_the_false_default(self):
         builder = _RecordingBuilder()

@@ -137,6 +137,8 @@ async def _timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = 
 
 async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     """Run one admitted post-sleep callback through durable bookkeeping."""
+    # A person's press (``fire_now``), read before the memory hold consumes its mark.
+    manual = loop.id in self._manual_ticks
     # Ahead of everything else: a held tick re-arms itself and must leave the push
     # marks and the owed boot replay below for the tick that does run.
     if await holds_for_critical_memory(self, loop):
@@ -311,8 +313,12 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     # this a loop burns its whole cycle cap producing nothing. No deferral tier: a
     # failed turn already spent its own time, and the threshold lets a couple of
     # transient errors through. One landed turn clears the streak; stand-down
-    # deactivates and emits ``expired`` like the other bounds.
-    if loop.consecutive_failed_cycles >= _CONSECUTIVE_FAILURE_STANDDOWN_AFTER:
+    # deactivates and emits ``expired`` like the other bounds, except a work-ledger
+    # patrol whose board has open items, which backs off instead (``_ledger_backoff``).
+    past = loop.consecutive_failed_cycles - _CONSECUTIVE_FAILURE_STANDDOWN_AFTER
+    if (kept := await _ledger_backoff(self, loop, past, manual)) is True:
+        return
+    if kept is None and past >= 0:
         logger.warning(
             "AutoNudge: loop %s stood down — %d consecutive cycles failed with "
             "nothing landing between them, so cycle %d would spend a turn to fail "
@@ -846,6 +852,46 @@ _LEDGER_EXTEND_MIN_RUNTIME_SECS = 3600
 _LEDGER_ACTIVITY_SKEW_SECS = 3600
 
 
+#: The longest a failing work-ledger patrol with open items waits between two tries.
+_LEDGER_BACKOFF_MAX_SECS = 3600
+
+
+async def _ledger_backoff(
+    svc: AutoNudgeService, loop: NudgeLoop, past: int, manual: bool = False
+) -> bool | None:
+    """Keep a work-ledger patrol whose board has open items, *past* failed cycles over its bound.
+
+    ``None``: under the bound, or not such a patrol, so it stands down as before.
+    ``True``: this wake is deferred by the loop's interval doubled per failure past the
+    bound, at most :data:`_LEDGER_BACKOFF_MAX_SECS`, and the first deferral of a streak
+    tells the person (event ``backing_off``). ``False``: this count already paid its
+    deferral, so the cycle fires. A landed cycle clears the streak and the record.
+
+    *manual*: a person pressed Fire now. That tick fires (``False``) and pays this
+    count's deferral, so the person's press is never the one that waits.
+    """
+    if past < 0 or svc._ledger_backoff_paid.get(loop.id) == past:
+        return None if past < 0 else False
+    watched = loop.active and svc._observes_work_ledger(loop)
+    if not (watched and await asyncio.to_thread(_ledger_has_open_items, loop.slot_key)):
+        return None
+    svc._ledger_backoff_paid[loop.id] = past
+    if past == 0:
+        svc._emit("backing_off", loop)
+    if manual:
+        return False
+    # The exponent stops at 12: 4096 intervals is already far past the one-hour cap.
+    delay = min(loop.idle_secs * 2 ** min(past, 12), _LEDGER_BACKOFF_MAX_SECS)
+    # The deadline moves with the deferral, persisted and announced: a dashboard left
+    # on the passed one reads the loop as due and disables the person's Fire now.
+    loop.next_due_ts = time.time() + delay
+    svc._persist_soon()
+    svc._arm_timer(loop, delay=delay)
+    if svc._loops.get(loop.id) is loop:
+        svc._emit("updated", loop)
+    return True
+
+
 def _ledger_has_open_items(conductor_key: str) -> bool:
     """Whether *conductor_key*'s ledger still has open work. Blocking: call off-loop.
 
@@ -1257,12 +1303,15 @@ async def fire_now(
     clamped to the loop's deadline (:func:`_pushed_arm_delay`), so a push only moves
     a fire earlier. Callers with a person behind them keep the default zero.
 
-    Five refusals:
+    Six refusals:
 
     * **Not registered** -> 404. The stop sentinel lands here too: it removes
       the loop.
     * **Not active** -> 409. Covers every non-removing terminal bound (cycle cap,
       runtime budget, failure stand-downs): a press must not buy a turn past one.
+    * **A worker's push while the patrol backs off** -> 409. A work-ledger patrol whose
+      cycles keep failing waits out its back-off (``_ledger_backoff``); its own tick
+      reads every report that arrived meanwhile. A person's press is not refused.
     * **Terminal settlement in flight** -> 409. Arming during its write would
       report success for a timer the settlement immediately retires.
     * **Mid-fire** -> 409. :meth:`_arm_timer` cancels the timer task, which may be
@@ -1309,8 +1358,16 @@ async def fire_now(
             # out the conductor's whole patrol cadence.
             self._pulled_forward.add(loop_id)
         return None, "loop is already firing", 409
+    # A worker's push (the crew-log wake) waits out a failing patrol's back-off: its
+    # own tick reads every report that arrived meanwhile (``_ledger_backoff``).
+    if defer_if_firing and loop_id in self._ledger_backoff_paid:
+        return None, "loop is backing off after failed cycles", 409
     if not self._accepting_mutations:
         return None, SERVICE_SHUTTING_DOWN_MESSAGE, 503
+    # A person's press is armed to run at once and its tick reads every report: a
+    # worker's push must not replace it, which would drop the press and its exemptions.
+    if defer_if_firing and loop_id in self._manual_ticks:
+        return loop, "", 200
     armed_in = _pushed_arm_delay(loop, delay, time.time())
     self._arm_timer(loop, delay=armed_in)
     if defer_if_firing:

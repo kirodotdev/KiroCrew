@@ -50,9 +50,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # description and 39 of schema: 4,965 -> 4,983, the row's exact size); then +19
     # for the bound ``spawn_sub_agents`` cuts each ``prompt`` to, served as its
     # ``maxLength`` and named in its description (4,983 -> 5,002, the row's exact size);
-    # then +61 for ``until_pid`` on ``wait``, so a wait on a background build ends when
-    # the build exits (5,002 -> 5,063, the row's exact size).
-    "kirocrew": 5_063,
+    # then +153 for the runtime fabric line's ``mcp_servers`` on spawn_run and
+    # spawn_sub_agents and its default and bound (5,002 off, 5,155 with the fabric on,
+    # both measured): 5,002 + 153, the row's exact size; then +61 for main's
+    # ``until_pid`` on ``wait`` (5,216 measured on the merged tree, the row's exact size).
+    "kirocrew": 5_216,
     "kirocrew-worker": 1_200,
     "kirocrew-mate-worker": 1_200,
     # 7,653 with ``mcp_server_wait`` (63 tokens, on every row): the next 50 up; then
@@ -65,19 +67,24 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # a ``pending`` verdict names, ``pending_wake_at`` on ``work_ledger_record`` (73
     # measured: 7,978 -> 8,051, the next 50 up); then +50 for a session's context
     # scope, ``include_lessons`` and ``include_memory`` on ``session_create`` (95
-    # measured, 8,158 with it on the current base, the next 50 up); then +50 for
-    # ``until_pid`` on ``wait`` (61 measured: 8,158 -> 8,219, the next 50 up).
-    "kirocrew-pipeline-conductor": 8_250,
-    "kirocrew-security-conductor": 8_250,
+    # measured, 8,158 with it on the current base, the next 50 up).
+    # Then +100 for this line's ``mcp_servers`` on session_create and work_dispatch,
+    # the ``items`` batch on work_dispatch and ``settle`` on accept_eval, net of a
+    # shorter work_ledger_read (90 measured on its own base); then main's ``until_pid``
+    # on ``wait`` (8,344 measured on the merged tree, the next 50 up).
+    "kirocrew-pipeline-conductor": 8_350,
+    "kirocrew-security-conductor": 8_350,
     # 7,808 with it: the next 50 up; then +50 for the ``git_commit`` shape; then +100
     # for the same reach sentence (7,888 -> 7,996, the next 50 up); then +150 for
     # ``skills`` (7,996 -> 8,133, the next 50 up); then +100 for ``pending_wake_at``
     # (8,138 -> 8,211, the next 50 up); then +100 for ``include_lessons`` and
-    # ``include_memory`` (8,211 -> 8,306, the next 50 up); then +50 for ``until_pid``
-    # on ``wait`` (8,318 -> 8,379, the next 50 up).
-    "kirocrew-conductor": 8_400,
-    "kirocrew-ledger-conductor": 8_400,
-    "kirocrew-team-lead": 8_400,
+    # ``include_memory`` (8,211 -> 8,306, the next 50 up).
+    # Then +100 for this line's same ``mcp_servers``, batch and ``settle`` fields
+    # (8,138 -> 8,228 on its own base); then main's ``until_pid`` on ``wait`` (8,504
+    # measured on the merged tree, the next 50 up).
+    "kirocrew-conductor": 8_550,
+    "kirocrew-ledger-conductor": 8_550,
+    "kirocrew-team-lead": 8_550,
 }
 
 
@@ -149,7 +156,10 @@ def test_each_row_fits_its_budget(agent_name):
 #: :func:`_engine_tokens` (``spawn_run`` 2,049, ``spawn_sub_agents`` 749,
 #: ``spawn_status`` 327, ``mcp_server_wait`` 63; ``spawn_run``'s description carries
 #: the installed agent roster, so it moves a little per host); plus 5%, the next 50 up.
-CUSTOM_AGENT_JOB_TOOL_BUDGET = 3_350
+#: ``mcp_servers`` on both spawn tools brings it to 3,345; then +50 so that field says
+#: its default and its bound (26 measured: 3,345 -> 3,371, the next 50 up); then 3,422
+#: measured, the next 50 up.
+CUSTOM_AGENT_JOB_TOOL_BUDGET = 3_450
 
 
 def test_the_custom_agent_row_fits_its_budget():

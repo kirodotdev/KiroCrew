@@ -2,9 +2,11 @@
 
 ``kiro_crew.mcp_shared`` is a mirror facade (:mod:`kiro_crew._facade_mirror`) over the owners
 in its ``_OWNERS``, lowest layer first: ``mcp_shared_wire``, ``mcp_shared_calls``,
-``mcp_shared_policy`` and ``mcp_shared_dispatch``. It keeps the server's entry,
-``run_mcp_stdio_loop``, with the process identity it declares and its hard-exit signal
-handlers, and every name an owner defines still resolves as ``kiro_crew.mcp_shared.<name>``.
+``mcp_shared_policy``, ``mcp_shared_listing``, ``mcp_shared_dispatch_requests``,
+``mcp_shared_dispatch_wake``, ``mcp_shared_dispatch_queue`` and ``mcp_shared_dispatch``.
+It keeps the server's entry, ``run_mcp_stdio_loop``, with the process identity it declares
+and its hard-exit signal handlers, and every name an owner defines still resolves as
+``kiro_crew.mcp_shared.<name>``.
 
 ``test/test_facade_mirror_guards.py`` holds every mirrored facade to the shared rules. These
 tests pin what is particular to this one: every name the test trees patch through it reaches
@@ -55,6 +57,9 @@ OWNERS = (
     "kiro_crew.mcp_shared_calls",
     "kiro_crew.mcp_shared_policy",
     "kiro_crew.mcp_shared_listing",
+    "kiro_crew.mcp_shared_dispatch_requests",
+    "kiro_crew.mcp_shared_dispatch_wake",
+    "kiro_crew.mcp_shared_dispatch_queue",
     "kiro_crew.mcp_shared_dispatch",
 )
 

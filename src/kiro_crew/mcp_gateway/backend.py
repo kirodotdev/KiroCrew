@@ -655,10 +655,18 @@ async def spawn_backend(
     declared_temp_keys: tuple[str, ...] = (),
     secret_env_keys: tuple[str, ...] = (),
     initialize_timeout_secs: float = _DEFAULT_INITIALIZE_TIMEOUT_SECS,
+    per_chat: Any = None,
     managed_control_plane: bool = False,
     declared_env_keys: tuple[str, ...] = (),
 ) -> Backend:
     """Spawn a real MCP subprocess and wrap it in a :class:`Backend`.
+
+    ``per_chat`` (a ``per_chat_copy.PerChatLaunch``) starts a chat's per-chat copy
+    instead (``per_chat_copy.spawn_copy``): wrapped with the chat engine's sandbox
+    and scope, ``env`` the engine's spawn environment plus the declared env, under
+    the engine's rlimit profile. Nothing of the daemon's own is added: no
+    pooled-backend markers and no temp containment, because the engine's
+    environment already names the chat's scratch as its temp.
 
     ``initialize_timeout_secs`` bounds the backend's first ``initialize``
     window (``Backend.initialize_timeout_secs``); the daemon threads its
@@ -728,6 +736,20 @@ async def spawn_backend(
     # identity (unlike a per-session value, which would be a correctness bug).
     spawn_env = dict(env)
     spawn_env[KIROCREW_SPAWNED_ENV] = KIROCREW_SPAWNED_VALUE
+    if per_chat is not None:
+        from kiro_crew.mcp_gateway.per_chat_copy import spawn_copy
+
+        return await spawn_copy(
+            pool_key,
+            per_chat,
+            command,
+            list(args),
+            spawn_env,
+            work_dir,
+            _effective_initialize_timeout_secs(initialize_timeout_secs),
+            generation_id,
+            attempt_id,
+        )
     # Tells a first-party server it may exit to be replaced (its install was
     # pruned): this pool respawns it. Constant, so PoolKey-safe like the above.
     spawn_env[POOLED_BACKEND_ENV] = POOLED_BACKEND_VALUE

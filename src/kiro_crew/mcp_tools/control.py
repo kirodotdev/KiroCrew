@@ -35,6 +35,7 @@ from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
+from kiro_crew.mcp_tools.ask_watch import WatchedAsk
 from kiro_crew.mcp_tools.control_parts.directive import (
     chat_rename,
     chat_tag,
@@ -84,6 +85,8 @@ def task_run(name: str, args: dict[str, Any]) -> str:
     task_name = args.get("name", "")
     _src = "cron" if mcp_core._resolve_session_key().startswith("cron:") else "mcp"
     body: dict[str, Any] = {"spec": spec, "name": task_name, "source": _src}
+    if args.get("mcp_servers") is not None:
+        body["mcp_servers"] = args["mcp_servers"]
     if isinstance(args.get("include_memory"), bool):
         body["include_memory"] = args["include_memory"]
     else:
@@ -102,7 +105,10 @@ def task_run(name: str, args: dict[str, Any]) -> str:
         safe_label, _ = redact_credentials(safe_label)
     else:
         safe_label = redact_and_truncate(spec, 80)
-    return f"Task runner started: {safe_label}"
+    from kiro_crew.worker_mcp_selection import step_receipt_line
+
+    told = step_receipt_line(d, "the task's mcp_servers")
+    return f"Task runner started: {safe_label}" + (f".{told}" if told else "")
 
 
 def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
@@ -569,12 +575,13 @@ def _await_ask_outcome(sk: str, ask_id: str, *, confirmed: bool) -> DeferredTool
     return _AskStep(sk, ask_id, confirmed=confirmed)
 
 
-class _AskStep(DeferredTool):
+class _AskStep(WatchedAsk, DeferredTool):
     """The parked half of :func:`ask_question`: one wait slice per step.
 
-    The server's fixed ``ASK_WAIT_SLICE_SECS`` long-poll is short enough that
-    every admitted card is polled again within its retention grace even when
-    the step pool is full; the request carries no slice of its own.
+    Its loop watches the card with every other parked one in one request
+    (:class:`~kiro_crew.mcp_tools.ask_watch.WatchedAsk`), so a step runs only when
+    the card ended, for the keepalive, or while watching is off; then it waits the
+    server's fixed ``ASK_WAIT_SLICE_SECS`` long-poll, or none when ``peek``.
     """
 
     #: The word its heartbeat carries: the call waits on a person.
@@ -589,6 +596,9 @@ class _AskStep(DeferredTool):
 
     def due_at(self) -> float:
         return self.next_due
+
+    def watch_key(self) -> str:
+        return self.sk
 
     def cancel(self) -> None:
         # The call ends with no response: a card the gateway still holds must
@@ -607,7 +617,7 @@ class _AskStep(DeferredTool):
             pass
         reply = mcp_core._post(
             f"/api/agent-ask/{self.ask_id}/wait",
-            {},
+            self.wait_body(),
             timeout=ASK_WAIT_SLICE_SECS + 15,
             session_key=self.sk,
         )
@@ -615,7 +625,7 @@ class _AskStep(DeferredTool):
         if status == "pending":
             self.errors = 0
             self.confirmed = True
-            self.next_due = mcp_core.time.monotonic()
+            self.next_due = self.next_poll_at()
             return None
         if status:
             return _format_ask_outcome(reply)
@@ -765,6 +775,7 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
     from kiro_crew.autonudge_judge import ending_phrase, screen_phrase  # noqa: F401
     from kiro_crew.autonudge_judge_phrases import ungated_cost_phrase  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: F401
     from kiro_crew.mcp_tools._limits import _MONITOR_DEFAULT_MAX_CYCLES  # noqa: F401
     from kiro_crew.monitoring.also_wake import (  # noqa: F401
         ALSO_WAKE_KIND_REFUSAL,

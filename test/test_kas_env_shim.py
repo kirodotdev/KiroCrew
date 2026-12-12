@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import kas_env_shim
+from kiro_crew import kas_env_shim, kas_mcp_lazy
 from kiro_crew.platform_compat_native import _JobObjectExtendedLimitInformation
 from kiro_crew.testing.wait import default_timeout
 
@@ -280,7 +280,7 @@ def test_the_windows_child_exits_with_the_servers_status(monkeypatch, tmp_path, 
         started.append(argv)
         return _Proc(rc)
 
-    monkeypatch.setattr(kas_env_shim.shutil, "which", lambda name, path=None: name)
+    monkeypatch.setattr(kas_mcp_lazy.shutil, "which", lambda name, path=None: name)
     monkeypatch.setattr(kas_env_shim.subprocess, "Popen", _popen)
     monkeypatch.setattr(kas_env_shim.os, "_exit", _exit_raises)
     with pytest.raises(SystemExit) as exc:
@@ -294,7 +294,7 @@ def test_the_windows_child_that_cannot_start_ends_with_the_one_line(monkeypatch,
         raise FileNotFoundError(2, "The system cannot find the file specified")
 
     monkeypatch.setattr(kas_env_shim.os, "name", "nt")
-    monkeypatch.setattr(kas_env_shim.shutil, "which", lambda name, path=None: name)
+    monkeypatch.setattr(kas_mcp_lazy.shutil, "which", lambda name, path=None: name)
     monkeypatch.setattr(kas_env_shim.subprocess, "Popen", _popen)
     env = {"PATH": str(tmp_path), "TOKEN_FOR_TEST": "value"}
     with pytest.raises(SystemExit) as exc:
@@ -309,7 +309,7 @@ def test_the_windows_child_that_cannot_start_ends_with_the_one_line(monkeypatch,
 
 def test_the_windows_child_is_stopped_when_the_launcher_is_interrupted(monkeypatch, tmp_path):
     proc = _Proc(error=KeyboardInterrupt())
-    monkeypatch.setattr(kas_env_shim.shutil, "which", lambda name, path=None: name)
+    monkeypatch.setattr(kas_mcp_lazy.shutil, "which", lambda name, path=None: name)
     monkeypatch.setattr(kas_env_shim.subprocess, "Popen", lambda argv, **_k: proc)
     with pytest.raises(KeyboardInterrupt):
         kas_env_shim._spawn_child(["server-bin"], {"PATH": str(tmp_path)})

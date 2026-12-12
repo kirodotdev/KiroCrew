@@ -76,6 +76,7 @@ from kiro_crew import (
     sandbox_seals,
     sandbox_seatbelt,
     sandbox_slice,
+    sandbox_slice_reclaim,
     sandbox_spawn,
     sandbox_staging,
     sandbox_tiers,
@@ -112,6 +113,7 @@ _CARVED: dict[str, ModuleType] = {
         sandbox_wrap,
         sandbox_cgroup,
         sandbox_slice,
+        sandbox_slice_reclaim,
         sandbox_rlimit,
         sandbox_spawn,
     )
@@ -320,7 +322,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         """.split()),
     "kiro_crew.sandbox_cgroup": tuple("""
         _CGROUP_DEFAULT_MAX_PROCESSES _CGROUP_DEFAULT_CPU_WEIGHT _CGROUP_MEMORY_FRACTION
+        _CGROUP_DEFAULT_BACKGROUND_CPU_WEIGHT _background_cpu_weight
         _CGROUP_FALLBACK_MAX_MEMORY_MB _instance_slice_token
+        _CGROUP_HOST_ROOM_MB _with_host_room
         _agents_slice_name _default_max_memory_mb _CGROUP_SCOPE_PROBE
         _CGROUP_SCOPE_PROBE_SESSION _CGROUP_SCOPE_PROBE_AT _CGROUP_SCOPE_PROBE_TTL_SECONDS
         _CGROUP_SCOPE_PROBE_LOCK _CGROUP_WARNED _CGROUP_LINGER_REMEDY
@@ -334,7 +338,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         """.split()),
     "kiro_crew.sandbox_slice": tuple("""
         _SLICE_MEMORY_HIGH_FRACTION _SLICE_FALLBACK_MEMORY_HIGH_MB _SLICE_MEMHIGH_APPLIED
-        _SLICE_MEMHIGH_DISABLED _default_slice_memory_high_mb
+        _SLICE_MEMHIGH_DISABLED _default_slice_memory_high_mb _desired_slice_memory_high
         _ensure_agent_slice_memory_high _SLICE_MEMHIGH_EVENTS_SEEN
         _SLICE_MEMHIGH_CLIMB_WARNED _slice_memory_events_high _check_slice_memory_pressure
         _slice_own_high_events
@@ -344,7 +348,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _SCOPE_UNIT_PREFIX _CLIENT_SCOPE_UNIT_PREFIX _SCOPE_UNIT_TOKEN_SAFE scope_unit_name
         _SCOPE_OOM_POLICY_OK _SCOPE_OOM_POLICY_PROBED_AT _SCOPE_OOM_POLICY_RETRY_SECS
         _SCOPE_OOM_POLICY_LOCK probe_scope_oom_policy _scope_oom_policy_props
-        cgroup_scope_argv
+        cgroup_scope_argv background_scope_argv scope_parent_slice_name scope_slice_of
         name_scope_unit _CGROUP_TOTAL_MEMORY_FRACTION _CGROUP_FALLBACK_MAX_TOTAL_MEMORY_MB
         _CGROUP_DEFAULT_MAX_TOTAL_TASKS _default_max_total_tasks _default_max_total_memory_mb
         _slice_limits_from_config _SLICE_LIMITS_APPLIED ensure_agents_slice_limits
@@ -352,7 +356,13 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _USER_MANAGER_CGROUP_BASE _agents_slice_cgroup_dir _read_cgroup_counters
         read_cgroup_int _SLICE_THROTTLE_PROBE_SEEN _SLICE_THROTTLE_EDGE_AT
         _SLICE_THROTTLE_EDGE_HOLD_SECS agents_slice_throttling _SLICE_OOM_SEEN
-        check_agents_slice_pressure _SLICE_RECLAIM_DEFAULT_TRIGGER_PCT
+        _SLICE_MEMHIGH_RESTORED _restore_own_slice_pair
+        check_agents_slice_pressure
+        _SLICE_MEMHIGH_EPOCH _slice_memory_high_is_stale _forget_stale_slice_memory_high
+        _SLICE_LIMITS_EPOCH _reapply_slice_limits_for_new_session
+        """.split()),
+    "kiro_crew.sandbox_slice_reclaim": tuple("""
+        _SLICE_RECLAIM_DEFAULT_TRIGGER_PCT
         _SLICE_RECLAIM_MIN_TRIGGER_PCT _SLICE_RECLAIM_MAX_TRIGGER_PCT
         _SLICE_RECLAIM_TARGET_FRACTION _SLICE_RECLAIM_TARGET_GAP_PCT
         _SLICE_RECLAIM_FILE_SHARE_MIN _SLICE_RECLAIM_CHUNK_BYTES
@@ -363,8 +373,6 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _host_swap_total_kb _slice_reclaim_cannot_swap _write_memory_reclaim
         _disarm_slice_reclaim _log_slice_reclaim_skip_once _run_slice_reclaim_episode
         reclaim_agents_slice_page_cache
-        _SLICE_MEMHIGH_EPOCH _slice_memory_high_is_stale _forget_stale_slice_memory_high
-        _SLICE_LIMITS_EPOCH _reapply_slice_limits_for_new_session
         """.split()),
     "kiro_crew.sandbox_rlimit": tuple("""
         _UNSET _RESOURCE_PREEXEC resource_limit_preexec _EXTRACTOR_PREEXEC
@@ -463,6 +471,9 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
         }
     ),
     "kiro_crew.sandbox_slice": frozenset({"kiro_crew.sandbox_cgroup"}),
+    "kiro_crew.sandbox_slice_reclaim": frozenset(
+        {"kiro_crew.sandbox_cgroup", "kiro_crew.sandbox_slice"}
+    ),
     "kiro_crew.sandbox_cgroup": frozenset({"kiro_crew.sandbox_tiers"}),
     "kiro_crew.sandbox_rlimit": frozenset({"kiro_crew.sandbox_workspace"}),
     "kiro_crew.sandbox_spawn": frozenset(

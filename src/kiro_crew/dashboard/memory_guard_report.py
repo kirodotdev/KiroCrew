@@ -58,24 +58,45 @@ async def record_guard_report(
                 expect_item,
             )
             return ""
-        return await _record(state, worker_slot_key, conductor_key, item_id, summary)
+        return await record_gateway_report(
+            state,
+            worker_slot_key,
+            conductor_key,
+            item_id,
+            summary,
+            apply=work_ledger.apply_guard_report,
+            operation=_OPERATION,
+        )
     except Exception:
         logger.exception("memory guard: report on %s's item failed", worker_slot_key)
         return ""
 
 
-async def _record(
-    state: Any, worker_key: str, conductor_key: str, item_id: str, summary: str
+async def record_gateway_report(
+    state: Any,
+    worker_key: str,
+    conductor_key: str,
+    item_id: str,
+    summary: str,
+    *,
+    apply: Any,
+    operation: str,
 ) -> str:
+    """Commit *apply*'s report on a worker's item and record it as the worker's own.
+
+    *apply* is the ledger write (``work_ledger.apply_guard_report`` or
+    ``apply_setup_failure_report``), called as ``apply(conductor_key, item_id,
+    summary=...)``. Returns the item id, or ``""`` when nothing was written.
+    """
     unit, refusal = await asyncio.to_thread(
-        wlh._acting_unit, state, worker_key, _OPERATION, item_id, conductor_key
+        wlh._acting_unit, state, worker_key, operation, item_id, conductor_key
     )
     if refusal is not None or not unit:
         return ""
     acting_unit: str = unit
 
     async with wlh._board_lock(conductor_key):
-        if await wlh._refuse_if_dirty(conductor_key, worker_key, _OPERATION) is not None:
+        if await wlh._refuse_if_dirty(conductor_key, worker_key, operation) is not None:
             return ""
 
         # Commit then record as one drained transaction, as the worker's report does,
@@ -86,15 +107,13 @@ async def _record(
             )
             try:
                 result = await asyncio.to_thread(
-                    functools.partial(
-                        work_ledger.apply_guard_report, conductor_key, item_id, summary=summary
-                    )
+                    functools.partial(apply, conductor_key, item_id, summary=summary)
                 )
             except WorkLedgerError as exc:
-                logger.info("memory guard: no report on item %s (%s)", item_id, exc.code)
+                logger.info("%s: no report on item %s (%s)", operation, item_id, exc.code)
                 return ""
             if result is None:
-                logger.info("memory guard: item %s holds a done or reasoned report", item_id)
+                logger.info("%s: item %s holds a done or reasoned report", operation, item_id)
                 return ""
             item, event = result["item"], result["event"]
             landed = False
@@ -132,10 +151,10 @@ async def _record(
             except Exception:
                 # Raised after the commit (the entry could not be built): undo it
                 # below like any record that did not land.
-                logger.exception("memory guard: report on %s could not be recorded", item_id)
+                logger.exception("%s: report on %s could not be recorded", operation, item_id)
             if not landed:
                 await wlh._refuse_unrecorded(
-                    worker_key, _OPERATION, item.item_id, conductor_key, snapshot
+                    worker_key, operation, item.item_id, conductor_key, snapshot
                 )
                 return ""
             await asyncio.to_thread(wlh._mark_recorded, conductor_key, item.item_id)

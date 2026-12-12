@@ -46,10 +46,15 @@ def _sizing_fields(cfg: KiroCrewConfig) -> tuple[object, ...]:
     whether a change could possibly move the resolved cap -- ``reconfigure``
     receives only the reloaded ``cfg``, not the ``ConfigChange`` that
     produced it (:func:`kiro_crew.config.live.watch_object` calls
-    ``owner.reconfigure(cfg)``), so this diffs values rather than paths.
+    ``owner.reconfigure(cfg)``), so this diffs values rather than paths. The first
+    item is whether the auto bound's shared figure applies (1) or the unshared one
+    (0), so a live switch of whether chats share moves the cap.
     """
+    from kiro_crew import limits_off
+
     agent = cfg.agent
     return (
+        limits_off.unless_unshared(None, 1, 0),
         agent.max_subagents,
         agent.subagent_auto_max,
         agent.spawn_min_memory_gb,
@@ -196,6 +201,10 @@ def release_orphan_notices(self: SubagentManager) -> None:
 
 
 def _clamp_effective_cap(self: SubagentManager) -> int:
+    from kiro_crew import limits_off
+
+    if limits_off.lifted(limits_off.SUBAGENT_QUEUE):
+        return limits_off.UNLIMITED
     if self._adaptive_cap is None:
         return self._user_max_concurrent
     return max(0, min(self._user_max_concurrent, int(self._adaptive_cap)))

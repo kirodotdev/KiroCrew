@@ -535,6 +535,19 @@ class MemoryConfig:
             "Hours of inactivity before history consolidation.",
         ),
     )
+    consolidate_dispatched_workers: bool = field(
+        default=False,
+        metadata=_meta(
+            "Consolidate Dispatched Workers",
+            "When false, a chat a conductor dispatched for a work item is not "
+            "consolidated into memory until a person opens it: its work item's "
+            "report is the record, and no model call is spent on it. Preferences, "
+            "projects and lessons that only such a worker's transcript holds are "
+            "not learned. Set true to consolidate every worker like any other chat. "
+            "Only with the runtime_fabric feature preview on; with it off every "
+            "worker is consolidated.",
+        ),
+    )
     history_max_days: int = field(
         default=365,
         metadata=_meta("History Max Days", "Maximum days of history to retain."),

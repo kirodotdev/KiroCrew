@@ -95,7 +95,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, operation: 'str', retries_remaining: 'int') -> 'None'",
     ),
     "_deliver_note": ("function", False, False, "(self, note: 'dict[str, Any]') -> 'None'"),
-    "_do_slots_broadcast": ("function", False, False, "(self) -> 'None'"),
+    "_do_slots_broadcast": (
+        "function",
+        False,
+        False,
+        "(self, bare: 'list[dict] | None' = None, bare_secs: 'float' = 0.0) -> 'None'",
+    ),
     "_drop_if_stalled": ("function", False, False, "(self, ws: 'web.WebSocketResponse') -> 'bool'"),
     "_drop_orphaned_mcp_report": (
         "function",
@@ -443,8 +448,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "= 'default', model: 'str' = '', mode: 'str' = '', memory_mode: 'str | "
         "None' = None, ephemeral: 'bool | None' = None, app: 'str' = '', "
         "linked_session_key: 'str' = '', channel_origin: 'bool' = False, "
-        "origin: 'str | None' = None, *, count_user_session: 'bool' = False) "
-        "-> '_ChatSlot'",
+        "origin: 'str | None' = None, *, count_user_session: 'bool' = False, "
+        "crew_log_fresh: 'bool' = False) -> '_ChatSlot'",
     ),
     "get_slot": ("function", False, False, "(self, name: 'str') -> '_ChatSlot | None'"),
     "has_slot": ("function", False, False, "(self, name: 'str') -> 'bool'"),
@@ -571,7 +576,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, *, legacy_only: 'bool' = False) -> 'None'",
+        "(self, *, legacy_only: 'bool' = False, inline: 'bool' = False) -> 'None'",
     ),
     "push_source_status": ("function", False, False, "(self, delta: 'dict') -> 'None'"),
     "push_subagent_patch": ("function", False, False, "(self) -> 'None'"),
@@ -735,8 +740,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, *, owner: 'bool', user: 'bool' = True) -> 'tuple[list[dict], list[dict], "
-        "list[dict] | None]'",
+        "(self, *, owner: 'bool', user: 'bool' = True, bare: 'list[dict] | None' = None) "
+        "-> 'tuple[list[dict], list[dict], list[dict] | None]'",
     ),
     "serialize_slots": (
         "function",

@@ -67,6 +67,7 @@ import json
 import logging
 import os
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType
@@ -77,21 +78,31 @@ from urllib.parse import urlencode
 # Import it from there, not from the ``mcp_core`` facade: the facade loads the
 # whole core server, about 460 more modules and 23 MB in every chat.
 from kiro_crew import mcp_work_once, work_preview, work_verify
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_core_parts.gateway import _get, _post
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key, require_strict_session_key
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
+from kiro_crew.mcp_shared_calls import DeferredTool
 from kiro_crew.mcp_work_tool_list import (  # noqa: F401 - served as this module's own
     _CHECK_TOOL_DEFINITIONS,
     _REPLY_SENTENCE,
     _REPLY_WAKES,
+    ACCEPTANCE_SHAPES,
     SERVER,
     SERVER_NAME,
     SERVER_VERSION,
+    WORK_ASK_LABEL_CHARS,
+    WORK_ASK_MAX_OPTIONS,
+    WORK_ASK_OUTCOME_CHARS,
+    WORK_ASK_WHAT_CHARS,
+    WORK_ASK_WHY_CHARS,
+    WORK_CONDUCTOR_RETIRE_REASONS,
     _base_tool_definitions,
     _ledger_tool_definitions,
     _list_tools,
     _redeem_pickup,
     _tool_definitions,
+    worker_statuses,
 )
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.validation_parts.field_engine import clamp_report, validate_tool_args
@@ -137,6 +148,11 @@ _BRIEF_PATH = "/api/work-ledger/brief"
 _REPORT_PATH = "/api/work-ledger/report"
 _READ_PATH = "/api/work-ledger"
 _RECORD_PATH = "/api/work-ledger/record"
+#: How long one call waits for its ledger route. A route waits its turn on the
+#: board's lock behind every other write to it; the call runs on the step pool
+#: (``offload_calls``), so a long wait holds no one else up. Under the loop's
+#: stuck-step bound (``DEFERRED_STEP_STUCK_SECS``, 60 s).
+ROUTE_TIMEOUT_SECS = 55.0
 _REBUILD_PATH = "/api/work-ledger/rebuild"
 #: A code channel's conductor's ``accept_eval``, evaluated by the gateway.
 _ACCEPT_EVAL_PATH = "/api/work-ledger/accept-eval"
@@ -146,9 +162,17 @@ _ACCEPT_EVAL_PATH = "/api/work-ledger/accept-eval"
 #: telemetry read, and the ledger read does real work behind it: it waits on the board
 #: lock the Crew board's build also takes, pulls remote items when remote dispatch
 #: is on, and reads every shown item's event tail. The value is the write path's
-#: (``_post``'s default), so a read is never given less than a ``work_ledger_record``
-#: on the same board.
-_LEDGER_READ_TIMEOUT_S = 30.0
+#: (``ROUTE_TIMEOUT_SECS``, what ``work_ledger_record`` waits), so a read is never
+#: given less than a ``work_ledger_record`` on the same board.
+_LEDGER_READ_TIMEOUT_S = ROUTE_TIMEOUT_SECS
+
+
+def _write_deadline() -> float:
+    """When every post of one write must be done: the route bound, not
+    ``mcp_work_once.CALL_BUDGET_S``. The call runs on the step pool, so it must end
+    under the loop's stuck-step bound, where a longer one would be answered retry."""
+    return time.monotonic() + ROUTE_TIMEOUT_SECS
+
 
 #: The ledger read's refusals of the CALLER: this session owns no ledger, or is not
 #: a session that can reach one. Only these mean a check tool was called from the
@@ -193,7 +217,16 @@ _RECORD_FIELDS: tuple[str, ...] = (
 
 #: Fields ``work_ledger_read`` forwards as a query string. Same defence as
 #: :data:`_RECORD_FIELDS`: a key that got past the schema never reaches the wire.
-_READ_FIELDS: tuple[str, ...] = ("events", "item_id", "state", "since", "compact")
+_READ_FIELDS: tuple[str, ...] = (
+    "events",
+    "item_id",
+    "state",
+    "since",
+    "compact",
+    "summary",
+    "limit",
+    "after",
+)
 
 #: Fields ``work_ask_record`` forwards, as the record route's ``ask`` write.
 _ASK_FIELDS: tuple[str, ...] = ("item_id", "what", "why", "options", "pick", "pick_why")
@@ -396,6 +429,40 @@ def fit_ledger(doc: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> str:
         ids = ids[: len(ids) // 2]
 
 
+def fit_summary(doc: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> str:
+    """Render a ``summary=true`` read under *budget* chars.
+
+    The counts are a fixed size; only the page can be too long (200 rows of 500-char
+    summaries). Rows go from the end of the page, and ``next_after`` moves back to the
+    last row kept, so the next page starts with the first row dropped: nothing listed
+    is skipped, it is only deferred to a later page.
+    """
+    from kiro_crew import work_board_summary
+
+    text = _render(doc)
+    rows = doc.get("needs_you")
+    if len(text) <= budget or not isinstance(rows, list) or not rows:
+        return text
+    original = list(rows)
+
+    def _keep(count: int) -> str:
+        doc["needs_you"] = original[:count]
+        last = original[count - 1] if count else None
+        if last is not None:
+            doc["next_after"] = work_board_summary.cursor_of(last)
+        doc["page_cut"] = len(original) - count
+        return _render(doc)
+
+    kept, upper = 1, len(original)
+    while kept < upper:
+        middle = (kept + upper + 1) // 2
+        if len(_keep(middle)) <= budget:
+            kept = middle
+        else:
+            upper = middle - 1
+    return _keep(kept)
+
+
 #: The private spelling this function carried while the tool layer was its only
 #: caller. Kept as an alias rather than as a second implementation: the work-ledger
 #: wake builds the same document and has to fit it the same way, and a reader of
@@ -459,6 +526,18 @@ def _screen_file_item(item: Any) -> tuple[Any, dict[str, str] | None]:
     # The evaluator's own test, so every repo it would run on is screened here.
     if field == "repo" and not os.path.isabs(path):
         return item, None
+    # A relative file path would be judged against this process's folder, which on
+    # a backend several chats share is ``<workspace>/_default`` and can hold another
+    # session's file of that name. Refused before any probe, stored bars included.
+    # Only with the runtime fabric on: off, no Crew server runs on such a backend.
+    if field == "path" and not os.path.isabs(os.path.expanduser(path)) and runtime_fabric_on():
+        refused = {
+            "id": str(item.get("id", "")),
+            "verdict": "refused",
+            "evidence": "a relative path is not checked: it would resolve against the "
+            "tool server's own folder, not yours; pass an absolute path",
+        }
+        return None, refused
     from kiro_crew import hooks
 
     canonical = hooks.validate_file_path(path)
@@ -496,8 +575,9 @@ def _fit_answers(document: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> 
     1. every stored ``acceptance`` goes (``elided_acceptance_for`` names the items);
     2. every other row fact goes (``row_facts_omitted``);
     3. results go from the end, their ids listed under ``omitted``, so the caller
-       can ask for each by ``item_id``. Skip reasons stay: at the store's item cap
-       they are a fraction of the budget.
+       can ask for each by ``item_id``;
+    4. skip reasons go from the end, counted under ``skipped_omitted``: at the store's
+       item cap they are a fraction of the budget, past a lifted cap they are not.
     """
     text = _render(document)
     if len(text) <= budget:
@@ -535,7 +615,13 @@ def _fit_answers(document: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> 
             kept = middle
         else:
             upper = middle - 1
-    return _keep(kept)
+    text = _keep(kept)
+    if len(text) <= budget or not document.get("skipped"):
+        return text
+    from kiro_crew.mcp_work_eval import trim_list  # its importer pays for it, not this one
+
+    # A lifted item cap lets skip reasons outgrow the budget too: the last go, counted.
+    return trim_list(document, "skipped", _render, budget)
 
 
 def _accept_eval(args: dict[str, Any], board: dict[str, Any] | None = None) -> str:
@@ -575,6 +661,59 @@ def _accept_eval(args: dict[str, Any], board: dict[str, Any] | None = None) -> s
     return redact(json.dumps(document, indent=2, ensure_ascii=False))
 
 
+def _ledger_eval(args: dict[str, Any], board: dict[str, Any], caller_key: str) -> "DeferredTool":
+    """``accept_eval`` over the caller's own *board*, as a call the stdio loop steps.
+
+    The same selection, path screen, evaluator and reply as :func:`_accept_eval`, a few
+    items per step on the step pool, so a slow check never holds this server's one
+    worker (``mcp_work_eval``). ``settle`` also records each verdict and closes each
+    ``pass`` ``accepted``, as the caller.
+    """
+    from kiro_crew import mcp_work_eval
+
+    def _finish(document: dict[str, Any], whole: dict[str, Any]) -> str:
+        facts = work_verify.row_facts(whole)
+        for answer in (*document["results"], *document.get("skipped", [])):
+            answer.update(facts.get(str(answer.get("id")), {}))
+        return _fit_answers(document)
+
+    def _reported_since_fail(item_id: str) -> bool:
+        one = _get(
+            # The item's own events only: no whole-board ``accept_batch``.
+            f"{_READ_PATH}?{urlencode({'item_id': item_id, 'batch': 'false'})}",
+            session_key=caller_key,
+            timeout=ROUTE_TIMEOUT_SECS,
+        )
+        rows = one.get("items") or [] if not one.get("error") else []
+        events = rows[0].get("events") or [] if rows and isinstance(rows[0], dict) else []
+        # By position in the ordered tail: ``ts`` is a second-precision local-offset
+        # string, so a same-second report (or a DST change) would compare wrong.
+        reported = False
+        for e in events:
+            if not isinstance(e, dict):
+                continue
+            if e.get("kind") == "verdict":
+                reported = False
+            elif e.get("kind") == "report" and e.get("status") == "done":
+                reported = True
+        return reported
+
+    return mcp_work_eval.LedgerEval(
+        board,
+        args.get("item_id"),
+        screen=_screen_file_item,
+        evaluate_one=mcp_work_eval.evaluate_with(_skill_script("accept_eval")),
+        finish=_finish,
+        settle=bool(args.get("settle")),
+        close_workers=bool(args.get("close_workers")),
+        record=lambda body: _post(
+            _RECORD_PATH, body, session_key=caller_key, timeout=ROUTE_TIMEOUT_SECS
+        ),
+        render=lambda document: mcp_work_eval.fit_settle(document, _render, _READ_BUDGET_CHARS),
+        reported_since_fail=_reported_since_fail,
+    )
+
+
 def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
     """Validate tool arguments against schema. Returns cleaned args.
 
@@ -607,7 +746,7 @@ def _strict_caller() -> tuple[str, str]:
     )
 
 
-def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
+def _call_tool_inner(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     """Dispatch one validated tool call."""
     if name not in WORK_TOOLS:
         return f"Error: unknown tool '{name}'"
@@ -625,13 +764,24 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # With no document the same read is taken whole: it is also where the bars
         # come from, so the caller's own ledger gate admits the call and feeds it.
         from_ledger = name == "accept_eval" and args.get("items") is None
-        if from_ledger:
+        if from_ledger and not runtime_fabric_on():  # off: main's whole read
             resp = _get(_READ_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
-        else:
+        elif from_ledger:
+            # No event tails: the evaluator reads bars and row fields only, and a tail
+            # per item is what made this read grow with the board under the board lock
+            # every worker's report waits on. ``item_id`` narrows the rows to one;
+            # ``accept_batch`` stays the whole board's, as the route builds it.
+            query: dict[str, Any] = {"events": 0}
+            if args.get("item_id") is not None:
+                query["item_id"] = args["item_id"]
             resp = _get(
-                f"{_READ_PATH}?compact=true",
+                f"{_READ_PATH}?{urlencode(query)}",
                 session_key=caller_key,
                 timeout=_LEDGER_READ_TIMEOUT_S,
+            )
+        else:
+            resp = _get(
+                f"{_READ_PATH}?compact=true", session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S
             )
         if resp.get("error"):
             if resp.get("code") not in _LEDGER_GATE_CODES:
@@ -668,7 +818,16 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             if resp.get("error"):
                 return _refusal("could not evaluate your work ledger", resp)
             return _render(resp)
-        return _accept_eval(args, resp if from_ledger else None)
+        if not runtime_fabric_on():  # off: main's one inline evaluation, no parked call
+            return _accept_eval(args, resp if from_ledger else None)
+        if not from_ledger:
+            if args.get("settle"):
+                return (
+                    "Error: settle writes verdicts for items of your own ledger; leave "
+                    "items out to settle [invalid_value, field=settle]"
+                )
+            return _accept_eval(args, None)
+        return _ledger_eval(args, resp, caller_key)
 
     if name == "work_brief":
         # The brief route reads under the board lock the writes and the ledger read
@@ -691,7 +850,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         sent = mcp_work_once.post_once(
             lambda body, wait: _post(_REPORT_PATH, body, session_key=caller_key, timeout=wait),
             payload,
-            mcp_work_once.call_deadline(),
+            _write_deadline(),
         )
         resp = sent.resp
         if resp.get("error"):
@@ -736,13 +895,15 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             resp = _get(_READ_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
         if resp.get("error"):
             return _refusal("could not read your work ledger", resp)
+        if resp.get("summary") is True:
+            return fit_summary(resp)
         # The ledger holds worker-authored prose written from untrusted work, and a
         # patrol cycle re-reads it into context every round: redacted, and fitted
         # under the runtime's tool-result cut so a cut never tears the JSON.
         return fit_ledger(resp)
 
     if name == "work_ledger_rebuild":
-        resp = _post(_REBUILD_PATH, {}, session_key=caller_key)
+        resp = _post(_REBUILD_PATH, {}, session_key=caller_key, timeout=ROUTE_TIMEOUT_SECS)
         if resp.get("error"):
             return _write_refusal(
                 "could not rebuild the work ledger",
@@ -762,7 +923,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         sent = mcp_work_once.post_once(
             lambda body, wait: _post(_RECORD_PATH, body, session_key=caller_key, timeout=wait),
             payload,
-            mcp_work_once.call_deadline(),
+            _write_deadline(),
         )
         resp = sent.resp
         if resp.get("error"):
@@ -791,7 +952,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             verdict = {k: payload.pop(k) for k in ("verdict", "fails") if k in payload}
             # One deadline for both writes, each under its own request id, so the
             # pair stays inside one tool call's budget.
-            deadline = mcp_work_once.call_deadline()
+            deadline = _write_deadline()
             first = mcp_work_once.post_once(
                 lambda body, wait: _post(_RECORD_PATH, body, session_key=caller_key, timeout=wait),
                 {"action": "verdict", "item_id": payload.get("item_id"), **verdict},
@@ -829,7 +990,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             sent = mcp_work_once.post_once(
                 lambda body, wait: _post(_RECORD_PATH, body, session_key=caller_key, timeout=wait),
                 payload,
-                mcp_work_once.call_deadline(),
+                _write_deadline(),
             )
             resp = sent.resp
             doubled = _double_note(sent)
@@ -935,7 +1096,7 @@ def _item_read(item_id: Any) -> str:
     return f"work_ledger_read item_id={item_id}" if item_id else "work_ledger_read"
 
 
-def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
+def _call_tool(name: str, raw_args: dict[str, Any]) -> "str | DeferredTool":
     """Guarded entry point — schema validation and SEL audit live in the wrapper."""
     return call_tool_with_logging(
         name,

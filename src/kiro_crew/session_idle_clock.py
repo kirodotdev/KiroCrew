@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import logging
+import os
 from typing import Any, Iterator, Protocol
 
 from kiro_crew.metrics.usage_attrs import TRIGGER_USER, current_trigger
@@ -92,6 +93,64 @@ def idle_limit(session: object, timeout_secs: int, automated_timeout_secs: int) 
     if isinstance(automated_timeout_secs, int) and 0 < automated_timeout_secs < timeout_secs:
         return automated_timeout_secs
     return timeout_secs
+
+
+#: Idle seconds after which a resumable KAS session leaves its process. Its
+#: conversation stays on disk and the next message loads it back through
+#: ``session/load`` (measured: 0.04-0.05 s in the same process, 0.4 s in a new
+#: one, plus the engine's start), so an idle session holds no engine memory and no
+#: MCP servers. A session whose last turn no person sent (a worker, a background
+#: or cron turn) leaves sooner (:data:`AUTOMATED_HIBERNATE_AFTER_SECS`).
+HIBERNATE_AFTER_SECS = 300
+
+#: Idle seconds after a turn no person sent before its session leaves: short, but
+#: not zero, because the clock counts backend frames only up to one window past
+#: the last turn, and at zero a session whose engine still works after the turn (a
+#: background shell, a KAS workflow) would be closed on the next sweep mid-work.
+AUTOMATED_HIBERNATE_AFTER_SECS = 60
+
+#: Idle seconds after which a session on a SHARED process leaves it. There an idle
+#: session holds about 4-16 MB of the engine and no MCP process of its own, while
+#: leaving costs a ``session/close`` on the busy node thread (62 of them timed out
+#: at 5 s in a 512-chat run) and coming back a ``session/load`` through the start
+#: queues. The same window as kiro-cli's own idle session timeout.
+SHARED_HIBERNATE_AFTER_SECS = 1800
+
+#: Set to ``1`` to keep idle sessions resident until the ordinary idle timeout.
+#: Deliberately not a setting: it exists to back the behaviour out, not to tune it.
+HIBERNATE_OFF_ENV = "KIROCREW_NO_HIBERNATE"
+
+
+def turn_waiting(owner: object, key: str) -> bool:
+    """Whether *owner* names *key* as a session a turn was admitted onto but has not yet taken."""
+    probe = getattr(owner, "turn_waiting", None)
+    return callable(probe) and probe(key) is True
+
+
+def hibernate_limit(session: object, limit: int) -> int:
+    """The idle seconds after which the sweep ends *session*'s resident copy.
+
+    Never longer than *limit* (the idle timeout already in force). Shorter only
+    for a session that can be brought back as it was: one served by KAS (positive
+    identity, harness-parity) in persistent memory mode, whose record a later
+    ``session/load`` restores. An incognito or temporary session has nothing to
+    load, so it keeps *limit*. With the runtime fabric off no session hibernates:
+    every one keeps *limit*.
+    """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if limit <= 0 or os.environ.get(HIBERNATE_OFF_ENV) == "1" or not runtime_fabric_on():
+        return limit
+    provider = getattr(session, "provider", None)
+    if getattr(provider, "is_kas_backend", False) is not True:  # harness-ok: KAS only
+        return limit
+    if getattr(provider, "memory_mode", None) != "persistent":
+        return limit
+    if getattr(getattr(provider, "_client", None), "_shared_runtime", False) is True:
+        return min(limit, SHARED_HIBERNATE_AFTER_SECS)
+    automated = getattr(session, "last_turn_automated", False) is True
+    after = AUTOMATED_HIBERNATE_AFTER_SECS if automated else HIBERNATE_AFTER_SECS
+    return min(limit, after)
 
 
 _NAMED_KEPT = 10  # keys the summary names; each kept one also has its own INFO line

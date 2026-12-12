@@ -158,6 +158,47 @@ def _fold_event(key: str, value, revision: int = 3):
     )
 
 
+def _loop_with_timers():
+    """A loop stand-in: thread hops run at once, timers are held until ``_fire``."""
+    timers: list = []
+    loop = MagicMock()
+    loop.call_soon_threadsafe.side_effect = lambda fn, *args: fn(*args)
+    loop.call_later.side_effect = lambda delay, fn, *args: timers.append((delay, fn, args))
+    return loop, timers
+
+
+def _fire(timers: list) -> None:
+    while timers:
+        _delay, fn, args = timers.pop(0)
+        fn(*args)
+
+
+def test_many_reports_in_one_window_send_one_patch_per_row(monkeypatch, runtime_fabric_on):
+    from kiro_crew.dashboard.handlers import crew_log
+
+    state = MagicMock()
+    state._slots = {"chat-7": object(), "chat-9": object()}
+    state._has_legacy_slots_audience.return_value = False
+    state._has_slot_patch_clients.return_value = True
+    monkeypatch.setattr(crew_work, "summary_for_state", lambda slot, _state: {"open": len(reports)})
+    publisher = CrewLogPublisher(state)
+    loop, timers = _loop_with_timers()
+    publisher._loop = loop
+    reports: list[str] = []
+    for n in range(200):  # 200 worker reports on two boards inside one window
+        reports.append(f"r{n}")
+        publisher.on_crew_work("chat-7" if n % 2 else "chat-9")
+    assert state._send_slot_patch.call_count == 0
+    assert [delay for delay, _fn, _args in timers] == [crew_log.CREW_WORK_COALESCE_SECONDS]
+    _fire(timers)
+    rows = [call.args[0]["slots"][0] for call in state._send_slot_patch.call_args_list]
+    assert [row["key"] for row in rows] == ["chat-7", "chat-9"]
+    assert all(row[crew_work.CREW_WORK_FIELD] == {"open": 200} for row in rows)
+    publisher.on_crew_work("chat-7")  # the next window is armed again
+    _fire(timers)
+    assert state._send_slot_patch.call_count == 3
+
+
 def test_a_followed_board_s_fold_pushes_one_row_patch_when_it_moves(monkeypatch):
     from kiro_crew.crew_log import slot_prime
 
@@ -167,8 +208,7 @@ def test_a_followed_board_s_fold_pushes_one_row_patch_when_it_moves(monkeypatch)
     state._has_legacy_slots_audience.return_value = False
     state._has_slot_patch_clients.return_value = True
     publisher = CrewLogPublisher(state)
-    loop = MagicMock()
-    loop.call_soon_threadsafe.side_effect = lambda fn, *args: fn(*args)
+    loop, timers = _loop_with_timers()
     publisher._loop = loop
     crew_work.set_listener(publisher.on_crew_work)
     crew_work.follow("chat-7", ("chat-7", "dashboard:chat-7"))
@@ -178,6 +218,7 @@ def test_a_followed_board_s_fold_pushes_one_row_patch_when_it_moves(monkeypatch)
     bus.publish(bus.FOLD_ADVANCED, _fold_event("dashboard:chat-7", value, revision=4))
     # A board nobody follows is heard by nothing here.
     bus.publish(bus.FOLD_ADVANCED, _fold_event("dashboard:chat-8", value))
+    _fire(timers)
 
     state._send_slot_patch.assert_called_once()
     (frame,), _ = state._send_slot_patch.call_args

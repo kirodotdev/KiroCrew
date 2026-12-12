@@ -12,6 +12,10 @@ from creeping up to that ceiling and staying there:
   but only while the count is at or above :data:`SWEEP_HIGH_WATER`. A tab whose
   folder sets a Chat expiry time follows that instead, at any count.
 
+With the Runtime Fabric on, neither mark counts a crew worker tab bound to an open
+work item: such a tab is always kept, so counting it would push the person's own tabs
+into History. With it off every tab counts.
+
 Either path tells the person through one notification that links to History, so
 a tab that left the sidebar is never gone without a word. A folder's Chat expiry
 time posts none: the person set it on that folder, as they would close the tab.
@@ -36,6 +40,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from kiro_crew.dashboard.slot_ownership import app_owns_slot_session
 from kiro_crew.dashboard.slot_projection import summary_rows
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, _normalize_slot_key
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -332,6 +337,11 @@ def note_foreground(state: "DashboardState", conn: int, slot_key: object) -> Non
     if isinstance(slot_key, str) and slot_key and len(slot_key) <= _MAX_FOREGROUND_KEY:
         slots[conn] = slot_key
         state.last_focused_slot = slot_key
+        # Function-local: quiet_workers reaches chat_summary, which this module's
+        # importers load later.
+        from kiro_crew.dashboard.quiet_workers import note_person_opened
+
+        note_person_opened(state, slot_key)
         # A tab the restore still owes moves to the front of what is left of it.
         if (
             getattr(state, "restoring_open_slots", False)
@@ -577,6 +587,17 @@ def notify_left_in_history(
         logger.warning("Could not publish the History notice for %d tab(s)", count, exc_info=True)
 
 
+def _unheld_reach(names: list[str], mark: int) -> bool:
+    """Whether at least *mark* of *names* hold no open work. BLOCKING; stops at *mark*."""
+    unheld = 0
+    for name in names:
+        if unheld >= mark:
+            break
+        if not crew_bound_on_disk(name):
+            unheld += 1
+    return unheld >= mark
+
+
 async def sweep_idle_slots(
     state: "DashboardState", idle_days: int, *, now: float | None = None
 ) -> list[str]:
@@ -586,6 +607,10 @@ async def sweep_idle_slots(
     A folder's Chat expiry time (:func:`folder_expiry_cutoffs`, read as committed)
     applies at any live count and replaces *idle_days* for that folder's slots,
     shorter or longer; *idle_days* ``0`` turns off only the high-water rule.
+
+    With the Runtime Fabric on, crew worker tabs bound to an open work item are not
+    counted: they are never archived, so counting them would archive the person's own
+    tabs under a fleet.
 
     Each slot closes through ``close_slot``, the tab-✕ path, so it is saved to
     history as closed and can be resumed later. App-owned slots are never swept:
@@ -606,6 +631,17 @@ async def sweep_idle_slots(
     expiry = await state.read_folders(lambda folders: folder_expiry_cutoffs(state, folders, now))
     if not high_water and not expiry:
         return []
+    if high_water and runtime_fabric_on():
+        # A worker tab bound to open work is never archived, so it does not count toward
+        # the mark either: a fleet must not archive the person's own idle tabs. Only the
+        # high-water rule is dropped; a folder's own expiry still applies. Runtime
+        # Fabric behaviour: with it off the mark counts every tab.
+        names = list(state._slots)
+        mark = SWEEP_HIGH_WATER - (state.live_slot_count() - len(names))
+        if not await asyncio.to_thread(_unheld_reach, names, mark):
+            high_water = False
+            if not expiry:
+                return []
     # Each slot is judged by the folder it is filed in now; the re-check keeps one
     # filed elsewhere by the time it would close.
     filed_in = {name: _slot_folder_id(slot) for name, slot in state._slots.items()}

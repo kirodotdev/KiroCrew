@@ -466,6 +466,12 @@ def build_register_payload(args: argparse.Namespace) -> dict:
     # a target this stub later execs itself never inherits it. Absent means
     # background, and the field is then omitted below.
     start_priority = priority_from_wire(os.environ.pop(START_PRIORITY_ENV, ""))
+    # A conductor's session (``call_origin.attach_origin``): its calls go ahead of
+    # workers' on a shared backend's queue. Read once and removed, as above.
+    from kiro_crew.call_origin import ORIGIN_ENV
+    from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR
+
+    origin = os.environ.pop(ORIGIN_ENV, "")
 
     payload = {
         "type": "register",
@@ -555,6 +561,9 @@ def build_register_payload(args: argparse.Namespace) -> dict:
     if start_priority is StartPriority.FOREGROUND:
         # Queue order at the daemon's spawn gate, never a PoolKey dimension.
         payload["start_priority"] = start_priority.value
+    if origin == ORIGIN_CONDUCTOR:
+        # Queue order on a shared backend, never a PoolKey dimension.
+        payload["origin"] = origin
     if stub_code_fingerprint and args.server in KIROCREW_BIN_MCP_SERVERS:
         # Compatibility attestation, not a PoolKey dimension. The daemon answers
         # with its own fingerprint in ``registered``; an absent or different

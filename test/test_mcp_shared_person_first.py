@@ -1,0 +1,134 @@
+"""A person's tool call on a shared Crew server goes ahead of queued worker calls.
+
+``kirocrew-core`` and its pooled siblings serve every session of the gateway from
+one backend and one queue, so a person's call (memory, ``send_message``) waited
+behind every worker call queued before it (1000-worker run). The gateway marks a
+caller whose session start a person waited on ``origin: person`` in the caller
+block, and the queue takes the oldest such call first. That is with the runtime fabric
+on; with it off the queue runs calls in arrival order, as on main.
+"""
+
+from __future__ import annotations
+
+import pytest
+from mcp_shared_helpers import (  # noqa: F401 -- the autouse fixture registers by import
+    _framing_undetected,
+    _LoopHarness,
+    _slow_then_echo,
+    _tools_call,
+)
+from test_mcp_shared_stdio_loop import _ReadSpy
+
+from kiro_crew.mcp_caller import CallerContext, build_caller_meta
+
+
+def _call(req_id: int, key: str, origin: str = "") -> dict:
+    msg = _tools_call(req_id, "fast")
+    msg["params"]["_meta"] = build_caller_meta(
+        CallerContext(session_key=key, from_gateway=True, origin=origin)
+    )
+    return msg
+
+
+def test_the_origin_rides_the_caller_block_and_only_person_is_read() -> None:
+    meta = build_caller_meta(CallerContext(session_key="dashboard:a", origin="person"))
+    assert CallerContext.from_meta(meta).origin == "person"
+    meta["kirocrew.caller"]["origin"] = "root"
+    assert CallerContext.from_meta(meta).origin == ""
+
+
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_a_person_call_is_answered_before_queued_worker_calls(monkeypatch, request, fabric) -> None:
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
+    spy = _ReadSpy(monkeypatch)
+    call_tool, started, release = _slow_then_echo()
+    harness = _LoopHarness(monkeypatch, call_tool)
+    try:
+        harness.send(_tools_call(301, "slow"))
+        assert started.wait(timeout=5.0)
+        harness.send(_call(302, "dashboard:worker-1"))
+        harness.send(_call(303, "dashboard:worker-2"))
+        harness.send(_call(304, "dashboard:person", origin="person"))
+        harness.send(_call(305, "dashboard:worker-3"))
+        spy.wait_read("the last call", lambda v: isinstance(v, dict) and v.get("id") == 305)
+        release.set()
+        assert harness.wait_for(lambda: len(harness.responses) >= 5)
+        order = [301, 304, 302, 303, 305] if fabric else [301, 302, 303, 304, 305]
+        assert [r[0] for r in harness.responses] == order
+    finally:
+        release.set()
+        harness.close()
+
+
+def test_a_stub_whose_start_a_person_waited_on_registers_a_person_caller() -> None:
+    from kiro_crew.mcp_gateway.daemon.identity import _caller_from_register
+
+    base = {"caller": {"session_key": "dashboard:a", "session_type": "dashboard"}}
+    assert _caller_from_register({**base, "start_priority": "fg"}).origin == "person"
+    assert _caller_from_register(base).origin == ""
+
+
+def test_the_http_grant_of_a_person_start_says_so() -> None:
+    from kiro_crew.mcp_gateway.http_session import _waited_on_by_a_person
+    from kiro_crew.start_priority import START_PRIORITY_ENV
+
+    assert _waited_on_by_a_person({"env": [{"name": START_PRIORITY_ENV, "value": "fg"}]})
+    assert not _waited_on_by_a_person({"env": [{"name": START_PRIORITY_ENV, "value": "bg"}]})
+    assert not _waited_on_by_a_person({"name": "kirocrew-core"})
+
+
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_a_conductor_call_goes_after_a_person_and_before_workers(
+    monkeypatch, request, fabric
+) -> None:
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
+    spy = _ReadSpy(monkeypatch)
+    call_tool, started, release = _slow_then_echo()
+    harness = _LoopHarness(monkeypatch, call_tool)
+    try:
+        harness.send(_tools_call(401, "slow"))
+        assert started.wait(timeout=5.0)
+        harness.send(_call(402, "dashboard:worker-1"))
+        harness.send(_call(403, "dashboard:conductor", origin="conductor"))
+        harness.send(_call(404, "dashboard:person", origin="person"))
+        harness.send(_call(405, "dashboard:worker-2"))
+        spy.wait_read("the last call", lambda v: isinstance(v, dict) and v.get("id") == 405)
+        release.set()
+        assert harness.wait_for(lambda: len(harness.responses) >= 5)
+        order = [401, 404, 403, 402, 405] if fabric else [401, 402, 403, 404, 405]
+        assert [r[0] for r in harness.responses] == order
+    finally:
+        release.set()
+        harness.close()
+
+
+def test_the_origin_of_a_start() -> None:
+    from kiro_crew.call_origin import ORIGIN_CONDUCTOR, origin_for
+    from kiro_crew.start_priority import StartPriority
+
+    assert origin_for("kirocrew", StartPriority.FOREGROUND) == "person"
+    assert origin_for("kirocrew-conductor", StartPriority.BACKGROUND) == ORIGIN_CONDUCTOR
+    assert origin_for("kirocrew-pipeline-conductor", StartPriority.BACKGROUND) == ORIGIN_CONDUCTOR
+    assert origin_for("kirocrew-worker", StartPriority.BACKGROUND) == ""
+    assert origin_for("my-conductor", StartPriority.BACKGROUND) == ""
+
+
+def test_a_stub_of_a_conductor_registers_a_conductor_caller() -> None:
+    from kiro_crew.mcp_gateway.daemon.identity import _caller_from_register
+
+    base = {"caller": {"session_key": "dashboard:c", "session_type": "dashboard"}}
+    assert _caller_from_register({**base, "origin": "conductor"}).origin == "conductor"
+    meta = build_caller_meta(CallerContext(session_key="dashboard:c", origin="conductor"))
+    assert CallerContext.from_meta(meta).origin == "conductor"
+
+
+def test_the_shared_queues_hold_a_fleet_of_conductors() -> None:
+    """4 conductors x 1000 workers: a full queue refuses a call (17 conductors of
+    100 calls passed the old 1024; 64 parked calls refused a dispatch that had
+    already acted). Both bounds sit past such a fleet, so calls wait."""
+    from kiro_crew.mcp_shared_calls import DEFERRED_PARKED_MAX, PENDING_CALLS_MAX
+
+    assert PENDING_CALLS_MAX >= 16 * 4000
+    assert DEFERRED_PARKED_MAX >= 4 * 4000

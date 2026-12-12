@@ -37,6 +37,7 @@ def _forget_stub_agent_bindings():
             ("kiro_crew.mcp_gateway.claim", "_BOUND_AGENTS"),
             ("kiro_crew.mcp_gateway.claim", "_CONFINED_BINDINGS"),
             ("kiro_crew.mcp_gateway.claim", "_SENT_CLAIMS"),
+            ("kiro_crew.mcp_gateway.claim", "_NEXT_PASS"),
             ("kiro_crew.mcp_gateway.daemon.identity", "_AGENT_BINDINGS"),
             ("kiro_crew.mcp_gateway.daemon.identity", "_CONFINED_RUNTIMES"),
             ("kiro_crew.mcp_gateway.daemon.identity", "_CONFINED_TOKENS"),

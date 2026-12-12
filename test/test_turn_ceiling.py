@@ -961,6 +961,11 @@ EXEMPT = {
     "session_parts/claims.py": (
         "forwards to the gate's definition rather than opening a channel turn"
     ),
+    "messaging/dispatch_recovery.py": (
+        "re-applies the closing gate without the ceiling before a re-send of a turn "
+        "its channel's gated dispatcher already admitted and counted; composing the "
+        "ceiling there would count one turn twice"
+    ),
 }
 
 

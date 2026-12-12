@@ -27,7 +27,7 @@ from pathlib import Path
 import conductor_agent_checks
 from skill_script_helpers import load_skill_script, skill_text
 
-from kiro_crew import agent
+from kiro_crew import agent, edition_locks
 from kiro_crew.agent_files import CONDUCTOR_AGENT_FILENAME, OWNED_KIRO_AGENT_FILES
 from kiro_crew.agent_sdk.drivers.acp import derived_agent_permissions
 from kiro_crew.kiro_cli import SPEC_PERMISSIONS_MIN_VERSION
@@ -59,6 +59,11 @@ def _pin_spec_permissions_cli(monkeypatch, which):
     """
     version = {"accepts": _ACCEPTS, "refuses": _REFUSES, "unknown": None}[which]
     monkeypatch.setattr("kiro_crew.kiro_cli.installed_kiro_cli_version", lambda: version)
+
+
+def _on_only(*names: str) -> tuple[str, ...]:
+    """*names* with the runtime fabric on, which grants ``work_grant_mcp``; none off, as on main."""
+    return names if edition_locks.runtime_fabric_on() else ()
 
 
 class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetiredVerbosityToken):
@@ -209,6 +214,9 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             # A read of the caller's own next worker's server names, the check
             # made before a dispatch.
             "worker_capabilities",
+            # Fenced to this conductor's own bound open items, landing at the
+            # worker's turn boundary: the unattended answer to a worker's ask.
+            *_on_only("work_grant_mcp"),
         ):
             assert f"@kirocrew-dashboard/{verb}" in granted, verb
 
@@ -227,6 +235,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "@kirocrew-dashboard/session_read_message",
             "@kirocrew-dashboard/session_status",
             "@kirocrew-dashboard/worker_capabilities",
+            *_on_only("@kirocrew-dashboard/work_grant_mcp"),
         }
         # The bare server must never appear: it would grant every verb, including
         # the four the test above withholds.
@@ -765,6 +774,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "@kirocrew-dashboard/session_read_message",
             "@kirocrew-dashboard/session_status",
             "@kirocrew-dashboard/worker_capabilities",
+            *_on_only("@kirocrew-dashboard/work_grant_mcp"),
             "@kirocrew-work/work_ledger_read",
             "@kirocrew-work/work_ledger_record",
             "@kirocrew-work/work_ask_record",
@@ -808,6 +818,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "kirocrew-dashboard/session_create",
             "kirocrew-dashboard/session_read_message",
             "kirocrew-dashboard/session_status",
+            *_on_only("kirocrew-dashboard/work_grant_mcp"),
             "kirocrew-dashboard/worker_capabilities",
         ]
         work_resources = [
@@ -963,6 +974,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "@kirocrew-dashboard/session_read_message",
             "@kirocrew-dashboard/session_status",
             "@kirocrew-dashboard/worker_capabilities",
+            *_on_only("@kirocrew-dashboard/work_grant_mcp"),
             "@kirocrew-work/work_ledger_read",
             "@kirocrew-work/work_ledger_record",
             "@kirocrew-work/work_ask_record",
@@ -1007,7 +1019,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             " either (`agent.conductor_own_child_verbs`, on by default)"
         ) in text
         assert "aimed at any other session they prompt" in text
-        assert "`work_dispatch` prompts once per item" in text
+        assert "`work_dispatch` prompts once per call" in text
         assert (
             "`session_stop` (it discards the target's in-flight work), `execute_bash`"
             " and every other core tool prompt"

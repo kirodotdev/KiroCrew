@@ -74,13 +74,15 @@ ADMISSION_SITES: dict[Site, frozenset[str]] = {
     ("acp/client_start.py", "_spawn"): frozenset({FORK, FRESH}),
     # A claude session's own agent on a process a session tree shares.
     ("acp/harness/claude.py", "ClaudeHarness.prepare_session"): frozenset({FRESH}),
-    ("acp/harness/kas.py", "KasHarness.session_extras._build"): frozenset({FORK, FRESH}),
+    ("acp/harness/kas_projection.py", "project"): frozenset({FORK, FRESH}),
     ("acp/harness/kiro.py", "KiroHarness.resolve_spawn"): frozenset({FORK}),
     # A KAS session's sub-agent target, registered in the same batch as its agent.
     ("acp/kas_subagent_targets.py", "_project_target"): frozenset({FORK, FRESH}),
     ("acp/runtime_mode_activation.py", "_activate_mode_bracketed"): frozenset({FRESH}),
     ("acp/runtime_spawn_launch.py", "_resolve_spawn_plan"): frozenset({FRESH}),
     ("acp/session_mcp.py", "_agent_spec_and_snapshot_for"): frozenset({FRESH}),
+    # The before-dispatch lookup of a KAS worker's spec, refusing what KAS startup refuses.
+    ("agent_sdk/worker_session_spec.py", "_kas_session_spec"): frozenset({FRESH}),
     ("providers/chat_share.py", "ChatSharePlacement._admit_joiner"): frozenset({FORK}),
 }
 
@@ -113,6 +115,12 @@ KNOWN_GAPS: dict[Site, tuple[frozenset[str], str]] = {
         frozenset({FORK}),
         "not a start path: it resolves the spec whose MCP servers a session mounts, "
         "and the spawn that consumes it runs its own admission",
+    ),
+    ("agent_sdk/worker_session_spec.py", "_kas_session_spec"): (
+        frozenset({FORK}),
+        "not a start path: it reads the spec whose servers worker_capabilities and "
+        "read_child_spec list before a dispatch; the worker's start is a KAS spawn, "
+        "which kas_projection.project admits through both gates",
     ),
     ("providers/chat_share.py", "ChatSharePlacement._admit_joiner"): (
         frozenset({FRESH}),

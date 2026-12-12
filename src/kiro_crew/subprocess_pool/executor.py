@@ -110,7 +110,6 @@ import atexit
 import logging
 import os
 import queue
-import select
 import struct
 import subprocess
 import sys
@@ -630,6 +629,11 @@ class _Child:
                 raise SubprocessPoolUnavailable(
                     f"child transport failed: {type(exc).__name__}"
                 ) from exc
+            except Exception:
+                # An error no arm above names leaves the pipe mid-frame, so the child is
+                # never reused; the caller sees the error as before.
+                self._kill_locked()
+                raise
             finally:
                 self.busy_since = None
             if response[4] != STATUS_OK:
@@ -702,13 +706,15 @@ def _read_exactly(
     whose header has arrived, before or after the deadline
     (see ``_ANSWERED_FRAME_DRAIN_SECS``).
     """
+    from kiro_crew.platform_compat_fdwait import wait_readable
+
     chunks: list[bytes] = []
     remaining = count
     fileno = stream.fileno()
     while remaining:
         if deadline is not None and _CAN_SELECT_PIPES:
             left = max(deadline - time.monotonic(), drain_secs)
-            ready, _, _ = select.select([fileno], [], [], left)
+            ready = wait_readable([fileno], left)
             if not ready:
                 raise _ChildTimeout
         chunk = stream.read(remaining)

@@ -22,6 +22,7 @@ floors, so local config cannot lower the sandbox.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from collections.abc import Mapping
 from types import SimpleNamespace
@@ -185,6 +186,54 @@ def preview_on(name: str, cfg: Any = None) -> bool:
         logger.debug("feature preview %s: config unreadable; treating as off", name, exc_info=True)
         return False
     return isinstance(previews, Mapping) and previews.get(name) is True
+
+
+#: The Feature Preview that turns on the runtime fabric: many automated sessions on a
+#: few shared engines, and every limit and default that goes with it. Off is main.
+RUNTIME_FABRIC = "runtime_fabric"
+#: How the gateway hands its frozen answer to the processes it starts with its own
+#: environment (the MCP gateway daemon and its backends, a stub, an engine, a cron or
+#: task-runner child): ``"1"`` on, anything else off. A harness that starts Crew's
+#: servers with a cleared environment (codex) gets it on the session element
+#: (``providers.mirrors.identity.control_plane_instance_env`` and the member mounts).
+#: An app backend's children get an allowlisted environment, so they read off.
+RUNTIME_FABRIC_ENV = "KIROCREW_RUNTIME_FABRIC"
+
+
+def freeze_runtime_fabric(cfg: Any) -> bool:
+    """Read :data:`RUNTIME_FABRIC` from *cfg* once, at gateway start, and freeze it.
+
+    The answer goes into this process's environment, so it holds for the life of the
+    process whatever a later config edit says, and every child inherits it at its
+    start instead of reading the config itself. With the fabric off, a stored
+    ``chat_runtime_sharing: true`` shares nothing, and one line says so.
+    """
+    on = preview_on(RUNTIME_FABRIC, cfg)
+    os.environ[RUNTIME_FABRIC_ENV] = "1" if on else "0"
+    if not on and preview_on("chat_runtime_sharing", cfg):
+        # WARNING: gateway.log records WARNING and above, and a person reads it there.
+        logger.warning(
+            "dashboard.feature_previews.chat_runtime_sharing is stored true and has no "
+            "effect: chats share engines only with the %s preview on",
+            RUNTIME_FABRIC,
+        )
+    return on
+
+
+def runtime_fabric_on(document: Any = None) -> bool:
+    """Whether the runtime fabric is on in this process: the value frozen at gateway
+    start (:func:`freeze_runtime_fabric`), or the one a parent passed in the start
+    environment. A process neither started nor told reads off, unless a config-load
+    site that runs before any config object exists passes the raw *document* it is
+    building from: then that document's stored switch. An LTS build reads off."""
+    if local_enable_locked("feature_previews"):
+        return False
+    frozen = os.environ.get(RUNTIME_FABRIC_ENV)
+    if frozen is not None or not isinstance(document, Mapping):
+        return frozen == "1"
+    dashboard = document.get("dashboard")
+    previews = dashboard.get("feature_previews") if isinstance(dashboard, Mapping) else None
+    return isinstance(previews, Mapping) and previews.get(RUNTIME_FABRIC) is True
 
 
 def reset_logged() -> None:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import time as _time
 from collections.abc import Callable, Iterator
 from datetime import datetime
@@ -56,6 +57,11 @@ if TYPE_CHECKING:
 
     from kiro_crew.history import ConversationLog
     from kiro_crew.history_files import CacheIdentity
+
+
+def _index_key_filename(key: str) -> str:
+    """The filename the rebuild sorts an index key by (the inverse of ``_index_key_for_stem``)."""
+    return key.replace(":", "_", 1) + ".jsonl"
 
 
 class TranscriptReadProjection:
@@ -1128,7 +1134,9 @@ class TranscriptReadProjection:
     def _rebuild_tab_id_index(self) -> None:
         """Rebuild the tab-id chain index while the owner lock is held."""
         index: dict[str, list[str]] = {}
-        for path in sorted(self._log._dir.glob(_history_facade()._TAB_ID_INDEX_GLOB)):
+        globbed = sorted(self._log._dir.glob(_history_facade()._TAB_ID_INDEX_GLOB))
+        self._log._tab_index_names = {path.name for path in globbed}
+        for path in globbed:
             key = _history_facade()._index_key_for_stem(path.stem)
             try:
                 stat = path.stat()
@@ -1156,10 +1164,51 @@ class TranscriptReadProjection:
                 index.setdefault(tab_id, []).append(key)
         self._log._tab_id_index = index
 
+    def warm_tab_id_index(self) -> None:
+        """Build the index now if it is not built (``maintenance._kick_tab_index_warm``)."""
+        with self._log._lock:
+            if self._log._tab_id_index is None:
+                self._log._rebuild_tab_id_index()
+
     def invalidate_tab_id_cache(self) -> None:
         """Mark the owner tab-id index stale for the next chained read."""
         with self._log._lock:
             self._log._tab_id_index = None
+
+    def note_created_tab_key(self, key: str, tab_id: str) -> bool:
+        """Add a transcript just created with *tab_id* to a built index in place.
+
+        A built index is a snapshot of every transcript the rebuild globs, so a file
+        created after it is the one entry it lacks; dropping the whole index for it
+        made the next chained read glob and stat every transcript again under the
+        owner lock, once per new chat (a burst of 100 chats: 100 rebuilds of a few
+        thousand files each, every chained read waiting behind them). The key goes
+        where the rebuild would put it, in filename order. A rebuild that already saw
+        the file has it, and a stale index is left for the next read to rebuild.
+
+        The same holds for an existing file whose FIRST tab id was just written: the
+        rebuild that built the index found no tab id on it, so it sits in no chain.
+        False when that cannot be shown -- the key is already in another chain -- and
+        the caller drops the index instead; True when the index is right.
+        """
+        facade = _history_facade()
+        if not tab_id or not facade.can_hold_tab_id_index_entry(key):
+            return True
+        chained = facade._index_key_for_stem(facade.transcript_stem(key))
+        with self._log._lock:
+            index = self._log._tab_id_index
+            if index is None:
+                return True
+            if any(chained in keys for other, keys in index.items() if other != tab_id):
+                return False
+            keys = index.setdefault(tab_id, [])
+            names = self._log._tab_index_names
+            if names is not None:
+                names.add(facade.transcript_stem(key) + ".jsonl")
+            if chained not in keys:
+                keys.append(chained)
+                keys.sort(key=_index_key_filename)
+        return True
 
     def note_tab_id(self, key: str, tab_id: str | None) -> None:
         """Update one already-warm tab-id chain entry when safe to do so."""
@@ -1174,11 +1223,43 @@ class TranscriptReadProjection:
                 return
             keys = index.get(tab_id)
             if not keys:
-                self._log.invalidate_tab_id_cache()
+                if not self._joins_as_only_new_file(index, key, tab_id):
+                    self._log.invalidate_tab_id_cache()
                 return
             chained = _history_facade()._index_key_for_stem(_history_facade().transcript_stem(key))
             if chained not in keys:
                 keys.append(chained)
+
+    def _joins_as_only_new_file(self, index: dict[str, list[str]], key: str, tab_id: str) -> bool:
+        """Start *tab_id*'s chain with *key* when its file is the one the index lacks.
+
+        A slot save writes its transcript itself, so a new chat's first save names a
+        tab id the built index has no file for. Dropping the index for it made a ramp
+        of new chats rebuild it, globbing and statting every transcript, once per
+        chat (21% of the gateway's GIL over 2000 sessions). One listing of
+        the directory proves the rest: when no transcript besides this key's own is
+        missing from the names the index covers, and no chain holds this key, no
+        other file can carry *tab_id*. Anything else is a rebuild. Holds the lock.
+        """
+        import fnmatch
+
+        names = self._log._tab_index_names
+        if names is None or tab_id in index:
+            return False
+        facade = _history_facade()
+        own = facade.transcript_stem(key) + ".jsonl"
+        chained = facade._index_key_for_stem(facade.transcript_stem(key))
+        try:
+            current = set(fnmatch.filter(os.listdir(self._log._dir), facade._TAB_ID_INDEX_GLOB))
+        except OSError:
+            return False
+        if current - names - {own}:
+            return False
+        if any(chained in keys for keys in index.values()):
+            return False
+        index[tab_id] = [chained]
+        names.add(own)
+        return True
 
     def _read_messages(self, key: str) -> list[dict]:
         """Read all non-metadata rows through the owner's guarded message cache.

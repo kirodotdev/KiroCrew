@@ -449,6 +449,9 @@ original diagnostic text.
 Kiro Crew automatically consolidates conversations into memory:
 - **Preferences/projects**: every 30 messages per session
 - **Daily history + lessons**: after 3 hours idle per session (`memory.history_idle_hours`)
+- **Not for dispatched workers**: a chat a conductor dispatched for a work item is skipped
+  until you open it, since its item's report is the record. Set
+  `memory.consolidate_dispatched_workers` to `true` to consolidate workers too.
 
 No manual action needed — it happens in the background. The manual trigger
 (**Summarize now** on the Memory page, **Settings → Memory**, or `POST /api/memory/consolidate`) refuses

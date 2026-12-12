@@ -23,6 +23,7 @@ from test_update_provider import _UNALLOCATABLE_PID
 
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.session import SessionManager
+from kiro_crew.testing.clock import ManualClock
 
 
 @pytest.fixture
@@ -220,6 +221,54 @@ async def test_the_hook_still_reaps_drained_runtimes(cfg):
 
     drained.kill.assert_awaited_once()
     assert mgr._draining_bg_runtimes == []
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_an_empty_kas_runtime_is_parked_after_two_minutes(cfg, monkeypatch):
+    """An empty engine still holds ~224 MB: KAS's is parked once empty that long."""
+    import kiro_crew.session_background as bg
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+
+    clock = ManualClock(monotonic_start=1000.0)
+    clock.install(monkeypatch, bg)
+    mgr = SessionManager(cfg, provider_factory=_provider_factory())
+    rt = _runtime(busy=False, stale=None)
+    rt.acp_backend = ACP_BACKEND_KAS
+    mgr._bg_runtime = rt
+
+    assert await mgr._reap_idle_stale_bg_runtime() is False  # the clock starts
+    clock.advance(bg.BG_EMPTY_RETIRE_SECS - 1)
+    assert await mgr._reap_idle_stale_bg_runtime() is False
+    clock.advance(2)
+    assert await mgr._reap_idle_stale_bg_runtime() is True
+    assert mgr._draining_bg_runtimes == [rt]
+    rt.kill.assert_not_awaited()
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_session_on_the_runtime_restarts_its_empty_clock(cfg, monkeypatch):
+    import kiro_crew.session_background as bg
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+
+    clock = ManualClock(monotonic_start=1000.0)
+    clock.install(monkeypatch, bg)
+    mgr = SessionManager(cfg, provider_factory=_provider_factory())
+    busy = [False]
+    rt = _runtime(busy=False, stale=None)
+    rt.has_active_or_initializing_sessions = lambda: busy[0]
+    rt.acp_backend = ACP_BACKEND_KAS
+    mgr._bg_runtime = rt
+
+    assert await mgr._reap_idle_stale_bg_runtime() is False
+    clock.advance(bg.BG_EMPTY_RETIRE_SECS - 10)
+    busy[0] = True
+    assert await mgr._reap_idle_stale_bg_runtime() is False
+    busy[0] = False
+    clock.advance(20)
+    assert await mgr._reap_idle_stale_bg_runtime() is False  # empty again from here
+    assert mgr._bg_runtime is rt
     await mgr.close_all()
 
 

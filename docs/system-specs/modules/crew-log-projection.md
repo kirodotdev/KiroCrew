@@ -1383,7 +1383,11 @@ ending reach none, and a crashed worker is surfaced by the item's `stale` / `orp
 flags on the loop's scheduled tick.
 Other subscribers take the same door: the dynamic dashboard's data channel
 (`dashboard_feed.DashboardFeed`, one `baseline=True` subscription per manifest cell), the
-crew page's followed `work` boards (`dashboard/crew_work.py`), the code channel's board
+crew page's followed `work` boards (`dashboard/crew_work.py`; the conductor row's `crew_work`
+`slot_patch` is coalesced in `CrewLogPublisher._schedule_crew_work`, one per row per
+`CREW_WORK_COALESCE_SECONDS` (1 s) with the summary read at the window's end, so its rate
+does not grow with the worker report rate; that window holds only with the runtime fabric
+on, and off, as on main, each move sends the row its patch at once), the code channel's board
 watcher (`slack/code_channels/board`), and the OTel export
 (`metrics/crew_log_export.py`, every `session`-scoped `FOLD_ADVANCED`).
 
@@ -1647,7 +1651,42 @@ without a `parent` folds to the parent its earlier log recorded. Only
 `session/released` retracts an edge. A `session/spawned` on a CREATOR's log fills a
 child's creating edge only when none of the child's own records names a parent, and
 gives a child with no log yet a node of its own, so a restart between `session_create`
-and the child's first turn keeps the child under its creator. The tree is keyed by slot and reads `parent.slot` only:
+and the child's first turn keeps the child under its creator.
+
+A creator unit contributes at most `SPAWNED_PER_UNIT_CAP` spare spawns (children whose
+own record names a parent: the fold and `created()` answer for them without the spawn),
+and every load-bearing one (a child with no log, or one whose logs name no parent), the
+only source of that child's edge, whatever their number (`store_retention.SpawnWindow`).
+So a conductor that dispatched more workers than the per-unit cap before they ran keeps
+every one of them under it across a restart, as the running gateway did. That is the
+rule with the runtime fabric on. With it off the read is main's (`SpawnWindow.add`): it
+holds the newest `SPAWNED_PER_UNIT_CAP` spawns of every child whatever *parented* says,
+`hit_cap` is set when one is evicted, and `cut` when an evicted child is not in
+*parented*; `TREE_UNIT_CAP` plays no part. A cut read makes the reading `incomplete`,
+and a capped replay is not cached as the unit's whole answer. With it on, the read holds
+at most `TREE_UNIT_CAP` load-bearing spawns of a unit, the most the projection keeps:
+past it the oldest goes and the read is `cut` (100,000 of them: about 6 MiB and 3.7 s,
+measured). The projection then holds at most `TREE_UNIT_CAP` spawns in all
+(`_evict_spawned_to_cap_locked`), spare ones first; with the runtime fabric off it is
+main's: oldest first by `(at, slot, sid)` whoever the child is, and any eviction marks the
+reading `incomplete` and sets `over_cap`. That total cap is shared: past it one
+creator's children that never ran push out another creator's oldest ones, which then lose
+their creator, on a running gateway and now after a restart too. Only dropping a
+load-bearing spawn, by the read's `cut` or by that eviction, marks the reading
+`incomplete` and sets `over_cap` (the dashboard's `lineage_over_cap`), and then
+`spawns_only` says that is its only cause. It hides logless children the fold then holds no node for, and a
+logless child can be a parent (a handoff can name a receiver that never ran), so
+`_slot_tree_parent` (adopt, release, handoff) answers only for a chain whose start
+slots and every parent up them are nodes, and refuses the rest; every other reader
+keeps reading `incomplete`. A spare spawn the held set dropped (the total cap, a
+capped seed read, a capped re-read) is remembered until the next seed, and
+forgetting a record that names a parent then marks the spawns hidden
+(`TreeReading.spawns_hidden`): the whole read would cite that child from the spawn
+still on its creator's log. That mark is not `incomplete`, so depth, the roots gauge
+and the session roster keep answering; only `_slot_tree_parent` reads it, and sends
+the answer down the same chain check `spawns_only` does. A conductor
+unit is never aged out while it lives, so the cap is met by what it keeps, not by
+waiting for retention. The tree is keyed by slot and reads `parent.slot` only:
 `parent.sid` on the entry is the creator's ACP session id at the moment of
 creation, an audit citation for a reader of the logs themselves (`crew-log-core.md`
 section 5), and a slot outlives its ACP session, so it is not what a live row

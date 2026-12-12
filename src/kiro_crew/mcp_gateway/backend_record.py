@@ -15,6 +15,23 @@ that pid still carries the same start id, so a pid recycled onto an unrelated
 process (or its group) is never signalled. A line with no start id -- the bare
 ``<pid>`` a daemon from before this format wrote -- is unknown identity and is
 left alone rather than killed.
+
+A per-chat copy's line carries a third field, the name of the copy's own scope
+unit (``kirocrew-pc-<16 hex>.scope``, ``per_chat_copy.wrap_argv_for_copy``). A
+reap stops that unit (``per_chat_copy.stop_scope``) whatever became of the
+recorded pid: a browser the copy's server started in a session of its own is
+outside the copy's process group and outlives it, never its scope. The unit is
+its own identity: a random name only the gatewayd that wrote this record gave a
+scope, under this socket, so for a record nobody else changed a reap stops no
+other gatewayd's copy, no engine's scope and nothing of another home. The reap
+checks the name's shape only, and a chat's sandbox can write this file: a
+rewritten row can name any same-user copy-shaped unit, which a same-user process
+can already stop, and whose processes it can already signal, itself. The record is also written as soon as a copy
+starts (:func:`publish`), not only on the heartbeat, so a gatewayd that dies
+within a minute of a copy's start still leaves its unit on disk. Known limit: a
+unit whose stop fails at a reap is logged by name at warning and not tried
+again (the record is removed), and a live gatewayd does not retry a failed stop
+either; the unit is only written on, for a later gatewayd's boot reap.
 """
 
 from __future__ import annotations
@@ -24,11 +41,14 @@ import contextlib
 import glob
 import logging
 import os
+import re
+import threading
 import time
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 from kiro_crew import platform_compat, process_identity
+from kiro_crew.atomic_write import replace_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +91,18 @@ async def reap_all(paths: Iterable[Path], *, reason: str) -> int:
     return killed
 
 
-def render(identities: Iterable[tuple[int, Optional[str]]]) -> str:
+#: A copy's scope unit as :func:`per_chat_copy.wrap_argv_for_copy` names it; any other
+#: third field is ignored, so a reap never stops a unit it did not name.
+_COPY_UNIT = re.compile(r"\Akirocrew-pc-[0-9a-f]{16}\.scope\Z")
+#: Where this daemon's record is written from outside the heartbeat (:func:`publish`).
+_TARGET: dict[str, Any] = {}
+_PUBLISH_LOCK: Optional[asyncio.Lock] = None
+
+
+def render(
+    identities: Iterable[tuple[int, Optional[str]]],
+    scopes: Iterable[tuple[int, Optional[str], str]] = (),
+) -> str:
     """Render the record for ``(pid, start_id)`` pairs.
 
     The start id is the one each backend captured at spawn
@@ -80,7 +111,97 @@ def render(identities: Iterable[tuple[int, Optional[str]]]) -> str:
     the stranger's identity as the backend's. A pair with no start id is
     written as a bare pid and will therefore never be reaped from this record.
     """
-    return "\n".join(f"{pid} {start}" if start else str(pid) for pid, start in identities)
+    # One line per unit, never keyed by pid: the unit names the copy on its own,
+    # so two copies still starting (both pid 0) and a start id that differs or is
+    # unknown each keep their unit on the record.
+    pending = list(scopes)
+    lines = []
+    for pid, start in identities:
+        match = next((s for s in pending if start and s[0] == pid and s[1] == start), None)
+        if match is not None:
+            pending.remove(match)
+            lines.append(f"{pid} {start} {match[2]}")
+        else:
+            lines.append(f"{pid} {start}" if start else str(pid))
+    # A copy not in the pool yet, or whose identity the pool does not confirm, is
+    # recorded by its unit alone as ``- - <unit>``, which :func:`parse` drops and
+    # :func:`parse_units` reads, so its scope is on disk before systemd-run makes it.
+    lines.extend(f"- - {unit}" for _pid, _start, unit in pending)
+    return "\n".join(lines)
+
+
+def render_units(units: Iterable[str]) -> str:
+    """A record of copy scope units alone (``- - <unit>`` each), for a reap to stop."""
+    return "\n".join(f"- - {unit}" for unit in units)
+
+
+def parse_units(raw: str) -> list[str]:
+    """The copy scope units the record names, in its order (a third field only).
+
+    A third field that is not a copy's unit name is skipped and logged: the reap
+    stops nothing it did not name.
+    """
+    units = []
+    skipped = 0
+    for line in raw.splitlines():
+        fields = line.split()
+        if len(fields) < 3:
+            continue
+        if _COPY_UNIT.match(fields[2]):
+            units.append(fields[2])
+        else:
+            skipped += 1
+    if skipped:
+        logger.warning(
+            "mcp-gateway: skipped %d backend record row(s) whose third field is not a "
+            "per-chat copy's scope unit",
+            skipped,
+        )
+    return units
+
+
+def write(path: Path, record: str) -> None:
+    """Replace *path* with *record* atomically: a temp file beside it, then a rename.
+
+    The rename is ``atomic_write.replace_with_retry``: ``os.replace`` on POSIX, and
+    on Windows the same call retried through a scanner's sharing-violation window.
+
+    The one writer of the record (the heartbeat and a copy start through
+    :func:`publish`, a clean stop directly), so a kill mid-write leaves the old
+    record or the new one, never an empty or half one. Blocking: off the loop.
+    """
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(record, encoding="utf-8")
+        replace_with_retry(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def set_target(path: Optional[Path], pool: Any) -> None:
+    """Where :func:`publish` writes this daemon's record, and the pool it lists."""
+    if path is None:
+        _TARGET.clear()
+    else:
+        _TARGET.update(path=path, pool=pool)
+
+
+async def publish() -> None:
+    """Write this daemon's record now: its live backends and its copies' scope units."""
+    global _PUBLISH_LOCK
+    path, pool = _TARGET.get("path"), _TARGET.get("pool")
+    if path is None or pool is None:
+        return
+    from kiro_crew.mcp_gateway import per_chat_copy
+
+    if _PUBLISH_LOCK is None:
+        _PUBLISH_LOCK = asyncio.Lock()
+    async with _PUBLISH_LOCK:
+        record = render(pool.live_backend_identities(), per_chat_copy.live_scopes())
+        with contextlib.suppress(OSError):
+            await asyncio.to_thread(write, path, record)
 
 
 def parse(raw: str) -> list[tuple[int, Optional[str]]]:
@@ -166,8 +287,28 @@ async def reap(path: Path, *, reason: str) -> int:
             killed += 1
         else:
             left.setdefault(outcome, []).append(pid)
+    from kiro_crew.mcp_gateway import per_chat_copy
+
+    units = parse_units(raw)
+    stopped = 0
+    failed: list[str] = []
+    for unit in units:
+        if await per_chat_copy.stop_scope(unit):
+            stopped += 1
+        else:
+            failed.append(unit)
     with contextlib.suppress(OSError):
         path.unlink()
+    if units:
+        logger.warning(
+            "mcp-gateway: stopped %d of %d per-chat copy scope(s) from %s (%s); "
+            "not stopped and not tried again: %s",
+            stopped,
+            len(units),
+            path,
+            reason,
+            failed,
+        )
     if killed or left:
         logger.warning(
             "mcp-gateway: reaped %d orphaned backend tree(s) from %s (%s); left %d entr(ies): %s",

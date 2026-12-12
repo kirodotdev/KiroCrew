@@ -93,7 +93,16 @@ from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS  # noqa: F401 - not a
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
 from kiro_crew.mcp_gateway import socketsec  # noqa: F401
 from kiro_crew.mcp_gateway import tool_surface  # noqa: F401 - not a seam
-from kiro_crew.mcp_gateway import backend_record, credwatch, hazards, launch_approval, transport
+from kiro_crew.mcp_gateway import (
+    backend_record,
+    credwatch,
+    hazards,
+    http_front,
+    http_listener,
+    launch_approval,
+    per_chat_copy,
+    transport,
+)
 from kiro_crew.mcp_gateway.admission import SpawnGateClosed  # noqa: F401 - not a seam
 from kiro_crew.mcp_gateway.admission import SpawnGateTimeout  # noqa: F401 - not a seam
 from kiro_crew.mcp_gateway.admission import (
@@ -141,6 +150,9 @@ from kiro_crew.mcp_gateway.daemon.admission_protocol import (  # noqa: F401
     _target_unknown_log_reason,
 )
 from kiro_crew.mcp_gateway.daemon.audit import (  # noqa: F401
+    _FRONT_KEYS_MAX,
+    _FRONT_REFUSALS,
+    _FRONT_WINDOW_SECS,
     _audit_abort_applied,
     _audit_agent_binding,
     _audit_agent_socket_decision,
@@ -148,6 +160,7 @@ from kiro_crew.mcp_gateway.daemon.audit import (  # noqa: F401
     _audit_caller_rekey,
     _audit_declaring_agent_denied,
     _audit_disconnect_cancel,
+    _audit_front,
     _audit_owner_port,
     _audit_peer_allowed,
     _audit_peer_denied,
@@ -162,6 +175,8 @@ from kiro_crew.mcp_gateway.daemon.audit import (  # noqa: F401
     _audit_reserved_stub_prefix_denied,
     _audit_spawn_capacity,
     _audit_stand_down,
+    _write_front,
+    flush_front_refusals,
 )
 from kiro_crew.mcp_gateway.daemon.cli import (  # noqa: F401
     _DEFAULT_SOCKET_NAME,
@@ -189,10 +204,13 @@ from kiro_crew.mcp_gateway.daemon.connection import (  # noqa: F401
     _read_line_or_gone,
     _should_leave_unshareable,
     _teardown_connection,
+    _virtual_conn,
     _warn_no_declared_env,
+    observed_retreat,
 )
 from kiro_crew.mcp_gateway.daemon.control import (  # noqa: F401
     _RECYCLE_SERVER_NAME_MAX,
+    _REGRANTED,
     _apply_abort,
     _apply_agent_binding,
     _apply_claim,
@@ -201,6 +219,7 @@ from kiro_crew.mcp_gateway.daemon.control import (  # noqa: F401
     _apply_recycle_server,
     _apply_set_spawn_capacity,
     _apply_stand_down,
+    _audit_http_grant,
     _control_sender_refusal,
     _owner_sender_refusal,
     _pong_payload,
@@ -401,7 +420,11 @@ from kiro_crew.mcp_gateway.rewriter import (  # noqa: F401
     records_dir,
 )
 from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX, resolve_secret_uris
-from kiro_crew.mcp_gateway.shutdown_budget import DRAIN_SECS, POOL_SHUTDOWN_SECS
+from kiro_crew.mcp_gateway.shutdown_budget import COPY_SCOPE_STOPS_SECS as _COPY_SCOPE_STOPS_SECS
+from kiro_crew.mcp_gateway.shutdown_budget import (
+    DRAIN_SECS,
+    POOL_SHUTDOWN_SECS,
+)
 from kiro_crew.mcp_gateway.spill import cleanup_old_spill_files
 from kiro_crew.mcp_gateway.stub import TARGET_UNKNOWN_REASON
 from kiro_crew.mcp_gateway.stub import fallback_counts as stub_fallback_counts  # noqa: F401
@@ -618,7 +641,10 @@ def _has_outstanding_work(pool: BackendPool) -> bool:
          critical section, so invisible to both the pending map and the queue
          depth.
 
-    Stage 4 is the LAST application-level stage: once ``drain()`` returns the
+    5.   :func:`http_front.calls_in_flight` -- a loopback HTTP call whose answer
+         the front has not handed to its client yet, the HTTP form of 1-4.
+
+    Stage 4 is the LAST application-level stage of a stub's reply: once ``drain()`` returns the
     bytes are in the kernel socket buffer and delivery is not ours to
     guarantee. So this predicate is complete, not merely one stage deeper.
 
@@ -626,7 +652,8 @@ def _has_outstanding_work(pool: BackendPool) -> bool:
     credential cutover may be mid-flight), so a restart cannot cut a call a
     draining backend still serves.
     """
-    if _active_stub_writes:
+    if _active_stub_writes or http_front.calls_in_flight():
+        # 5. A loopback HTTP call whose answer the front has not handed back yet.
         return True
     return any(backend.outstanding_work for backend in pool.all_backends())
 
@@ -650,6 +677,7 @@ async def run_gatewayd(
     initialize_timeout_secs: float = 10.0,
     host_budget_limits: Optional[HostBudgetLimits] = None,
     keep_alive_servers: frozenset[str] = frozenset(),
+    http_listen_fd: int = -1,
 ) -> None:
     """Run the gateway until ``stop_event`` is set.
 
@@ -887,8 +915,29 @@ async def run_gatewayd(
     # socket readiness and every task already on this loop.
     await asyncio.to_thread(hazards.install_sink, records_dir(socket_path))
 
-    async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    def _shared_backend_up(register: dict[str, Any]) -> bool:
+        """Whether *register* would attach to a shared backend already up (no wait).
+
+        A connection asking for its own backend, or one a hazard retreat sends to
+        one, gets a backend started for it, so it is never already up.
+        """
+        if register.get("poolable") is not True:
+            return False
+        key = PoolKey.from_register(register)
+        return not observed_retreat(key) and pool.shared_backend_up(key)
+
+    def _retreated(register: dict[str, Any]) -> bool:
+        """Whether a hazard retreat is on record for the launch a pooled *register* names."""
+        if register.get("poolable") is not True:
+            return False
+        return bool(observed_retreat(PoolKey.from_register(register)))
+
+    async def _handle(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter, virtual: Any = None
+    ) -> None:
         task = asyncio.current_task()
+        if task is not None:
+            connections.add(task)
         try:
             await _handle_connection(
                 reader,
@@ -899,6 +948,7 @@ async def run_gatewayd(
                 hot_keys,
                 stop_event=stop_event,
                 admission=admission,
+                virtual=virtual,
             )
         except asyncio.CancelledError:
             # Normal on shutdown — propagate for the gather() below.
@@ -987,6 +1037,21 @@ async def run_gatewayd(
         # the per-connection peer check in _handle_connection is the second
         # layer.
         transport.harden_endpoint(socket_path)
+        # Kiro Crew's own servers over loopback HTTP, so a session needs no stub
+        # process for them. A listener that cannot start leaves every session on
+        # its stubs (the gateway's grant is refused), so it never stops the daemon.
+        # Only on the socket the gateway handed in (``http_listener``): one the daemon
+        # bound itself would be free again after its exit, for anyone to bind.
+        try:
+            handed = http_listener.adopt_handed(http_listen_fd)
+            if handed is None:
+                logger.info("no http MCP listener handed in; sessions keep their stubs")
+            else:
+                await http_front.start(_handle, handed, _shared_backend_up, _retreated)
+        except Exception:
+            logger.warning(
+                "http MCP endpoint did not start; sessions keep their stubs", exc_info=True
+            )
         # Clean up stale spill files from prior runs (older than 24h).
         try:
             await asyncio.get_running_loop().run_in_executor(
@@ -1153,12 +1218,17 @@ async def run_gatewayd(
         # into a spawn that the pool teardown below would immediately reap.
         with contextlib.suppress(Exception):
             await admission.close()
-        # Stop accepting first, but do NOT await wait_closed() yet: since
+        # Stop accepting before anything below awaits, so no stub registers on a
+        # daemon that is already stopping; do NOT await wait_closed() yet: since
         # Python 3.12 it waits for every accepted connection to finish, so
         # awaiting it here would block for as long as any stub stayed
         # connected -- the drain and cancel below are what let it return.
         if server is not None:
             server.close()
+        # The HTTP front takes no new work either; its calls in flight are drained
+        # below with the stubs' and it is torn down after the drain.
+        with contextlib.suppress(Exception):
+            await http_front.begin_stop()
 
         # Phase 1: let outstanding CLIENT WORK finish. The wait condition is
         # deliberately "some backend still owes a response", NOT "the connection
@@ -1171,10 +1241,14 @@ async def run_gatewayd(
         # (awaiting the backend, mid-MCP-Apps delivery, queued for the stub
         # writer), so a completed-but-undelivered reply still holds the drain
         # open. An idle bridge owes nothing and is cancelled in Phase 2 below.
-        if connections:
+        if connections or http_front.calls_in_flight():
             drain_deadline = time.monotonic() + _SHUTDOWN_DRAIN_SECS
             while time.monotonic() < drain_deadline and _has_outstanding_work(pool):
                 await asyncio.sleep(0.05)
+        # What the drain left: each HTTP call still running gets the ended session's
+        # error, as a stub's call is cancelled below.
+        with contextlib.suppress(Exception):
+            await http_front.stop()
 
         # Phase 2: cancel whatever is still in-flight.
         for task in list(connections):
@@ -1221,10 +1295,22 @@ async def run_gatewayd(
 
         await pool.shutdown_all(timeout=POOL_SHUTDOWN_SECS)
         mcp_gateway_gauges.unbind_pool(pool)
-        # Clean shutdown drained every backend; drop the out-of-band reap list
-        # so a supervising manager never killpg's now-dead pids.
-        with contextlib.suppress(OSError):
-            Path(f"{socket_path}.backends").unlink()
+        # The copies' processes are gone; their scope stops run now, under one
+        # bound. A scope still live after it stays on the record the next
+        # gatewayd reaps, so a clean stop leaves none unstopped and unrecorded.
+        left = await per_chat_copy.finish_scope_stops(_COPY_SCOPE_STOPS_SECS)
+        if left:
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(
+                    backend_record.write,
+                    Path(f"{socket_path}.backends"),
+                    backend_record.render_units(left),
+                )
+        else:
+            # Clean shutdown drained every backend; drop the out-of-band reap list
+            # so a supervising manager never killpg's now-dead pids.
+            with contextlib.suppress(OSError):
+                Path(f"{socket_path}.backends").unlink()
 
         # Only tear down the endpoint WE bound. On the EADDRINUSE path a foreign
         # live daemon already owns it (server stays None, transport.remove_stale
@@ -1261,6 +1347,7 @@ async def _acquire_backend(
     on_queued: Optional[OnQueued] = None,
     prewarm: bool = False,
     priority: StartPriority = StartPriority.BACKGROUND,
+    per_chat: Any = None,
     queue_session: Optional[Callable[[], str]] = None,
 ) -> tuple[Backend, bool]:
     """Return ``(backend, was_spawned)`` for ``pool_key`` — spawning one via
@@ -1323,6 +1410,11 @@ async def _acquire_backend(
     :class:`OwnerPortUnproven` when the owner's port is still unknown at the
     deadline, or when it changed during every attempt
     to spawn a private backend.
+
+    ``per_chat`` (a ``per_chat_copy.PerChatLaunch``, with ``exclusive_stub_uuid``)
+    starts the chat's per-chat copy: the approved command and arguments, the chat
+    engine's environment and the session's folder in place of the daemon's, and
+    the engine's wrap and scope around it (``per_chat_copy.wrap_argv_for_copy``).
     """
     await _await_owner_port(
         pool_key, admission=admission, deadline=wait_deadline, on_queued=on_queued
@@ -1332,6 +1424,9 @@ async def _acquire_backend(
     if target is None:
         raise _TargetUnknown(_target_unknown_reason(pool_key))
     command, args, env, work_dir = target
+    resolver_env = env
+    if per_chat is not None:
+        env, work_dir = per_chat_copy.copy_env(per_chat), per_chat.work_dir
 
     was_spawned = False
     label = pool_key.human_readable()
@@ -1489,7 +1584,7 @@ async def _acquire_backend(
                 accepted_temp_keys = ()
                 logger.warning(
                     "MCP gateway backend [%s]: ignoring spec-declared %s — %s; "
-                    "spawning with the managed temp instead",
+                    "spawning with the %s temp instead",
                     pool_key.server_name,
                     format_declared_temp_refusals(refused, redactor=redact),
                     "; ".join(
@@ -1499,17 +1594,21 @@ async def _acquire_backend(
                             redactor=redact,
                         )
                     ),
+                    "managed" if per_chat is None else "chat engine's",
                 )
                 declared = {
                     key: value
                     for key, value in declared.items()
                     if key.upper() not in CANONICAL_TEMP_KEYS
                 }
-                spawn_env = {
-                    key: value
-                    for key, value in spawn_env.items()
-                    if key.upper() not in CANONICAL_TEMP_KEYS
-                }
+                if per_chat is None:
+                    spawn_env = {
+                        key: value
+                        for key, value in spawn_env.items()
+                        if key.upper() not in CANONICAL_TEMP_KEYS
+                    }
+                # A per-chat copy keeps its engine's temp keys (its chat's scratch):
+                # no managed temp is added to a copy to stand in for them.
             elif accepted_temp_keys:
                 declared_temp_values = {
                     key.upper(): value
@@ -1538,11 +1637,22 @@ async def _acquire_backend(
         # Resolve secret:// URIs in env values — ephemeral, in-memory only.
         # The sidecar on disk retains the raw URI template; resolution happens
         # at spawn time so values are always fresh from the vault.
-        spawn_env, _secret_keys = await asyncio.to_thread(
-            resolve_secret_uris,
-            spawn_env,
-            Path(_config_dir()),
-        )
+        if per_chat is not None:
+            # A per-chat copy runs in the chat's sandbox: no secret is resolved
+            # into it, and one whose environment names one does not start.
+            secret_keys = per_chat_copy.secret_reference_names(spawn_env)
+            if secret_keys:
+                raise _TargetUnknown(
+                    f"server {pool_key.server_name!r}: a per-chat copy is never given a "
+                    f"vault secret ({', '.join(secret_keys)})"
+                )
+            _secret_keys: set[str] = set()
+        else:
+            spawn_env, _secret_keys = await asyncio.to_thread(
+                resolve_secret_uris,
+                spawn_env,
+                Path(_config_dir()),
+            )
         if pool_key.server_name in CONTROL_PLANE_BACKENDS:
             # Bound again after the gate's wait: the owner may have announced a
             # new port since resolution, and the respawn after a ``reusable``
@@ -1590,7 +1700,8 @@ async def _acquire_backend(
         # still build its stdio from UTF-8 rather than a Windows ANSI codepage or
         # a hostile inherited encoding. The one constant keeps this site and the
         # gateway's own process environment in step.
-        spawn_env.update(_UTF8_PROCESS_ENV)
+        if per_chat is None:
+            spawn_env.update(_UTF8_PROCESS_ENV)
         # The gate above may have queued this spawn. Re-read the operator's
         # approval at the last await before fork, then resolve the same PoolKey
         # again so both its environment identity and the exact command remain
@@ -1609,15 +1720,16 @@ async def _acquire_backend(
         # The ssh-agent socket decision is re-judged here too: a grant withdrawn, or
         # a path refused, while this spawn queued must not reach the child. A
         # socket that became available meanwhile is left out, as first decided.
-        offered = env.get("SSH_AUTH_SOCK")
+        offered = resolver_env.get("SSH_AUTH_SOCK")
         if offered is not None and fresh_target[2].get("SSH_AUTH_SOCK") != offered:
             raise _TargetUnknown(
                 f"ssh-agent socket decision changed for server {pool_key.server_name!r}"
             )
         # Resolved before the child exists: an await after the spawn could be
         # cancelled and leave a process nothing registered or reaps.
+        spawn_dir = work_dir if per_chat is not None else fresh_target[3]
         configured_folders = await asyncio.to_thread(
-            _scope_hooks.launch_folders, list(args), fresh_target[3]
+            _scope_hooks.launch_folders, list(args), spawn_dir
         )
         try:
             backend = await spawn_backend(
@@ -1625,7 +1737,8 @@ async def _acquire_backend(
                 command=command,
                 args=list(args),
                 env=spawn_env,
-                work_dir=fresh_target[3],
+                work_dir=spawn_dir,
+                per_chat=per_chat,
                 # Containment yields only to temp keys cleared by the shared rule.
                 # ``spawn_backend`` checks them again after secret resolution, so a
                 # path hidden behind ``secret://`` cannot bypass the runtime check.
@@ -1663,6 +1776,7 @@ async def _acquire_backend(
         # gateway answers them (``backend_caller_scope``).
         _scope_hooks.note_launch(backend, configured_folders)
         backend.owner_port = owner_port
+        per_chat_copy.remember_launch(backend, per_chat)
         # Start the stdout pump immediately so replies to the first
         # forwarded message can route back. The task is owned by the
         # Backend and cancelled at shutdown().

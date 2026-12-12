@@ -400,10 +400,15 @@ describe('Settings > Developer > Feature Previews', () => {
     walk(resolve(settingsDir, 'FeaturePreviewsSection.tsx'))
     return declared
   }
-  /** The drawn rows: label -> carries an InfoTip. */
+  /**
+   * The drawn rows: label -> carries an InfoTip. The per-harness sharing rows are
+   * drawn from a table, not a declared `<SettingsToggle>`, and are pinned by
+   * `chatRuntimeSharingHarnessRows.test.tsx`; ACP runtime sharing is on by default,
+   * so they are drawn here.
+   */
   const renderedRows = () =>
     new Map(
-      screen.getAllByRole('switch').map(sw => {
+      screen.getAllByRole('switch').filter(sw => !sw.closest('[data-testid="chat-sharing-harnesses"]')).map(sw => {
         const row = sw.closest('[data-setting-label]')
         return [sw.getAttribute('aria-label') ?? '?', !!row?.querySelector('[data-settings-hint] button')] as const
       }),

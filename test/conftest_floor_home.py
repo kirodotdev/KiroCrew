@@ -23,6 +23,18 @@ import tempfile
 import pytest
 from conftest_floor_guards import floor_guard
 
+# ── Runtime fabric switch (part of the rootdir floor) ────────────────────────
+# A shell under a gateway started with the runtime fabric on inherits
+# ``KIROCREW_RUNTIME_FABRIC=1`` (``edition_locks.freeze_runtime_fabric``), which
+# every reader takes as on, so a fixture of any scope would run the fabric. Cleared
+# here, when the rootdir ``conftest.py`` loads this part at its own import: once per
+# process (each xdist worker imports it), before any test module imports
+# ``kiro_crew``, so every pytest run, in every test tree, starts off. For tests under
+# ``test/`` only, as with ``_memory_guards_on``,
+# ``test/conftest_limits_on._runtime_fabric_off`` also puts the variable back after
+# each test, and the ``runtime_fabric_on`` fixture turns it on for a marked test.
+os.environ.pop("KIROCREW_RUNTIME_FABRIC", None)
+
 # ── how this run names the directories it leaves in the platform temp root ────
 #
 # Defined here, in the floor part loaded first, rather than beside :func:`_create_tmp_root`

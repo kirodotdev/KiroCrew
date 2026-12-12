@@ -159,6 +159,9 @@ class TestAgentSettingsPut:
     ) -> None:
         """Deny-by-default: ``{subagent_auto_max: N, max_subagents: N}`` must not
         let one request raise the ceiling and immediately spend it."""
+        seeded_config.write_text(
+            json.dumps({"agent": {"subagent_auto_max": 24}}), encoding="utf-8", newline="\n"
+        )
         async with TestClient(TestServer(_agent_cfg_app())) as client:
             resp = await _put_agent(
                 client,

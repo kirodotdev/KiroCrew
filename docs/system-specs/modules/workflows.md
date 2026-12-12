@@ -80,8 +80,9 @@ leaves only in the relative-import sense the test checks.
 The same test forbids the engine from importing `kiro_crew.dashboard.state` or
 `kiro_crew.dashboard.ws` directly, so progress leaves the engine only through the
 injected event sink. `agent_exec`, `agent_pool`, and `store` are **optional
-adapters**, not engine layers. `runner.py` imports `kiro_crew.sel` and the
-`kiro_crew.security` redactors inside `try/except ImportError` and degrades to a
+adapters**, not engine layers. `runner.py` imports `kiro_crew.sel`, and
+`runner_errors.py` (the run's failure texts, imported back by `runner.py`) the
+`kiro_crew.security` redactors, inside `try/except ImportError`; both degrade to a
 no-op audit and unredacted (still truncated) failure text, so the engine stays
 importable standalone. `store.py` guards only `kiro_crew.config.loader.KiroCrewConfig`
 that way (falling back to `config_dir()/workflows`); its `platform_compat`,
@@ -141,11 +142,38 @@ run_id`.
 async def agent(
     self, prompt: str, *, label=None, phase=None, schema=None, model=None,
     agent=None, effort=None, cwd=None, session=None, nudge=None, backend=None,
+    mcp_servers=None,
     memory=False,
 ) -> AgentResult
 ```
 
 Semantics, from `runner._RunContext.agent`:
+
+- **MCP servers (`mcp_servers=`).** A step on the default agent or the worker
+  mirror carries only the servers its call names, Kiro Crew's own included
+  (`automated_mcp_scope.step_execution`, a `mcp_bare` record bound to the step's
+  key by `WorkflowScope.prepare(step_agent=...)`) when it names servers or starts
+  on KAS. With nothing named on claude, codex or pi (the step's own backend,
+  `mate_worker.subagent_start_backend`) it keeps every server, as with the preview
+  off: those harnesses mount servers from their own config, which the gate cannot
+  tell from Kiro Crew's. A step whose run's caller is narrowed keeps that narrowing
+  there instead; on the default agent or the worker mirror, not for a Bot or a
+  member, the run's reply key `mcp_servers_note` names the Kiro Crew servers it
+  carries (`worker_mcp_selection.inherited_note`). A step on another agent keeps
+  that agent's servers unless the call names some, and a step never has more
+  than its run's caller. A call that names servers runs on a session of its own,
+  never a warm pool worker. A named `session=` keeps the servers its first call
+  set: a later call that names none reuses that record, and one with another list
+  is refused `mcp_servers_fixed`, naming the session. The turn's own re-bind (`prepare` without
+  `step_agent`, which `WorkflowScope.prompt` runs after every step's prepare) keeps
+  whatever record of the run's store the session already holds, a named agent's
+  narrowed step included, so it never replaces a step's record with the run's; and a step that declares no server has
+  nothing for the unattended first-prompt hold to wait for. Its first prompt
+  carries the "not given" block (`WorkflowScope.prompt` builds it with
+  `build_message`, whose block builder reads the record's own agent when the
+  step names none); Crew's gate refuses a withheld server's call. The
+  `workflow_run` reply names what a step on the default agent is not given
+  (`automated_mcp_scope.run_reply_keys`, cut by `shown_names` and counted).
 
 - **Subagent by default.** Each call gets its own fresh, isolated session, so
   parallel calls share no conversational state. Pass `session=<key>` to run in a
@@ -316,6 +344,30 @@ outside any combinator
 (`test_workflows_resilience.py::test_concurrency_is_bounded_across_separate_combinators`).
 The run-global slot is held only across the model call, so no thunk holds a slot
 while waiting for another to release one.
+
+Above all three sits the gateway's agent budget ([session](session.md) § Agent
+budget): `WorkflowRunner.run` takes one slot under `wf-run:{run_id}` before
+anything else. The run is the child of the session that launched it
+(`note_parent`), so a turn that waits on its run lends it its slot instead of both
+waiting. The deadline starts once a slot is held. Each step key (`wf:`, `wf-pool:`,
+`wf-unpooled:`, a named step session), and the `wf-author:` session a run started
+from an intent authors in, is recorded as the run's child: one step
+borrows the run's slot and each further one takes its own, in line at child
+priority, behind a person's work. The run holds no slot ahead of a step, so a run
+started from the dashboard (no launching turn to borrow from) never keeps a
+person's chat waiting on slots no step uses. Its width (`concurrency`, else
+`agent.workflow_default_width`, 16, clamped to 1..256; `DEFAULT_BUDGET_WIDTH` when
+unreadable) sizes its warm pool, not a reservation. With the runtime fabric off
+(`edition_locks.runtime_fabric_on`) the run is main's: no budget slot, a warm pool of
+`concurrency` or 4 with no spare worker and no conversation made ahead (main's reset,
+`build_pooled_agent_fn` reads the switch once per run), the shared runner lane (no lane
+of its own), so a run with no `concurrency` is unbounded, and no `MAX_FANOUT_ENTRIES`
+refusal. A pool worker
+(`_WorkflowSessionWorker`) holds its slot only while it starts or runs a task: it
+gives it back when the task ends (`AgentBudget.give_back`) and claims it again,
+as the run's child, for its next task. An idle worker that kept its slot could
+hold every slot the run lends, so a worker of another identity, which the run
+waits on, would queue forever.
 
 A third bound sits beneath both when the service has a task admission attached
 (`WorkflowService(task_admission=...)` / `attach_task_admission`): every
@@ -1772,6 +1824,23 @@ never spawns `kiro-cli` in tests. Two production adapters:
   session. A session the check flagged (`is_retiring`) takes the hard reset, whose
   re-acquire starts a session on the current account. Dead workers are retired and
   replaced.
+  While steps wait for a turn, the pool resets a worker as soon as its step ends
+  (`WorkerPool(prepare_ahead=True)`, `_WorkflowSessionWorker.prepare_reuse`): the
+  previous conversation's sub-agent runs end, then the fresh conversation is made
+  and the effort applied, beside other steps' turns instead of in front of the
+  next step (a reset was 1.2-2.1 s of a 4.5-6.7 s step on a test host).
+  Up to `max_workers // 2` spare workers may be started so a step need not wait for
+  a reset; turns stay at most `max_workers`. A lone caller, and the last step of a
+  run, prepare nothing ahead. The step's own `reset()` still runs the account check,
+  the sandbox-tier check and the delete-delay read at the moment it starts, so a
+  change made after the conversation was prepared reaches that step: a flagged
+  account takes the hard reset, a tightened sandbox a fresh process.
+  A prepared conversation older than `PREPARED_MAX_AGE_SECS` (30 s), or made
+  under an adopted config the watcher has since replaced, or whose KAS batch
+  auto-approves something a PreToolUse hook now covers (`hook_projection_stale`),
+  is not used: the step
+  takes the full reset, so its session-start projection (agent spec, steering, MCP
+  mounts) is never from before a change.
   A `session=<key>` call bypasses the pool entirely, since it needs a stable named
   session rather than a reset-between-uses worker. So does a `backend=` call: every
   warm worker runs the default harness, so it runs on a one-shot unpooled session.
@@ -1799,7 +1868,13 @@ never spawns `kiro-cli` in tests. Two production adapters:
   or `session=`, the run carries no `extra_env`, member context or non-persistent
   memory mode, the agent has no configured session effort, the step's `cwd` is unset
   or the chat's folder, the chat's process carries no AWS profile the step would not,
-  and fewer than `KAS_SHARED_NODES_PER_PARENT` (8) steps sit on it. Otherwise, and
+  and fewer than `KAS_SHARED_NODES_PER_PARENT` (8) steps sit on it, whatever
+  `limits_off.PARENT_PLACES` says (that switch lifts the sub-agent bound only).
+  A ninth step takes the dedicated path; on a gateway whose chats share processes
+  its `wf:`/`wf-pool:` origin is pooled while people are not isolated
+  (`chat_runtime_sharing.SHAREABLE_ORIGINS_POOLED`), so the pool may place it on any
+  of its processes, the chat's own included, up to the per-process session bound.
+  Otherwise, and
   whenever the shared open raises or `open_task_session` takes its own dedicated
   path, the step gets the `get_or_create` start above with every argument it had.
   A shared step's session is always destroyed at its end on the cold path, and at
@@ -1874,12 +1949,17 @@ released.
   whose row descends from the slot holder, and the attach sweep over a row that
   was accepted and never claimed).
 
-The gateway pins workflow agent concurrency at **4** on purpose, rather than
-sizing it from `resolve_max_subagents()`: because the pool keeps a separate
-sub-pool per identity with an aggregate bound of `(max_identities + 1) *
-max_workers`, an auto-sized cap would raise worst-case resident `kiro-cli` workers
-from 9x4 = 36 to 9x`subagent_auto_max` and OOM the gateway on a large host. The
-run **ceiling** is unaffected by that and is config-driven.
+With the `runtime_fabric` preview off (the default), the gateway passes main's
+fixed workflow agent concurrency, `concurrency=4`
+(`dashboard/server_runtime/workflow_startup.py`): there is no agent budget, so
+each run's warm pool and fan-out stop at 4. With it on, the gateway sets none
+(`concurrency=None`): a run's agent calls are bounded by the gateway's agent
+budget, which each step claims before its session starts, and the warm pool is
+sized from that budget's limit (`AGENT_BUDGET.limit()`). The
+pool is lazy, so the size is a ceiling on live workers, never a count started up
+front, and it spawns at most two at a time. A caller that passes a `concurrency`
+keeps it as both the run-global cap and the pool size. The run **ceiling** is
+unaffected by that and is config-driven.
 
 ### HTTP surface
 
@@ -2343,10 +2423,12 @@ call site safe without a try/except at each one.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
+| `agent.workflow_default_width` | 16 | agents a run with no `concurrency` runs at once (its budget reservation and its warm pool), under the agent budget; clamped to 1..256. One `parallel` or `pipeline` takes at most `MAX_FANOUT_ENTRIES` (4096) entries and a run at most 1000 agents (`DEFAULT_MAX_AGENTS_PER_RUN`); past either the call raises `BudgetExceeded` |
 | `agent.workflow_run_timeout_secs` | 3600 | default wall-clock ceiling per run; clamped to 60..21600 by `clamp_run_timeout`, so it can be raised for long multi-phase investigations but never disabled |
 
-Workflow agent concurrency is **not** configurable: it is pinned at 4 in
-`dashboard/server_runtime/workflow_startup.py` for the pool-bound reason above.
+Workflow agent concurrency is **not** configurable: the gateway's runs stop at 4
+with the `runtime_fabric` preview off, and with it on they are bounded by the
+agent budget (see the pool sizing above).
 
 ## Changing this contract
 

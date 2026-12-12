@@ -91,6 +91,8 @@ from kiro_crew.messaging.dispatch_recovery import (
     charge_turn_failure,
     session_conversation_generation,
     session_stop_generation,
+    turn_moved_on,
+    turn_still_due,
 )
 from kiro_crew.messaging.dispatch_tools import (
     TOOLLESS_TURN_AGENT,
@@ -702,10 +704,19 @@ class ChannelTurns:
     async def _run_admitted(
         self, asker: Asker, text: str, source: RendererSource, **kwargs: Any
     ) -> TurnOutcome:
-        """Run one turn through Shared Crew fair admission; :meth:`_run` while it is off."""
-        from kiro_crew.messaging.channel_fair_admission import run_admitted
+        """Run one turn through Shared Crew fair admission; :meth:`_run` while it is off.
 
-        return await run_admitted(self, asker, text, source, **kwargs)
+        A message a person sent runs as a person's turn (``cpu_lane.person_turn``):
+        its builds go first and background builds narrow until its prompt is built.
+        """
+        from kiro_crew import cpu_lane
+        from kiro_crew.messaging.channel_fair_admission import run_admitted
+        from kiro_crew.start_priority import StartPriority  # noqa: F811
+
+        if asker.start_priority is not StartPriority.FOREGROUND:
+            return await run_admitted(self, asker, text, source, **kwargs)
+        with cpu_lane.person_turn():
+            return await run_admitted(self, asker, text, source, **kwargs)
 
     async def _run(
         self,
@@ -832,6 +843,11 @@ class ChannelTurns:
         turn_is_new: bool | None = None
         memory_store: Any = None
         claimed = False
+        # The conversation's persisted generation at the claim: a ``/new`` issued
+        # since -- again including inside the reset gap -- retires this key, and a
+        # replay or a re-send would run the retired prompt and post its reply after
+        # the fresh-conversation acknowledgement. Read with no await after the claim.
+        conv_gen_at_entry: int | None = None
         # Whether a re-projection left this turn holding the replay gap.
         _reprojected = False
         # The claim token (session entry + Stop count) captured at the FIRST
@@ -875,6 +891,7 @@ class ChannelTurns:
                 logger.exception("%s monitor session claim failed", channel)
                 return self._outcome(Verdict.FAILED, monitor)
             _acquired = claimed = True
+            conv_gen_at_entry = session_conversation_generation(sessions, session_key)
             bracket.owe_resume(provider, is_new=is_new, resumed=resumed)
             _fence_token = _claim_token
             _turn_provider = provider
@@ -995,11 +1012,6 @@ class ChannelTurns:
             # had no live session at all (between the reset and the reacquire), where
             # nothing else could have cancelled it. ``None`` until the first acquire.
             stop_gen_at_entry: int | None = None
-            # The conversation's persisted generation at the same moment: a ``/new``
-            # issued since -- again including inside the reset gap -- retires this
-            # key, and a replay would run the retired prompt and post its reply after
-            # the fresh-conversation acknowledgement.
-            conv_gen_at_entry: int | None = None
             cancelled_preamble: str | None = None
             replaying = False
             # One per inbound message, so a replay below does not run
@@ -1038,6 +1050,8 @@ class ChannelTurns:
                         **extra,
                     )
                     _acquired = True
+                    if conv_gen_at_entry is None:
+                        conv_gen_at_entry = session_conversation_generation(sessions, session_key)
                     # The claim consumed a one-shot resume: owe its re-sent
                     # lessons and steering before any await a Stop can cut.
                     bracket.owe_resume(provider, is_new=is_new, resumed=resumed)
@@ -1081,9 +1095,6 @@ class ChannelTurns:
                         if _claim_token is not None
                         else session_stop_generation(sessions, session_key)
                     )
-                if recovery:
-                    if conv_gen_at_entry is None:
-                        conv_gen_at_entry = session_conversation_generation(sessions, session_key)
                 if turn_is_new is None:
                     turn_is_new = is_new
                 if not deny_all_tools:
@@ -1270,6 +1281,8 @@ class ChannelTurns:
                     minimal_context=minimal_context,
                     blocks_reads=blocks_reads,
                     runtime_source=channel,
+                    person_turn=asker.start_priority is StartPriority.FOREGROUND
+                    and not (replaying or text_injected),
                     context_provider=provider,
                     user_display_name=asker.display_name,
                     skill_trigger_text=skill_trigger_text,
@@ -1279,6 +1292,9 @@ class ChannelTurns:
                     # A wake has nobody waiting on it, and a refused one stops its monitor.
                     _admission_timeout=None if monitor else TURN_BUILD_ADMISSION_TIMEOUT_SECS,
                 )
+                from kiro_crew import cpu_lane
+
+                cpu_lane.end_person_window()  # the person waited on the claim and build only
                 if text_injected:
                     from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
 
@@ -1305,6 +1321,8 @@ class ChannelTurns:
                     # for a generated turn is ``turn_ceiling.generated_turn``, set by
                     # the nudge dispatcher, and is not what this branch decides.
                     closing_gate: Callable[[], None] = _begin_monitor_turn
+                    # A wake is not re-sent: the re-send is for a person's message only.
+                    resend_due: Callable[[], bool] | None = None
                     driver_extra: dict[str, Any] = {"monitor_completion": monitor.hook}
                 else:
 
@@ -1317,6 +1335,10 @@ class ChannelTurns:
                         sessions.begin_turn(session_key)
 
                     closing_gate = turn_ceiling.gate(session_key, _begin_turn)
+                    # The closing gate without the ceiling: a re-send is not a new turn.
+                    resend_due = turn_still_due(
+                        sessions, session_key, stop_gen_at_entry, conv_gen_at_entry, _begin_turn
+                    )
                     # Asked again by the provider after its own pre-prompt awaits.
                     driver_extra = (
                         {} if asker.still_admitted is None else {"prompt_gate": _require_admitted}
@@ -1340,6 +1362,8 @@ class ChannelTurns:
                     script_hooks=hook_turn,
                     hook_agent=session_agent,
                     is_new_session=is_new,
+                    # Not on a compaction replay: the two never stack (_COMPACTION_FAILED_RETRIES).
+                    still_due=None if replaying else resend_due,
                     **driver_extra,
                 )
                 if replaying and retry_guard is not None:
@@ -1354,16 +1378,19 @@ class ChannelTurns:
                     # completion the guard held is delivered instead, so the channel
                     # finalizes the abandoned reply as a permanent failure would,
                     # less the notices the take-back above removed.
-                    stopped = session_stop_generation(sessions, session_key) != stop_gen_at_entry
-                    superseded = (
-                        session_conversation_generation(sessions, session_key) != conv_gen_at_entry
+                    moved_on = turn_moved_on(
+                        sessions, session_key, stop_gen_at_entry, conv_gen_at_entry
                     )
-                    if stopped or superseded:
+                    if moved_on:
                         logger.info(
-                            "%s: session=%s %s before the replay -- dropping it",
+                            "%s: session=%s was %s before the replay -- dropping it",
                             channel,
                             session_key,
-                            "was stopped by the user" if stopped else "was superseded by /new",
+                            (
+                                "stopped by the user"
+                                if moved_on == "stopped"
+                                else "superseded by /new"
+                            ),
                         )
                         await retry_guard.release_held()
                         # Leave the turn here, not through the post-turn bookkeeping
@@ -1873,6 +1900,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.messaging.dispatch_recovery import (  # noqa: F401
         _breaker_threshold,
+        _sleep,
+        drop_failed_prompt,
+        wait_while_due,
     )
     from kiro_crew.messaging.dispatch_tools import (  # noqa: F401
         _guest_resets_failed,

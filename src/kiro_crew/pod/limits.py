@@ -130,7 +130,7 @@ def normalize_memory(value: str) -> str:
     if cap is not None and n > cap:
         raise LimitError(
             f"memory {value!r} is above this host's pod cap of {_format_bytes(cap)} "
-            "(80% of physical RAM, the same ceiling the agents slice uses)"
+            "(80% of physical RAM; a pod runs as its own service, outside the agents slice)"
         )
     return _format_bytes(n)
 

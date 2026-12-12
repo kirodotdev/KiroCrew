@@ -34,7 +34,9 @@ from kiro_crew.shared_crew.contracts import (
     AttributionAvailability,
     Principal,
     PrincipalKind,
+    Provenance,
     SessionAttribution,
+    Transport,
     keep_creator,
     principal_or_unknown,
 )
@@ -43,6 +45,13 @@ from kiro_crew.shared_crew.trigger import SessionTrigger, trigger_of
 logger = logging.getLogger(__name__)
 
 SLOT_ATTRIBUTION_ATTR = "_attribution"
+
+#: The slot attribute holding the attribution THIS gateway process stamped, from the
+#: request's server-derived actor. Memory only: nothing on disk feeds it and it is
+#: never persisted, so an agent that edits its session's metadata line (it can)
+#: cannot change it. A slot whose attribution was restored from disk has none until
+#: its recorded creator acts on it again (:func:`restamp_live_creator`).
+SLOT_LIVE_STAMP_ATTR = "_live_attribution"
 
 
 def slot_attribution(slot: Any) -> SessionAttribution | None:
@@ -88,8 +97,11 @@ def stamp_creator(
     """
     existing = slot_attribution(slot)
     kept = keep_creator(existing, attribution_for(actor, now=now))
-    if kept is not existing:
-        _set(slot, kept)
+    if kept is not existing and _set(slot, kept):
+        try:
+            setattr(slot, SLOT_LIVE_STAMP_ATTR, kept)
+        except AttributeError:  # a slot shape without the attribute keeps no live stamp
+            logger.debug("slot %r keeps no live stamp", getattr(slot, "key", "?"))
     return kept
 
 
@@ -109,6 +121,49 @@ def stamp_creator_if_fresh(
     if prior_user_turns > 0:
         return None
     return stamp_creator(slot, actor, now=now)
+
+
+def inherit_live_creator(slot: Any, parent: Any) -> SessionAttribution | None:
+    """Stamp on *slot* the creator THIS process stamped on *parent*, the session that made it.
+
+    For a session an agent creates from its own session (a conductor's worker): it is
+    the same person's work, so it shares that person's process. Read from the parent's
+    live stamp (:func:`live_slot_creator`), never from a record on disk, so a parent
+    the gateway has not seen its person act on passes on nobody. ``None`` when the
+    parent has no live creator; the slot then stays unstamped.
+    """
+    creator = live_slot_creator(parent) if parent is not None else Principal.unknown()
+    if creator.is_unknown:
+        return None
+    actor = ActorContext(principal=creator, request_id="", transport=Transport.INTERNAL)
+    return stamp_creator(slot, actor)
+
+
+def restamp_live_creator(slot: Any, actor: ActorContext) -> bool:
+    """Give a restored slot its live stamp back when *actor* is its recorded creator.
+
+    A slot read back from disk (after an idle close or a gateway restart) has no
+    live stamp, so it shares with nobody. When a request the gateway itself
+    authenticated comes from one known person whose id is the recorded creator's
+    id, this process has now seen that person act on the slot, so the recorded
+    attribution becomes the live stamp again. Any other actor (Unknown, a system
+    component, another person) leaves the slot as it is. The record alone grants
+    nothing: an agent that edits it can only name the person who must then send.
+    Returns whether the slot holds a live stamp afterwards.
+    """
+    existing = slot_attribution(slot)
+    if existing is None or existing.availability is not AttributionAvailability.RECORDED:
+        return False
+    if getattr(slot, SLOT_LIVE_STAMP_ATTR, None) is existing:
+        return True
+    actor_id = individual_principal_id(actor.principal)
+    if not actor_id or individual_principal_id(existing.creator) != actor_id:
+        return False
+    try:
+        setattr(slot, SLOT_LIVE_STAMP_ATTR, existing)
+    except AttributeError:  # a slot shape without the attribute keeps no live stamp
+        return False
+    return True
 
 
 def restore_from_metadata(slot: Any, meta: Mapping[str, Any]) -> SessionAttribution:
@@ -353,6 +408,55 @@ def stamp_principal_author(meta: dict[str, Any], principal: Principal) -> dict[s
 
 def is_person(principal: Principal) -> bool:
     return principal.kind is PrincipalKind.HUMAN
+
+
+#: How a principal must have been established to stand for ONE known person: the
+#: local operator, a tailnet login, an SSM invite, a person the Kiro relay named.
+#: Any other provenance (``internal``, an app token, a record that kept none) is not
+#: proof of one person, so it is not on this list.
+_INDIVIDUAL_PROVENANCE = frozenset(
+    {
+        Provenance.LOCAL_OPERATOR,
+        Provenance.TAILSCALE_SERVE,
+        Provenance.TAILSCALE_DIRECT,
+        Provenance.TAILSCALE_LISTENER,
+        Provenance.SSM_INVITE,
+        Provenance.KIRO_RELAY,
+    }
+)
+
+
+def individual_principal_id(principal: object) -> str:
+    """*principal*'s id when it is one known person, else ``""``.
+
+    THE judgement of whose agent process a session may share (chat runtime sharing,
+    ``acp.chat_runtime_sharing.share_principal_of``): a person (``HUMAN``) the server
+    established by a provenance on :data:`_INDIVIDUAL_PROVENANCE`. Everything else
+    answers ``""`` and so shares with nobody: Unknown, a system component (one id
+    for every caller of an app token or of the internal secret), automation, a
+    tagged tailnet machine, a record that kept no provenance. A positive list, so a
+    new kind or provenance shares nothing until it is added here.
+    """
+    if not isinstance(principal, Principal) or principal.kind is not PrincipalKind.HUMAN:
+        return ""
+    return principal.id if principal.provenance in _INDIVIDUAL_PROVENANCE else ""
+
+
+def live_slot_creator(slot: Any) -> Principal:
+    """The creator THIS gateway process stamped on *slot*, or Unknown.
+
+    For a decision an agent must not steer (whose agent process a chat shares):
+    only a stamp made here from a request's server-derived actor
+    (:data:`SLOT_LIVE_STAMP_ATTR`), and only while the slot still holds that very
+    attribution. A creator restored from the session's metadata line is not
+    read: that line is agent-editable, so a restored or replaced attribution
+    answers Unknown, which shares with nobody, until :func:`restamp_live_creator`
+    sees the recorded person make an authenticated request on the slot.
+    """
+    stamped = getattr(slot, SLOT_LIVE_STAMP_ATTR, None)
+    if not isinstance(stamped, SessionAttribution) or slot_attribution(slot) is not stamped:
+        return Principal.unknown()
+    return stamped.creator
 
 
 _SENDER_LABEL_MAX = 64

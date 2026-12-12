@@ -856,3 +856,107 @@ def test_foldered_tab_past_the_budget_is_built_and_not_counted(tmp_path, monkeyp
     assert restore_open_slots(state) == 2
     assert "chat-2-foldered" in state._slots
     _assert_one_history_notice(state, "moved_to_history_startup", count=1, limit=1)
+
+
+# ── Tabs kept for open work do not use the person's budget ──
+
+_FLEET = slot_retention.RESTORE_SLOT_BUDGET + 1
+_CONDUCTOR = "chat-0-cond"
+
+
+def _seed_fleet_and_old_chats(tmp_path, monkeypatch):
+    """A conductor's fleet newer than three older chats; each worker holds an open item."""
+    from kiro_crew import work_ledger
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    seed = _make_state(tmp_path / "sessions")
+    log = seed.conversation_log
+    workers = [f"chat-{i}-worker" for i in range(1, _FLEET + 1)]
+    olds = ["chat-0-old1", "chat-0-old2", _CONDUCTOR]
+    base = 1_700_000_000
+    for i, key in enumerate([*workers, *olds]):
+        log.append(_history_key_for(key), "user", "hello")
+        os.utime(log._path(_history_key_for(key)), (base - i, base - i))
+    log.update_metadata(_history_key_for(_CONDUCTOR), {"agent": "kirocrew-conductor"})
+    os.utime(log._path(_history_key_for(_CONDUCTOR)), (base - 10_000, base - 10_000))
+    # Two conductors, each under the per-conductor open-item cap.
+    roots = ("chat-9-root", "chat-8-root")
+    for root in roots:
+        work_ledger.ensure_conductor(root)
+    for i, key in enumerate(workers):
+        work_ledger.create_bound_item(
+            roots[i % 2],
+            f"it_{i:08x}",
+            title="one step",
+            acceptance={},
+            decision="",
+            worker_session_key=key,
+        )
+    (tmp_path / "open_slots.json").write_text(json.dumps({"keys": [*workers, *olds], "ts": 0.0}))
+    return workers, olds
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize("driver", ["sync", "async"])
+def test_a_fleet_bound_to_open_work_leaves_the_older_chats_their_budget(
+    tmp_path, monkeypatch, driver
+):
+    monkeypatch.setattr("kiro_crew.autonudge.get_instance", lambda: None)
+    workers, olds = _seed_fleet_and_old_chats(tmp_path, monkeypatch)
+    state = _make_state(tmp_path / "sessions")
+    with state.suspend_slots_push():
+        if driver == "sync":
+            restored = restore_open_slots(state)
+        else:
+            restored = asyncio.run(restore_open_slots_async(state))
+    assert restored == len(workers) + len(olds)
+    assert set(workers) | set(olds) <= set(state._slots)
+    assert state._slots[_CONDUCTOR].agent == "kirocrew-conductor"
+    assert _history_notices(state) == []
+
+
+def test_the_budget_still_leaves_the_oldest_of_its_own_tabs_in_history(
+    tmp_path, monkeypatch, caplog
+):
+    monkeypatch.setattr("kiro_crew.autonudge.get_instance", lambda: None)
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    seed = _make_state(tmp_path / "sessions")
+    log = seed.conversation_log
+    budget = slot_retention.RESTORE_SLOT_BUDGET
+    keys = [f"chat-{i}-tab" for i in range(1, budget + 2)]
+    for i, key in enumerate(keys):
+        log.append(_history_key_for(key), "user", "hello")
+        os.utime(log._path(_history_key_for(key)), (1_700_000_000 - i, 1_700_000_000 - i))
+    (tmp_path / "open_slots.json").write_text(json.dumps({"keys": keys, "ts": 0.0}))
+    state = _make_state(tmp_path / "sessions")
+    with caplog.at_level("INFO"), state.suspend_slots_push():
+        assert restore_open_slots(state) == budget
+    assert keys[-1] not in state._slots and log.has_log(_history_key_for(keys[-1]))
+    assert (
+        f"restore_open_slots: left 1 older tab(s) in history; the restore budget is {budget} "
+        "open sessions"
+    ) in caplog.text
+    _assert_one_history_notice(state, "moved_to_history_startup", count=1, limit=budget)
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.asyncio
+async def test_sweep_does_not_count_tabs_kept_for_open_work(tmp_path, monkeypatch):
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=slot_retention.SWEEP_HIGH_WATER)
+    monkeypatch.setattr(slot_retention, "crew_bound_on_disk", lambda key: key == "filler-0")
+    archived = await slot_retention.sweep_idle_slots(state, 7, now=_NOW.timestamp())
+    never_done.cancel()
+    assert archived == []
+    assert "idle" in state._slots
+    assert _history_notices(state) == []
+
+
+@pytest.mark.asyncio
+async def test_with_the_fabric_off_the_sweep_counts_every_tab(tmp_path, monkeypatch):
+    """Main counts a tab kept for open work toward the high-water mark too; leaving it
+    out of the count is Runtime Fabric behaviour."""
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=slot_retention.SWEEP_HIGH_WATER)
+    monkeypatch.setattr(slot_retention, "crew_bound_on_disk", lambda key: key == "filler-0")
+    archived = await slot_retention.sweep_idle_slots(state, 7, now=_NOW.timestamp())
+    never_done.cancel()
+    assert archived == ["idle"]

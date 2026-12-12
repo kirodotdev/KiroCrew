@@ -65,8 +65,7 @@ class _PumpMixin(ManagerComponent):
             self, info: "SubagentInfo", *, approval_id: str, reason: str
         ) -> "tuple[str, int]": ...
 
-        @staticmethod
-        def entry_is_resident_resume(params: "Mapping[str, Any]") -> bool: ...
+        def resume_ready(self, row: "Mapping[str, Any]") -> bool: ...
 
         @staticmethod
         def entry_is_child(params: "Mapping[str, Any]") -> bool: ...
@@ -91,6 +90,10 @@ class _PumpMixin(ManagerComponent):
         # for the child reserve while a parent waits under an adaptive squeeze
         # (``CapacityView``). The reserve's root-only narrowing is applied by
         # the caller, which knows whether the spawn is nested.
+        from kiro_crew import limits_off
+
+        if limits_off.lifted(limits_off.SUBAGENT_QUEUE):
+            return False, True
         slot_free = self._manager._admission.capacity_view().any_slot
         # The stagger spaces process launches: a start that will share its
         # parent's runtime (*shared*) launches none, so it is not held by it.
@@ -456,12 +459,10 @@ class _PumpMixin(ManagerComponent):
             return in_dispatch.get(agent_id) is params
 
         try:
-            # The parent agent spec's ``availableAgents`` declaration is re-read
-            # here, off the loop, so the gate's re-check at dispatch costs the
-            # loop no directory scan (same reason the record read is threaded).
-            # It is read from the project directories the row was accepted
-            # under as well as the parent's live ones, so a parent that has
-            # ended still has its project-scope declaration applied.
+            # The parent spec's ``availableAgents``, re-read off the loop so the gate's
+            # re-check at dispatch costs the loop no directory scan (as the record read).
+            # Read from the row's accepted project directories and the parent's live ones,
+            # so a parent that has ended still has its project-scope declaration applied.
             policy = await asyncio.to_thread(
                 parent_spawn_policy,
                 str(params.get("parent_session_key") or ""),
@@ -481,11 +482,10 @@ class _PumpMixin(ManagerComponent):
             # A follow-up's first-run key (``conversation_run_dir``), read off the loop too.
             key = str(params.get("conversation_key") or "")
             first_key = await asyncio.to_thread(first_run_key, key) if params.get("cwd") else None
-            # Neither the queued entry nor the durable row carries a policy
-            # (``queue_params`` never stores one, ``taskq_build_record`` drops
-            # the key); the filter keeps a params dict that somehow holds one
-            # from shadowing the fresh read. ``params`` itself stays whole: it
-            # is the row's identity for the stop path below.
+            # Neither the queued entry nor the durable row carries a policy (``queue_params``
+            # never stores one, ``taskq_build_record`` drops the key); the filter keeps a
+            # params dict that somehow holds one from shadowing the fresh read. ``params``
+            # itself stays whole: it is the row's identity for the stop path below.
             spawn_params = {k: v for k, v in params.items() if k != "_parent_spawn_policy"}
             # The drain's agent re-validation, off the loop for the same reason.
             agent_check = await self._manager._check_agent_off_loop(
@@ -1037,7 +1037,7 @@ class _PumpMixin(ManagerComponent):
         # to the waiting coroutine instead of spawning.
         while self._manager._queue:
             index = next(
-                (i for i, p in enumerate(self._manager._queue) if self.entry_is_resident_resume(p)),
+                (i for i, p in enumerate(self._manager._queue) if self.resume_ready(p)),
                 None,
             )
             if index is None:
@@ -1084,12 +1084,11 @@ class _PumpMixin(ManagerComponent):
         # The kernel memory-pressure hold keeps root entries out of the pick, the
         # way the child reserve does; read once per pass, and only if a root
         # entry is considered at all.
-        pressure: list[int | None] = []
+        pressure: dict[str | None, int | None] = {}
 
         def _root_held(params: Mapping[str, Any]) -> bool:
-            if not pressure:
-                pressure.append(self._manager._memory_pressure_hold())
-            level = pressure[0]
+            execution, backend = params.get("_execution_context"), params.get("backend")
+            level = self._manager._admission.pressure_for(pressure, execution, backend, row=params)
             # An expired row is picked: the gate's re-check ends it, never started.
             return (
                 level is not None
@@ -1114,6 +1113,7 @@ class _PumpMixin(ManagerComponent):
             return
         params = self._manager._queue.pop(index)
         params.pop("_lane", None)
+        params.pop("_start_backend", None)
         params.pop(self.MEMORY_WAIT_UNTIL_KEY, None)
         # The floor mark is one-shot: the gate re-checks the floor now and sets
         # it again if the row is deferred on it again.
@@ -1720,7 +1720,7 @@ class _PumpMixin(ManagerComponent):
         # An entry that ended while it waited is retired here as in the head
         # scan above, wherever it sits: behind a held root it would otherwise
         # stay counted, and its waiter parked, for as long as that root is held.
-        pressure: list[int | None] = []
+        pressure: dict[str | None, int | None] = {}
         held = False
         index = 0
         while index < len(queue):
@@ -1747,14 +1747,15 @@ class _PumpMixin(ManagerComponent):
                 continue
             if self.entry_is_child(params):
                 break
-            if not pressure:
-                pressure.append(self._manager._memory_pressure_hold())
+            level = self._manager._admission.pressure_for(
+                pressure, info.execution_context, info.backend
+            )
             verdict = (
                 "release"
-                if pressure[0] is None
+                if level is None
                 else self._manager._memory_pressure_holds(
                     info.id,
-                    pressure[0],
+                    level,
                     parent_session_key=info.parent_session_key,
                     batch_id=info.batch_id,
                     relabel=True,

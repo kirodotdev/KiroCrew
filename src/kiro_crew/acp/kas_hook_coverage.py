@@ -9,6 +9,7 @@ size; that module re-exports every public name here and owns the tables read.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Iterable, Iterator
 from typing import Any
@@ -329,11 +330,36 @@ def hook_held_grants(
     names = mcp_tool_names if mcp_tool_names is not None else _cached_tool_names
     for server in auto_approved_mcp_servers(policy) or ():
         candidates.update(f"{server}/{tool}" for tool in names(server) or ())
-    return sorted(
+    # Every chat on one agent asks with the same rules and tools; matching each
+    # candidate against both rule lists was 4% of the gateway's held GIL at 100
+    # chats. The answer is a function of the two rule lists and the candidates
+    # alone, so it is kept under exactly those (canonical JSON), never by object.
+    try:
+        key = (
+            json.dumps(before, sort_keys=True, default=str),
+            json.dumps(after, sort_keys=True, default=str),
+            tuple(sorted(candidates)),
+        )
+    except (TypeError, ValueError):
+        key = None
+    if key is not None and key in _HELD_GRANTS:
+        return list(_HELD_GRANTS[key])
+    granted = sorted(
         f"{_MCP_PREFIX}{resource}"
         for resource in candidates
         if _auto_approved(before, resource) and not _auto_approved(after, resource)
     )
+    if key is not None:
+        if len(_HELD_GRANTS) >= _HELD_GRANTS_MAX:
+            _HELD_GRANTS.pop(next(iter(_HELD_GRANTS)))
+        _HELD_GRANTS[key] = tuple(granted)
+    return granted
+
+
+#: :func:`hook_held_grants` answers by (allow rules, held rules, candidates).
+_HELD_GRANTS: dict[tuple[str, str, tuple[str, ...]], tuple[str, ...]] = {}
+#: Distinct rule sets one gateway sees are a few per agent; the oldest goes first.
+_HELD_GRANTS_MAX = 256
 
 
 def _entry_hook_held(entry: Any) -> frozenset[str]:

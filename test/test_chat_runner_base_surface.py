@@ -263,7 +263,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_shared_dependency_delay",
             "function",
-            "(exc: 'BaseException', local_delay: 'float', *, slot_key: 'str') -> 'float'",
+            "(exc: 'BaseException', local_delay: 'float', *, slot_key: 'str', account: 'str' = '')"
+            " -> 'float'",
         ),
         ("_should_suppress_requeue", "function", "(slot) -> 'bool'"),
         (
@@ -739,27 +740,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ),
     ),
     "prompt_assembly": (
-        ("_strip_yaml_frontmatter", "function", "(content: 'str') -> 'str'"),
-        (
-            "_resolve_prompt_mention",
-            "function",
-            "(message: 'str', project_dir: 'Path | None') -> 'tuple[str, str, str]'",
-        ),
-        (
-            "_slot_prompt_project",
-            "function",
-            "(slot: '_ChatSlot', project: 'str | None' = None) -> 'Path | None'",
-        ),
-        (
-            "_surface_prompt_chip",
-            "function",
-            "(state: 'DashboardState', slot: '_ChatSlot', chip: 'str') -> 'None'",
-        ),
-        (
-            "_expand_prompt_mention",
-            "function",
-            "(message: 'str', state: 'DashboardState', slot: '_ChatSlot') -> 'tuple[str, str]'",
-        ),
         (
             "_expand_dollar_skills",
             "function",
@@ -784,6 +764,29 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_embed_startup_query_off_loop",
             "async function",
             "(builder: 'Any', text: 'str', *, workspace: 'str | None', memory_store: 'str | None') -> 'None'",
+        ),
+    ),
+    "prompt_mentions": (
+        ("_strip_yaml_frontmatter", "function", "(content: 'str') -> 'str'"),
+        (
+            "_resolve_prompt_mention",
+            "function",
+            "(message: 'str', project_dir: 'Path | None') -> 'tuple[str, str, str]'",
+        ),
+        (
+            "_slot_prompt_project",
+            "function",
+            "(slot: '_ChatSlot', project: 'str | None' = None) -> 'Path | None'",
+        ),
+        (
+            "_surface_prompt_chip",
+            "function",
+            "(state: 'DashboardState', slot: '_ChatSlot', chip: 'str') -> 'None'",
+        ),
+        (
+            "_expand_prompt_mention",
+            "function",
+            "(message: 'str', state: 'DashboardState', slot: '_ChatSlot') -> 'tuple[str, str]'",
         ),
     ),
     "segment_flush": (

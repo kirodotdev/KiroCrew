@@ -274,7 +274,12 @@ class TestHistoryConsolidator:
     def test_subscribes_on_skills_and_the_two_memory_leaves(self) -> None:
         c = _consolidator()
         sub = _one_sub("HistoryConsolidator")
-        assert sub.prefixes == ("skills", "memory.history_idle_hours", "memory.migrated")
+        assert sub.prefixes == (
+            "skills",
+            "memory.history_idle_hours",
+            "memory.migrated",
+            "memory.consolidate_dispatched_workers",
+        )
         assert c._config_sub is sub
 
     def test_reconfigure_adopts_all_twelve_settings(self) -> None:

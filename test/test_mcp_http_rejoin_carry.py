@@ -1,0 +1,475 @@
+"""A restart the gateway starts carries each engine's own handshake to the next daemon.
+
+Before it stops a gatewayd it will start again, the gateway asks that daemon for the
+``initialize`` params each engine process sent it and keeps them on its grant
+records; the re-grant frame brings them back, so a person's server is rebuilt for
+an old session id as on an engine whose handshake the new daemon saw. Nothing
+carried (a crash, a daemon that did not answer): the 404 of before.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import shutil
+import tempfile
+from test.mcp_http_front_helpers import release, start_front
+from test.test_mcp_http_front_rejoin import ENGINE, OLD, TOKEN, VERSION, _Daemon, _headers, _post
+from test.tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
+from types import SimpleNamespace
+from typing import Any, AsyncIterator
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from kiro_crew import platform_compat
+from kiro_crew.mcp_gateway import http_front, http_session, transport
+from kiro_crew.slack.gateway_runtime import mcp_broker
+from kiro_crew.testing.wait import finished
+
+# The Runtime Fabric's own behaviour: it runs with the fabric on.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
+ME = os.getpid()
+START = "start-a"
+
+
+def _frame(token: str = TOKEN, **extra: Any) -> dict[str, Any]:
+    return {
+        "type": "http_grant",
+        "token": token,
+        "pid": ME,
+        "pid_start_id": START,
+        "stub_session_token": f"stub-{token[:4]}",
+        "caller": {"session_key": "dashboard:chat-a", "session_type": "dashboard"},
+        "servers": {"time": []},
+        **extra,
+    }
+
+
+@pytest.fixture
+def daemon(monkeypatch):
+    monkeypatch.setattr(
+        http_front,
+        "_register_for",
+        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
+    )
+    # The rebuild's match on the engine process: the test process stands for it.
+    monkeypatch.setattr(http_front, "_runtime_gone", lambda grant: False)
+    d = _Daemon()
+    yield d
+    release()
+    http_front._GRANTS.clear()
+    http_session._GRANTED.clear()
+
+
+async def _front(daemon: _Daemon, *frames: dict[str, Any], peer: int = ME) -> int:
+    port = await start_front(daemon.serve, backend_up=lambda register: True)
+    for frame in frames:
+        http_front.apply_grant(frame, peer, ME)
+    return port
+
+
+# -- the daemon's side ---------------------------------------------------------
+@pytest.mark.asyncio
+async def test_a_carried_handshake_rebuilds_a_persons_server_after_the_restart(daemon):
+    port = await _front(daemon, _frame(regrant=True, init_params=ENGINE))
+    try:
+        status, _, sid = await _post(port, _headers(), server="time")
+        assert (status, sid) == (200, OLD)
+        # The engine's own params, whole, under the version the request names.
+        assert daemon.conns[0]["msgs"][0]["params"] == dict(ENGINE, protocolVersion=VERSION)
+    finally:
+        await http_front.stop()
+
+
+@pytest.mark.asyncio
+async def test_with_nothing_carried_the_old_id_stays_404(daemon):
+    port = await _front(daemon, _frame(regrant=True))
+    try:
+        assert (await _post(port, _headers(), server="time"))[0] == 404
+    finally:
+        await http_front.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("carried", ["a string", ["a", "list"], 7])
+async def test_carried_params_that_are_not_an_object_set_nothing(daemon, carried):
+    port = await _front(daemon, _frame(regrant=True, init_params=carried))
+    try:
+        assert (await _post(port, _headers(), server="time"))[0] == 404
+    finally:
+        await http_front.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_first_grant_frame_carrying_params_is_ignored(daemon):
+    await _front(daemon, _frame(init_params=ENGINE))
+    try:
+        (grant,) = http_front._GRANTS.values()
+        assert grant.init_params is None
+    finally:
+        await http_front.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_frame_failing_the_owner_check_sets_nothing(daemon):
+    await _front(daemon, _frame(regrant=True, init_params=ENGINE), peer=ME + 1)
+    try:
+        assert http_front._GRANTS == {}
+        ask = {"type": "http_grant", "handshakes": True}
+        assert http_front.apply_grant(ask, ME + 1, ME)["reason"] == "not the owner"
+    finally:
+        await http_front.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_handshake_answer_names_each_params_object_once_with_its_engines(daemon):
+    await _front(
+        daemon,
+        _frame(),
+        _frame("b" * 64),
+        _frame("c" * 64, pid_start_id="start-b"),
+        _frame("d" * 64, pid_start_id="start-c"),
+        _frame("f" * 64, pid_start_id=None),
+    )
+    try:
+        other = dict(ENGINE, clientInfo={"name": "other", "version": "1"})
+        for grant in http_front._GRANTS.values():
+            if grant.stub_session_token != "stub-bbbb":
+                grant.init_params = other if grant.pid_start_id == "start-c" else ENGINE
+        answer = http_front.apply_grant({"type": "http_grant", "handshakes": True}, ME, ME)
+        assert answer["type"] == "http-handshakes"
+        groups = {json.dumps(g["init_params"], sort_keys=True): g for g in answer["handshakes"]}
+        assert len(groups) == 2
+        # The grant with no start id is not listed; the one with no params neither.
+        assert sorted(map(tuple, groups[json.dumps(ENGINE, sort_keys=True)]["engines"])) == [
+            (ME, "start-a"),
+            (ME, "start-b"),
+        ]
+        assert groups[json.dumps(other, sort_keys=True)]["engines"] == [(ME, "start-c")]
+        assert len(http_front._GRANTS) == 5
+    finally:
+        await http_front.stop()
+
+
+# -- the gateway's side --------------------------------------------------------
+def _record(stub: str, pid: int = ME, start: str = START, sock: str = "/sock") -> Any:
+    frame = _frame(stub_session_token=stub, pid=pid, pid_start_id=start)
+    http_session._GRANTED[stub] = http_session._Granted(sock, frame, 1, 1)
+    return http_session._GRANTED[stub]
+
+
+@pytest.mark.asyncio
+async def test_kept_handshakes_go_only_to_this_daemons_records_of_their_engine(monkeypatch):
+    other = dict(ENGINE, clientInfo={"name": "other", "version": "1"})
+    answer = {
+        "type": "http-handshakes",
+        "handshakes": [
+            {"init_params": ENGINE, "engines": [[ME, START], [ME + 1, START], [ME, None], "x"]},
+            {"init_params": other, "engines": [[ME + 3, START]]},
+            {"init_params": "not an object", "engines": [[ME, "start-b"]]},
+            {"init_params": ENGINE, "engines": [[{"not": "hashable"}, START], [ME + 4]]},
+            {"init_params": ENGINE, "engines": 3},
+            "not a group",
+        ],
+    }
+    monkeypatch.setattr(http_session, "_ask", AsyncMock(return_value=answer))
+    mine = _record("s1")
+    second = _record("s1b", pid=ME + 1)
+    other_params = _record("s5", pid=ME + 3)
+    no_start = _record("s6", start=None)
+    other_engine = _record("s2", pid=ME + 2)
+    restarted = _record("s3", start="start-b")
+    other_socket = _record("s4", sock="/other")
+    try:
+        await http_session.keep_handshakes("/sock")
+        assert mine.frame["init_params"] == ENGINE and second.frame["init_params"] == ENGINE
+        assert other_params.frame["init_params"] == other
+        for record in (no_start, other_engine, restarted, other_socket):
+            assert "init_params" not in record.frame
+        # The re-grant sends the record's frame, so the params ride it back.
+        assert dict(mine.frame, regrant=True)["init_params"] == ENGINE
+    finally:
+        http_session._GRANTED.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer",
+    [
+        None,
+        [],
+        "x",
+        {"type": "http-refused"},
+        {"type": "http-handshakes", "handshakes": 3},
+        # The first round's shape, which no installed daemon sends.
+        {"type": "http-handshakes", "engines": [{"pid": ME, "pid_start_id": START}]},
+    ],
+)
+async def test_an_answer_that_is_not_the_handshakes_keeps_nothing(monkeypatch, caplog, answer):
+    monkeypatch.setattr(http_session, "_ask", AsyncMock(return_value=answer))
+    record = _record("s1")
+    try:
+        with caplog.at_level("WARNING", logger=http_session.__name__):
+            await http_session.keep_handshakes("/sock")
+        assert "init_params" not in record.frame
+        assert "handshakes not carried" in caplog.text
+    finally:
+        http_session._GRANTED.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_daemon_that_does_not_answer_does_not_delay_the_restart_past_the_bound(
+    monkeypatch,
+):
+    never = asyncio.Event()
+
+    async def silent(socket_path: str, frame: dict[str, Any]) -> Any:
+        await never.wait()
+
+    monkeypatch.setattr(http_session, "_ask", silent)
+    bound = "_GRANT_TIMEOUT_SECS"
+    monkeypatch.setattr(http_session, bound, 0.05)  # flake-ok: the bound under test, never raced
+    record = _record("s1")
+    try:
+        # Ends within the grant timeout (set tiny above), not when the daemon answers.
+        await finished(http_session.keep_handshakes("/sock"), "the ask gives up")
+        assert "init_params" not in record.frame
+    finally:
+        http_session._GRANTED.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_daemon_that_is_gone_answers_at_once(tmp_path):
+    await finished(http_session.keep_handshakes(str(tmp_path / "none.sock")), "the ask")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restarting", [True, False])
+async def test_the_broker_asks_only_before_a_stop_it_starts_again_after(monkeypatch, restarting):
+    asked: list[str] = []
+    monkeypatch.setattr(
+        http_session, "keep_handshakes", AsyncMock(side_effect=lambda p: asked.append(p))
+    )
+    orch = SimpleNamespace(_mcp_gateway_manager=MagicMock(socket_path="/sock"))
+    await mcp_broker._keep_mcp_handshakes(orch, restarting=restarting)
+    assert asked == (["/sock"] if restarting else [])
+    orch._mcp_gateway_manager = None
+    await mcp_broker._keep_mcp_handshakes(orch, restarting=True)
+    assert asked == (["/sock"] if restarting else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via", ["stub", "sharing"])
+async def test_both_broker_restarts_ask_before_the_stop(monkeypatch, via):
+    from kiro_crew.slack.gateway import GatewayOrchestrator
+
+    order: list[str] = []
+    orch = GatewayOrchestrator.__new__(GatewayOrchestrator)
+    orch._cfg = SimpleNamespace(mcp_gateway=SimpleNamespace(stub_servers=["alpha"]))
+    orch._mcp_gateway_manager = MagicMock(socket_path="/sock")
+    orch._mcp_gateway_pending = None
+    orch._mcp_stub_servers_started = frozenset({"beta"} if via == "stub" else {"alpha"})
+    orch.dashboard_state = None
+    orch.sessions = None
+
+    async def stop() -> None:
+        order.append("stop")
+        orch._mcp_gateway_manager = None
+
+    async def init(stub_servers: Any = None) -> None:
+        order.append("init")
+
+    monkeypatch.setattr(orch, "_stop_mcp_broker", stop)
+    monkeypatch.setattr(orch, "_init_mcp_gateway", init)
+    monkeypatch.setattr(
+        "kiro_crew.config.loader.KiroCrewConfig.load", staticmethod(lambda: orch._cfg)
+    )
+    monkeypatch.setattr(
+        http_session, "keep_handshakes", AsyncMock(side_effect=lambda p: order.append("ask"))
+    )
+    if via == "stub":
+        await orch._apply_mcp_stub()
+    else:
+        await orch._apply_mcp_gateway_enabled(True)
+    assert order[:3] == ["ask", "stop", "init"]
+
+
+@pytest.mark.asyncio
+async def test_an_ask_that_reaches_a_stopping_daemon_is_refused_and_keeps_nothing(daemon):
+    await _front(daemon, _frame())
+    try:
+        (grant,) = http_front._GRANTS.values()
+        grant.init_params = ENGINE
+        await http_front.begin_stop()
+        answer = http_front.apply_grant({"type": "http_grant", "handshakes": True}, ME, ME)
+        assert answer == {"type": "http-refused", "reason": "no listener"}
+    finally:
+        await http_front.stop()
+
+
+# -- size: the answer at 1000 and 2000 engines -----------------------------------
+def _engines(count: int, monkeypatch, *, start_len: int = 10) -> bytes:
+    """*count* engine processes with KAS's handshake on the daemon and as gateway records.
+
+    Returns the daemon's answer as it writes it: one compact JSON line.
+    """
+    monkeypatch.setitem(http_front._STATE, "port", 4321)
+    for n in range(count):
+        pid, start = 4194303 - n, str(10**start_len - 1 - n)
+        grant = http_front._Grant(SimpleNamespace(), pid, start, f"stub-{n}", {"time": {}})
+        grant.init_params = ENGINE
+        http_front._GRANTS[f"g{n}"] = grant
+        _record(f"stub-{n}", pid=pid, start=start)
+    answer = http_front.apply_grant({"type": "http_grant", "handshakes": True}, ME, ME)
+    return json.dumps(answer, separators=(",", ":")).encode() + b"\n"
+
+
+@contextlib.asynccontextmanager
+async def _control_socket(line: bytes) -> AsyncIterator[str]:
+    """A control socket that answers every ask with *line*; the gateway's records point at it."""
+
+    async def answer(reader: Any, writer: Any) -> None:
+        await reader.readline()
+        writer.write(line)
+        await writer.drain()
+        writer.close()
+
+    # nosemgrep: kirocrew.test-shared-tmp-dir -- a short AF_UNIX socket path under short_tmp_base(), removed in the finally below
+    folder = tempfile.mkdtemp(prefix=SHORT_TMP_PREFIX + "carry-", dir=short_tmp_base())
+    path = os.path.join(folder, "g.sock")
+    server = await asyncio.start_unix_server(answer, path=path)
+    for record in http_session._GRANTED.values():
+        record.socket_path = path
+    try:
+        yield path
+    finally:
+        server.close()
+        await server.wait_closed()
+        shutil.rmtree(folder, ignore_errors=True)
+        http_front._GRANTS.clear()
+        http_session._GRANTED.clear()
+
+
+@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="a unix control socket")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1000, 2000])
+async def test_every_engine_is_carried_at_a_thousand_and_two_thousand(monkeypatch, count):
+    line = _engines(count, monkeypatch)
+    # One params object and a (pid, start id) pair per engine: far under the read limit.
+    assert len(line) < transport.DEFAULT_READ_LIMIT
+    assert len(line) < 23 * count + 300
+    async with _control_socket(line) as path:
+        await finished(http_session.keep_handshakes(path), "the ask")
+        kept = [r for r in http_session._GRANTED.values() if r.frame.get("init_params") == ENGINE]
+        assert len(kept) == count
+
+
+@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="a unix control socket")
+@pytest.mark.asyncio
+async def test_an_answer_past_the_read_limit_carries_nothing(monkeypatch, caplog):
+    line = _engines(4000, monkeypatch, start_len=20)
+    assert len(line) > transport.DEFAULT_READ_LIMIT
+    async with _control_socket(line) as path:
+        with caplog.at_level("WARNING", logger=http_session.__name__):
+            await finished(http_session.keep_handshakes(path), "the ask")
+        assert not any("init_params" in r.frame for r in http_session._GRANTED.values())
+        assert "handshakes not carried" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via", ["stub", "sharing"])
+@pytest.mark.parametrize("failure", [ValueError("line past the limit"), OSError("gone")])
+async def test_a_failed_ask_never_stops_either_broker_restart(monkeypatch, via, failure):
+    from kiro_crew.slack.gateway import GatewayOrchestrator
+
+    order: list[str] = []
+    orch = GatewayOrchestrator.__new__(GatewayOrchestrator)
+    orch._cfg = SimpleNamespace(mcp_gateway=SimpleNamespace(stub_servers=["alpha"]))
+    orch._mcp_gateway_manager = MagicMock(socket_path="/sock")
+    orch._mcp_gateway_pending = None
+    orch._mcp_stub_servers_started = frozenset({"beta"} if via == "stub" else {"alpha"})
+    orch.dashboard_state = None
+    orch.sessions = None
+
+    async def stop() -> None:
+        order.append("stop")
+        orch._mcp_gateway_manager = None
+
+    async def init(stub_servers: Any = None) -> None:
+        order.append("init")
+
+    monkeypatch.setattr(orch, "_stop_mcp_broker", stop)
+    monkeypatch.setattr(orch, "_init_mcp_gateway", init)
+    monkeypatch.setattr(
+        "kiro_crew.config.loader.KiroCrewConfig.load", staticmethod(lambda: orch._cfg)
+    )
+    monkeypatch.setattr(http_session, "_ask", AsyncMock(side_effect=failure))
+    if via == "stub":
+        await orch._apply_mcp_stub()
+    else:
+        await orch._apply_mcp_gateway_enabled(True)
+    assert order[:2] == ["stop", "init"]
+
+
+# -- which ask failure warns ------------------------------------------------------
+_HUNG = object()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case, outcome, level",
+    [
+        ("gone", FileNotFoundError("no socket"), "DEBUG"),
+        ("refused", ConnectionRefusedError("refused"), "DEBUG"),
+        ("no listener", {"type": "http-refused", "reason": "no listener"}, "DEBUG"),
+        ("old build", {"type": "http-refused", "reason": "malformed"}, "WARNING"),
+        ("hung", _HUNG, "WARNING"),
+        ("garbage", ValueError("Expecting value"), "WARNING"),
+        (
+            "past the limit",
+            ValueError("Separator is found, but chunk is longer than limit"),
+            "WARNING",
+        ),
+        ("round-1 shape", {"type": "http-handshakes", "engines": []}, "WARNING"),
+        ("empty list", {"type": "http-handshakes", "handshakes": []}, None),
+    ],
+)
+async def test_which_ask_failure_logs_at_which_level(monkeypatch, caplog, case, outcome, level):
+    async def ask(socket_path: str, frame: dict[str, Any]) -> Any:
+        if outcome is _HUNG:
+            await asyncio.Event().wait()
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(http_session, "_ask", ask)
+    monkeypatch.setattr(http_session, "_GRANT_TIMEOUT_SECS", 0.05)  # flake-ok: hung case's bound
+    record = _record("s1")
+    try:
+        with caplog.at_level("DEBUG", logger=http_session.__name__):
+            await finished(http_session.keep_handshakes("/sock"), case)
+        mine = [r for r in caplog.records if "handshakes not carried" in r.getMessage()]
+        assert [r.levelname for r in mine] == ([level] if level else [])
+        assert "init_params" not in record.frame
+    finally:
+        http_session._GRANTED.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_bool_pid_is_not_taken_as_a_pid(monkeypatch):
+    # True == 1 in Python; only a real int names a process.
+    answer = {
+        "type": "http-handshakes",
+        "handshakes": [{"init_params": ENGINE, "engines": [[True, START]]}],
+    }
+    monkeypatch.setattr(http_session, "_ask", AsyncMock(return_value=answer))
+    record = _record("s1", pid=1)
+    try:
+        await http_session.keep_handshakes("/sock")
+        assert "init_params" not in record.frame
+    finally:
+        http_session._GRANTED.clear()

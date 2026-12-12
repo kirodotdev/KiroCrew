@@ -108,7 +108,7 @@ def _boot(home, stubs: frozenset[str], mates: Path | None = None) -> GatewayOrch
     assert boot_env, "the boot pass must route a server for this test to mean anything"
     orch = GatewayOrchestrator.__new__(GatewayOrchestrator)
     orch._cfg = None  # the refresh must not read live config
-    orch._mcp_gateway_manager = object()
+    orch._mcp_gateway_manager = SimpleNamespace(socket_path="/nonexistent/gateway.sock")
     orch._mcp_stub_servers_started = stubs
     orch._mcp_target_env = dict(boot_env)
     orch._mcp_rewrite_inputs = dict(inputs)
@@ -500,7 +500,7 @@ async def test_the_sharing_toggle_restarts_the_broker_under_the_refresh_lock(mon
     orch = GatewayOrchestrator.__new__(GatewayOrchestrator)
     orch._cfg = SimpleNamespace(mcp_gateway=SimpleNamespace(stub_servers=["srv"]))
     orch._mcp_stub_servers_started = frozenset({"srv"})
-    orch._mcp_gateway_manager = object()
+    orch._mcp_gateway_manager = SimpleNamespace(socket_path="/nonexistent/gateway.sock")
     orch._mcp_overlay_refresh_lock = None
     orch.dashboard_state = None
     orch.sessions = None

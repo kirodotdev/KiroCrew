@@ -102,6 +102,8 @@ __all__ = [
     "EmbedAdmissionTimeout",
     "run_with_recall_deadline",
     "recall_executor",
+    "liveness_executor",
+    "LIVENESS_THREAD_PREFIX",
     "shutdown_maintenance_executor",
 ]
 
@@ -168,7 +170,35 @@ _MAX_RELAY_VIEWER_WORKERS = 4
 # executor used by DNS. Prompt construction shares this pool but never embeds.
 # run_in_embed_pool admits work before submission, so a burst waits as cancellable
 # coroutines instead of growing ThreadPoolExecutor's unbounded work-item queue.
+# The embed and recall pools' width, and both admissions', as before the Runtime
+# Fabric: with it off every reader gets this (``_embed_workers``,
+# ``_embed_admission_width``).
 _MAX_EMBED_WORKERS = 8
+# With the fabric on: eight at least, and half the CPUs up to 32: every workflow
+# step builds its prompt here, and at eight a run's steps queued for a build (a test
+# host, 32 CPUs: 2.1 steps/s at eight, 2.45 at sixteen, on the same eight engines).
+_FABRIC_EMBED_WORKERS = max(8, min(32, (os.cpu_count() or 8) // 2))
+#: With the fabric on, how many memory (turn-context) or recall builds run at once,
+#: each admission. Below the pool: the builds are Python-paced file and database reads
+#: that hand the interpreter lock back and forth, so 16 at once added no throughput and
+#: took the lock from the event loop (2000 chats on a 32-core host: 105 of 130 threads
+#: busy, the loop silent 22-25 s at a time until the stall watchdog ended the gateway).
+_EMBED_ADMISSION_WIDTH = min(_FABRIC_EMBED_WORKERS, 6)
+
+
+def _embed_workers() -> int:
+    """The embed and recall pools' width, asked when a pool is made."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    return _FABRIC_EMBED_WORKERS if runtime_fabric_on() else _MAX_EMBED_WORKERS
+
+
+def _embed_admission_width() -> int:
+    """How many memory or recall builds one admission lets run at once, asked at use."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    return _EMBED_ADMISSION_WIDTH if runtime_fabric_on() else _MAX_EMBED_WORKERS
+
 
 # History consolidation (minutes on the memory database) and the embedding
 # backfill (walks the whole store) get their own small pool, so a few of them
@@ -391,6 +421,10 @@ _MAX_UPDATE_WORKERS = 1
 _lock = threading.Lock()
 _pool: ThreadPoolExecutor | None = None
 _subprocess_pool: ThreadPoolExecutor | None = None
+_liveness_pool: ThreadPoolExecutor | None = None  # process-cache-ok: a pool, no per-test data
+#: The liveness pool's thread names; a consult on one may hand its thread back while
+#: another thread walks the tree it needs (``liveness_proc.shared_tree_sample``).
+LIVENESS_THREAD_PREFIX = "mc-liveness"
 _kiro_spawn_pool: ThreadPoolExecutor | None = None
 _mcp_probe_pool: ThreadPoolExecutor | None = None
 _cron_pool: ThreadPoolExecutor | None = None
@@ -431,9 +465,21 @@ def configure_default_executor() -> None:
 
     It does NOT keep the default executor free for the loop's own I/O: most
     blocking call sites still route onto it.
+
+    With the Runtime Fabric on, background submissions also pass the CPU lane's
+    thread gate (``cpu_lane.THREAD_GATE``); off, the pool has no gate, as on main.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    gate = None
+    if runtime_fabric_on():
+        from kiro_crew import cpu_lane
+
+        gate = cpu_lane.THREAD_GATE
     loop = asyncio.get_running_loop()
-    pool = EnqueueOnlyThreadPoolExecutor(max_workers=None, thread_name_prefix="mc-default")
+    pool = EnqueueOnlyThreadPoolExecutor(
+        max_workers=None, thread_name_prefix="mc-default", gate=gate
+    )
     loop.set_default_executor(pool)
 
 
@@ -475,6 +521,34 @@ def subprocess_executor() -> ThreadPoolExecutor:
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _subprocess_pool
+
+
+def liveness_executor() -> ThreadPoolExecutor:
+    """Return the pool the liveness oracle's consults run on, creating it on first use.
+
+    Threads are named ``mc-liveness``, as many as :func:`subprocess_executor` has. Its
+    own pool, because the consults grow with the sessions that have a tool in flight
+    and each walks a shared runtime's tree: on that pool they held all eight workers
+    for half an hour (1 conductor and 1000 workers), and every claim, spawn and
+    teardown queued behind them. The consults keep that capacity, and nothing else shares it.
+
+    Its own pool is Runtime Fabric behaviour: with the fabric off this returns
+    :func:`subprocess_executor`, where the consults ran before it.
+    """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return subprocess_executor()
+    global _liveness_pool
+    if _liveness_pool is None:
+        with _lock:
+            if _liveness_pool is None:
+                _liveness_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_SUBPROCESS_WORKERS,
+                    thread_name_prefix=LIVENESS_THREAD_PREFIX,
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _liveness_pool
 
 
 def kiro_spawn_executor() -> ThreadPoolExecutor:
@@ -868,7 +942,7 @@ def embed_executor() -> ThreadPoolExecutor:
         with _lock:
             if _embed_pool is None:
                 _embed_pool = EnqueueOnlyThreadPoolExecutor(
-                    max_workers=_MAX_EMBED_WORKERS,
+                    max_workers=_embed_workers(),
                     thread_name_prefix="mc-embed",
                 )
                 atexit.register(shutdown_maintenance_executor)
@@ -1290,7 +1364,7 @@ def recall_executor() -> ThreadPoolExecutor:
         with _lock:
             if _recall_pool is None:
                 _recall_pool = EnqueueOnlyThreadPoolExecutor(
-                    max_workers=_MAX_EMBED_WORKERS, thread_name_prefix="mc-recall"
+                    max_workers=_embed_workers(), thread_name_prefix="mc-recall"
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _recall_pool
@@ -1359,7 +1433,14 @@ def _loop_admission(
     """
     admission = getattr(loop, admission_key, None)
     if admission is None:
-        admission = asyncio.Semaphore(workers)
+        # Imported here, not at the top: an MCP server imports this module before
+        # it lists its tools and never builds an admission.
+        from kiro_crew.cpu_lane import PriorityCountingSemaphore
+
+        # Counts its releases, so a waiter can tell a busy pool that is still
+        # serving from one that is stuck (acquire_embed_admission), and serves a
+        # person's turn build before background ones (cpu_lane.PRIORITY).
+        admission = PriorityCountingSemaphore(workers)
         setattr(loop, admission_key, admission)
     return admission
 
@@ -1376,7 +1457,7 @@ def _memory_admission(loop: asyncio.AbstractEventLoop) -> asyncio.Semaphore:
     ``_kirocrew_recall_admission`` slot inside :func:`_run_admitted`; only the
     memory build is pre-reserved, so this helper serves that one.
     """
-    return _loop_admission(loop, "_kirocrew_memory_admission", _MAX_EMBED_WORKERS)
+    return _loop_admission(loop, "_kirocrew_memory_admission", _embed_admission_width())
 
 
 class _AdmissionSlot:
@@ -1394,14 +1475,28 @@ class _AdmissionSlot:
     :meth:`release` is still idempotent as a backstop.
     """
 
-    def __init__(self, sem: asyncio.Semaphore) -> None:
+    def __init__(self, sem: asyncio.Semaphore, leave: Callable[[], None] = lambda: None) -> None:
         self._sem = sem
+        #: The background place taken before the slot (cpu_lane), given back with it.
+        self._leave = leave
+        #: While the reserving task holds the slot, neither person gate holds its
+        #: calls (``cpu_lane.hold_unheld``): a person's build may be waiting for it.
+        from kiro_crew import cpu_lane
+
+        self._unheld: Any = cpu_lane.hold_unheld()
         self._released = False
         self._handed_off = False
+
+    def _end_unheld(self) -> None:
+        from kiro_crew import cpu_lane
+
+        token, self._unheld = self._unheld, None
+        cpu_lane.end_unheld(token)
 
     def hand_off(self) -> None:
         """A submitted future now owns the release; the owner must not do it."""
         self._handed_off = True
+        self._end_unheld()
 
     @property
     def handed_off(self) -> bool:
@@ -1412,6 +1507,9 @@ class _AdmissionSlot:
         if not self._released:
             self._released = True
             self._sem.release()
+            self._leave()
+        if not self._handed_off:
+            self._end_unheld()
 
 
 async def acquire_embed_admission(timeout: float) -> _AdmissionSlot:
@@ -1431,12 +1529,37 @@ async def acquire_embed_admission(timeout: float) -> _AdmissionSlot:
     leaves nothing to restore. ``release`` is synchronous, so a caller can settle
     the slot from a suspension-free cleanup path.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
     sem = _memory_admission(asyncio.get_running_loop())
+    # The background place first, then the slot (see _run_admitted): a background
+    # build waiting for a person to finish holds nothing that person's build needs.
+    leave = await _background_place_task()
+    # The deadline is for a pool that serves no one, not for a long queue: each
+    # window in which some slot was released starts the next one. A burst of 512
+    # chats queued long enough behind each other's builds that 54 turns failed with
+    # nothing sent while the pool was working the whole time. The one acquire stays
+    # queued across windows, so a waiter keeps its place.
+    acquiring = asyncio.ensure_future(sem.acquire())
+    seen = getattr(sem, "releases", None)
     try:
-        await asyncio.wait_for(sem.acquire(), timeout=timeout)
-    except asyncio.TimeoutError as exc:
-        raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
-    return _AdmissionSlot(sem)
+        while True:
+            done, _pending = await asyncio.wait({acquiring}, timeout=timeout)
+            if done:
+                acquiring.result()
+                return _AdmissionSlot(sem, leave)
+            now = getattr(sem, "releases", None)
+            # Waiting another window after a release is Runtime Fabric behaviour; off,
+            # the first timeout raises, as a plain ``wait_for`` on the acquire did.
+            if seen is None or now == seen or not runtime_fabric_on():
+                raise EmbedAdmissionTimeout(_ADMISSION_BUSY)
+            seen = now
+    except BaseException:
+        if not acquiring.cancel() and acquiring.done() and not acquiring.cancelled():
+            if acquiring.exception() is None:
+                sem.release()
+        leave()
+        raise
 
 
 async def run_in_embed_pool(
@@ -1463,6 +1586,7 @@ async def run_in_embed_pool(
     """
     from contextvars import copy_context
 
+    from kiro_crew import turn_timing
     from kiro_crew.embeddings import embedding_work
 
     recall = embedding_work.get() is not None
@@ -1479,9 +1603,10 @@ async def run_in_embed_pool(
     return await _run_admitted(
         recall_executor if recall else embed_executor,
         "_kirocrew_recall_admission" if recall else "_kirocrew_memory_admission",
-        _MAX_EMBED_WORKERS,
+        _embed_admission_width(),
         copy_context(),
-        functools.partial(func, *args, **kwargs),
+        # A timed turn's call is timed in its thread (queued, running); else unchanged.
+        turn_timing.pool_call(functools.partial(func, *args, **kwargs)),
         held=_admission_held,
         timeout=_admission_timeout,
     )
@@ -1505,6 +1630,17 @@ async def run_in_memory_background_pool(
         copy_context(),
         functools.partial(func, *args, **kwargs),
     )
+
+
+def _no_place() -> None:
+    """The release of a background place nobody took."""
+
+
+def _background_place_task() -> "asyncio.Task[Callable[[], None]]":
+    """:func:`cpu_lane.background_place` as a task created in the current context."""
+    from kiro_crew import cpu_lane
+
+    return asyncio.ensure_future(cpu_lane.background_place())
 
 
 async def _run_admitted(
@@ -1535,28 +1671,49 @@ async def _run_admitted(
     """
     loop = asyncio.get_running_loop()
     if held is None:
+        # The background place first, then the slot: a person's build takes the same
+        # slots, so a background build must never hold one while it waits for a
+        # person to finish (cpu_lane). Read from *context*, the caller's own: that is
+        # the priority it runs at.
+        leave_background = await context.run(_background_place_task)
         admission = _loop_admission(loop, admission_key, workers)
-        if timeout is None:
-            from kiro_crew.embed_admission_wait import acquire_unbounded  # lazy: MCP listing budget
+        try:
+            if timeout is None:
+                from kiro_crew.embed_admission_wait import (  # lazy: MCP listing budget
+                    acquire_unbounded,
+                )
 
-            await acquire_unbounded(admission, workers)
-        else:
-            try:
-                await asyncio.wait_for(admission.acquire(), timeout=timeout)
-            except asyncio.TimeoutError as exc:
-                raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
+                await acquire_unbounded(admission, workers)
+            else:
+                try:
+                    await asyncio.wait_for(admission.acquire(), timeout=timeout)
+                except asyncio.TimeoutError as exc:
+                    raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
+        except BaseException:
+            leave_background()
+            raise
         # An unreserved call releases the per-loop semaphore it just acquired.
         release = admission.release
     else:
-        # A pre-reserved slot holds the semaphore; its guarded release goes to the build future.
+        # A pre-reserved slot already holds the semaphore and the place it took
+        # before it (acquire_embed_admission); both are released once through the
+        # slot's guard, handed to the build future below.
         release = held.release
+        leave_background = _no_place
+    admission_release = release
+
+    def release_all() -> None:
+        leave_background()
+        admission_release()
+
     try:
         future = executor_of().submit(context.run, call)
     except BaseException:
         # Nothing was submitted. An unreserved call frees the slot it acquired;
         # a pre-reserved slot stays with its owner's cleanup path to release.
+        leave_background()
         if held is None:
-            release()
+            admission_release()
         raise
 
     if held is not None:
@@ -1565,7 +1722,7 @@ async def _run_admitted(
 
     def finished(_future: object) -> None:
         try:
-            loop.call_soon_threadsafe(release)
+            loop.call_soon_threadsafe(release_all)
         except RuntimeError:
             # The owning loop has closed; no new task can await its admission.
             pass
@@ -1588,10 +1745,12 @@ def shutdown_maintenance_executor() -> None:
     global _path_resolve_pool
     global _path_probe_pool, _path_transfer_pool
     global _crew_log_pool, _kiro_spawn_pool, _mcp_probe_pool, _update_pool
+    global _liveness_pool
     with _lock:
         pool, _pool = _pool, None
         subprocess_pool, _subprocess_pool = _subprocess_pool, None
         kiro_spawn_pool, _kiro_spawn_pool = _kiro_spawn_pool, None
+        liveness_pool, _liveness_pool = _liveness_pool, None
         mcp_probe_pool, _mcp_probe_pool = _mcp_probe_pool, None
         cron_pool, _cron_pool = _cron_pool, None
         discovery_pool, _discovery_pool = _discovery_pool, None
@@ -1619,6 +1778,8 @@ def shutdown_maintenance_executor() -> None:
         subprocess_pool.shutdown(wait=False, cancel_futures=True)
     if kiro_spawn_pool is not None:
         kiro_spawn_pool.shutdown(wait=False, cancel_futures=True)
+    if liveness_pool is not None:
+        liveness_pool.shutdown(wait=False, cancel_futures=True)
     if mcp_probe_pool is not None:
         mcp_probe_pool.shutdown(wait=False, cancel_futures=True)
     if cron_pool is not None:

@@ -66,7 +66,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     With no query the answer is the whole board. Every parameter NARROWS it:
     ``events=<n>`` shortens each tail, ``item_id`` / ``state`` / ``since`` select
     rows (``accept_batch`` stays built from the WHOLE board, because its contract
-    is the whole bar), and ``compact=true`` returns the status columns alone, the
+    is the whole bar; ``batch=false``, not a tool argument, leaves it out), and ``compact=true`` returns the status columns alone, the
     derived flags among them, with no events, acceptance or batch. A compact or
     ``item_id`` read carries the goal's first line alone (:func:`_goal_line`). The route does
     not size the reply: the MCP tool that carries it to a model fits it to that
@@ -81,11 +81,18 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
         return bad
     assert options is not None
     compact = bool(options.get("compact", False))
+    # ``summary=true``: counts for the whole board and one page of the rows that need
+    # the conductor (``work_board_summary``). Built from the compact rows, plus the
+    # open items' event tails for the person-steer flag.
+    summary = bool(options.get("summary", False))
+    if summary:
+        compact = True
     # A code channel's conductor reads the published-fields projection alone, so
     # there is no event tail to read for it.
     published_only = _code_channel_caller(request)
     if published_only:
         compact = True
+        summary = False
     tail = int(options.get("events", _MAX_EVENT_TAIL))
     remote_on = await asyncio.to_thread(_remote_dispatch_on)
     if remote_on:
@@ -113,6 +120,15 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
             # Crew board's build waits on, so it must not grow with the board.
             event_tails = await asyncio.to_thread(
                 lambda: {item.item_id: _tail_events(key, item.item_id, tail) for item in shown}
+            )
+        elif summary:
+            # Open items only: a steer on a closed item asks nothing of anyone.
+            event_tails = await asyncio.to_thread(
+                lambda: {
+                    item.item_id: _tail_events(key, item.item_id, _MAX_EVENT_TAIL)
+                    for item in shown
+                    if not item.is_terminal
+                }
             )
     assert record is not None
 
@@ -210,10 +226,37 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
         # recognise it; the whole goal stays on the plain read. ``goal_id`` and
         # ``goal_version`` still say whether it changed since that read.
         conductor["goal"] = _goal_line(record.goal)
+    if summary:
+        from kiro_crew import work_board_summary
+        from kiro_crew.dashboard import work_dispatch_batch
+
+        # Whether each open item's worker has a turn running or queued: an item with
+        # no report and no such turn is one nobody is working on yet.
+        active = {
+            item.item_id: bool(
+                item.worker_session_key
+                and (
+                    _slot_running(state, item.worker_session_key)
+                    or _slot_pending(state, item.worker_session_key)
+                )
+            )
+            for item in shown
+            if not item.is_terminal and not item.worker_instance_id
+        }
+        page = work_board_summary.build(
+            rows,
+            event_tails,
+            active=active,
+            starting=work_dispatch_batch.queued_item_ids(key),
+            limit=int(options.get("limit", work_board_summary.DEFAULT_PAGE)),
+            after=options.get("after"),
+            created_total=record.created_total,
+        )
+        return web.json_response({"conductor": conductor, **page})
     payload: dict[str, Any] = {"conductor": conductor, "items": rows}
     if compact:
         payload["compact"] = True
-    else:
+    elif options.get("batch", True):
         # The whole board, never the filtered rows.
         payload["accept_batch"] = work_ledger.accept_batch(items)
     return web.json_response(payload)
@@ -502,22 +545,27 @@ def _read_options(
             return None, _refuse_400(
                 work_ledger.CODE_INVALID_VALUE, f"{name}: expected a value", name
             )
-        if name == "events":
+        if name in ("events", "limit"):
             try:
                 raw[name] = int(value)
             except ValueError:
                 return None, _refuse_400(
-                    work_ledger.CODE_INVALID_VALUE, "events: expected an integer", "events"
+                    work_ledger.CODE_INVALID_VALUE, f"{name}: expected an integer", name
                 )
-        elif name == "compact":
+        elif name in ("compact", "summary", "batch"):
             lowered = value.strip().lower()
             if lowered not in _QUERY_TRUE | _QUERY_FALSE:
                 return None, _refuse_400(
-                    work_ledger.CODE_INVALID_VALUE, "compact: expected true or false", "compact"
+                    work_ledger.CODE_INVALID_VALUE, f"{name}: expected true or false", name
                 )
             raw[name] = lowered in _QUERY_TRUE
         else:
             raw[name] = value
+    # Not a tool argument: settle's hold check reads one item's events without it.
+    # Off, the schema refuses it as an unknown key, as main does.
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    batch = raw.pop("batch", True) if runtime_fabric_on() else True
     try:
         cleaned = validate_tool_args(raw, WORK_LEDGER_READ_SCHEMA)
     except ValidationError as exc:
@@ -535,6 +583,7 @@ def _read_options(
                 work_ledger.CODE_INVALID_VALUE, "since: expected an ISO-8601 timestamp", "since"
             )
         cleaned["since"] = moment
+    cleaned["batch"] = batch
     return cleaned, None
 
 

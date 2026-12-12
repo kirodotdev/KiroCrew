@@ -978,6 +978,8 @@ async def _retry_failed_run(
                 # the parent's record is gone and admission cannot read it.
                 _depth=getattr(old, "depth", None),
                 _root_session_key=getattr(old, "root_session_key", None),
+                # And its line class: a retry of a person's own sub-agent is still theirs.
+                _person_child=bool(getattr(old, "person_child", False)),
                 **({"_preassigned_id": run_id} if run_id else {}),
             )
         import contextlib

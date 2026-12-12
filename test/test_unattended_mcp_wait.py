@@ -1073,14 +1073,26 @@ async def _acquire(client: _FakeClient, *, shared: bool, is_new: bool = True) ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
 @pytest.mark.parametrize("shared", [True, False], ids=["shared-runtime", "dedicated"])
-async def test_a_spawn_waits_for_its_slow_server_before_its_first_prompt(spawn_facade, shared):
+async def test_a_spawn_waits_for_its_slow_server_before_its_first_prompt(
+    request, spawn_facade, shared, fabric
+):
     """A spawn prompts as soon as its session opens, so the start's brief wait
-    left a routed server that takes a few seconds out of its first turn."""
+    left a routed server that takes a few seconds out of its first turn. On a shared
+    process it waits longer with the runtime fabric on: one engine starts every
+    co-tenant's servers. With it off it waits main's 30 s either way."""
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
     client = _FakeClient(slow_reports=True)
     await _acquire(client, shared=shared)
 
-    assert client.waits == [mcp_problems.UNATTENDED_MCP_WAIT_SECS]
+    want = (
+        mcp_problems.SHARED_RUNTIME_MCP_WAIT_SECS
+        if shared and fabric
+        else mcp_problems.UNATTENDED_MCP_WAIT_SECS
+    )
+    assert client.waits == [want]
     assert client._report.declared_not_ready() == ()
 
 
