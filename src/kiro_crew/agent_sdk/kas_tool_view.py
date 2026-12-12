@@ -412,15 +412,18 @@ def deny_sentences(
         out.append(
             f"Agent {agent} sets {' and '.join(judged)}, which this backend does not "
             "receive. Kiro Crew's own approval gate refuses a plain command they name, "
-            "and each command of a plain chain (&&, ||, ;, |). It does not judge any "
-            "other command, such as one with $(...), a backtick, a redirect, a newline, "
+            "and each command of a plain chain (&&, ||, ;, |), with a plain redirect "
+            "(> out.log, 2>&1) taken off when the command holds no quote, backslash, # "
+            "or non-ASCII character. It does not judge any other command, such as "
+            "one with $(...), a backtick, any other redirect, a newline, "
             "a trailing &, a tab, a ( ) group, or a quote, a backslash, a non-ASCII "
             "character, PowerShell's --%, # or [[ in a chain"
             + (
                 "."
                 if shell_refused
                 else (
-                    ", so this Bot's worker refuses such a command unless it is read-only."
+                    ", so this Bot's worker refuses such a command, and any command with "
+                    "a redirect, unless it is read-only."
                     if worker
                     else ", so such a command runs without a refusal."
                 )
