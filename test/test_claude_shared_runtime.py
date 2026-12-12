@@ -1870,10 +1870,15 @@ def test_a_second_envelope_for_the_same_session_does_not_double_its_asks(
 def test_the_shared_prepare_reads_held_asks_after_the_side_denies(harness, tmp_path, monkeypatch):
     steps: list[str] = []
     real_side = ClaudeSharedSession._prepare_claude_side_read_denies
+    real_seed = ClaudeSharedSession._seed_session_settings
 
     async def _side(self: Any) -> None:
         steps.append("side")
         await real_side(self)
+
+    async def _seed(self: Any) -> None:
+        steps.append("seed")
+        await real_seed(self)
 
     async def _held(self: Any) -> None:
         steps.append("held")
@@ -1881,8 +1886,10 @@ def test_the_shared_prepare_reads_held_asks_after_the_side_denies(harness, tmp_p
         self._claude_held_mcp = False
 
     monkeypatch.setattr(ClaudeSharedSession, "_prepare_claude_side_read_denies", _side)
+    monkeypatch.setattr(ClaudeSharedSession, "_seed_session_settings", _seed)
     monkeypatch.setattr(ClaudeSharedSession, "_prepare_claude_held_asks", _held)
     state = asyncio.run(_prepare(harness, tmp_path))
-    assert steps == ["side", "held"]
+    # The seed's exclusion counts a Side Chat's deny rules against the ceiling.
+    assert steps == ["side", "seed", "held"]
     assert state._claude_held_builtin_asks == ("Read",)
     asyncio.run(harness.end_session(state))

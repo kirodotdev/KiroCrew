@@ -86,8 +86,8 @@ async def test_the_old_claude_session_is_closed_before_the_new_one_is_set_up(tmp
     await client.new_conversation()
 
     assert steps == [
-        "seed",
         "side denies",
+        "seed",
         "mcp array",
         f"{METHOD_SESSION_CLOSE} sess-1",
         f"{METHOD_SESSION_NEW} (buffer 0)",
@@ -160,8 +160,8 @@ async def test_a_requested_auto_is_applied_to_the_fresh_session_after_its_model(
 
     applied = [f"{METHOD_SET_MODE} sess-2"] if opted_in else []
     assert steps == [
-        "seed",
         "side denies",
+        "seed",
         "mcp array",
         f"{METHOD_SESSION_CLOSE} sess-1",
         f"{METHOD_SESSION_NEW} (buffer 0)",
@@ -453,7 +453,7 @@ async def test_a_replaced_settings_file_gives_way_to_a_cold_start(tmp_path, monk
     with pytest.raises(AcpError, match="settings file was replaced"):
         await client.new_conversation()
 
-    assert steps == ["seed", "kill"]
+    assert steps == ["side denies", "seed", "kill"]
 
 
 @pytest.mark.asyncio
