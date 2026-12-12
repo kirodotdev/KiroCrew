@@ -115,8 +115,11 @@ the same.
 1. Should the public guide also say how to turn the preview on? No: once this
    ships, step 7 needs no extra step. The preview stays for the People tab and
    invites.
-2. Should a relay team Crew with the preview off show a notice when the mode read
-   fails? No: keep today's behaviour (no notice with the preview off). The edit
-   rule reads the same answer.
+2. Should a Crew with the preview off show a notice when the mode read fails?
+   Yes, whenever attribution is usable: the mode read decides whether this is a
+   relay team Crew, so a failed read would otherwise hide the names with no sign.
+   The session list shows the existing mode notice with its Try again button, as
+   the chat page already does. A Crew whose attribution is not usable shows
+   nothing, and a refused (403) read still shows no notice.
 3. The kiro.dev guide's source is not in a public repository, so this RFC
    changes no guide text.
