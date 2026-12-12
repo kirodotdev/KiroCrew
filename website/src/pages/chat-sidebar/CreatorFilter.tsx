@@ -63,7 +63,9 @@ export function useSharedCrewListView(): SharedCrewListView {
   const modeReadFailed = useQueryReadFailed(modeQuery)
   const capsReadFailed = useQueryReadFailed(caps)
   const peopleReadFailed = useQueryReadFailed(people)
-  const modeFailed = attributes && modeReadFailed
+  // The mode read decides whether this is a relay team Crew, so its failure is
+  // reported whenever attribution is usable, preview on or off.
+  const modeFailed = usable && modeReadFailed
   const team = showsTeamAttribution({ previewOn, relayTeam, attributes, mode: listMode(modeQuery.data, capabilities, people.data), joined: someoneJoined(people.data?.people) })
   const crewId = modeQuery.data?.crew_id ?? ''
   const viewer = modeQuery.data?.viewer
@@ -148,7 +150,7 @@ export function SharedCrewReadNotices() {
   const failures = [
     // A failed capabilities read cannot say whether the preview is on, so it still shows.
     { query: caps, testId: 'creator-filter-capabilities-error', fallback: i18nT('sharedCrew.session_state_failed'), enabled: true },
-    { query: modeQuery, testId: 'creator-filter-mode-error-notice', fallback: i18nT('sharedCrew.mode_failed'), enabled: attributes },
+    { query: modeQuery, testId: 'creator-filter-mode-error-notice', fallback: i18nT('sharedCrew.mode_failed'), enabled: usable },
     { query: people, testId: 'creator-filter-people-error', fallback: i18nT('sharedCrew.people_failed'), enabled: attributes },
   // The relay's host-offline answer is the offline cover's to say; the read runs again on reconnect.
   ].filter(({ enabled, query }, i) => enabled && failed[i] && !isRelayHostOffline(query.error))

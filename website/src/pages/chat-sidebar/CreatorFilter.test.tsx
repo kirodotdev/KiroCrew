@@ -1,3 +1,4 @@
+import { useSharedCrewMode } from '../../hooks/sharedCrew/useSharedCrew'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, renderHook, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -98,14 +99,32 @@ describe('useSharedCrewListView', () => {
     expect(people).toHaveBeenCalled()
   })
 
-  it('keeps the filter hidden on a relay team Crew whose mode read fails with the preview off', async () => {
+  it('shows no mode notice on a Crew that cannot attribute, even when the mode read fails', async () => {
+    caps.mockResolvedValue(ALL_UNAVAILABLE)
+    modeApi.mockRejectedValue(new Error('mode unreadable'))
+    function Probe() {
+      useSharedCrewListView()
+      // Another surface (the edit rule) reads the mode whatever the Crew reports.
+      const forced = useSharedCrewMode(true)
+      return <>{forced.isError && <span data-testid="mode-read-failed" />}<SharedCrewReadNotices /></>
+    }
+    mount(<Probe />)
+    await screen.findByTestId('mode-read-failed', {}, { timeout: CHAIN_TIMEOUT_MS })
+    expect(screen.queryByTestId('creator-filter-mode-error-notice')).toBeNull()
+  })
+
+  it('reports a failed mode read with the Shared Crew preview off, and shows no filter', async () => {
     caps.mockResolvedValue({ ...ALL_UNAVAILABLE, attribution: 'available' })
     modeApi.mockRejectedValue(new Error('mode unreadable'))
+    function Probe() {
+      useSharedCrewListView()
+      return <SharedCrewReadNotices />
+    }
+    mount(<Probe />)
+    expect(await screen.findByTestId('creator-filter-mode-error-notice', {}, { timeout: CHAIN_TIMEOUT_MS })).toHaveTextContent('mode unreadable')
     const { result } = renderHook(() => useSharedCrewListView(), { wrapper: wrapper() })
-    await waitFor(() => expect(modeApi).toHaveBeenCalled())
-    await act(async () => {})
+    await waitFor(() => expect(result.current.noticesAvailable).toBe(true), { timeout: CHAIN_TIMEOUT_MS })
     expect(result.current.creatorFilterShown).toBe(false)
-    expect(result.current.noticesAvailable).toBe(false)
     expect(people).not.toHaveBeenCalled()
   })
 
