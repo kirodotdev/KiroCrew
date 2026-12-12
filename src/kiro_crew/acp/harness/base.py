@@ -1083,14 +1083,18 @@ class HarnessAdapter(LaunchAdapter):
         """
         return False
 
-    async def adopt_session_spec(self, state: Any, spec: dict[str, Any] | None) -> None:
+    async def adopt_session_spec(
+        self, state: Any, spec: dict[str, Any] | None, *, crew_wrapped: bool = False
+    ) -> None:
         """Take what this session enforces from *spec*, the spec its MCP projection read.
 
         Called once per start or load, after the projection and before the request's
         envelope (:meth:`session_meta`) is built, on a host with per-session state
         only, so the envelope and the handle (:meth:`bind_session_handle`) read the
         same spec the array was built from. *spec* is None when the projection
-        carried none (a withheld array).
+        carried none (a withheld array). *crew_wrapped* is whether Kiro Crew's own
+        sandbox wrapped the process serving the session, as the runtime recorded it
+        off the argv its wrap returned.
         """
 
     def bind_session_handle(self, state: Any, handle: Any) -> None:

@@ -1224,6 +1224,23 @@ file that sets either therefore refuses the exclusion
 withheld, as before this path existed. The startup re-read treats a file that gained
 either key the same way, and stops the harness.
 
+Inside Crew's Linux sandbox launcher the envelope's flag-tier `settings` also carry
+`sandbox: {"enabled": false}`. Claude Code's own Bash sandbox runs each command under
+bubblewrap, which needs the mount calls the launcher's seccomp filter refuses, so with it
+on every Bash call fails before its command starts; off, commands run inside Crew's
+sandbox with its masks and seals, as codex does there. The flag tier outranks the user and
+project files and only a managed file outranks it. The key is left out when a settings
+file the session's `claude` reads (the user file in the child's own `CLAUDE_CONFIG_DIR`,
+both project files, the managed file and its drop-ins) sets
+`sandbox.allowUnsandboxedCommands: false`, and that read fails closed: a file whose bytes
+cannot be examined (as above, or neither UTF-8 nor UTF-16LE) counts as setting it, and
+only a missing file or text that is not JSON even with comments decides nothing. It is
+read at spawn (`ClaudeLaunch.apply_spawn_env`; on the shared runtime
+`ClaudeHarness.adopt_session_spec`, from the runtime's wrap record), so a setting added
+later, a live session included, applies from the next launch. A project file that sets
+`sandbox` still refuses the exclusion (above). Nothing changes when Crew's wrap is off or
+did not apply, or on macOS and Windows.
+
 Two smaller residuals. The adapter's own `SettingsManager` still reads
 `availableModels` from every tier for its model picker, so a project file can shape
 the picker even though the CLI loads Crew's inline allowlist; this is cosmetic for

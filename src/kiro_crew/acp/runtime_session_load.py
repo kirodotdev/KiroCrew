@@ -18,8 +18,9 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``,
 ``_mcp_switched_off``, ``_model``, ``_open_mcp_report``, ``_park_in_start_agent``, ``_pid``,
 ``_pool_lookup``, ``_record_keeping_sessions``, ``_record_tree_in_background``,
 ``_refuse_over_ceiling_start``,
-``_remote_session_servers``, ``_remote_workspace_agents``, ``_session_label_elements``,
-``_start_time``, ``_wire_mode_id``, ``_work_dir``, ``_workflow_sink``, ``_write_remote_token``,
+``_remote_session_servers``, ``_remote_workspace_agents``, ``_sandbox_wrapped_by_crew``,
+``_session_label_elements``, ``_start_time``, ``_wire_mode_id``, ``_work_dir``,
+``_workflow_sink``, ``_write_remote_token``,
 ``can_release``,
 ``kas_spawn_route``, ``release_session``.
 """
@@ -672,7 +673,9 @@ async def load_session(
     if harness_state is not None:
         # What this session enforces, from the spec its array was projected from.
         await self._harness.adopt_session_spec(
-            harness_state, consumed_spec if isinstance(consumed_spec, dict) else None
+            harness_state,
+            consumed_spec if isinstance(consumed_spec, dict) else None,
+            crew_wrapped=self._sandbox_wrapped_by_crew,
         )
         # This session's own envelope, on every host that prepared per-session
         # state, built after the final array it travels with: a resume carries

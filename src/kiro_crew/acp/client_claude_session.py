@@ -17,8 +17,9 @@ Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
 ``_resolved_model_id``, ``_session_mcp_cache``, ``claude_mode_pinned_notice``.
 
 Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
-``_claude_code_pinned``, ``_claude_credential_asks``, ``_claude_write_asks``, ``_include_memory``,
-``_launch_mcp_servers``, ``_mcp_mount_servers``, ``_permission_mode``,
+``_claude_code_pinned``, ``_claude_credential_asks``, ``_claude_keeps_commands_in_own_sandbox``,
+``_claude_write_asks``, ``_include_memory``, ``_launch_mcp_servers``, ``_mcp_mount_servers``,
+``_permission_mode``,
 ``_session_agent_spec``, ``_session_id``, ``_session_key``,
 ``_session_mcp_excludes_local``, ``_session_mcp_inline_settings``, ``_side_read_only``,
 ``_spec_shell_allowlist``, ``_spec_write_allowlist``, ``_spec_zero_tools``, ``_work_dir``,
@@ -36,6 +37,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from kiro_crew import platform_compat
+from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp.claude_settings_sources import (
     CLAUDE_SETTINGS_MAX_BYTES,
     read_claude_settings_bytes,
@@ -788,8 +790,10 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     not govern it, as far as they fit the command line
     (:data:`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET`), the write-protected ones left out first.
 
-    Otherwise only the settings' delivery (``claude_mod.name_settings_delivery``) and
-    the idle compaction switch (below), unless this session leaves a project-owned ``settings.local.json`` out: then
+    Otherwise only the settings' delivery (``claude_mod.name_settings_delivery``),
+    the idle compaction switch and, inside Crew's Linux launcher, Claude Code's own
+    sandbox switch (both below), unless this session leaves a project-owned
+    ``settings.local.json`` out: then
     ``settingSources`` is ``user`` alone, Crew's payload rides ``settings``, and
     ``allowDangerouslySkipPermissions`` is off so no settings file can start the
     session in ``bypassPermissions``. The exclusion is read from the
@@ -1036,6 +1040,15 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         **dict(options.get("settings") or {}),
         _CLAUDE_ADAPTER_IDLE_COMPACTION_KEY: False,
     }
+    # Claude Code's own Bash sandbox cannot start inside Crew's Linux launcher, whose
+    # seccomp filter refuses the mounts it needs, so with it on every command fails.
+    # Turned off here, where only a managed file outranks the flag tier: commands then
+    # run inside Crew's sandbox, its masks and seals kept. Left as the settings say
+    # when one sets ``sandbox.allowUnsandboxedCommands: false`` (read at spawn).
+    if launch_mod._launcher_enters_exec_cwd(self) and not getattr(
+        self, "_claude_keeps_commands_in_own_sandbox", True
+    ):
+        options["settings"] = {**options["settings"], "sandbox": {"enabled": False}}
     claude_mod.name_settings_delivery(options)
     # What this envelope ships, recorded as it is built: the session freezes
     # these deny and ask rules at creation, and a later re-seed (``_reseed_after_capture``)
