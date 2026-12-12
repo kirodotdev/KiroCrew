@@ -298,6 +298,32 @@ def test_preview_reports_a_reinstall_diff_and_installs_nothing(tmp_path, monkeyp
     ]
 
 
+def test_preview_refuses_an_oversized_installed_file_without_reading_it_whole(
+    tmp_path, monkeypatch
+):
+    themes_root = _isolate_themes(tmp_path, monkeypatch)
+    installed = _make_theme(themes_root / "lcars", name="Installed")
+    oversized = installed / "planted.bin"
+    with oversized.open("wb") as stream:
+        stream.seek(max(theme_handlers._THEME_FILE_CAPS.values()) + 1)
+        stream.write(b"\0")
+    src = _make_theme(tmp_path / "src", name="Replacement")
+    original_read_bytes = Path.read_bytes
+
+    def _guarded_read_bytes(path):
+        if path == oversized:
+            raise AssertionError("preview tried to materialize the oversized destination file")
+        return original_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", _guarded_read_bytes)
+    preview = theme_handlers.preview_theme_install({"type": "local", "path": str(src)})
+    theme, error, status = theme_handlers._do_install("local", {"path": str(src)})
+
+    assert "per-file limit" in preview["error"]
+    assert (theme, error, status) == (None, preview["error"], 400)
+    assert oversized.stat().st_size > max(theme_handlers._THEME_FILE_CAPS.values())
+
+
 def test_zip_source_validates_like_an_upload(tmp_path, monkeypatch):
     _isolate_themes(tmp_path, monkeypatch)
     src = _make_theme(tmp_path / "src", name="Zip Pack")
@@ -317,6 +343,27 @@ def test_zip_source_validates_like_an_upload(tmp_path, monkeypatch):
     assert theme_handlers.preview_theme_install(
         {"type": "zip", "path": str(tmp_path / "missing.zip")}
     ) == {"error": f"not a file: {tmp_path / 'missing.zip'}"}
+
+
+def test_zip_inside_its_destination_is_refused_and_preserved(tmp_path, monkeypatch):
+    themes_root = _isolate_themes(tmp_path, monkeypatch)
+    source = _make_theme(tmp_path / "source")
+    archive = themes_root / "lcars" / "update.zip"
+    archive.parent.mkdir(parents=True)
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for entry in source.rglob("*"):
+            bundle.write(entry, entry.relative_to(source).as_posix())
+
+    preview = theme_handlers.preview_theme_install({"type": "zip", "path": str(archive)})
+    theme, err, status, code = theme_handlers._do_install_zip_path(str(archive))
+
+    assert "inside the install destination" in preview["error"]
+    assert (theme, status, code) == (None, 400, None)
+    assert err == preview["error"]
+    assert archive.is_file(), "install deleted its source archive"
+    assert sorted(path.name for path in archive.parent.iterdir()) == ["update.zip"]
+    assert not list(themes_root.glob(".install-staging-*"))
+    assert not list(themes_root.glob(".lcars.old-*"))
 
 
 def test_preview_refuses_the_paths_install_theme_refuses(tmp_path, monkeypatch):

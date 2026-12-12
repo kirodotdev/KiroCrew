@@ -571,6 +571,18 @@ def _path_is_at_or_under(path: Path, ancestor: Path) -> bool:
     return False
 
 
+def _source_containment_error(source: Path, destination: Path) -> str | None:
+    """Refuse a source promotion would displace and delete."""
+    if source.resolve() == destination.resolve():
+        return "source is already the installed theme directory"
+    if _path_is_at_or_under(source, destination):
+        return (
+            f"source is inside the install destination '{destination.name}'"
+            " — installing would delete the source"
+        )
+    return None
+
+
 def _installed_theme_identity(slug: str) -> str | None:
     """Identity of the pack installed at ``themes/<slug>/``, or ``None``.
 
@@ -686,7 +698,10 @@ def _tree_contains_directory(root: Path, expected_stat: os.stat_result) -> bool:
 
 
 def _do_install(
-    stype: Any, source: dict[str, Any], expect: dict[str, Any] | None = None
+    stype: Any,
+    source: dict[str, Any],
+    expect: dict[str, Any] | None = None,
+    original_source: Path | None = None,
 ) -> tuple[dict[str, Any] | None, str | None, int]:
     """Blocking theme-install worker — fetch → staged copy → validate the
     snapshot → promote. Runs OFF the
@@ -751,6 +766,7 @@ def _do_install(
             pinned_real = fd_real_path(source_fd)
             if pinned_real is not None:
                 src = Path(pinned_real)
+        containment_source = original_source or src
         # Staging lives INSIDE _themes_dir(), so a source that equals or
         # contains it would make os.walk recursively copy the staging dir's
         # own output (unbounded nesting → ENAMETOOLONG → residue). Reject by
@@ -835,10 +851,20 @@ def _do_install(
         with ExitStack() as locks:
             for lock_slug in _theme_destination_lock_slugs(summary):
                 locks.enter_context(_theme_install_lock(lock_slug))
-            slug = _effective_theme_destination(summary, src)
+            slug = _effective_theme_destination(summary, containment_source)
+            dest = _installed_theme_dir(slug)
+            source_error = _source_containment_error(containment_source, dest)
+            if source_error is not None:
+                shutil.rmtree(stage, ignore_errors=True)
+                return None, source_error, 400
+            try:
+                destination_digest = _installed_destination_identity(slug)
+            except ValueError as exc:
+                shutil.rmtree(stage, ignore_errors=True)
+                return None, str(exc), 400
             destination_now = {
                 "destination_slug": slug,
-                "destination_digest": _installed_destination_identity(slug),
+                "destination_digest": destination_digest,
             }
             destination_changed = expect is not None and destination_now != {
                 key: expect.get(key) for key in _DESTINATION_ID
@@ -847,23 +873,6 @@ def _do_install(
                 shutil.rmtree(stage, ignore_errors=True)
                 return None, _THEME_CHANGED_SINCE_PREVIEW, 409
 
-            dest = _installed_theme_dir(slug)
-            # Staging first makes the copy safe, but installing an installed
-            # directory onto itself is still a user error worth naming.
-            if src.resolve() == dest.resolve():
-                shutil.rmtree(stage, ignore_errors=True)
-                return None, "source is already the installed theme directory", 400
-            # Promotion displaces and deletes the old tree. Refuse when that
-            # tree contains the source; legacy continuity already resolves to
-            # the derived slug in this case, preserving its historical fork.
-            if _path_is_at_or_under(src, dest):
-                shutil.rmtree(stage, ignore_errors=True)
-                return (
-                    None,
-                    f"source directory is inside the install destination '{dest.name}'"
-                    " — installing would delete the source",
-                    400,
-                )
             # An editor-created record owns this slug. This check and promotion
             # share its install lock, so a create cannot race between them.
             if (_themes_dir() / f"{slug}.json").exists():
@@ -1040,7 +1049,9 @@ def _card_previewed_pack(request: web.Request) -> dict[str, Any] | None:
 
 
 def _do_install_zip(
-    data: bytes, expect: dict[str, Any] | None = None
+    data: bytes,
+    expect: dict[str, Any] | None = None,
+    original_source: Path | None = None,
 ) -> tuple[dict[str, Any] | None, str | None, int, str | None]:
     """Unpack an uploaded archive privately, then run the local install on it.
 
@@ -1054,7 +1065,7 @@ def _do_install_zip(
             root = extract_theme_zip(data, unpacked)
         except ValueError as exc:
             return None, str(exc), 400, "theme_zip_invalid"
-        theme, err, status = _do_install("local", {"path": str(root)}, expect)
+        theme, err, status = _do_install("local", {"path": str(root)}, expect, original_source)
         return theme, err, status, None
     finally:
         rmtree_force(tmp_root)
@@ -1098,7 +1109,7 @@ def _do_install_zip_path(
         data = _read_zip_bytes(src)
     except ValueError as exc:
         return None, str(exc), 400, "theme_zip_invalid"
-    return _do_install_zip(data, expect)
+    return _do_install_zip(data, expect, src)
 
 
 def _stage_theme_source(
@@ -1110,6 +1121,7 @@ def _stage_theme_source(
     in *tmp_root*, never in the themes directory, so a preview cannot install.
     The source root lets preview use the installer's destination-containment rule.
     """
+    source_root: Path | None = None
     if stype == "local":
         src, err = _resolve_local_source(source.get("path", ""))
     elif stype == "github":
@@ -1123,6 +1135,7 @@ def _stage_theme_source(
             data = _read_zip_bytes(archive)
         except ValueError as exc:
             return None, str(exc), None
+        source_root = archive
         unpacked = tmp_root / "unpack"
         unpacked.mkdir()
         try:
@@ -1139,7 +1152,9 @@ def _stage_theme_source(
         _copy_installed_theme(src, stage)
     except ValueError as exc:
         return None, str(exc), None
-    return stage, None, src
+    if source_root is None:
+        source_root = src
+    return stage, None, source_root
 
 
 def _tree_file_stats(root: Path) -> tuple[int, int]:
@@ -1185,8 +1200,11 @@ def preview_theme_install(source: Any) -> dict[str, Any]:
             for lock_slug in _theme_destination_lock_slugs(summary):
                 locks.enter_context(_theme_install_lock(lock_slug))
             destination_slug = _effective_theme_destination(summary, source_root)
-            destination_digest = _installed_destination_identity(destination_slug)
             installed = _installed_theme_dir(destination_slug)
+            source_error = _source_containment_error(source_root, installed)
+            if source_error is not None:
+                return {"error": source_error}
+            destination_digest = _installed_destination_identity(destination_slug)
             replaces = destination_digest != _THEME_DESTINATION_ABSENT
             diff = _diff_theme_files(installed, stage) if replaces else None
         out: dict[str, Any] = {

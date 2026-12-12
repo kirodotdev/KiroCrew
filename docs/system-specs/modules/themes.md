@@ -320,10 +320,14 @@ field (`_screen_local_path`, then `is_sensitive_canonical_path`).
   so a pack the install would refuse never becomes a card. The same effective-destination
   resolver the install uses applies legacy `themes/custom` continuity before the card is
   built. Under every possible destination's install lock, the preview records the resolved
-  destination and its current tree digest (or an explicit `absent` marker), then shows the
-  pack name and the slug it installs under, source, level, variable counts, size, whether
-  it replaces that destination (with a short file diff), and the chat slot's selected
-  theme. Nothing is written to the themes directory.
+  destination and its current tree digest (or an explicit `absent` marker). The live-tree
+  digest opens files without following links, hashes in fixed-size chunks, and refuses a
+  file or cumulative tree beyond the install validator's existing byte ceilings, so a
+  malformed installed pack cannot make preview or apply allocate an unbounded file or
+  record a partial identity. The card then shows the pack name and the slug it installs
+  under, source, level, variable counts, size, whether it replaces that destination (with a
+  short file diff), and the chat slot's selected theme. Nothing is written to the themes
+  directory.
 - **The card names the installed slug**: the preview's Theme row, the card's result line
   and the outcome the proposing agent reads all name the context's `destination_slug`
   (falling back to `slug` in a context that has none). The two differ for a legacy pack
@@ -333,8 +337,12 @@ field (`_screen_local_path`, then `is_sensitive_canonical_path`).
 - **Apply**: the owner's press sends the plan's one step, `POST /api/themes/install`, with
   the card headers. `change_card_middleware` requires the dashboard owner and an exact
   match to the previewed body, then the real handler runs, including the
-  governance admission and the SEL audit. A `zip` source is read through
-  `safe_read_file_bytes_nolink` and unpacked by the same `_do_install_zip` an upload uses.
+  governance admission and the SEL audit. A host-side `zip` source is read through
+  `safe_read_file_bytes_nolink` and unpacked by the same `_do_install_zip` an upload uses;
+  its original archive path, rather than only the temporary extraction directory, reaches
+  the destination-containment guard under the destination lock. An uploaded archive body
+  has no host-side source path to preserve, so it carries `None` and only its private
+  temporary extraction directory enters the common install pipeline.
 - **The press installs into the previewed destination**: the source stays writable (or,
   for GitHub, pushable) between the preview and the press, and another Settings install can
   also replace the target, so the body match alone binds neither side of the replacement.
