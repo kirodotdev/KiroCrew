@@ -147,6 +147,59 @@ def test_a_file_with_no_header_has_no_name(_home: Path) -> None:
     assert only.error == "no_name"
 
 
+_BOM = b"\xef\xbb\xbf"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("layer", ["global", "project"])
+def test_a_file_with_a_byte_order_mark_lists_and_dispatches(
+    on: None, _home: Path, tmp_path: Path, layer: str, newline: str
+) -> None:
+    # Windows PowerShell 5.1 and "UTF-8 with BOM" editors start the file with one.
+    repo = tmp_path / "repo"
+    folder = _home / "workers" if layer == "global" else repo / ".kiro" / "crew" / "workers"
+    folder.mkdir(parents=True)
+    text = _guidance("test-writer").replace("\n", newline)
+    (folder / "test-writer.md").write_bytes(_BOM + text.encode("utf-8"))
+
+    assert [(f.name, f.layer, f.error, f.description) for f in _listed(repo)] == [
+        ("test-writer", layer, "", "Writes tests.")
+    ]
+    wl.ensure_conductor(CONDUCTOR, depth=0)
+    wl.set_worker_guidance(CONDUCTOR, {"allowed": ["test-writer"], "default": ""})
+    chosen = wg.resolve_for_dispatch(
+        CONDUCTOR, repo, requested="test-writer", agent="kirocrew-worker", agent_kind="template"
+    )
+    assert chosen.body == "Run the tests."
+
+
+@pytest.mark.parametrize("layer", ["global", "project"])
+def test_a_rules_file_with_a_byte_order_mark_carries_no_mark(
+    _home: Path, tmp_path: Path, layer: str
+) -> None:
+    repo = tmp_path / "repo"
+    base = _home if layer == "global" else repo / ".kiro" / "crew"
+    base.mkdir(parents=True, exist_ok=True)
+    (base / "conductor.md").write_bytes(_BOM + b"Plan small.\r\n")
+    assert wg.rules_files(repo) == [(str(base / "conductor.md"), "Plan small.")]
+
+
+@pytest.mark.parametrize(
+    ("raw", "error"),
+    [
+        (_BOM + b"Just a body.\n", "no_name"),
+        # Only one leading mark is dropped, as in the steering listing.
+        (_BOM * 2 + _guidance("a").encode("utf-8"), "no_name"),
+        (_guidance("a").encode("utf-16"), "unreadable"),
+    ],
+)
+def test_a_byte_order_mark_keeps_the_other_errors(_home: Path, raw: bytes, error: str) -> None:
+    (_home / "workers").mkdir()
+    (_home / "workers" / "a.md").write_bytes(raw)
+    (only,) = _listed(None)
+    assert only.error == error
+
+
 def test_a_symlinked_file_is_never_read(_home: Path, tmp_path: Path) -> None:
     secret = _write(tmp_path / "outside", "secret", _guidance("leak", body="SECRET"))
     (_home / "workers").mkdir()

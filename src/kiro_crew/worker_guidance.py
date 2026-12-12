@@ -135,7 +135,10 @@ def _read_text(path: Path, root: Path) -> str | None:
     if raw is None:
         return None
     try:
-        text = raw.decode("utf-8")
+        # utf-8-sig drops one leading byte-order mark (Windows PowerShell 5.1 and
+        # "UTF-8 with BOM" editors write one), which would otherwise hide the
+        # column-0 frontmatter fence, as the steering listing does.
+        text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         return None
     return text.replace("\r\n", "\n").replace("\r", "\n")
