@@ -63,6 +63,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_allocation_boundary": ("function", False, "4e46720466e2", "claims"),
     "_allocation_deps": ("function", False, "36ac72af9b5c", "session"),
     "_append_companion_runtime_rows": ("function", False, "d30b1c0d706e", "claims"),
+    "_bg_backend_override": ("function", False, "f21e39ec5ffb", "runtimes"),
     "_bg_backend_supports_runtime": ("function", False, "a6632a57e602", "runtimes"),
     "_bg_drain_reap_hook": ("function", True, "b60c5fea256e", "sweeps"),
     "_bg_runtime": ("property", False, "c3825669b663", "state_views"),
