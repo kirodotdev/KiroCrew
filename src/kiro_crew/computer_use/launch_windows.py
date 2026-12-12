@@ -1170,6 +1170,38 @@ def target_identity(executable: str, display: str) -> LaunchIdentity:
     return LaunchIdentity(display=display, key=os.path.basename(os.path.realpath(executable)))
 
 
+#: WinUser.h's ``SW_SHOWNOACTIVATE``: show the window, do not make it the active one.
+#: ``subprocess`` exports ``STARTF_USESHOWWINDOW`` and ``SW_HIDE`` but no other show
+#: command, so the number is spelled out here.
+_SW_SHOWNOACTIVATE = 4
+
+
+def _no_activate_startupinfo() -> Any:
+    """A ``STARTUPINFO`` asking that the program's first window open without activation.
+
+    ``None`` off Windows, where ``subprocess`` has no ``STARTUPINFO`` and ``Popen``
+    refuses one. Typed ``Any`` for the reason :func:`_winreg` gives. Built on each call
+    rather than at import, because the class does not exist on the platforms this module
+    must still import on.
+
+    What it asks for is narrower than "open behind the user's window", and each limit is
+    Windows' rather than this code's:
+
+    * Windows applies it to the program's first ``ShowWindow`` only. A window the
+      program shows later, or one it brings forward itself, is not covered.
+    * A launcher that hands off (a packaged app's stub, measured in
+      :func:`spawn_detached`) passes nothing on: the window comes from another process.
+    * A window shown without activation still opens on top of the user's. It only leaves
+      the user's foreground window and keyboard focus where they were.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return None
+    return subprocess.STARTUPINFO(  # type: ignore[attr-defined]
+        dwFlags=subprocess.STARTF_USESHOWWINDOW,  # type: ignore[attr-defined]
+        wShowWindow=_SW_SHOWNOACTIVATE,
+    )
+
+
 def spawn_detached(executable: str) -> None:
     """Start *executable* with NO arguments, fully detached from the gateway.
 
@@ -1185,6 +1217,10 @@ def spawn_detached(executable: str) -> None:
     * **``cwd`` at the executable's own directory** — never the gateway's. The
       gateway's CWD is the repo checkout under a dev run, and an application that
       writes a file relative to its CWD would drop it there.
+
+    And ``startupinfo`` asks for its first window without activation
+    (:func:`_no_activate_startupinfo`), so a launch does not take the user's foreground
+    window and keyboard focus by its own request.
 
     The return is deliberately ``None``: the launched process is NOT tracked, and the
     caller must not read its exit status as the outcome. A packaged-app launcher
@@ -1203,6 +1239,7 @@ def spawn_detached(executable: str) -> None:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+        startupinfo=_no_activate_startupinfo(),
         close_fds=True,
     )
 
