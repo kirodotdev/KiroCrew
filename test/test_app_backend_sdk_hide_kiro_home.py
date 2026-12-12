@@ -401,29 +401,85 @@ def test_a_kiro_home_that_is_or_holds_the_home_directory_is_refused(
     assert len(prepare.calls) == 1
 
 
-@pytest.mark.parametrize("kirocrew_home", ["the-relocated-home", "unset"])
-def test_a_data_home_reached_through_a_link_in_kiro_clis_folder_is_refused(
-    chokepoint, make_layout, monkeypatch, kirocrew_home
+@pytest.mark.parametrize(
+    ("kirocrew_home", "refused"),
+    [
+        ("the-relocated-home", True),
+        ("unset", True),
+        ("the-kirocrew-home-link-in-kiro-folder", True),
+        ("a-link-to-that-link", True),
+        ("a-kirocrew-home-link-outside-every-root", False),
+    ],
+)
+def test_a_data_home_reached_through_a_link_in_kiro_clis_folder_is_refused_one_outside_plans(
+    chokepoint, make_layout, monkeypatch, kirocrew_home, refused
 ) -> None:
-    """``~/.kiro`` a real folder and ``~/.kiro/crew`` a link to a relocated data home.
+    """``~/.kiro`` a real folder and a link in it to a relocated data home.
 
-    The mask over ``~/.kiro`` drops the link, so in the child ``~/.kiro/crew`` reaches
-    nothing: the launcher's alias check after the masks stops the child, and with
-    ``KIROCREW_HOME`` unset the gateway's own spelling of the data home is gone.
+    The mask over ``~/.kiro`` drops the link, so in the child the link reaches nothing: the
+    launcher's alias check after the masks stops the child for ``~/.kiro/crew``; with
+    ``KIROCREW_HOME`` unset the gateway's own spelling of the data home is gone; and with
+    ``KIROCREW_HOME`` naming a link that is no default home, ``config_dir()`` returns it
+    resolved, so the spelling the child inherits is the one that reaches nothing. That holds
+    when ``KIROCREW_HOME`` names another link that leads to the one in ``~/.kiro``, so the
+    walk follows each link it meets. The control is a ``KIROCREW_HOME`` link outside every
+    root straight to the data home: the child keeps it, so nothing is refused.
     """
     prepare, _, _ = chokepoint
     layout = make_layout("relocated")
-    link = layout.kiro / "crew"
-    link.symlink_to(layout.live)
+    in_kiro = layout.kiro / (
+        "crew" if kirocrew_home in ("the-relocated-home", "unset") else "custom-crew"
+    )
+    in_kiro.symlink_to(layout.live)
     if kirocrew_home == "unset":
         monkeypatch.delenv("KIROCREW_HOME")
-        monkeypatch.setattr(config_paths, "_resolve_default_home", lambda: link)
-    # Only the new keyword masks ~/.kiro: hide_data_home alone keeps the link and plans.
+        monkeypatch.setattr(config_paths, "_resolve_default_home", lambda: in_kiro)
+    elif kirocrew_home == "the-kirocrew-home-link-in-kiro-folder":
+        monkeypatch.setenv("KIROCREW_HOME", str(in_kiro))
+    elif kirocrew_home == "a-link-to-that-link":
+        # Relative, so the walk reads the target from the link's own folder.
+        (layout.home / "x").symlink_to(os.path.join(".kiro", "custom-crew"))
+        monkeypatch.setenv("KIROCREW_HOME", str(layout.home / "x"))
+    elif kirocrew_home == "a-kirocrew-home-link-outside-every-root":
+        (layout.home / "y").symlink_to(layout.live)
+        monkeypatch.setenv("KIROCREW_HOME", str(layout.home / "y"))
+    # Only the new keyword masks ~/.kiro: hide_data_home alone keeps every link and plans.
     sdk.sandboxed_argv(["ls"], hide_data_home=True)
     assert len(prepare.calls) == 1
+    if not refused:
+        sdk.sandboxed_argv(["ls"], hide_data_home=True, hide_kiro_home=True)
+        assert len(prepare.calls) == 2
+        assert os.path.realpath(layout.kiro) in prepare.calls[1][1]["extra_hidden_dirs"]
+        return
     with pytest.raises(sdk.SandboxUnavailableError, match="leads to it from inside"):
         sdk.sandboxed_argv(["ls"], hide_data_home=True, hide_kiro_home=True)
     assert len(prepare.calls) == 1
+
+
+def test_more_links_than_the_cap_on_the_way_to_the_data_home_are_refused(tmp_path) -> None:
+    """A chain of links one longer than the cap refuses, as a link loop would; the cap plans."""
+    base = tmp_path.resolve()
+    elsewhere = (str(base / "elsewhere"),)
+    for index in range(mask_mod._MAX_LINK_STEPS + 1):
+        (base / f"l{index}").symlink_to(f"l{index + 1}")
+    mask_mod._refuse_a_home_link_in_a_root([str(base / "l1")], elsewhere)
+    with pytest.raises(sdk.SandboxUnavailableError, match="passes through too many links"):
+        mask_mod._refuse_a_home_link_in_a_root([str(base / "l0")], elsewhere)
+
+
+def test_a_link_that_cannot_be_read_on_the_way_to_the_data_home_is_refused(
+    tmp_path, monkeypatch
+) -> None:
+    """A link whose target cannot be read leaves the path the name takes unknown, so it refuses."""
+    base = tmp_path.resolve()
+    (base / "a").symlink_to("b")
+
+    def unreadable(path, *args, **kwargs):
+        raise PermissionError(errno.EACCES, "denied", path)
+
+    monkeypatch.setattr(mask_mod.os, "readlink", unreadable)
+    with pytest.raises(sdk.SandboxUnavailableError, match="could not be read"):
+        mask_mod._refuse_a_home_link_in_a_root([str(base / "a")], (str(base / "elsewhere"),))
 
 
 @pytest.mark.parametrize("target", ["a-link-to-another-folder", "a-dangling-link"])

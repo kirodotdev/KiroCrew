@@ -127,29 +127,59 @@ def _refuse_a_folder_over_home(folder: str, user_home: str) -> None:
         current = parent
 
 
+#: Links followed on the way from the live data home's names before the walk refuses:
+#: the limit Linux puts on the links in one path lookup.
+_MAX_LINK_STEPS = 40
+
+
 def _refuse_a_home_link_in_a_root(names: Iterable[str], roots: tuple[str, ...]) -> None:
     """Refuse when a name of the live data home passes through a link inside one of the *roots*.
 
-    *names* are the live data home's names: ``config_dir()`` as written, and each default
-    home that resolves to the live data home. A root's mask is a stand-in that holds none
-    of the root's own entries, so in the child such a link is absent and the name reaches
-    nothing. For a crew-home alias, the launcher's check that it still names the data home
-    once the masks are placed (``confirm_crew_home_aliases``) stops the child; for
-    ``config_dir()`` itself, the gateway's own spelling of the data home reaches none of its
-    ceilings. ``~/.kiro/crew`` linked to a relocated data home is that layout. A link above
-    every root, as a linked ``~/.kiro`` is, stays in the child's view, and a default home
-    that resolves elsewhere, or nowhere, is not a name of the live data home.
+    *names* are the live data home's names: ``config_dir()`` as written, ``KIROCREW_HOME``
+    as the child inherits it, and each default home that resolves to the live data home.
+    A root's mask is a stand-in that holds none of the root's own entries, so in the child
+    such a link is absent and the name reaches nothing. For a crew-home alias, the
+    launcher's check that it still names the data home once the masks are placed
+    (``confirm_crew_home_aliases``) stops the child; for ``config_dir()`` itself, the
+    gateway's own spelling of the data home reaches none of its ceilings. ``~/.kiro/crew``
+    linked to a relocated data home is that layout, and so is a ``KIROCREW_HOME`` that
+    names a link inside ``~/.kiro``, directly or by way of another link: each link a name
+    meets is followed, so a link inside a root on the path the name takes is found wherever
+    it sits. A link above every root, as a linked ``~/.kiro`` is, stays in the child's view,
+    and a default home that resolves elsewhere, or nowhere, is not a name of the live data
+    home. More than :data:`_MAX_LINK_STEPS` links refuses, as a link loop would.
     """
-    for name in names:
-        current = os.path.abspath(name)
-        parent = os.path.dirname(current)
+    pending = [os.path.abspath(name) for name in names]
+    seen = set(pending)
+    followed_links = 0
+    while pending:
+        full = pending.pop()
+        current, parent = full, os.path.dirname(full)
         while parent != current:
             if os.path.islink(current):
-                held = [root for root in roots if spawn._within(os.path.realpath(parent), root)]
+                real_parent = os.path.realpath(parent)
+                held = [root for root in roots if spawn._within(real_parent, root)]
                 if held:
                     raise _unavailable(
                         f"the link {current} leads to it from inside {held[0]}, which is masked"
                     )
+                try:
+                    target = os.readlink(current)
+                except OSError as exc:
+                    raise _unavailable(f"the link {current} could not be read") from exc
+                # The path the name takes from here: the link's target, read from the link's
+                # own folder, then the rest of the name below the link as written, so a ``..``
+                # in either climbs from where the link leads, as the kernel's lookup does.
+                followed = os.path.join(real_parent, target)
+                rest = full[len(current) :].lstrip(os.sep)
+                if rest:
+                    followed = os.path.join(followed, rest)
+                if followed not in seen:
+                    followed_links += 1
+                    if followed_links > _MAX_LINK_STEPS:
+                        raise _unavailable(f"{full} passes through too many links")
+                    seen.add(followed)
+                    pending.append(followed)
             current, parent = parent, os.path.dirname(parent)
 
 
@@ -187,9 +217,15 @@ def data_home_roots(
         *((folder, False) for folder in kiro),
     ]
     found, homes, spellings = [live_root], [live_root], [live, live_root]
-    # The live data home's names: as config_dir() writes it, and each default home that
-    # resolves to it.
+    # The live data home's names: as config_dir() writes it, KIROCREW_HOME as the child
+    # inherits it (config_dir() returns it resolved, so a link in it is not seen there),
+    # and each default home that resolves to it.
     live_names = [live]
+    override = os.environ.get("KIROCREW_HOME") if kiro else None
+    if override:
+        spelled = os.path.abspath(os.path.expanduser(override))
+        if _resolved(spelled) == live_root:
+            live_names.append(spelled)
     for name, is_home in candidates:
         spellings.append(os.path.normpath(name))
         real = _resolved(name)

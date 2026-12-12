@@ -3465,10 +3465,12 @@ join after `spawn._caller_hidden` has checked the caller's own paths, so that ch
 its refusal are unchanged: a caller path that is, holds or sits in a ceiling is still
 refused. A folder that is or holds the home directory is refused with
 `SandboxUnavailableError` rather than planned as one mask over the home directory. So is
-a name of the live data home (`config_dir()` as written, or a default home that resolves
-to it) that passes through a link inside one of the roots (`~/.kiro/crew` linked to a
-relocated data home): the root's stand-in drops that link, so the name reaches nothing in
-the child, and for a crew-home alias the launcher's `confirm_crew_home_aliases` would stop
+a name of the live data home (`config_dir()` as written, `KIROCREW_HOME` as the child
+inherits it, or a default home that resolves to it) that passes through a link inside one
+of the roots (`~/.kiro/crew` linked to a relocated data home, including a `KIROCREW_HOME`
+spelled through such a link, directly or by way of another link): the root's stand-in
+drops that link, so the name reaches nothing in the child, and for a crew-home alias
+the launcher's `confirm_crew_home_aliases` would stop
 the child (`data_home_mask._refuse_a_home_link_in_a_root`). A default home that resolves elsewhere,
 or nowhere, is not one of those names. An
 absent folder is skipped, as an absent default data home is. A ceiling copy then sits
