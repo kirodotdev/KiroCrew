@@ -1537,8 +1537,10 @@ answered with status 200 in any mode other than `auto` (`open` and every
 `memory_member._stamp_mode_recall`, since those modes write no outcome line); so does an
 agent's own `learn_list` page (`GET /api/lessons` with internal auth and a session key) that
 lists a keyed lesson, stamped by `cron_lessons._stamp_agent_page` after the page is built,
-since a page writes no line. The prompt build, a `memory_recall` result and a `learn_list`
-page are the three ways a lesson reaches a model. A stamp is written only while
+since a page writes no line; and so does a pinned memory send that carries a lesson whole
+(`pinned_memory._send`, after a compaction or mid-turn), since the ranked block a receipt
+names leaves that lesson out. The prompt build, a `memory_recall` result, a `learn_list`
+page and a pinned memory send are the four ways a lesson reaches a model. A stamp is written only while
 `memory.dream` is `propose`, at most once per store every 600 s per process
 (`UNRECEIPTED_EVERY_SECS`; a build while Dreaming is off does not use up that window), and never fails the build; the built prompt is the same
 either way. Dreaming's `retire_unused` reads it (`unreceipted_at`).

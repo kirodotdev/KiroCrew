@@ -343,9 +343,11 @@ async def _stamp_mode_recall(
 ) -> None:
     """Stamp *name* for Dreaming after an agent's recall in a mode other than auto; never raises.
 
-    A lesson reaches a model by three exits: the prompt build (which stamps or
+    A lesson reaches a model by four exits: the prompt build (which stamps or
     receipts it in ``turn_message``), an agent's own ``learn_list`` page (which
-    stamps in ``api_lessons``) and a ``memory_recall`` result. Auto mode writes
+    stamps in ``api_lessons``), a pinned lesson sent whole after a compaction or
+    mid-turn (which stamps in ``pinned_memory._send``) and a ``memory_recall``
+    result. Auto mode writes
     its outcome line in :func:`_record_recall_outcome`; every other mode writes none,
     so its answer stamps the store instead and ``retire_unused`` holds the store's
     lessons rather than read them as unused. Only an agent's own recall counts, as on

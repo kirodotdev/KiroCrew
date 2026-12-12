@@ -48,9 +48,10 @@ A build that served lessons no receipt will name stamps its store in its own fil
 under ``unreceipted/`` beside the shards (:func:`note_served_without_receipt`,
 :func:`stamp_unreceipted`): a build outside any collection (a channel, cron,
 heartbeat, hook or CLI turn, under :func:`open_probe`), an incognito chat's build
-(``collect(recorded=False)``), an incognito ``memory_recall``, an agent's own
-``memory_recall`` in a mode other than auto and an agent's own ``learn_list`` page
-that lists a keyed lesson. A stamp is the
+(``collect(recorded=False)``), an incognito ``memory_recall``, an agent's
+own ``memory_recall`` in a mode other than auto, and two reads that are not
+builds: an agent's own ``learn_list`` page that lists a keyed lesson and a
+pinned memory send that carries a lesson whole. A stamp is the
 store name and a UTC instant, no lesson and no session; it is written only while
 ``memory.dream`` is ``propose``, at most once per store every
 ``UNRECEIPTED_EVERY_SECS``. Dreaming reads it (:func:`unreceipted_at`) as
