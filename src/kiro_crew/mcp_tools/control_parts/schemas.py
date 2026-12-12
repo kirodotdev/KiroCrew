@@ -1205,7 +1205,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         {
             "name": "section_marker",
             "description": (
-                "Record a labelled chapter break in the calling chat session's "
+                "Record a labelled section end in the calling chat session's "
                 "transcript: a row carrying your label. The dashboard does not "
                 "show these rows yet, so never tell the user one appeared."
                 "\n\n"

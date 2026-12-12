@@ -252,7 +252,7 @@ class TestSectionMarkerTool:
             mcp_core._call_tool_inner("section_marker", {"label": "a"})
         )
         assert "appears at" not in human
-        assert "does not show section breaks yet" in human
+        assert "does not show section ends yet" in human
         descriptor = next(t for t in mcp_core._list_tools() if t["name"] == "section_marker")
         assert "does not show these rows yet" in descriptor["description"]
         assert "can see where" not in descriptor["description"]
@@ -547,13 +547,46 @@ class TestSectionMarkerApplier:
         assert len(slot._deferred_notes) == _MAX_DEFERRED_NOTES
 
     @pytest.mark.asyncio
+    async def test_every_outcome_line_calls_it_a_section_end(self):
+        """A second name for the same row reads to the agent as a second thing."""
+        from kiro_crew.dashboard.chat_handlers import _MAX_DEFERRED_NOTES
+        from kiro_crew.dashboard.chat_turn.directives import _DIRECTIVE_NOT_APPLIED_OUTCOMES
+
+        full = _FakeSlot()
+        for i in range(_MAX_DEFERRED_NOTES):
+            await _apply(full, {"label": f"n{i}"})
+        descriptor = next(t for t in mcp_core._list_tools() if t["name"] == "section_marker")
+        lines = {
+            "tool": session_directive.strip_marker(
+                mcp_core._call_tool_inner("section_marker", {"label": "a"})
+            ),
+            "recorded": await _apply(_FakeSlot(running=False)),
+            "queued": await _apply(_FakeSlot()),
+            "cap": await _apply(full),
+            "not applied": _DIRECTIVE_NOT_APPLIED_OUTCOMES["section_marker"],
+            "description": descriptor["description"],
+        }
+        for where, line in lines.items():
+            assert "section end" in line.lower(), where
+            assert "break" not in line.lower(), where
+
+    @pytest.mark.asyncio
     async def test_slotless_caller_refused(self):
         """A channel transport's TurnDriver holds no slot, and a marker IS a
-        rendering — a messaging channel has no transcript surface to draw on."""
+        rendering — a messaging channel has no transcript surface to draw on.
+
+        ``producer_is_user_facing=True`` clears the user-origin gate, so only the
+        dashboard-only gate can produce this refusal."""
         result = await apply_session_directive(
-            None, None, "slack:C123:456", "section_marker", {"label": "x"}
+            None,
+            None,
+            "slack:C123:456",
+            "section_marker",
+            {"label": "x"},
+            producer_is_user_facing=True,
         )
         assert result.startswith("Error:")
+        assert "only works from a dashboard chat session" in result
 
     @pytest.mark.asyncio
     async def test_a_label_over_the_cap_is_truncated_at_the_applier(self):
