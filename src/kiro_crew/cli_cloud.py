@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 from kiro_crew.cloud import aws
@@ -31,6 +32,7 @@ from kiro_crew.cloud.login_target import (
     lapsed_local_vault_sign_in,
     target_from_whoami,
 )
+from kiro_crew.deploy import engine
 from kiro_crew.deploy.engine import resolve_aws_bin
 from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
 from kiro_crew.terminal_safe import safe_terminal_line
@@ -750,6 +752,20 @@ def _cloud_doctor(args: argparse.Namespace) -> int:
             # Accepted, yet the children that run it by name do not find it. A warning:
             # launch still goes ahead, as it does for an unreachable service below.
             ui.warn(ssm.session_manager_plugin_left_off_message(left_off))
+        elif (elsewhere := _plugin_left_off_without_install_dirs()) is not None:
+            # Found here, yet a gateway started without the install dirs on its PATH
+            # (from the Dock, say) leaves the folder off its children's PATH.
+            ui.warn(
+                "session-manager-plugin found on this terminal's PATH, but a gateway started "
+                f"with a PATH that lacks {elsewhere.directory} does not find it, because it "
+                "leaves that folder off the PATH it gives its aws and ssh programs. What the "
+                f"folder check found: {elsewhere.reason}."
+            )
+            ui.detail(
+                "A gateway started from this terminal finds it. For one started without that "
+                "folder, ask the administrator of the computer that runs the gateway to "
+                + ssm.left_off_step(f"the folder {elsewhere.directory}")
+            )
         else:
             ui.ok("session-manager-plugin found")
     elif (refusal := ssm.session_manager_plugin_refusal()) is not None:
@@ -806,6 +822,23 @@ def _cloud_doctor(args: argparse.Namespace) -> int:
             # A CLI the check above did not find was already named, with its install link.
             ui.detail(reach.get("note", ""))
     return 1 if failed else 0
+
+
+def _plugin_left_off_without_install_dirs() -> engine.AwsToolLeftOff | None:
+    """The plugin's left-off answer for a gateway whose PATH is this one minus the
+    install dirs, after the sweep a gateway runs before ssh. None when this PATH
+    holds none of them (the doctor's own answer is that gateway's then) or not the
+    folder it names (the warning's "found on this terminal's PATH" would be false)."""
+    here = os.environ.get("PATH", "")
+    path = engine.path_without_aws_bin_dirs()
+    if path == here:
+        return None
+    engine.refresh_aws_tool_trust()
+    left_off = engine.aws_tool_left_off("session-manager-plugin", path)
+    on_path = {os.path.normcase(os.path.normpath(e)) for e in here.split(os.pathsep) if e}
+    if left_off and os.path.normcase(os.path.normpath(left_off.directory)) in on_path:
+        return left_off
+    return None
 
 
 def _ensure_session_manager_plugin() -> bool:
