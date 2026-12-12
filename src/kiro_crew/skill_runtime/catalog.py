@@ -966,6 +966,8 @@ def _catalog_fingerprints_for(
     bytes the no-link reader admitted, never from a path stat, and recording one
     here would reintroduce the probe that confinement exists to prevent.
     """
+    from kiro_crew.skill_search_index import stat_fingerprint
+
     fingerprints: dict[str, str] = {}
     for _name, path, within in rows:
         if within is not None:
@@ -974,9 +976,7 @@ def _catalog_fingerprints_for(
             st = path.stat()
         except OSError:
             continue
-        fingerprints[str(path)] = (
-            f"{st.st_dev}:{st.st_ino}:{st.st_ctime_ns}:{st.st_mtime_ns}:{st.st_size}"
-        )
+        fingerprints[str(path)] = stat_fingerprint(st, path)
     return fingerprints
 
 
@@ -1024,6 +1024,8 @@ def _prime_gate_frontmatter(loader: SkillsLoader, rows: list[tuple[str, Path, st
     pays :func:`_vet_unconfined_path`; a saved row whose stat fingerprint still
     matches answers it instead, as it answers every gate pass after the listing.
     """
+    from kiro_crew.skill_search_index import stat_fingerprint
+
     if loader._search_index is None:
         return
     answered = (loader._fm_cache, loader._walk_vetted)
@@ -1043,7 +1045,7 @@ def _prime_gate_frontmatter(loader: SkillsLoader, rows: list[tuple[str, Path, st
             st = path.stat()
         except (OSError, ValueError):
             continue
-        if stored[0] == f"{st.st_dev}:{st.st_ino}:{st.st_ctime_ns}:{st.st_mtime_ns}:{st.st_size}":
+        if stored[0] == stat_fingerprint(st, path):
             loader._fm_cache[str(path)] = (st.st_mtime, stored[1])
 
 

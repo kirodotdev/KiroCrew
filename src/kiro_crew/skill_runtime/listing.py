@@ -211,6 +211,7 @@ def list_skills(
     size and cache token come from bytes admitted by the no-link reader.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
+    from kiro_crew.skill_search_index import stat_fingerprint
 
     started = time.monotonic()
     cached_metadata = loader._search_index.metadata_snapshot() if loader._search_index else {}
@@ -314,9 +315,7 @@ def list_skills(
                     # any syscall, and the index is agent-writable.
                     _warn_unreadable_skill(str(skill_file), "", f"could not stat: {exc}")
                     return None
-                fingerprint = (
-                    f"{st.st_dev}:{st.st_ino}:{st.st_ctime_ns}:{st.st_mtime_ns}:{st.st_size}"
-                )
+                fingerprint = stat_fingerprint(st, skill_file)
                 if mapping_root:
                     fingerprint += f":{mapping_root}"
                 mtime = st.st_mtime
