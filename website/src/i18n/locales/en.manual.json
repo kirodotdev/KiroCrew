@@ -4762,6 +4762,13 @@
       "edit_by_hand": "Edit the files by hand. Changes apply to the next task the conductor hands out.",
       "item_chip_hint": "Worker guidance from {{path}}",
       "omitted": "{{n}} more files are not listed. The conductor can still use one by its name."
+    },
+    "uninstalledBuiltinSkillsList": {
+      "title": "Deleted built-in skills",
+      "load_failed": "Could not load the deleted built-in skills.",
+      "restore": "Restore",
+      "restoring": "Restoring…",
+      "restore_failed": "Could not restore this skill. Try again."
     }
   },
   "hooks": {

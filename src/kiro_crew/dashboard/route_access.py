@@ -246,6 +246,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Dashboard caller reads a bounded overlap report across pending and live skills;
     # nothing is staged, approved or dismissed (handlers/skills_audit.py).
     ("GET", "/api/skills/-/audit"): RouteAccess("skills.audit.read", UNSTABLE),
+    # Gateway auth middleware; lists the shipped skills the user deleted, writes nothing
+    # (handlers/prompts_skill_edits.py api_skills_uninstalled).
+    ("GET", "/api/skills/-/uninstalled"): RouteAccess("skills.uninstalled.read", UNSTABLE),
+    # Owner gate (_deny_non_owner_skill_operation), under the skill write lock; reinstalls
+    # one deleted shipped skill, audited as skill_restore_builtin.
+    ("POST", "/api/skills/-/restore-builtin"): RouteAccess("skills.restore_builtin", UNSTABLE),
     # Owner dashboard only (handlers/tailnet_mobile.py _guard); removes only the listed
     # phone-access keys from config.local.json.
     ("POST", "/api/tailnet/mobile/clear-overrides"): RouteAccess(
