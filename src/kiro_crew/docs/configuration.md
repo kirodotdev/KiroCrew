@@ -627,6 +627,7 @@ key-based route: see the `agent.strands_provider`, `agent.strands_model` and
 | `slack.tracking_channels` | Channels to monitor for new members | `[]` |
 | `slack.open_channels` | Ignored for access (Slack is owner-only); an entry is only a record kept in config | `[]` |
 | `slack.command` | Slash-command name | `"kirocrew"` |
+| `slack.transport` | How Slack reaches this Crew. `socket`: the Crew's own Slack app over Socket Mode, with its own app and bot tokens. `relay`: a Shared Crew on the Kiro relay takes channel messages, mentions and button clicks from the relay's shared Slack app and answers through it, with no Slack token; the owner and `slack.shared_access` users still decide who may drive it. Files, modals, the Home tab, direct messages and slash commands are off in relay mode. Any other value reads as `socket`. Applies on restart | `"socket"` |
 | `slack.setup_guide_url` | Your organization's own Slack setup guide (for example, how to get a workspace you may install apps in). The Settings Slack setup wizard links it on its first step. `https://` only; any other value is ignored. Empty means no link | `""` |
 | `slack.reactions` | Override the status reaction emojis: `queued` (the ack shown while answering where Slack shows no native thread status) and `error`; set a value to `null` to suppress it | `{}` |
 | `slack.reactions_enabled` | Show the status reaction (ack / error) on Slack messages | `true` |

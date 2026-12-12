@@ -528,9 +528,9 @@ def _validate_enterprise_unheld(
     extra = extra_ids or set()
 
     try:
-        from slack_sdk.web import WebClient
+        from kiro_crew.slack.web_api import sync_web_client
 
-        client = WebClient(token=bot_token)
+        client = sync_web_client(bot_token)
         resp = client.auth_test()
     except Exception:
         # auth.test failed (missing slack_sdk or API error): the workspace

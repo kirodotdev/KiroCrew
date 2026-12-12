@@ -85,6 +85,12 @@ class SlackRelayDoor:
     def __init__(self, orch: GatewayOrchestrator, seen: SeenCache) -> None:
         self._orch = orch
         self._seen = seen
+        #: The channel of the latest event taken: bound to this Crew, so the
+        #: relay's answer door accepts it beside ``auth.test`` and ``users.info``.
+        self.last_channel = ""
+        #: The workspace validation's verdict once it could run; None before.
+        self._workspace_ok: Optional[bool] = None
+        self._validation_lock = asyncio.Lock()
 
     async def __call__(self, request: ServiceRequest) -> int:
         if request.method != "POST" or request.path != SLACK_EVENTS_PATH:
@@ -105,12 +111,47 @@ class SlackRelayDoor:
         orch = self._orch
         if orch.slack is None:
             return 503
+        self.last_channel = channel
+        workspace = await self._workspace_validated()
+        if workspace is not True:
+            # None: the check could not run yet (the relay will have Slack send
+            # the event again). False: the workspace is refused.
+            return 503 if workspace is None else 403
         admitted: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         task = asyncio.create_task(self._route(kind, body, admitted), name="slack-relay-event")
         orch._handler_tasks.add(task)
         task.add_done_callback(orch._handler_tasks.discard)
         # Admission is the one step that may refuse; routing runs after the answer.
         return 200 if await admitted else 503
+
+    async def _workspace_validated(self) -> Optional[bool]:
+        """The workspace validation socket mode runs at start-up, run before the first event.
+
+        Start-up's ``auth.test`` has no bound channel yet, so the relay refuses it
+        and the gate cannot see the workspace. Here a bound channel is known
+        (``last_channel``), so the same gate (allowlist and governance posture)
+        runs for real, once, before any event is routed. ``None`` while it could
+        not reach Slack (asked again on the next event); ``False`` when refused.
+        """
+        from kiro_crew.platform import current_context
+        from kiro_crew.slack.enterprise import validated_self_user_id
+
+        async with self._validation_lock:
+            if self._workspace_ok is None:
+                orch = self._orch
+                gate = current_context().slack_gate.validate_enterprise
+                ok = await asyncio.to_thread(
+                    gate, orch._bot_token, extra_ids=orch._cfg.slack_enterprise_ids
+                )
+                if not ok:
+                    logger.error("relayed Slack workspace failed enterprise validation")
+                    self._workspace_ok = False
+                elif validated_self_user_id():
+                    # The gate saw the workspace (and cached the bot's own id).
+                    self._workspace_ok = True
+                else:
+                    logger.warning("relayed Slack workspace could not be validated yet")
+            return self._workspace_ok
 
     async def _route(self, kind: str, payload: dict, admitted: asyncio.Future[bool]) -> None:
         from kiro_crew.slack.events import dispatch_envelope
@@ -141,19 +182,49 @@ async def init_relay_mode(orch: GatewayOrchestrator, seen: SeenCache) -> None:
     from kiro_crew.slack import events
     from kiro_crew.slack.events_queue import _CHANNEL, _drain_slack_queue
     from kiro_crew.slack.shared_access import install as install_shared_access
+    from kiro_crew.slack.web_api import async_web_client
 
     if not orch._slack_enabled:
         return
     if not await events.prepare_slack(orch):
         return
-    if orch._bot_token:
-        # As init_socket_mode does: slack.shared_access checks each listed id with
-        # this client (users.info), and code channels probe the install with it.
-        web_client = events.AsyncWebClient(token=orch._bot_token)
-        install_shared_access(web_client)
-        events._wire_slack_code_capability_probe(orch, web_client)
+    # As init_socket_mode does: slack.shared_access checks each listed id with this
+    # client (users.info), and code channels probe the install with it. In relay
+    # mode it calls the relay's answer door (install_relay_route), on no Slack token.
+    web_client = async_web_client(orch._bot_token)
+    install_shared_access(web_client)
+    events._wire_slack_code_capability_probe(orch, web_client)
     orch._slack_relay_door = SlackRelayDoor(orch, seen)
     register_drain(_CHANNEL, lambda session_key: _drain_slack_queue(orch, session_key))
+
+
+def install_relay_route(orch: GatewayOrchestrator) -> None:
+    """Point every Slack client built from now on at the relay's answer door.
+
+    Called at boot before the first client is built. The address and the host
+    token are read at each call from the relay connection serving then.
+    """
+    from kiro_crew.relay_client.services import host_credential
+    from kiro_crew.slack.web_api import RelayRoute, relay_api_url, use_relay
+
+    def api_url() -> str:
+        credential = host_credential()
+        return relay_api_url(credential.host_url or "") if credential is not None else ""
+
+    def host_token() -> str:
+        credential = host_credential()
+        return credential.token if credential is not None else ""
+
+    use_relay(RelayRoute(api_url=api_url, host_token=host_token, gate_channel=lambda: _gate(orch)))
+
+
+def _gate(orch: GatewayOrchestrator) -> str:
+    """A channel bound to this Crew: the latest relayed event's, else a configured one."""
+    door = getattr(orch, "_slack_relay_door", None)
+    if door is not None and door.last_channel:
+        return str(door.last_channel)
+    configured = [*getattr(orch._cfg, "slack_channels", {}), *sorted(orch._tracking_channels)]
+    return next((c for c in configured if isinstance(c, str) and c.startswith(("C", "G"))), "")
 
 
 def connect_relay_door(orch: GatewayOrchestrator, permitted: bool) -> bool:

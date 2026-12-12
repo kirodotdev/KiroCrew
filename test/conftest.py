@@ -573,6 +573,7 @@ from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest
     _drop_buffered_recall_uses,
 )
 from conftest_resets_relay_client import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_relay_host_credential_or_slack_route,
     _no_relay_service_handlers,
     _no_seen_slack_clicks,
     _reset_unsaved_relay_instance_ids,

@@ -8560,6 +8560,7 @@
         "reactions_enabled": true,
         "show_thinking": true,
         "show_timing_footer": true,
+        "transport": "socket",
         "dm_single_session": false,
         "home_tab_builtin": true,
         "home_tab_sessions_per_kind": 5,
@@ -8860,6 +8861,26 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
+    },
+    {
+      "path": "slack.transport",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [
+        "slack"
+      ],
+      "label": "Slack Transport",
+      "help": "How Slack reaches this Crew. socket (default): the Crew's own Slack app, over Socket Mode, with its own app and bot tokens. relay: a Shared Crew on the Kiro relay gets channel messages, mentions and button clicks from the relay's shared Slack app and answers through it, with no Slack token; the owner and slack.shared_access users still decide who may drive it. Files, modals, the Home tab, direct messages and slash commands are off in relay mode.",
+      "hasChildren": false,
+      "enumValues": [
+        "socket",
+        "relay"
+      ],
+      "defaultValue": "socket",
+      "requiresRestart": true
     },
     {
       "path": "slack.dm_single_session",

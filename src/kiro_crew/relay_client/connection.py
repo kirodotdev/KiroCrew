@@ -56,7 +56,7 @@ from kiro_crew.relay_client.protocol import (
     is_loopback_host,
     parse_inbound,
 )
-from kiro_crew.relay_client.services import service_feature
+from kiro_crew.relay_client.services import note_host_credential, service_feature
 from kiro_crew.relay_client.streams import (
     BufferBudget,
     CreditGate,
@@ -238,6 +238,8 @@ class HostConnection:
 
     async def send_token(self, credential: HostCredential) -> None:
         self._credential = credential
+        if self.serving:
+            note_host_credential(credential)
         await self.send({"type": "token", "token": credential.token})
 
     async def run(self) -> ConnectionEnd:
@@ -565,6 +567,7 @@ class HostConnection:
                 deprecation.get("minProtocolVersion"),
                 deprecation.get("effectiveAt"),
             )
+        note_host_credential(self._credential)
         self.ready.set()
         return None
 

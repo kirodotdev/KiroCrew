@@ -63,6 +63,7 @@ from kiro_crew.messaging.registry import ChannelDescriptor
 #: "``restart_required`` is answered from schema metadata": "The exceptions, and
 #: they are the whole list." A channel absent here has NO restart-marked field.
 GATEWAY_RESTART_LEAVES: dict[str, frozenset[str]] = {
+    "slack": frozenset({"slack.transport"}),
     "whatsapp": frozenset({"whatsapp.db_path"}),
 }
 

@@ -24,6 +24,7 @@ from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.slack.agent_sessions.fence import note_message, turn_muted
 from kiro_crew.slack.channel_policy import require_channel
 from kiro_crew.slack.team_ids import use_channel_team_store
+from kiro_crew.slack.web_api import SlackRelayModeOff, async_web_client, relay_mode
 
 if TYPE_CHECKING:
     from kiro_crew.slack.agent_sessions.status import AgentSessionStatus
@@ -516,8 +517,11 @@ class RealSlackClient(SlackClientOps):
     agent_sessions: AgentSessionStatus | None = None
 
     def __init__(self, bot_token: str):
-        self._web = AsyncWebClient(
-            token=bot_token,
+        # In relay mode this client calls the relay's answer door on the host
+        # token (slack.web_api); *bot_token* is then empty and unused.
+        self._relay = relay_mode()
+        self._web: AsyncWebClient = async_web_client(
+            bot_token,
             retry_handlers=[_ConnectSetupRetryHandler(max_retry_count=_SLACK_CONNECT_RETRY_COUNT)],
         )
         # Channel→workspace team_id cache. Populated ONLY from
@@ -577,7 +581,9 @@ class RealSlackClient(SlackClientOps):
         for a caller that gates access on the answer and must not deny for
         the rest of the run on one transient failure.
         """
-        if not channel:
+        if not channel or getattr(self, "_relay", False):
+            # Relay mode sends no team_id (one installed workspace), so the
+            # lookup would spend the relay's read cap for nothing.
             return
         cache = getattr(self, "_channel_team", None) or {}
         if channel in cache:
@@ -1503,6 +1509,10 @@ class RealSlackClient(SlackClientOps):
         ``discord/client.py::download_attachment``, which guards its
         (credential-free) CDN fetch the same way.
         """
+        if getattr(self, "_relay", False):
+            # The token here is the relay host token, which must never reach
+            # Slack's file host; relay mode carries no files.
+            raise SlackRelayModeOff("Slack files are not available in relay mode")
         _check_slack_file_url(url, "refusing non-Slack file URL")
 
         headers = {"Authorization": f"Bearer {self._web.token}"}
