@@ -469,6 +469,112 @@ def test_a_data_home_reached_through_a_link_in_kiro_clis_folder_is_refused_one_o
     assert len(prepare.calls) == 1
 
 
+@pytest.mark.parametrize(
+    ("link_in", "refused"),
+    [("kiro-clis-folder", True), ("a-folder-outside-every-root", False)],
+)
+def test_a_kirocrew_home_that_climbs_out_of_a_link_is_walked_as_the_kernel_reads_it(
+    chokepoint, make_layout, monkeypatch, link_in, refused
+) -> None:
+    """``KIROCREW_HOME`` written ``<link>/../crew``, the link leading beside the data home.
+
+    The kernel reads the ``..`` from where the link leads, so the name reaches the relocated
+    data home. Folded first it reads ``<the link's folder>/crew``: in ``~/.kiro`` that is an
+    older default home with ``profiles/`` and no policy, and the link would not be seen.
+    In the child the mask over ``~/.kiro`` drops the link, so the name the child inherits
+    reaches nothing and nothing is prepared. The control climbs out of a link outside every
+    root, which the child keeps, so it plans.
+    """
+    prepare, _, _ = chokepoint
+    layout = make_layout("relocated")
+    (layout.live.parent / "sub").mkdir()
+    (layout.kiro / "crew" / "profiles").mkdir(parents=True)
+    folder = layout.kiro if link_in == "kiro-clis-folder" else layout.home
+    (folder / "lnk").symlink_to(layout.live.parent / "sub")
+    spelled = os.path.join(str(folder / "lnk"), os.pardir, "crew")
+    assert os.path.realpath(spelled) == str(layout.live)
+    monkeypatch.setenv("KIROCREW_HOME", spelled)
+    # Only the new keyword masks ~/.kiro: hide_data_home alone keeps every link and plans.
+    sdk.sandboxed_argv(["ls"], hide_data_home=True)
+    assert len(prepare.calls) == 1
+    if not refused:
+        sdk.sandboxed_argv(["ls"], hide_data_home=True, hide_kiro_home=True)
+        assert len(prepare.calls) == 2
+        assert os.path.realpath(layout.kiro) in prepare.calls[1][1]["extra_hidden_dirs"]
+        return
+    with pytest.raises(sdk.SandboxUnavailableError, match="leads to it from inside"):
+        sdk.sandboxed_argv(["ls"], hide_data_home=True, hide_kiro_home=True)
+    assert len(prepare.calls) == 1
+
+
+def test_the_walk_climbs_a_dot_dot_from_where_the_link_leads(tmp_path) -> None:
+    """A name ``<root>/lnk/../x`` passes through the link inside the root, so it refuses."""
+    base = tmp_path.resolve()
+    (base / "elsewhere" / "sub").mkdir(parents=True)
+    (base / "root").mkdir()
+    (base / "root" / "lnk").symlink_to(base / "elsewhere" / "sub")
+    name = os.path.join(str(base / "root" / "lnk"), os.pardir, "x")
+    with pytest.raises(sdk.SandboxUnavailableError, match="leads to it from inside"):
+        mask_mod._refuse_a_home_link_in_a_root([name], (str(base / "root"),))
+
+
+def test_kiro_clis_folders_are_the_ones_the_kernel_reaches(tmp_path, monkeypatch) -> None:
+    """``HOME`` and ``KIRO_HOME`` written ``<link>/../<name>`` name the folders past the link.
+
+    ``~/.kiro`` is spelled from ``HOME`` as written, so its ``..`` must not be folded before
+    the link is read; ``kiro_home()`` returns ``KIRO_HOME`` resolved. The folders a fold
+    would name exist too, so a folded answer is seen.
+    """
+    base = tmp_path.resolve()
+    (base / "a" / "b").mkdir(parents=True)
+    (base / "lnk").symlink_to(base / "a" / "b")
+    for folder in ("a/home/.kiro", "home/.kiro", "a/kh", "kh"):
+        (base / folder).mkdir(parents=True)
+    monkeypatch.setenv("HOME", os.path.join(str(base / "lnk"), os.pardir, "home"))
+    monkeypatch.setenv("KIRO_HOME", os.path.join(str(base / "lnk"), os.pardir, "kh"))
+    folders = [os.path.realpath(folder) for folder in mask_mod.kiro_folders()]
+    assert folders == [str(base / "a" / "home" / ".kiro"), str(base / "a" / "kh")]
+
+
+def test_a_default_home_under_a_climbing_home_is_walked_as_the_kernel_reads_it(
+    chokepoint, tmp_path, monkeypatch
+) -> None:
+    """``KIROCREW_HOME`` unset and ``HOME`` written ``<link>/../home``.
+
+    ``config_dir()`` hands the default home back as written, and the kernel reads it
+    through the link, where ``~/.kiro/crew`` is a link to a relocated data home. Folded
+    first, the name reads a decoy at ``<the link's folder>/home/.kiro/crew``, the default
+    home that does resolve to the data home is not a name of it, and the link in
+    ``~/.kiro`` is not seen. In the child the mask over ``~/.kiro`` drops that link, so the
+    child's own ``config_dir()`` reaches no ceiling, and nothing is prepared.
+    """
+    prepare, _, _ = chokepoint
+    base = tmp_path.resolve()
+    (base / "a" / "b").mkdir(parents=True)
+    (base / "lnk").symlink_to(base / "a" / "b")
+    kiro = base / "a" / "home" / ".kiro"
+    _plant_kiro_folder(kiro)
+    relocated = base / "a" / "home" / "srv" / "crew"
+    _plant_ceilings(relocated)
+    (relocated / "apps" / APP / "data").mkdir(parents=True)
+    (kiro / "crew").symlink_to(relocated)
+    _plant_ceilings(base / "home" / ".kiro" / "crew")
+    monkeypatch.setenv("HOME", os.path.join(str(base / "lnk"), os.pardir, "home"))
+    for variable in ("KIROCREW_HOME", "KIRO_HOME", "KIROCREW_APP_NAME", "KIROCREW_APP_DATA_DIR"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setattr(config_paths, "_config_dir_memo", None)
+    monkeypatch.setattr(config_paths, "_resolved_home", None)
+    written = str(config_paths.config_dir())
+    assert os.path.realpath(written) == str(relocated)
+    assert os.path.abspath(written) != str(relocated)
+    # Only the new keyword masks ~/.kiro: hide_data_home alone keeps every link and plans.
+    sdk.sandboxed_argv(["ls"], hide_data_home=True)
+    assert len(prepare.calls) == 1
+    with pytest.raises(sdk.SandboxUnavailableError, match="leads to it from inside"):
+        sdk.sandboxed_argv(["ls"], hide_data_home=True, hide_kiro_home=True)
+    assert len(prepare.calls) == 1
+
+
 def test_more_links_than_the_cap_on_the_way_to_the_data_home_are_refused(tmp_path) -> None:
     """A chain of links one longer than the cap refuses, as a link loop would; the cap plans."""
     base = tmp_path.resolve()

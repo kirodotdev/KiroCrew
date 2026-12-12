@@ -85,12 +85,23 @@ def _resolved(path: str) -> str | None:
         raise _unavailable(f"{path} could not be resolved") from exc
 
 
+def _absolute(name: str) -> str:
+    """*name* made absolute without folding it: each ``..`` stays where it was written.
+
+    ``os.path.abspath`` folds ``a/link/../b`` to ``a/b`` before any link is read, while
+    the kernel climbs from where ``link`` leads, so a folded name can reach another folder.
+    """
+    return name if os.path.isabs(name) else os.path.join(os.getcwd(), name)
+
+
 def kiro_folders() -> tuple[str, ...]:
     """kiro-cli's own folders, as absolute paths: ``~/.kiro`` and the one ``KIRO_HOME`` names.
 
     ``config.paths.kiro_home`` reads ``KIRO_HOME``, as the gateway's own kiro-cli readers
     do: an unset value, or one it refuses (a filesystem root or a system directory),
-    answers ``~/.kiro``, so the two are one folder then.
+    answers ``~/.kiro``, so the two are one folder then. ``~/.kiro`` keeps ``HOME`` as
+    written, a ``..`` in it unfolded, and ``kiro_home`` returns ``KIRO_HOME`` resolved, so
+    each is the folder the kernel reaches.
     """
     from kiro_crew.config.paths import KIRO_BASE_DIR_NAME, kiro_home
 
@@ -98,7 +109,7 @@ def kiro_folders() -> tuple[str, ...]:
         folders = (Path.home() / KIRO_BASE_DIR_NAME, kiro_home())
     except Exception as exc:  # noqa: BLE001 - a folder that cannot be located refuses
         raise _unavailable("kiro-cli's folder could not be located") from exc
-    return tuple(dict.fromkeys(os.path.abspath(str(folder)) for folder in folders))
+    return tuple(dict.fromkeys(_absolute(str(folder)) for folder in folders))
 
 
 def _refuse_a_folder_over_home(folder: str, user_home: str) -> None:
@@ -145,11 +156,13 @@ def _refuse_a_home_link_in_a_root(names: Iterable[str], roots: tuple[str, ...]) 
     linked to a relocated data home is that layout, and so is a ``KIROCREW_HOME`` that
     names a link inside ``~/.kiro``, directly or by way of another link: each link a name
     meets is followed, so a link inside a root on the path the name takes is found wherever
-    it sits. A link above every root, as a linked ``~/.kiro`` is, stays in the child's view,
-    and a default home that resolves elsewhere, or nowhere, is not a name of the live data
-    home. More than :data:`_MAX_LINK_STEPS` links refuses, as a link loop would.
+    it sits. A name is walked as written, made absolute but never folded, so a ``..`` after
+    a link climbs from where the link leads, as the kernel reads it. A link above every
+    root, as a linked ``~/.kiro`` is, stays in the child's view, and a default home that
+    resolves elsewhere, or nowhere, is not a name of the live data home. More than
+    :data:`_MAX_LINK_STEPS` links refuses, as a link loop would.
     """
-    pending = [os.path.abspath(name) for name in names]
+    pending = [_absolute(name) for name in names]
     seen = set(pending)
     followed_links = 0
     while pending:
@@ -203,7 +216,7 @@ def data_home_roots(
     from kiro_crew.config.paths import config_dir
 
     try:
-        live = os.path.abspath(str(config_dir()))
+        live = _absolute(str(config_dir()))
         user_home = str(Path.home())
     except Exception as exc:  # noqa: BLE001 - a data home that cannot be located refuses
         raise _unavailable("the data home could not be located") from exc
@@ -223,7 +236,7 @@ def data_home_roots(
     live_names = [live]
     override = os.environ.get("KIROCREW_HOME") if kiro else None
     if override:
-        spelled = os.path.abspath(os.path.expanduser(override))
+        spelled = _absolute(os.path.expanduser(override))
         if _resolved(spelled) == live_root:
             live_names.append(spelled)
     for name, is_home in candidates:

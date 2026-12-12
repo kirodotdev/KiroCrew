@@ -3468,7 +3468,9 @@ refused. A folder that is or holds the home directory is refused with
 a name of the live data home (`config_dir()` as written, `KIROCREW_HOME` as the child
 inherits it, or a default home that resolves to it) that passes through a link inside one
 of the roots (`~/.kiro/crew` linked to a relocated data home, including a `KIROCREW_HOME`
-spelled through such a link, directly or by way of another link): the root's stand-in
+spelled through such a link, directly, by way of another link or with a `..` after it,
+each name walked as written and never folded first, so a `..` climbs from where the link
+leads, as the kernel reads it): the root's stand-in
 drops that link, so the name reaches nothing in the child, and for a crew-home alias
 the launcher's `confirm_crew_home_aliases` would stop
 the child (`data_home_mask._refuse_a_home_link_in_a_root`). A default home that resolves elsewhere,
