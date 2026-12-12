@@ -23,7 +23,7 @@ export function linkAddress(href: string): string | undefined {
   }
 }
 
-type AddressTipHandlers = Pick<React.DOMAttributes<HTMLElement>,
+export type AddressTipHandlers = Pick<React.DOMAttributes<HTMLElement>,
   'onPointerEnter' | 'onPointerDown' | 'onPointerUp' | 'onMouseEnter' | 'onMouseLeave' | 'onFocus' | 'onBlur'>
 
 /** Whether an app's link-preview card answers a POINTER hover on `el`. The layer
@@ -58,14 +58,21 @@ function previewCardClaims(el: HTMLElement): boolean {
 export function useLinkAddressTip(address: string | undefined): { handlers: AddressTipHandlers; bubble: React.ReactNode } {
   const { tip, tipHandlers } = useInstantTip({ placement: 'flow', openDelayMs: LINK_ADDRESS_DELAY_MS })
   if (!address) return { handlers: {}, bubble: null }
+  return {
+    handlers: linkTipHandlers(tipHandlers),
+    bubble: <InstantTip tip={tip} className="w-max max-w-[min(28rem,calc(100vw_-_1rem))] break-all">{address}</InstantTip>,
+  }
+}
+
+/** A link bubble's anchor handlers, from `useInstantTip`'s: an app's preview
+ *  card wins a pointer hover, focus counts only when the browser would ring it,
+ *  and no `aria-describedby` is set (see `useLinkAddressTip`). */
+export function linkTipHandlers(tipHandlers: ReturnType<typeof useInstantTip>['tipHandlers']): AddressTipHandlers {
   const { 'aria-describedby': _describedBy, onMouseEnter, onFocus, ...rest } = tipHandlers
   void _describedBy
   return {
-    handlers: {
-      ...rest,
-      onMouseEnter: (e) => { if (previewCardClaims(e.currentTarget)) rest.onMouseLeave(); else onMouseEnter(e) },
-      onFocus: (e) => { if (keyboardFocused(e.currentTarget)) onFocus(e) },
-    },
-    bubble: <InstantTip tip={tip} className="w-max max-w-[min(28rem,calc(100vw_-_1rem))] break-all">{address}</InstantTip>,
+    ...rest,
+    onMouseEnter: (e) => { if (previewCardClaims(e.currentTarget)) rest.onMouseLeave(); else onMouseEnter(e) },
+    onFocus: (e) => { if (keyboardFocused(e.currentTarget)) onFocus(e) },
   }
 }
