@@ -178,6 +178,15 @@ describe('a gateway-written note', () => {
     expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
   })
 
+  // Auto-approve that expired while monitor loops ran: one shared title, a body per wording, counted.
+  it.each(['auto_approve_expired_unattended', 'auto_approve_expired_unattended_policy'] as const)('renders the %s copy in the dashboard language', async (id) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ kind: 'safety_override', title: 'English title', body: 'English body', i18n: { id, params: { loops: 2 } } })} />)
+    const copy = zh.components.notifications.systemNote
+    expect(screen.getByText(copy.auto_approve_expired_unattended_title)).toBeInTheDocument()
+    expect(screen.getByText(copy[`${id}_body`].replace('{{loops}}', '2').slice(0, 140))).toBeInTheDocument()
+  })
+
   it.each(['not_a_copy', 'constructor'])('keeps the stored English for the id %s', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ title: 'Build finished', body: '42 rows', i18n: { id } })} />)

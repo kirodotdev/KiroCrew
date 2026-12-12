@@ -34,6 +34,8 @@ export const {
   useKeepAlive,
   // Mark a declared control a guide may point at (level 80).
   useGuideTarget,
+  // Show a hover card's chat link on the routed page instead of moving to /chat (level 86).
+  useClaimChatLinks,
   // The live view of the app's own slot, take over and hand back, coordinates (level 11).
   BrowserView, useBrowserView, useBrowserCoords,
   // The dashboard's project file tree, behind the app's declared tree read (level 19).

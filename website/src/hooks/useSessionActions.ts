@@ -21,6 +21,7 @@ import type { ForkFailureNotice } from '../utils/forkFailure'
 import { errMessage } from '../utils/thunkError'
 import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
 import type { ChatSlot } from '../types'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 interface PinMutationEntry {
   key: string
@@ -62,6 +63,16 @@ const pinMutationTails = new Map<string, Promise<unknown>>()
 // slot, so an older failed mutation never overwrites a newer selection.
 const muteMutationTails = new Map<string, Promise<unknown>>()
 const muteMutationSeq = new Map<string, number>()
+
+/** Test seam: no pin batch and no write chain in flight, as at load. The request id
+ *  and the mute stamps keep rising: a write an earlier test left still compares them. */
+function __resetSessionMutationsForTests(): void {
+  activePinMutationBatch = null
+  pinMutationTails.clear()
+  muteMutationTails.clear()
+}
+registerModuleStateReset(__resetSessionMutationsForTests)
+
 // The PATCH that writes each flag. Looked up on `api` at call time, so a test spy on it applies.
 const MUTE_FLAG_WRITES: Record<MuteFlag, (key: string, value: boolean) => Promise<unknown>> = {
   muted: (key, value) => api.setSlotMuted(key, value),

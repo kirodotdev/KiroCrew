@@ -87,6 +87,7 @@ export { shouldAutoFillOlder } from './chat/page/transcriptPaging'
 import { claimAppAutoOpen } from '../hooks/usePanelTabs'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
 import { usePinnedScrollOrigin } from '../hooks/usePinnedScrollOrigin'
+import { usePreventFileDropNavigation } from '../hooks/usePreventFileDropNavigation'
 import { usePromptAbove } from '../api/promptAbove'
 import { PROMPT_ABOVE_IDX } from '../utils/pinnedPrompt'
 
@@ -381,22 +382,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
   const { rect: projectBtnRect, anchorTo: anchorProjectBtn } = useAnchoredTriggerRect(projectPickerOpen)
 
-  // Prevent Chrome from navigating to dropped files.
-  // Must be on document to catch drops anywhere on the page.
-  useEffect(() => {
-    const preventNav = (e: DragEvent) => {
-      if (e.dataTransfer?.types?.includes('Files')) {
-        e.preventDefault()
-        e.dataTransfer.dropEffect = 'copy'
-      }
-    }
-    document.addEventListener('dragover', preventNav)
-    document.addEventListener('drop', preventNav)
-    return () => {
-      document.removeEventListener('dragover', preventNav)
-      document.removeEventListener('drop', preventNav)
-    }
-  }, [])
+  usePreventFileDropNavigation()
 
   const pendingDirs = useStagedFolderRefs(composerDraft)
   // Live persistence of every staged resource, then the composer-key advance,
@@ -959,7 +945,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   })
   const {
     handleEditResend, editLast, setEditLast, editSeqRef, farmPassRef, handleEditConsumed, renderUserContentCb, lastRole, streamTick, transcriptHot, railWidth, winW,
-    effectiveSidebarWidth, toggleAct, handleSpeak, handleApplyPlan,
+    effectiveSidebarWidth, toggleAct, handleSpeak, handleApplyPlan, sideTerminalAsk, dropSideTerminalAsk,
   } = useMessageActions({
     dispatch, navigate, filteredSlotsRef, connected, activeSlot, messages, messagesRef, slotRunning, activityOpen, activeSlotRef, activeSlotRemoteBound, showActionError, showRefusedPress, handleFileOpen, handleFolderOpen, handleArtifactOpen,
     tabsCtl, sessionTitles, selectSessionTab, linkPreviewsOn, planTaskId, setSidebarPinned, sidebarAutoHidden, sidebarWidth, setRegenerating, announceSent,
@@ -1435,7 +1421,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
         chatNav={chatNav} chatPins={chatPins} chatPinsLoading={chatPinsLoading} handleJumpToPin={handleJumpToPin} handlePutPinInComposer={pageOwnsComposer ? handlePutPinInComposer : undefined} handleUnpinById={handleUnpinById} historyActions={historyActions}
         activeSlotTitle={activeSlotTitle} activitySlot={activitySlot} refreshActivitySlot={refreshActivitySlot} embedded={!!embedded || !!popout} chatPaneEl={chatPaneEl} hasTaskDashboard={hasTaskDashboard} sidebarOpen={sidebarOpen} sideOverlayPanelRef={sideOverlayPanelRef}
         sideOverlayPhase={sideOverlayPhase} sideOverlayX={sideOverlayX} panelFillWidth={panelFillWidth} panelMaximized={panelMaximized}
-        pinSummary={sidePanelPinSummary} trackpad={panelTrackpad}
+        pinSummary={sidePanelPinSummary} trackpad={panelTrackpad} sideTerminalAsk={sideTerminalAsk} dropSideTerminalAsk={dropSideTerminalAsk}
       />
     </ChatPageFrame>
     </FilePopoutHost>

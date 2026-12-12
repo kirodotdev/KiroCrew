@@ -80,7 +80,9 @@ from kiro_crew.agent_files import (
 )
 from kiro_crew.agent_parts.kirocrew_launcher import (
     _KIROCREW_BIN,
+    _OO_MCP_SUBCOMMANDS,
     _bin_is_usable,
+    _console_script_python,
     _interpreter_runnable,
     _kirocrew_bin_subpath,
     _kirocrew_mcp_invocation,
@@ -91,6 +93,7 @@ from kiro_crew.agent_parts.kirocrew_launcher import (
     _stale_mcp_purge_marker,
     _through_stable_link,
     ensure_kirocrew_on_path,
+    refresh_opt2_pycache,
     refresh_own_kirocrew_link,
     run_first_run_setup,
 )
@@ -522,7 +525,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         _install_team_lead_agent,
         knowledge_agent_model,
         knowledge_view_without_registered_injection,
-        lite_view_without_registered_injection,
+        lite_spec_for_kas,
         repair_guest_agent_spec,
         repair_knowledge_agent_spec,
         repair_lite_agent_spec,
@@ -1162,7 +1165,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "repair_lite_agent_spec",
         "reset_after_spec_repair",
         "knowledge_view_without_registered_injection",
-        "lite_view_without_registered_injection",
+        "lite_spec_for_kas",
         "_DASHBOARD_MANAGER_AGENT_FILENAME",
         "_GUEST_AGENT_FILENAME",
         "_KNOWLEDGE_AGENT_FILENAME",

@@ -1458,10 +1458,10 @@ _SPEC_ENV_DENIED_PREFIXES: tuple[str, ...] = (
 # ``dict(os.environ)``), so a gateway-authored ``KIROCREW_*`` value is INHERITED
 # either way. Denying it here removes only a config file's ability to OVERRIDE
 # one — exactly the capability being abused, and nothing else. Kiro Crew's own
-# spawn paths set these variables directly on the child env
-# (``apps.backend``'s ``KIROCREW_APP_NAME``, the gateway's
-# ``KIROCREW_MCP_TARGET_*``), never by declaring them in an ``mcpServers``
-# ``env`` block, so no first-party surface depends on the overlay either.
+# spawn paths set these variables directly on the child env (``apps.backend``'s
+# ``KIROCREW_APP_NAME``, the gateway's ``KIROCREW_MCP_TARGET_*``). App MCP
+# registration also puts some in an app entry's ``env`` (the host CLI pin's home,
+# the app's name and data folder); a server this sanitizes starts without them.
 #
 # Prefix-matched case-insensitively, like the loader set above.
 _SPEC_ENV_RESERVED_PREFIXES: tuple[str, ...] = ("KIROCREW_",)

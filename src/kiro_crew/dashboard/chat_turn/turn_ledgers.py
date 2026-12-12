@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.recovery import _session_stop_generation_for
     from kiro_crew.dashboard.chat_turn.regenerate_swap import carry_regenerate_target
+    from kiro_crew.dashboard.chat_turn.turn_entry import _directive_reply_optional
     from kiro_crew.dashboard.session_directive_apply import DirectiveOutcome
 
 
@@ -238,8 +239,11 @@ def _queue_recovery(
         # The same holds for a BACKGROUND start a bulk Resume asked for: nobody
         # waits on its retry either, so the retry starts BACKGROUND too.
         _recovery_meta[START_BACKGROUND_META_KEY] = True
-    if turn._mirror_reply_only:
-        # A recovery is a second turn of the same Heartbeat wake: it mirrors only its reply too.
+    if turn._mirror_reply_only and (
+        not _directive_channel_origin or _directive_reply_optional(turn)
+    ):
+        # A steered channel turn's retry owes a reply and the normal mirror.
+        # A Heartbeat retry still mirrors only its reply.
         _recovery_meta[MIRROR_REPLY_ONLY_META_KEY] = True
     if turn._card_origin:
         # A recovery is a second turn of the SAME card reply: it stays untrusted,

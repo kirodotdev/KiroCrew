@@ -133,6 +133,10 @@ def init_session_fields(self: _ChatSlot) -> None:
     # name, or the app-authored prompt would run with that spec's tools. Bound to
     # the agent name, so a later switch to another agent leaves it inert.
     self.app_agent_owner = ""
+    # The reply language this chat judged from its first real request while
+    # ``dashboard.preferred_language`` is Auto; "" until judged, or under a fixed
+    # setting. Restored with the slot (``kiro_crew.reply_language``).
+    self.reply_language = ""
     # ``{"app", "item_id", "project_dir"}`` while the app whose Sessions New row
     # created this session waits to hear its first automatic title; ``None``
     # otherwise. Restored with the slot, never copied by a fork

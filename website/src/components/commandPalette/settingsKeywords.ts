@@ -272,6 +272,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'computer-use.max-tree-nodes': ['accessibility tree size', 'ui tree limit', 'element limit'],
   'computer-use.screenshot-width': ['screenshot size', 'screenshot resolution', 'image width'],
   'computer-use.show-cursor-motion': ['show the mouse', 'cursor animation', 'pointer movement'],
+  'computer-use.keep-the-screen-awake-while-computer-use-runs': ['display sleep', 'screen lock', 'caffeinate'],
 
   // Connections
   'connections.oauth-client-asana': ['asana oauth', 'asana client id', 'asana client secret', 'connect asana'],
@@ -318,6 +319,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.webhooks': ['webhook', 'incoming webhook', 'http hook', 'external triggers'],
   'developer.which-judge-answers': ['judge', 'pick a judge', 'judge choice', 'small model or decision model'],
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],
+  'developer.worker-guidance-for-conductor-chats': ['worker guidance', 'notes for workers', 'conductor rules', 'conductor.md', 'workers folder'],
 
   // Display
   'chat.color-the-thread-header': ['title bar color', 'colored header', 'header band', 'chat header tint'],

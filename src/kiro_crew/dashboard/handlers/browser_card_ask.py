@@ -90,6 +90,8 @@ NOBODY_TEXT = (
     "so the step was not run"
 )
 DENIED_TEXT = "the user did not allow this step on its card, so it was not run"
+#: ``typed_answer``'s error: the person typed words on the card instead of a choice.
+TYPED_TEXT = "the user typed an answer on this step's card instead of a choice; it was not run"
 
 
 def _digest(op: str, args: dict[str, Any]) -> bytes:
@@ -401,6 +403,12 @@ def take_approval(
     # after the step got past the tab's re-check (:func:`approved_trust_host`).
     if picked == ALLOW or (host and picked == trust_label(host)):
         return None
+    if picked and picked != DENY:
+        # Words typed in the card's answer box are none of its choices: the step is
+        # not run, and the browser tool hands the agent the words instead of a Deny.
+        typed = harness_ops.refusal("typed_answer", TYPED_TEXT)
+        typed["answer"] = picked
+        return typed
     return harness_ops.refusal("not_allowed", DENIED_TEXT)
 
 

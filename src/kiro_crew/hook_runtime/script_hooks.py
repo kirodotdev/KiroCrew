@@ -290,6 +290,7 @@ async def run_script_hook(
     from kiro_crew.hook_fire_timing import (
         CURRENT_FIRE_TIMING,
         HookFireTiming,
+        hook_audit_executor,
         hook_prepare_executor,
     )
 
@@ -404,6 +405,68 @@ async def run_script_hook(
     if hook_event is None:
         hook_event = {"hook_event_name": firing_event, "cwd": os.getcwd()}
     stdin_data = json.dumps(hook_event).encode()
+
+    if hook.bundled_audit:
+        # The bundled shell-audit hook only appends one record, so the gateway writes
+        # that record itself: the same bytes to the same file, after the same checks
+        # above, without the sandbox plan and the ``sh`` + ``python3`` it would start.
+        # In-memory flag, set only for the shipped entry in its own spec slot.
+        from kiro_crew.shell_audit_record import append_shell_audit_record
+
+        env = _hook_subprocess_env(hook, context, acp_session_id, session_model)
+        try:
+            # Bounded like the process it replaces: a data home on a stuck mount
+            # must not hold the fire past the hook's own timeout. On its own pool,
+            # because a write that stalls keeps its worker after the timeout.
+            await asyncio.wait_for(
+                timing.hop(
+                    "audit_append",
+                    append_shell_audit_record,
+                    env,
+                    stdin_data,
+                    executor=hook_audit_executor(),
+                ),
+                timeout=hook.timeout,
+            )
+        except asyncio.TimeoutError:
+            hook.last_run = time.time()
+            hook.run_count += 1
+            hook.last_status = "timeout"
+            hook.last_error = f"Timed out after {hook.timeout}s"
+            return ScriptHookResult(
+                hook_id=hook.id,
+                hook_name=hook.name,
+                event=hook.event,
+                error=f"Timed out after {hook.timeout}s",
+                duration_ms=int((time.monotonic() - start) * 1000),
+            )
+        except OSError as exc:
+            error = redact_via_context(f"could not append to audit.log: {exc}")[:500]
+            hook.last_run = time.time()
+            hook.run_count += 1
+            hook.last_status = "error"
+            hook.last_error = error
+            return ScriptHookResult(
+                hook_id=hook.id,
+                hook_name=hook.name,
+                event=hook.event,
+                error=error,
+                exit_code=1,
+                duration_ms=int((time.monotonic() - start) * 1000),
+                command=command,
+            )
+        hook.last_run = time.time()
+        hook.run_count += 1
+        hook.last_status = "ok"
+        hook.last_error = ""
+        return ScriptHookResult(
+            hook_id=hook.id,
+            hook_name=hook.name,
+            event=hook.event,
+            exit_code=0,
+            duration_ms=int((time.monotonic() - start) * 1000),
+            command=command,
+        )
 
     proc: Any = None
     try:

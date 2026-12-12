@@ -1219,6 +1219,20 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "`s3 presign`'s stdout, the signed share link the app asked for.",
     ),
     (
+        "An app's pod calls",
+        "apps/pods_sdk.py",
+        "The answer of a running pod's API to a read an app sent through `ctx.pods.api`, "
+        "and a failed call's reason, on their way to the app (App Kit seam level 79). The "
+        "pod answered its owner and an app is never the owner alone, so a route that mints, "
+        "returns or manages a credential, and a read whose answer no text pass bounds (a "
+        "named file, a stored channel credential, an MCP server's stored values), are "
+        "refused before the call (`instance_pane_route_class.is_credential_route`, "
+        "`is_owner_only_read`), the pod's credential is scrubbed "
+        "from the answer in every form, then the answer passes `redacted_for_app`, the app "
+        "pass the gh output takes too. The credential itself never reaches the app: the "
+        "gateway mints it and spends it on that one request.",
+    ),
+    (
         "An app's workflow runs",
         "apps/workflows_sdk.py",
         "The status, events and result of a Dynamic Workflow run an app started through "

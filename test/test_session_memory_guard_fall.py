@@ -29,7 +29,7 @@ from test_session_memory_guard import (
     _status,
 )
 
-from kiro_crew import session_memory_guard, session_memory_guard_oom
+from kiro_crew import session_memory_guard, session_memory_guard_hold, session_memory_guard_oom
 from kiro_crew.kernel_oom_log import OomKill
 from kiro_crew.resource_status import POSTURE_AMPLE, ResourceStatus
 from kiro_crew.session_memory_guard import (
@@ -96,7 +96,8 @@ def host(monkeypatch: pytest.MonkeyPatch) -> _Host:
 
     monkeypatch.setattr(session_memory_guard, "host_view", view_off_the_loop)
     monkeypatch.setattr(session_memory_guard, "GROWTH_REMEASURE_SECS", 0.0)
-    monkeypatch.setattr(session_memory_guard, "os", SimpleNamespace(getpid=lambda: GATEWAY))
+    # The one builder of the pass's inputs reads the pid there.
+    monkeypatch.setattr(session_memory_guard_hold, "os", SimpleNamespace(getpid=lambda: GATEWAY))
     monkeypatch.setattr(session_memory_guard, "can_stop_trees", lambda: True)
     return fake
 

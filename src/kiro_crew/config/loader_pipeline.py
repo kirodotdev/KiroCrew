@@ -98,6 +98,7 @@ from kiro_crew.config.resolution import (
 )
 from kiro_crew.config.section_builders import (
     _build_computer_use_config,
+    _build_cron_config,
     _build_cron_history_config,
     _build_discord_config,
     _build_feishu_config,
@@ -961,6 +962,7 @@ def build_config(
     agent_data = _coerced_section(data, "agent", _degraded)
     session_data = _coerced_section(data, "session", _degraded)
     taskrunner_data = _coerced_section(data, "taskrunner", _degraded)
+    cron_data = _coerced_section(data, "cron", _degraded)
     cron_history_data = _coerced_section(data, "cron_history", _degraded)
     memory_data = _coerced_section(data, "memory", _degraded)
     hooks_data = _coerced_section(data, "hooks", _degraded)
@@ -1314,6 +1316,7 @@ def build_config(
         agent=_build_agent_config(agent_data),
         session=_build_session_config(session_data),
         taskrunner=_build_taskrunner_config(taskrunner_data),
+        cron=_build_cron_config(cron_data),
         cron_history=_build_cron_history_config(cron_history_data),
         messaging=_build_messaging_config(messaging_data),
         # watchdog is advertised in config-baseline.json, served by

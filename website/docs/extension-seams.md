@@ -9,10 +9,10 @@ The backend has the sibling mechanism, Composed Platform Providers: see
 [`docs/system-specs/modules/platform-context.md`](../../docs/system-specs/modules/platform-context.md).
 The two are independent. Nothing here reads `CONTRACT_VERSION`.
 
-## The eighteen registry seams
+## The nineteen registry seams
 
 Each entry is one registrar the edition may call, paired with the reader the core
-already calls. `src/extensions.ts` names exactly these eighteen in its header.
+already calls. `src/extensions.ts` names exactly these nineteen in its header.
 `src/test/extensionSeams.test.tsx` exercises each one except the source-provider
 seam (`src/test/sourceProviderSeam.test.ts`), the Feature Preview row seam
 (`src/pages/settings/FeaturePreviewsEditionRows.test.tsx`) and the document-tab
@@ -45,6 +45,7 @@ core POSTs `{ item_id }` to the app's endpoint and creates the session on the
 | Phone-connection method renderers | `components/mobileConnectRenderers.tsx` | `registerMobileConnectRenderer()` to `getMobileConnectRenderers()` / `canRenderMobileConnectKind()` |
 | Remote-instance provisioner forms | `components/remoteProvisionerRenderers.tsx` | `registerRemoteProvisionerRenderer()` to `getRemoteProvisionerRenderer()` / `canRenderRemoteProvisionerKind()` |
 | Remote-crew row actions (keyed by the row's `provisioner_id`; refuses `aws_ec2`, a chained row, an empty contribution and a duplicate) | `components/remoteCrewRowActions.tsx` | `registerCrewRowActions()` to `getCrewRowActions(inst)` |
+| Artifact actions on library entries and the viewer (menu items and a detail line; refuses an empty or padded id, no component and a duplicate) | `components/library/artifactActions.tsx` | `registerArtifactActions()` to `ArtifactActionsMenu` / `ArtifactActionMenuItems` / `ArtifactActionDetails` |
 | Bare-token autolink rules | `utils/autolinkRules.ts` | `registerAutolinkRules()` to `getAutolinkRules()` |
 | Tabs beside an opened file or artifact (side panel) | `pages/chat/documentPanelTabRegistry.ts` | `registerDocumentPanelTabs()` to `getDocumentPanelTabs()`, rendered by `DocumentPanelTabs` |
 
@@ -56,9 +57,9 @@ methods" and "Highlighting languages" below.
 
 Other `register*()` functions in `src/` (built-in surfaces, command-palette
 providers, tool pills, terminal sockets) are core-internal wiring, not edition
-seams. Only the eighteen above are called from the composition root.
+seams. Only the nineteen above are called from the composition root.
 
-Seventeen of the eighteen are **additive** — the edition contributes a surface. The
+Eighteen of the nineteen are **additive** — the edition contributes a surface. The
 remaining one is **subtractive**: `suppressOverviewBuiltin()` removes a built-in
 Overview surface for a distribution whose environment makes it permanently
 inapplicable, which no additive seam can express. It is named `suppress*` rather
@@ -515,7 +516,8 @@ make room, while the component itself never collapses with the measured level.
 The narrowest desktop width leaves the group about 206px, of which the built-in
 dot, metric icon, credit icon and bell already claim roughly 139px. At the last
 rungs the capsule is reduced to its connection glyph, which hides registered
-segments along with the core readouts, and the measured ladder folds the update
+segments along with the core readouts (a click on the glyph then shows them all,
+registered segments included, in a popover under it), and the measured ladder folds the update
 pill to its icon. A group that still overflows clips instead of overflowing the
 header: on desktop from its far end, the bell first and the connection glyph last;
 on phones from its leading edge.

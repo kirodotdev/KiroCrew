@@ -206,6 +206,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         judge_code_channel,
         note_channel_sender,
         note_thread_conductor_start,
+        others_wrote,
         published_goal,
         published_item_fields,
         published_state,
@@ -376,6 +377,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
     )
     from kiro_crew.dashboard.session_control_parts.session_status import (  # noqa: F401
         _FINISHED_CLOSE_REASONS,
+        _SELF_CLOSE_CANCELLED_TURNS,
         DEFAULT_READ_MESSAGES,
         MAX_PENDING_APPROVAL_TOOL_CHARS,
         MAX_READ_CONTENT_CHARS,
@@ -606,6 +608,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.messaging.link import is_channel_session_key  # noqa: F401
     from kiro_crew.messaging.link import parse_session_key  # noqa: F401
     from kiro_crew.messaging.transport import DM_TARGET_PREFIX  # noqa: F401
+    from kiro_crew.messaging.transport import owner_direct_target  # noqa: F401
     from kiro_crew.messaging.transport import sole_direct_target  # noqa: F401
     from kiro_crew.metrics.sessions import END_REASON_REMOVED  # noqa: F401
     from kiro_crew.metrics.turns import turn_outcome  # noqa: F401

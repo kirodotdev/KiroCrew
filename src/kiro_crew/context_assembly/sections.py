@@ -350,6 +350,30 @@ def _reply_language_rule(code: object) -> str:
     )
 
 
+def _auto_language_rule(code: object) -> str:
+    """The rule for a chat under Auto, from its stored language (``reply_language``).
+
+    ``""`` (no value passed, e.g. a fixed setting or a caller that tracks no chat)
+    adds nothing. A named code spells out ``reply_language.NAMES``; every other value
+    asks to follow the user's latest request.
+    """
+    from kiro_crew import reply_language
+
+    if not isinstance(code, str) or not code:
+        return ""
+    name = reply_language.NAMES.get(code)
+    if not name:
+        return (
+            "## Reply language\n\nReply in the language of the user's latest request, "
+            "unless the user asked for another language."
+        )
+    return (
+        "## Reply language\n\n"
+        f"Reply in {name}. If the user writes in, or asks for, a different "
+        "language, follow the user."
+    )
+
+
 def _response_preferences_apply(session_key: str, runtime_source: str | None = None) -> bool:
     """Whether the reply-style block belongs in this session's context.
 
@@ -365,7 +389,9 @@ def _response_preferences_apply(session_key: str, runtime_source: str | None = N
     return _resolve_runtime_source(session_key or "", runtime_source) != "subagent"
 
 
-def _build_response_preferences_section(cfg: "KiroCrewConfig", *, soul_voice: bool = False) -> str:
+def _build_response_preferences_section(
+    cfg: "KiroCrewConfig", *, soul_voice: bool = False, auto_language: str = ""
+) -> str:
     """Build the [RESPONSE PREFERENCES] block from ``dashboard.verbosity`` and
     ``dashboard.preferred_language``.
 
@@ -392,13 +418,18 @@ def _build_response_preferences_section(cfg: "KiroCrewConfig", *, soul_voice: bo
     The owner's ruling that a Bot's Soul wins over the style is the
     ``docs/decisions/`` entry on a Bot's own Soul.
 
+    *auto_language* is the chat's stored language under Auto
+    (``reply_language.turn_language``); it is used only when no language is set.
+
     Returns ``""`` when the level is ``default`` or unrecognised and no
-    preferred language is set.
+    language rule applies.
     """
     dashboard = getattr(cfg, "dashboard", None)
     level = "default" if soul_voice else getattr(dashboard, "verbosity", "default")
     rules = _reply_style_rules(level if isinstance(level, str) else "default")
-    language = _reply_language_rule(getattr(dashboard, "preferred_language", ""))
+    language = _reply_language_rule(
+        getattr(dashboard, "preferred_language", "")
+    ) or _auto_language_rule(auto_language)
     rules = "\n\n".join(part for part in (rules, language) if part)
     if not rules:
         return ""
@@ -414,16 +445,19 @@ def _build_response_preferences_section(cfg: "KiroCrewConfig", *, soul_voice: bo
     )
 
 
-def reply_language_refresh(cfg: "KiroCrewConfig") -> str:
+def reply_language_refresh(cfg: "KiroCrewConfig", auto_language: str = "") -> str:
     """The follow-up turn's short ``## Reply language`` reminder, or ``""``.
 
     The full frame rides only session start, resume and post-compaction. A long
     session's later turns -- auto-nudge and monitor cycles, work-ledger wakes,
     worker reports, crons -- carry English nudge text and tool output, and the
     model drifts to English without this line. Only the language half repeats:
-    the style rules are long and their loss is not the reported failure.
+    the style rules are long and their loss is not the reported failure. Under
+    Auto the chat's stored *auto_language* names it instead.
     """
-    rule = _reply_language_rule(getattr(getattr(cfg, "dashboard", None), "preferred_language", ""))
+    rule = _reply_language_rule(
+        getattr(getattr(cfg, "dashboard", None), "preferred_language", "")
+    ) or _auto_language_rule(auto_language)
     if not rule:
         return ""
     return f"{_RESPONSE_PREFERENCES_HEADER}\n{rule}\n{_RESPONSE_PREFERENCES_FOOTER}\n\n"

@@ -1454,6 +1454,9 @@ async def _run_inner_impl(
                 # backend may surface it ONLY as this request), so the
                 # final segment starts again after it.
                 _final_segment = ""
+                from kiro_crew.subagent_manager.limit_bail import warn_near_turn_limit
+
+                await warn_near_turn_limit(client, turns, turn_limit, log=logger, run_id=info.id)
             else:
                 # Child escalation: counted toward its own volume bound
                 # here; side-effect activity (tool_count) is counted at

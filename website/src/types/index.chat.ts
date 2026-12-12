@@ -475,6 +475,11 @@ export interface ChatSlot extends TurnIdentityFields {
   webapp_metadata?: WebAppMetadata
   // Board fields
   has_options?: boolean; options_ts?: string; options?: string[]; pending_approval_info?: PendingApproval | null; last_activity_ts?: string; last_agent_ts?: string; unread_ts?: string; unread_failed?: boolean; waiting_for_input?: boolean; prompt_preview?: string; subagents_running?: boolean
+  /** `subagents_running`, or a running child the Subagents panel draws on this
+   * tab (a cron run's, a nested one). Read only where the row SHOWS work: the
+   * Resume all count and every gate read `subagents_running`, the exact-key
+   * answer the server's gates give. */
+  subagents_running_routed?: boolean
   /** The sub-agent queued depth the gateway last published for this session —
    * the same value as its newest `subagent_queued` frame. Read only to
    * reconcile `chat.subagentQueued` on a `slots` push; absent from a

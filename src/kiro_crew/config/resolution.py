@@ -82,6 +82,7 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "power",
         "resource_limits",
         "messaging",
+        "cron",
         "cron_history",
         "decisions",
         "browser",

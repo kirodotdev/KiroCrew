@@ -234,7 +234,9 @@ export const createSlot = createAsyncThunk<
         }
       }
     } else {
-      const ci = explicitColor != null ? explicitColor : resolveDefaultColor(
+      // A chat created in a colored folder arrives in that folder's color,
+      // which the default-color policy does not replace.
+      const ci = explicitColor != null ? explicitColor : slot.color_hex ? null : resolveDefaultColor(
         dashState.sessionDefaultColor,
         dashState.slots.length,
         paletteSize(dashState.sessionColorsPalette),

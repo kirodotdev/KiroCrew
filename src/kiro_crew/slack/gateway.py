@@ -304,9 +304,12 @@ from kiro_crew.hooks import (
 from kiro_crew.kiro_cli import PATH_ONLY_INSTALL_NOTE, is_bundled_kiro_cli, pin_kiro_cli
 from kiro_crew.learn import LessonStore
 from kiro_crew.llm_helpers import (
+    FALLBACK_CANDIDATE_ATTEMPTS,
     SESSION_NOT_FOUND_GIVE_UP_TEXT,
     SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
     TOOL_ACTIVITY_ATTR,
+    TURN_FALLBACK_ATTR,
+    FallbackState,
     PromptBusyExhaustedError,
     RefusalHopText,
     ToolApprovalPolicy,
@@ -314,6 +317,7 @@ from kiro_crew.llm_helpers import (
     acp_error_is_session_not_found,
     acp_error_is_transient,
     acp_error_needs_sign_in,
+    advance_fallback_after_activity,
     annotate_model_fallback,
     append_fallback_story,
     configured_fallback_chain,
@@ -359,6 +363,7 @@ from kiro_crew.messaging.dispatch import (
     consume_reinjection,
     open_turn_crew_log,
     rearm_reinjection,
+    reinjection_landed,
     rollback_skill_bodies,
     stop_reason_landed,
 )
@@ -550,6 +555,7 @@ from kiro_crew.slack.gateway_runtime.cron_dispatch import (
     _cron_turn_reloads,
     _cron_unclaimed_released_key,
     _defer_cron_before_dispatch,
+    _posttoken_fallback_state,
     _pre_create_cron_slot,
     _vet_at_claim_then,
     claim_vet_bound,
@@ -848,6 +854,7 @@ class GatewayOrchestrator:
     _batch_progress: dict[str, dict]
     _cron_injecting: dict[str, int]
     _cron_runs_holding: set[asyncio.Task[Any]]
+    _cron_fires_in_flight: set[asyncio.Task[Any]]
     _inline_parked: dict[Any, list[_ParkedCompletion]]
     _inline_tasks: set[asyncio.Task[Any]]
     _running_script_ids: set[str]

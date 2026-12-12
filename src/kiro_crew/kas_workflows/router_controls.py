@@ -46,10 +46,7 @@ async def control(
     if runtime is None:
         status = self.mirror.status(workflow_id)
         if action != "delete" or status not in wire.TERMINAL_RUN_STATUSES:
-            raise KasWorkflowError(
-                "This run's chat is not connected to Kiro Agent right now. "
-                "Open the run's chat, then try again."
-            )
+            raise KasWorkflowError(self._NOT_CONNECTED)
         # A finished run has no driver to race; any process may delete it.
         runtime = await self._reader()
     self._require(runtime, method, _VERBS.get(action, action))
@@ -239,12 +236,7 @@ async def reply_to_step(
         raise StepNotStarted("This step has not started.")
     if not self.mirror.step_awaits_reply(workflow_id, session_id):
         raise KasWorkflowError("This step is not waiting for a reply.")
-    runtime = _alive(self._run_runtime.get(workflow_id))
-    if runtime is None:
-        raise KasWorkflowError(
-            "This run's chat is not connected to Kiro Agent right now. "
-            "Open the run's chat, then try again."
-        )
+    runtime = self._driver(workflow_id)
     # One reply per parked step at a time. The waiting check above reads the
     # mirror, which moves only when KAS reports the step running again, so a
     # second reply (a double send, another tab) would pass it too and reach

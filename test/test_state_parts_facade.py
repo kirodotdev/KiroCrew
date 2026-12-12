@@ -237,8 +237,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, prompt: 'str', run_chat_coro: 'Callable[[DashboardState, "
         "_ChatSlot, str], Coroutine[Any, Any, None]]', state: "
         "'DashboardState', *, extra_meta: 'dict[str, Any] | None' = None, "
-        "relay_meta: 'dict[str, Any] | None' = None, gateway_prompt_kind: 'str' = "
-        "'', at_head: 'bool' = False) -> 'bool'",
+        "relay_meta: 'dict[str, Any] | None' = None, author: 'dict[str, Any] | None' = None, "
+        "gateway_prompt_kind: 'str' = '', at_head: 'bool' = False) -> 'bool'",
     ),
     "flush_deferred_notes": (
         "function",
@@ -780,6 +780,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "trigger_skills": ("value", "None"),
     "context_withheld": ("value", "frozenset()"),
     "app_agent_owner": ("value", "''"),
+    "reply_language": ("value", "''"),
     "session_title_notice": ("value", "None"),
     "channel_origin": ("value", "False"),
     "color_hex": ("value", "None"),

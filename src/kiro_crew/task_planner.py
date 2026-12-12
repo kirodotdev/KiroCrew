@@ -214,7 +214,7 @@ def parse_tasks(text: str) -> list[Task]:
 
     try:
         parsed: Any = json.loads(text)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         parsed = _extract_json_of_type(text, (dict, list), prefer=_plan_shaped)
         if parsed is None:
             # Bound the payload: an uncapped ERROR record would evict the

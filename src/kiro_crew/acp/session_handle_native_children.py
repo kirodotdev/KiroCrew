@@ -258,10 +258,11 @@ def kas_requesting_subagent(params: object) -> str:
 
 
 def _handle_kas_subagent_chunk(self: AcpSessionHandle, update: dict) -> list[AcpEvent] | None:
-    """Route KAS agent_message_chunk with agentSubtaskId to activity.
+    """Route a KAS agent_message_chunk or agent_thought_chunk with agentSubtaskId.
 
     Returns a list when the chunk belongs to a child sub-agent, else None
-    (fall through to normal chunk handling).
+    (fall through to normal chunk handling). A child's text becomes its card's
+    activity; its thinking, in either chunk kind, becomes nothing.
     """
     kiro = kas_wire.kiro_meta(update)
     if kiro is None:

@@ -173,8 +173,10 @@ from kiro_crew.dashboard.chat_turn.crew_log_attribution import (
 from kiro_crew.dashboard.chat_turn.decisions_hooks import _JEV_ROUTE_AUTO_MODELS
 from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_policy_notice
 from kiro_crew.dashboard.chat_turn.eager_spawn import (
+    prewarms_beyond,
     schedule_eager_spawn,
     stop_eager_spawns,
+    trim_prefetches_for_pressure,
 )
 from kiro_crew.dashboard.chat_turn.elicitation_prompt import (  # noqa: F401
     ELICITATION_AUDIT_TOOL,
@@ -864,6 +866,7 @@ def _hands_off_queue_on_exit(
             closing = True
             raise
         except Exception:
+            turn_exit.failed = True
             if turn_exit.outcome is None and not turn_exit.handed_off:
                 _note_failed_before_the_try(slot, turn_exit)
                 # A local command's handler failing is that entry's own failure;
@@ -1071,7 +1074,8 @@ async def _run_chat(
     # the mirror does not quote it there again. Stamped by ``api_chat`` and carried
     # through the queue by the entry's ``promptOnChannel`` meta.
     _prompt_on_channel: bool = False,
-    # A Bot's Heartbeat wake (``mate_welcome.dispatch_hidden_turn``): a linked thread
+    # A Bot's Heartbeat wake (``mate_welcome.dispatch_hidden_turn``), or a Slack thread
+    # reply that names the bot nowhere (``route_linked_thread``): a linked thread
     # or channel gets only the final reply -- no "Thinking…" placeholder, no task
     # stream, and no outcome line for a quiet end.
     _mirror_reply_only: bool = False,
@@ -1674,6 +1678,7 @@ async def _run_chat(
         # that landed inside the shutdown grace keeps its clear. Before the queue
         # drain below, so the successor's own marker is never overtaken by this
         # omission. Guarded so a failing save cannot skip the tail.
+        turn_exit.landed = turn._turn_landed
         if not (_gateway_shutdown_requested(state) and not turn._turn_landed):
             try:
                 await _clear_local_turn_marker(state, slot, _local_turn_marker_generation)

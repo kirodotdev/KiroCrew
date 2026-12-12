@@ -98,16 +98,14 @@ def _row(
     )
     if row is None:
         return None
-    driven = _alive(self._run_runtime.get(workflow_id)) is not None
-    server = (
-        _alive(self._run_runtime.get(workflow_id))
-        if driven
-        else (
-            self._finished_runtime(workflow_id)
-            if row.get("status") in wire.TERMINAL_RUN_STATUSES
-            else None
-        )
-    )
+    live = _alive(self._run_runtime.get(workflow_id))
+    driven = live is not None
+    if driven:
+        server = live
+    elif row.get("status") in wire.TERMINAL_RUN_STATUSES:
+        server = self._finished_runtime(workflow_id)
+    else:
+        server = None
     reachable = server is not None
     if not reachable:
         # KAS would accept these, but only on the process that holds the

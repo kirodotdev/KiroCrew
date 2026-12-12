@@ -542,7 +542,7 @@ doc stored as `widget` renders as raw inner HTML).
 | `artifact_update` | Modify content/name/description/tags; bumps version on content change. `clear_tags: true` removes every tag (the tool sends `tags: []`), because a client that drops empty lists never delivers `tags: []` itself; it is refused beside a non-empty `tags` |
 | `artifact_list` | List artifacts (filter by `tag`, `kind`, name `q`) |
 | `artifact_versions` | List version numbers for a slug |
-| `artifact_revert` | Revert the live state to a prior version; writes that version's content as a fresh snapshot tagged `reverted`, so the activity timeline shows the rollback |
+| `artifact_revert` | Revert the live state to a prior version; writes that version's content as a fresh snapshot tagged `reverted`, so the activity timeline shows the rollback. A version whose read set `content_redacted` is not written back, as on the page: the reply is an error that says nothing was written |
 | `artifact_delete` | Permanent delete (artifact + all versions) |
 | `artifact_folder_list` | List the folder tree (id, name, parent_id, path, item_count) |
 | `artifact_folder_create` | Create a folder; `parent` = id or path (mkdir -p) |
@@ -860,6 +860,30 @@ shows its tag chips with no add or remove, since a tag change sends the whole li
 The read sets those two flags the way it sets `content_redacted`: only when masking
 changed the stored value. The type control sends only the kind, so it stays
 (`ArtifactDetailPage.maskedEdit.test.tsx`).
+
+### Edition artifact actions (`registerArtifactActions`)
+
+An edition adds its own actions to every library entry and to the viewer through
+`registerArtifactActions` (`website/src/components/library/artifactActions.tsx`),
+called from its `extensions.tsx`. A contribution supplies `menuItems` (rendered as
+`DropdownMenuItem`s), `detail` (a line under the entry's name, or in the viewer
+header's status row), or both; each is handed the artifact and the surface
+(`list` or `viewer`) and renders inside its own ErrorBoundary, so a throwing
+contribution loses only itself.
+
+- With menu items registered, an entry with no menu of its own (a Home row, a
+  Home card) gets a "More actions" menu, and an entry with a bare pop-out button
+  (an All artifacts table row, a library card) moves the pop-out into that menu
+  beside the contributed items. A library card that already has a menu gets the
+  items in it.
+- The viewer's More menu lists the items except while editing, since an action
+  acts on the saved artifact.
+- A canvas artifact opens the canvas viewer, which has no header, so it shows no
+  contributed menu items and no detail line.
+- The core registers nothing. With no contribution every surface renders what it
+  did before the seam (`artifactActions.stock.test.tsx`); `artifactActions.test.tsx`
+  covers a build that registers some. The seam only draws: an action goes through
+  the edition's own routes, which authorize the caller.
 
 ### Publish panel (`PublishHub`) — reading a publish outcome
 

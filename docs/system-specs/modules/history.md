@@ -1299,7 +1299,12 @@ daemon child, `kirocrew-session-index`, alive. A child that dies restarts with a
 backoff that doubles from 1 s to 60 s; the backoff and the rapid-restart count reset
 after `_HEALTHY_UPTIME_SECS` (300 s) of healthy uptime, and after
 `_MAX_RAPID_RESTARTS` (5) rapid restarts the next rapid death makes the supervisor give up and search falls back
-to scanning the transcripts. The child retires itself when its parent is gone. The
+to scanning the transcripts. The child retires itself when its parent is gone. Every
+`INDEX_OPTIMIZE_EVERY_PASSES` (60) passes the child runs `SessionSearchIndex.optimize`
+(FTS merge, `VACUUM`, WAL truncate) through `optimize_if_written`, which skips it while
+no connection has committed (`PRAGMA data_version` and the connection's
+`total_changes`) since the last optimize that completed: an index no connection wrote
+holds nothing to merge or reclaim. The
 gateway migrates the index schema before it starts the child, and deletion stays in
 the gateway: `delete_session` removes the index row before unlinking the transcript.
 Once the child is started, the supervisor (`_kick_session_search_index`, which both
@@ -1313,7 +1318,9 @@ search warm-up. A failed build is logged and leaves the index for the first list
 build.
 A backfill pass defers a session modified within `_INDEX_QUIET_WINDOW_SECS` (120 s),
 because it is still being written, and reports those in their own `deferred` count,
-kept out of `remaining`.
+kept out of `remaining`. A pass whose session folder could not be listed (an `OSError`
+other than a missing folder) drops nothing as departed in either store, and the failure
+is logged once until a listing succeeds; the next listing drops what really left.
 
 ### MCP chat-history tools (`mcp_tools/sessions.py`)
 
@@ -2835,7 +2842,9 @@ no longer destroy older turns.
   follows it. Unless the newest turn already
   ends in an error row or in the user's own Stop card, one `error` row
   (`meta.kind = "gateway_restart_interruption"`) lands past the window boundary
-  so the next save writes it. An unanswered opener gets the row too: it proves
+  so the next save writes it. `_latest_turn_shows_an_error` reads past the
+  text-less assistant row a turn's file changes ride on when it follows that turn's
+  error row (`system_notices.newest_first_past_file_changes_row`). An unanswered opener gets the row too: it proves
   the interruption to `is_turn_interrupted`, but a chat cut after a tool call
   showed the person no reply and no error. A second restart before that save re-decides from
   the same bytes, so rows do not accumulate. A turn's exit clears the marker,

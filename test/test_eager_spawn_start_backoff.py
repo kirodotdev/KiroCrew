@@ -29,6 +29,9 @@ def _isolate(monkeypatch):
     monkeypatch.setattr(
         chat_runner, "_prewarm_allowance", lambda: chat_runner._RESUME_PREFETCH_MAX_LIVE
     )
+    monkeypatch.setattr(
+        chat_runner, "_prewarm_start_allowance", lambda: chat_runner._RESUME_PREFETCH_MAX_LIVE
+    )
     cfg = KiroCrewConfig(agents={"default": KiroCrewAgentConfig()})
     cfg.session.eager_spawn = True
     live.watch().prime(cfg)

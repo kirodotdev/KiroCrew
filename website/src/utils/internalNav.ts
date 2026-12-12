@@ -1,6 +1,7 @@
 import { appPathname } from '../lib/basePath'
 import { chatDeepLinkSlot } from './navIntent'
 import { sessionKeyFrom } from './sessionKeys'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * In-app navigation for links that name a page of this dashboard.
@@ -201,9 +202,26 @@ export function setInternalNavHandler(next: InternalNavHandler): () => void {
   }
 }
 
+/** Test seam: no navigator installed, as at load. */
+export function __resetInternalNavForTests(): void {
+  handler = null
+}
+registerModuleStateReset(__resetInternalNavForTests)
+
 /** Whether `openInternalLink(href)` would open it in place, without opening it. */
 export function wouldOpenInternalLink(href: string | null | undefined): boolean {
   return handler !== null && resolveInternalNav(href, handler.origins) !== null
+}
+
+/**
+ * The session key of a chat link `openInternalLink(href)` would open in place
+ * (`/chat?sid=<key>`), or null for any other link, or when no navigator is installed.
+ */
+export function chatLinkSessionKey(href: string | null | undefined): string | null {
+  if (!handler) return null
+  const path = resolveInternalNav(href, handler.origins)
+  if (!path?.startsWith('/chat?')) return null
+  return new URLSearchParams(path.slice('/chat?'.length)).get('sid')
 }
 
 /**

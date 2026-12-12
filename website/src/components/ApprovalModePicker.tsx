@@ -1,8 +1,8 @@
 import { useContext, useEffect, useId, useRef, useState, type FocusEvent, type SyntheticEvent } from 'react'
 import { motion } from 'framer-motion'
 import { useNavigate } from 'react-router-dom'
-import { QueryClientContext, useQuery } from '@tanstack/react-query'
-import { ShieldCheck, BookOpen, Handshake, Rocket, Check, Clock, BadgeCheck, Info } from 'lucide-react'
+import { QueryClientContext } from '@tanstack/react-query'
+import { ShieldCheck, BookOpen, Handshake, Rocket, Check, BadgeCheck, Info } from 'lucide-react'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from './ui/dropdown-menu'
 import { Popover, PopoverAnchor, PopoverContent } from './ui/popover'
 import { useAppDispatch, useAppSelector } from '../store'
@@ -10,8 +10,6 @@ import { changeApprovalMode } from '../store/dashboardSlice'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { safeSetItem } from '../utils/safeStorage'
-import { queryClient as dashboardQueryClient } from '../api/queryClient'
-import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import { settingsPath } from './settingsPath'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
 import { InstantTip, useInstantTip } from './InstantTip'
@@ -22,6 +20,7 @@ import { uiLocation } from '../uiLocations/uiLocation'
 import { activeElementIsEditable } from '../utils/editableTarget'
 import { slotTrustIsScoped } from '../utils/slotApprovalMode'
 import { guideTrustRoot, GuideTrustRootProvider } from '../guide/trustRoot'
+import { useYoloAcknowledgement, YoloConfirmationText } from './yoloConfirmation'
 /** Single source of truth for approval-mode presentation.
  *
  *  Only the language-INDEPENDENT metadata (key, icon, colour) lives at module
@@ -50,19 +49,6 @@ function approveForMeDetails(): string[] {
     i18nT('components.approvalModePicker.approve_for_me_detail_off'),
     i18nT('components.approvalModePicker.approve_for_me_detail_logged'),
   ]
-}
-
-/** Localized name for a configured ad-hoc duration, so no raw config token
- *  reaches user-facing copy. Static literal keys keep the dead-key and
- *  dynamic-key i18n guards happy. */
-function durationLabel(token: string | undefined): string {
-  switch (token) {
-    case '30m': return i18nT('pages.settings.securityPanel.yolo_duration_30m')
-    case '1h': return i18nT('pages.settings.securityPanel.yolo_duration_1h')
-    case '12h': return i18nT('pages.settings.securityPanel.yolo_duration_12h')
-    case '24h': return i18nT('pages.settings.securityPanel.yolo_duration_24h')
-    default: return i18nT('pages.settings.securityPanel.yolo_duration_6h')
-  }
 }
 
 /** Localized label / tooltip / description for a segment, read at call time.
@@ -236,9 +222,6 @@ export const APPROVAL_MODE_ADJUSTED_LS_KEY = 'mc-approval-mode-adjusted'
  *  open request, so the user's eye lands on where the control lives. */
 const SPOTLIGHT_MS = 2000
 
-/** The owner's YOLO acknowledgement as the gateway holds it. */
-const YOLO_ACK_QUERY_KEY = ['chat-yolo-ack'] as const
-
 /** A session on ANOTHER machine (the crew window): the picker reads and writes
  *  that machine's slot, never this gateway's. Only the per-session modes are
  *  offered: YOLO is the other machine's own app-wide switch. That machine's
@@ -325,39 +308,16 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   // network): shown in the menu, which re-opens, so the click never does nothing.
   const [approveForMeFailed, setApproveForMeFailed] = useState('')
   const approveForMeFailedId = useId()
-  // The machine owner's acknowledgement kept on the gateway, read once per page
-  // load. Until it answers, and on any failure, it counts as absent, so the
-  // confirmation shows. The write skips only a known teammate and a remote
-  // session: an unanswered owner check leaves it to the gateway's owner gate. The
-  // explicit client is the dashboard's one cache, so the picker also renders
-  // outside the provider.
-  const { owner, notOwner, failed: ownerCheckFailed } = useViewerIsNotOwner(dashboardQueryClient)
-  const ownerRecord = owner && !remote
+  // The YOLO confirmation's acknowledgement (`yoloConfirmation.tsx`, shared with
+  // Settings > Security's YOLO card). A failed gateway write re-opens the menu to
+  // report it, as a policy refusal does.
   const yoloAckFailureId = useId()
-  const [yoloAckSaveFailed, setYoloAckSaveFailed] = useState(false)
-  const yoloAckRecord = useQuery({
-    queryKey: YOLO_ACK_QUERY_KEY,
-    queryFn: () => api.yoloAck(),
-    enabled: ownerRecord,
-    staleTime: Infinity,
-    retry: false,
-    retryOnMount: false,
-    refetchOnMount: false,
-    refetchOnWindowFocus: false,
-  }, dashboardQueryClient)
-  // Read from the cache at pick time, so a click right after the answer sees it.
-  const yoloAcknowledged = () => !!localStorage.getItem('mc-yolo-ack')
-    || (ownerRecord && dashboardQueryClient.getQueryData<{ acknowledged?: unknown }>(YOLO_ACK_QUERY_KEY)?.acknowledged === true)
-  const rememberYoloAck = () => {
-    safeSetItem('mc-yolo-ack', '1')
-    if (notOwner || remote) return
-    // A background write: the browser copy above still skips the confirmation
-    // here, so the switch neither waits on it nor undoes itself; a failure
-    // re-opens the menu to report it, as a policy refusal does.
-    api.setYoloAck(true)
-      .then(answer => { setYoloAckSaveFailed(false); dashboardQueryClient.setQueryData(YOLO_ACK_QUERY_KEY, answer) })
-      .catch(() => { setYoloAckSaveFailed(true); onOpenChange(true) })
-  }
+  const {
+    acknowledged: yoloAcknowledged,
+    remember: rememberYoloAck,
+    setSaveFailed: setYoloAckSaveFailed,
+    failure: yoloAckFailureText,
+  } = useYoloAcknowledgement({ remote: !!remote, onSaveFailed: () => onOpenChange(true) })
   const [open, setOpen] = useState(false)
   const [yoloConfirm, setYoloConfirm] = useState(0)
   const [yoloDontAsk, setYoloDontAsk] = useState(false)
@@ -471,13 +431,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
     closingFromPickRef.current = true
     onOpenChange(false)
   }
-  // A failed read only matters while the confirmation it would have skipped is
-  // showing; a failed owner check is a failed read of the record there. The
-  // notice names what failed in our own words, never the raw error.
-  const yoloAckReadFailed = yoloConfirm > 0 && ((ownerRecord && yoloAckRecord.isError) || ownerCheckFailed)
-  const yoloAckFailure = yoloAckSaveFailed
-    ? i18nT('components.approvalModePicker.yolo_ack_save_failed')
-    : yoloAckReadFailed ? i18nT('components.approvalModePicker.yolo_ack_read_failed') : ''
+  const yoloAckFailure = yoloAckFailureText(yoloConfirm > 0)
 
   return (
     // B2 callout: a Radix Popover anchored to the picker, portalled and
@@ -608,16 +562,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               onClick={e => e.stopPropagation()}
               onKeyDown={e => e.stopPropagation()}
             >
-              <p className="font-medium text-text">{i18nT('components.approvalModePicker.yolo_mode_is_an_app_wide_setting')}</p>
-              <p className="text-muted mt-0.5">{i18nT('components.approvalModePicker.all_tools_will_get_auto_approved_across_all_sess')}</p>
-              <p className="text-muted mt-1 flex items-center gap-1">
-                <Clock size={11} className="shrink-0" />
-                {yoloDuration === 'until_shutdown'
-                  ? i18nT('components.approvalModePicker.yolo_expiration_until_shutdown')
-                  : i18nT('components.approvalModePicker.yolo_expiration_timed', {
-                      duration: durationLabel(yoloDuration),
-                    })}
-              </p>
+              <YoloConfirmationText duration={yoloDuration} />
               <div className="flex items-center gap-2 mt-1.5">
                 <button
                   autoFocus

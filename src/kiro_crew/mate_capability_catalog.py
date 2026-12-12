@@ -209,6 +209,10 @@ _WITHHELD_HOW = {
     "feature_off": _FEATURE_OFF_HOW,
     "no_transport": "it has no command or url",
     "tool_limit": "one of its tools is switched off, and this harness cannot switch off one tool",
+    "settings_ungoverned": (
+        "the worker's folder has a .claude/settings.local.json Kiro Crew does not govern; "
+        "a new session in another folder gets it"
+    ),
 }
 #: The ``states`` of a report that the host or the owner decided, and how each is named.
 _STATE_HOW = (

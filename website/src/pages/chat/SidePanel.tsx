@@ -137,6 +137,13 @@ function SlotActivityViewer(props: Omit<ComponentProps<typeof ActivityViewer>, '
   return <ActivityViewer {...props} subagents={subagents} toolLog={toolLog} />
 }
 
+/** One closed-panel side-terminal press: a new object per press, so a panel
+ *  tells this press from an earlier one in the same chat. */
+export interface SideTerminalAsk {
+  /** The chat it was pressed in. */
+  readonly slot: string
+}
+
 export interface SidePanelLeadingTab {
   /** Stable id — the value `usePanelTabs` stores as `activeId` while this tab is
    *  focused. Must not collide with a `TabKind` (`'summary'` is the chat's
@@ -331,6 +338,11 @@ interface SidePanelProps {
    *  document-level keys need it: the SELECTED tab is still selected while the
    *  panel is hidden, so tab selection alone does not mean the user can see it. */
   panelHidden?: boolean
+  /** The chat page's side-terminal press on a closed panel with no terminal.
+   *  Answered or dropped once, at the panel's first ready moment, through
+   *  `onSideTerminalAskDone`. */
+  sideTerminalAsk?: SideTerminalAsk | null
+  onSideTerminalAskDone?: () => void
   /** Preview "focus" mode: when true the panel takes its maximum width (chat
    *  shrinks to its minimum), driven by the Web Preview tab's expand toggle. */
   expanded?: boolean
@@ -367,7 +379,7 @@ export default function SidePanel({
   slotTitle, chatMode,
   expanded, fillWidth, canDockBottom = true,
   leadingTabs, segments, extraReserveW = 0, defaultWidth = 460, hiddenViews: hostHiddenViews, onActiveTabChange, pinSummary = false,
-  viewTitles, onOpenHistorySearch, browserFollowKeys, browserFollowTitles,
+  viewTitles, onOpenHistorySearch, browserFollowKeys, browserFollowTitles, sideTerminalAsk, onSideTerminalAskDone,
 }: SidePanelProps) {
   const { tabs, activeId: storedActiveId, openView, openPanelTab, openTerminal, openFolder, setActive, closeTab, patchTab, setOrder } = tabsCtl
   // Whether this build offers conductor mode, subscribed so the edition lock redraws
@@ -647,6 +659,21 @@ export default function SidePanel({
     window.addEventListener(TOGGLE_SIDE_TERMINAL_EVENT, onChord)
     return () => window.removeEventListener(TOGGLE_SIDE_TERMINAL_EVENT, onChord)
   }, [panelHidden, remoteEnvironment, terminalEnabled, isWithheld, terminalsPending, showSideTerminal, isHereTerminal, visibleTabs, activeId, closePanel])
+  // A press asked for another chat, or a placement read that failed, is dropped.
+  // Otherwise the ask waits only for placement and restored terminals, and is
+  // then answered or dropped: it never waits for the terminal to be offered.
+  // The ref holds the ask already settled, so an effect that runs twice for one
+  // mount (StrictMode's double invoke) starts one shell. State cannot carry
+  // this: both runs happen in the same commit, before the drop re-renders.
+  const settledAskRef = useRef<SideTerminalAsk | null>(null)
+  useEffect(() => {
+    if (!sideTerminalAsk || panelHidden || settledAskRef.current === sideTerminalAsk) return
+    const here = sideTerminalAsk.slot === slot && !environmentError
+    if (here && (remoteEnvironment === undefined || terminalsPending)) return
+    settledAskRef.current = sideTerminalAsk
+    onSideTerminalAskDone?.()
+    if (here && terminalEnabled && !isWithheld('terminal')) showSideTerminal()
+  }, [sideTerminalAsk, panelHidden, slot, environmentError, remoteEnvironment, terminalsPending, terminalEnabled, isWithheld, showSideTerminal, onSideTerminalAskDone])
   const requestPanelTab = useCallback((d: PanelTabDescriptor) => {
     const ask = leavingHook()
     if (!ask) { openPanelTab(d); return }

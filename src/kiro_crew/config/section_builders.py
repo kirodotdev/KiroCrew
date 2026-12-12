@@ -133,6 +133,7 @@ from kiro_crew.config.sections import (
     shared_user_ids,
 )
 from kiro_crew.config.service_sections import (
+    CronConfig,
     CronHistoryConfig,
     HeartbeatConfig,
     MessagingConfig,
@@ -212,6 +213,11 @@ def _build_messaging_config(messaging_data: dict) -> MessagingConfig:
         daily_reset_hour=section.read("daily_reset_hour", _daily_reset_hour, unclamped=_coerce_int),
         queue_mode=str(section.get("queue_mode")),
     )
+
+
+def _build_cron_config(cron_data: dict) -> CronConfig:
+    section = SectionReader(CronConfig, cron_data)
+    return CronConfig(sign_in_notice=section.read("sign_in_notice", _safe_bool))
 
 
 def _build_cron_history_config(cron_history_data: dict) -> CronHistoryConfig:
@@ -1072,6 +1078,9 @@ def _build_discord_config(discord_data: dict) -> DiscordConfig:
         # keep them as strings (JSON round-trip safe, matches the
         # transport's string comparison).
         allowed_user_ids=_coerce_str_ids(section.get("allowed_user_ids")),
+        # One snowflake through the list coercer, so a non-digit value is
+        # dropped to "" (no explicit owner) rather than kept.
+        owner_id=(_coerce_str_ids([section.get("owner_id")]) or [""])[0],
         allowed_thread_ids=_coerce_str_ids(section.get("allowed_thread_ids")),
         allowed_channel_ids=_coerce_str_ids(section.get("allowed_channel_ids")),
         auto_thread=bool(section.get("auto_thread")),

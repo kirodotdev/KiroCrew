@@ -867,6 +867,8 @@ class TestClassifyOverride:
         from kiro_crew.acp.prompt_blocks import IMAGE_MEDIA_TYPES
 
         assert attachments._INLINEABLE_IMAGE_SUFFIXES == frozenset(IMAGE_MEDIA_TYPES)
+        assert attachments._IMAGE_MIME_BY_SUFFIX == IMAGE_MEDIA_TYPES
+        assert set(IMAGE_MEDIA_TYPES.values()) <= attachments.IMAGE_MIMETYPES
 
     def test_override_wins_over_the_video_prefix(self):
         assert classify("video/webm", audio_mimetypes=("video/webm",)) == AUDIO

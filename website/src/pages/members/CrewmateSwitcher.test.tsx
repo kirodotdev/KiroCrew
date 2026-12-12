@@ -371,6 +371,24 @@ describe('CrewmateSwitcher live signals', () => {
     expect(marks).toEqual(['crewmate-switcher-row-needs-you-dot', 'crewmate-switcher-row-unread-dot'])
   })
 
+  it('a read row keeps the unread dot’s box, so the preview width does not change when the dot comes and goes', async () => {
+    // jsdom has no layout, so this pins the structure: a read row holds an
+    // empty, hidden box with the dot's size classes in the dot's place.
+    setup({ signals: signalsBy({ fixer: { unread: true } }) })
+    const list = await open()
+    const [, , radar, fixer] = options(list)
+    const space = within(radar).getByTestId('crewmate-switcher-row-unread-space')
+    expect(space).toHaveAttribute('aria-hidden', 'true')
+    expect(space).toBeEmptyDOMElement()
+    const dot = within(fixer).getByTestId('crewmate-switcher-row-unread-dot')
+    for (const cls of ['w-2', 'h-2', 'shrink-0']) {
+      expect(space).toHaveClass(cls)
+      expect(dot).toHaveClass(cls)
+    }
+    expect(within(fixer).queryByTestId('crewmate-switcher-row-unread-space')).toBeNull()
+    expect(radar).not.toHaveAccessibleName(/Unread/)
+  })
+
   it('a mate with a goal carries the named goal mark on its name line; on watch is spoken, not written', async () => {
     setup({ signals: signalsBy({ oncall: { goal: true, patrolling: true }, fixer: { goal: true } }) })
     const list = await open()

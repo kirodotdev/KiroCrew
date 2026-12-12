@@ -129,7 +129,28 @@ and each error surface must receive the same safe text.
 - `llm_helpers.stream_and_collect` accepts a caller-supplied fallback chain.
   The Slack gateway passes `configured_fallback_chain()` for its cron and
   heartbeat work, then `annotate_model_fallback` prefixes a delivered result
-  while the provider marker remains active.
+  while the provider marker remains active. That walk runs only before any text
+  or tool call, because its retry replays the original prompt.
+- A cron agent turn's post-token resume (`_cron_stream_with_posttoken_resume`,
+  `slack/gateway_runtime/cron_dispatch.py`) covers the turn after that point.
+  It gives the model one CONTINUE re-prompt on the live session after a
+  transient error that lands once text has streamed. When that continue fails
+  on a capacity or throttle error, the function moves the live session through
+  `llm_helpers.advance_fallback_after_activity` (the sub-agent's helper, with
+  `surface="cron"`) and the candidate gets its own continue, never the task
+  again; each candidate the chain reaches gets exactly one. The chain is the
+  caller's `fallback_models`, the one `stream_and_collect` walks before any text,
+  and the walk starts past the candidate the provider's sticky marker names
+  (`_posttoken_fallback_state`), so a candidate the pre-token walk or an earlier
+  turn already left is not revisited. The continuation calls pass
+  `probe_restore=False`, so `stream_and_collect`'s start-of-call restore probe
+  does not hand the continuation back to the primary the session just left. A
+  spent chain attaches the exhaustion story and raises the last continue's
+  error, tagged `TOOL_ACTIVITY_ATTR` so no caller replays the task; a plain 5xx,
+  a dropped connection, Kiro's per-user rate limit and an empty chain raise after
+  the one continue, as before. The call sites in `cron_turn.py` already prefix
+  the result through `annotate_model_fallback` and bill the usage row to the
+  model the marker names; `carried_credits` sums every interrupted prompt.
 - `dashboard/chat_runner.py` swaps through `_fallback_swap_for_turn`
   (`dashboard/chat_turn/model_fallback.py`, which owns the dashboard's four swap and restore
   helpers named below) after its pre-activity transient branch; `_on_acp_transient_exhausted`
@@ -198,6 +219,26 @@ reads, when the provider's model string shows the session moved
 (`swap_landed_before_cancel`), and let the cancel go on. A cancel before the switch
 lands writes nothing. `test/test_model_fallback_swap_cancel.py` cancels at each await
 of the swap.
+
+A cancel ends the walk's cycle with no card and no requeue, so none of the exits that
+reset the cycle's state runs: the walk's position (`_fallback_candidate_idx`,
+`_fallback_walked`), the same-model budget the swap rewound (`_transient_5xx_retries`),
+the turn's re-send count (`_turn_retries`) and the L1 count the health panel shows
+(`_infra_retries`, which every no-requeue exit resets with the budget; the L1 ladder
+keeps its own attempts). Every top-level turn resets them as it
+hands back its slot (`turn_entry._turn_release_handles`), unless one of two things
+holds. A retry is still queued: an entry `_queue_recovery` queued with a kind (its meta
+carries `recoveryTurnId`), on the queue or among the reports a Stop holds, which the
+drain sends once the slot can run. That is the turn's own retry, or the walk's replay
+that a steer or a sub-agent completion runs ahead of and that is cut short; a retry
+another cycle queued keeps the state too. A kindless entry is a person's message put
+back and continues nothing. Or the turn did not land and queued nothing (a tool call
+written as text, a promise-only notice): the landed reset keeps those counters too. A
+turn that lands resets them whatever waits on the queue. So after a cancelled walk with
+nothing queued, the next turn gets the whole same-model ladder, its walk starts at the
+chain's first candidate, its card names only the candidates it tried, and the restore
+probe's index condition holds. `test/test_fallback_walk_after_cancel.py`
+cancels inside the swap, in the backoff after it and in the same-model backoff.
 
 `TestRunChatModelFallback` in `test/test_dashboard_chat.py` and
 `TestSlotProbeWrapsSharedRestoreBody` in `test/test_dashboard_chat_model_pick.py`,
@@ -648,11 +689,14 @@ as `agent.fallback_model`.
 
 ## Non-goals
 
-- Swapping models after activity has begun in `stream_and_collect` (it replays the
-  prompt; a swap there needs a continue-in-session design first), on a plain 5xx or
-  connection error, or in a nested dashboard prompt. (The refusal fallback
+- Swapping models after activity has begun inside `stream_and_collect` itself (it
+  replays the prompt; the surfaces that continue in session, the dashboard, the
+  sub-agent ladder and cron's post-token resume, each own that swap), on a plain
+  5xx or connection error, or in a nested dashboard prompt. (The refusal fallback
   above is a distinct trigger: it replays the whole message when no tool ran
   and continues from the completed work when one did.)
+- A heartbeat or other `stream_and_collect` caller without a continue-in-session
+  step of its own.
 - Per-crew, per-cron, or per-role fallback chains.
 - A dedicated per-turn model field on the ACP wire.
 - kiro-cli changes. The engine-side fallback above is read, never driven.
@@ -670,6 +714,10 @@ rejected-model replay guards through `stream_and_collect`.
 selection, retry state, story handling, and unattended restore. `test/test_dashboard_chat.py`
 covers dashboard fallback and slot restore. `test/test_subagent_turn_resilience_retry.py`
 and `test/test_cron_gateway_integration_llm.py` cover sub-agent and gateway wiring.
+`test/test_cron_posttoken_fallback.py` drives cron's post-token resume through the
+real `stream_and_collect` with a scripted session: the swap and the candidate's own
+continue, the walk over several candidates, the spent chain's story, and the errors
+that never walk.
 `test/test_config_loader_agent_section.py`, `test/test_role_models.py`, and
 `test/test_dashboard_handlers_core_coverage_agent_settings.py` cover configuration
 loading and PATCH validation.

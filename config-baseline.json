@@ -478,7 +478,7 @@
       "sensitive": false,
       "tags": [],
       "label": "KAS: run Kiro Crew's own engine bundle",
-      "help": "When true, the 'kas' backend spawns the @kiro/agent build that 'kirocrew kas install' laid down under the data home (engines/kas/) with its own Node runtime, instead of reaching the engine through kiro-cli's ACP relay. kiro-cli is not needed on this route, and the engine takes its credential from Kiro Crew's own sign-in (the dashboard's Sign in), never from kiro-cli's store, unless agent.kas_api_key_sign_in hands it KIRO_API_KEY. With nothing installed the gateway installs the pinned engine at the first spawn. With false, KAS still takes this route when kiro-cli's relay cannot run on the host (no kiro-cli, or one that is not signed in). When unset, a packaged build (desktop app, wheel or image, not a source checkout) prefers the built-in engine: KAS runs on it once Kiro Crew's own sign-in is usable, and a host signed in only to kiro-cli keeps kiro-cli until then (acp.kas_build_default). If that first move to the engine fails, the chat runs on kiro-cli. A saved value always wins, and save() leaves the key off disk until it is set. This dataclass default stays false so the committed config-schema snapshot is the same for every build.",
+      "help": "When true, the 'kas' backend spawns the @kiro/agent build that 'kirocrew kas install' laid down under the data home (engines/kas/) with its own Node runtime, instead of reaching the engine through kiro-cli's ACP relay. kiro-cli is not needed on this route, and the engine takes its credential from Kiro Crew's own sign-in (the dashboard's Sign in), never from kiro-cli's store, unless agent.kas_api_key_sign_in hands it KIRO_API_KEY. With nothing installed the gateway installs the pinned engine at the first spawn. With false, KAS still takes this route when kiro-cli's relay cannot run on the host (no kiro-cli, or one that is not signed in). When unset, every build (desktop app, wheel, image or source checkout) prefers the built-in engine: KAS runs on it once Kiro Crew's own sign-in is usable, and a host signed in only to kiro-cli keeps kiro-cli until then (acp.kas_build_default). If that first move to the engine fails, the chat runs on kiro-cli. A saved value always wins, and save() leaves the key off disk until it is set. This dataclass default stays false so the committed config-schema snapshot is the same for every build.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
@@ -3122,6 +3122,36 @@
         "queue"
       ],
       "defaultValue": "steer"
+    },
+    {
+      "path": "cron",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Cron",
+      "help": "Scheduled job notices.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "sign_in_notice": true
+      }
+    },
+    {
+      "path": "cron.sign_in_notice",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Sign-in notice for held runs",
+      "help": "Tell the job's owner when a scheduled run is not started because this host's own sign-in has expired: the dashboard bell, the job's conversation or channel, or a direct message, once per wait. Off tells nobody, for every job on this gateway, silent jobs, Bot check-ins and jobs other people scheduled included; the Schedules page still shows the held run as an error with the sign-in remedy. Only an edition whose tools sign in with the host's credential holds a run.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "cron_history",
@@ -10482,6 +10512,7 @@
         "enabled": false,
         "bot_token": "",
         "allowed_user_ids": [],
+        "owner_id": "",
         "allowed_thread_ids": [],
         "allowed_channel_ids": [],
         "auto_thread": true,
@@ -10553,6 +10584,22 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
+    },
+    {
+      "path": "discord.owner_id",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [
+        "discord"
+      ],
+      "label": "Owner ID",
+      "help": "Discord user ID (snowflake) of the Crew's owner, the one allowed user who may run owner-only commands such as !sessions and !bot, answer tool approvals and use the YOLO grant. It must also be in allowed_user_ids: this setting admits nobody. Empty = the only allowed user when exactly one is listed, otherwise nobody.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
     },
     {
       "path": "discord.allowed_thread_ids",
@@ -11419,6 +11466,7 @@
         "title_instructions": "",
         "upload_max_mb": 100,
         "attachment_sheet_digest": false,
+        "import_agent_files": false,
         "mcp_probe_timeout_secs": 15,
         "loop_stall_exit_after_secs": null,
         "chat_entry_cache_max_entries": 4096,
@@ -12038,6 +12086,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.conductor_worker_guidance",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: conductor_worker_guidance",
+      "help": "Turn on the 'conductor_worker_guidance' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.connected_computers",
       "kind": "core",
       "type": "boolean",
@@ -12470,6 +12532,20 @@
       "tags": [],
       "label": "Digest Attached CSV, TSV And Excel Files",
       "help": "When on, a CSV, TSV or Excel file attached in chat is followed in the prompt by a short digest: column names, an inferred type for each column, a row count and the first three rows, for each sheet of a workbook (at most 5). Only the first 256 KiB of a CSV or TSV is read, and a workbook over 8 MiB is skipped; each prompt shows at most 3 files, 20 columns each, with cells cut to 40 characters. Off by default: the agent then gets the path alone. Takes effect on the next message; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.import_agent_files",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Import Agent Definition Files As Bots",
+      "help": "When on, the Bot import card also takes one agent definition file (Markdown with a front matter block, then the prompt): its name, description and model hint fill the card and its body, at most 4,000 characters, becomes the Bot's rules. A tool list, hooks and MCP servers are never carried. Off by default: the file picker does not offer such a file and one that is sent anyway is refused as before. Takes effect on the next import; no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

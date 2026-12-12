@@ -30,6 +30,7 @@ from kiro_crew.autonudge_service.model import (
 )
 from kiro_crew.autonudge_service.subject import (
     _JUDGE_PR_SEEN_REMARKS,
+    _PR_FACTS_STILL_COMPUTING,
     _pr_facts_as_last_settled,
     _pr_facts_digest,
     _pr_observation_of,
@@ -297,6 +298,20 @@ def _reading_blockers(facts: Any) -> tuple[list[str], bool]:
     return failed, conflicting
 
 
+def _conflict_still_computing(facts: Any) -> bool:
+    """Whether every conflict fact of *facts* still reads GitHub's recompute placeholder.
+
+    After the base moves, GitHub answers ``UNKNOWN`` mergeability and merge state for a
+    while; such a reading is no evidence either way about a conflict.
+    """
+    if not isinstance(facts, Mapping):
+        return False
+    return all(
+        str(facts.get(name) or "").upper() == placeholder
+        for name, placeholder in _PR_FACTS_STILL_COMPUTING.items()
+    )
+
+
 def _newly_blocked(monitor: MonitorState) -> list[str]:
     """Blockers in the published reading that the last DELIVERED turn did not carry.
 
@@ -341,7 +356,12 @@ def _delivery_basis(loop: NudgeLoop) -> _DeliveryBasis | None:
     monitor = loop.monitor
     if monitor is None:
         return None
-    failed, conflicting = _reading_blockers(monitor.last_observation)
+    facts = monitor.last_observation
+    failed, conflicting = _reading_blockers(facts)
+    if _conflict_still_computing(facts):
+        # GitHub has not settled mergeability yet, so the reading says nothing about a
+        # conflict: keep the flag already delivered, as the digest keeps the settled value.
+        conflicting = monitor.delivered_conflicting
     return (
         monitor,
         loop.message,

@@ -422,6 +422,7 @@
             "completion_evidence_unavailable",
             "consecutive_failures",
             "cycle_cap",
+            "interrupted_cycle",
             "invalid_monitor_record",
             "manual",
             "model_refused",
@@ -441,6 +442,7 @@
             "token_budget",
             "unspecified",
             "unsupported_monitor_version",
+            "unverified_row",
             "user_stop",
             "verdict_stall"
           ]

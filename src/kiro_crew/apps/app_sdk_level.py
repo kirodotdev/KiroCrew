@@ -543,10 +543,61 @@ automatic; and ``manual_restart_command`` is the generic ``kirocrew restart``, w
 no file. The verdict is the cutover's own restart check, reused for 30 seconds. It grants
 nothing: the read's exact-entry gate, action, tier and audit row are unchanged.
 
+Level 79 adds ``permissions.pods`` (shown at install, held on an update that adds it) and
+``ctx.pods``, gateway-only: ``api(name, method, path, body=None, *, expected_checkout)``
+sends one read (``GET`` or ``HEAD``) to a running pod's API, minting, spending and
+dropping the pod's credential in the gateway so the answer carries none of it, and
+``mint_token(name, *, expected_checkout, request)`` hands a pod's sign-in token to the
+machine owner's own dashboard request alone. Each acts only on a pod pinned to
+``expected_checkout``, compared under the pod's lock in the hold the call runs in, is
+checked against the grant on every call and writes one audit row. It adds no backend SDK
+name.
+
 Level 80 adds the page's ``useGuideTarget``: a page marks a control its manifest
 declares in ``contributes.guideTargets``, and an ``app.show`` guide opens the app's
 page and points at it. It adds no backend SDK name
 and no permission.
+
+Level 81 adds one backend SDK name, not gated: ``nested_repo_driver_reason(repo, *,
+mode, git)``, the gateway's own probe for a driver the config of a nested repository
+under ``repo`` names (a gitlink with its own ``.git``, whose config a child git that
+``add``, ``status`` or ``diff`` starts there reads). Every probe git runs inside the
+sandbox at ``mode`` through the chokepoint the hook names use, and ``git`` is checked as
+level 70 checks it. It answers ``""`` only when every probe finished and found no driver,
+and a refusal otherwise; it raises ``SandboxUnavailableError`` with no git started where
+the chokepoint would. It adds no reach: it runs only read-only git subcommands an app
+could already run through ``run_sandboxed``, and its answer only refuses.
+
+Level 82 adds ``reap_group=True`` on the backend SDK's ``run_sandboxed_async``: on POSIX,
+once the child exits normally, the process group it leads is killed before the call
+returns, the same kill a timeout or a cancel already sends, so nothing the child left
+running in that group outlives the call. The read ends at the child's exit and then
+drains the pipes, so a member left holding one does not turn the answer into a timeout.
+It grants nothing: the signal reaches only the group the call's own child leads, and a
+descendant that ``setsid()``-ed stays outside it. A value that is not a bool, and
+``True`` on Windows, are refused before anything is prepared.
+
+Level 83 adds no SDK name. On every stdio MCP server an app's manifest declares, the
+gateway sets ``KIROCREW_APP_NAME`` to the app's installed name and
+``KIROCREW_APP_DATA_DIR`` to the app's own data folder, the one ``ctx.data_dir`` names in
+its backend, replacing a value the manifest gives either. A ``command: "kirocrew"``
+server, a ``url`` server and a python server that runs a ``kiro_crew`` module get
+neither. In a server whose data home is the gateway's, the backend SDK names that read
+``KIROCREW_APP_NAME`` act for that app, as they do in a backend. Where the data home
+differs, so ``KIROCREW_APP_DATA_DIR`` is not the app's folder in it, they refuse as they
+do without the name. It adds no reach: the server runs where it ran, and the folder is
+its own app's.
+
+Level 84 adds the ``chat.turn.completed`` WebSocket frame: ``{slot, turn, result}``, once
+for each turn that started, after the turn's reply is in the chat, to an app that sees
+that chat's ``chat_done``.
+Level 85 makes the dashboard's ``deriveFollowUpOptions(...).followUpNotes`` offer exactly
+the note chip ``note_offer_is_current`` takes, so an app that draws its own chip bar from it
+is not refused with ``option_action_stale``; the backend gains nothing at that level.
+
+Level 86 adds the page's ``useClaimChatLinks``: the routed page on screen takes a hover
+card's ``/chat?sid=<key>`` link as a session key and shows that chat itself; the backend
+gains nothing at that level.
 """
 
-APP_SDK_LEVEL = 80
+APP_SDK_LEVEL = 86

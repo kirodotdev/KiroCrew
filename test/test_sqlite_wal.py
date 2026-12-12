@@ -115,7 +115,7 @@ class TestEnableWal:
         finally:
             conn.close()
         assert mode == "wal"
-        assert statements == ["PRAGMA journal_mode"]
+        assert statements == ["PRAGMA journal_mode", "PRAGMA database_list"]
         assert fake.sleeps == []
 
     def test_an_error_that_is_not_a_lock_is_raised_at_once(self) -> None:
@@ -132,8 +132,120 @@ class TestEnableWal:
         fake = _FakeTime()
         with pytest.raises(sqlite3.OperationalError, match="disk I/O"):
             sqlite_wal.enable_wal(conn, timeout_secs=5.0, clock=fake.clock, sleep=fake.sleep)
-        assert conn.calls == 2
+        # The mode read, the file lookup (which fails and keeps the default), the switch.
+        assert conn.calls == 3
         assert fake.sleeps == []
+
+
+#: The real check, kept before the fixture below replaces it for every test.
+_REAL_NETWORK_VERDICT = sqlite_wal._network_verdict
+
+
+@pytest.fixture(autouse=True)
+def _local_disk(_floor_monkeypatch):
+    """Every file here is on a local disk unless a test says otherwise."""
+    _floor_monkeypatch.setattr(sqlite_wal, "_network_verdict", lambda path: False)
+
+
+@pytest.fixture
+def mount_type(monkeypatch: pytest.MonkeyPatch):
+    """Answer the network filesystem check with the verdict a test sets (remote first)."""
+    answer: dict[str, bool | None] = {"verdict": True}
+    monkeypatch.setattr(sqlite_wal, "_network_verdict", lambda path: answer["verdict"])
+    return answer
+
+
+def _enable(conn, fake: _FakeTime | None = None, timeout_secs: float = 1.0) -> str:
+    """``enable_wal`` with a one-second window, on *fake*'s clock when one is given."""
+    if fake is None:
+        return sqlite_wal.enable_wal(conn, timeout_secs=timeout_secs)
+    return sqlite_wal.enable_wal(
+        conn, timeout_secs=timeout_secs, clock=fake.clock, sleep=fake.sleep
+    )
+
+
+class TestNetworkFilesystem:
+    @pytest.mark.parametrize("verdict", [True, False, None])
+    def test_the_check_is_the_task_stores_detector(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verdict
+    ) -> None:
+        from kiro_crew.taskq import store as store_mod
+
+        monkeypatch.setattr(store_mod, "detect_network_filesystem", lambda path: verdict)
+        assert _REAL_NETWORK_VERDICT(tmp_path) is verdict
+
+    def test_a_new_file_keeps_its_rollback_journal(self, tmp_path: Path, mount_type) -> None:
+        db = tmp_path / "new.db"
+        conn = sqlite3.connect(db, isolation_level=None)
+        try:
+            mode = _enable(conn)
+            conn.execute("CREATE TABLE t (x)")
+        finally:
+            conn.close()
+        assert mode == "delete"
+        assert _journal_mode(db) == "delete"
+        assert not Path(f"{db}-shm").exists()
+
+    def test_a_file_in_wal_is_moved_back_to_the_rollback_journal(
+        self, tmp_path: Path, mount_type, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        db, setup = _wal_db(tmp_path)
+        setup.close()
+        conn = sqlite3.connect(db, isolation_level=None)
+        try:
+            with caplog.at_level("WARNING", logger=sqlite_wal.__name__):
+                mode = _enable(conn)
+            rows = conn.execute("SELECT x FROM t").fetchall()
+        finally:
+            conn.close()
+        assert mode == "delete"
+        assert rows == [(1,)]
+        assert _journal_mode(db) == "delete"
+        assert "network filesystem" in caplog.text
+
+    def test_a_wal_file_another_connection_holds_is_not_served_through_wal(
+        self, tmp_path: Path, mount_type
+    ) -> None:
+        db, setup = _wal_db(tmp_path)
+        setup.close()
+        holder = sqlite3.connect(db, isolation_level=None, timeout=0)
+        holder.execute("SELECT count(*) FROM t").fetchone()
+        conn = sqlite3.connect(db, isolation_level=None, timeout=0)
+        fake = _FakeTime()
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                _enable(conn, fake)
+        finally:
+            conn.close()
+            holder.close()
+        assert sum(fake.sleeps) == pytest.approx(1.0)
+
+    def test_a_held_wal_file_moves_once_its_holder_closes(self, tmp_path: Path, mount_type) -> None:
+        db, setup = _wal_db(tmp_path)
+        setup.close()
+        holder = sqlite3.connect(db, isolation_level=None, timeout=0)
+        holder.execute("SELECT count(*) FROM t").fetchone()
+        fake = _FakeTime(on_sleep=lambda n: holder.close() if n == 1 else None)
+        conn = sqlite3.connect(db, isolation_level=None, timeout=0)
+        try:
+            mode = _enable(conn, fake)
+        finally:
+            conn.close()
+            holder.close()
+        assert mode == "delete"
+        assert _journal_mode(db) == "delete"
+
+    def test_a_mount_the_detector_cannot_classify_keeps_wal(
+        self, tmp_path: Path, mount_type
+    ) -> None:
+        mount_type["verdict"] = None
+        db = tmp_path / "unknown.db"
+        conn = sqlite3.connect(db, isolation_level=None)
+        try:
+            mode = _enable(conn)
+        finally:
+            conn.close()
+        assert mode == "wal"
 
 
 class TestMemoryStoreOpen:
@@ -184,6 +296,19 @@ class TestMemoryStoreOpen:
             holder.close()
         assert fake.sleeps, "the open did not wait for the lock"
         assert str(mode).lower() == "wal"
+
+    def test_a_store_on_a_network_filesystem_opens_without_wal(
+        self, tmp_path: Path, mount_type
+    ) -> None:
+        db = tmp_path / "memory.db"
+        store = VectorMemoryStore(db_path=db)
+        try:
+            store.init()
+            mode = store.db.execute("PRAGMA journal_mode").fetchone()[0]
+        finally:
+            store.close()
+        assert str(mode).lower() == "delete"
+        assert not Path(f"{db}-shm").exists()
 
 
 def _wal_db(tmp_path: Path) -> tuple[Path, stdlib_sqlite3.Connection]:

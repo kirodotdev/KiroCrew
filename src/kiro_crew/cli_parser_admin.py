@@ -330,6 +330,12 @@ Examples:
         help="Run every arm as you, with your own kiro-cli and Claude Code sign-ins (risky)",
     )
     run.add_argument(
+        "--keep-run-logs",
+        dest="keep_run_logs",
+        action="store_true",
+        help="Also keep each run's kiro-cli logs and sessions, usage rows and gateway log, redacted",
+    )
+    run.add_argument(
         "--check",
         action="store_true",
         help="No model: check each case fails on its base and passes on its reference",

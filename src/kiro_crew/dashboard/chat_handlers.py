@@ -309,6 +309,7 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     apply_approval_mode,
     bare_approval_decide_allowed,
     deny_session_approval_caller,
+    finish_approval_change,
 )
 from kiro_crew.dashboard.chat_api.slot_birth_project import (  # noqa: F401
     PreviousChatCarry,
@@ -492,6 +493,7 @@ from kiro_crew.dashboard.chat_api.turn_stop import (  # noqa: F401
 from kiro_crew.dashboard.chat_auto_tag import maybe_auto_tag  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import (  # noqa: F401
     CHAT_BANNER_META_KEY,
+    MIRROR_REPLY_ONLY_META_KEY,
     SOUND_AUTOMATION_META_KEY,
     STEER_REQUEUED,
     STEER_STEERED,
@@ -639,6 +641,7 @@ from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
     _SLOT_SCOPED_TRUST_MODES,
     _owner_denial_response,
     cron_creator_admission,
+    cron_creator_stamp,
     cron_mode_refusal,
     cron_slot_creator,
     message_required_error,
@@ -919,6 +922,8 @@ RESERVED_ROW_META_KEYS = frozenset(
         TURN_ACTOR_META_KEY,
         # Server-only sound provenance: a client must not mark its own send quiet.
         SOUND_AUTOMATION_META_KEY,
+        # Nor mark it as one that may go unanswered: its turn could then end quietly.
+        MIRROR_REPLY_ONLY_META_KEY,
         "slack_sender",
         SENDER_META_KEY,
         "slack_request",

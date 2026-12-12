@@ -1,4 +1,5 @@
 import { searchPattern } from './highlightText'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Transcript search highlights, painted through the CSS Custom Highlight API
@@ -50,6 +51,14 @@ let shared: HighlightApi | null = null
 const owned = new WeakMap<HTMLElement, Range[]>()
 let currentRange: Range | null = null
 let currentOwner: HTMLElement | null = null
+
+/** Test seam: no current match, and the page highlights registered again on next use, as at load. */
+export function __resetDomHighlightForTests(): void {
+  shared = null
+  currentRange = null
+  currentOwner = null
+}
+registerModuleStateReset(__resetDomHighlightForTests)
 
 /** The page-wide highlights, registered on first use; null where the API is absent. */
 function highlightApi(): HighlightApi | null {

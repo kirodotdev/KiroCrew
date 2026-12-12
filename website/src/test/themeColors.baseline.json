@@ -99,7 +99,7 @@
   "src/lib/themeCssImport.ts": 2,
   "src/lib/themeDesign.prompt.ts": 25,
   "src/lib/widgetComplexity.ts": 1,
-  "src/lib/widgetSrcdoc.ts": 41,
+  "src/lib/widgetSrcdoc.ts": 40,
   "src/pages/ArtifactDeployPage.tsx": 1,
   "src/pages/ProjectDetailPage.tsx": 4,
   "src/pages/SessionsPage.tsx": 2,

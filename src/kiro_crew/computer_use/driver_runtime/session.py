@@ -15,7 +15,9 @@ claims more than the session can deliver:
   not enabled), so only X11 clients are visible and drivable. A Wayland session
   without an X server refuses. Per compositor notes are reported as limitations.
 * **Windows**: an interactive desktop session is required; Session 0 (a service,
-  or a process started over SSH) cannot see or drive the desktop.
+  or a process started over SSH) cannot see or drive the desktop, and an id that
+  cannot be read is no desktop either. The fact and its sentences belong to
+  :mod:`kiro_crew.computer_use.windows_desktop`, which the native driver reads too.
 * **macOS**: an Aqua (logged-in console) session is required.
 """
 
@@ -28,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
+from kiro_crew.computer_use import windows_desktop
 
 KIND_X11 = "x11"
 KIND_WAYLAND = "wayland"
@@ -86,6 +89,13 @@ LIMIT_NO_UINPUT = (
 )
 LIMIT_XWAYLAND_INPUT = (
     "background key presses into XWayland windows are not verified on this compositor"
+)
+#: The upstream driver's Windows limit: it delivers input in the background, which
+#: some surfaces refuse. It says nothing about the native driver, so setup drops it
+#: there.
+LIMIT_WINDOWS_BACKGROUND_SURFACES = (
+    "background clicks on some surfaces (browsers, GTK, WPF text) are refused; "
+    "the model must address the control by element instead"
 )
 
 
@@ -228,44 +238,29 @@ def detect_linux(
     )
 
 
-def windows_session_id() -> "int | None":
-    """This process's Windows session id, or ``None`` when it cannot be read."""
-    if not platform_compat.IS_WINDOWS:
-        return None
-    try:
-        import ctypes
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
-        session = ctypes.c_ulong(0)
-        if not kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(session)):
-            return None
-        return int(session.value)
-    except Exception:
-        return None
-
-
 def detect_windows(session_id: "int | None" = None) -> SessionInfo:
-    sid = windows_session_id() if session_id is None else session_id
-    if sid == 0:
+    """The session for a Windows process: *session_id*, or this process's when omitted.
+
+    Session 0 is ``KIND_SESSION0`` and an id that cannot be read is ``KIND_NONE``,
+    both unsupported with the reason as their one limitation, so setup reports no
+    desktop session and the upstream backend refuses every call.
+    """
+    sid = windows_desktop.session_id() if session_id is None else session_id
+    reason = windows_desktop.refusal_reason(sid)
+    if reason is None:
         return SessionInfo(
-            kind=KIND_SESSION0,
-            detail="Windows Session 0 (a service or a remote shell)",
-            supported=False,
-            capabilities=NO_CAPS,
-            limitations=(
-                "Kiro Crew is running in Windows Session 0, which has no desktop; start it "
-                "from a signed-in desktop session (not as a service or over SSH)",
-            ),
+            kind=KIND_WINDOWS_INTERACTIVE,
+            detail=f"interactive Windows session {sid}",
+            supported=True,
+            capabilities=_caps(tree=True, shot=True, background=True, foreground=True, window=True),
+            limitations=(LIMIT_WINDOWS_BACKGROUND_SURFACES,),
         )
+    if sid == 0:
+        kind, detail = KIND_SESSION0, "Windows Session 0 (a service or a remote shell)"
+    else:
+        kind, detail = KIND_NONE, "Windows session id could not be read"
     return SessionInfo(
-        kind=KIND_WINDOWS_INTERACTIVE,
-        detail=f"interactive Windows session {sid if sid is not None else '?'}",
-        supported=True,
-        capabilities=_caps(tree=True, shot=True, background=True, foreground=True, window=True),
-        limitations=(
-            "background clicks on some surfaces (browsers, GTK, WPF text) are refused; "
-            "the model must address the control by element instead",
-        ),
+        kind=kind, detail=detail, supported=False, capabilities=NO_CAPS, limitations=(reason,)
     )
 
 
@@ -319,5 +314,4 @@ __all__ = [
     "detect_linux",
     "detect_macos",
     "detect_windows",
-    "windows_session_id",
 ]

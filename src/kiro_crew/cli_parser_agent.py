@@ -1046,6 +1046,7 @@ def register_memory_parser(sub: _Commands) -> None:
     mem_backup.add_argument(
         "--keep", type=positive_int, default=None, help="How many backups to keep per store"
     )
+    mem_backup.add_argument("--store", default=None, help="Back up only this store")
     mem_backups = mem_sub.add_parser("backups", help="List memory backups, newest first")
     mem_backups.add_argument("--store", default=None, help="Only this store")
     mem_restore = mem_sub.add_parser("restore", help="Restore a memory store from a backup")

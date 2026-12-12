@@ -302,6 +302,8 @@ Priority (highest wins): **per-spawn `max_turns`** → **config `agent.subagent_
 
 A value of `0` means "not set" and falls through to the next level. Implemented as `SubagentManager._effective_turn_limit()`, shared by the enforcement path in `_run_inner()` and the timeout/reap error strings (`_timeout_context()`).
 
+Before the limit, the run warns the model once (`limit_bail.warn_near_turn_limit`). With the request for its own tool call after which at most three remain (`TURN_LIMIT_WARN_CALLS`; the first call when the limit is 3 or less) still unanswered, it steers a host notice into the running turn. The notice names the limit and the calls left, and asks the model to write its final result now. The steer goes through `deny_notice.steer_notice_into_refused_turn`, so only a harness whose steer reaches the running turn gets it (`supports_refusal_steer`: kiro and KAS), bounded and best effort. The model reads it at its next inference inside the same prompt, so it adds no prompt and changes nothing about the limit's ending (step 8 of the run flow). A child escalation never carries the notice.
+
 The larger tool-call budget does not disable the three-hour default execution
 deadline, reaper, cancellation or provider stall handling. A missing config key
 automatically uses 1000 when the updated build loads. Every valid stored budget,
@@ -1667,9 +1669,25 @@ made; no gate reads it back. Two consumers:
   way the frames are: each entry lands on `subagent_event_slot(parent)`, and
   entries sharing a tab sum, so a cron tab (`cron-<job>`) reports the runs that
   publish under `cron:<job>:<run>` or `cron:<job>:<agent>`, not its linked
-  `cron:<job>` key alone. On `subagent_queued` as on spawn/done, the gateway
+  `cron:<job>` key alone. Running children give the row two fields.
+  `subagents_running` is `running_agents_for` the tab's own session key, the
+  exact-key probe the server's gates ask (Resume all's
+  `collect_interrupted_idle`, Continue's attached-sub-agents refusal), so the
+  Resume all button's count stays the press's `total`.
+  `subagents_running_routed` is that OR any running child whose
+  `subagent_event_slot(root_session_key or parent)` is the tab
+  (`slots_frame._running_by_slot`, one pass over `SubagentManager.running`), as
+  the Subagents panel draws them: a cron tab whose runs' children run, and a chat
+  whose nested child (parent `subagent:<id>`) still runs. Only what the row shows
+  reads it (`showsSubagentWork` in `website/src/pages/chat/sessionLane.ts`: the
+  session lane and the delegated pill); a prediction of what the server does
+  (the close prompt, broadcast delivery, Resume all) keeps the exact-key field,
+  and an interrupted row stays in Waiting, since Resume all still offers it.
+  `_subagent_row_fields` builds the three fields for both frames. Known limit:
+  Resume all still counts and resumes an interrupted cron tab whose runs'
+  children run, as before. On `subagent_queued` as on spawn/done, the gateway
   schedules its debounced sub-agent push, `DashboardState.push_subagent_patch`:
-  each lifecycle flush re-states `subagents_running`/`subagents_queued` for every
+  each lifecycle flush re-states `subagents_running`/`subagents_running_routed`/`subagents_queued` for every
   live slot not under construction in ONE `slot_patch` frame to patch-capable
   tabs. It recomputes the counts the SAME way `serialize_slots` does, without a
   diff cache. The flush runs only on lifecycle events, not idle ticks, so an idle
@@ -3338,6 +3356,8 @@ A record's terminal outcome is three-way, with a **single canonical source**: th
 | other `error:*` | `failed` (`retryable=True`) | no | `failed` | pipe-death re-queue (`_acp_pipe_death_retries`), skipped while a Stop is pressed or was pressed during the turn (so `error: cancel unacked` never re-runs the stopped turn) | attempt fails | same as `max_turn_requests`, not re-run; not read as a failure when a cancel or the reaper already took the run (`error: cancel unacked`) |
 | anything else | `failed` (`known=False`) | no | `failed`, error names the unexpected reason | logged as unexpected, handled as `failed` | attempt fails | same as `max_turn_requests` |
 
+`StopClass.kept` is True for `succeeded` and for `max_turn_requests` / `max_tokens`: the backend kept the turn in its transcript. Only the post-compaction re-arm reads it (`messaging/turn_bracket.reinjection_landed`); every column above keeps the class.
+
 `STOP_RECOVERY_MAX_RETRIES` (3) is the one continue-nudge budget shared by the main chat and the sub-agent run. It is a re-export of `recovery.ladder.SESSION_RECOVERY_MAX_ATTEMPTS`, the ladder's L3 in-place budget, which the main chat's pipe-death re-queue (`slot._acp_pipe_death_retries`) reads as well — one number for every "continue this session on the same runtime" count (`test_runloop_integration.py` pins the identity).
 
 **Sub-agent in-place recovery** (`_stream_with_transient_retry` → `_yield_for_stop_recovery`): a `recoverable` completion is WITHHELD from the run loop while budget remains and no terminal marker (`user_stopped`, `_reap_started`, `reaped`, `_shutting_down`) is set. The run then
@@ -5005,11 +5025,13 @@ when the parent's own call already returned every member it carries:
   captured, which `respond()` writes to `sys.stdout`, possibly the stdout
   suppressor's devnull. It is never True for a pooled backend
   (`install_liveness.is_pooled_backend`), whose frame lands in the MCP broker
-  and whose relay to the client confirms nothing.
-  `spawn_sub_agents` POSTs `mark-collected` from that hook on True, for the
+  and whose relay to the client confirms nothing: there a whole write runs
+  `DeferredTool.on_relayed(text)` instead, whose default is `on_answered(False)`
+  (next bullet).
+  `spawn_sub_agents` POSTs `mark-collected` from `on_answered` on True, for the
   members whose whole block the reply carries (`_carried_in_reply`; a member
   whose block ends past the `MAX_RESPONSE_LEN` cut is left out). A cancelled,
-  refused, abandoned, crashed, torn or brokered answer marks nothing.
+  refused, abandoned, crashed or torn answer marks nothing.
   `spawn_status` sends the same mark for its one run when the read is a full
   read of a finished run (`done: true`, `outcome: "completed"`, no
   `offset`/`limit`/`grep`, no `result_meta`) and the whole reply after
@@ -5027,14 +5049,52 @@ when the parent's own call already returned every member it carries:
   gateway applies every rule below to that mark too, so a read in a later turn
   than the one that spawned the run flags nothing and its completion is still
   delivered.
+- **A brokered reply is confirmed by kiro-cli's report of that reply.** On a
+  pooled backend, `spawn_sub_agents.on_relayed` POSTs `mark-collected` once (one
+  5 s timeout per network attempt, a refused connection retried after a short
+  backoff; it runs on the
+  dispatch thread that answers every session of that backend), with the members
+  as `relayed_ids` (never `ids`, so a gateway that honours any `ids` mark answers
+  it `400 ids_required`) and the SHA-256 `digest` of the text the frame carried.
+  Each result record of the reply names its child by run id (`id`, on the direct
+  path too), so the digest names that call alone: two calls whose children return
+  the same text send different replies. The gateway refuses a relayed mark whose
+  `digest` is not 64 lowercase hex characters (`400 invalid_relayed_mark`). It holds one only for a
+  parent whose provider's capabilities say `reports_spawn_call_receipts`
+  (`ACP_BACKENDS_SPAWN_CALL_RECEIPTS`: kiro-cli), under the spawning attempt like
+  a written one, keeping on the record (`_inline_relay`) the parent's ACP
+  session (`provider.session_id`) and the digest; for any other parent it flags nothing, so those completions are
+  delivered as before. A written mark already held for the child in that attempt
+  stays as it is. On a frame that names a kiro-cli session itself (never a
+  native child's or a sessionless one), the shared ACP parser
+  (`parse_session_update`) reports each `completed` `tool_call_update` of a call
+  whose `tool_call` frame's trusted `_meta` pair names `kirocrew-core`'s
+  `spawn_sub_agents` (bare or server-qualified) to `spawn_call_receipts`: the
+  session's scope and the digest of its raw MCP result text
+  (`rawOutput.items[].Json`, before redaction and the display cut). Any other
+  ending reports nothing, and a second report of the same call (`toolCallId`)
+  that differs voids it. Reports are process-wide, at most 1,024, the oldest
+  dropped first; each drop is counted, and the first release that then misses a
+  report logs the count once. The call is not matched by its ACP `toolCallId`: kiro-cli (3.8.1)
+  sends the MCP request's `_meta.progressToken` as a request-scoped token
+  unrelated to that id (`1` in the observed call).
+  When the attempt ends, its release (`_settle_inline`) takes the report of each
+  reply its relayed marks name: a landed attempt confirms a relayed mark only
+  when its session reported that digest, and otherwise revokes it, as a turn
+  that did not land would. So a reply the broker changed (a spill cuts a
+  long one to a prefix and a file path), a stub's error frame for a request a
+  lost relay left open (`_emit_error_frames`; the model may then go on and the
+  turn land), and a reply reported in another session confirm nothing, and their completions are delivered. A parked cron
+  completion is counted for the cron cleanup unless every child it carries was
+  confirmed there. `spawn_status` sends no relayed mark.
 - **Only the caller's own children are marked.** `mark-collected` sets
   `SubagentInfo._collected_inline` on each named record whose
   `parent_session_key` is the authorised claim; an unknown id, another parent's
   child and a parentless claim mark nothing. Only a mark carrying
-  `written: true` changes anything: a `kirocrew-core` that marks without it
-  (one from before the mark moved behind the write) flags no record and touches
-  no tab slot, so its members keep their completion events, a queued one
-  included. A mark touches no tab slot itself: a tab that shows the parent
+  `written: true`, or a valid relayed mark, changes anything: a `kirocrew-core`
+  that marks with neither (one from before the mark moved behind the write)
+  flags no record and touches no tab slot, so its members keep their completion
+  events, a queued one included. A mark touches no tab slot itself: a tab that shows the parent
   takes the flagged ids only at the landed release of the turn that received
   them, where they go on `_subagents_inline_collected`, the synthesis turn's
   bookkeeping, and a completion of theirs already queued there is settled
@@ -5088,7 +5148,8 @@ when the parent's own call already returned every member it carries:
   the re-prompt's landing confirms only what the re-prompt received.
   `SessionManager.release` settles the holding it
   ends before it does anything else, including on the orphaned release of a
-  session a reaper or reset popped: noted, the marks are confirmed; not noted,
+  session a reaper or reset popped: noted, the marks are confirmed, a relayed
+  one only with kiro-cli's report of its call (previous bullet); not noted,
   they are revoked.
 - **No route waits inside `_on_done`.** The cron and channel routes ask
   `_inline_verdict(mgr, sessions, carried)` before claiming the parent's

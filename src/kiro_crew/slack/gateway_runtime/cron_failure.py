@@ -44,6 +44,7 @@ if TYPE_CHECKING:
         escape_mrkdwn,
         inject_cron_run_ending_to_dashboard,
         jitter_bound,
+        live,
         logger,
         payload_from_legacy,
         redact,
@@ -348,10 +349,14 @@ async def _alert_cron_failure(
     that after it was last held (a nightly job, whose
     person may have signed in since and seen it expire again) is told again,
     and so is the first wait after a run that succeeded (``record_success``
-    clears the anchor).
+    clears the anchor). With ``cron.sign_in_notice`` off the owner chose to hear
+    none of it: the wait still starts and moves the same way, but nothing is
+    sent, not even the bell row, and the Schedules page shows the held run.
 
     Returns whether the alert went out: False when nothing did, or only a bell
-    row for an alert held below the threshold or a repeat.
+    row for an alert held below the threshold or a repeat. The first run of a
+    sign-in wait with the notice off also answers True: it is the wait's one
+    recorded run, as a told one is.
     """
     try:
         if job.silent and not awaiting_sign_in:
@@ -431,6 +436,11 @@ async def _alert_cron_failure(
                     exc_info=True,
                 )
             return False
+        if awaiting_sign_in and not (live.snapshot() or self._cfg).cron.sign_in_notice:
+            logger.info("Cron '%s': waiting for the host sign-in; notice turned off", job.name)
+            self._advance_failure_dedup(job, fh, channel_delivered=False, slack_failed=False)
+            _log_held_alert(job)
+            return True
         try:
             if self.dashboard_state:
                 self.dashboard_state.notify(

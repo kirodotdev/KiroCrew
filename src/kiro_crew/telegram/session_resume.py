@@ -11,15 +11,16 @@ from kiro_crew.messaging.renderer import display_safe
 from kiro_crew.messaging.session_resume import ResumeReleaseError  # noqa: F401  (re-export)
 from kiro_crew.messaging.session_resume import (
     PICKER_LIMIT,
-    SETTLE_NOTHING,
     InboundResolution,
     ResumeCopy,
     RoutingDecision,
     SessionChoice,
     SessionResumeController,
+    decision_says_anything,
     same_bucket_origin_keys,
     session_title_of,
 )
+from kiro_crew.sel import sel
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.history import ConversationLog
@@ -38,8 +39,7 @@ _BUTTON_LABEL_MAX_CHARS = 80
 _QUERY_LABEL_MAX_CHARS = 100
 _ROUTE_OWNER_REFUSAL = (
     "🔒 This Telegram chat cannot resume a persistent session because session "
-    "resume requires exactly one configured operator in a private DM. Your "
-    "message was NOT processed."
+    "resume is for the owner's own private DM only. Your message was NOT processed."
 )
 
 
@@ -69,8 +69,9 @@ def _picker_owner(user_id: int, chat_id: int, thread_id: int | None) -> str:
 
 class _TelegramResumeSurface:
     owner_refusal = (
-        "🔒 /session can resume persistent conversations only from the single "
-        "operator's private chat. Configure exactly one telegram.allowed_user_ids entry."
+        "🔒 /session can resume persistent conversations only from the owner's "
+        "private chat. The owner is telegram.owner_user_id, or the only "
+        "telegram.allowed_user_ids entry when that setting is empty."
     )
     choice_owner_refusal = "🔒 Session resume is owner-only."
     choice_expired = "⌛ This session picker expired. Run /session again."
@@ -175,36 +176,20 @@ class _TelegramResumeSurface:
         )
 
 
-def _decision_says_anything(decision: RoutingDecision) -> bool:
-    """Whether the binder produced anything beyond "run natively, nothing owed".
-
-    Enumerated rather than compared against a pristine ``RoutingDecision``, so a
-    field added later is a visible edit here instead of silently reading as empty.
-    ``observed`` is excluded on purpose: it is the live map state this side already
-    holds, not something the binder disclosed.
-    """
-    return bool(
-        decision.resumed_key is not None
-        or decision.refusal is not None
-        or decision.settle != SETTLE_NOTHING
-        or decision.described is not None
-        or decision.adopt_key
-        or decision.adopt_title
-    )
-
-
 class TelegramSessionResume:
-    """List dashboard + same-DM native sessions for the single operator."""
+    """List dashboard + same-DM native sessions for the channel owner."""
 
     def __init__(
         self,
         sessions: "SessionManager",
         conv_log: "ConversationLog | None",
         allowed_user_ids: set[int],
+        owner_user_id: object = 0,
     ) -> None:
         self.sessions = sessions
         self.conv_log = conv_log
-        self.owner_id = next(iter(allowed_user_ids)) if len(allowed_user_ids) == 1 else 0
+        self.owner_id = 0
+        self.reconfigure(allowed_user_ids, owner_user_id)
         self._controller = SessionResumeController(
             sessions,
             conv_log,
@@ -238,16 +223,20 @@ class TelegramSessionResume:
             thread_id=str(thread_id) if thread_id is not None else None,
         )
 
-    def reconfigure(self, allowed_user_ids: set[int]) -> None:
-        """Re-derive ``owner_id`` from a reloaded ``telegram.allowed_user_ids``.
+    def reconfigure(self, allowed_user_ids: set[int], owner_user_id: object = 0) -> None:
+        """Re-derive ``owner_id`` from a reloaded ``telegram.owner_user_id`` and allow-list.
 
         The third copy of the allow-list (transport, dispatcher, here) and the one
         that decides who may list dashboard sessions, so it has to move with the
-        other two: an operator who adds a second identity must lose ``/sessions``
-        immediately. Same one-identity rule as construction -- none or several
-        leaves ``owner_id`` empty and ``is_owner`` refuses everyone.
+        other two: an operator who adds a second identity without naming an owner
+        must lose ``/session`` immediately. The owner is the one approvals use
+        (:func:`~kiro_crew.messaging.commands.channel_owner`); with none,
+        ``owner_id`` is ``0`` and ``is_owner`` refuses everyone.
         """
-        self.owner_id = next(iter(allowed_user_ids)) if len(allowed_user_ids) == 1 else 0
+        # Imported here: ``messaging.commands`` reaches the cron and taskrunner stack.
+        from kiro_crew.messaging.commands import channel_owner
+
+        self.owner_id = channel_owner(allowed_user_ids, owner=owner_user_id) or 0
 
     def is_owner(self, user_id: int, chat_id: int, chat_type: str) -> bool:
         return bool(self.owner_id) and (
@@ -271,6 +260,12 @@ class TelegramSessionResume:
         resolution = self._binder.resolve_inbound(link)
         owner = self.is_owner(user_id, chat_id, chat_type)
         if (resolution.key is not None or resolution.ambiguous) and not owner:
+            sel().log_api_access(
+                caller=str(user_id),
+                operation="telegram.session_resume_route",
+                outcome="denied",
+                source="telegram",
+            )
             return RoutingDecision(refusal=_ROUTE_OWNER_REFUSAL, observed=resolution)
         decision = await self._binder.route(
             self.expectation_id(chat_id, thread_id),
@@ -289,7 +284,13 @@ class TelegramSessionResume:
         # names nothing. Deliberately including a settlement obligation: it stays
         # OWED rather than being acknowledged by a message that was never
         # delivered, so the owner still receives it.
-        if not owner and _decision_says_anything(decision):
+        if not owner and decision_says_anything(decision):
+            sel().log_api_access(
+                caller=str(user_id),
+                operation="telegram.session_resume_route",
+                outcome="denied",
+                source="telegram",
+            )
             return RoutingDecision(refusal=_ROUTE_OWNER_REFUSAL, observed=resolution)
         return decision
 
@@ -334,6 +335,7 @@ class TelegramSessionResume:
             caller=str(user_id) or "unknown",
             picker_owner=_picker_owner(user_id, chat_id, thread_id),
             is_owner=self.is_owner(user_id, chat_id, chat_type),
+            still_owner=lambda: self.is_owner(user_id, chat_id, chat_type),
             query=query,
             native_key=native_key,
         )
@@ -364,6 +366,9 @@ class TelegramSessionResume:
                 callback.message_thread_id,
             ),
             is_owner=self.is_owner(callback.user_id, callback.chat_id, callback.chat_type),
+            still_owner=lambda: self.is_owner(
+                callback.user_id, callback.chat_id, callback.chat_type
+            ),
             message_id=str(callback.message_id),
             nonce=nonce,
             index=index,

@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 
 from kiro_crew.computer_use import snapshot_windows as S
-from kiro_crew.computer_use import windows_driver
+from kiro_crew.computer_use import windows_desktop, windows_driver
 from kiro_crew.computer_use import windows_ffi as ffi
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
@@ -413,7 +413,16 @@ def test_every_element_verb_looks_up_at_the_models_text_limit(monkeypatch, verb:
         seen.append(req)
         yield None
 
+    @contextlib.contextmanager
+    def gone_chain(app: AppRef, rec: ElementRec, req: SnapshotRequest):
+        seen.append(req)
+        yield ()
+
     monkeypatch.setattr(S, "addressed", gone)
+    # type_text asks the input desktop before its lookup: answer as off Windows.
+    monkeypatch.setattr(windows_desktop, "input_desktop_reachable", lambda: None)
+    # A scroll looks its element up with the containers around it.
+    monkeypatch.setattr(S, "addressed_chain", gone_chain)
     result = _element_verbs(SnapshotRequest(text_limit=_TEXT_LIMIT))[verb](WindowsBackend())
     assert not result.ok
     ceiling = WindowsBackend._action_budget()

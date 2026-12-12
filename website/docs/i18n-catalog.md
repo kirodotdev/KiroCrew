@@ -60,6 +60,13 @@ they typed). The consequence for `i18nT()`: a call in RENDER position re-resolve
 but a value baked into a `useMemo` whose deps exclude the language does not. Put
 such a lookup behind a getter or a function, never inside the memoized value.
 
+`i18nT()` caches its answers for the active language (`src/i18n/t.ts`): a call
+without values, and a call whose values are all strings, finite numbers or
+booleans, keyed by the key and those values (`count` and `context` included).
+A call with any other value (an object, a function, NaN) goes to i18next
+uncached. The cache is dropped on a language change, on any catalog change, and
+whole once it holds 5000 entries.
+
 ### Settings registry labels
 
 `scripts/settingsExtract.ts` resolves translated setting labels to English for

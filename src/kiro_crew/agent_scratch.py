@@ -111,6 +111,7 @@ from kiro_crew.config.loader import (
     valid_scratch_root_override,
 )
 from kiro_crew.owner_only_files import mkdirs_owner_only
+from kiro_crew.platform_compat_links import strip_extended_length_prefix
 from kiro_crew.work_root import _activity_time
 
 logger = logging.getLogger(__name__)
@@ -886,6 +887,17 @@ def drop_inherited_scratch_env(env: MutableMapping[str, str]) -> tuple[str, ...]
         if path == root or root in path.parents:
             del env[key]
             dropped.append(key)
+            continue
+        # The key only, never the value. Whether the value would count as under
+        # the root once both sides lose ``\\?\`` tells a spelling miss from the
+        # operator's own temp directory.
+        plain = Path(strip_extended_length_prefix(value))
+        plain_root = Path(strip_extended_length_prefix(str(root)))
+        logger.debug(
+            "scratch env kept: key=%s under_root=False equal_after_prefix_strip=%s",
+            key,
+            plain == plain_root or plain_root in plain.parents,
+        )
     return tuple(dropped)
 
 

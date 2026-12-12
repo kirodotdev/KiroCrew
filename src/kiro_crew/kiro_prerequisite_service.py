@@ -316,6 +316,9 @@ class KiroPrerequisiteService:
         # Real-time cache bounding the store reads and their SEL audit events.
         self._identity_cache = _AUTH_FINGERPRINT_ABSENT
         self._identity_cache_at = 0.0
+        # The read cached callers that missed the cache share while it runs; see
+        # current_identity_fingerprint.
+        self._identity_shared_read: asyncio.Task[str] | None = None
         # Whether the read behind _identity_cache proved nobody is signed in; see
         # identity_absence_is_definitive.
         self._identity_cache_absence_definitive = False

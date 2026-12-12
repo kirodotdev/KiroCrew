@@ -55,6 +55,7 @@ from kiro_crew.sandbox_leaves import (
 from kiro_crew.sandbox_plan import scrub_prefixes as _agent_scrub_prefixes
 from kiro_crew.sandbox_seals import (
     SandboxCeilingUnsealable,
+    _linked_kiro_hook_files,
     _materialize_kiro_hooks_dirs,
     _materialize_kiro_mcp_registry,
     _materialize_mate_ledger,
@@ -106,6 +107,7 @@ from kiro_crew.sandbox_tiers import (
     configured_readonly_layer,
 )
 from kiro_crew.sandbox_workspace import (
+    _caller_can_rename,
     _literal_ancestor_guards,
     _renameable_ancestor_guards,
     _resolution_entries,
@@ -422,8 +424,9 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     policy, the relocated data-home spellings, the voice-runtime cache, the pod
     environment -- so a test that rebinds one of them here reaches the plan. Only the
     facts the request's backend renders are read, in the order the builders always read
-    them: the namespace backend alone asks the process for its uid and gid and the host
-    ssh for ``accept-new`` support.
+    them: the namespace backend alone asks the process for its gid and the host ssh for
+    ``accept-new`` support, and for its uid for the rename guards; both backends read the
+    effective uid to tell which links on a hook's chain the agent could replace.
     """
     namespace = request.backend == sandbox_plan.BACKEND_NAMESPACE
     home = str(Path.home())
@@ -536,8 +539,30 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         *app_manifest_targets(home),
     )
     kiro_agents_targets = tuple(dict.fromkeys(kiro_cli_targets))
+    # A hook file linked out of the hooks folder reaches a file in the person's own
+    # folders, so it rides the project files' field: sealed without refusing an
+    # operator exception that holds it.
+    # A link whose folder this user owns can be replaced after a chmod. No uid on
+    # Windows: there only a writable folder counts.
+    owner_uid = platform_compat.effective_uid()
+    hook_files, hook_links, hook_way_folders = _linked_kiro_hook_files(
+        _resolved_kiro_hooks_targets(),
+        _resolution_entries,
+        lambda link: _caller_can_rename(link, -1 if owner_uid is None else owner_uid),
+    )
     project_targets = tuple(
-        t for t in project_mcp_targets(request.project_folder) if t not in kiro_cli_targets
+        dict.fromkeys(
+            t
+            for t in (
+                *project_mcp_targets(request.project_folder),
+                *hook_files,
+                # Seatbelt denies writing each link on a hook chain. The namespace
+                # launcher seals by following a name and refuses one it cannot open (a
+                # loop), so there the links are pinned below instead, link and all.
+                *(() if namespace else hook_links),
+            )
+            if t not in kiro_cli_targets
+        )
     )
     # A project file's guards are only the entries that exist. A Seatbelt deny on an
     # absent ``.kiro`` would stop the agent creating its project's ``.kiro`` folder.
@@ -563,6 +588,17 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         for entry in (os.path.dirname(name), *_resolution_entries(name, links))
         if os.path.lexists(entry)
     )
+    # A folder a hook's chain steps through, one a ``..`` climbs out of included, is
+    # guarded against rename on both backends, like a project file's parents.
+    project_parents += tuple(entry for entry in hook_way_folders if os.path.lexists(entry))
+    if namespace:
+        # Each link on a hook chain, pinned as the link itself: a pin does not follow it.
+        project_parents += tuple(
+            entry
+            for link in hook_links
+            for entry in (os.path.dirname(link), link)
+            if os.path.lexists(entry)
+        )
     mate_ledger_targets = tuple(_resolved_mate_ledger_targets())
     install_root_targets = tuple(_resolved_install_root_targets())
     startup_surface_targets = tuple(_resolved_startup_surface_targets())
@@ -624,10 +660,32 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         for parent in (os.path.dirname(os.path.normpath(target)),)
         if leaf not in _MD_NOTEBOOK_RETIRED_STATE_LEAVES or os.path.lexists(parent)
     )
+    # Seatbelt only: each existing folder above a tier mask (``~/.config`` above ``gcloud``)
+    # is rename-guarded like a hidden leaf's parent, so the masked tree stays at the path its
+    # rule names. As there, a tree this spawn lifts leaves its parents unguarded: it has no
+    # read deny to hold in place. The namespace backend replaces the tree with a mount and
+    # keeps its own pins.
+    # shortcut: a parent missing at spawn time is not guarded, since a deny on the absent
+    # name would stop the child creating it; it is guarded from the next spawn on. Upgrade
+    # to a regex rule per name if that window needs closing.
+    tier_mask_parents = (
+        ()
+        if namespace
+        else tuple(
+            parent
+            for rel in tier_dirs
+            for target in (os.path.join(home, rel),)
+            if not sandbox_plan.hidden_path_contains_visible_path(
+                target, request.extra_visible_dirs
+            )
+            for parent in (os.path.dirname(target),)
+            if os.path.lexists(parent)
+        )
+    )
     readonly_ancestor_guards = (
         _renameable_ancestor_guards((*seal_parents, *hidden_leaf_parents), uid)
         if namespace
-        else _literal_ancestor_guards((*seal_parents, *hidden_leaf_parents))
+        else _literal_ancestor_guards((*seal_parents, *hidden_leaf_parents, *tier_mask_parents))
     )
     # Their own field, so no operator exception, window or carve-out that holds the
     # project is checked against them (``PlanHost.project_ancestor_guards``).

@@ -78,6 +78,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
     from kiro_crew.dashboard.state_parts.refresh_coalesce import RefreshCoalescer
     from kiro_crew.dashboard.state_parts.slot_turns import _ConsumedMergeCard
+    from kiro_crew.dashboard.state_parts.slots_push import _LineageSent
     from kiro_crew.messaging.transport import MessagingTransport
     from kiro_crew.power import SleepInhibitor
     from kiro_crew.slack.outbound import PostedOptions
@@ -196,9 +197,8 @@ class DashboardState:
     _folders_lock: LoopBoundLock
     _folders_generation: int
     _tags_generation: int
-    #: Set lazily by ``push_lineage_patch``: key -> (parent, lineage_pending, crew
-    #: stamps, mate stamps).
-    _lineage_sent: dict[str, tuple[Any, bool, tuple[str, bool], tuple[str, str]]]
+    #: Set lazily by ``push_lineage_patch``.
+    _lineage_sent: dict[str, _LineageSent]
 
     # Class-level defaults, NOT just __init__ assignments. push_slots_update and
     # _persist_open_slots read these on every call, and a partially-constructed
@@ -713,6 +713,9 @@ class DashboardState:
         self.resource_pressure_notifier = ResourcePressureNotifier(
             self.notification_bus, fall_watch=True
         )
+        # The pre-warm hold (``dashboard.prewarm_pressure.PrewarmHold``), set when
+        # the pressure sample is wired; None means pre-warms are not held.
+        self.prewarm_hold: Any = None
         # The opt-in weekly repeated-failures note, checked from the heartbeat.
         self.repeated_failures_notifier = RepeatedFailuresNotifier()
         # Channel turn-ceiling producer. Registered HERE, once, beside the bus it
@@ -1203,14 +1206,12 @@ class DashboardState:
 
     MAX_BACKGROUND_TURNS_CEIL = 16  # hard ceiling — config can raise up to here
 
-    # Longest a queued turn may sit waiting for a permit. Needed because the
-    # queue wait happens INSIDE the coroutine ``spawn_guarded_turn`` already
-    # bounds at ``CHAT_TURN_TIMEOUT`` (14400s), so an unbounded wait would let a
-    # fully-saturated cap consume a turn's whole ceiling and then kill it with
-    # "turn exceeded the 14400s ceiling" — a true statement that names the wrong
-    # cause. 1800s never trips under ordinary throttling and leaves three and a half
-    # hours of the ceiling for the turn itself; on expiry the turn fails with a
-    # message that says what actually happened.
+    # Longest a queued turn may sit waiting for a permit. The wait happens
+    # INSIDE the coroutine ``spawn_guarded_turn`` bounds at the turn's limit, but
+    # holds that limit's timer (``turn_dispatch.hold_turn_limit``), so without
+    # this bound a fully-saturated cap would park a turn forever. 1800s never
+    # trips under ordinary throttling; on expiry the turn fails with a message
+    # that says what actually happened.
     _BACKGROUND_QUEUE_WAIT_SECS = 1800
 
     _log = logging.getLogger("kiro_crew.dashboard.state")

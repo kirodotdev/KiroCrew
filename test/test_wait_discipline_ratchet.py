@@ -1102,7 +1102,6 @@ def test_pr_mode_reds_touched_and_ignores_untouched(
         encoding="utf-8",
     )
 
-    # Call the real production function.
     risen = _pr_mode_violations(base_sha, cwd=repo, root=test_dir)
 
     assert (

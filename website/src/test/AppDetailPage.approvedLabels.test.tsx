@@ -1,0 +1,113 @@
+/**
+ * AppDetailPage — the "Approved:" line names a held-back flag grant in words.
+ *
+ * An update can hold back a whole-permission flag (`permissions.pods`,
+ * `permissions.slack`, a link family's whole-address switch, ...). Approving it on
+ * the app's page ends in one line listing what was approved. Each flag is listed by
+ * its translated label, never by its manifest key.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { MemoryRouter, Routes, Route } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+
+const getApp = vi.fn()
+const enableApp = vi.fn()
+
+vi.mock('../api/client', () => ({
+  api: {
+    getApp: (...a: unknown[]) => getApp(...a),
+    listApps: async () => [],
+    listRegistry: async () => ({ apps: [], serverPlatform: { os: 'linux', arch: 'arm64' } }),
+    system: async () => ({ hostname: '' }),
+    enableApp: (...a: unknown[]) => enableApp(...a),
+    disableApp: vi.fn(),
+    updateApp: vi.fn(),
+    uninstallApp: vi.fn(),
+    installFromRegistryStream: vi.fn(),
+    trustApp: vi.fn(),
+    untrustApp: vi.fn(),
+    getAppBotGrants: vi.fn(),
+    members: vi.fn(),
+    getAppBrowserSites: () => Promise.resolve({ sites: [], active: [] }),
+    kirocrewConfig: () => Promise.resolve({}),
+    patchConfig: vi.fn(),
+  },
+}))
+
+vi.mock('../hooks/useTheme', () => ({ useTheme: () => ({ theme: 'light' }) }))
+vi.mock('../components/AppIcon', () => ({ default: () => <div data-testid="app-icon" /> }))
+
+import AppDetailPage from '../pages/AppDetailPage'
+
+const NAME = 'ledger-lens'
+
+function installedApp(grants: Record<string, unknown>): Record<string, unknown> {
+  return {
+    name: NAME, displayName: 'Ledger Lens', version: '1.0.0', enabled: true,
+    origin: 'registry', resources: 'gateway', lifecycle: 'gateway', installedAt: '2026-07-01T00:00:00Z',
+    trustRepository: 'https://clone.example.test/Owner/ledger-lens',
+    manifest: { displayName: 'Ledger Lens', description: 'Reads your books and explains them.', author: 'zezhexu', permissions: { api: [], events: [] } },
+    approvedGrants: { api: [], events: [] },
+    ...grants,
+  }
+}
+
+function renderDetail() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={[{ pathname: `/apps/detail/${NAME}` }]}>
+        <Routes>
+          <Route path="/apps/detail/:name" element={<AppDetailPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
+async function approve(grants: Record<string, unknown>, held?: () => void): Promise<string> {
+  getApp.mockResolvedValue(installedApp(grants))
+  renderDetail()
+  await screen.findByTestId('app-icon')
+  held?.()
+  // The page reads the app again after approving; the line shows once nothing waits.
+  getApp.mockResolvedValue(installedApp({}))
+  fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' }))
+  await waitFor(() => expect(enableApp).toHaveBeenCalledTimes(1))
+  const line = await screen.findByText(/^Approved: /)
+  return line.textContent || ''
+}
+
+describe('AppDetailPage — approved flag grants', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    enableApp.mockResolvedValue({ ok: true })
+  })
+
+  it('names a held-back pods grant by its label', async () => {
+    const text = await approve({ podsGrant: { approved: false, staged: true } }, () => {
+      expect(screen.getByTestId('pods-staged').textContent).toMatch(/^Reading a running pod's API/)
+    })
+    expect(text).toBe('Approved: Pod reads. The app can use them now.')
+  })
+
+  it('names every held-back flag grant by its label, never by its manifest key', async () => {
+    const text = await approve({
+      linkPreviewGrant: { stagedFullUrl: true },
+      linkOpenGrant: { stagedFullUrl: true },
+      workerAutoApproveGrant: { approved: false, staged: true },
+      membersGrant: { approved: false, staged: true },
+      unattendedGrant: { approved: false, staged: true },
+      slackGrant: { approved: false, staged: true },
+      podsGrant: { approved: false, staged: true },
+    })
+    for (const label of ['Whole link addresses', 'Whole addresses of opened links', 'Background approvals', 'Bots of its own', 'Unattended tasks', 'Slack posts', 'Pod reads']) {
+      expect(text).toContain(label)
+    }
+    const words = text.split(/[\s,.:]+/)
+    for (const key of ['fullUrl', 'workerAutoApprove', 'members', 'unattended', 'slack', 'pods']) {
+      expect(words).not.toContain(key)
+    }
+  })
+})

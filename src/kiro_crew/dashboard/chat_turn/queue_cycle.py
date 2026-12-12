@@ -13,6 +13,7 @@ from kiro_crew.dashboard.agent_folders import announce_moved as announce_moved_a
 from kiro_crew.dashboard.chat_utils import SYNTHESIS_HELD, SYNTHESIS_UNKNOWN
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY, RESTORED_SEND_CHOSEN_KEY
 from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE, SUBAGENT_SYNTHESIS_PROMPT
+from kiro_crew.dashboard.turn_end_event import announce_turn_end
 from kiro_crew.messaging.driver import strip_steering_markers
 
 if TYPE_CHECKING:
@@ -757,8 +758,12 @@ class _TurnExit:
     __slots__ = (
         "actor",
         "depth",
+        "ended",
+        "failed",
         "handed_off",
+        "landed",
         "local_command",
+        "monitor_wake",
         "outcome",
         "reached_provider",
         "responsive_owner",
@@ -773,8 +778,18 @@ class _TurnExit:
         self.actor = ""
         self.turn_id = ""
         self.depth = 0
+        # How the turn ended (``turn_end_event.RESULTS``), for its
+        # ``chat.turn.completed`` frame; None while it recorded none.
+        self.ended: str | None = None
+        # An exception escaped the turn; a missing result must not imply cancellation.
+        self.failed = False
         self.handed_off = False
+        # The turn landed, so its transcript save ran even inside a shutdown.
+        self.landed = False
         self.local_command = ""
+        # A structured monitor's wake: depth 1 only to keep recovery inside the
+        # watch's one turn, yet the outermost frame on its slot.
+        self.monitor_wake = False
         self.outcome: _TurnOutcome | None = None
         self.reached_provider = False
         self.responsive_owner: Any = None
@@ -880,11 +895,6 @@ async def _end_turn_tail(
         slot._turn_channel_origin = False
         slot._turn_user_sent = False
         slot._turn_row = None
-        # The live browser card's turn ends with the agent's: the screencast
-        # stops, the input lock opens and the card folds to its done line. The
-        # turn was opened by the first ``browser`` op (``handlers/browser_ops``),
-        # so a turn that never browsed has no session here and this is a no-op.
-        _end_browser_live_turn(slot)
     # The owner mark is cleared on EVERY exit, the handed-off depth-1 exit
     # included: a `/prompts get` hand-off ends the turn from the nested frame
     # (the outermost frame runs no tail), and a mark that survived it would be
@@ -915,7 +925,14 @@ async def _end_turn_tail(
     # a loop's cycles, and the fire path cleared no due time for it.
     if turn_exit.actor != AGENT_STARTED_ACTOR:
         _notify_autonudge_turn_end(slot, **(outcome.nudge_facts if outcome is not None else {}))
-    if turn_exit.depth == 0:
+    # A monitor wake ends its turn too, once it reached the provider: a wake its
+    # gates refused ran nothing and must not replace a report already pending.
+    if turn_exit.depth == 0 or (turn_exit.monitor_wake and turn_exit.reached_provider):
+        # The live browser card's turn ends with the agent's: the screencast
+        # stops, the input lock opens and the card folds to its done line. The
+        # turn was opened by the first ``browser`` op (``handlers/browser_ops``),
+        # so a turn that never browsed has no session here and this is a no-op.
+        _end_browser_live_turn(slot)
         slot._turn_wrote_text = False
         # A crewmate's worker reports back to the crewmate's thread on its own.
         _note_mate_wakes(
@@ -950,6 +967,9 @@ async def _end_turn_tail(
     if slot._responsive is not None and slot._responsive.owner is turn_exit.responsive_owner:
         slot._responsive.owner = None
         slot._responsive.cancel_grace()
+    # The turn's rows are in the slot and its successor has not started, so a read
+    # made on this frame returns the reply and turn N's frame precedes turn N+1's.
+    announce_turn_end(state, slot, turn_exit)
     await _hand_off_queue(
         state,
         slot,

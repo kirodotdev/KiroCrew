@@ -60,6 +60,9 @@ POST /api/pinned-memory api_pinned_memory
 HEAD /api/crew-board api_work_ledger_board
 GET /api/crew-board api_work_ledger_board
 POST /api/crew-board/action api_work_ledger_board_action
+HEAD /api/crew-board/guidance api_worker_guidance_get
+GET /api/crew-board/guidance api_worker_guidance_get
+PUT /api/crew-board/guidance api_worker_guidance_put
 HEAD /api/agent-panel/templates api_agent_panel_templates
 GET /api/agent-panel/templates api_agent_panel_templates
 POST /api/agent-panel/publish api_agent_panel_publish

@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.computer_use import setup
+from kiro_crew.computer_use import setup, windows_desktop
 from kiro_crew.computer_use.driver_runtime import install as install_mod
 from kiro_crew.computer_use.driver_runtime import pin
 from kiro_crew.computer_use.driver_runtime import session as session_mod
@@ -145,6 +145,23 @@ class TestEveryState:
         assert _steps(doc)["install"] == setup.STEP_PENDING
         assert _steps(doc)["session"] == setup.STEP_FAILED
 
+    @pytest.mark.parametrize(("choice", "failed"), [("native", "ready"), ("upstream", "session")])
+    def test_an_unreadable_windows_session_id_is_no_desktop_session(
+        self, monkeypatch: pytest.MonkeyPatch, choice: str, failed: str
+    ) -> None:
+        # Read from the host when no id is passed; one that cannot be read never
+        # reads as an interactive desktop.
+        monkeypatch.setattr(windows_desktop, "session_id", lambda: None)
+        session = session_mod.detect_windows()
+        doc = _status(platform=PLATFORM_WINDOWS, choice=choice, session=session)
+        assert doc["driver"]["kind"] == choice
+        assert doc["state"] == setup.TEMPORARILY_UNAVAILABLE
+        assert doc["problem"]["code"] == setup.PROBLEM_NO_DESKTOP_SESSION
+        assert doc["problem"]["message"] == windows_desktop.UNREADABLE_REASON
+        assert doc["session"]["kind"] == session_mod.KIND_NONE
+        assert _steps(doc)[failed] == setup.STEP_FAILED
+        assert not any(doc["capabilities"].values())
+
     def test_temporarily_unavailable_on_a_crash_loop(self) -> None:
         assert (
             _status(supervisor_status={"state": "crash_loop"})["state"]
@@ -255,6 +272,7 @@ _NATIVE_HOSTS = [
     pytest.param(PLATFORM_MACOS, "native", AQUA, id="macos-native"),
     pytest.param(PLATFORM_WINDOWS, "auto", session_mod.detect_windows(1), id="windows-auto"),
     pytest.param(PLATFORM_WINDOWS, "native", session_mod.detect_windows(1), id="windows-native"),
+    pytest.param(PLATFORM_LINUX, "native", X11, id="linux-native"),
 ]
 
 
@@ -304,9 +322,19 @@ class TestNativeRunsNoCheckYet:
                 id="windows-session0",
             ),
             pytest.param(
-                dict(platform=PLATFORM_LINUX, choice="native"),
+                dict(
+                    platform=PLATFORM_LINUX,
+                    choice="native",
+                    session=session_mod.SessionInfo(
+                        kind=session_mod.KIND_WAYLAND,
+                        detail="Wayland session",
+                        supported=False,
+                        capabilities=dict(session_mod.NO_CAPS),
+                        limitations=("this is a Wayland session",),
+                    ),
+                ),
                 setup.UNSUPPORTED,
-                id="linux-native",
+                id="linux-native-wayland",
             ),
             pytest.param(dict(platform="unknown"), setup.UNSUPPORTED, id="unknown-os"),
         ],
@@ -326,6 +354,111 @@ class TestNativeRunsNoCheckYet:
             unchecked = _status(platform=platform, choice="upstream", progress={})
             assert unchecked["state"] == setup.NOT_CONFIGURED
             assert _steps(unchecked)["verify"] == setup.STEP_CURRENT
+
+
+#: The upstream driver's Windows line, verbatim: its documents stay byte-identical.
+_UPSTREAM_WINDOWS_LINE = (
+    "background clicks on some surfaces (browsers, GTK, WPF text) are refused; "
+    "the model must address the control by element instead"
+)
+_WINDOWS_NATIVE_CHOICES = pytest.mark.parametrize("choice", ["auto", "native"])
+
+
+class TestNativeWindowsClaimsItsOwnLimits:
+    """Native Windows setup shows what the built-in driver does, not the upstream one."""
+
+    @_WINDOWS_NATIVE_CHOICES
+    @pytest.mark.parametrize(
+        "install_state", [MISSING_INSTALL, INSTALLED], ids=["clean", "leftover"]
+    )
+    def test_ready_claims_no_background_input_and_no_upstream_line(
+        self, choice: str, install_state: install_mod.InstallState
+    ) -> None:
+        session = session_mod.detect_windows(1)
+        doc = _status(
+            platform=PLATFORM_WINDOWS, choice=choice, session=session, install_state=install_state
+        )
+        assert doc["driver"]["kind"] == "native" and doc["state"] == setup.READY
+        # A key press takes the operator's keyboard focus on the built-in driver.
+        assert doc["capabilities"]["background_input"] is False
+        # The other four are the session's own values.
+        assert doc["capabilities"] == {**session.capabilities, "background_input": False}
+        # The write went to the document's copy: the session still describes the
+        # upstream driver, whose document reads the same session.
+        assert session.capabilities["background_input"] is True
+        assert session.limitations == (_UPSTREAM_WINDOWS_LINE,)
+        # The upstream line is gone, and no line takes its place.
+        assert doc["limitations"] == []
+        assert doc["problem"] is None
+
+    @_WINDOWS_NATIVE_CHOICES
+    @pytest.mark.parametrize(
+        "kw",
+        [dict(keystone_enabled=False), dict(locked=True)],
+        ids=["keystone-off", "policy-locked"],
+    )
+    def test_a_disabled_document_makes_the_same_claim(self, choice: str, kw: dict) -> None:
+        doc = _status(
+            platform=PLATFORM_WINDOWS, choice=choice, session=session_mod.detect_windows(1), **kw
+        )
+        assert doc["state"] == setup.DISABLED
+        assert doc["capabilities"]["background_input"] is False
+        assert doc["limitations"] == []
+
+    @_WINDOWS_NATIVE_CHOICES
+    @pytest.mark.parametrize(
+        ("session_id", "kind", "reason"),
+        [
+            (0, session_mod.KIND_SESSION0, windows_desktop.SESSION0_REASON),
+            (None, session_mod.KIND_NONE, windows_desktop.UNREADABLE_REASON),
+        ],
+        ids=["session0", "unreadable-id"],
+    )
+    def test_no_desktop_session_is_unchanged_with_the_reason_as_the_problem(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        choice: str,
+        session_id: "int | None",
+        kind: str,
+        reason: str,
+    ) -> None:
+        monkeypatch.setattr(windows_desktop, "session_id", lambda: session_id)
+        doc = _status(
+            platform=PLATFORM_WINDOWS, choice=choice, session=session_mod.detect_windows()
+        )
+        assert doc["session"]["kind"] == kind
+        assert doc["state"] == setup.TEMPORARILY_UNAVAILABLE
+        assert doc["problem"] == {
+            "code": setup.PROBLEM_NO_DESKTOP_SESSION,
+            "message": reason,
+            "recoverable": True,
+        }
+        assert doc["capabilities"] == session_mod.NO_CAPS
+        assert doc["limitations"] == []
+        assert _steps(doc) == {"verify": setup.STEP_NA, "ready": setup.STEP_FAILED}
+
+    def test_the_upstream_driver_on_windows_keeps_its_own_claims(self) -> None:
+        for install_state in (MISSING_INSTALL, INSTALLED):
+            doc = _status(
+                platform=PLATFORM_WINDOWS,
+                choice="upstream",
+                session=session_mod.detect_windows(1),
+                install_state=install_state,
+            )
+            assert doc["driver"]["kind"] == "upstream"
+            assert doc["capabilities"]["background_input"] is True
+            assert all(doc["capabilities"].values())
+            assert doc["limitations"] == [_UPSTREAM_WINDOWS_LINE]
+
+    @pytest.mark.parametrize("choice", ["auto", "native"])
+    def test_native_macos_is_unchanged(self, monkeypatch: pytest.MonkeyPatch, choice: str) -> None:
+        monkeypatch.setattr(session_mod.os, "getuid", lambda: 501, raising=False)
+        session = session_mod.detect_macos(console_uid=501)
+        doc = _status(platform=PLATFORM_MACOS, choice=choice, session=session)
+        assert doc["state"] == setup.READY
+        assert doc["capabilities"] == dict(session.capabilities)
+        assert doc["capabilities"]["background_input"] is True
+        assert doc["limitations"] == list(session.limitations) == []
 
 
 class TestMacSession:
@@ -500,15 +633,15 @@ class TestActions:
         monkeypatch.setattr(setup, "_keystone", lambda: keystone)
         monkeypatch.setattr(enable_state, "locked_by_policy", lambda **_kw: False)
         monkeypatch.setattr(session_mod, "detect", lambda: _SESSION_FOR[platform])
+        from kiro_crew.computer_use import linux_session
+
+        monkeypatch.setattr(linux_session, "setup_session_info", lambda: _SESSION_FOR[platform])
         doc = setup.run_setup_action(action, installed_home)
         assert built == [] and fake.calls == [] and fake.restarted == 0 and resets == []
         assert setup.load_progress(installed_home) == {}
         assert doc["driver"]["kind"] == "native"
         assert _steps(doc)["verify"] == setup.STEP_NA
-        if platform == PLATFORM_LINUX:
-            assert doc["problem"]["code"] == setup.PROBLEM_NO_NATIVE_DRIVER
-        else:
-            assert doc["problem"] is None
+        assert doc["problem"] is None
 
     def test_restart_driver_restarts_it(self, installed) -> None:  # type: ignore[no-untyped-def]
         installed_home, fake = installed
@@ -670,8 +803,8 @@ _SESSION_FOR = {PLATFORM_LINUX: X11, PLATFORM_MACOS: AQUA, PLATFORM_WINDOWS: _WI
 @pytest.mark.parametrize(
     ("platform", "choice", "kind", "state"),
     [
-        # Linux has no native driver: choosing it must never read as working.
-        (PLATFORM_LINUX, "native", "native", setup.UNSUPPORTED),
+        # Linux native reports its own session.
+        (PLATFORM_LINUX, "native", "native", setup.READY),
         (PLATFORM_LINUX, "auto", "upstream", setup.READY),
         (PLATFORM_LINUX, "upstream", "upstream", setup.READY),
         (PLATFORM_MACOS, "native", "native", setup.READY),
@@ -702,18 +835,26 @@ def test_every_platform_and_driver_pair_reports_what_the_backend_can_do(
         assert doc["user_action"]
 
 
-def test_linux_native_names_the_switch_to_the_upstream_driver() -> None:
-    doc = _status(platform=PLATFORM_LINUX, choice="native")
+def test_linux_native_reports_its_session() -> None:
+    wayland = session_mod.SessionInfo(
+        kind=session_mod.KIND_WAYLAND,
+        detail="Wayland session",
+        supported=False,
+        capabilities=dict(session_mod.NO_CAPS),
+        limitations=("this is a Wayland session",),
+    )
+    doc = _status(platform=PLATFORM_LINUX, choice="native", session=wayland)
     assert doc["state"] == setup.UNSUPPORTED
-    assert "no native Linux driver" in doc["user_action"]
+    assert doc["problem"]["code"] == setup.PROBLEM_UNSUPPORTED_SESSION
+    assert doc["user_action"] == "this is a Wayland session"
     assert _steps(doc) == {"verify": setup.STEP_NA, "ready": setup.STEP_FAILED}
 
 
 # ── the problem field: failure reasons travel there, never in ``limitations`` ──
 
 _FAILURE_CASES = {
-    "linux_native": (
-        dict(platform=PLATFORM_LINUX, choice="native"),
+    "unknown_native": (
+        dict(platform="unknown", choice="native"),
         setup.UNSUPPORTED,
         setup.PROBLEM_NO_NATIVE_DRIVER,
         False,

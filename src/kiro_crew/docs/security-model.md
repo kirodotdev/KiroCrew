@@ -326,13 +326,15 @@ tightest-wins basis (the categories an enterprise typically pins are listed in
 [Blocked commands](blocked-commands.md)). `kirocrew policy show` and
 `kirocrew policy explain` print the ceiling in force.
 
-**Governance reaches computer use through one on/off key only.** Driving native
+**Governance reaches computer use through two on/off keys only.** Driving native
 desktop applications is an opt-in you grant on a protected file, enforced on its
 own dispatch path rather than the command gate; it is off by default. That
 opt-in is ANDed with the `capabilities.computer_use` policy key: a policy that
 turns the key off keeps desktop control off whatever the opt-in says, and an
-enterprise build keeps it off until a policy turns the key on. Nothing finer —
-which apps, which actions, approval — is governed. See
+enterprise build keeps it off until a policy turns the key on. A second key,
+`capabilities.keep_screen_awake`, lets a policy forbid keeping the screen awake
+during a run, which would otherwise hold off the screen saver and its lock.
+Nothing finer — which apps, which actions, approval — is governed. See
 [Computer use](computer-use.md) for what it can and cannot reach.
 
 ## Where the layers stop

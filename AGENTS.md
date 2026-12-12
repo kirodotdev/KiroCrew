@@ -197,10 +197,13 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   Do not re-add either until an app-scoped token path exists and Crew Tunnel uses
   it ([dashboard-token-auth](docs/system-specs/modules/dashboard-token-auth.md),
   "App backends mint through the local secret").
-- **Computer use is governed by one on/off row only**: the operator opt-in on the
+- **Computer use is governed by two on/off rows only**: the operator opt-in on the
   keystone `computer_use.json`, ANDed with `capabilities.computer_use`
   ([rfc-crew-lts-edition](docs/request-for-change/rfc-crew-lts-edition.md),
-  appendix "Desktop control"). Never add finer `computer_use.*` scopes, more
+  appendix "Desktop control"), for what it may do; and the keystone's
+  `keep_screen_awake`, ANDed with `capabilities.keep_screen_awake`, for the screen
+  hold alone (a maintainer's ruling on PR #49818, so an admin can forbid holding off
+  a managed screen lock). Never add finer `computer_use.*` scopes, more
   capability rows, approval ordinals or pointer permits. Its refusals run **in band** on
   `tools._dispatch`, never at the fail-OPEN `hooks` gate, because a pre-authorized
   tool can skip that gate. `click_method: "auto"` must NEVER resolve onto
@@ -222,10 +225,7 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
 
 `claude-*`, `opus*`, `sonnet*`, `haiku*`, `gpt-*` or `fable*` as a default or
 fallback fails at runtime for anyone not entitled to it, silently until the first
-prompt. The default is `"auto"`; resolve a substitute choice through
-`acp.client.resolve_usable_model`; pin a cheaper model for the worker roles only
-via `agent.role_models.<role>` (and, for one Bot's dispatched sessions, via
-that Bot's `worker_model`). `code-review.yml` fails on a newly added hardcoded
+prompt. The default is `"auto"`. `code-review.yml` fails on a newly added hardcoded
 literal. Rules and the one exception:
 [model-selection](docs/system-specs/common/model-selection.md).
 
@@ -243,9 +243,8 @@ capability sets and the CI half:
 
 ## No built-in apps
 
-Kiro Crew accepts no new built-in app. Never add an app under
-`src/kiro_crew/apps/builtins/`, an `app.json` outside `docs/app-kit/examples/` and
-test fixtures, a per-app page under `website/src/apps/<app>/`, a per-app row in a
+Kiro Crew accepts no new built-in app. `test/test_no_new_builtin_apps.py` fails a
+new app directory or `app.json`. Never add a per-app row in a
 core built-in table (`BUILTIN_NAMES`, `apps/manager_builtins.py`, the
 `website/src/apps/` registries), or an app-specific MCP tool (`mcp_tools/app_tools.py`)
 or internal-secret path row (`dashboard/server_internal_paths.py`) in core. A new
@@ -253,7 +252,7 @@ app, first-party included, ships from a dedicated GitHub repository listed in th
 official registry ([kirodotdev/KiroCrewApps](https://github.com/kirodotdev/KiroCrewApps)).
 The built-ins that still ship are being moved out under #26967; fixing one in place
 until it leaves is fine, but once `src/kiro_crew/apps/adoption-pins.json` pins it the fix lands in its
-app repository first and the PR names it (`App repo: <owner>/<repo>@<sha>`, PR Hygiene). An app moves out COMPLETELY: no part of it (backend, UI,
+app repository first (PR Hygiene asks for the `App repo:` line). An app moves out COMPLETELY: no part of it (backend, UI,
 scripts, CI, specs) stays in core, and core never imports or hard-codes a specific
 app (`kiro_crew.apps.builtins.<app>`, an app id) outside the built-in tables being
 emptied. A capability an app cannot get from outside core is an App Kit seam gap:
@@ -291,17 +290,15 @@ seams: [app-kit-platform](docs/system-specs/modules/app-kit-platform.md).
 <body — what and why, not how; wrapped at 72>
 ```
 
-Types the PR-title gate in `pr-hygiene.yml` accepts: `feat`, `fix`, `docs`,
-`style`, `refactor`, `perf`, `test`, `chore`, `ci`, `build`, `revert`. **One
+The PR-title gate in `pr-hygiene.yml` lists the valid types when it fails. **One
 logical change per commit**. PRs are squash-merged by default (auto-merge uses
 `--squash`), and PR Hygiene does not count a branch's commits.
 
 ### PR description
 
 `gh pr create --body` / `--body-file` bypasses the GitHub template, so build the
-body from `.github/PULL_REQUEST_TEMPLATE.md` yourself: keep every heading
-verbatim and fill in the `**Goal:**` line. PR Hygiene fails a body missing the
-required sections; check it before opening with
+body from `.github/PULL_REQUEST_TEMPLATE.md` yourself. PR Hygiene fails a missing
+section or `**Goal:**` line; check before opening with
 `out="$(mktemp)"; PR_BODY="$(cat <file>)" GITHUB_OUTPUT="$out" bash .github/scripts/pr-description-check.sh; cat "$out"`.
 
 ### Real-machine verification
@@ -345,9 +342,8 @@ one needs to approve that. Details:
 
 - **Your feature PR does not touch `CHANGELOG.md`.** The release PR writes the
   section covering everything that shipped.
-- **Never delete or edit a shipped section.** A release PR prepends one section and
-  leaves every earlier one byte-identical; `scripts/check_changelog_history.py`
-  fails a PR that edits or drops one.
+- **Never delete or edit a shipped section.** `scripts/check_changelog_history.py`
+  fails a PR that does.
 - **A stable release must never ship a version carrying a prerelease suffix.**
 
 When, how, the heading shape and the format budget:
@@ -383,9 +379,8 @@ responsibility gets a new module, never a new section in a large file, and a cha
 that takes a code file past 1,600 lines splits it in the same PR or in one before it.
 Split by responsibility, moving whole definitions into a sibling module, and keep the
 original path as the import path callers use. `scripts/check_file_line_cap.py`
-enforces the cap in CI's lint jobs; run it before you push. The files already over
-are listed in `.github/file-line-cap-baseline.txt`, which only shrinks, so never add
-a row. How to split without losing a patch seam:
+enforces the cap in CI's lint jobs; run it before you push. How to split without
+losing a patch seam:
 [code-style § Splitting a file](docs/system-specs/common/code-style.md#splitting-a-file).
 
 What each gate checks, what `local-gate.py` runs, the optional

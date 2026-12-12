@@ -111,6 +111,7 @@ class AcpSessionHandle:
 
     # The session's stale/stall watchdog: ``kiro_crew.acp.session_handle_watchdog``.
     parked_for_secs = _sh_watchdog.parked_for_secs
+    first_event_wait_secs = _sh_watchdog.first_event_wait_secs
     _end_human_wait = _sh_watchdog._end_human_wait
     note_keepalive = _sh_watchdog.note_keepalive
     _runtime_idle_secs = _sh_watchdog._runtime_idle_secs
@@ -411,6 +412,9 @@ class AcpSessionHandle:
         # that replayed turns. ``kas_record_retirement`` deletes the engine record of
         # a session that ends with it still False.
         self.holds_engine_state: bool = False
+        # The id the engine answered this handle's own ``session/new`` with; empty on a
+        # ``session/load`` handle. Read by ``kas_record_retirement.minted_session``.
+        self.minted_session_id: str = ""
         self.native_context_documents: dict[str, str] = {}
         self.native_context_documents_fit: Callable[[], bool] | None = None
         # Whether THIS session's array carries the member session-control entry.
@@ -439,6 +443,9 @@ class AcpSessionHandle:
         # or a workflow worker from ``session.kas_delete_delay_secs``; 0 ends the
         # session with the teardown, which on KAS deletes the record at once.
         self.delete_delay_secs = 0.0
+        # Set by ``new_conversation`` on KAS: end with the release and leave the
+        # delete, due at once, to the ``released_sessions`` sweep.
+        self.defer_record_delete = False
         # The release ``destroy()`` started, kept so a second ``destroy()`` waits for
         # it instead of releasing again (``_release_ending``).
         self._release_task: asyncio.Future[None] | None = None
@@ -669,6 +676,9 @@ class AcpSessionHandle:
         # a yield in prompt().
         self._parked_total: float = 0.0
         self._parked_since: float | None = None
+        # When this turn's prompt went out, until its first own event arrives;
+        # None otherwise. Read from outside via first_event_wait_secs().
+        self._first_event_due_since: float | None = None
         # Last /api/session-keepalive touch addressed to THIS session (monotonic,
         # 0.0 for none), and `_parked_total` when it landed. Written by
         # note_keepalive(); folded into both idle clocks in _dispatch_events.
@@ -1175,6 +1185,14 @@ class AcpSessionHandle:
         re-reported on every pass.
         """
         return self._parked_since
+
+    @property
+    def first_event_due_since(self) -> float | None:
+        """Monotonic timestamp this turn's prompt went out, until its first own event.
+
+        The identity an observer latches on, like :attr:`parked_since`.
+        """
+        return getattr(self, "_first_event_due_since", None)
 
     @property
     def awaiting_permission(self) -> bool:

@@ -18,7 +18,14 @@ from __future__ import annotations
 import unicodedata
 
 from kiro_crew import security
+from kiro_crew.computer_use import app_identity
+from kiro_crew.computer_use.app_identity import (
+    ANCHOR_HOST_TITLE,
+    ANCHOR_IMAGE_PATH,
+    REASON_UNCHECKED,
+)
 from kiro_crew.computer_use.types import (
+    ANCHOR_UNSET,
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
     CLICK_METHOD_AUTO,
@@ -176,10 +183,14 @@ def denied_rule_for(app: AppRef, bot_name: str = "") -> DeniedApp | None:
     driver has no page URL, and ``AXURL`` is not read anywhere in this package.
 
     *bot_name* is the operator's ``dashboard.bot_name`` (:func:`_shows_bot_name`).
+
+    A Windows ref (:data:`ANCHOR_IMAGE_PATH` or :data:`ANCHOR_HOST_TITLE`) is read with
+    more subjects, never fewer: the bundle prefixes and name substrings also run against
+    its TITLE, which is where a hosted window carries its identity, and an image-path
+    ref adds the file name of the program the kernel reports for it
+    (:func:`_deny_subjects`).
     """
-    bundle = (app.bundle_id or "").strip().lower()
-    name = (app.name or "").strip().lower()
-    title = (app.window_title or "").strip().lower()
+    bundles, names, title = _deny_subjects(app)
     for rule in _DENIED_BUNDLE_PREFIXES:
         # Both sides are lowercased. Lowercasing only the *subject* was a real
         # defect: ``com.apple.userNotificationCenter`` is stored mixed-case (that
@@ -188,15 +199,41 @@ def denied_rule_for(app: AppRef, bot_name: str = "") -> DeniedApp | None:
         # entry that cannot fire is worse than a missing one — it reads as
         # protection during review. ``TestDenylistCaseFolding`` walks the whole
         # table, so a future mixed-case entry cannot silently do nothing either.
-        if bundle and any(bundle.startswith(p.lower()) for p in rule.bundle_prefixes):
+        if any(bundle.startswith(p.lower()) for bundle in bundles for p in rule.bundle_prefixes):
             return rule
-        if name and any(sub.lower() in name for sub in rule.name_substrings):
+        if any(sub.lower() in name for name in names for sub in rule.name_substrings):
             return rule
         if title and any(sub.lower() in title for sub in rule.title_substrings):
             return rule
         if rule.category == CATEGORY_KIROCREW_SELF and _shows_bot_name(title, bot_name):
             return rule
     return None
+
+
+def _deny_subjects(app: AppRef) -> tuple[tuple[str, ...], tuple[str, ...], str]:
+    """``(bundle subjects, name subjects, title)`` the deny paths test *app* by.
+
+    The bundle id, name and title are always subjects. A Windows ref adds its title to
+    the bundle and name subjects: a window named like a host but not treated as one
+    carries its file name in ``bundle_id`` and ``name``, while a hosted window carries
+    its title there, so every rule that would match the title in those fields matches
+    it either way. An image-path ref adds the reported program file's name to both
+    lists, so a deny by name also matches a process whose own module list names it
+    differently. Empty subjects are dropped.
+    """
+    bundle = (app.bundle_id or "").strip().lower()
+    name = (app.name or "").strip().lower()
+    title = (app.window_title or "").strip().lower()
+    bundles = [bundle]
+    names = [name]
+    if app.anchor in (ANCHOR_IMAGE_PATH, ANCHOR_HOST_TITLE):
+        bundles.append(title)
+        names.append(title)
+    if app.anchor == ANCHOR_IMAGE_PATH:
+        program = app_identity.program_file_name(app.image_path)
+        bundles.append(program)
+        names.append(program)
+    return tuple(b for b in bundles if b), tuple(n for n in names if n), title
 
 
 def title_is_denied(title: str, bot_name: str = "") -> bool:
@@ -222,7 +259,12 @@ def title_is_denied(title: str, bot_name: str = "") -> bool:
     ) or _shows_bot_name(subject, bot_name)
 
 
-def check_app(app: AppRef, cfg: PolicyConfig) -> str | None:
+def check_app(
+    app: AppRef,
+    cfg: PolicyConfig,
+    *,
+    verify_anchor: "app_identity.AnchorVerifier | None" = None,
+) -> str | None:
     """Refuse *app* as a computer-use target, or return ``None`` to allow it.
 
     Order is deliberate and tightest-first:
@@ -235,6 +277,11 @@ def check_app(app: AppRef, cfg: PolicyConfig) -> str | None:
     their way past it, and an empty allow-list means "everything not denied"
     rather than "nothing" — the allow-list is an optional narrowing, not the
     primary enable (that lives on the keystone state file).
+
+    *verify_anchor* is the dispatch's identity check (``service.anchor_verifier``). An
+    allowed-apps entry that matches by name is honoured only when that check answers
+    ``None`` for *app*; see :func:`_allow_refusal`. It is consulted only after an entry
+    matched, so an empty list or a name outside it costs no check.
     """
     rule = denied_rule_for(app, cfg.bot_name)
     if rule is not None:
@@ -243,6 +290,9 @@ def check_app(app: AppRef, cfg: PolicyConfig) -> str | None:
     bundle = (app.bundle_id or "").strip().lower()
     name = (app.name or "").strip().lower()
     title = (app.window_title or "").strip().lower()
+    program = (
+        app_identity.program_file_name(app.image_path) if app.anchor == ANCHOR_IMAGE_PATH else ""
+    )
     for pattern in cfg.extra_denied_apps:
         # The TITLE is matched for a DENY only, never for the allow-list below. Deliberately
         # asymmetric, for the same reason the built-in floor reads ``title_substrings``:
@@ -256,20 +306,53 @@ def check_app(app: AppRef, cfg: PolicyConfig) -> str | None:
         # operator uses to narrow. The known cost is the mirror of the built-in title rule's:
         # an unrelated window whose title happens to contain a denied pattern is refused,
         # which is visible and recoverable, where the reverse is neither.
-        if _matches_operator_pattern(pattern, bundle, name, title):
+        if _matches_operator_pattern(pattern, bundle, name, title) or (
+            _matches_operator_pattern(pattern, program, "")
+        ):
             return REFUSAL_DENIED_APP.format(
                 app=app.bundle_id or app.name,
                 reason="added to the blocked list by the operator",
             )
 
-    if cfg.allowed_apps and not any(
-        _matches_operator_pattern(pattern, bundle, name) for pattern in cfg.allowed_apps
-    ):
-        return REFUSAL_DENIED_APP.format(
-            app=app.bundle_id or app.name,
-            reason="not in the operator's allowed-apps list",
-        )
-    return None
+    if not cfg.allowed_apps:
+        return None
+    reason = _allow_refusal(app, cfg.allowed_apps, bundle, name, verify_anchor)
+    if reason is None:
+        return None
+    return REFUSAL_DENIED_APP.format(app=app.bundle_id or app.name, reason=reason)
+
+
+def _allow_refusal(
+    app: AppRef,
+    allowed: tuple[str, ...],
+    bundle: str,
+    name: str,
+    verify_anchor: "app_identity.AnchorVerifier | None",
+) -> str | None:
+    """Why a non-empty *allowed* list does not cover *app*, or ``None`` when it does.
+
+    The entry is matched by name first, exactly as before (bundle id or display name,
+    never the title). An image-path ref must ALSO match by the file name of the program
+    Windows reports for it, so a display name can never stand in for the program file;
+    when no path was reported the name match stands only to pick the refusal, which the
+    check below then gives. A name outside the list is refused without asking anyone.
+
+    After a match, every ref asks *verify_anchor*, and only ``None`` allows. With no
+    verifier, an unanchored ref keeps the plain name match (the in-process callers that
+    never had one), while an anchored ref is refused: a ref that names its program file
+    is never trusted without the check that reads it.
+    """
+    matched = any(_matches_operator_pattern(pattern, bundle, name) for pattern in allowed)
+    if matched and app.anchor == ANCHOR_IMAGE_PATH and app.image_path:
+        file_name, stem = app_identity.anchored_names(app.image_path)
+        matched = any(_matches_operator_pattern(pattern, file_name, stem) for pattern in allowed)
+    if not matched:
+        return "not in the operator's allowed-apps list"
+    if verify_anchor is None:
+        if app.anchor == ANCHOR_UNSET:
+            return None
+        return REASON_UNCHECKED
+    return app_identity.checked(verify_anchor, app)
 
 
 def typed_text_denied(session_key: str, *, agent: str = "", app_context: str = "") -> list[str]:

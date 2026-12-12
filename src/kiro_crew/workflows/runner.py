@@ -43,6 +43,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from kiro_crew.feature_days import record_feature
 from kiro_crew.metrics.events import WORKFLOW_RUNS, emit_counter
+from kiro_crew.strict_json import json_plain
 from kiro_crew.tracing import provider as trace_provider
 from kiro_crew.tracing import surfaces as trace_surfaces
 from kiro_crew.tracing import workflows as trace_workflows
@@ -367,7 +368,11 @@ def _result_hash(value: Any) -> str:
     try:
         blob = json.dumps(value, sort_keys=True, default=str)
     except Exception:  # noqa: BLE001
-        blob = repr(value)
+        try:
+            blob = repr(value)
+        except ValueError:
+            # ``repr`` refuses an int past the interpreter's digit limit.
+            blob = repr(json_plain(value))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
 
@@ -541,6 +546,7 @@ class _RunContext:
         self._root_scope = _CallScope(self, ())
         self._failed_task_logs = 0
         self._refusal_logs = 0
+        self._rerun_refusal_logs = 0
         self._budget_watch = BudgetWatch(budget.total, run_id=run_id)
         # call_index → why that call failed (bounded/redacted). Kept alongside
         # agent_results so "no result" is always accompanied by a reason.
@@ -629,7 +635,9 @@ class _RunContext:
         use_phase = phase or self._current_phase
         # str(): a script can pass a non-string prompt (a dict row, a number); the
         # label is display-only, and the call's own try records what agent_fn does.
-        call_label = label or _fallback_label(str(prompt))
+        # json_plain: a script's label can be any value; the ceiling text and the
+        # refusal log build its text, which Python refuses for a very large int.
+        call_label = json_plain(label or _fallback_label(str(prompt)))
         # The ordinal of the phase this call runs in; 0 when it names a phase of its
         # own (``phase=``) or runs before any ``ctx.phase``.
         phase_index = (
@@ -792,7 +800,12 @@ class _RunContext:
                 "error": error,
             },
         )
-        return result
+        # The script gets its own copy: editing a result in place must not change the
+        # value stored for this call, which a rerun replays and a prior run still holds.
+        try:
+            return copy.deepcopy(result)
+        except Exception:  # noqa: BLE001 - a result that cannot be copied is returned as is
+            return result
 
     # --- scheduling (delegate to the dsl combinators with the run's cap) ---
     # Each combinator bounds ITS OWN fan-out (which also covers non-agent thunks);
@@ -1026,7 +1039,7 @@ class _RunContext:
     ) -> str:
         if self._open_session_fn is None:
             raise RuntimeError("ctx.open_session is not available for this run (no session port)")
-        self._refuse_on_prefix_rerun("open_session")
+        await self._refuse_on_prefix_rerun("open_session")
         guard = getattr(self, "_execution_guard", None)
         if guard is not None:
             await guard()
@@ -1043,7 +1056,7 @@ class _RunContext:
             model=model,
         )
 
-    def _refuse_on_prefix_rerun(self, verb: str) -> None:
+    async def _refuse_on_prefix_rerun(self, verb: str) -> None:
         if not self._prefix_rerun:
             return
         message = (
@@ -1051,7 +1064,17 @@ class _RunContext:
             "run's sessions and messages cannot be replayed safely. Rerun from call 0 "
             "or edit the script."
         )
-        self._record(self._stream.log(self.now, message=message))
+        # A script imports nothing, so a retry loop around this call suspends only
+        # inside it: the log lines are capped like the failed-task lines, and the
+        # refusal leaves after one loop turn, so such a loop can neither flood the
+        # event stream nor keep Cancel and the wall-clock ceiling from running.
+        self._rerun_refusal_logs += 1
+        if self._rerun_refusal_logs <= self._FAILED_TASK_LOG_LIMIT:
+            line = message
+            if self._rerun_refusal_logs == self._FAILED_TASK_LOG_LIMIT:
+                line += " (further refusals in this run are not logged)"
+            self._record(self._stream.log(self.now, message=line))
+        await asyncio.sleep(0)
         raise RuntimeError(message)
 
     async def send_to_session(self, slot: str, message: str) -> dict:
@@ -1059,7 +1082,7 @@ class _RunContext:
             raise RuntimeError(
                 "ctx.send_to_session is not available for this run (no session port)"
             )
-        self._refuse_on_prefix_rerun("send_to_session")
+        await self._refuse_on_prefix_rerun("send_to_session")
         guard = getattr(self, "_execution_guard", None)
         if guard is not None:
             await guard()

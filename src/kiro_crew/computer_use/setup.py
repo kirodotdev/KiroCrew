@@ -185,15 +185,15 @@ def _keystone() -> dict:
     return enable_state.load_state()
 
 
-#: Platforms with a native (Kiro Crew's own) desktop driver; ``backend.select_default_backend``
-#: builds one only here.
+#: Platforms where ``auto`` is the native (Kiro Crew's own) desktop driver. Linux has
+#: one too, built by ``backend.select_default_backend`` only for ``driver: native``.
 NATIVE_DRIVER_PLATFORMS: frozenset[str] = frozenset({PLATFORM_MACOS, PLATFORM_WINDOWS})
 
 
 def effective_driver(platform: str, choice: str) -> str:
     """``upstream`` or ``native`` for *platform* under the owner's *choice* (D3).
 
-    Linux ``auto`` is the upstream driver (there is no native one); Windows and
+    Linux ``auto`` is the upstream driver (the native one is opt-in); Windows and
     macOS ``auto`` stay native. An explicit ``upstream`` stays ``upstream``
     everywhere, so on macOS, where it is not offered, :func:`build_status`
     reports it as ``unsupported``.
@@ -387,20 +387,33 @@ def build_status(
     if kind == DRIVER_NATIVE:
         order = ["verify", "ready"]
         status_of = {"verify": STEP_NA, "ready": STEP_PENDING}
-        if platform not in NATIVE_DRIVER_PLATFORMS:
-            # No native driver exists here (Linux, or an OS we do not know): the
-            # backend refuses every call, so setup must not report a working driver.
-            from kiro_crew.computer_use import backend as backend_mod
-
+        if platform not in NATIVE_DRIVER_PLATFORMS and platform != PLATFORM_LINUX:
+            # No native driver exists for an OS we do not know: the backend refuses every call.
             doc["driver"]["installed"] = False
             doc["capabilities"] = dict(session_mod.NO_CAPS)
-            reason = (
-                backend_mod.LINUX_REASON
-                if platform == PLATFORM_LINUX
-                else "This operating system has no built-in driver."
+            return finish(
+                UNSUPPORTED,
+                "This operating system has no built-in driver.",
+                failed="ready",
+                problem=PROBLEM_NO_NATIVE_DRIVER,
             )
-            return finish(UNSUPPORTED, reason, failed="ready", problem=PROBLEM_NO_NATIVE_DRIVER)
         doc["driver"]["installed"] = True
+        if platform == PLATFORM_WINDOWS:
+            # The session's capabilities and limitation describe the upstream driver,
+            # which delivers input in the background. ``doc["capabilities"]`` is a
+            # copy, so this write leaves the session's own mapping alone. The
+            # built-in Windows driver has no per-process input: a
+            # key press goes to the operator's keyboard focus, taken first for an
+            # addressed element (``WindowsBackend._focus``). So it never claims
+            # background input, and the upstream driver's background-click line is
+            # not its limit. The localized capability row carries the fact; no
+            # English line is added here.
+            doc["capabilities"]["background_input"] = False
+            doc["limitations"] = [
+                item
+                for item in doc["limitations"]
+                if item != session_mod.LIMIT_WINDOWS_BACKGROUND_SURFACES
+            ]
         if locked:
             return finish(DISABLED, "Computer use is turned off by your organization's policy.")
         if not session.supported:
@@ -548,14 +561,22 @@ def get_setup_status(home: "str | os.PathLike[str] | None" = None) -> dict[str, 
         # ``running``, so a read in the other order can catch the old disk state
         # with ``running`` already off and report a finished install as missing.
         install_progress = install_mod.PROGRESS.snapshot()
+        platform = _platform()
+        choice = enable_state.driver_choice(keystone)
+        if platform == PLATFORM_LINUX and effective_driver(platform, choice) == DRIVER_NATIVE:
+            from kiro_crew.computer_use import linux_session
+
+            session = linux_session.setup_session_info()
+        else:
+            session = session_mod.detect()
         return build_status(
-            platform=_platform(),
-            choice=enable_state.driver_choice(keystone),
+            platform=platform,
+            choice=choice,
             keystone_enabled=enable_state.is_enabled(keystone),
             locked=enable_state.locked_by_policy(),
             install_state=install_mod.install_state(root),
             install_progress=install_progress,
-            session=session_mod.detect(),
+            session=session,
             progress=load_progress(root),
             supervisor_status=sup_status,
             verifying=_verify_running.is_set(),

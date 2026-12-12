@@ -91,6 +91,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     ManifestUnreadable,
     _ArchiveTooLarge,
     _bound_gib,
+    _bundle_carries_data,
     _bundle_carries_named_stores,
     _bundle_lacks_all,
     _chain_is_link_free,
@@ -98,12 +99,15 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     _copytree_safe,
     _data_filter,
     _dir_flags_nofollow,
+    _entries_refusal,
     _escape_one,
     _hold_reader_lock,
     _immutable_read_may_stand_in,
     _make_staging_copy_writable,
     _manifest_components,
+    _most,
     _print_manifest,
+    _rebuildable_root,
     _recorded_skips,
     _records_omission_of,
     _refuse_if_changed_since,
@@ -126,10 +130,12 @@ from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
     _configured_named_workspace_trees,
     _estimate_selected_bytes,
     _fsize,
+    _report_app_data_left_out,
     _report_named_workspaces_left_out,
     _staged_trees,
 )
 from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
+    _APP_DATA_TREES,
     _BOM_TOLERANT_JSON_OBJECTS,
     _BYTES_PARSED_JSON_OBJECTS,
     _CONFIG_SETTINGS_DOCUMENTS,
@@ -148,6 +154,8 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _STRICT_JSON_LISTS,
     _TREE_DOCUMENT_VALIDATORS,
     _WHOLE_TREE_COMPONENTS,
+    APP_DATA,
+    APPS_DIR,
     COMPONENT_HELP,
     COMPONENT_JSON_LISTS,
     COMPONENT_JSON_OBJECTS,
@@ -169,6 +177,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     SecretPolicy,
     UnsafeComponentRoot,
     _facade,
+    _hidden_app_leaves,
     _is_host_local,
     _may_hold_host_local,
     _mc_dir,
@@ -176,6 +185,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _tree_roots_replace_clears,
     _want,
     adopt_archive_crons_name,
+    app_data_trees,
     archive_member_path,
     component_trees,
     is_named_workspace_tree,
@@ -184,6 +194,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     named_workspace_scope,
     resolve_components,
     safe_tree_root,
+    set_app_data_trees,
     set_named_workspace_trees,
 )
 from kiro_crew.snapshot_merge import (  # noqa: F401 - facade re-exports
@@ -923,6 +934,7 @@ def snapshot_main(
     try:
         with tarfile.open(outfile) as probe:
             _refuse_oversized_archive(probe, max_bytes=archive_bound)
+            carries_data = _bundle_carries_data(probe)
     except _ArchiveTooLarge as e:
         print(f"❌ {e}.")
         print(
@@ -937,7 +949,21 @@ def snapshot_main(
         _audit("snapshot_rejected", f"{outfile} ({human}): unreadable: {e}")
         return 1
 
-    print(f"✅ Snapshot created: {outfile} ({human})")
+    # Asked as a CLASS via `pinned_fs.omits_wanted_data`, never by listing reason codes,
+    # so a new reason counts as incomplete by default.
+    omitted = [s for s in omissions if pinned_fs.omits_wanted_data(s["reason"])]
+    if carries_data:
+        print(f"✅ Snapshot created: {outfile} ({human})")
+    else:
+        # Most often the wrong data home: a cron line that misses KIROCREW_HOME.
+        print(f"⚠️  Snapshot written to {outfile} ({human}), but it carries no data.")
+        print(
+            f"   It holds no file from {_safe_name(mc)}. If your data lives elsewhere, "
+            "set KIROCREW_HOME for this run."
+        )
+        if omitted:
+            print("   Some of what it was asked to carry was left out (see MANIFEST.json).")
+        print("   Nothing was pruned.")
     # The bundle on local disk is not redacted either, so it gets the same notice as
     # the copy that leaves the host: which components carry credential material.
     _report_unresolved_payload(selected, uploading=False)
@@ -946,9 +972,9 @@ def snapshot_main(
     _audit("snapshot_created", f"{outfile} ({human})")
 
     # Prune. --keep is a promise about local disk, so retention runs after every
-    # successful bundle unless the omission guard below holds it: a daily backup must
-    # not turn into an unbounded pile of bundles -- the disk fills, and then the
-    # snapshot that would have worked cannot be written either.
+    # successful bundle unless it carries no data or the omission guard below holds it:
+    # a daily backup must not turn into an unbounded pile of bundles -- the disk fills,
+    # and then the snapshot that would have worked cannot be written either.
     # Newest by the stamp in the name, not the mtime: a bundle copied back in
     # from off-host storage is not newer than the one this run just wrote. That
     # bundle holds the first slot whatever the others say, so a clock set back
@@ -962,13 +988,12 @@ def snapshot_main(
     # does not prove absence: a database can still ride as a byte copy. The member check
     # lets a schedule that can never carry a path (a sandboxed cron) keep its count.
     # Every other older bundle is kept, and goes away on the next complete run.
-    # Asked as a CLASS via `pinned_fs.omits_wanted_data`, never by listing reason codes,
-    # so a new reason counts as incomplete by default.
-    omitted = [s for s in omissions if pinned_fs.omits_wanted_data(s["reason"])]
     # Older bundles name the cron store as an archive does, not as the data home does.
     omitted_paths = [archive_member_path(str(s["path"])) for s in omitted]
     held: list[Path] = []
-    for old in snaps[args.keep :]:
+    # A bundle that carries no data prunes nothing. The next run with data prunes back to
+    # --keep as before, so empty bundles still fill slots and it keeps fewer with data.
+    for old in snaps[args.keep :] if carries_data else []:
         if omitted and not _bundle_lacks_all(old, omitted_paths):
             held.append(old)
             continue
@@ -1475,6 +1500,10 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             # in a bundle that declares the component: an older one restores none of them.
             # Extraction already dropped every link, so a directory here is the bundle's own.
             set_named_workspace_trees(tuple(d.name for d in snap.iterdir() if d.is_dir()))
+        if declared is not None and APP_DATA in declared:
+            # Likewise the bundle's own `apps/<name>/data/` folders, less any holding files
+            # this host hides from its agents: the restore leaves those as they are here.
+            set_app_data_trees(app_data_trees(snap))
         if partial_root and declared is None and components is None:
             # A partial root with no component map would fall through to all-components,
             # so replace would displace live components it never held. Only a COMPLETE
@@ -1777,6 +1806,17 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                 f"reason=io_failure from={snap_path.name}: {e}",
             )
             return 1
+        if _want(components, "crons"):
+            # Only a restore that installed the bundle's crons trusts its job ids.
+            from kiro_crew.restored_app_chats import reassign_app_chats
+
+            try:
+                reassigned = reassign_app_chats(snap, mc)
+            except Exception as e:  # noqa: BLE001 - the restore itself has already landed
+                print(f"⚠  Could not give app chats back to their app's schedules: {e}")
+            else:
+                if reassigned:
+                    print(f"  ✅ {reassigned} app chat(s) given back to their app's schedules")
 
     # Integrity check
     if _want(components, "memory") and (mc / "memory.db").is_file():

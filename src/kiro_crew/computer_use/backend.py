@@ -32,11 +32,13 @@ import logging
 import sys
 import threading
 import time
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import index
 from kiro_crew.computer_use.types import (
+    ANCHOR_LAUNCH_TARGET,
+    ANCHOR_UNSET,
     DRIVER_AUTO,
     DRIVER_NATIVE,
     DRIVER_UPSTREAM,
@@ -73,6 +75,9 @@ from kiro_crew.computer_use.types import (
     SnapshotRequest,
 )
 
+if TYPE_CHECKING:
+    from kiro_crew.computer_use.point_click import PointHit
+
 logger = logging.getLogger(__name__)
 
 # Reasons the non-macOS backends report. Concrete rather than "not supported":
@@ -83,10 +88,6 @@ logger = logging.getLogger(__name__)
 #: client will not build, so this is the fallback for a failed driver IMPORT —
 #: a partial install, not a missing implementation.
 WINDOWS_REASON = "the Windows UI Automation driver could not be loaded on this host"
-LINUX_REASON = (
-    "Kiro Crew has no native Linux driver; set the computer-use driver to auto or "
-    "upstream to use the open-source driver"
-)
 MACOS_UPSTREAM_REASON = (
     "the open-source driver is not offered on macOS yet; set the computer-use "
     "driver to auto or native to use the built-in macOS driver"
@@ -314,19 +315,102 @@ class ComputerUseBackend(abc.ABC):
     def close(self) -> None:
         """Release resources. Safe to call repeatedly."""
 
+    def session_refusal(self) -> "str | None":
+        """Why no call can run in this process's desktop session, or ``None``.
+
+        The dispatch chokepoint asks it of every backend, for every tool but
+        ``computer_end_turn``, right after the keystone enable and before the app is
+        resolved, so a refusal here comes before any window list, tree walk, capture
+        or input. It must never raise. A non-``None`` answer is the whole refusal,
+        returned to the model as final prose, so it names no desktop content. The
+        default is no refusal. The native Windows driver answers it; the native Linux
+        driver and the upstream driver keep the default and refuse a session they
+        cannot drive inside each of their own calls, before they list a window.
+        """
+        return None
+
     #: True when the driver itself refuses a point another window owns, with an
     #: occlusion-aware OS hit test (the native macOS and Windows drivers). Every
     #: other backend is held by the service to :meth:`window_bounds`, and refused
     #: when it reports none: the default is the fail-closed one.
     confines_points_natively: bool = False
 
+    #: The roles a coordinate ``auto`` click may press BY ELEMENT: the dispatcher
+    #: resolves a left single or double click at a point to the indexed control of one
+    #: of these roles that :meth:`point_target` finds under it (``point_click``), and
+    #: the call then runs as an ``accessibility`` click with
+    #: ``ClickRequest.resolved_from`` set. Empty keeps the backend's own ``auto``
+    #: handling, and :meth:`point_target` is never asked. A backend that sets it must
+    #: check in ``click`` that its window still owns ``resolved_from``, and that the
+    #: control there is still the one resolved, before it acts: another window or
+    #: control may have come on top since.
+    point_click_roles: frozenset[str] = frozenset()
+
+    def point_target(
+        self,
+        app: AppRef,
+        point: "tuple[float, float]",
+        *,
+        origin: "tuple[float, float, float, float]",
+        text_limit: int,
+    ) -> "PointHit | str":
+        """The control a click at the screen *point* reaches in *app*, read LIVE, or a refusal.
+
+        Asked by ``point_click`` for a backend with :attr:`point_click_roles`, so it
+        answers in the snapshot's terms: the control of one of those roles the OS's own
+        hit test finds on top at the point, its title clipped at *text_limit* and its
+        frame window-local against *origin*. A string is the whole refusal, as final
+        model prose. Must never raise. The default refuses every point as having no
+        control under it, so a backend that names roles without answering this fails
+        closed.
+        """
+        # Imported here: the MCP servers load this module before their tool list, under a
+        # fixed module budget (test_mcp_listing_import_budget), and only a point click
+        # needs this.
+        from kiro_crew.computer_use.point_click import ERR_NO_CONTROL_AT_POINT
+
+        x, y = point
+        return ERR_NO_CONTROL_AT_POINT.format(app=app.bundle_id or app.name, x=int(x), y=int(y))
+
     def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
         """*app*'s window rect ``(x, y, w, h)`` in top-left screen coordinates, or ``None``.
 
         Read by ``floors.check_point_in_window`` for a backend that does not confine
-        points natively. ``None`` means "unknown", which refuses the gesture.
+        points natively, and by ``point_click`` to refuse a point on a window that
+        moved since its snapshot. ``None`` means "unknown", which refuses the gesture.
         """
         return None
+
+    def verify_anchor(self, app: AppRef) -> "str | None":
+        """Whether *app* may satisfy a non-empty ``allowed_apps`` it matched by name.
+
+        ``None`` allows; any string is the refusal's reason. Asked only after an entry
+        matched, through ``service.anchor_verifier``, which turns an exception here into
+        a refusal.
+
+        The default names the platforms that keep the plain name match, rather than
+        letting every platform it does not recognise keep it. A ref the driver did not
+        anchor, or a launch target, keeps the name match on macOS and Linux until their
+        drivers read a program's identity. On Windows the same ref comes from a driver
+        that reports names only, which cannot tell two programs of one file name apart,
+        so it is refused with the built-in driver named as the remedy. Any other
+        platform, and any anchor kind this default does not know, is refused: a driver
+        that anchors a ref says how by overriding this method.
+        """
+        # Imported here: the MCP servers load this module before their tool list, under a
+        # fixed module budget (test_mcp_listing_import_budget), and only a check needs these.
+        from kiro_crew.computer_use.app_identity import (
+            REASON_DOWNLOADED_DRIVER,
+            REASON_DRIVER_CANNOT_CHECK,
+        )
+
+        if app.anchor in (ANCHOR_UNSET, ANCHOR_LAUNCH_TARGET):
+            platform = self.platform_id
+            if platform in (PLATFORM_MACOS, PLATFORM_LINUX):
+                return None
+            if platform == PLATFORM_WINDOWS:
+                return REASON_DOWNLOADED_DRIVER
+        return REASON_DRIVER_CANNOT_CHECK
 
 
 class UnsupportedBackend(ComputerUseBackend):
@@ -367,6 +451,19 @@ class UnsupportedBackend(ComputerUseBackend):
             ok=False,
             text=REFUSAL_UNSUPPORTED.format(platform=self._platform_id, reason=self._reason),
         )
+
+    def verify_anchor(self, app: AppRef) -> "str | None":
+        """The default's answer, with any refusal replaced by this backend's own.
+
+        The launch probe asks this before the launch verb refuses, so it is the one
+        answer an operator with a non-empty ``allowed_apps`` sees. On Windows this backend
+        is what a built-in driver that failed to load leaves behind, and the default's
+        downloaded-driver reason would name that same driver as the remedy. Where the
+        default keeps the name match, the verb that follows refuses with this text anyway.
+        """
+        if super().verify_anchor(app) is None:
+            return None
+        return self._refuse().text
 
     def list_apps(self) -> DriverResult:
         return self._refuse()
@@ -874,10 +971,14 @@ def select_default_backend(choice: "str | None" = None) -> ComputerUseBackend:
     if platform_compat.IS_LINUX:
         if choice != DRIVER_NATIVE:
             return _upstream_backend(PLATFORM_LINUX)
-        # Deferred + circular: linux_driver subclasses UnsupportedBackend.
-        from kiro_crew.computer_use.linux_driver import LinuxBackend
+        try:
+            # Deferred + circular: linux_driver subclasses ComputerUseBackend.
+            from kiro_crew.computer_use.linux_driver import LinuxBackend
 
-        return LinuxBackend()
+            return LinuxBackend()
+        except Exception as exc:
+            logger.warning("Linux computer-use driver unavailable: %s", exc)
+            return UnsupportedBackend(PLATFORM_LINUX, DRIVER_IMPORT_REASON.format(detail=exc))
     return UnsupportedBackend(PLATFORM_UNSUPPORTED, UNKNOWN_PLATFORM_REASON)
 
 

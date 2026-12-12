@@ -866,6 +866,15 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "membership cuts a quiet MCP call at the built-in bound or recovers a lost call "
         "late, which is a defect, not a feature the reader would choose a harness by"
     ),
+    "ACP_BACKENDS_SPAWN_CALL_RECEIPTS": (
+        "whether a brokered spawn_sub_agents reply's relayed mark is held until the "
+        "harness reports that call with the same reply, which needs a stubbed "
+        "kirocrew-core. Both states deliver every child's result: a member skips the "
+        "completion turn of a reply it confirmed, a non-member plays it. A wrong "
+        "membership holds a mark that no report confirms, so its completions arrive "
+        "when the turn ends, which is a defect, not a feature the reader would choose "
+        "a harness by"
+    ),
     "ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS": (
         "whether an advertised <model>[<effort>] id is applied as two writes. The "
         "model switch either lands or is refused, which its own line already says"
