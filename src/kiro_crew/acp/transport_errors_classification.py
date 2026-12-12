@@ -104,9 +104,11 @@ _RE_5XX_NAMED = re.compile(
 # "API Error:" is the claude-agent-acp seam's status prefix: Anthropic's overload
 # answer arrives as "API Error: 529 {...overloaded_error...}", and once Claude
 # Code's own retries are spent as "API Error: Repeated 529 Overloaded errors",
-# which the named "overloaded error" token above catches. 
+# which the named "overloaded error" token above catches. "status:" is Codex's
+# spelling once its own retries are spent ("exceeded retry limit, last status:
+# 502 Bad Gateway"): for 502 and 504 the code is that frame's only 5xx signal.
 _RE_5XX_STATUS = re.compile(
-    r"(?:HTTP|status|API\s+Error:)\s*(?:code\s*)?(?:50[0234]|529)\b", re.IGNORECASE
+    r"(?:HTTP|status:?|API\s+Error:)\s*(?:code\s*)?(?:50[0234]|529)\b", re.IGNORECASE
 )
 _RE_CONNECTION = re.compile(
     r"\bE(?:CONNREFUSED|CONNRESET|CONNABORTED|TIMEDOUT|PIPE|HOSTUNREACH|AI_AGAIN)\b"

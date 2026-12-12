@@ -448,7 +448,9 @@ for Kiro/Bedrock, "try your request again" for the claude-agent-acp seam's
 generic upstream 500, whose frame has no named exception and no HTTP status, so
 the hint is its only transient marker). Onboarding a backend means auditing that
 alternation. The status and named-token patterns carry provider spellings too:
-`_RE_5XX_STATUS` reads a status after `HTTP`, `status` or the claude-agent-acp
+`_RE_5XX_STATUS` reads a status after `HTTP`, `status` (with or without Codex's
+colon, as in `exceeded retry limit, last status: 502 Bad Gateway`, whose reason
+phrase is no named token) or the claude-agent-acp
 seam's `API Error:` prefix, so Anthropic's overload answer (`API Error: 529
 {...overloaded_error...}`) is a retryable `http_5xx`, and `_RE_5XX_NAMED`'s
 `overloaded error` token covers Claude Code's summary once its own retries are
