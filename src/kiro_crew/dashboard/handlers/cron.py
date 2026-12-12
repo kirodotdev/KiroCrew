@@ -137,6 +137,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _load_workspace_lessons,
         _parse_lesson_replaces,
         _prepare_member_lesson_store,
+        _stamp_agent_page,
         _surface_lesson_saved,
         _vector_tier_populated,
         api_lessons,
