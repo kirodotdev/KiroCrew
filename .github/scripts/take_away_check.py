@@ -34,10 +34,26 @@ Exit 0 = pass (no hit, or a hit with reader lines); 1 = fail.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import sys
 from collections import Counter
+from pathlib import Path
+
+
+def _load_git_names():
+    """`scripts/git_names.py`, loaded by path: neither folder is a package."""
+    path = Path(__file__).resolve().parents[2] / "scripts" / "git_names.py"
+    spec = importlib.util.spec_from_file_location("git_names", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_GIT_NAMES = _load_git_names()
 
 ENTRIES = ("chat", "cron", "subagent", "app", "crew page", "release")
 
@@ -84,22 +100,26 @@ def parse_diff(text: str) -> list[FileDiff]:
     """Split a unified git diff into per-file added/removed lines.
 
     Does not rely on hunk line counts, so a hand-trimmed fixture still parses.
+    Each file's path is read from its header lines as `git apply` reads it
+    (`scripts/git_names.py`): a C-quoted name is unquoted, the TAB git writes
+    after a name holding a space is dropped, and the post-image name wins.
     """
     files: list[FileDiff] = []
     cur: FileDiff | None = None
     in_hunk = False
-    for line in text.splitlines():
+    for line in text.split("\n"):  # not splitlines: a name can hold U+2028
         if line.startswith("diff --git "):
-            m = re.match(r"diff --git a/(\S+) b/(\S+)", line)
-            cur = FileDiff(path=m.group(2) if m else line.split()[-1])
+            cur = FileDiff(path=_GIT_NAMES.diff_git_path(line) or "")
             files.append(cur)
             in_hunk = False
             continue
         if cur is None:
             continue
         if not in_hunk:
-            if line.startswith("+++ b/"):
-                cur.path = line[6:]
+            if line.startswith(("--- ", "+++ ")):
+                cur.path = _GIT_NAMES.header_path(line) or cur.path
+            elif line.startswith("rename to "):
+                cur.path = _GIT_NAMES.unquote(line[len("rename to ") :])
             in_hunk = line.startswith("@@")
             continue
         if line.startswith("+"):
@@ -165,18 +185,19 @@ def detect(diff_text: str) -> list[str]:
         if not fd.path.startswith(PRODUCT_DIR) or _is_test_path(fd.path):
             continue
         name = fd.path.rsplit("/", 1)[-1]
+        where = _GIT_NAMES.shown(fd.path)  # one line, C-quoted if it holds a control character
         if name.endswith("_migration.py") and any(_is_code(x) for x in fd.added + fd.removed):
-            hits.append(f"migration: {fd.path} added or changed")
+            hits.append(f"migration: {where} added or changed")
         if not fd.path.endswith(".py"):
             continue
         for x in _net_added(fd, HIDDEN_DIR_RE):
-            hits.append(f"hide: {fd.path} passes a new extra_hidden_dirs ({x})")
+            hits.append(f"hide: {where} passes a new extra_hidden_dirs ({x})")
         for x in _net_added(fd, AGENTS_ROW_DELETE_RE):
-            hits.append(f"delete: {fd.path} deletes config.agents rows ({x})")
+            hits.append(f"delete: {where} deletes config.agents rows ({x})")
         for x in fd.removed:
             m = PUBLIC_DEF_RE.match(x)
             if m and (fd.path, m.group(1)) not in added_defs:
-                hits.append(f"remove: {fd.path} removes public def {m.group(1)}()")
+                hits.append(f"remove: {where} removes public def {m.group(1)}()")
     return hits
 
 

@@ -186,7 +186,9 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           diff_file="$(mktemp)"
-          git diff --text --no-textconv --no-ext-diff "$MERGE_BASE" "$HEAD_SHA" > "$diff_file"
+          # Pinned: the parser reads the a/ b/ headers git prints with no colour or converter.
+          git diff --text --no-color --no-ext-diff --no-textconv --find-renames \
+            --src-prefix=a/ --dst-prefix=b/ "$MERGE_BASE" "$HEAD_SHA" > "$diff_file"
           python3 .github/scripts/take_away_check.py "$diff_file"
 
       # ── App-repo commit for an adopted app's wheel copy ─────────────

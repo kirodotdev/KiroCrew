@@ -13,6 +13,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 
 from kiro_crew import platform_compat
+from kiro_crew.platform.update_governance import git_output_args
 
 
 def no_index_diff(old: str, new: str, *, git: Sequence[str], env: Mapping[str, str]) -> str:
@@ -34,7 +35,17 @@ def no_index_diff(old: str, new: str, *, git: Sequence[str], env: Mapping[str, s
         # A timeout ends git's whole tree: on Windows `git` is often a launcher
         # whose child would otherwise hold the pipes past the 10 s.
         r = platform_compat.run_killing_tree_on_timeout(
-            [*git, "diff", "--no-index", "--no-textconv", "--no-ext-diff", "--", a, b],
+            [
+                *git,
+                *git_output_args(),
+                "diff",
+                "--no-index",
+                "--no-textconv",
+                "--no-ext-diff",
+                "--",
+                a,
+                b,
+            ],
             cwd=tmp,
             capture_output=True,
             timeout=10,

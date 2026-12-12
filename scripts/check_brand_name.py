@@ -157,6 +157,21 @@ URL_START = re.compile(
 URL_TERMINATOR = re.compile(r"[\"'<>()\[\]`,;\s]")
 
 
+def _git_names():
+    """``scripts/git_names.py``: the one builder of a parsed git call's argv and env."""
+    scripts = os.path.dirname(os.path.abspath(__file__))
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import git_names  # noqa: E402  (reused, not copied)
+
+    return git_names
+
+
+def _shown(name: str) -> str:
+    """``scripts/git_names.shown``: a printed name is never more than one line."""
+    return _git_names().shown(name)
+
+
 def hyphen_interior(line: str, start: int) -> bool:
     """Is the brand at ``start`` inside a hyphenated identifier?
 
@@ -283,7 +298,7 @@ class Violation:
     text: str
 
     def render(self) -> str:
-        head = f"{self.path}:{self.line_no}: {self.token!r} -> {CORRECT!r}"
+        head = f"{_shown(self.path)}:{self.line_no}: {self.token!r} -> {CORRECT!r}"
         return f"{head}\n    {self.text.strip()[:160]}"
 
 
@@ -466,17 +481,19 @@ def git(args: list[str]) -> str:
     undecodable file becomes a deliberate fail-closed.
     """
     return subprocess.run(
-        ["git", *args],
+        _git_names().git_argv(*args),
         cwd=REPO_ROOT,
         capture_output=True,
         check=True,
         encoding="utf-8",
-        errors="replace",
+        errors="replace", env=_git_names().git_env(),
     ).stdout
 
 
 def tracked_files() -> list[str]:
-    return [p for p in git(["ls-files"]).splitlines() if in_scope(p)]
+    # `-z`: line output C-quotes a name with a quote, a backslash, a control
+    # character or a non-ASCII byte, and the quoted spelling fails in_scope.
+    return [p for p in git(["ls-files", "-z"]).split("\0") if p and in_scope(p)]
 
 
 _SCOPE_MODULE = None
@@ -792,7 +809,7 @@ def report(violations: Iterable[Violation], *, enforcing: bool, base: str | None
             tally[f"{head}/" if tail else head] = tally.get(f"{head}/" if tail else head, 0) + 1
         print(f"\nby top-level path ({len(tally)} entries, all {len(violations)} lines):")
         for name, count in sorted(tally.items(), key=lambda kv: (-kv[1], kv[0])):
-            print(f"  {count:>5}  {name}")
+            print(f"  {count:>5}  {_shown(name)}")
         print()
 
     for v in violations[:shown]:
@@ -837,7 +854,7 @@ def enforce_diff(base: str) -> int:
             "or add their suffix to SKIP_SUFFIXES in scripts/check_brand_name.py:"
         )
         for path in unreadable:
-            print(f"  {path}")
+            print(f"  {_shown(path)}")
         return 1
 
     return report(found, enforcing=True, base=base)
@@ -874,7 +891,7 @@ def main(argv: list[str]) -> int:
                 "product name in them was never checked:"
             )
             for path in unreadable:
-                print(f"  {path}")
+                print(f"  {_shown(path)}")
             return 1
         found = [v for p in explicit for v in scan_file(p)]
         return report(found, enforcing=True, base=None)

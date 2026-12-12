@@ -267,6 +267,9 @@ class TestWiring:
         repo = tmp_path / "repo"
         (repo / ".github" / "scripts").mkdir(parents=True)
         shutil.copy(SCRIPT, repo / ".github" / "scripts" / "take_away_check.py")
+        # The script reads patch headers through scripts/git_names.py, by path.
+        (repo / "scripts").mkdir()
+        shutil.copy(ROOT / "scripts" / "git_names.py", repo / "scripts" / "git_names.py")
         api = repo / "src" / "kiro_crew" / "api.py"
         api.parent.mkdir(parents=True)
         api.write_text("def load():\n    return 1\n", encoding="utf-8")
