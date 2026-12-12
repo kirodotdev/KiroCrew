@@ -8248,6 +8248,13 @@
       "edit_by_hand": "파일은 직접 편집하세요. 변경은 conductor 가 다음에 맡기는 작업부터 적용됩니다.",
       "item_chip_hint": "{{path}} 의 워커 가이드",
       "omitted": "{{n}}개 파일이 더 있지만 목록에 없습니다. conductor 는 이름으로 쓸 수 있습니다."
+    },
+    "uninstalledBuiltinSkillsList": {
+      "title": "삭제한 기본 제공 스킬",
+      "load_failed": "삭제한 기본 제공 스킬을 불러오지 못했습니다.",
+      "restore": "복원",
+      "restoring": "복원 중…",
+      "restore_failed": "이 스킬을 복원하지 못했습니다. 다시 시도하세요."
     }
   },
   "hooks": {

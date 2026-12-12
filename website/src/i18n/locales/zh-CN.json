@@ -8248,6 +8248,13 @@
       "edit_by_hand": "请手动编辑文件。修改从 conductor 下一次分派的任务开始生效。",
       "item_chip_hint": "来自 {{path}} 的 worker 指引",
       "omitted": "还有 {{n}} 个文件没有列出。conductor 仍可按名称使用它们。"
+    },
+    "uninstalledBuiltinSkillsList": {
+      "title": "已删除的内置技能",
+      "load_failed": "无法加载已删除的内置技能。",
+      "restore": "恢复",
+      "restoring": "正在恢复…",
+      "restore_failed": "无法恢复此技能，请重试。"
     }
   },
   "hooks": {

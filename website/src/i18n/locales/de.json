@@ -8409,6 +8409,13 @@
       "edit_by_hand": "Bearbeite die Dateien von Hand. Änderungen gelten ab der nächsten Aufgabe, die der Conductor vergibt.",
       "item_chip_hint": "Worker-Anleitung aus {{path}}",
       "omitted": "{{n}} weitere Dateien sind nicht aufgeführt. Der Conductor kann sie trotzdem über ihren Namen nutzen."
+    },
+    "uninstalledBuiltinSkillsList": {
+      "title": "Gelöschte integrierte Skills",
+      "load_failed": "Die gelöschten integrierten Skills konnten nicht geladen werden.",
+      "restore": "Wiederherstellen",
+      "restoring": "Wird wiederhergestellt…",
+      "restore_failed": "Dieser Skill konnte nicht wiederhergestellt werden. Versuche es erneut."
     }
   },
   "hooks": {

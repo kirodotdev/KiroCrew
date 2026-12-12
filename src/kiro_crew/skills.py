@@ -37,6 +37,7 @@ from kiro_crew import pinned_fs  # noqa: F401
 from kiro_crew import skill_trust  # noqa: F401
 from kiro_crew import skill_live_loaders as _live_loaders
 from kiro_crew import skills_body_reads as _body_reads
+from kiro_crew import skills_builtin_restore as _restore
 from kiro_crew import skills_builtin_sync as _builtin_sync
 from kiro_crew import skills_candidate_tree as _candidate_tree
 from kiro_crew import skills_discovery as _discovery
@@ -262,6 +263,7 @@ from kiro_crew.skills_selection import (  # noqa: F401
     _SHORT_DESC_CHARS,
     _packaged_skill_names,
 )
+from kiro_crew.skills_uninstalled import mark_uninstalled
 from kiro_crew.trigger_match import MIN_TRIGGER_OVERLAP, trigger_score, words_of  # noqa: F401
 
 logger = logging.getLogger(__name__)
@@ -913,8 +915,26 @@ class SkillsLoader:
         self._invalidate_iter_cache()  # so the removal is reflected in list_skills() now
         if not gone:
             raise OSError(f"Cannot remove skill {name!r}: {(stuck or [str(skill_dir)])[0]} stays")
+        if name in _packaged_skill_names():
+            # Recorded only after the removal succeeded, so a failed delete never
+            # leaves a record that would hide a still-installed skill's future
+            # updates. Without it the next start reinstalls the skill. The
+            # directory is already gone, so a failed record write is logged, not
+            # raised: the delete itself succeeded.
+            try:
+                mark_uninstalled(self._dir, name)
+            except OSError:
+                logger.warning(
+                    "Deleted shipped skill %s but could not record it; the next start"
+                    " reinstalls it",
+                    name,
+                    exc_info=True,
+                )
         logger.info("Deleted skill: %s", name)
         return True
+
+    uninstalled_builtins = _restore.uninstalled_builtins
+    restore_builtin = _restore.restore_builtin
 
     # ── Auto skill creation ──
 
@@ -1539,6 +1559,7 @@ _OWNERS: tuple[str, ...] = (
     "kiro_crew.skills_builtin_sync",
     "kiro_crew.skills_body_reads",
     "kiro_crew.skills_selection",
+    "kiro_crew.skills_builtin_restore",
     "kiro_crew.skills_candidate_tree",
     "kiro_crew.skills_review",
 )

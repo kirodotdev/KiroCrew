@@ -8570,6 +8570,13 @@
       "edit_by_hand": "Edite os arquivos à mão. As mudanças valem a partir da próxima tarefa que o conductor atribuir.",
       "item_chip_hint": "Orientações para workers de {{path}}",
       "omitted": "Há mais {{n}} arquivos não listados. O conductor ainda pode usá-los pelo nome."
+    },
+    "uninstalledBuiltinSkillsList": {
+      "title": "Habilidades integradas excluídas",
+      "load_failed": "Não foi possível carregar as habilidades integradas excluídas.",
+      "restore": "Restaurar",
+      "restoring": "Restaurando…",
+      "restore_failed": "Não foi possível restaurar esta habilidade. Tente novamente."
     }
   },
   "hooks": {

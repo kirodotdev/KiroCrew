@@ -8570,6 +8570,13 @@
       "edit_by_hand": "Modifica i file a mano. Le modifiche valgono dalla prossima attività che il conductor assegna.",
       "item_chip_hint": "Indicazioni per i worker da {{path}}",
       "omitted": "Altri {{n}} file non sono elencati. Il conductor può comunque usarli per nome."
+    },
+    "uninstalledBuiltinSkillsList": {
+      "title": "Skill integrate eliminate",
+      "load_failed": "Impossibile caricare le skill integrate eliminate.",
+      "restore": "Ripristina",
+      "restoring": "Ripristino…",
+      "restore_failed": "Impossibile ripristinare questa skill. Riprova."
     }
   },
   "hooks": {

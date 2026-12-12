@@ -8570,6 +8570,13 @@
       "edit_by_hand": "Modifie les fichiers à la main. Les changements s’appliquent à la prochaine tâche que le conductor attribue.",
       "item_chip_hint": "Consignes de worker de {{path}}",
       "omitted": "{{n}} autres fichiers ne sont pas listés. Le conductor peut quand même les utiliser par leur nom."
+    },
+    "uninstalledBuiltinSkillsList": {
+      "title": "Compétences intégrées supprimées",
+      "load_failed": "Impossible de charger les compétences intégrées supprimées.",
+      "restore": "Restaurer",
+      "restoring": "Restauration…",
+      "restore_failed": "Impossible de restaurer cette compétence. Réessaie."
     }
   },
   "hooks": {

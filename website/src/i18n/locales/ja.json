@@ -8248,6 +8248,13 @@
       "edit_by_hand": "ファイルは手で編集します。変更は conductor が次に渡すタスクから使われます。",
       "item_chip_hint": "{{path}} のワーカーガイダンス",
       "omitted": "ほかに {{n}} 個のファイルは一覧にありません。conductor は名前で使えます。"
+    },
+    "uninstalledBuiltinSkillsList": {
+      "title": "削除した組み込みスキル",
+      "load_failed": "削除した組み込みスキルを読み込めませんでした。",
+      "restore": "復元",
+      "restoring": "復元中…",
+      "restore_failed": "このスキルを復元できませんでした。もう一度お試しください。"
     }
   },
   "hooks": {
