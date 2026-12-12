@@ -14,7 +14,8 @@ Instance fields written: ``_abandoned_steering``, ``_awaited_responses``,
 
 Instance fields read: ``_pending_elicitations``, ``_prompt_or_tool_seen``, ``_queue``,
 ``_runtime``, ``_session_id``, ``_steering_settled``, ``defer_record_delete``,
-``delete_delay_secs``, ``keep_transcript``, ``memory_mode``, ``stub_session_token``.
+``delete_delay_secs``, ``keep_transcript``, ``memory_mode``, ``start_pin_task``,
+``stub_session_token``.
 """
 
 from __future__ import annotations
@@ -291,6 +292,10 @@ async def destroy(self: AcpSessionHandle) -> None:
     # of these files, and every survivor is permanent: nothing else deletes
     # an ephemeral session's transcript.
     self._cancel_hook_tasks()
+    # A start's early pin can still wait for a late answer (``kas_start_pin``).
+    _start_pin = getattr(self, "start_pin_task", None)
+    if _start_pin is not None:
+        _start_pin.cancel()
     # This session's agent binding leaves with it. On a shared runtime the pid
     # outlives the session, so the dead-pid eviction never fires for it; without
     # this, ``_BOUND_AGENTS`` would grow for every ephemeral session the runtime
@@ -475,18 +480,31 @@ async def leave_record_to_sweep(runtime: Any, session_id: object) -> bool:
     on KAS the teardown verb deletes the record by scanning the engine's whole
     store, which can outlast the teardown timeout and is then cut off by the
     kill. Returns True once the entry is stored, so the provider can kill first.
-    False, with nothing written, on a host whose teardown keeps the record, in a
-    process the sandbox launched (``released-sessions/`` is masked there), or
-    when the entry cannot be stored; the caller then sends the delete before
-    the kill.
+    Where this process's sweep serves another main backend it would never send
+    the entry (``released_sessions.swept_elsewhere``), so the delete is also sent
+    here and the entry dropped once the engine answers it; a delete refused, cut
+    off by its bound or cancelled leaves the entry, for the day that backend is
+    selected again. False, with nothing written or sent, on a host whose teardown
+    keeps the record, in a process the sandbox launched (``released-sessions/`` is
+    masked there), or when the entry cannot be stored; the caller then sends the
+    delete before the kill.
     """
     if not isinstance(session_id, str) or not session_id:
         return False
-    if not _teardown_deletes_record(getattr(runtime, "acp_backend", None)):
+    backend = getattr(runtime, "acp_backend", None)
+    if not _teardown_deletes_record(backend):
         return False
     from kiro_crew.kas_record_retirement import _schedule
 
-    return bool(await drained_to_thread(functools.partial(_schedule, session_id, delay_secs=0.0)))
+    if not await drained_to_thread(functools.partial(_schedule, session_id, delay_secs=0.0)):
+        return False
+    # The entry is written first, so no interruption of this delete leaves the
+    # record unnamed.
+    if released_sessions.swept_elsewhere(str(backend)) and await runtime.delete_session_record(
+        session_id
+    ):
+        await drained_to_thread(functools.partial(released_sessions.forget, session_id))
+    return True
 
 
 async def delete_native_record(runtime: Any, session_id: str) -> None:

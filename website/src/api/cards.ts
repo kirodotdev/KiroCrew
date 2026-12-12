@@ -138,6 +138,8 @@ export interface Card {
   progress?: { op: CardOp; done: number; total: number; waiting?: boolean } | null
   /** Present while `applying`: where an interrupted apply continues, and what earlier steps returned. */
   resume?: { step: number; responses: unknown[] }
+  /** Present (true) while the gateway runs one of the card's steps: no view offers a press until it reports back. */
+  step_running?: boolean
   /** Present when an Undo stopped between two of its steps: where it continues. */
   undo_resume?: { step: number; responses: unknown[] }
   result?: {

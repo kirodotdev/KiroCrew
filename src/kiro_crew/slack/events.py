@@ -1326,6 +1326,10 @@ async def _route_message(
                     outcome = await orch.sessions.stop_turn(
                         session_key, preserve_queue=True, on_soft=_on_soft, on_hard=_on_hard, **_kw
                     )
+                    # ``idle`` with the session still held is most often a turn still
+                    # building its prompt, which the Stop recorded above ends unprompted.
+                    # Read before the awaits below, which that turn's ending may outpace.
+                    still_held = outcome == "idle" and orch.sessions.is_busy(session_key)
                 except BaseException:
                     # The detached work is held only in these locals. If the ephemeral
                     # post or the stop itself raises, nothing below runs: put the work
@@ -1411,7 +1415,8 @@ async def _route_message(
             # If stop_turn returned "idle" (no active turn), neither callback
             # fired — dismiss the stale "Stopping…" ephemeral explicitly.
             if outcome == "idle" and orch.slack:
-                await _post_stop_notice(orch, channel, "Nothing running.", stop_post_ts)
+                notice = "⏹ Execution stopped." if still_held else "Nothing running."
+                await _post_stop_notice(orch, channel, notice, stop_post_ts)
             sel().log_tool_invocation(
                 session_key=session_key,
                 source="slack",

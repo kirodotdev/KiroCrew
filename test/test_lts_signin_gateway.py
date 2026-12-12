@@ -279,6 +279,11 @@ def test_the_app_registers_only_allow_listed_routes() -> None:
         assert signin.allowed(route.method, path), (route.method, route.resource.canonical)
 
 
+def test_static_prefix_allowlist_rejects_trailing_newline() -> None:
+    assert signin.allowed("GET", "/assets/index.js")
+    assert not signin.allowed("GET", "/assets/index.js\n")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_owner_token", [False, True])
 async def test_every_dashboard_route_but_the_allow_list_is_refused(with_owner_token: bool) -> None:

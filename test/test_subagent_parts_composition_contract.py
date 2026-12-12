@@ -991,6 +991,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     "running": ("property", ""),
     "running_agents_for": ("method", "(self, parent_key: 'str') -> 'list[dict]'"),
     "running_count": ("property", ""),
+    "running_shared_providers": ("method", "(self) -> 'tuple[Any, ...]'"),
     "set_cap_raise_listener": (
         "method",
         "(self, listener: 'Callable[[], object] | None') -> 'None'",

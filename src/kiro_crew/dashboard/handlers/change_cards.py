@@ -55,6 +55,10 @@ from kiro_crew.dashboard.handlers.change_cards_closure import (  # noqa: F401 --
     _slot_is_open,
     slot_closure_recorded,
 )
+from kiro_crew.dashboard.handlers.change_cards_frames import (  # noqa: F401 -- served here
+    WS_CARD_UPDATE,
+    send_card_update,
+)
 from kiro_crew.dashboard.handlers.change_cards_step_keys import (  # noqa: F401 -- served here
     _CRON_FINGERPRINT_MISSING,
     _arm_card_undo_cron_guard,
@@ -62,8 +66,6 @@ from kiro_crew.dashboard.handlers.change_cards_step_keys import (  # noqa: F401 
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
-
-WS_CARD_UPDATE = "card_update"
 
 HEADER_CARD_ID = "X-Card-Id"
 HEADER_CARD_REVISION = "X-Card-Revision"
@@ -163,14 +165,7 @@ async def _broadcast(state: Any, card: dict[str, Any]) -> int:
     full_chat_waits.push_slot_list(state)
     # A finished import card has no use for the file it was raised from.
     await _release_staged_copy(state, card)
-    deliver = getattr(state, "deliver_ws_owners", None)
-    if deliver is None:
-        return 0
-    try:
-        return int(await deliver(WS_CARD_UPDATE, {"card": card}))
-    except Exception:
-        logger.debug("card_update delivery failed", exc_info=True)
-        return 0
+    return await send_card_update(state, card)
 
 
 async def _settle(request: web.Request) -> None:
@@ -1367,9 +1362,12 @@ async def change_card_middleware(
         if 200 <= resp.status < 300:
             _record_memory(route, route_match_info(request), body, before, "via settings page")
         return resp
+    from kiro_crew.dashboard.handlers.agent_capabilities import one_catalog_walk
+
     resp_status = 0
     try:
-        resp = await _run_card_step(request, handler, route, card_id)
+        with one_catalog_walk():
+            resp = await _run_card_step(request, handler, route, card_id)
         resp_status = resp.status
         return resp
     finally:
@@ -1556,6 +1554,9 @@ async def _run_card_step(
                         exc.status, exc.code, "the change card could not be saved; nothing changed"
                     )
                 )
+            # Every owner view learns the step runs before it does, so none offers
+            # a press over it; the step's end publishes its result.
+            await send_card_update(state, store.public(rec))
         handler_started = True
         request[_REQ_CARD_STEP_RAN] = True
         _arm_card_undo_cron_guard(request, rec, op, plan_step)

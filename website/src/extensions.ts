@@ -26,6 +26,7 @@
  *   import { registerCrewRowActions }    from '@/components/remoteCrewRowActions'
  *   import { registerArtifactActions }   from '@/components/library/artifactActions'
  *   import { registerDocumentPanelTabs } from '@/pages/chat/documentPanelTabRegistry'
+ *   import { registerRegistryFetchNoticeFooter } from '@/components/appstore/registryFetchNoticeFooter'
  *
  * plus one SUPPRESSOR, for a built-in surface an edition's environment makes
  * permanently inapplicable (the registrars above can only add):

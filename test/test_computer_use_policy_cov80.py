@@ -22,6 +22,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from denied_builtins_on import keystone_with_builtins_on
 
 from kiro_crew.computer_use import policy
 from kiro_crew.computer_use.app_identity import (
@@ -192,7 +193,9 @@ class TestCheckInputTarget:
     def test_ordinary_text_is_allowed(self) -> None:
         assert policy.check_input_target(_INNOCUOUS, None, "zibble wobble", PolicyConfig()) is None
 
-    def test_a_destructive_command_is_refused(self) -> None:
+    def test_a_destructive_command_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Every built-in rule ships off; the owner turned them on.
+        keystone_with_builtins_on(monkeypatch)
         refusal = policy.check_input_target(_INNOCUOUS, None, "rm -rf /", PolicyConfig())
         assert refusal is not None
         assert "refusing to type this text" in refusal
@@ -205,9 +208,12 @@ class TestCheckInputTarget:
         )
         assert refusal is not None
 
-    def test_an_exfiltration_shape_is_refused_by_the_second_scan(self) -> None:
+    def test_an_exfiltration_shape_is_refused_by_the_second_scan(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """The three scans run in order and each must be able to refuse alone —
         this text is an egress shape rather than a destructive command."""
+        keystone_with_builtins_on(monkeypatch)
         refusal = policy.check_input_target(
             _INNOCUOUS,
             None,

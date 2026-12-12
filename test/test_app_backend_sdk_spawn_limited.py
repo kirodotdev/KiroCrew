@@ -7,9 +7,9 @@ chokepoint's own answer, under the ``tool`` or ``build`` profile, and every forg
 that plan (a list, a tuple, another call path's answer, a hand-built plan, a copy, a
 deep copy, a pickle, a subclass, a moved or forged token) is refused with nothing
 started; ``kill_and_reap(tree=True)`` acts only on a ``Process`` ``spawn_limited``
-returned, never a pid, reads the descendants before it signals anything and only from
-the child it started, ends each of them before the child, and goes through
-``platform_compat`` alone on both platforms.
+(or, from level 87, ``spawn_python``) returned, never a pid, reads the descendants
+before it signals anything and only from the child it started, ends each of them before
+the child, and goes through ``platform_compat`` alone on both platforms.
 """
 
 from __future__ import annotations

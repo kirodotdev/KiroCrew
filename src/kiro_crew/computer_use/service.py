@@ -47,6 +47,7 @@ from kiro_crew.computer_use import app_identity, floors
 from kiro_crew.computer_use import index as snapshot_index
 from kiro_crew.computer_use import render
 from kiro_crew.computer_use.backend import ComputerUseBackend, get_shared_backend
+from kiro_crew.computer_use.point_click import PointHit
 from kiro_crew.computer_use.types import (
     DEFAULT_ATTACH_SCREENSHOT,
     DEFAULT_MAX_TREE_DEPTH,
@@ -140,6 +141,29 @@ class ComputerUseService:
     def status(self) -> BackendStatus:
         """Whether computer use can run here, and why not if it can't."""
         return self.backend.status()
+
+    def session_refusal(self) -> "str | None":
+        """The backend's refusal for this desktop session, or ``None`` when it has none."""
+        return self.backend.session_refusal()
+
+    def point_click_roles(self) -> frozenset[str]:
+        """The roles the backend lets a coordinate ``auto`` click press by element."""
+        return self.backend.point_click_roles
+
+    def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
+        """*app*'s live window rect from the backend, or ``None`` when it cannot say."""
+        return self.backend.window_bounds(app)
+
+    def point_target(
+        self,
+        app: AppRef,
+        point: "tuple[float, float]",
+        *,
+        origin: "tuple[float, float, float, float]",
+        text_limit: int,
+    ) -> "PointHit | str":
+        """The control the backend's live hit test finds at *point*, or its refusal."""
+        return self.backend.point_target(app, point, origin=origin, text_limit=text_limit)
 
     def probe_permissions(self) -> PermissionProbe:
         """ADVISORY permission hints. Never a gate — see :class:`PermissionProbe`."""

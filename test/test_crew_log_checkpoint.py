@@ -186,7 +186,7 @@ def _state_digest(state: dict[str, Any]) -> str:
 #: and none exists yet; only an existing fold's digest moving obliges a bump.
 _FOLD_STATE_PINS: dict[str, tuple[str, int]] = {
     "status": ("f029f753f5c78caf", 5),
-    "usage": ("e3a396c492999e74", 22),
+    "usage": ("e3a396c492999e74", 23),
     "timeline": ("4f461179faff39a3", 5),
     "tools": ("008b36fed498d32b", 4),
     "approvals": ("c9db629215cc2620", 4),

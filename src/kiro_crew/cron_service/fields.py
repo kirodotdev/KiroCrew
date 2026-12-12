@@ -150,6 +150,11 @@ _NEW_CHAT_PER_RUN_AGENT_ONLY = (
     "command or multi-agent job never opens a chat tab."
 )
 
+_APP_JOB_RENAME_REFUSED = (
+    "This schedule belongs to an app, which names it: renaming it would cut it off "
+    "from the chats it opened. Change the name in the app instead."
+)
+
 # Table-driven string-field caps for the persistence chokepoint. Every
 # caller-supplied string field persisted by _build_job/_update_job_locked
 # is listed here with its cap matching the REST/MCP boundary schemas
@@ -579,6 +584,11 @@ def apply_job_update(
     as the caller ran it before taking the store lock, so the filesystem probe
     stays outside that lock; ``None`` resolves it here.
     """
+    # An app's job is named by its app (``app.json``), and the chats it opens record
+    # that name (``identity.app_cron_creator``), so a rename would cut it off from them.
+    new_name = kwargs.get("name")
+    if new_name and new_name != job.name and str(job.created_by or "").startswith("app:"):
+        raise ValueError(_APP_JOB_RENAME_REFUSED)
     # Validate approval_mode if provided
     if "approval_mode" in kwargs:
         valid_approval_modes = ("", "auto")
@@ -808,6 +818,11 @@ def apply_job_update(
         job.target_id = kwargs["target_id"] or ""
     if "approval_mode" in kwargs:
         job.approval_mode = kwargs["approval_mode"] or ""
+        from kiro_crew.cron_service.auto_vouch import STRIPPED_NOTE
+
+        # The owner turned auto back on: the "auto was turned off" note is answered.
+        if job.approval_mode == "auto" and job.last_error == STRIPPED_NOTE:
+            job.last_error = None
     if "silent" in kwargs:
         job.silent = bool(kwargs["silent"])
     if "header" in kwargs:
@@ -961,8 +976,11 @@ def cron_job_auto_permitted() -> bool:
 
 
 def effective_job_approval_mode(approval_mode: str) -> str:
-    """The mode a job fires with: its own, minus an ``auto`` the policy now denies."""
-    if approval_mode == "auto" and not cron_job_auto_permitted():
+    """The mode a job fires with: its own, minus an ``auto`` the policy now denies,
+    or one the host cannot check against its approval record (``auto_vouch``)."""
+    from kiro_crew.cron_service.auto_vouch import auto_withheld
+
+    if approval_mode == "auto" and (not cron_job_auto_permitted() or auto_withheld()):
         return ""
     return approval_mode
 

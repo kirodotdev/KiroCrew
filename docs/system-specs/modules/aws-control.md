@@ -1315,6 +1315,13 @@ the cross-account stall this module already removed from the status read, one la
 down. The predicate is written so that only this one proven shape skips the lock
 and any other caller holds it, because the exposure it prevents has no recovery.
 
+The backup settings writes (the nightly toggles, retention, Layer B and the label)
+and the nightly loop's state writes run on the app's own bounded pool
+(`backend/state_pool.py`). It is built through the backend SDK's `blocking_pool`
+when the app starts and shut down without waiting when it stops, so a long wait
+for the backup state never holds the gateway's shared pool. Each write keeps its
+result, its errors and its wait.
+
 `_upload_lock` takes ONLY the sidecar file lock, deliberately not `_run_lock` --
 the same shape `_delete_under_the_retention_gate` composes, and for the same
 reason. `_run_lock` also serializes `last_runs`, which the dashboard's backup

@@ -850,3 +850,21 @@ def _rewrite_nth(root: FakeNode, target: int, fn: Any) -> FakeNode:
         return fn(out) if mine == target else out
 
     return visit(root)
+
+
+class FakeSleepInhibitor:
+    """Records ``set_active`` calls in place of :class:`kiro_crew.power.SleepInhibitor`.
+
+    The suite gives Computer Use's display-awake hold this inhibitor, so a fake
+    call never holds the runner's real display or sleep.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[bool] = []
+
+    @property
+    def active(self) -> bool:
+        return bool(self.calls) and self.calls[-1]
+
+    def set_active(self, active: bool) -> None:
+        self.calls.append(active)

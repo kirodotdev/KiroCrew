@@ -1420,9 +1420,10 @@ class TestHoistManagedServers:
         # waits for Crew's own: a user server sorted ahead of them must not delay it.
         pooled = self._stubs("alpha", "beta", "gamma", "kirocrew-core", "kirocrew-cron", "zz")
         _, array = hoist_servers_for_session([self._projected()], "kirocrew", pooled)
+        # kirocrew-core, the longest list, starts last of Crew's own (_STARTED_LAST).
         assert [e["name"] for e in array] == [
-            "kirocrew-core",
             "kirocrew-cron",
+            "kirocrew-core",
             "alpha",
             "beta",
             "gamma",
@@ -1725,12 +1726,12 @@ class TestHoistManagedServers:
 
     def test_hoisted_elements_are_ordered_by_name(self):
         spec = _spec(
-            mcpServers={"kirocrew-work": {"command": "w"}, "kirocrew-core": {"command": "c"}},
-            tools=["@kirocrew-core", "@kirocrew-work"],
+            mcpServers={"kirocrew-work": {"command": "w"}, "kirocrew-cron": {"command": "c"}},
+            tools=["@kirocrew-cron", "@kirocrew-work"],
         )
         projected = to_client_custom_agent("kirocrew", spec, "p")
         _, array = hoist_servers_for_session([projected], "kirocrew", [])
-        assert [e["name"] for e in array] == ["kirocrew-core", "kirocrew-work"]
+        assert [e["name"] for e in array] == ["kirocrew-cron", "kirocrew-work"]
 
     def test_every_managed_element_is_pinned_to_legacy_negotiation(self):
         # Hoisted and caller-supplied managed elements alike, on both start paths

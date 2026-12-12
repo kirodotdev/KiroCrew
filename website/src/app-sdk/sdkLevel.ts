@@ -270,5 +270,26 @@
  * Level 81 adds the backend SDK's `nested_repo_driver_reason`, which names a driver a
  * nested repository's config declares, with every probe git sandboxed at the caller's
  * tier; a page gains nothing at that level.
+ * Level 82 adds `reap_group=True` on the backend SDK's `run_sandboxed_async`, which kills
+ * the child's process group once the child exits; a page gains nothing at that level.
+ * Level 83 sets `KIROCREW_APP_NAME` and `KIROCREW_APP_DATA_DIR`, the app's name and its
+ * own data folder, on every stdio MCP server an app's manifest declares; a page gains
+ * nothing at that level.
+ * Level 84 adds the `chat.turn.completed` WebSocket frame, `{slot, turn, result}`, once for
+ * each turn that started in a chat the app sees, after the turn's reply is in the chat.
+ * Level 85 makes `deriveFollowUpOptions(...).followUpNotes` offer exactly the note chip
+ * the gateway takes, so a pick from it is not refused as stale; it no longer throws on a
+ * row whose `content` is not a string or whose `variants` is not an array.
+ * Level 86 adds `useClaimChatLinks`: the routed page on screen takes a hover card's
+ * `/chat?sid=<key>` link as a session key and shows that chat itself.
+ * Level 87 adds the backend SDK's `spawn_python`, the backend's own interpreter on a file
+ * whose SHA-256 it pinned, at the calling process's own confinement; a page gains nothing
+ * at that level.
+ * Level 89 adds the backend SDK's `write_tier_home_paths` and `harness_permission_leaves`,
+ * the gateway's write-only tier and the harness permission files a mask of it leaves out;
+ * a page gains nothing at that level.
+ * Level 91 adds `permissions.crewApi` and the backend's `ctx.crew_api_token()`: the App's
+ * installed Crew API grant, made when the owner turns it on; a page gains nothing at that
+ * level.
  */
-export const APP_SDK_LEVEL = 81
+export const APP_SDK_LEVEL = 91

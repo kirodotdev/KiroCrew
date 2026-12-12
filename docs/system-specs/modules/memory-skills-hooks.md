@@ -102,7 +102,9 @@ checks remain necessary before publishing a vector.
 
 `create_member_database(path, member_id=..., store_id=...)` exclusively provisions
 a new database. `open_member_database` uses SQLite `mode=rw`, validates the stored
-identity, format and required schema, and never creates or migrates a database;
+identity, format and required schema, moves a WAL file out of WAL on a network
+filesystem (see *No WAL on a network filesystem*), and never creates or migrates
+a database;
 it only adds the search path index once to a store made before it (see *V1 keeps
 its existing lineage*). `read_member_database_identity` inspects an existing
 database read-only. Missing, corrupt, mismatched and unsupported files produce
@@ -418,6 +420,26 @@ named store's index rides beside its markdown; `scripts/sync-to-remote.sh` still
 names only the root paths.
 
 The index file and its `-wal`/`-shm` sidecars are restricted to the owner once per store open: on POSIX each is opened `O_NOFOLLOW` (a planted link is refused, not followed) and `fchmod`-ed to `0600`, on Windows `restrict_to_owner` applies; the pass runs before SQLite opens them and again for what SQLite just created, and a failure is retried on the next open.
+
+**No WAL on a network filesystem.** Every store that switches into WAL through
+`sqlite_wal.enable_wal` (`memory.db` and a member's store, the session search index,
+the session vectors, the skill search index, the chat search cache, the knowledge
+library) keeps the rollback journal when the task store's `detect_network_filesystem`
+says its file is on a network mount (NFS, SMB, Amazon EFS), and moves a file already
+in WAL back to `journal_mode=DELETE` with a warning. WAL maps the `-shm` index into
+every opener's memory, and a network mount that loses a POSIX lock lets another opener
+reset that index under the mapping: the next read kills the process with SIGBUS. A
+WAL file another connection still holds is never served through WAL: the move is
+retried until the store's busy window ends, then the open fails with the lock error
+and a warning, as a held lock on the switch into WAL does, and the next open tries
+again. An undecidable mount keeps WAL, as before: unlike `tasks.db` these stores
+have no override key, so treating "unknown" as remote would leave a local disk with
+an unreadable mount table no way back. An existing member store reopens through the
+member branch of `_init_database` (`open_member_database`, `declared_store`), which
+requests no journal mode: a file in WAL goes through `enable_wal` there, so on a network
+mount it moves out of WAL the same way, with the same retry and the same failed open
+while another connection holds it. A file in the rollback journal is never moved into
+WAL there. Pinned by `test_sqlite_wal.py::TestNetworkFilesystem` and `TestMemoryStoreOpen`.
 
 ### Named stores and backup paths
 
@@ -2804,8 +2826,9 @@ stay drawn at both memory levels, 1 px wide like every link, at 0.6 of the
 faintest memory link's opacity so they sit under the memories' own
 (`withTopicLinks`, `hubLinkAlpha`): a link seen at the overview does not vanish
 on the way in. At either memory level a
-memory keeps at most its 2 closest links (`LINKS_PER_NODE`, `linkRule`). Hovering or focusing a memory lights its own links and
-dims the rest. A memory opened by a click or tap (`memoryGraph/clickFocus.ts`, `useClickFocus.ts`) keeps
+memory keeps at most its 2 closest links (`LINKS_PER_NODE`, `linkRule`). With no memory clicked and no Select all
+standing, hovering or focusing a memory lights its own links and dims the rest; while one is clicked or a Select all
+stands, a hover or a focus on any memory changes no line (its ring and its hover name still show). A memory opened by a click or tap (`memoryGraph/clickFocus.ts`, `useClickFocus.ts`) keeps
 its colour and that of every memory it links to; every other memory and link is painted toward the canvas's
 colour by `SELECTION_DIM_SHARE` (0.55), the share the box selection's veil uses (`SelectionDim`), so both
 dims look alike. Its own links are drawn at every level, also at the overview, opaque, 1 CSS px wide while
@@ -2819,7 +2842,11 @@ reads the share as `kcGrow` (`LINK_GROW_GLSL`) for its own lines only, from `own
 is the hub of keeps still. Lines read after the open grow then, and during a position morph the growth waits for its
 end. At the end no frame is asked for; another open starts again from its memory, a close ends the growth, and
 reduced motion draws them whole at once. One dim shows at a time: while a box
-selection stands or is counted, or a search is lit, the click dims nothing (its links stay lit). The
+selection stands or is counted, or a search is lit, the click dims nothing (its links stay lit). Under a lit
+search the clicked memory and those it links to are packed into the search's point buffers as kept
+(`KEPT_NO_HIT`, -2, in `packSearch`, sent by `ActivityRunner.setKept`), which `SEARCH_GLSL` does not dim, so its
+lit lines end on bright dots whether or not they are hits; the hits stay lit as they are, and the close puts the
+rest back to what the search gives them. The
 names of memories outside the kept set dim with their marks (`DIMMED_NAME_OPACITY`); topic names do not.
 A recall still lights a dimmed memory, from its dimmed colour, so on the light theme its light is paler.
 The kept set, the lit lines and the card's list are one list (the opened row's `links`, which the server
@@ -3376,9 +3403,10 @@ build stalled behind it. The parent watcher alone ties the child there, at its n
 poll, an in-place restart included: there it starts a new gateway process and ends
 the old one. The worst case above happens there while the watcher cannot prove the
 gateway's pid gone, as when another process takes that pid within one poll of its
-end. Everything else above holds on Windows too, the build before the first open included;
-`memory_graph_files.child_tied_to_gateway` is the one place that decides, and it
-holds on every platform.
+end. Everything else above holds on Windows too, the build before the first open included.
+The gateway opens the pipe there as well, though nothing reads it, so the spawn
+(`memory_graph_layout.spawn_rebuild`) and the gateway's close of the pipe are one path
+on every platform.
 
 The node
 route redacts each id and label on its own, a page at a time
@@ -6909,7 +6937,7 @@ remain durable.
 
 **V1 migration**: `migrate_from_markdown()` reads `lessons.jsonl` and writes each entry as `lesson.*` semantic key with `source=migration, confidence=0.9`. User-explicit lessons (confidence 1.0) can't be overwritten by migration. V2 refuses this importer.
 
-Categories: `tool`, `preference`, `knowledge`. Startup injects lessons as TWO blocks with TWO separate, window-INDEPENDENT budgets, split on an authored `applies` field rather than on anything a reader could infer. `applies: "always"` is a standing rule and renders in `[Learned corrections]` under the `lessons` budget (22.6% of the 33,000 base); `applies: "on_topic"` is a past finding and renders in `[Learned experience]` under the separate, smaller `lesson_experience` budget (5%). The startup rule tier is bounded by a window-INDEPENDENT allowance, `caps.lessons_startup` (`_LESSONS_STARTUP_CAP` = 37,000 characters), passed as the four startup renderers' `directive_budget`. That allowance is `min`'d only against the model-safe ceiling each store hands its directive tier — the vector store's `hard_cap` and the JSONL store's `cap`, which the JSONL renderers pass that same ceiling into (about 500,000 characters at the 1M reference window, and smaller on a smaller model) — so 37,000 binds the rule block on both paths whenever the ceiling exceeds it. (The two stores name that outer bound differently: `get_lessons_context`'s `hard_cap` and `get_context`'s `cap` are the same role, the ceiling the authored tier is taken smaller than, not the ordinary `caps.lessons` budget.) The allowance is deliberately NOT a share of the 33,000 base: standing rules are not discretionary background, and the base is pinned to its smallest-window value, which shrinks the derived `lessons` cap about fivefold, so binding the authored tier to it would drop nearly every standing rule from startup. 37,000 restores the allowance a 1M-window session shipped with before that base change (165,000 × 0.226 = 37,290); it does not scale with the model window. The write surfaces that state it today are the `learn_add` MCP tool (whose schema carries the enum and whose description tells the model to decide from what the user said, not from wording), `POST /api/lessons`, the CLI reaching that route, and history consolidation, whose extraction prompt carries the same instruction per extracted item (both read it from `LESSON_APPLIES_INSTRUCTION` in `lesson_validation.py`, so they cannot drift apart) and which forwards the normalized tier on all three of its write paths: `_save_lessons` to `write_lesson(applies=...)` and to `Lesson(applies=...)`, and the member-store path `VectorMemoryStore.apply_consolidation`, which builds the lesson value itself. The task runner's own lesson extraction (`source="task_runner"`) and the CLI's direct `write_lesson` still state none; those rows stay unstated. Consolidation is the highest-volume lesson writer, so it is exactly the surface that must state a tier or the budget split protects nothing. Its value is untrusted model output: an omitted or blank tier lands the row unstated (the supported choice), and a misspelled one is logged at warning and the row is still written UNSTATED rather than dropped -- a real correction should not be lost over a one-word slip, and unstated is the direction whose mistake costs least. A row with NO `applies` value — every lesson written before the field existed, and any unrecognized stored value — reads as **unstated** and is served in the rule block, because demoting a real standing rule is the costlier mistake. Within the rule block, authored `always` rows are ordered AHEAD of unstated rows: ranked together on recency or relevance, a crowd of untagged rows displaces exactly the rules the user was most explicit about. The two budgets are separate rather than one shared allowance so a user with many findings cannot crowd out their own rules and vice versa; they are not added into a larger total, and a wider model window does not enlarge either one. The model-safe protected ceiling, `max(3 * 33,000, floor(window * 4.0 * 0.125))` characters, still bounds the two blocks TOGETHER, with one deliberate exception: a block's MANDATORY frame — its label plus the omission notice — is rendered even when the remaining ceiling is too small to hold it, so the two blocks can exceed the ceiling by those frames. That is the same trade as the preferences exception below: a silently absent block is indistinguishable from "this user has no rules", and the frame is a bounded constant while the entries it announces are not. The rule block is served first so a finding yields to a rule rather than the two sharing a shortfall. V2 keeps its essential-delivery and scope gates. **A findings tier is WITHHELD when the request matches none of it.** Ordering alone left a bare greeting spending the entire findings allowance on the newest rows, which are unrelated to the request by construction; `on_topic` means "worth having when the task touches it", so a request that touches none of them gets none of them. The test covers every token each store's own ranking sorts with: `any_request_overlap` (unstemmed) for JSONL, and `VectorMemoryStore._any_lesson_overlap` (surface plus stem, which covers every token `rank_lessons` matches: the hybrid branch uses the same set and the no-vector branch one stem per word) for the vector store. Admission must not suppress a match its own ranking found; the vector store stems, so it matches strictly more and must not borrow the unstemmed answer. This costs no recall that filler provided: newest-first never rescued a near-miss either, since it surfaces the newest rows rather than the closest. It applies to findings ONLY — a standing rule, and an untagged row served as one, arrives whatever the message is about. Two boundaries: a request is needed for the test to mean anything, so a caller that supplies NO `query_text` keeps the previous behaviour and stays byte-identical, and a tier with no findings at all renders nothing rather than an empty block. `render_withheld_tier` renders the frame with a notice naming the withheld total, stating that this is not a budget limit, and pointing at `memory_recall`/`learn_list` — a silently absent block reads as "this user has no findings", which is the reading that stops anyone from going to look, and the notice is also what lets the NEXT turn act on findings the greeting turn did not carry. Measured on a 10,000-finding store: a greeting's findings tier costs 298 characters with 0 findings injected instead of filling the 1,650-character allowance, while a matching request still receives 6.
+Categories: `tool`, `preference`, `knowledge`. Startup injects lessons as TWO blocks with TWO separate, window-INDEPENDENT budgets, split on an authored `applies` field rather than on anything a reader could infer. `applies: "always"` is a standing rule and renders in `[Learned corrections]` under the `lessons` budget (22.6% of the 33,000 base); `applies: "on_topic"` is a past finding and renders in `[Learned experience]` under the separate, smaller `lesson_experience` budget (5%). The startup rule tier is bounded by a window-INDEPENDENT allowance, `caps.lessons_startup` (`_LESSONS_STARTUP_CAP` = 37,000 characters), passed as the four startup renderers' `directive_budget`. That allowance is `min`'d only against the model-safe ceiling each store hands its directive tier — the vector store's `hard_cap` and the JSONL store's `cap`, which the JSONL renderers pass that same ceiling into (about 500,000 characters at the 1M reference window, and smaller on a smaller model) — so 37,000 binds the rule block on both paths whenever the ceiling exceeds it. (The two stores name that outer bound differently: `get_lessons_context`'s `hard_cap` and `get_context`'s `cap` are the same role, the ceiling the authored tier is taken smaller than, not the ordinary `caps.lessons` budget.) The allowance is deliberately NOT a share of the 33,000 base: standing rules are not discretionary background, and the base is pinned to its smallest-window value, which shrinks the derived `lessons` cap about fivefold, so binding the authored tier to it would drop nearly every standing rule from startup. 37,000 restores the allowance a 1M-window session shipped with before that base change (165,000 × 0.226 = 37,290); it does not scale with the model window. The write surfaces that state it today are the `learn_add` MCP tool (whose schema carries the enum and whose description tells the model to decide from what the user said, not from wording), `POST /api/lessons`, the CLI reaching that route, and history consolidation, whose extraction prompt carries the same instruction per extracted item (both read it from `LESSON_APPLIES_INSTRUCTION` in `lesson_validation.py`, so they cannot drift apart) and which forwards the normalized tier on all three of its write paths: `_save_lessons` to `write_lesson(applies=...)` and to `Lesson(applies=...)`, and the member-store path `VectorMemoryStore.apply_consolidation`, which builds the lesson value itself. The task runner's own lesson extraction (`source="task_runner"`, `taskrunner_parts/run_reporting.py`) still states none, so those rows stay unstated. The CLI's direct `write_lesson` (`cli_commands_learn.py`) passes the `--applies` value as `applies=`, so a CLI row is unstated only when that flag is omitted. Consolidation is the highest-volume lesson writer, so it is exactly the surface that must state a tier or the budget split protects nothing. Its value is untrusted model output: an omitted or blank tier lands the row unstated (the supported choice), and a misspelled one is logged at warning and the row is still written UNSTATED rather than dropped -- a real correction should not be lost over a one-word slip, and unstated is the direction whose mistake costs least. A row with NO `applies` value — every lesson written before the field existed, and any unrecognized stored value — reads as **unstated** and is served in the rule block, because demoting a real standing rule is the costlier mistake. Within the rule block, authored `always` rows are ordered AHEAD of unstated rows: ranked together on recency or relevance, a crowd of untagged rows displaces exactly the rules the user was most explicit about. The two budgets are separate rather than one shared allowance so a user with many findings cannot crowd out their own rules and vice versa; they are not added into a larger total, and a wider model window does not enlarge either one. The model-safe protected ceiling, `max(3 * 33,000, floor(window * 4.0 * 0.125))` characters, still bounds the two blocks TOGETHER, with one deliberate exception: a block's MANDATORY frame — its label plus the omission notice — is rendered even when the remaining ceiling is too small to hold it, so the two blocks can exceed the ceiling by those frames. That is the same trade as the preferences exception below: a silently absent block is indistinguishable from "this user has no rules", and the frame is a bounded constant while the entries it announces are not. The rule block is served first so a finding yields to a rule rather than the two sharing a shortfall. V2 keeps its essential-delivery and scope gates. **A findings tier is WITHHELD when the request matches none of it.** Ordering alone left a bare greeting spending the entire findings allowance on the newest rows, which are unrelated to the request by construction; `on_topic` means "worth having when the task touches it", so a request that touches none of them gets none of them. The test covers every token each store's own ranking sorts with: `any_request_overlap` (unstemmed) for JSONL, and `VectorMemoryStore._any_lesson_overlap` (surface plus stem, which covers every token `rank_lessons` matches: the hybrid branch uses the same set and the no-vector branch one stem per word) for the vector store. Admission must not suppress a match its own ranking found; the vector store stems, so it matches strictly more and must not borrow the unstemmed answer. This costs no recall that filler provided: newest-first never rescued a near-miss either, since it surfaces the newest rows rather than the closest. It applies to findings ONLY — a standing rule, and an untagged row served as one, arrives whatever the message is about. Two boundaries: a request is needed for the test to mean anything, so a caller that supplies NO `query_text` keeps the previous behaviour and stays byte-identical, and a tier with no findings at all renders nothing rather than an empty block. `render_withheld_tier` renders the frame with a notice naming the withheld total, stating that this is not a budget limit, and pointing at `memory_recall`/`learn_list` — a silently absent block reads as "this user has no findings", which is the reading that stops anyone from going to look, and the notice is also what lets the NEXT turn act on findings the greeting turn did not carry. Measured on a 10,000-finding store: a greeting's findings tier costs 298 characters with 0 findings injected instead of filling the 1,650-character allowance, while a matching request still receives 6.
 
 **Lesson fold** (`memory_lesson_fold.py`, setting `memory.lesson_fold`, `off` or `enforce`, default `enforce` since 2026-11-20; `off` is the rollback, and a stored `shadow`, a removed mode, reads as `enforce`). `_lessons_renderer` reads the mode once per renderer and passes it as `get_lessons_context(lesson_fold=...)` on both vector paths, through the recall child's job arguments too; explicit recall and the JSONL renderers never fold. Under the read lock that takes the rows, the render also reads the store's recorded embedding space (`recorded_embedding_space()` plus the space generation) and width. `fold_pairs` visits the rule block's rows by authority level (`memory_rule_authority.authority`), then newest first (`get_lessons` order), and compares each only with the leaders kept so far, through `memory_item_identity.same_item` (same scope and rule tier, then equal normalized rule text, else stored vectors of the store's width, finite, non-zero, from a recorded space, at cosine >= 0.95). Rows are scored in blocks of `_BLOCK` (256): one matrix product against the scope's stacked leader vectors, plus one small product against the leaders kept inside the same block, and a row with no comparable vector looks up a leader with its normalized text instead. Those products only pick candidates; rows are still decided one at a time in visit order, and `same_item` decides each candidate in leader order. A `user_explicit` row is always a leader; a row with a NOT-clause its leader lacks becomes a leader too. `enforce` records `record_stage(LESSON_FOLD, ...)` with `would_drop` (the folded ids) and `pairs` (`[leader, folded]`), with `POLICY_VERSION`, removes the folded rows before the rule budget is fitted, so the omission line counts only rows that did not fit, and adds `[Folded N near-duplicate rules; learn_list shows all.]` under the block header when N > 0. The render writes no store row.
 
@@ -8449,8 +8477,11 @@ in its family directory; a link anywhere on a nested name's path is left alone.
 
 The bundled `kirocrew-dev/babysit` skill is an on-demand, pointer-on-trigger recipe.
 Its explicit trigger vocabulary covers babysit/watch/monitor phrasing for pull
-requests, so ordinary requests reach the recipe without placing the whole body in
-every prompt. The base prompt points long-lived pull-request readiness requests to
+requests, but triggers match only when `skills.max_triggered` is above its
+default of 0 (`config/memory_sections.SkillsConfig`), and then as a pointer
+(`inject_on_trigger: false`). In stock config ordinary requests reach the recipe
+through the base prompt's waiting/babysitting/monitoring line
+(`config/prompt.md`), without placing the whole body in every prompt. The base prompt points long-lived pull-request readiness requests to
 this skill and prefers the structured path whenever typed provider facts fully
 determine the objective; `monitoring.prefer_structured_arming` decides whether the
 tool descriptions state that as a condition to satisfy or as the default for a
@@ -8463,8 +8494,11 @@ happens only at the start of a later user/wake turn. It also explains that
 reported-token enforcement may be incomplete while the runtime limit remains
 the always-applying hard fallback, with the completed-turn limit a fallback only
 when a positive value is named for it. It does not reproduce provider polling policy in
-the prompt. Its legacy `monitor_start` recipe is limited to unsupported targets
-and requires a positive cadence, cycle cap, and runtime bound while naming the
+the prompt. Its finite legacy `monitor_start` recipe covers what a typed provider
+cannot decide: unsupported targets, pull-request comments and advisory findings
+(`judge: false`), a required final turn or acting on silence (`gate=false`), work
+on a schedule or across several subjects, and Webex sessions (the skill's
+"Choose one driver" table). It requires a positive cadence, cycle cap, and runtime bound while naming the
 full-turn/token cost and ordinary approval policy. A supported provider's setup
 or authentication refusal never falls back to the costly legacy loop.
 
@@ -11371,8 +11405,12 @@ Merge rules (implemented in `_merge_kiro_hooks()` in `agent_materialization/kiro
   after the same governance and deny-list checks, appends that hook's record from
   the gateway (`shell_audit_record.append_shell_audit_record`): the same bytes, to
   the same `${KIROCREW_HOME:-$HOME/.kiro/crew}/audit.log`, created `0600`, bounded
-  by the hook's own timeout; a symlink, a FIFO or a second hard link at the name is
-  refused, so a person who points `audit.log` elsewhere with a symlink gets a warned
+  by the hook's own timeout, on its own two-worker pool
+  (`hook_fire_timing.hook_audit_executor`), so appends stalled on a stuck
+  filesystem never hold the hop pool every hook's governance checks run on, nor
+  hold up the gateway's exit (the pool is left out of the exit join); a symlink, a
+  FIFO or a second hard link at the name is refused, so a person who points
+  `audit.log` elsewhere with a symlink gets a warned
   failed run there while kiro-cli still follows it. The same command in a Hooks-page hook, a user's
   `kiro_hooks` or any other slot still runs as a sandboxed hook, and kiro-cli,
   which runs the spec's hooks itself, is unchanged

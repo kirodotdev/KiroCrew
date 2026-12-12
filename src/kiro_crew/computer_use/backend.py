@@ -32,7 +32,7 @@ import logging
 import sys
 import threading
 import time
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import index
@@ -74,6 +74,9 @@ from kiro_crew.computer_use.types import (
     Snapshot,
     SnapshotRequest,
 )
+
+if TYPE_CHECKING:
+    from kiro_crew.computer_use.point_click import PointHit
 
 logger = logging.getLogger(__name__)
 
@@ -192,7 +195,7 @@ class ComputerUseBackend(abc.ABC):
           those would make this "run an arbitrary program with attacker-chosen
           input" rather than "open an application" — and because computer use is
           deliberately not governance-gated, that program would also bypass the
-          ``BUILTIN_DENIED_RULES`` floor every ``bash`` call passes. The service
+          denied-command rules every ``bash`` call passes. The service
           refuses a path, a flag or a URL (:func:`floors.check_launch_query`) before
           calling this, so an implementation never sees one. Any other text still
           resolves only through its catalog and is never run as a command line: an
@@ -312,17 +315,69 @@ class ComputerUseBackend(abc.ABC):
     def close(self) -> None:
         """Release resources. Safe to call repeatedly."""
 
+    def session_refusal(self) -> "str | None":
+        """Why no call can run in this process's desktop session, or ``None``.
+
+        The dispatch chokepoint asks it of every backend, for every tool but
+        ``computer_end_turn``, right after the keystone enable and before the app is
+        resolved, so a refusal here comes before any window list, tree walk, capture
+        or input. It must never raise. A non-``None`` answer is the whole refusal,
+        returned to the model as final prose, so it names no desktop content. The
+        default is no refusal. The native Windows driver answers it; the native Linux
+        driver and the upstream driver keep the default and refuse a session they
+        cannot drive inside each of their own calls, before they list a window.
+        """
+        return None
+
     #: True when the driver itself refuses a point another window owns, with an
     #: occlusion-aware OS hit test (the native macOS and Windows drivers). Every
     #: other backend is held by the service to :meth:`window_bounds`, and refused
     #: when it reports none: the default is the fail-closed one.
     confines_points_natively: bool = False
 
+    #: The roles a coordinate ``auto`` click may press BY ELEMENT: the dispatcher
+    #: resolves a left single or double click at a point to the indexed control of one
+    #: of these roles that :meth:`point_target` finds under it (``point_click``), and
+    #: the call then runs as an ``accessibility`` click with
+    #: ``ClickRequest.resolved_from`` set. Empty keeps the backend's own ``auto``
+    #: handling, and :meth:`point_target` is never asked. A backend that sets it must
+    #: check in ``click`` that its window still owns ``resolved_from``, and that the
+    #: control there is still the one resolved, before it acts: another window or
+    #: control may have come on top since.
+    point_click_roles: frozenset[str] = frozenset()
+
+    def point_target(
+        self,
+        app: AppRef,
+        point: "tuple[float, float]",
+        *,
+        origin: "tuple[float, float, float, float]",
+        text_limit: int,
+    ) -> "PointHit | str":
+        """The control a click at the screen *point* reaches in *app*, read LIVE, or a refusal.
+
+        Asked by ``point_click`` for a backend with :attr:`point_click_roles`, so it
+        answers in the snapshot's terms: the control of one of those roles the OS's own
+        hit test finds on top at the point, its title clipped at *text_limit* and its
+        frame window-local against *origin*. A string is the whole refusal, as final
+        model prose. Must never raise. The default refuses every point as having no
+        control under it, so a backend that names roles without answering this fails
+        closed.
+        """
+        # Imported here: the MCP servers load this module before their tool list, under a
+        # fixed module budget (test_mcp_listing_import_budget), and only a point click
+        # needs this.
+        from kiro_crew.computer_use.point_click import ERR_NO_CONTROL_AT_POINT
+
+        x, y = point
+        return ERR_NO_CONTROL_AT_POINT.format(app=app.bundle_id or app.name, x=int(x), y=int(y))
+
     def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
         """*app*'s window rect ``(x, y, w, h)`` in top-left screen coordinates, or ``None``.
 
         Read by ``floors.check_point_in_window`` for a backend that does not confine
-        points natively. ``None`` means "unknown", which refuses the gesture.
+        points natively, and by ``point_click`` to refuse a point on a window that
+        moved since its snapshot. ``None`` means "unknown", which refuses the gesture.
         """
         return None
 

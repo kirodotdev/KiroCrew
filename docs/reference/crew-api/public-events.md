@@ -62,7 +62,7 @@ Response body fields (`application/json`), [EventPage](schemas.md#eventpage):
 
 Response body (`text/event-stream`): each `data:` line is one [Event](schemas.md#event).
 
-Event types: `conversation.created`, `conversation.deleted`, `conversation.updated`, `turn.started`, `message.created`, `tool.called`, `tool.completed`, `plan.updated`, `approval.requested`, `approval.decided`, `turn.completed`, `grant.revoked`, `notice`, `bot.reply`, `bot.turn.completed`.
+Event types: `conversation.created`, `conversation.deleted`, `conversation.updated`, `turn.started`, `message.created`, `tool.called`, `tool.completed`, `plan.updated`, `approval.requested`, `approval.decided`, `turn.completed`, `grant.revoked`, `notice`, `bot.reply`, `bot.turn.completed`, `chat.turn.completed`.
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
 

@@ -89,3 +89,33 @@ def test_resolved_and_status_less_system_threads_are_not_counted():
 
     assert result.canonical["unresolved_review_threads"] == 0
     assert result.observation.reason_code == "review_ready"
+
+
+def _system_thread(index):
+    """A push, vote or reviewer change: no status, one ``system`` comment."""
+    return {"id": index, "comments": [{"content": "voted 10", "commentType": "system"}]}
+
+
+@pytest.mark.parametrize(
+    ("system", "review_status", "review", "unresolved", "reason_code"),
+    [
+        (93, "fixed", 8, 0, "review_ready"),
+        (122, "active", 1, 1, "unresolved_review_threads"),
+        # Too many review threads to read is still incomplete, never ready.
+        (5, "fixed", 101, 0, "review_threads_incomplete"),
+    ],
+)
+def test_system_threads_do_not_use_up_the_thread_bound(
+    system, review_status, review, unresolved, reason_code
+):
+    threads = [_system_thread(index) for index in range(system)]
+    threads += [
+        {"id": system + index, "status": review_status, "comments": [{"content": "nit"}]}
+        for index in range(review)
+    ]
+
+    result = _probe(threads)
+
+    assert result.canonical["unresolved_review_threads"] == unresolved
+    assert result.canonical["review_threads_complete"] is (review <= 100)
+    assert result.observation.reason_code == reason_code

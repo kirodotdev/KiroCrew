@@ -925,6 +925,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         EMBED_FORWARD_PORT_ENV,
         _embed_query,
         _emit_session_urls,
+        _grants,
         _logout,
         _print_gateway_id_line,
         _probe_dashboard_health,

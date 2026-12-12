@@ -853,8 +853,9 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     # the same branches as an exhausted provider-error ladder.
     #
     # A throttle waits on its own, longer curve (one KAS attempt is ~6s of
-    # the engine's own retries) and rewinds the failed prompt before the
-    # re-send, so the model reads one copy instead of one per attempt.
+    # the engine's own retries). Every re-send first rewinds the failed
+    # prompt, which KAS stored before the model failed, so the model reads
+    # one copy instead of one per attempt.
     if slot._transient_5xx_retries == 0:
         slot._transient_ladder_started = time.monotonic()
     slot._transient_5xx_retries += 1
@@ -942,7 +943,7 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
         await _recovery_delay(_delay)
         # The rewind awaits a KAS answer, so it runs BEFORE the Stop
         # re-read below: a Stop landing during it still drops the re-send.
-        if _throttled and not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
+        if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
             await _discard_unanswered_attempt(client, slot.key)
         # Re-read the STOP signals after the multi-second backoff: the
         # guard above ran before the wait, and a Stop pressed during it
@@ -1118,7 +1119,7 @@ async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> No
     slot._transient_5xx_retries = fallback_rewound_transient_budget()
     await asyncio.sleep(transient_retry_delay(1))
     # The rewind runs before the Stop guard below, as in _on_acp_transient_retry.
-    if acp_error_is_throttle(exc) and not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
+    if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
         await _discard_unanswered_attempt(client, slot.key)
     # Stop guard AFTER the sleep: a Stop
     # pressed during this backoff resolves while no prompt is active,

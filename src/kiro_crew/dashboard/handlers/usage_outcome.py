@@ -48,7 +48,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
-from typing import Any
+from typing import Any, NamedTuple
 
 from aiohttp import web
 
@@ -136,9 +136,18 @@ _MEMO_CHAIN_MAX = 64
 # outcome is held while the response is built, so this bounds the locks a poll
 # takes; a response over it sends no outcome rather than hold an unbounded set.
 _PUBLICATION_HOLD_MAX = 256
-# Transcript key -> (file mtime, when it was read, its events, every transcript the
-# chained read covered).
-_memo: OrderedDict[str, tuple[float, float, tuple[Event, ...], tuple[str, ...]]] = OrderedDict()
+
+
+class _MemoEntry(NamedTuple):
+    mtime: float
+    read_at: float
+    events: tuple[Event, ...]
+    #: Every transcript the chained read covered.
+    chain: tuple[str, ...]
+
+
+# Transcript key -> what one read of it found.
+_memo: OrderedDict[str, _MemoEntry] = OrderedDict()
 _memo_lock = threading.Lock()
 
 
@@ -409,15 +418,15 @@ def _events_of(
     if stamp is not None:
         with _memo_lock:
             hit = _memo.get(key)
-            if hit is not None and (hit[0] == stamp or read_at - hit[1] < _REREAD_SECS):
+            if hit is not None and (hit.mtime == stamp or read_at - hit.read_at < _REREAD_SECS):
                 _memo.move_to_end(key)
             else:
                 hit = None
     if hit is not None:
-        if withheld is not None and any(withheld(k) for k in hit[3] if k != key):
+        if withheld is not None and any(withheld(k) for k in hit.chain if k != key):
             _forget(key)
             return (), ()
-        return hit[2], hit[3]
+        return hit.events, hit.chain
     try:
         rows, chain = read_rows(key)
     except TranscriptWithheld:
@@ -432,7 +441,7 @@ def _events_of(
             if len(events) > _MEMO_EVENTS_MAX or len(covered) > _MEMO_CHAIN_MAX:
                 _memo.pop(key, None)
                 return events, covered
-            _memo[key] = (stamp, read_at, events, covered)
+            _memo[key] = _MemoEntry(mtime=stamp, read_at=read_at, events=events, chain=covered)
             _memo.move_to_end(key)
             while len(_memo) > _MEMO_MAX or _memo_events() > _MEMO_EVENTS_TOTAL:
                 _memo.popitem(last=False)
@@ -446,7 +455,7 @@ def _forget(key: str) -> None:
 
 def _memo_events() -> int:
     """Events the memo holds across its entries; the caller holds ``_memo_lock``."""
-    return sum(len(entry[2]) for entry in _memo.values())
+    return sum(len(entry.events) for entry in _memo.values())
 
 
 def fold_outcome(

@@ -233,11 +233,17 @@ def _note_tool_update(info: SubagentInfo, event: Any) -> None:
     """Give a held trusted wait the seconds its ``tool_call_update`` first states.
 
     The duration counts from this update, so time spent waiting on a person's
-    approval of the call does not use it up.
+    approval of the call does not use it up. A shell call whose first frame named
+    no command takes it from this update (:meth:`ToolCallState.refine_shell_input`);
+    when that call is the judged one the oracle is retired, as a dispatch does.
     """
-    entry = info._tool_tracker.active_calls.get(getattr(event, "tool_call_id", "") or "")
+    call_id = getattr(event, "tool_call_id", "") or ""
+    tool_input = getattr(event, "tool_input", "")
+    entry = info._tool_tracker.active_calls.get(call_id)
     if entry is not None:
-        entry[0].refine_wait_input(getattr(event, "tool_input", ""), time.monotonic())
+        entry[0].refine_wait_input(tool_input, time.monotonic())
+    if info._tool_tracker.refine_shell(call_id, tool_input):
+        SubagentManager._retire_subagent_oracle(info)
 
 
 def _note_tool_result(info: SubagentInfo, event: Any) -> None:

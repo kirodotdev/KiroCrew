@@ -821,3 +821,6 @@ itself and the injection works as described above.
   two-worker `mc-replay` pool (`subagent_replay_scope.replay_executor`): every tab starts
   one on each connect, so a reconnect burst would otherwise hold the workers every
   `asyncio.to_thread` caller or every chat turn needs (`test/test_subagent_replay_scope.py`).
+  An app's `ctx.pods` calls (`apps.pods_sdk`) run their exchange on the four-worker
+  `mc-pods` pool, so a long lock wait never holds the gateway's shared pool
+  (`test/test_app_pods_sdk.py`).

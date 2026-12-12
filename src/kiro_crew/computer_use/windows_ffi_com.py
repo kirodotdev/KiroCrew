@@ -40,6 +40,8 @@ S_OK = 0
 #: A real HRESULT rather than a sentinel of our own, so a caller that only checks
 #: ``!= S_OK`` still treats it as the failure it is.
 E_ACCESSDENIED = -2147024891  # 0x80070005
+#: UI Automation's answer for an action on a control that is disabled right now.
+UIA_E_ELEMENTNOTENABLED = -2147220992  # 0x80040200
 COINIT_MULTITHREADED = 0x0
 CLSCTX_INPROC_SERVER = 0x1
 # RPC_E_CHANGED_MODE: this thread already has an apartment of the other kind.
@@ -101,7 +103,14 @@ UIA_ExpandCollapseExpandCollapseStatePropertyId = 30070
 UIA_IsInvokePatternAvailablePropertyId = 30031
 UIA_IsTogglePatternAvailablePropertyId = 30041
 UIA_IsSelectionItemPatternAvailablePropertyId = 30036
-UIA_IsExpandCollapsePatternAvailablePropertyId = 30026
+#: **30028, not 30026.** 30026 is ``ItemStatus``, a ``VT_BSTR`` that never reads
+#: ``True``, so an element read through it advertises ``expand`` and ``collapse`` on
+#: no control at all, while the ``perform_action`` call itself would succeed.
+UIA_IsExpandCollapsePatternAvailablePropertyId = 30028
+#: ``IsScrollPatternAvailable``. Read by :mod:`scroll_windows` off the addressed element
+#: and its containers in the lookup's own walk, so finding the nearest scroller costs no
+#: live ``GetCurrentPattern`` on a container that cannot scroll.
+UIA_IsScrollPatternAvailablePropertyId = 30034
 #: **30019, not 30097.** Scored against ``get_CurrentIsPassword`` over 15 real
 #: ``Edit`` controls on four UI frameworks, 30019 agreed 15/15 and 30097 agreed
 #: 0/15 — 30097 is ``LegacyIAccessibleHelp``, a ``VT_BSTR``. A wrong id still
@@ -109,6 +118,11 @@ UIA_IsExpandCollapsePatternAvailablePropertyId = 30026
 #: box but EMPTY, hence falsy, for a real password box with no placeholder: the
 #: secure floor would fail OPEN precisely where it has to hold.
 UIA_IsPasswordPropertyId = 30019
+#: **30016, not 30017.** 30017 is ``IsContentElement``, which is False on control-view
+#: elements such as a ``ScrollBar``, so a hit test that skipped elements by it would
+#: climb past a scroll bar instead of stopping there. Only an explicit False skips an
+#: element in ``point_hit_windows``: the property's default is True.
+UIA_IsControlElementPropertyId = 30016
 
 # TreeScope flags. Subtree = element + all descendants.
 TreeScope_Element = 1
@@ -144,10 +158,15 @@ ExpandCollapseState_LeafNode = 3
 #: ``ScrollAmount``. ``NoAmount`` is the "do not move this axis" value — required,
 #: because ``Scroll`` takes both axes in one call and a scroll of one axis must pass
 #: it for the other rather than a zero, which is ``LargeDecrement``.
+#:
+#: **LargeIncrement is 3, not 4.** 4 is ``SmallIncrement``, the arrow-key step, and
+#: ``Scroll`` answers ``S_OK`` for it, so a page down or right sent as 4 moves about a
+#: line with no failure to catch: one such page moved an Explorer list from 9.199% to
+#: 9.212%. The values are the ones ``UIAutomationCore.dll``'s own type library declares.
 ScrollAmount_LargeDecrement = 0
 ScrollAmount_SmallDecrement = 1
 ScrollAmount_NoAmount = 2
-ScrollAmount_LargeIncrement = 4
+ScrollAmount_LargeIncrement = 3
 
 #: ``UIA_ScrollPatternNoScroll`` — the sentinel ``ScrollPercent`` reports for an
 #: axis that does not scroll. A real percentage is 0..100, so this is unambiguous.
@@ -412,6 +431,37 @@ _VTABLE: dict[tuple[str, str], tuple[int, Any, list[Any]]] = {
         20,
         ctypes.c_long,
         [ctypes.POINTER(ctypes.c_void_p)],
+    ),
+    # The hit test behind a coordinate ``auto`` click (``point_hit_windows``). These
+    # three are counted from the interface's declaration order, between
+    # ``ElementFromHandle`` (6) and ``CreatePropertyCondition`` (23), both read off the
+    # OS type library: ``CompareElements`` is the first method after IUnknown, then
+    # ``ElementFromPointBuildCache`` follows ``GetRootElementBuildCache`` (9) and
+    # ``ElementFromHandleBuildCache`` (10), and ``get_ControlViewWalker`` follows
+    # ``CreateTreeWalker`` (13). The ``BOOL`` result of ``CompareElements`` is a 4-byte
+    # ``int``, not a ``VARIANT_BOOL``.
+    ("IUIAutomation", "CompareElements"): (
+        3,
+        ctypes.c_long,
+        [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)],
+    ),
+    ("IUIAutomation", "ElementFromPointBuildCache"): (
+        11,
+        ctypes.c_long,
+        [POINT, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+    ),
+    ("IUIAutomation", "get_ControlViewWalker"): (
+        14,
+        ctypes.c_long,
+        [ctypes.POINTER(ctypes.c_void_p)],
+    ),
+    # IUIAutomationTreeWalker: the six plain moves (``GetParentElement`` 3 to
+    # ``NormalizeElement`` 8), then their cache-building forms in the same order, so
+    # ``GetParentElementBuildCache`` is 9. A NULL parent with ``S_OK`` is the root.
+    ("IUIAutomationTreeWalker", "GetParentElementBuildCache"): (
+        9,
+        ctypes.c_long,
+        [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
     ),
     # IUIAutomationElement
     ("IUIAutomationElement", "BuildUpdatedCache"): (
@@ -768,12 +818,43 @@ def automation() -> Any:
     ``release`` does not alter the ``c_void_p``, so a client freed by
     :func:`release_all_clients` still reads as a live pointer and the next call
     would dispatch through a freed vtable.
+
+    The pointer is only safe until the next :func:`release_all_clients`, which can run
+    on another thread at any moment. A caller that makes a UI Automation call through
+    it takes :func:`held_automation` instead.
     """
+    return _thread_client(hold=False)
+
+
+@contextmanager
+def held_automation() -> Iterator[Any]:
+    """The per-thread ``IUIAutomation`` client, with a reference of the block's own.
+
+    The generation check in :func:`automation` covers the moment a worker asks for
+    its client, not the calls it makes afterwards: a backend swap that runs
+    :func:`release_all_clients` while a snapshot walk or a hit test is still using
+    the pointer would drop the last reference under it, and the next call would read
+    a freed object. The reference taken here is AddRef'd under ``_clients_lock``, the
+    lock the swap takes to claim the clients, so the swap only ever drops the cache's
+    reference and the object lives until this block releases its own.
+    """
+    ptr = _thread_client(hold=True)
+    try:
+        yield ptr
+    finally:
+        release(ptr)
+
+
+def _thread_client(*, hold: bool) -> Any:
+    """This thread's client, rebuilt when stale and AddRef'd for the caller when *hold*."""
     with _clients_lock:
-        generation = _clients_generation
-    existing = getattr(_thread_state, "automation", None)
-    if existing and getattr(_thread_state, "automation_generation", -1) == generation:
-        return existing
+        existing = getattr(_thread_state, "automation", None)
+        if existing and getattr(_thread_state, "automation_generation", -1) == (
+            _clients_generation
+        ):
+            if hold:
+                add_ref(existing)
+            return existing
     # Stale: the pointer was released underneath this thread. Drop the slot WITHOUT
     # releasing it again — the reference is already gone, and a second Release
     # would be on freed memory.
@@ -796,6 +877,8 @@ def automation() -> Any:
     with _clients_lock:
         _clients.append(out)
         _thread_state.automation_generation = _clients_generation
+        if hold:
+            add_ref(out)
     return out
 
 
@@ -835,6 +918,10 @@ def release_all_clients() -> None:
       worker's cached pointer. The freed ``c_void_p`` keeps its address and still
       reads as truthy, so nothing about the pointer itself can tell a worker its
       client is gone — see :func:`automation`.
+
+    A call still running on a worker holds its own reference
+    (:func:`held_automation`), so this drops only the cache's and the client is freed
+    when that call ends.
 
     Does not ``CoUninitialize`` the workers' apartments — that can only be done on
     the thread that initialized each one, which is not reachable here. The

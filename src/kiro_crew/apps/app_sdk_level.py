@@ -567,6 +567,76 @@ level 70 checks it. It answers ``""`` only when every probe finished and found n
 and a refusal otherwise; it raises ``SandboxUnavailableError`` with no git started where
 the chokepoint would. It adds no reach: it runs only read-only git subcommands an app
 could already run through ``run_sandboxed``, and its answer only refuses.
+
+Level 82 adds ``reap_group=True`` on the backend SDK's ``run_sandboxed_async``: on POSIX,
+once the child exits normally, the process group it leads is killed before the call
+returns, the same kill a timeout or a cancel already sends, so nothing the child left
+running in that group outlives the call. The read ends at the child's exit and then
+drains the pipes, so a member left holding one does not turn the answer into a timeout.
+It grants nothing: the signal reaches only the group the call's own child leads, and a
+descendant that ``setsid()``-ed stays outside it. A value that is not a bool, and
+``True`` on Windows, are refused before anything is prepared.
+
+Level 83 adds no SDK name. On every stdio MCP server an app's manifest declares, the
+gateway sets ``KIROCREW_APP_NAME`` to the app's installed name and
+``KIROCREW_APP_DATA_DIR`` to the app's own data folder, the one ``ctx.data_dir`` names in
+its backend, replacing a value the manifest gives either. A ``command: "kirocrew"``
+server, a ``url`` server and a python server that runs a ``kiro_crew`` module get
+neither. In a server whose data home is the gateway's, the backend SDK names that read
+``KIROCREW_APP_NAME`` act for that app, as they do in a backend. Where the data home
+differs, so ``KIROCREW_APP_DATA_DIR`` is not the app's folder in it, they refuse as they
+do without the name. It adds no reach: the server runs where it ran, and the folder is
+its own app's.
+
+Level 84 adds the ``chat.turn.completed`` WebSocket frame: ``{slot, turn, result}``, once
+for each turn that started, after the turn's reply is in the chat, to an app that sees
+that chat's ``chat_done``.
+Level 85 makes the dashboard's ``deriveFollowUpOptions(...).followUpNotes`` offer exactly
+the note chip ``note_offer_is_current`` takes, so an app that draws its own chip bar from it
+is not refused with ``option_action_stale``; the backend gains nothing at that level.
+
+Level 86 adds the page's ``useClaimChatLinks``: the routed page on screen takes a hover
+card's ``/chat?sid=<key>`` link as a session key and shows that chat itself; the backend
+gains nothing at that level.
+
+Level 87 adds one backend SDK name, not gated: ``spawn_python(script, args, *, sha256, env,
+profile, stdin, stdout, stderr, cwd, start_new_session)``, for a backend that drives a long
+run with a Python program of its own. It starts this process's own interpreter in isolated
+mode (``sys.executable -I``) through a fixed bootstrap that reads ``script`` once and runs
+those bytes only when their SHA-256 is ``sha256``, with ``args`` as the rest of
+``sys.argv``, under the ``tool`` or ``build`` resource-limit profile, and returns the
+``asyncio`` process, which ``kill_and_reap(proc, tree=True)`` takes as it takes a
+``spawn_limited`` child. A file whose bytes changed exits with status 1 and none of it
+runs. The environment is ``env``, or ``minimal_env()`` when it is ``None``. The child runs
+at the calling process's own confinement: in a spawned app backend that is the backend's,
+in any other process that process's own, and no Kiro Crew module calls it. It adds no
+reach: the ceiling is never above the caller's own, and the child runs only code the
+caller could already run in its own process.
+
+Level 89 adds two backend SDK names, not gated: ``write_tier_home_paths()``, the gateway's
+write-only tier as ``$HOME``-relative rows, read from ``security.write_protected_home_paths``
+at each call (its own rows, kiro-cli's permission-rule leaves while
+``mcp.protect_kiro_permission_rules`` is on, and the rows of every installed app's
+``agentReadOnlyDirs``, of a declaration that does not read cleanly, and of each manifest and
+retained record that holds an ``agentReadOnlyDirs`` or ``credentialMasks`` fence); and
+``harness_permission_leaves()``, each harness's own permission files on that tier
+(``native_allow_stores.home_leaves``) and kiro-cli's permission-rule leaves, listed whether
+or not the rule-leaf fence is on. ``write_tier_home_paths()`` blocks on the reads the write
+gate makes for the same answer (the owner's config and each installed manifest and record).
+Each answers a new tuple, and neither writes anything. An app that runs code it does not
+trust in a sandboxed child reads both to hide the folders of the first from the child,
+leaving out the second, whose folders are whole harness config directories. It adds no
+reach: every row is a path the agent's file-edit gate already refuses and the security
+posture page lists for the owner, every row under the data home is a file the app's backend
+can already read there, and the only SDK input a path list can feed is
+``extra_hidden_dirs``, which only hides more.
+Level 91 adds ``permissions.crewApi`` and ``ctx.crew_api_token()``: an App lists the Crew
+API scopes it wants (each one an installed App's grant may hold, others dropped); they
+are shown at install, and one an update adds waits for the owner. When the owner turns
+the App on, the gateway gives it a Crew API grant of kind ``installed`` with the approved
+scopes (``apps/crew_api_grant.py``). Its backend trades its secret for a 5-minute access
+token with ``{"audience": "crew-api"}`` on the token exchange, and its hooks call
+``ctx.crew_api_token()``. Turning the App off pauses the grant and removing it revokes it.
 """
 
-APP_SDK_LEVEL = 81
+APP_SDK_LEVEL = 91

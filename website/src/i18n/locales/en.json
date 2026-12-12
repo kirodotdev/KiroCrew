@@ -3776,7 +3776,10 @@
       "git": "Git"
     },
     "frameLinkBridge": {
-      "openHost": "Open {{host}}"
+      "openHost": "Open {{host}}",
+      "openChat": "Open chat",
+      "openPage": "Open page",
+      "openNamedPage": "Open {{page}}"
     },
     "useArtifactFolders": {
       "move_refused": "The artifact was not moved."
@@ -5383,21 +5386,21 @@
       "folders_to_delete": "Folders to delete",
       "close_and_delete": "Close and delete",
       "closing_and_deleting": "Closing and deleting…",
-      "some_sessions_stayed_open": "Some sessions stayed open, so their folders were kept.",
+      "some_sessions_stayed_open": "Try again to close {{names}}.",
       "close_sessions_in_title": "Close sessions in {{name}}",
       "close_sessions_explainer": "Closes every open session in this folder and its sub-folders — each moves to Older Sessions and can be reopened — then deletes any sub-folders listed below. Nothing is deleted from Older Sessions.",
       "close_sessions": "Close sessions",
       "close_all_sessions": "Close all sessions",
       "close_all_sessions_in_title": "Close all sessions in {{name}}",
       "close_all_sessions_explainer": "Closes every open session in this folder and its sub-folders. Each moves to Older Sessions and can be reopened. No folders are deleted.",
-      "some_sessions_stayed_open_close_all": "Some sessions stayed open.",
+      "some_sessions_stayed_open_close_all": "Try again to close {{names}}.",
       "no_sessions_to_close": "No open sessions in this folder.",
       "closing_sessions": "Closing sessions…",
       "root_kept_cron": "{{name}} stays: a cron job files its chats here.",
       "root_kept_default": "{{name}} stays: new chats are filed here.",
       "root_kept_channel": "{{name}} stays: a channel files its chats here.",
       "root_kept_other": "{{name}} stays: it, or a folder inside it, is still in use.",
-      "some_folders_stayed": "Some folders were kept because they still hold something the cleanup keeps.",
+      "some_folders_stayed": "Check the list, then try again. {{folders}} changed after this opened.",
       "nothing_to_close_or_delete": "Nothing to close or delete in this folder.",
       "deleting_folders": "Deleting…",
       "crew_status_disabled": "Off",
@@ -8231,7 +8234,9 @@
         "max_tree_nodes": "Max tree nodes",
         "retry": "Retry",
         "screenshot_width": "Screenshot width",
-        "show_cursor_motion": "Show cursor motion"
+        "show_cursor_motion": "Show cursor motion",
+        "keep_the_screen_awake_while_computer_use_runs": "Keep the screen awake while Computer Use runs",
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "Also stops the screen saver and screen lock from starting, including one your organization sets on a Mac."
       },
       "computerUseSetup": {
         "dialog_title": "Set up Computer Use",
@@ -8647,6 +8652,8 @@
         "disable": "Disable",
         "disable_all_built_in_denies": "Disable all built-in denies",
         "disabling_a_rule_that_overlaps_an_always_on_cont": "If you turn off a rule that overlaps an always-on control (sensitive files, IMDS, git-publish), that control still blocks those actions.",
+        "built_in_rules_ship_off": "Every built-in rule is off until you turn it on. Always-on protections, rules your organization pins for every session and your custom denies apply either way; a governance profile's pins apply only to its sessions.",
+        "pinned_by_profile": "A governance profile pins this rule for the sessions bound to it. Turn it on to deny it in every session. Once on, it cannot be turned off.",
         "documentation": "Documentation",
         "effective_security_ceiling": "Effective security ceiling",
         "expand_all": "Expand all",
@@ -8978,7 +8985,8 @@
         "language": "Language",
         "language_for_spoken_replies": "Language for spoken replies",
         "language_provider_default": "Provider default",
-        "no_engine_teammate": "The Crew's computer has no built-in speech engine. Pick another provider, or ask the Crew's owner to install one."
+        "no_engine_teammate": "The Crew's computer has no built-in speech engine. Pick another provider, or ask the Crew's owner to install one.",
+        "auto_speak_only_replies_to_dictated_messages": "Auto-speak only replies to dictated messages"
       },
       "webexPanel": {
         "access": "Access",
@@ -9195,6 +9203,7 @@
         "plugin_refused_next_other_owner": "Install a copy with AWS’s own installer, then re-check. {{productName}} runs that copy only if it and every folder above it belong to root or to the account that runs {{productName}}. If a folder such as /usr/local/bin belongs to the other account, an administrator must make root its owner first. The guide shows how.",
         "plugin_refused_next_root_gateway": "Start {{productName}} from a regular account instead of root, then re-check.",
         "plugin_refused_next_strict_policy": "Install it where only root can change the file and its folders, at a path with no symbolic links, then re-check. If you are not sure how, use “Ask the agent”.",
+        "plugin_refused_next_world_writable": "Uninstall it, have an administrator check the folders above it and remove other accounts’ write access, then install it again with AWS’s own installer and re-check. Do not make it pass by changing its permissions: it may have been changed.",
         "plugin_refused_other_owner": "Found at {{path}}, but {{productName}} will not run it: it, or a folder above it, belongs to another user account ({{owner}}, user ID {{uid}}). {{productName}} runs only programs owned by its own account or by the system administrator account (root).",
         "plugin_refused_other_owner_uid": "Found at {{path}}, but {{productName}} will not run it: it, or a folder above it, belongs to another user account (user ID {{uid}}, which has no name on the computer that runs {{productName}}). {{productName}} runs only programs owned by its own account or by the system administrator account (root).",
         "plugin_refused_root_gateway": "Found at {{path}}, but {{productName}} will not run it: {{productName}} is running as root, and it runs no helper program as root.",

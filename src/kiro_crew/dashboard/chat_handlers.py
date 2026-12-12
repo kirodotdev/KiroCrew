@@ -167,6 +167,7 @@ from kiro_crew.dashboard.chat_api.conductor_close import (  # noqa: F401
     _conductor_line,
     _managed_layer,
     api_chat_slot_close_preview,
+    close_as_person,
 )
 from kiro_crew.dashboard.chat_api.continue_turn import (  # noqa: F401
     SlotContinueRefusal,
@@ -641,6 +642,7 @@ from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
     _SLOT_SCOPED_TRUST_MODES,
     _owner_denial_response,
     cron_creator_admission,
+    cron_creator_stamp,
     cron_mode_refusal,
     cron_slot_creator,
     message_required_error,

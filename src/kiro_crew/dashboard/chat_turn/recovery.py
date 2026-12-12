@@ -544,7 +544,7 @@ def _shared_dependency_delay(exc: BaseException, local_delay: float, *, slot_key
 
 
 async def _discard_unanswered_attempt(client: Any, slot_key: str) -> None:
-    """Drop a throttled attempt's prompt from the backend's history before re-sending it.
+    """Drop a failed attempt's prompt from the backend's history before re-sending it.
 
     Without it KAS keeps the failed copy and the model reads every attempt as
     another queued request. Fail-soft: when the backend cannot or will not, the
@@ -553,10 +553,10 @@ async def _discard_unanswered_attempt(client: Any, slot_key: str) -> None:
     try:
         discarded = await client.discard_unanswered_prompt() is True
     except Exception:
-        logger.info("Could not drop the throttled prompt in slot %s", slot_key, exc_info=True)
+        logger.info("Could not drop the failed prompt in slot %s", slot_key, exc_info=True)
         return
     if discarded:
-        logger.info("Dropped the throttled prompt from slot %s before re-sending it", slot_key)
+        logger.info("Dropped the failed prompt from slot %s before re-sending it", slot_key)
 
 
 def _count_turn_retry(slot: _ChatSlot, exc: BaseException) -> None:

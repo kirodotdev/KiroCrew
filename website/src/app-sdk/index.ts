@@ -87,6 +87,7 @@ const WS_TIER0_EVENTS = new Set(['dashboard', 'refresh', 'update_progress', 'mod
 const WS_SLOT_SCOPED_EVENTS = new Set([
   // Chat content
   'chat_chunk', 'chat_thinking', 'chat_status', 'chat_message', 'chat_done',
+  'chat.turn.completed',
   'chat_segment', 'chat_append', 'chat_message_update', 'chat_variant_switch',
   'chat.side_result', 'chat.thread_reply', 'heartbeat', 'context_usage',
   // Tool / queue
@@ -751,3 +752,6 @@ export { APP_SDK_LEVEL } from './sdkLevel'
 // Keep the routed page running, hidden, while the app is busy (level 16).
 export { useKeepAlive } from './keepAlive'
 export type { KeepAliveStatus } from './keepAlive'
+
+export { useClaimChatLinks } from './chatLinkClaims'
+export type { ChatLinkClaim } from './chatLinkClaims'

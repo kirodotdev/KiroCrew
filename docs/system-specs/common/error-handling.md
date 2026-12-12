@@ -200,10 +200,11 @@ app-sdk default rows an embedded app draws are unchanged.
 ## Backend Error Classification
 
 `acp/transport_errors.py` (re-exported by `acp/client.py`) rewrites raw JSON-RPC
-backend errors into actionable user text (`_format_acp_error`) and decides
+backend errors into actionable user text (`_format_acp_error`), and
+`acp/transport_errors_classification.py` (re-exported by both) decides
 retry-eligibility (`_is_transient_raw_error`).
-Both key off the SAME module-level `_RE_*` patterns so wording and retry verdict
-never drift. A KAS model-gateway error (a `data.errorType` in
+Both key off the SAME module-level `_RE_*` patterns, defined in the classification
+module, so wording and retry verdict never drift. A KAS model-gateway error (a `data.errorType` in
 `acp/kas_gateway_errors.KAS_GATEWAY_ERROR_TYPES`) skips both and is raised in KAS's
 own words, terminal and untagged
 ([acp-client](../modules/acp-client.md), "KAS model-gateway errors").

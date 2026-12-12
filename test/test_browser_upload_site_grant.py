@@ -530,8 +530,8 @@ async def test_a_trust_answer_for_another_host_grants_nothing(
     [
         ("cdp", {"method": "Page.reload"}),
         ("http_get", {"url": "https://app.yodeck.com/"}),
+        # A js naming a tab or frame may reach another site: no grant lifts it.
         ("js", {"expression": "1", "target_id": "T2"}),
-        ("js", {"expression": "1"}),
     ],
 )
 async def test_no_site_grant_is_offered_where_one_would_not_apply(

@@ -23,7 +23,8 @@ never waits on a thread start, the mode that runs a sandboxed child at the
 install's own tier, where the running package is with the argv of a locked
 frontend build, a resource-limited start of a prepared sandboxed child with a
 stop of its whole tree, git in a repository it does not trust, at the strict tier
-only, and whether a nested repository names a driver its git call would run) otherwise looks
+only, whether a nested repository names a driver its git call would run, and the gateway's
+write-only tier with the harness permission files a mask of it leaves out) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -54,7 +55,8 @@ in the caller's own process, an install argv only builds a list the caller's own
 spawn runs, a limited spawn starts only a plan the chokepoint issued, under a ceiling
 never above the caller's own, and stops only a child it started, the strict git runner
 runs only at the strict tier and refuses where it cannot, the nested-repo probe only
-reads config with sandboxed git and only refuses, and an audit row is
+reads config with sandboxed git and only refuses, a write-tier read only lists what the
+write gate already refuses, and an audit row is
 attributed to the app the gateway named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
@@ -200,6 +202,7 @@ if TYPE_CHECKING:
         rmtree_force,
         stat_owned_by_current_user,
     )
+    from kiro_crew.apps.backend_sdk.python_spawn import spawn_python  # noqa: F401
     from kiro_crew.apps.backend_sdk.redaction import (  # noqa: F401
         ScrubResult,
         redact_local_paths,
@@ -247,6 +250,10 @@ if TYPE_CHECKING:
         installed_package_origin,
         locked_console_scripts,
         venv_not_mapped_to,
+    )
+    from kiro_crew.apps.backend_sdk.write_tier import (  # noqa: F401
+        harness_permission_leaves,
+        write_tier_home_paths,
     )
 
 #: The App Kit seam level this gateway provides; the package exists from level 7.
@@ -346,6 +353,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "open_lock_file": "process",
     "rmtree_force": "process",
     "stat_owned_by_current_user": "process",
+    "spawn_python": "python_spawn",
     "ScrubResult": "redaction",
     "redact_local_paths": "redaction",
     "scrub_outbound": "redaction",
@@ -382,6 +390,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "installed_package_origin": "venv_sync",
     "locked_console_scripts": "venv_sync",
     "venv_not_mapped_to": "venv_sync",
+    "harness_permission_leaves": "write_tier",
+    "write_tier_home_paths": "write_tier",
 }
 
 #: Public name -> the App Kit seam level that publishes it, for each name added after
@@ -491,13 +501,16 @@ _EXPORT_LEVELS: dict[str, int] = {
     "spawn_limited": 75,
     "run_git_isolated": 77,
     "nested_repo_driver_reason": 81,
+    "spawn_python": 87,
+    "harness_permission_leaves": 89,
+    "write_tier_home_paths": 89,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
-#: after the name itself: ``max_output_bytes`` on ``run_sandboxed_async``,
-#: ``extra_hidden_dirs``, ``hide_data_home_secrets`` and ``hide_data_home`` on the four
-#: spawn names (``hide_data_home`` on ``start_sandboxed_child`` too), and
-#: ``parent_dir_fd`` on ``atomic_write``. A
+#: after the name itself: ``max_output_bytes`` and ``reap_group`` on
+#: ``run_sandboxed_async``, ``extra_hidden_dirs``, ``hide_data_home_secrets`` and
+#: ``hide_data_home`` on the four spawn names (``hide_data_home`` on
+#: ``start_sandboxed_child`` too), and ``parent_dir_fd`` on ``atomic_write``. A
 #: keyword is not an attribute of the package, so it is not in ``__all__``; the adoption
 #: pin tool counts a tree's use of one as it counts an ``_EXPORT_LEVELS`` name. ``git``
 #: on ``git_hook_disable_args`` and its async form (level 70) is not listed: the tool
@@ -510,13 +523,15 @@ _EXPORT_LEVELS: dict[str, int] = {
 #: gateway refuses the keyword with ``TypeError``. ``tree`` on ``kill_and_reap`` (level 75)
 #: is not listed either: a file tree, a process tree or a worktree puts the word in nearly
 #: every app tree. An app passes ``tree=True`` only for a ``Process`` from
-#: ``spawn_limited``, a level-75 name the tool does count, so the pin is 75 either way.
+#: ``spawn_limited`` or ``spawn_python``, a level-75 or level-87 name the tool does count,
+#: so the pin is at least 75 either way.
 _KEYWORD_LEVELS: dict[str, int] = {
     "max_output_bytes": 17,
     "extra_hidden_dirs": 18,
     "hide_data_home_secrets": 21,
     "parent_dir_fd": 27,
     "hide_data_home": 71,
+    "reap_group": 82,
 }
 
 __all__ = sorted({"SDK_LEVEL", "BACKEND_SDK_LEVEL", *_LAZY_EXPORTS})

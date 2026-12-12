@@ -226,6 +226,7 @@ def register(
     start that did not finish. Any other record stays, and the engine then
     hosts two sessions and is refused (:func:`resolve`).
     """
+    global _NO_START_ID
     if not pid:
         return 0
     launches: dict[str, Launch] = {}
@@ -263,7 +264,9 @@ def register(
             "registry loopback: no start id for runtime pid %s; its Crew servers are not served",
             pid,
         )
+        _NO_START_ID = True
         return 0
+    _NO_START_ID = False
     with _LOCK:
         runtime = _TABLE.get(pid)
         if runtime is None or runtime.started != started:
@@ -424,6 +427,17 @@ def resolve_token(pid: int, token: str, server: str) -> Launch | None:
 _REFUSAL = ""
 
 
+#: Whether the latest record was skipped because its runtime gave no start id.
+#: shortcut: one flag for the gateway, as with ``_REFUSAL``; key it by pid if a host
+#: is seen where only some engines lack a start id.
+_NO_START_ID = False
+
+
+def no_start_id() -> bool:
+    """Whether the latest session's Crew servers went unrecorded for want of a start id."""
+    return _NO_START_ID
+
+
 def listener_refusal() -> str:
     """Why registry mode is declared but this gateway does not hold the listener."""
     return _REFUSAL
@@ -563,9 +577,10 @@ def web_entries(
 
 
 def _reset_for_tests() -> None:
-    global _REFUSAL
+    global _REFUSAL, _NO_START_ID
     with _LOCK:
         _TABLE.clear()
         _RULE_SEEN.clear()
     _LISTENING.clear()
     _REFUSAL = ""
+    _NO_START_ID = False

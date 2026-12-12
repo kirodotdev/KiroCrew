@@ -116,7 +116,7 @@ member inventory, the binding and the reach.
 | TaskRunner owner | Owns |
 |---|---|
 | `taskrunner_parts/run_inputs.py` | what a run is started from: the `workspace_dir` gate, the spec read gate (`_read_spec_text`, `_read_spec_prefix`), audited YAML decomposition and the unattended sources that may not fall back from it, and the live `taskrunner.*` config each run entry adopts (`_refresh_from_config`, `_clamp_parallel_steps`, `_live_config_with_cap`) |
-| `taskrunner_parts/run_scope.py` | what belongs to one run: its session namespace, execution identity and history key, the per-run auto-approve grant, and teardown of its sessions and runtime |
+| `taskrunner_parts/run_scope.py` | what belongs to one run: its session namespace, execution identity and history key, the per-run auto-approve grant, and teardown of its sessions and runtime (an executed run's at its cleanup; the runtime a decomposition started, also when the plan fails, a planned run is cancelled, or a run is deleted, `release_unexecuted_run_runtime`; a deleted run's cancelled driver and its cleanup are waited for first, `release_run_runtime_after`) |
 | `taskrunner_parts/workflow_port.py` | the shared workflow-history port: `WorkflowRunPublisher`, `WorkflowInitializing`, the attach/defer gate, and begin, plan, rebind, finalize and delete publication |
 | `taskrunner_parts/taskq_bridge.py` | the durable task queue: attaching admission, adopting orphaned rows, the run's container row and each step's admission |
 | `taskrunner_parts/run_registry.py` | the `runs.json` registry: ordered snapshots, restore and crash recovery, the `TASK_PROGRESS.md` checkpoints and the status view |

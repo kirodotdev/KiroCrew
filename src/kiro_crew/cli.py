@@ -32,7 +32,6 @@ drop_inherited_lib_path()
 
 import argparse
 import asyncio
-import faulthandler
 import functools
 import importlib
 import importlib.machinery
@@ -78,6 +77,7 @@ from kiro_crew.constants import (  # noqa: F401
     node_version_meets_floor,
     parse_node_version,
 )
+from kiro_crew.crash_guard import enable_faulthandler
 from kiro_crew.crash_guard import install as _install_crash_guard
 from kiro_crew.dashboard.loop_watchdog import disarm_inherited_alarm
 from kiro_crew.env import git_build_info
@@ -617,6 +617,7 @@ def main() -> None:
     cli_parser_admin.register_crew_bundle_parser(sub)
     cli_parser_gateway.register_logs_parser(sub)
     cli_parser_gateway.register_token_parser(sub)
+    cli_parser_gateway.register_grants_parser(sub)
     cli_parser_gateway.register_open_parser(sub)
     cli_parser_gateway.register_logout_parser(sub)
     cli_parser_gateway.register_status_parser(sub)
@@ -998,7 +999,7 @@ def main() -> None:
         # log) on demand, and it is the signal the dashboard's stall watchdog
         # keys off to decide whether to arm itself (see start_dashboard). Cheap
         # and gateway-only — other CLI subcommands are short-lived and skip it.
-        faulthandler.enable()
+        enable_faulthandler()
         # Count crew-log records this process decodes per read (report mode by
         # default; see crew_log/read_budget.py). Gateway-only for the same reason as
         # faulthandler: a child or another subcommand never marks itself, so its
@@ -1382,6 +1383,10 @@ def main() -> None:
         from kiro_crew.cli_server import _token
 
         _token(args)
+    elif args.command == "grants":
+        from kiro_crew.cli_server import _grants
+
+        _grants(args)
     elif args.command == "connected-computer":
         from kiro_crew.connected_computers.cli import run as connected_computer_cmd
 

@@ -97,6 +97,14 @@ owner's:
 | Code channels the owner opened, including answering a card in one; in a code channel a shared user opened, Trust this channel, the approval-mode and agent pickers, the helper-agent Turn-on, the channel's slash commands and Archive | A code channel is a persistent session in the owner's repositories, and these controls change what it runs without the owner (amended 2026-11-20, below) |
 | Every other button | Settings, sessions, resume, links and the allowlist |
 
+**Approval mode (owner decision).** A shared user's turn runs under the owner's
+approval mode. `agent.approval_mode` (default `auto`) and an active owner
+`!yolo` cover a shared user's turns, so under either their tool calls run
+without a prompt. The deny rules, sensitive-path checks and governance ceiling
+run first and are not overridable. The owner's session Trust does not cover a
+shared user; their own `!trust` covers only their own turns in that thread. A
+shared user cannot turn `!yolo` on or off or change the mode.
+
 The agent itself runs as the owner: a tool it runs in a shared user's turn is
 governed by the same approvals the owner's turns are, and the shared user answers
 their own turn's prompts. The Crew tools the default agent runs without asking

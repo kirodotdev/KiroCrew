@@ -1165,7 +1165,13 @@ _CONFIG_SECURITY_KEYS = (
 _SECURITY_KEYS: dict[str, tuple[str, ...]] = {
     LEAF_CONFIG: _CONFIG_SECURITY_KEYS,
     LEAF_CONFIG_LOCAL: _CONFIG_SECURITY_KEYS,
-    LEAF_DENIED_COMMANDS: ("disable_all", "disabled_ids", "user_added"),
+    LEAF_DENIED_COMMANDS: (
+        "disable_all",
+        "disabled_ids",
+        "enabled_ids",
+        "user_added",
+        "ssh_self_forwarded_ports",
+    ),
     LEAF_COMPUTER_USE: ("enabled",),
 }
 _MAX_SHOWN_STR = 200

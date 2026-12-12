@@ -309,7 +309,7 @@ describe('pluginRefusalCopy', () => {
   it.each([
     ['root_gateway', /^Start .+ from a regular account instead of root, then re-check\.$/],
     ['strict_policy', /^Install it where only root can change the file and its folders, at a path with no symbolic links, then re-check\./],
-    ['world_writable', /^Fix the file’s ownership or permissions, then re-check\./],
+    ['world_writable', /^Uninstall it, .+ then install it again with AWS’s own installer and re-check\. Do not make it pass by changing its permissions: it may have been changed\.$/],
     ['other_owner', /^Install a copy with AWS’s own installer, then re-check\. .+ runs that copy only if it and every folder above it belong to root or to the account that runs .+\. If a folder such as \/usr\/local\/bin belongs to the other account, an administrator must make root its owner first\. The guide shows how\.$/],
     ['', /^Fix the file’s ownership or permissions, then re-check\./],
   ])('gives the %s refusal a next step that can clear it', (code, step) => {
@@ -391,9 +391,10 @@ describe('RemoteCrewPanel refused AWS CLI', () => {
     expect(copy?.commandNote).toBeUndefined()
   })
 
-  it('gives a world-writable CLI the ownership step', () => {
+  it('gives a world-writable CLI the uninstall step, never a permission fix', () => {
     const copy = awsCliRefusalCopy(cliRefused({ aws_cli_refused_code: 'world_writable' }))
-    expect(copy?.steps.text).toMatch(/^Fix the file’s ownership or permissions, then re-check\./)
+    expect(copy?.steps.text).toMatch(/^Uninstall it, .+ Do not make it pass by changing its permissions: it may have been changed\.$/)
+    expect(copy?.steps.text).not.toMatch(/Fix the file’s ownership or permissions/)
   })
 
   it('hands the agent its own report id, code and the check’s words', () => {

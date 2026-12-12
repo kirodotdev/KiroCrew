@@ -109,6 +109,7 @@ MATE_CONDUCTOR_EXCLUDED_TOOLS = tuple(
         "spawn_steer",
         "spawn_status",
         "spawn_release",
+        "spawn_stop",
         "spawn_list",
         # These start work of their own; on the conductor that work goes to
         # the worker instead.

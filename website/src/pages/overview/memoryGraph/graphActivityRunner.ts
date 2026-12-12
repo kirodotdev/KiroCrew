@@ -35,6 +35,8 @@ export class ActivityRunner {
   /** The matches the search plan was made from. */
   private searchMatches: readonly LitMatch[] | null = null
   private searchEnd = 0
+  /** A clicked memory and those it links to: a lit search leaves them undimmed (packSearch). */
+  private kept: ReadonlySet<string> | null = null
   /** One waiting origin per cluster, by memory id: a read lights every cluster it touches. */
   private readonly queue = new Map<number, string>()
   private lights = new Map<number, Light>()
@@ -101,6 +103,12 @@ export class ActivityRunner {
     if (this.on) this.schedule()
   }
   get searching() { return this.search !== null }
+  /** The marks a clicked memory keeps (null: none); a lit search is sent again with them. */
+  setKept(kept: ReadonlySet<string> | null) {
+    if (kept === this.kept) return
+    this.kept = kept
+    if (this.search) this.upload(this.deps.shown().items.length)
+  }
   /** Follow a light/dark switch; a stopped runner has no tick to read the theme. */
   retheme() { this.uniforms.light[3] = this.deps.dark() ? 1 : 0 }
   private settleSearch() { if (this.search) this.search.dimFrom = 1; this.uniforms.search[1] = 2; this.uniforms.search[2] = 0; this.uniforms.search[3] = -1; this.searchExit = null }
@@ -187,7 +195,7 @@ export class ActivityRunner {
   /** Upload distance-derived arrivals and holds once; all holds end together. */
   private upload(n: number, tries = 0) {
     const g = this.deps.graph(); if (!g) return
-    const packed = this.search ? packSearch(this.search, this.deps.shown(), this.base) : null
+    const packed = this.search ? packSearch(this.search, this.deps.shown(), this.base, this.kept) : null
     const at = packed?.at ?? new Float32Array(n).fill(-1), hold = packed?.strength ?? new Float32Array(n)
     if (!packed) for (const [i, l] of this.lights) {
       if (i >= n) continue

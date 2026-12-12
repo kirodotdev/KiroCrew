@@ -607,3 +607,52 @@ class TestAMalformedKeystoneStillRendersSettings:
         state_file.write_text(json.dumps({"enabled": True, "allowed_apps": "Preview"}))
         with pytest.raises(PolicyStateError):
             enable_state.load_policy_config()
+
+
+class TestKeepScreenAwakeLivesInTheKeystone:
+    """Keep the screen awake also holds off the screen lock, so it is the owner's switch."""
+
+    @pytest.mark.asyncio
+    async def test_it_reads_off_by_default(self, home):
+        async with _client() as client:
+            body = await (await client.get("/api/computer-use/config")).json()
+        assert body["keep_screen_awake"] is False
+
+    @pytest.mark.asyncio
+    async def test_the_owner_turns_it_on_in_the_keystone_only(
+        self, state_file: Path, config_file: Path
+    ):
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"keep_screen_awake": True})
+            body = await resp.json()
+        assert resp.status == 200
+        assert body["keep_screen_awake"] is True
+        assert json.loads(state_file.read_text(encoding="utf-8"))["keep_screen_awake"] is True
+        if config_file.exists():
+            section = json.loads(config_file.read_text(encoding="utf-8")).get("computer_use", {})
+            assert "keep_screen_awake" not in section
+
+    @pytest.mark.asyncio
+    async def test_a_non_boolean_is_refused(self, state_file: Path):
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"keep_screen_awake": "yes"})
+            body = await resp.json()
+        assert resp.status == 400
+        assert body["code"] == "invalid_field_type"
+        assert not state_file.exists()
+
+    @pytest.mark.asyncio
+    async def test_an_app_token_cannot_turn_it_on(self, home, state_file):
+        async with _app_client() as client:
+            resp = await client.put("/api/computer-use/config", json={"keep_screen_awake": True})
+        assert resp.status == 403
+        assert (
+            not state_file.exists()
+            or json.loads(state_file.read_text()).get("keep_screen_awake") is not True
+        )
+
+    def test_a_config_json_value_does_not_turn_it_on(self, home, config_file: Path):
+        config_file.write_text(
+            json.dumps({"computer_use": {"keep_screen_awake": True}}), encoding="utf-8"
+        )
+        assert enable_state.keep_screen_awake() is False

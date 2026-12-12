@@ -2974,7 +2974,8 @@
               "grant.revoked",
               "notice",
               "bot.reply",
-              "bot.turn.completed"
+              "bot.turn.completed",
+              "chat.turn.completed"
             ],
             "type": "string"
           }
@@ -3112,6 +3113,30 @@
               "type": "object"
             },
             "stream": "instance stream, only to the grant that woke this turn"
+          },
+          "chat.turn.completed": {
+            "data": {
+              "properties": {
+                "chat": {
+                  "pattern": "^chat_",
+                  "type": "string"
+                },
+                "result": {
+                  "enum": [
+                    "completed",
+                    "cancelled",
+                    "failed",
+                    "incomplete"
+                  ]
+                },
+                "turn": {
+                  "description": "The turn's number in the chat; a restart does not change it.",
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            },
+            "stream": "instance stream, only to a caller that GET /v1/crew/chats lists this chat to (the chat turn events amendment, 2026-12-10, accepted on 2026-12-11)"
           },
           "conversation.created": {
             "data": {
@@ -3445,8 +3470,11 @@
             "type": "array"
           },
           "expires_at": {
-            "description": "A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused.",
-            "type": "integer"
+            "description": "A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. Null for an installed App's grant, which lasts while the App is installed (installed Apps amendment, accepted 2026-12-10).",
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "grant_type": {
             "enum": [
@@ -3459,10 +3487,11 @@
             "type": "string"
           },
           "kind": {
-            "description": "remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway.",
+            "description": "remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name.",
             "enum": [
               "remote",
-              "local"
+              "local",
+              "installed"
             ]
           },
           "last_used_at": {
@@ -3522,12 +3551,13 @@
                 "$ref": "#/components/schemas/Timestamp"
               },
               "by": {
-                "description": "entitlement: the app's entitlement was withdrawn; the grant resumes by itself when the entitlement is back.",
+                "description": "entitlement: the app's entitlement was withdrawn; the grant resumes by itself when the entitlement is back. app_off (installed Apps amendment, accepted 2026-12-10): an installed App's grant while the owner has the App turned off; only turning the App on resumes it.",
                 "enum": [
                   "monitor",
                   "user",
                   "reconsent",
-                  "entitlement"
+                  "entitlement",
+                  "app_off"
                 ]
               },
               "reason": {
@@ -3955,10 +3985,11 @@
             "type": "string"
           },
           "kind": {
-            "description": "remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway.",
+            "description": "remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it.",
             "enum": [
               "remote",
-              "local"
+              "local",
+              "installed"
             ]
           },
           "memory_global": {
@@ -3978,7 +4009,8 @@
                   "monitor",
                   "user",
                   "reconsent",
-                  "entitlement"
+                  "entitlement",
+                  "app_off"
                 ]
               },
               "reason": {
@@ -7870,7 +7902,8 @@
                   "grant.revoked",
                   "notice",
                   "bot.reply",
-                  "bot.turn.completed"
+                  "bot.turn.completed",
+                  "chat.turn.completed"
                 ]
               }
             },

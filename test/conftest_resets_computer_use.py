@@ -75,3 +75,21 @@ def _fresh_computer_use_gateway_facts():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _fake_computer_use_display_hold():
+    """Give every test a display-awake hold that holds nothing real.
+
+    A fake Computer Use call still takes a display lease, and the shipped hold
+    would hold the runner's display (``systemd-inhibit`` on a Linux runner).
+    """
+    from kiro_crew.computer_use import display_awake
+    from kiro_crew.testing.fake_computer_use import FakeSleepInhibitor
+
+    display_awake.register_shared(display_awake.DisplayAwakeHold(FakeSleepInhibitor))
+    try:
+        yield
+    finally:
+        display_awake.stop_shared()
+        display_awake.register_shared(None)

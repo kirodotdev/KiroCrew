@@ -49,7 +49,7 @@ export interface PendingQuestion {
    * exactly like the composer's follow-up chips; there is no card to dismiss.
    * Its question text is empty here and translated at render (`questionText`). */
   followUp?: boolean
-  questions: { question: string; header?: string; options: { label: string; description?: string }[]; multiSelect?: boolean }[]
+  questions: { question: string; header?: string; options: { label: string; description?: string }[]; multiSelect?: boolean; choicesOnly?: boolean }[]
 }
 /** A follow-up ask carries no agent wording; its heading is ours, translated at
  * render so a language switch reaches it without a data refresh. */
