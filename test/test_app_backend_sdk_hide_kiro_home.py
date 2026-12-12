@@ -8,8 +8,9 @@ relocated, a nested and a linked layout, a name kiro-cli adds later included, wh
 four governance ceilings of every data home stay readable and nothing else is opened.
 A caller path that is, holds or sits in a ceiling is refused with the same message with
 or without the keyword; a working directory in kiro-cli's folders outside the app's own
-``data_dir`` is refused; a ``KIRO_HOME`` that is or holds the home directory is refused;
-an absent folder adds nothing. Both backends are handed the folder as one root. In the
+``data_dir`` is refused; a ``KIRO_HOME`` that is or holds the home directory is refused,
+and so is a data home reached through a link inside kiro-cli's folder, while a link there
+to another folder or to nothing refuses nothing; an absent folder adds nothing. Both backends are handed the folder as one root. In the
 launcher's own stages, a ceiling copy below the folder's mask is given its folder in the
 stand-in when no window made it, and is restored read-only. On a host with a real
 backend, a child reads each ceiling's bytes and opens none for writing, what it creates
@@ -400,6 +401,52 @@ def test_a_kiro_home_that_is_or_holds_the_home_directory_is_refused(
     assert len(prepare.calls) == 1
 
 
+@pytest.mark.parametrize("kirocrew_home", ["the-relocated-home", "unset"])
+def test_a_data_home_reached_through_a_link_in_kiro_clis_folder_is_refused(
+    chokepoint, make_layout, monkeypatch, kirocrew_home
+) -> None:
+    """``~/.kiro`` a real folder and ``~/.kiro/crew`` a link to a relocated data home.
+
+    The mask over ``~/.kiro`` drops the link, so in the child ``~/.kiro/crew`` reaches
+    nothing: the launcher's alias check after the masks stops the child, and with
+    ``KIROCREW_HOME`` unset the gateway's own spelling of the data home is gone.
+    """
+    prepare, _, _ = chokepoint
+    layout = make_layout("relocated")
+    link = layout.kiro / "crew"
+    link.symlink_to(layout.live)
+    if kirocrew_home == "unset":
+        monkeypatch.delenv("KIROCREW_HOME")
+        monkeypatch.setattr(config_paths, "_resolve_default_home", lambda: link)
+    # Only the new keyword masks ~/.kiro: hide_data_home alone keeps the link and plans.
+    sdk.sandboxed_argv(["ls"], hide_data_home=True)
+    assert len(prepare.calls) == 1
+    with pytest.raises(sdk.SandboxUnavailableError, match="leads to it from inside"):
+        sdk.sandboxed_argv(["ls"], hide_data_home=True, hide_kiro_home=True)
+    assert len(prepare.calls) == 1
+
+
+@pytest.mark.parametrize("target", ["a-link-to-another-folder", "a-dangling-link"])
+def test_a_link_in_kiro_clis_folder_that_is_not_the_data_home_plans(
+    chokepoint, make_layout, target
+) -> None:
+    """``~/.kiro/crew`` a link to another folder, or to nothing, beside a relocated data home.
+
+    It is not a name of the live data home, which the child reaches at its own path with
+    its ceilings, so the link going with the mask over ``~/.kiro`` refuses nothing.
+    """
+    prepare, _, _ = chokepoint
+    layout = make_layout("relocated")
+    elsewhere = layout.home / "elsewhere"
+    if target == "a-link-to-another-folder":
+        elsewhere.mkdir()
+    (layout.kiro / "crew").symlink_to(elsewhere)
+    sdk.sandboxed_argv(["ls"], hide_data_home=True, hide_kiro_home=True)
+    assert len(prepare.calls) == 1
+    hidden = prepare.calls[0][1]["extra_hidden_dirs"]
+    assert os.path.realpath(layout.kiro) in hidden
+
+
 @pytest.mark.parametrize("target", ["kiro-folder", "data-home", "ceiling"])
 @pytest.mark.parametrize(
     "options",
@@ -532,15 +579,15 @@ _PARENT_CASES = {
 def test_a_ceiling_copy_below_a_mask_is_given_its_folder_in_the_stand_in(case) -> None:
     copies, file_names, windows, asked_for, made = _PARENT_CASES[case]
     mask = "/home/someone/.kiro"
-    absolute = [f"{mask}/{copy}" for copy in copies]
+    absolute = [os.path.join(mask, copy) for copy in copies]
     asked = launcher._exposed_parents_below(
-        mask + "/", absolute, [*absolute, *(f"{mask}/{name}" for name in file_names)]
+        mask + os.sep, absolute, [*absolute, *(os.path.join(mask, name) for name in file_names)]
     )
     assert asked == asked_for
     by_windows = {
-        "/".join(window.split("/")[: i + 1])
+        os.sep.join(window.split(os.sep)[: i + 1])
         for window in windows
-        for i in range(window.count("/") + 1)
+        for i in range(window.count(os.sep) + 1)
     }
     assert [folder for folder in asked if folder not in by_windows] == made
 

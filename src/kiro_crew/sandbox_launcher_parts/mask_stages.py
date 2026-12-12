@@ -889,19 +889,19 @@ def _exposed_parents_below(container, copies, file_names):
     folder is ever made where a file is expected. Lexical, by the prefix the window filter
     compares, so it reads nothing.
     """
-    root = container.rstrip("/")
-    files = {name.rstrip("/") for name in file_names}
+    root = container.rstrip(os.sep)
+    files = {name.rstrip(os.sep) for name in file_names}
     parents = []
     for copy in copies:
         parent = os.path.dirname(copy)
-        if not parent.startswith(root + "/"):
+        if not parent.startswith(root + os.sep):
             continue
-        parts = parent[len(root) + 1 :].split("/")
+        parts = parent[len(root) + 1 :].split(os.sep)
         if any(part in ("", ".", "..") for part in parts):
             continue
-        if any("/".join([root, *parts[: i + 1]]) in files for i in range(len(parts))):
+        if any(os.sep.join([root, *parts[: i + 1]]) in files for i in range(len(parts))):
             continue
-        parents.append("/".join(parts))
+        parents.append(os.sep.join(parts))
     return list(dict.fromkeys(parents))
 
 

@@ -13429,7 +13429,10 @@ not change: `extra_hidden_dirs` naming `~/.kiro`, which holds the default data h
 its ceilings, is refused with the same `ValueError`, with or without the keyword. A
 folder that is or holds the home directory, judged by `(st_dev, st_ino)` against the home
 directory and its ancestors, raises `SandboxUnavailableError`, because that mask would
-hold every mask the tier places. A value that is not a bool raises `TypeError`, and
+hold every mask the tier places. A name of the live data home (`config_dir()` as
+written, or a default home that resolves to it) that passes through a link inside one of
+the roots (`~/.kiro/crew` linked to a relocated data home) raises it too, because the
+root's stand-in drops that link (`data_home_mask._refuse_a_home_link_in_a_root`). A value that is not a bool raises `TypeError`, and
 `True` without `hide_data_home` raises `ValueError`, both before anything is prepared.
 Pinned in `test/test_app_backend_sdk_hide_kiro_home.py`.
 The read has no `admit_hardlinked` or `canonical_gate`. The path gate takes the path

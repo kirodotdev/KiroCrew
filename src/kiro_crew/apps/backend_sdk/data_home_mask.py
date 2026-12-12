@@ -41,7 +41,10 @@ candidates: ``~/.kiro`` and the folder ``KIRO_HOME`` names, read through
 is, a root when it resolves to a directory and never a data home, so the outermost root
 is the mask, the ceilings stay readable at every data home beneath it, and a working
 directory in one of them is judged as one in the data home. A folder that is or holds the
-home directory refuses with ``SandboxUnavailableError``; one that is absent is skipped.
+home directory refuses with ``SandboxUnavailableError``; one that is absent is skipped. A
+name of the live data home (``config_dir()`` as written, or a default home that resolves
+to it) that passes through a link inside one of the roots (``~/.kiro/crew`` linked to a
+relocated data home) refuses too: the root's mask drops that link.
 
 A layout the launcher could not mask by name (the data home reached through a link the
 sandbox folds onto a link) and a ceiling that is not a plain file or directory refuse
@@ -124,6 +127,32 @@ def _refuse_a_folder_over_home(folder: str, user_home: str) -> None:
         current = parent
 
 
+def _refuse_a_home_link_in_a_root(names: Iterable[str], roots: tuple[str, ...]) -> None:
+    """Refuse when a name of the live data home passes through a link inside one of the *roots*.
+
+    *names* are the live data home's names: ``config_dir()`` as written, and each default
+    home that resolves to the live data home. A root's mask is a stand-in that holds none
+    of the root's own entries, so in the child such a link is absent and the name reaches
+    nothing. For a crew-home alias, the launcher's check that it still names the data home
+    once the masks are placed (``confirm_crew_home_aliases``) stops the child; for
+    ``config_dir()`` itself, the gateway's own spelling of the data home reaches none of its
+    ceilings. ``~/.kiro/crew`` linked to a relocated data home is that layout. A link above
+    every root, as a linked ``~/.kiro`` is, stays in the child's view, and a default home
+    that resolves elsewhere, or nowhere, is not a name of the live data home.
+    """
+    for name in names:
+        current = os.path.abspath(name)
+        parent = os.path.dirname(current)
+        while parent != current:
+            if os.path.islink(current):
+                held = [root for root in roots if spawn._within(os.path.realpath(parent), root)]
+                if held:
+                    raise _unavailable(
+                        f"the link {current} leads to it from inside {held[0]}, which is masked"
+                    )
+            current, parent = parent, os.path.dirname(parent)
+
+
 def data_home_roots(
     hide_kiro_home: bool = False,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
@@ -158,6 +187,9 @@ def data_home_roots(
         *((folder, False) for folder in kiro),
     ]
     found, homes, spellings = [live_root], [live_root], [live, live_root]
+    # The live data home's names: as config_dir() writes it, and each default home that
+    # resolves to it.
+    live_names = [live]
     for name, is_home in candidates:
         spellings.append(os.path.normpath(name))
         real = _resolved(name)
@@ -170,11 +202,15 @@ def data_home_roots(
         found.append(real)
         if is_home:
             homes.append(real)
+            if real == live_root:
+                live_names.append(name)
     roots = [
         root
         for root in dict.fromkeys(found)
         if not any(other != root and spawn._within(root, other) for other in found)
     ]
+    if kiro:
+        _refuse_a_home_link_in_a_root(live_names, tuple(roots))
     return (
         tuple(roots),
         tuple(dict.fromkeys(homes)),
