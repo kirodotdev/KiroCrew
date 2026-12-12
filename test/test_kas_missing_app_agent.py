@@ -512,6 +512,36 @@ def test_owning_app_lookup_stamps_only_the_agent_paths_the_screen_accepts(
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")  # the memo is the fabric's; off reads every time
+@pytest.mark.parametrize("windows", [False, True], ids=["posix", "windows"])
+def test_owning_app_lookup_keeps_no_answer_on_windows(agents_dir, monkeypatch, windows):
+    """On Windows ``st_ctime_ns`` is creation time, so the racy-window check cannot see
+    an edit made during the read: every lookup reads the app again there."""
+    import time as time_mod
+
+    from kiro_crew import platform_compat
+    from kiro_crew.apps import manager_lookup
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    _install_app(enabled=True)
+    clock = ManualClock(start=(time_mod.time_ns() + 10 * manager_lookup._RACY_WINDOW_NS) / 1e9)
+    clock.install(monkeypatch, manager_lookup)
+    reads: list[str] = []
+    real = manager_lookup._owner_json
+
+    def counting(path, **kwargs):
+        reads.append(Path(path).name)
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(manager_lookup, "_owner_json", counting)
+    assert manager_mod.owning_app_for_agent("worker").app == APP
+    first = list(reads)
+    assert first
+    reads.clear()
+    assert manager_mod.owning_app_for_agent("worker").app == APP
+    assert reads == (first if windows else [])
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")  # the memo is the fabric's; off reads every time
 @pytest.mark.parametrize("which", ["installed.json", "app.json", "agent"])
 def test_a_file_the_owner_screen_refuses_is_never_stat_ed_and_never_remembered(
     agents_dir, monkeypatch, which

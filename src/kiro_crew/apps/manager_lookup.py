@@ -423,11 +423,14 @@ def _stamps(paths: list[Path | None]) -> tuple[Any, ...] | None:
 def _remembered_declared_agents(entry: Path) -> tuple[str, bool, frozenset[str]] | None:
     """:func:`_declared_agents`, reused while the files it read are unchanged.
 
-    With the Runtime Fabric off every call reads the app again, as on main.
+    With the Runtime Fabric off every call reads the app again, as on main, and so does
+    every call on Windows, where ``st_ctime_ns`` is creation time: an old file edited
+    during the read would pass the racy window below.
     """
+    from kiro_crew import platform_compat
     from kiro_crew.edition_locks import runtime_fabric_on
 
-    if not runtime_fabric_on():
+    if not runtime_fabric_on() or platform_compat.IS_WINDOWS:
         return _declared_agents(entry)
     key = str(entry)
     held = _DECLARED_MEMO.get(key)
