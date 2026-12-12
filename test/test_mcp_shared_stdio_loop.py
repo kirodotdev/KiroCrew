@@ -202,10 +202,17 @@ class TestStdioLoopBusyQueue:
             for i in range(901, 934):
                 harness.send(_tools_call(i, "fast"))
             spy.wait_read("the 33rd queued call", _request_frame(933))
+            # Read is not taken: on Windows the stdin pump reads ahead of the loop. The
+            # loop takes one frame at a time, so the answer to a ping sent behind 933
+            # shows the loop took all 33 while the slow call ran.
+            harness.send(_PING)
+            assert harness.wait_for(_answered(harness, 7))
             busy = sorted(r[0] for r in harness.responses if r[2] is not None)
             assert busy == ([] if fabric else [933])
             release.set()
-            assert harness.wait_for(lambda: len({r[0] for r in harness.responses}) >= 34)
+            assert harness.wait_for(
+                lambda: len({r[0] for r in harness.responses if r[0] != _PING["id"]}) >= 34
+            )
         finally:
             release.set()
             harness.close()
