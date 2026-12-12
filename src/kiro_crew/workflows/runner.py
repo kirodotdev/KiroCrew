@@ -1292,7 +1292,7 @@ class WorkflowRunner:
             WORKFLOW_RUNS,
             {
                 "authored": bool(intent and not source),
-                "replay": bool(replay_results) and replay_before > 0,
+                "replay": bool(replay_results and replay_before > 0),
             },
         )
         record_feature("workflow_run")
