@@ -1640,7 +1640,11 @@ custom-rules:
         a count in one RAISED: each lists debt a gate tolerates, so growing it
         loosens the gate. A gate that reads such a file accepts a hand-added
         entry, so review is where it is caught. Removing a stale entry tightens
-        and is not a finding.
+        and is not a finding;
+      - a `test/security_line_budget/*.txt` row whose delta is not the diff's
+        own net line change under `src/kiro_crew/security/*.py`, or a diff that
+        changes that net count with no row: a row sized to "the amount over" or
+        to soak up another change's lines hides growth nobody reviewed.
 
       Allowed (do NOT flag): the count MOVES to the new true value and the
       comment naming the roles moves with it; a slice/region marker is widened so
