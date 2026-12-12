@@ -3006,7 +3006,12 @@ A caller can send writes while the start's MCP wait runs: `create_session`'s
 `on_mode_set(handle)` is called once the mode is set, right before that wait,
 and the tasks it starts copy `START_WAIT_END`, an event `create_session` sets
 when the wait ends. A config-option write one of them sends waits for its answer
-until the later of its timeout and that event. A write the wait sends itself (the
+until the later of its timeout and that event. In the provider's early pin task
+(`START_RELEASE`, `acp/kas_start_late_answer.py`) a write unanswered then releases
+the start and stays registered for up to `LATE_ANSWER_BOUND` more, so a late
+answer ends the write instead of falling to "Unmatched response". The session
+takes prompts during that wait, so its first turns can run before the start's
+effort lands, at the engine's own level. A write the wait sends itself (the
 served-default switch) keeps its plain timeout, since it could never outlast a
 wait that is waiting for it. A late adoption never calls `on_mode_set`. KAS answers late while it connects a new session's
 MCP servers, so the provider sends a start's configured model this way, once the

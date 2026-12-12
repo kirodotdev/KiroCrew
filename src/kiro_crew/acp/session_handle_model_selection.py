@@ -50,6 +50,12 @@ from kiro_crew.acp.client import (
     resolve_pin_spelling_on,
     resolve_usable_model,
 )
+from kiro_crew.acp.kas_start_late_answer import (
+    AcpAnswerSuperseded,
+    WriteMark,
+    note_config_write,
+    wait_past_start,
+)
 from kiro_crew.acp.session_handle_runtime_contract import (
     AcpRequestTimeout,
     AcpRuntimeDead,
@@ -662,6 +668,8 @@ async def apply_configured_model(
     try:
         await handle.set_model(send_model)
         logger.info("Kiro runtime model set: %s", send_model)
+    except AcpAnswerSuperseded as exc:
+        logger.info("Kiro runtime model %s %s; the later write stands", send_model, exc)
     except Exception:
         logger.warning(
             "Failed to set model %s on kiro runtime session",
@@ -774,12 +782,15 @@ async def _config_option_answer(
     handle: AcpSessionHandle,
     answer: asyncio.Future[dict[str, Any]],
     drain_done: asyncio.Event | None,
+    sent: WriteMark | None = None,
 ) -> dict[str, Any]:
     """The result of a ``session/set_config_option`` *answer*, or the error it means.
 
     Waits :data:`_CONFIG_OPTION_REPLY_TIMEOUT` from the send, then, while the
     start's MCP wait is still running (*drain_done* not set), until that wait
-    ends: the deadline is the later of the two. No answer by then raises
+    ends: the deadline is the later of the two. A start's early pin write (*sent*
+    marks it) then lets the start go on and keeps waiting
+    (``kas_start_late_answer.wait_past_start``). No answer by then raises
     :class:`AcpTimeoutError`, as a reply read off the queue did, and the
     registration is dropped so a reply that never comes holds nothing.
     """
@@ -792,6 +803,7 @@ async def _config_option_answer(
                 await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
             finally:
                 drain_end.cancel()
+        await wait_past_start(handle, answer, sent)
         if not answer.done():
             raise AcpTimeoutError(f"Timeout waiting for response to {METHOD_SET_CONFIG_OPTION}")
     finally:
@@ -866,14 +878,17 @@ async def set_config_option(self: AcpSessionHandle, config_id: str, value: str) 
     The wait lasts :data:`_CONFIG_OPTION_REPLY_TIMEOUT` from the send. For a write
     a task ``on_mode_set`` started sends, it lasts until the start's MCP wait ends
     (:data:`START_WAIT_END`) when that is later, since an answer that lands while
-    the start is still waiting costs it nothing.
+    the start is still waiting costs it nothing. The start's early pin task waits
+    on past that, after the start goes on (``kas_start_late_answer``).
     """
     drain_done = START_WAIT_END.get()
+    # Counted before the send, so an older answer read while this frame drains sees it.
+    sent = note_config_write(self, config_id)
     answer = await self._runtime.send_request_for_answer(
         METHOD_SET_CONFIG_OPTION,
         {"sessionId": self._session_id, "configId": config_id, "value": value},
     )
-    result = await _config_option_answer(self, answer, drain_done)
+    result = await _config_option_answer(self, answer, drain_done, sent)
     config_options = result.get("configOptions") if isinstance(result, dict) else None
     if isinstance(config_options, list):
         self._config_options = config_options

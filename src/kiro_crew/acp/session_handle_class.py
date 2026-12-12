@@ -1062,6 +1062,12 @@ class AcpSessionHandle:
         # True while a start's early pin (``kas_start_pin``) is out: the served-default
         # check is the pin task's to make once the write ends.
         self.served_default_after_pin = False
+        # The start's early pin task, which can outlive the start while it waits
+        # for a late answer; ``destroy`` cancels it.
+        self.start_pin_task: asyncio.Task[Any] | None = None
+        # Config-option writes sent, by option id, so a late answer can tell a
+        # later write replaced it (``kas_start_late_answer``).
+        self.config_writes_sent: dict[str, int] = {}
         # Read-path revalidation bookkeeping (see maybe_refresh_available_models).
         # The session-init snapshot is one unconfirmed answer captured at one
         # instant, and the read path (the dashboard picker filter) has no
