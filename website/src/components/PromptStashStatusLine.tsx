@@ -17,7 +17,13 @@ export default function PromptStashStatusLine({
   onClearOtherSessions,
   onUndoDiscard,
   menuGlyph = '⋯',
+  onRestoreOrList,
+  canRestoreOrList = true,
 }: Pick<PromptStashState, 'error' | 'notice' | 'noticeTone' | 'count' | 'full'> & {
+  /** Makes the count a button that restores the draft or opens the list. */
+  onRestoreOrList?: () => void
+  /** False while the composer is read-only or busy: the count button ignores a press. */
+  canRestoreOrList?: boolean
   /** Set while the last discard can be taken back; renders an Undo button. */
   onUndoDiscard?: () => void
   /** The glyph of the menu holding the stash rows (`+` or `⋯`). */
@@ -100,7 +106,24 @@ export default function PromptStashStatusLine({
                 : i18nT('components.promptStash.clear_others', { count: reclaimCount })}
             </button>
           )}
-          {count > 0 && (
+          {/* The count is the way back to the drafts it counts: pressing it does what the chord does in an empty input. Plain text
+              beside the clear offer: that state always has a draft in the input (only a stash is refused at the budget), so the
+              count could not restore there, and the row would hold a third button (max-two-buttons-per-row). */}
+          {count > 0 && (onRestoreOrList && !reclaim ? (
+            <button
+              type="button"
+              data-testid="prompt-stash-count"
+              title={hint}
+              // aria-disabled, not disabled: the composer goes busy while the count may hold focus (voice, optimize), and a
+              // disabled button would drop that focus and its tooltip. The hook ignores the press while busy.
+              aria-disabled={!canRestoreOrList}
+              onClick={() => { if (canRestoreOrList) onRestoreOrList() }}
+              className={`shrink-0 select-none rounded px-1 -mx-1 text-[12px] tabular-nums hover:underline underline-offset-2 focus-visible:outline focus-visible:outline-2 aria-disabled:cursor-default aria-disabled:no-underline ${full ? 'text-warn' : 'text-muted'}`}
+            >
+              {i18nT('components.promptStash.badge', { count })}
+              <span className="sr-only">. {i18nT('components.promptStash.menu_restore')}</span>
+            </button>
+          ) : (
             <span
               data-testid="prompt-stash-count"
               title={hint}
@@ -109,7 +132,7 @@ export default function PromptStashStatusLine({
               {i18nT('components.promptStash.badge', { count })}
               <span className="sr-only">. {hint}</span>
             </span>
-          )}
+          ))}
         </div>
       )}
     </>
@@ -150,6 +173,13 @@ export function PromptStashStatusRegion({ stash, chordLabel, touch, menuGlyph, o
           menuGlyph={menuGlyph}
           onClearOtherSessions={stash.clearOtherSessions}
           onUndoDiscard={stash.canUndoDiscard ? stash.undoDiscard : undefined}
+          canRestoreOrList={stash.canRestoreOrList}
+          onRestoreOrList={() => {
+            stash.restoreOrList()
+            // A restore removes the line the focus was on: hand it to the input, as the list does after a restore.
+            // A list that opens takes focus itself when it mounts; on touch the keyboard stays down.
+            if (!touch) onFocusInput()
+          }}
         />
       )}
     </>
