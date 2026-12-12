@@ -127,6 +127,61 @@ def _record_crew_log_class(state: Any, slot: Any) -> None:
         )
 
 
+def _open_slots(state: Any) -> list[Any]:
+    """The open slots, in slot order; a slot under construction is not one yet."""
+    names = list(getattr(state, "_slots", None) or {})
+    return [s for s in (state.get_slot(name) for name in names) if s is not None]
+
+
+def _slots_showing(state: Any, key: str) -> list[Any]:
+    """The open slots whose turns run on session *key*, in slot order."""
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    return [s for s in _open_slots(state) if effective_session_key(s) == key]
+
+
+def _displaying_slot(state: Any, key: str) -> Any:
+    """The open tab a notice for session *key* belongs in, ``None`` when it has none.
+
+    The tab running a turn on the key comes first, then the slot ``dashboard_slot_key``
+    names, then any other tab whose turns run on the key. ``dashboard_slot_key``
+    answers the key folded, which is the tab's own name for a dashboard or channel
+    chat but not for every tab: a Task Runner result chat is ``task-review-<token>``
+    on ``taskrunner:<task>:chat:<token>``, and a workflow result tab runs on its
+    closed chat's key. Only the last step finds those, so a reopened origin chat
+    still wins over a workflow result tab while neither runs a turn.
+    """
+    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+
+    showing = _slots_showing(state, key)
+    for slot in showing:
+        if getattr(slot, "_active_turn_session_key", "") == key:
+            return slot
+    slot_key = dashboard_slot_key(key)
+    named = state.get_slot(slot_key) if slot_key else None
+    if named is not None:
+        return named
+    return showing[0] if showing else None
+
+
+def _cut_streamed_segment(slot: Any) -> None:
+    """Finalize the text *slot*'s open turn streamed so far as a segment of its own.
+
+    For a notice appended while a turn may be streaming: otherwise the chunks above
+    the notice are stranded when the segment flushes below it, and the whole reply
+    is saved again under the notice. The reply goes on, so the cut is the one a
+    tool call makes inside a reply (``_notice_segment_cut``), not a steer's. A slot
+    with no dashboard turn has no cut, and nothing happens. A cut that fails is
+    logged, and the caller still posts its notice.
+    """
+    cut = getattr(slot, "_notice_segment_cut", None)
+    if callable(cut):
+        try:
+            cut()
+        except Exception:
+            logger.warning("Segment cut before a notice failed on %s", slot.key, exc_info=True)
+
+
 _AUTO_COMPACT_NOTICE = "🔄 Auto-compacted at {pct:.0f}%."
 
 
@@ -376,9 +431,10 @@ def wire_session_compact_callback(self: DashboardState) -> None:
             # it to its own conversation instead.
             await self._notify_channel_compaction(key, pct, success=success, outcome=outcome)
             return
-        slot = self.get_slot(slot_key)
+        slot = _displaying_slot(self, key)
         if slot is None:
             return
+        slot_key = slot.key
         if outcome == COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS:
             template = _AUTO_COMPACT_WAITING_NOTICE
         elif outcome == COMPACT_OUTCOME_CANCELLED:
@@ -444,17 +500,26 @@ def wire_session_compact_callback(self: DashboardState) -> None:
         # the composer shows it and the Stop button warns on it.
         # Synchronous, from the tick that committed the membership change,
         # so the broadcast that follows agrees with ``is_compacting``.
-        from kiro_crew.dashboard.chat_utils import dashboard_slot_key
-
-        slot_key = dashboard_slot_key(key)
-        slot = self.get_slot(slot_key) if slot_key else None
-        if slot is None or slot._compacting == on:
-            return
-        slot._compacting = on
-        if not on:
-            # The decline marker was this compaction's; the next one, even
-            # inside the window, owes its own first refusal.
-            slot._stop_declined_at = 0.0
+        if on:
+            slot = _displaying_slot(self, key)
+            if slot is None or slot._compacting:
+                return
+            slot._compacting = True
+        else:
+            # Every tab marked for this key is cleared, not only the one that shows
+            # it now: a tab opened or closed while it ran changes that answer.
+            candidates = [_displaying_slot(self, key), *_slots_showing(self, key)]
+            marked: list[Any] = []
+            for s in candidates:
+                if s is not None and s._compacting and all(s is not m for m in marked):
+                    marked.append(s)
+            if not marked:
+                return
+            for slot in marked:
+                slot._compacting = False
+                # The decline marker was this compaction's; the next one, even
+                # inside the window, owes its own first refusal.
+                slot._stop_declined_at = 0.0
         self.push_slots_update()
 
     setter = getattr(self.sessions, "set_compacting_callback", None)
@@ -730,20 +795,15 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
 
     async def _on_recycled(key: str, *, reason: str) -> None:
         from kiro_crew.dashboard.chat_handlers import _has_conversation
-        from kiro_crew.dashboard.chat_utils import (
-            _broadcast_expired_oauth_banners,
-            dashboard_slot_key,
-        )
+        from kiro_crew.dashboard.chat_utils import _broadcast_expired_oauth_banners
 
         # A channel-born session's key is the channel's own even while its
         # tab is open, so ask which tab displays it rather than reading the
         # key's prefix — otherwise that tab resets with no explanation.
-        slot_key = dashboard_slot_key(key)
-        if not slot_key:
-            return
-        slot = self.get_slot(slot_key)
+        slot = _displaying_slot(self, key)
         if slot is None:
             return
+        slot_key = slot.key
         message = _SESSION_RECYCLED_NOTICE.format(reason=reason)
         try:
             # A tab starts its agent before the first message (eager spawn),
@@ -803,16 +863,12 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
         Sync, unlike ``_on_recycled``: the hook that fires this is not
         awaiting anything, and appending to a slot needs no I/O.
         """
-        from kiro_crew.dashboard.chat_utils import dashboard_slot_key
-
         # A channel-born session's key is the channel's own even while its tab
         # is open, so ask which tab displays it (see _on_recycled).
-        slot_key = dashboard_slot_key(key)
-        if not slot_key:
-            return
-        slot = self.get_slot(slot_key)
+        slot = _displaying_slot(self, key)
         if slot is None:
             return
+        slot_key = slot.key
         message = stuck_turn_notice(parked_secs)
         try:
             # kind="compaction" for the same reason as the recycle notice: it
@@ -821,6 +877,10 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
             # `notice` marks the borrowed tag: a stuck turn is the OPPOSITE
             # of a completed one, so `is_turn_interrupted` must not read
             # this row as a `/compact` request's result.
+            #
+            # The turn is still open and may resume, so its text so far becomes
+            # a segment first, as a tool call inside the reply does.
+            _cut_streamed_segment(slot)
             slot.append(
                 "assistant",
                 message,
@@ -855,10 +915,8 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
             note_message_failed_before_start,
             unanswered_turn_opener,
         )
-        from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 
-        slot_key = dashboard_slot_key(key)
-        slot = self.get_slot(slot_key) if slot_key else None
+        slot = _displaying_slot(self, key)
         if slot is None or getattr(slot, "_active_turn_session_key", "") != key:
             return
         opener = unanswered_turn_opener(slot)
@@ -877,7 +935,7 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
         try:
             note_message_failed_before_start(slot, turn_failed=False)
         except Exception:
-            logger.exception("Failed to append the unanswered-message row to slot %s", slot_key)
+            logger.exception("Failed to append the unanswered-message row to slot %s", slot.key)
 
     self.sessions.on_idle_expired = _on_idle_expired
 
@@ -888,12 +946,10 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
         per turn (the RSS tick decides that). ``notice`` marks the borrowed
         ``compaction`` tag, so the row reads as a status, not a turn's result.
         """
-        from kiro_crew.dashboard.chat_utils import dashboard_slot_key
-
-        slot_key = dashboard_slot_key(key)
-        slot = self.get_slot(slot_key) if slot_key else None
+        slot = _displaying_slot(self, key)
         if slot is None:
             return
+        slot_key = slot.key
         try:
             # The turn is streaming, so finalize its text so far as a segment
             # first, as a crewmate send does: otherwise the chunks above this
@@ -925,14 +981,11 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
         conversation, like the recycle notice it follows.
         """
         from kiro_crew.dashboard.chat_handlers import _has_conversation
-        from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 
-        slot_key = dashboard_slot_key(key)
-        if not slot_key:
-            return
-        slot = self.get_slot(slot_key)
+        slot = _displaying_slot(self, key)
         if slot is None:
             return
+        slot_key = slot.key
         try:
             # kind="compaction" with its own `notice` token, as the recycle
             # notice does, so the [OPTIONS:] scan and `is_turn_interrupted`
