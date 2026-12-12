@@ -1994,11 +1994,10 @@ summary are byte-identical to one built without the Bot work.
   added only when its `memory_store` is in the created set and its name (exact and
   case-folded), slug, non-empty `member_id`, store and non-default workspace name
   are all free here. Its entry is cut back by `portability_bot_roster.merged_entry`
-  to what a create path sets: `kiro_agent` is the Bot's own name, `approval_mode`,
-  `acp_backend`, `model`, `worker_model`, `reasoning_effort`,
-  `worker_reasoning_effort` and `dynamic_capabilities` are not copied (this install's defaults apply), and every other
-  field must validate as a `KiroCrewAgentConfig` field of the right type, else the Bot is
-  `config_rejected`. Its store entry is cut back the same way by
+  to what a create path sets: `kiro_agent` is the Bot's own name, only the fields
+  `_COPIED_FIELDS` lists are copied (any other, such as `worker_reasoning_effort`,
+  takes this install's default), and every key must be a `KiroCrewAgentConfig` field
+  and every copied value of the right type, else the Bot is `config_rejected`. Its store entry is cut back the same way by
   `portability_bot_roster.merged_store_entry`: `owner_member` is the Bot's name,
   `owner_member_id` must equal its `member_id`, `memory_version` must be 2 and every
   other field must validate as a memory store field of the right type, else
