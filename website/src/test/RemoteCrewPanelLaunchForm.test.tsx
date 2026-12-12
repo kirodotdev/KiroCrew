@@ -82,6 +82,7 @@ const RUNNING_JOB = {
 }
 const DONE_JOB = { ...RUNNING_JOB, status: 'done' as const, instance_id: 'i-0abc123456789def0' }
 const REGION_REQUIRED = 'Enter an AWS Region, for example us-east-1.'
+const IDENTITY_INCOMPLETE = 'Enter the Identity Center start URL and region to launch.'
 const STALE = 'The profile or Region changed since this check. Re-check to update.'
 const PRICE_NOTE = 'Prices are us-east-1 on-demand rates; other Regions may differ.'
 const STOPPED_BILLING_NOTE = 'A stopped crew still bills for its disk, and for any setup file kept in S3, until you delete the crew.'
@@ -190,6 +191,40 @@ describe('RemoteCrewPanel launch form', () => {
 
     await u.type(idcRegion, 'us-west-2')
     expect(idcRegion).not.toHaveAttribute('aria-invalid', 'true')
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Launch$/ })).not.toBeDisabled())
+  })
+
+  it('says under the start URL field that an http:// URL must begin with https://', async () => {
+    vi.mocked(api.cloudIdentity).mockResolvedValue({
+      identity: { account_type: 'IamIdentityCenter', start_url: 'http://example.awsapps.com/start' },
+      suggested_target: { license: 'pro', start_url: 'http://example.awsapps.com/start', region: '' },
+    })
+    const u = userEvent.setup()
+    await openSetup(u)
+
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Company SSO/i })).toBeChecked())
+    const startUrl = screen.getByRole('textbox', { name: /start URL/i })
+    expect(startUrl).toHaveAttribute('aria-invalid', 'true')
+    expect(startUrl).toHaveAccessibleDescription(/must begin with https:\/\//)
+    expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
+    // The hint beside Launch names the same rule, not the "enter the start URL" ask.
+    expect(screen.getAllByText(/must begin with https:\/\//)).toHaveLength(2)
+    expect(screen.queryByText(IDENTITY_INCOMPLETE)).toBeNull()
+
+    await u.clear(startUrl)
+    // An emptied field is named by the Launch hint, not under the field.
+    expect(startUrl).not.toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText(IDENTITY_INCOMPLETE)).toBeInTheDocument()
+    await u.type(startUrl, 'example')
+    expect(startUrl).toHaveAccessibleDescription(/does not look like a web address/)
+    await u.type(startUrl, ' com')
+    expect(startUrl).toHaveAccessibleDescription(/space or a symbol/)
+
+    await u.clear(startUrl)
+    await u.type(startUrl, 'https://example.awsapps.com/start')
+    expect(startUrl).not.toHaveAttribute('aria-invalid', 'true')
+    expect(startUrl).not.toHaveAccessibleDescription(/https:\/\//)
+    await u.type(screen.getByRole('textbox', { name: /Identity Center region/i }), 'us-east-1')
     await waitFor(() => expect(screen.getByRole('button', { name: /^Launch$/ })).not.toBeDisabled())
   })
 
