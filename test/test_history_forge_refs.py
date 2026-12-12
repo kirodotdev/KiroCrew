@@ -996,3 +996,13 @@ class TestProviderSearchRefSeam:
         required = [n for n in needles if n.required]
         assert len(required) == 1, required
         assert required[0].text == "ref-987654321"
+
+
+@pytest.mark.parametrize(
+    "token",
+    ["pull/12", "owner/repo#12", "pr4411", "https://github.com/o/r/pull/12"],
+)
+def test_a_forge_reference_is_judged_whole_not_as_a_prefix(token: str) -> None:
+    """Each of the three spellings ends in `$`, which alone lets a trailing newline through."""
+    assert history._parse_forge_ref(token, ()) is not None
+    assert history._parse_forge_ref(token + "\n", ()) is None

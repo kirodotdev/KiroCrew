@@ -303,6 +303,29 @@ def test_the_runtimes_engine_is_left_for_it_to_unpack(
     assert (target / "cache" / "kas" / "3.0.0-abc" / "index.js").is_file()
 
 
+@pytest.mark.parametrize(("stage", "_openers"), _STAGING_TWINS)
+def test_an_engine_under_runtime_bigger_than_the_cap_leaves_the_sign_in_staged(
+    tmp_path: Path, host_home: Path, capsys: pytest.CaptureFixture[str], stage, _openers
+) -> None:
+    """kiro-cli 3.10 unpacks its engine under ``runtime/<version>-<hash>/``, over the cap."""
+    engine = host_home / ".local" / "share" / "kiro-cli" / "runtime" / "3.10.0-abc"
+    (engine / "kas" / "node_modules").mkdir(parents=True)
+    for i in range(_RUNTIME_AUTH_STORE_FILE_CAP + 10):
+        (engine / "kas" / "node_modules" / f"m{i:04d}.js").write_text("module.exports = {}")
+    (engine / "node").write_text("engine node")
+    os_home = tmp_path / "pod" / "os-home"
+    os_home.mkdir(parents=True)
+
+    stage(os_home, _kiro_mapping(host_home))
+
+    target = os_home / ".local" / "share" / "kiro-cli"
+    assert not (target / "runtime").exists()
+    assert "staging stopped" not in capsys.readouterr().out
+    assert (target / "cache" / "nested-token.json").read_text() == "nested"
+    if stage is _stage_runtime_auth_store:
+        assert _read_identity_tokens(target / "data.sqlite3") == ["token-bearing store"]
+
+
 @pytest.mark.parametrize(("stage", "openers"), _STAGING_TWINS)
 def test_a_store_with_more_levels_than_descriptors_stages_completely(
     tmp_path: Path, host_home: Path, monkeypatch: pytest.MonkeyPatch, stage, openers

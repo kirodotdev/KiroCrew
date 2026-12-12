@@ -44,7 +44,7 @@ async function render(msg: ChatMessage, chat: Partial<ChatState> = {}) {
   const store = createTestStore({
     chat: { messages: [msg], toolLog: [], slotRunning: false, activeSlot: SLOT, ...chat } as unknown as ChatState,
   })
-  const out = renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+  const out = renderWithProviders(<ToolCallLine message={msg} />, { store })
   await act(async () => {})
   return out
 }

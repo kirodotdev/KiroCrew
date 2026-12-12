@@ -144,6 +144,61 @@ async def test_a_saved_note_through_the_builder_sends_only_the_assignment(env):
     assert "NOTE_TWO" not in third and HEADER not in third
 
 
+@pytest.mark.asyncio
+async def test_a_dashboard_save_through_the_builder_sends_only_the_status_span(env, monkeypatch):
+    """Each ``dashboard_save`` bumps the page's package version in ``[DASHBOARD]``; that
+    block goes out with the briefing, apart from the rest, so a bump re-sends the
+    snapshot no more than a briefing edit does. A memory change still sends it whole."""
+    from kiro_crew import dashboard_agentic
+
+    version = {"n": 1}
+    monkeypatch.setattr(
+        dashboard_agentic,
+        "turn_block",
+        lambda slug, member="", **_: (
+            "[DASHBOARD]\nYour Dashboard tab shows the page you saved with "
+            f"dashboard_save (package version {version['n']})."
+        ),
+    )
+    target = provider(env.project)
+    await send(target, build(env, target, fresh=True))
+    version["n"] = 2
+    await send(target, build(env, target))
+    await send(target, build(env, target))
+    env.memory.write_preferences("PREFERENCE_CHANGED")
+    await send(target, build(env, target))
+    first, bumped, unchanged, changed = target.client.messages
+    assert first.count(HEADER) == 1 and "(package version 1)" in first
+    assert HEADER not in bumped and bumped.count("(package version 2)") == 1
+    assert "You are writer." not in bumped
+    assert HEADER not in unchanged and "package version" not in unchanged
+    assert changed.count(HEADER) == 1 and "(package version 2)" in changed
+
+
+@pytest.mark.parametrize("include_briefing", [True, False], ids=["briefing", "no-briefing"])
+def test_the_status_span_is_the_dashboard_block_with_or_without_a_briefing(
+    env, monkeypatch, include_briefing
+):
+    """The span starts at the briefing when one renders, else at ``[DASHBOARD]``, and
+    occurs once in the section, so a delivery can acknowledge it apart."""
+    from kiro_crew import dashboard_agentic
+    from kiro_crew.member_essential_context import member_context_identity
+
+    block = "[DASHBOARD]\nYour Dashboard tab shows template t v3."
+    monkeypatch.setattr(dashboard_agentic, "turn_block", lambda slug, member="", **_: block)
+    owner, _template = member_context_identity(env.member, member_is_id=True)
+    out: list[str] = []
+    section = env.builder._build_member_section(
+        owner, strict=True, include_briefing=include_briefing, briefing_out=out
+    )
+    (span,) = out
+    assert section.count(span) == 1 and span.endswith(block)
+    briefed = include_briefing and member_briefing_supported()
+    assert span.lstrip().startswith("[CURRENT ASSIGNMENT") is briefed
+    if not briefed:
+        assert span == "\n\n" + block
+
+
 # ── a warm re-send leaves out what the engine already holds ────────────────
 
 _GUIDE = "Declared guide: examples must be reproducible."
@@ -235,7 +290,10 @@ async def test_what_a_cancelled_turn_carried_is_still_sent_again():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("backend,resent", [(ACP_BACKEND_KAS, False), (ACP_BACKEND_KIRO, True)])
+@pytest.mark.parametrize(
+    "backend,resent",
+    [(ACP_BACKEND_KAS, False), (ACP_BACKEND_CLAUDE, False), (ACP_BACKEND_KIRO, True)],
+)
 async def test_a_cancel_resends_the_snapshot_only_where_history_may_not_survive(
     env, backend, resent
 ):

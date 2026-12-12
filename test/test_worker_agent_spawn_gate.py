@@ -681,7 +681,7 @@ def test_the_kas_projection_reads_nothing_after_the_gate(tmp_path, monkeypatch):
     monkeypatch.setattr(
         kas_agents_mod,
         "load_agent_spec",
-        lambda _dir, _agent: reads.append(_agent) or {"name": _agent},
+        lambda _dir, _agent, **_kw: reads.append(_agent) or {"name": _agent},
     )
 
     projected: list[dict] = []

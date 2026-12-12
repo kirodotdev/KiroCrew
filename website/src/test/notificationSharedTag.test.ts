@@ -13,8 +13,12 @@ import { useNativeNotification } from '../hooks/useNativeNotification'
 
 let notifCount = 0
 let latestNotif: Record<string, unknown> | null = null
+const NO_SLOTS: unknown[] = []
+// One store object for every render, as react-redux hands out.
+const STORE = { getState: () => ({ dashboard: { slots: NO_SLOTS } }) }
 
 vi.mock('../store', () => ({
+  useAppStore: () => STORE,
   useAppSelector: (sel: (s: unknown) => unknown) =>
     sel({
       notifications: {

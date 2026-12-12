@@ -17,6 +17,7 @@ from dev_fleet_app_helpers import _reset_make_live_committed_latch  # noqa: F401
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
+from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 
 import kiro_crew.apps.builtins.dev_fleet.server as mod
 from kiro_crew import platform_compat
@@ -28,9 +29,7 @@ from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
 from kiro_crew.testing.wait import async_wait_until, await_until, finished, until_parked
 
 
-# =============================================================================
 # auto-prune reaper
-# =============================================================================
 def test_auto_prune_cfg_disabled_by_default():
     with patch.object(repository_mod, "_load_dev_fleet_cfg", return_value={}):
         enabled, interval = mod._auto_prune_cfg()
@@ -256,9 +255,7 @@ async def test_auto_prune_reaper_audits_scan_failure():
     assert "gh down" in events[0]["error"]
 
 
-# =============================================================================
 # parallel prune
-# =============================================================================
 async def _await_prune_idle(timeout: float | None = None) -> None:
     """Wait until the background prune task drains (running -> False)."""
     await async_wait_until(

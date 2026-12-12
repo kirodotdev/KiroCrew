@@ -55,9 +55,7 @@ def _isolated_home(tmp_path, _floor_monkeypatch):
     crew_log.forget_slot_folds()
 
 
-# --------------------------------------------------------------------------- #
 # helpers
-# --------------------------------------------------------------------------- #
 
 
 def _unit(unit_id: str, *, slot: str = SLOT) -> None:
@@ -138,9 +136,7 @@ class _Decodes:
         self._patch.undo()
 
 
-# --------------------------------------------------------------------------- #
 # the cost
-# --------------------------------------------------------------------------- #
 
 
 def test_a_warm_read_of_one_new_entry_does_not_decode_the_whole_log():
@@ -209,9 +205,7 @@ def test_the_warm_read_cost_does_not_move_as_the_log_grows():
     assert max(costs) - min(costs) <= 2, f"the per-poll cost moved across the run: {costs}"
 
 
-# --------------------------------------------------------------------------- #
 # the answer, on every shape a continuation is refused
-# --------------------------------------------------------------------------- #
 
 
 def test_poll_after_poll_of_a_growing_log_equals_one_cold_fold():

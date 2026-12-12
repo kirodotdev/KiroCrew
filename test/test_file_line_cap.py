@@ -681,7 +681,7 @@ class TestChangeScope:
         _write_lines(branch_repo, "theirs.py", CAP + 71)
         scope = cap.change_scope(branch_repo)
         assert scope.changed == {"small.py", "theirs.py"}
-        assert scope.label == "main...HEAD plus uncommitted edits"
+        assert scope.label == "refs/heads/main...HEAD plus uncommitted edits"
 
     def test_a_rename_keeps_the_old_path_in_scope(self, branch_repo: Path) -> None:
         _git(branch_repo, "mv", "mine.py", "renamed.py")

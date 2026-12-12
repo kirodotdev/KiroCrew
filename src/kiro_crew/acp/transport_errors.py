@@ -41,6 +41,10 @@ from kiro_crew.acp.image_dimension_wedge import (
     format_many_image_dimension_message,
     is_many_image_dimension,
 )
+from kiro_crew.acp.image_input_unsupported import (
+    format_model_image_input_message,
+    is_model_image_input_unsupported,
+)
 from kiro_crew.acp.kas_gateway_errors import kas_gateway_error
 from kiro_crew.acp.malformed_request_errors import (
     _RE_MALFORMED_REQUEST,
@@ -191,6 +195,10 @@ class AcpError(Exception):
         # inspect the flag instead of importing another ACP exception across
         # their architecture boundary.
         self.context_overflow: bool = False
+        # Structural subtype for a request the model service could not parse
+        # (``malformed_request_errors``): like an overflow, only a fresh
+        # conversation seeded from the transcript's text gets past it.
+        self.malformed_request: bool = False
         # Whether this error happened while STARTING a session rather than on a
         # prompt or another request. The twin of
         # ``AcpRequestTimeout.session_start_failed`` on the runtime path: the two
@@ -241,6 +249,9 @@ class AcpError(Exception):
         # was asked for (``structured_error_data.frame_is_unknown_session``); the
         # same reset-and-reload-once path as a "Session not found" answer.
         self.session_unknown: bool = False
+        # The provider-failure text the harness sent as a reply just before this
+        # error, redacted, which ``acp.failure_text_hold`` moved here; "" when none.
+        self.harness_failure_text: str = ""
         # The AWS exception name of a credential rejection (``ExpiredTokenException``),
         # set by :func:`_raise_acp_error` from the raw frame, so a caller compares a code.
         self.auth_error_code: str = ""
@@ -445,6 +456,18 @@ class AcpToolGateUnroutable(AcpError):  # noqa: N818
     subclass ``AcpError`` itself -- it lives in a LEAF module that must not import
     this one (import cycle, and a forbidden-root edge for the SDK boundary gate).
     Branchless callers keep degrading through their generic ``AcpError`` handling.
+    """
+
+
+class AcpHeldProjectConfig(AcpError):  # noqa: N818
+    """A held opencode / MiMo folder whose project config would run code is not started.
+
+    Non-retryable, and a DISTINCT type from the transport errors around it: the refusal
+    is a configuration fact (the folder is held and has a code dir), so a respawn reaches
+    the same ``resolve_spawn`` decision and refuses identically -- paying a second sandbox
+    preflight, version probe, digest and git scan to report the same thing. ``ensure_ready``
+    gives it its own arm (like :class:`AcpNoModelProvider`) so the refused start runs once,
+    not twice. Carries the user-worded reason the dashboard card / channel reply shows.
     """
 
 
@@ -1043,10 +1066,14 @@ def registration_rate_limited_error(base: str, cause: str) -> "AcpRegistrationRa
 # must be one of these NAMED spellings, not any word before "limit", so a genuine
 # "hit your rate limit" stays a retryable throttle, not a terminal usage limit.
 # Kiro's cap on paid overage ("You've reached your overage limit.") is a spent
-# allowance too; "overage" alone, without "limit", is not.
+# allowance too; "overage" alone, without "limit", is not. So is Codex's
+# usageLimitExceeded refusal ("You've hit your usage limit."), which names the
+# allowance itself instead of a window; it needs its "hit" or "reached", so a
+# warning that a limit is near ("approaching your usage limit") is not one.
 _RE_USAGE_LIMIT = re.compile(
     r"\b(?:monthly|daily|weekly|session)\s+(?:usage\s+)?limit\b"
     r"|\boverage\s+limit\b"
+    r"|\b(?:hit|reached)\s+your\s+usage\s+limit\b"
     r"|\b(?:5|five)[\s-]?hour\s+limit\b"
     r"|\busage\s+limit\s+has\s+been\s+reached\b"
     r"|\b(?:MonthlyLimitError|FreeTierLimitExceeded)\b",
@@ -1199,6 +1226,10 @@ def _is_transient_raw_error(error: object, available_models: Sequence[str] | Non
         # Terminal and structural: the validator rejected image data in this
         # exact conversation payload. A co-occurring generic 5xx wrapper must
         # not spend retries replaying the same unsupported bytes.
+        return False
+    if is_model_image_input_unsupported(data):
+        # Terminal and structural: this model reads no images, so the same
+        # history (which holds one) is refused identically on every retry.
         return False
     if _RE_OVERSIZED_REQUEST.search(data):
         # Terminal and structural: kiro-cli found no compaction round that could
@@ -1521,6 +1552,10 @@ def _format_acp_error_worded(
             # history). Surface-blind like its image siblings; the harness-specific
             # remedy is built in image_dimension_wedge.
             formatted = format_many_image_dimension_message(backend, req_id_suffix)
+        elif is_model_image_input_unsupported(data):
+            # A text-only model refused an image in the request; the message
+            # is built in image_input_unsupported.
+            formatted = format_model_image_input_message(data, req_id_suffix)
         elif _RE_IMAGE_FORMAT_UNSUPPORTED.search(data):
             # Deterministic image rejection. A new attachment can be repaired by
             # the sender; an image retained in native history needs a fresh
@@ -1885,12 +1920,18 @@ def _raise_acp_error(
         or _RE_ADAPTER_INPUT_TOO_LONG.search(raw_message_field)
         or _is_request_size_exceeded(raw_data_field, raw_message_field)
     )
-    _image_format_unsupported = bool(_RE_IMAGE_FORMAT_UNSUPPORTED.search(raw_data_field))
+    _image_format_unsupported = bool(
+        _RE_IMAGE_FORMAT_UNSUPPORTED.search(raw_data_field)
+        or is_model_image_input_unsupported(raw_data_field)
+    )
     _image_dimension_wedge = is_many_image_dimension(raw_data_field)
+    err.malformed_request = bool(
+        _RE_MALFORMED_REQUEST.search(raw_data_field)
+        or is_adapter_invalid_json_body(raw_message_field)
+    )
     if (
         _context_overflow
-        or _RE_MALFORMED_REQUEST.search(raw_data_field)
-        or is_adapter_invalid_json_body(raw_message_field)
+        or err.malformed_request
         or _image_format_unsupported
         or _image_dimension_wedge
         or _RE_OVERSIZED_REQUEST.search(raw_data_field)

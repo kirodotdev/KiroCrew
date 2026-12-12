@@ -498,8 +498,12 @@ def upload(out_root: Path, version: str, s3_base: str, *, cdn_base: str, dry_run
     bucket, _, prefix = s3_base.removeprefix("s3://").strip("/").partition("/")
     release = out_root / "kas" / version
     # The .src-sha256 sidecars are local recompression bookkeeping, not release files.
+    # manifest.json goes last: a served manifest then means every file it lists is
+    # served, which is what a rerun reads to tell a finished release from a half one.
+    # provenance.json goes just before it, after every byte the manifest pins.
     files = sorted(
-        p for p in release.iterdir() if p.is_file() and not p.name.endswith(".src-sha256")
+        (p for p in release.iterdir() if p.is_file() and not p.name.endswith(".src-sha256")),
+        key=lambda p: (p.name == "manifest.json", p.name == PROVENANCE_NAME, p.name),
     )
     for path in files:
         key = "/".join(part for part in (prefix, "kas", version, path.name) if part)
@@ -519,6 +523,12 @@ def upload(out_root: Path, version: str, s3_base: str, *, cdn_base: str, dry_run
             sys.exit(f"upload of {key} failed (aws exit {done.returncode})")
         url = f"{cdn_base.rstrip('/')}/{key}"
         published, local = _published_sha256(url), sha256_of(path)
+        if published != local and path.name == PROVENANCE_NAME:
+            # It names the publishing commit, so a rerun from a later checkout differs.
+            # Every file it describes was already checked byte for byte above, and
+            # the installer never reads it: the first copy stays.
+            print(f"  = {key} already published; keeping the first run's provenance")
+            continue
         if published != local:
             sys.exit(
                 f"{key} is already published with DIFFERENT bytes "

@@ -369,8 +369,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
     # call names a child id this turn does not hold, so it does nothing here.
     self._note_call_frame(update)
     # A KAS frame naming one of this session's sub-agents, of any kind (its
-    # thinking and usage included, which return before the KAS branch below),
-    # is that sub-agent's activity.
+    # usage included, which returns before the KAS branch below, and its
+    # thinking, which that branch drops), is that sub-agent's activity.
     self.note_kas_subtask_frame(update)
 
     # usage_update updates context stats only — it is not an AcpEvent.
@@ -480,7 +480,9 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 mark_child_call_finished(self, _child_prefix[0], _child_parsed)
                 self._release_settled_tool_call(update, self._session_id)
                 return _child_prefix
-        if session_update == "agent_message_chunk":
+        # A sub-agent's thinking rides an ``agent_thought_chunk`` naming its
+        # subtask, as its text rides a message chunk: neither is the parent's.
+        if session_update in (UPDATE_AGENT_MESSAGE_CHUNK, UPDATE_AGENT_THOUGHT_CHUNK):
             kas_chunk_events = self._handle_kas_subagent_chunk(update)
             if kas_chunk_events is not None:
                 return kas_chunk_events
@@ -506,6 +508,9 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         cache_scope=self._session_id,
         cache_overflow=self._tool_call_cache_overflow_for_wire(),
         harness_backend=getattr(self._runtime, "acp_backend", "") or "",
+        # Only a frame that names this session reports its own spawn call: a lone
+        # session also gets a co-tenant's sessionless frame (``_owns_mcp_frame``).
+        spawn_receipts=frame_sid == self._session_id,
     )
     if (
         session_update in (UPDATE_AGENT_MESSAGE_CHUNK, UPDATE_AGENT_THOUGHT_CHUNK)

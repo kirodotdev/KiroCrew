@@ -195,7 +195,9 @@ class TestRotateShellAuditLog:
         _fill(tmp_path / SHELL_AUDIT_LOG_NAME, 256)
         with caplog.at_level(logging.DEBUG, logger="kiro_crew.shell_audit_log"):
             assert rotate_shell_audit_log(tmp_path) is False
-        assert not caplog.records, "a file under the cap is the quiet, ordinary case"
+        assert not [
+            r for r in caplog.records if r.name == "kiro_crew.shell_audit_log"
+        ], "a file under the cap is the quiet, ordinary case"
 
     def test_the_cap_is_bounded_by_its_stated_measurement(self) -> None:
         """8 MiB: about 9.5 weeks of the measured 4.4 MB / 5 weeks before the first rotation."""

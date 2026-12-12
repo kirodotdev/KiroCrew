@@ -393,6 +393,45 @@ class TestRoutes:
         assert fake_ec2.calls == []
         assert state.cloud_launch_engine.seen["instance_type"] == ""
 
+    @pytest.mark.parametrize("aws_answer", ["offered", "fails", "denied"])
+    async def test_a_windows_launch_naming_a_type_is_refused_before_any_aws_read(
+        self, tmp_path, fake_ec2, monkeypatch, aws_answer
+    ):
+        """The POSIX refusal comes first, whatever the type read would have answered."""
+        monkeypatch.setattr(hc.sys, "platform", "win32")
+        instance_types.clear_cache()
+        if aws_answer == "fails":
+            fake_ec2.fail = True
+        elif aws_answer == "denied":
+
+            def refuse(*a, **k):
+                fake_ec2.calls.append("denied")
+                raise aws.CloudActionDenied("not allowed from an agent session")
+
+            monkeypatch.setattr(aws, "checked_json", refuse)
+        state = _state(tmp_path)
+        body = {"region": "us-east-1", "size_key": "balanced", "instance_type": "m7i.xlarge"}
+        resp = await hc.api_cloud_launch_create(
+            _req("POST", "/api/cloud/launch", state=state, body=body)
+        )
+        assert resp.status == 400
+        assert _body(resp)["code"] == "posix_host_required"
+        assert fake_ec2.calls == []
+        assert state.cloud_launch_store.list() == []
+
+    async def test_a_windows_launch_without_a_type_is_refused_as_before(
+        self, tmp_path, fake_ec2, monkeypatch
+    ):
+        monkeypatch.setattr(hc.sys, "platform", "win32")
+        state = _state(tmp_path)
+        body = {"region": "us-east-1", "size_key": "balanced"}
+        resp = await hc.api_cloud_launch_create(
+            _req("POST", "/api/cloud/launch", state=state, body=body)
+        )
+        assert resp.status == 400
+        assert _body(resp)["code"] == "posix_host_required"
+        assert fake_ec2.calls == []
+
 
 def test_the_job_keeps_its_instance_type_across_a_reload(tmp_path):
     store = lj.LaunchJobStore(root=tmp_path / "jobs")

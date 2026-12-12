@@ -30,6 +30,21 @@ LIMIT, stated plainly: this checks that a well-formed line names the right
 repository, not that the commit exists or carries the same change. Judging
 that is the reviewers' job.
 
+A wheel copy core already deleted cannot come back. When a name's row carries
+``deletedCopy`` in any of the tables and the base tip holds no non-test file
+under one of its two wheel-copy trees, a PR that ADDS a non-test file under that
+tree fails whatever the body says: no ``App repo:`` line lets it through, since
+the app lives only in its own repository and the file would ship to nobody. A
+branch cut before the deletion re-adds such code with a brand-new file, which
+merges cleanly after the deletion, or with a rebase that resolves a conflict by
+keeping a file, which turns it into an add against the new base. The base tip
+is read, never the merge base, which still holds the copy for such a branch;
+it is the same ``BASE_TIP`` as below, so the same event limit applies.
+Each tree is read on its own: a row can carry ``deletedCopy`` while its page
+under ``website/src/apps/<name>/`` still ships, and that page stays under the
+``App repo:`` rule. Deletions and modifications stay under the rule above, and
+test files stay exempt.
+
 A PR that adds or changes a pin row also names, per changed row, the core
 commit whose wheel copy the pinned app-repo commit was ported from:
 
@@ -63,12 +78,17 @@ import os
 import re
 import subprocess
 import sys
-from typing import Callable
+from typing import Callable, Iterable, Iterator
 
 BUILTINS_DIR = "src/kiro_crew/apps/builtins/"
 WEBSITE_APPS_DIR = "website/src/apps/"
 BASE_PREFIX = "Wheel-copy base:"
+# builtin_adoption_pins.DELETED_COPY_KEY; this file runs alone from the base tip.
+DELETED_COPY_KEY = "deletedCopy"
 _HEX = frozenset("0123456789abcdef")
+# The escapes git's quote_c_style writes as one letter; any other quoted byte is
+# three octal digits.
+_C_LETTER_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
 
 _REPOSITORY_RE = re.compile(r"https://github\.com/([A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100})")
 MARKER_RE = re.compile(
@@ -115,20 +135,83 @@ def _is_test_path(path: str) -> bool:
     )
 
 
-def changed_apps(name_status: str, pins: dict[str, str]) -> dict[str, list[str]]:
-    """Pinned name -> the wheel-copy paths the diff adds or modifies."""
-    hits: dict[str, list[str]] = {}
+def _unquoted(path: str) -> str:
+    """The name git spells as *path*: a C-quoted spelling decoded, any other as it is.
+
+    git quotes a name that holds a control character (a TAB among them, so the
+    columns still split on TAB), a double quote, a backslash or a non-ASCII byte:
+    ``"src/kiro_crew/apps/builtins/x/caf\\303\\251.py"``. This file runs alone
+    from the base tip, so it carries its own copy of the decoding.
+    """
+    if len(path) < 2 or not (path.startswith('"') and path.endswith('"')):
+        return path
+    body, out, at = path[1:-1], bytearray(), 0
+    while at < len(body):
+        if body[at] != "\\":
+            out += body[at].encode("utf-8", "surrogateescape")
+            at += 1
+        elif body[at + 1 : at + 2] in _C_LETTER_ESCAPES:
+            out.append(_C_LETTER_ESCAPES[body[at + 1]])
+            at += 2
+        elif re.fullmatch(r"[0-3][0-7]{2}", body[at + 1 : at + 4]):
+            out.append(int(body[at + 1 : at + 4], 8))
+            at += 4
+        else:
+            return path
+    return out.decode("utf-8", "replace")
+
+
+def _wheel_copy_changes(name_status: str, names: Iterable[str]) -> Iterator[tuple[str, str, str]]:
+    """``(status letter, name, path)`` per non-test wheel-copy path the diff adds or modifies."""
     for line in name_status.splitlines():
         parts = line.split("\t")
         if len(parts) < 2 or parts[0].startswith("D"):
             continue
-        for path in parts[1:]:
+        for path in map(_unquoted, parts[1:]):
             if _is_test_path(path):
                 continue
-            for name in pins:
+            for name in names:
                 if path.startswith(wheel_copy_dirs(name)):
-                    hits.setdefault(name, []).append(path)
+                    yield parts[0][:1], name, path
+
+
+def changed_apps(name_status: str, pins: dict[str, str]) -> dict[str, list[str]]:
+    """Pinned name -> the wheel-copy paths the diff adds or modifies."""
+    hits: dict[str, list[str]] = {}
+    for _status, name, path in _wheel_copy_changes(name_status, pins):
+        hits.setdefault(name, []).append(path)
     return hits
+
+
+def deleted_copies(texts: list[str]) -> set[str]:
+    """Names whose row carries ``deletedCopy`` in any revision's table."""
+    return {name for text in texts for name, row in _rows(text).items() if DELETED_COPY_KEY in row}
+
+
+def resurrected(
+    name_status: str, pin_texts: list[str], ships: Callable[[str], bool]
+) -> dict[str, list[str]]:
+    """Name -> the non-test files the diff adds to a deleted copy's tree the base tip lacks.
+
+    *ships* answers whether the base tip holds a non-test file under one
+    :func:`wheel_copy_dirs` tree; it is asked once per tree.
+    """
+    load_pins(pin_texts)  # an unreadable table fails closed before any row is read
+    held: dict[str, bool] = {}
+    hits: dict[str, list[str]] = {}
+    for status, name, path in _wheel_copy_changes(name_status, sorted(deleted_copies(pin_texts))):
+        if status != "A":
+            continue
+        tree = next(d for d in wheel_copy_dirs(name) if path.startswith(d))
+        if tree not in held:
+            held[tree] = ships(tree)
+        if not held[tree]:
+            hits.setdefault(name, []).append(path)
+    return hits
+
+
+def _shown(paths: list[str]) -> str:
+    return ", ".join(paths[:3]) + (f" (+{len(paths) - 3} more)" if len(paths) > 3 else "")
 
 
 def named_slugs(body: str) -> set[str]:
@@ -141,19 +224,42 @@ def named_slugs(body: str) -> set[str]:
     return out
 
 
-def check(name_status: str, pin_texts: list[str], body: str) -> list[str]:
-    """One error line per changed pinned app whose repository the body never names."""
+def check(
+    name_status: str,
+    pin_texts: list[str],
+    body: str,
+    ships: Callable[[str], bool] = lambda _tree: True,
+) -> list[str]:
+    """One error line per changed pinned app whose repository the body never names.
+
+    A file :func:`resurrected` reports is left to :func:`check_resurrections`,
+    since no line lets it through.
+    """
     pins = load_pins(pin_texts)
     named = named_slugs(body)
+    revived = {p for paths in resurrected(name_status, pin_texts, ships).values() for p in paths}
     errors = []
     for name, paths in sorted(changed_apps(name_status, pins).items()):
         slug = pins[name]
-        if slug.lower() not in named:
-            shown = ", ".join(paths[:3]) + (f" (+{len(paths) - 3} more)" if len(paths) > 3 else "")
+        paths = [p for p in paths if p not in revived]
+        if paths and slug.lower() not in named:
             errors.append(
-                f"{name}: {shown} -- add 'App repo: {slug}@<commit>' or 'App repo: {slug}#<PR>'"
+                f"{name}: {_shown(paths)} -- add 'App repo: {slug}@<commit>'"
+                f" or 'App repo: {slug}#<PR>'"
             )
     return errors
+
+
+def check_resurrections(
+    name_status: str, pin_texts: list[str], ships: Callable[[str], bool]
+) -> list[str]:
+    """One error line per deleted copy the diff adds files back to."""
+    pins = load_pins(pin_texts)
+    return [
+        f"{name}: {_shown(paths)} -- drop these files from this PR and send the change to"
+        f" {pins[name]}"
+        for name, paths in sorted(resurrected(name_status, pin_texts, ships).items())
+    ]
 
 
 class CannotCompare(Exception):
@@ -227,23 +333,39 @@ def git_wheel_copy_ships(revision: str) -> Callable[[str], bool]:
     """
 
     def ships(name: str) -> bool:
-        if not revision:
-            return True
-        proc = subprocess.run(
-            ["git", "ls-tree", "-r", "-z", "--name-only", f"{revision}^{{commit}}", "--"]
-            + list(wheel_copy_dirs(name)),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=False,
-        )
-        if proc.returncode != 0:
-            raise CannotCompare(
-                f"{name}: cannot read the wheel copy at {revision} ({proc.stderr.strip()})"
-            )
-        return any(p and not _is_test_path(p) for p in proc.stdout.split("\0"))
+        return _holds_non_test_file(revision, name, wheel_copy_dirs(name)) if revision else True
 
     return ships
+
+
+def git_tree_ships(revision: str) -> Callable[[str], bool]:
+    """A probe: whether ``revision`` holds a non-test file under one wheel-copy tree.
+
+    With no revision it fails closed: a file added to a deleted copy is never let
+    through unread.
+    """
+
+    def ships(tree: str) -> bool:
+        if not revision:
+            raise CannotCompare(f"{tree}: BASE_TIP is not set, so the base tip cannot be read")
+        return _holds_non_test_file(revision, tree, (tree,))
+
+    return ships
+
+
+def _holds_non_test_file(revision: str, label: str, trees: tuple[str, ...]) -> bool:
+    proc = subprocess.run(
+        ["git", "ls-tree", "-r", "-z", "--name-only", f"{revision}^{{commit}}", "--", *trees],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise CannotCompare(
+            f"{label}: cannot read the wheel copy at {revision} ({proc.stderr.strip()})"
+        )
+    return any(p and not _is_test_path(p) for p in proc.stdout.split("\0"))
 
 
 def check_bases(
@@ -277,9 +399,8 @@ def check_bases(
         (sha,) = shas
         drift = compare(sha, name)
         if drift:
-            shown = ", ".join(drift[:3]) + (f" (+{len(drift) - 3} more)" if len(drift) > 3 else "")
             errors.append(
-                f"{name}: the wheel copy changed after {sha}: {shown} -- port it to"
+                f"{name}: the wheel copy changed after {sha}: {_shown(drift)} -- port it to"
                 f" {pins[name]}, pin that commit, then name the new base"
             )
     return errors
@@ -296,9 +417,11 @@ def main(argv: list[str]) -> int:
         with open(path, encoding="utf-8") as fh:
             pin_texts.append(fh.read())
     body = os.environ.get("PR_BODY", "")
+    tip = os.environ.get("BASE_TIP", "")
     try:
-        errors = check(name_status, pin_texts, body)
-        tip = os.environ.get("BASE_TIP", "")
+        tree_ships = git_tree_ships(tip)
+        revived_errors = check_resurrections(name_status, pin_texts, tree_ships)
+        errors = check(name_status, pin_texts, body, tree_ships)
         base_errors = check_bases(
             pin_texts, body, git_wheel_copy_drift(tip), git_wheel_copy_ships(tip)
         )
@@ -310,9 +433,19 @@ def main(argv: list[str]) -> int:
     except CannotCompare as exc:
         print(f"::error::The pinned app's wheel copy cannot be compared with its base: {exc}")
         return 1
-    if not errors and not base_errors:
+    if not revived_errors and not errors and not base_errors:
         print("No adopted app's wheel copy changes without its app-repo commit.")
         return 0
+    if revived_errors:
+        print(
+            "::error::This PR adds files to a built-in app copy that core already deleted. The app"
+            " now lives only in its own repository, so these files would ship to nobody, and an"
+            " 'App repo:' line does not let them through. A branch cut before the deletion, or a"
+            " rebase that kept the files, brings them back. Drop these files from this PR and make"
+            " the change in the app's repository instead."
+        )
+        for line in revived_errors:
+            print(f"  {line}")
     if errors:
         print(
             "::error::This PR changes the wheel copy of an adopted app. Adopted hosts run the"

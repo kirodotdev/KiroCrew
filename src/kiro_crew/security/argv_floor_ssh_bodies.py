@@ -26,7 +26,9 @@ from .argv_floor_ssh import (
     _may_name_ssh_verb,
     _resolve_line_assignments,
     _splice_static_substitutions,
+    _unsubstituted,
 )
+from .argv_floor_ssh_written import _written_scripts
 from .shell_commands import (
     _double_quoted_substitution_spans,
     _heredoc_body_substitutions,
@@ -268,8 +270,13 @@ def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bo
     quote-aware reading. *raw_text* is the command as submitted, for the wrapper option
     words of the line and its bodies."""
     scripts = _quoted_assignment_scripts(text_lower)
+    # Each script is judged with its words as written where the written line yields it and
+    # _unsubstituted keeps it. A kept script holds no substitution body (each is a payload
+    # source, which _written_nested refuses), so one check serves every reading below.
+    written = map(_unsubstituted, _written_scripts(text_lower, raw_text, scripts))
+    pairs = list(zip(scripts, written))
     if _is_ssh_to_self(text_lower, own_line=True, raw_text=raw_text) or any(
-        map(_is_ssh_to_self, scripts)
+        _is_ssh_to_self(script, raw_text=written) for script, written in pairs
     ):
         return True
     if _substitution_reaches_self(text_lower, raw_text) or any(
@@ -285,7 +292,7 @@ def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bo
         token = _HEREDOC_RESET.set(True)
         try:
             if _is_ssh_to_self(text_lower, own_line=True, raw_text=raw_text) or any(
-                map(_is_ssh_to_self, scripts)
+                _is_ssh_to_self(script, raw_text=written) for script, written in pairs
             ):
                 return True
         finally:
@@ -307,7 +314,7 @@ def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bo
             and "\r" not in text_lower
             and not any("<<" in ln and ln.endswith("\\") for ln in text_lower.split("\n"))
         ):
-            view = _heredoc_data_view(cased).lower()
+            view = _heredoc_data_view(cased, python_programs=True).lower()
         # Body bounds are found on the words as written (bash closes a heredoc only on its
         # tag with case); a message line's body is read to its ``)`` when the flag cuts text.
         same = cased if cased is not None and len(cased) == len(text_lower) else None
@@ -330,7 +337,7 @@ def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bo
     token = _MAIN_READING.set(True)
     try:
         if _is_ssh_to_self(text_lower, own_line=True, raw_text=raw_text) or any(
-            map(_is_ssh_to_self, scripts)
+            _is_ssh_to_self(script, raw_text=written) for script, written in pairs
         ):
             return True
     finally:

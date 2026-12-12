@@ -58,7 +58,6 @@ function Host() {
       {mounted && (
         <ToolCallLine
           message={toolMsg()}
-          running={false}
           disclosure={disclosure[KEY]}
           disclosureKey={KEY}
           onDisclosureChange={setFor}

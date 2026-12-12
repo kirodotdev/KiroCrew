@@ -220,6 +220,22 @@ async def test_promote_succeeds_for_temporary(tmp_path, monkeypatch) -> None:
     assert original.memory_mode == "temporary"
 
 
+@pytest.mark.asyncio
+async def test_promote_records_no_fork_point(tmp_path, monkeypatch) -> None:
+    """A kept copy is not a branch, so the original draws no "Forked into" line."""
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _seed(tmp_path, "scratch", "temporary")
+    status, body = await _promote(state, "scratch")
+    assert status == 200, body
+
+    new_slot = state._slots[body["key"]]
+    assert (new_slot.fork_point_mid, new_slot.fork_point_ts, new_slot.fork_direction) == (
+        None,
+        None,
+        None,
+    )
+
+
 # ── refusal: nothing to promote ──
 
 

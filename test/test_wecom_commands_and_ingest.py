@@ -176,9 +176,7 @@ def _permit_inbound(monkeypatch):
     monkeypatch.setattr("kiro_crew.wecom.transport_dispatch.inbound_permitted", _permit)
 
 
-# ---------------------------------------------------------------------------
 # The command catalogue
-# ---------------------------------------------------------------------------
 
 
 class TestCommandCatalogue:
@@ -580,9 +578,7 @@ class TestStop:
         assert any("停止失败" in s for s in client.said)
 
 
-# ---------------------------------------------------------------------------
 # Attachment ingest
-# ---------------------------------------------------------------------------
 
 
 def _pair(url: str = "https://cdn/x") -> tuple[Attachment, str]:

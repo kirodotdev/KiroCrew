@@ -375,7 +375,7 @@ async def test_records_that_cannot_be_read_are_unavailable(client, monkeypatch) 
 @pytest.mark.parametrize("operation", [LIST, READ], ids=["list", "read"])
 async def test_the_spec_says_what_is_served_and_what_is_not(client, operation) -> None:
     assert operation["x-crew-status"] == "available"
-    assert operation["x-crew-available-to"] == "owner"
+    assert operation["x-crew-available-to"] == ["owner", "app"]
     assert operation["x-crew-stability"] == "preview"
     mark = operation["x-crew-not-served-yet"]
     assert set(mark) == {"response-headers"}

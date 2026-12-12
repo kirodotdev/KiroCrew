@@ -84,9 +84,7 @@ def _no_claim_left_behind():
     health._claim.fold_worker = False
 
 
-# --------------------------------------------------------------------------- #
 # The append path
-# --------------------------------------------------------------------------- #
 
 
 def test_a_dropped_wake_on_the_append_path_records_no_metric(rec, monkeypatch):
@@ -204,9 +202,7 @@ def test_the_loss_the_append_path_counted_becomes_the_metrics_total(monkeypatch)
         health.reset_for_tests()
 
 
-# --------------------------------------------------------------------------- #
 # The eager worker's claim
-# --------------------------------------------------------------------------- #
 
 
 def test_the_eager_worker_claims_its_own_thread(monkeypatch):
@@ -244,9 +240,7 @@ def test_a_thread_that_did_not_claim_records_nothing(rec):
     assert rec.calls == []
 
 
-# --------------------------------------------------------------------------- #
 # The real fold branches: three origins, two scopes
-# --------------------------------------------------------------------------- #
 
 
 def _a_slot_with_work() -> None:
@@ -351,9 +345,7 @@ def test_one_pass_records_exactly_one_start(rec):
     assert len(rec.attrs_for(health.FOLD_START)) == 1
 
 
-# --------------------------------------------------------------------------- #
 # fold.apply over the eager advance
-# --------------------------------------------------------------------------- #
 
 
 def test_an_applied_slot_fold_is_counted_once_with_its_name(rec):

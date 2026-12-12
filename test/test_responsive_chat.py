@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -21,6 +22,7 @@ from kiro_crew.dashboard.slot_queue_repository import sanitize_restored_queue
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.dashboard.steer_settle import settle_consumed_steers
 from kiro_crew.history import HUMAN_TURN_META_KEY
+from kiro_crew.shared_crew import identity
 
 
 @pytest.fixture
@@ -100,6 +102,21 @@ async def test_stable_member_identity_and_store(fixture):
     assert rc.eligible(request, slot, cfg, binding)
     cfg.agents["default"].member_id = "replacement-member"
     assert not rc.eligible(request, slot, cfg, binding)
+
+
+@pytest.mark.asyncio
+async def test_a_resend_of_a_held_prompt_queues_behind_the_held_copy(fixture, monkeypatch):
+    state, slot, request, *_ = fixture
+    actor = replace(identity.unknown_actor(), principal=identity.local_operator_principal("me"))
+    monkeypatch.setattr(identity, "actor_of", lambda _request: actor)
+    _busy(slot)
+    slot._last_turn_auth_required = True
+    author = actor.principal.to_public_dict()
+    held = slot.queue_append("New question", meta={"author": author}, directive_user_origin=True)
+    slot._queue[0].update({"_signout_put_back": "g1", "_signout_retained": True})
+    await rc.accept(request, slot, "New question", None)
+    assert [e["content"] for e in slot._queue] == ["New question", "New question"]
+    assert slot._queue[0]["id"] == held
 
 
 @pytest.mark.asyncio
@@ -355,6 +372,32 @@ async def test_idle_parent_answers_ahead_of_children_and_keeps_ordinary_queue(fi
     rows = [row for row in slot.messages if row["role"] == "user"]
     assert len(rows) == 1 and rows[0]["meta"]["sendId"] == "s1"
     state.sessions.cancel_owned_turn.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_put_back_send_does_not_merge_with_a_later_waiting_send(fixture):
+    state, slot, request, *_ = fixture
+    _busy(slot)
+    await rc.accept(request, slot, "/prompts get checklist", {"sendId": "a"})
+    await rc.accept(request, slot, "later", {"sendId": "b"})
+    slot._queue[0]["_signout_put_back"] = "g1"
+    assert rc.dequeue_waiting_run(slot) is None
+    assert [e["content"] for e in slot._queue] == ["/prompts get checklist", "later"]
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_send_does_not_run_ahead_of_a_prompt_held_for_sign_in(fixture, monkeypatch):
+    state, slot, request, *_ = fixture
+    _busy(slot)
+    await rc.accept(request, slot, "newer", {"sendId": "s1"})
+    slot.task.cancel()
+    slot.task = None
+    slot.queue_insert(0, "held", directive_user_origin=True)
+    slot._queue[0]["_signout_retained"] = True
+    monkeypatch.setattr(chat_runner, "_run_chat", run := AsyncMock())
+    assert await chat_runner._start_next_queued_turn(state, slot)
+    await asyncio.wait_for(slot.task, timeout=30)
+    assert [c.args[2] for c in run.await_args_list] == ["held"]
 
 
 @pytest.mark.asyncio
@@ -859,6 +902,35 @@ def test_enriched_steer_echo_does_not_settle_a_wire_collision():
     slot._steer_delivery_ids[raw] = "delivery"
     wire = rc.steer_message(slot, raw)
     assert rc.settle_steers(slot, [raw, wire], wire, settle_consumed_steers) == [raw, wire]
+
+
+@pytest.mark.parametrize(("finished", "output_chars"), [(3, 3200), (8, 3200), (40, 3200), (40, 10)])
+def test_a_long_paused_turn_keeps_its_opener_and_the_step_the_pause_cut(finished, output_chars):
+    """Past the bound, the oldest finished steps are the ones left out: the
+    opener and the newest steps, ending with the unfinished one, stay in order."""
+    slot = _ChatSlot("member-default")
+    slot.append("user", "Roll out the release")
+    for step in range(finished):
+        slot.append(
+            "tool",
+            f"Shell step {step}",
+            meta={"input": f"step {step}", "output": "o" * output_chars},
+        )
+    slot.append("tool", "Shell apply", meta={"input": "kubectl apply -f release.yaml"})
+    rows = rc._recovery_rows(slot)
+    assert rows[0] == {"role": "user", "content": "Roll out the release"}
+    assert rows[-1] == {
+        "role": "tool",
+        "content": "Shell apply",
+        "input": "kubectl apply -f release.yaml",
+        "status": "unfinished",
+    }
+    assert len(rows) <= 32
+    assert sum(len(v) for r in rows for v in r.values()) <= rc.RECOVERY_CHARS + 64
+    kept = [int(r["content"].split()[-1]) for r in rows[1:-1]]
+    assert kept == list(range(finished - len(kept), finished))
+    if finished == 3:
+        assert kept == [0, 1, 2]
 
 
 def test_recovery_anchor_keeps_original_task_after_a_consumed_steer():

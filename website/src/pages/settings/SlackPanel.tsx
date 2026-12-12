@@ -411,7 +411,7 @@ export function SlackPanel() {
   const [tokensVerified, setTokensVerified] = useState(false)
   const [manifestCopied, setManifestCopied] = useState(false)
   // Separate from `!manifestCopied`: idle and failed both read as not-copied,
-  // but only the failure needs a notice (same split as MobileLoginCard).
+  // but only the failure needs a notice.
   const [manifestCopyFailed, setManifestCopyFailed] = useState(false)
 
   // Public manifest template + one-click Slack create URL (no secrets).
@@ -732,9 +732,6 @@ export function SlackPanel() {
               </Btn>
             )}
           </div>
-          <p className="text-[12px] text-muted mt-1">
-            {i18nT('pages.settings.slackPanel.talk_to_your_agents_from_slack_over_socket_mode')}
-          </p>
           {/* Slack's MCP tools are a separate sign-in from this bot, made on the
               Slack card under Settings → Connections. A new tab, so this form and
               its unsaved fields stay put; the tab shares this session's cookie. */}
@@ -856,7 +853,7 @@ export function SlackPanel() {
           <SecretField
             key={`bot-${botKey}`}
             label={i18nT('pages.settings.slackPanel.slack_bot_token')}
-            description={i18nT('pages.settings.slackPanel.from_oauth_permissions_after_installing_your_sla')}
+            hint={i18nT('pages.settings.slackPanel.from_oauth_permissions_after_installing_your_sla')}
             placeholder={i18nT('pages.settings.slackPanel.paste_slack_bot_token_xoxb')}
             isSet={data.bot_token_set}
             preview={data.bot_token_preview}
@@ -874,7 +871,7 @@ export function SlackPanel() {
           <SecretField
             key={`app-${appKey}`}
             label={i18nT('pages.settings.slackPanel.slack_app_token')}
-            description={i18nT('pages.settings.slackPanel.app_level_token_required_for_socket_mode_starts')}
+            hint={i18nT('pages.settings.slackPanel.app_level_token_required_for_socket_mode_starts')}
             placeholder={i18nT('pages.settings.slackPanel.paste_slack_app_token_xapp')}
             isSet={data.app_token_set}
             preview={data.app_token_preview}
@@ -913,7 +910,7 @@ export function SlackPanel() {
           <SlackOwnerClaim config={data} onOwnerChange={id => stored({ owner_id: id })} />
           <SettingsInput
             label={i18nT('pages.settings.slackPanel.owner_slack_member_id')}
-            description={i18nT('pages.settings.slackPanel.the_one_member_who_can_always_interact_with_the')}
+            hint={i18nT('pages.settings.slackPanel.the_one_member_who_can_always_interact_with_the')}
             value={draft.owner_id}
             onChange={v => upd({ owner_id: v })}
             placeholder={i18nT('pages.settings.slackPanel.u0123abc456')}
@@ -957,7 +954,7 @@ export function SlackPanel() {
         <SettingsCard index={4}>
           <SettingsInput
             label={i18nT('pages.settings.slackPanel.slash_command')}
-            description={i18nT('pages.settings.slackPanel.trigger_word_for_the_slack_slash_command_without')}
+            hint={i18nT('pages.settings.slackPanel.trigger_word_for_the_slack_slash_command_without')}
             value={draft.command}
             onChange={v => upd({ command: v })}
             placeholder={i18nT('pages.settings.slackPanel.kirocrew')}
@@ -1061,7 +1058,6 @@ export function SlackPanel() {
             <SettingsToggle
               label={i18nT('pages.settings.slackPanel.show_in_session_list')}
               labelBadge={savedAt('show_in_session_list')}
-              description={i18nT('pages.settings.slackPanel.show_in_session_list_desc_summary')}
               hint={i18nT('pages.settings.slackPanel.show_in_session_list_desc')}
               checked={draft.show_in_session_list}
               onChange={v => flip({ show_in_session_list: v }, { show_in_session_list: v })}
@@ -1144,8 +1140,12 @@ export function SlackPanel() {
             hand-off unmounts this panel and would lose them. */}
         <ErrorNotice message={error} variant="inline" />
         {/* Last child, so the reversed row puts it furthest from the button:
-            tells which changes wait for Save and which store on a flip. */}
-        <span className="min-w-0 text-[12px] text-muted" data-testid="slack-save-how">{i18nT('pages.settings.slackPanel.switches_save_note')}</span>
+            tells which changes wait for Save and which store on a flip. An info
+            button while Save is the row's one button; beside Reconnect it is a
+            line, so the row holds two controls at most. */}
+        {reconnectHint
+          ? <span className="min-w-0 text-[12px] text-muted" data-testid="slack-save-how">{i18nT('pages.settings.slackPanel.switches_save_note')}</span>
+          : <span className="inline-flex" data-testid="slack-save-how"><InfoTip text={i18nT('pages.settings.slackPanel.switches_save_note')} placement="top" /></span>}
       </div>}
     </div>
   )

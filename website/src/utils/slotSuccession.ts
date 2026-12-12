@@ -12,6 +12,8 @@
  * map, and a cycle -- which a re-used slot key could produce -- must not spin.
  */
 
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 const successors = new Map<string, string>()
 
 /** Replaced slots whose replacement is not yet committed (`commitSlotSuccession`). */
@@ -121,6 +123,7 @@ export function clearSlotSuccession(): void {
   uncommitted.clear()
   pinned.clear()
 }
+registerModuleStateReset(clearSlotSuccession)
 
 /**
  * Forget a recorded replacement, for a deletion that was REJECTED.

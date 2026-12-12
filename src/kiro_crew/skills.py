@@ -463,6 +463,9 @@ class SkillsLoader:
         #: ``(path, fingerprint) -> resolves into a shipped root``; see
         #: ``skills_selection._is_user_authored``.
         self._shipped_root_memo: dict[tuple[str, str], bool] = {}
+        #: ``(path, fingerprint) -> os.path.realpath(path)`` for the Context Budget
+        #: screen's apps test; see ``dashboard.handlers.skill_budget._origin``.
+        self._budget_realpath_memo: dict[tuple[str, str], str] = {}
         # (canonical key, allowed) pairs already audited, so the enforcement
         # record is written on first use rather than once per message.
         self._audited_projects: set[tuple[str, bool]] = set()

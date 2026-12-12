@@ -17,10 +17,12 @@ import os
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
 from conftest import requires_symlinks
+from kiro_crew import kept_grants, kept_yolo
 from kiro_crew import safety_override as so
 
 
@@ -90,6 +92,54 @@ class TestTheNoticeIsOwed:
         assert "2h" in text
         assert "slack" in text
         assert "restart" in text.lower()
+
+    @pytest.mark.parametrize(
+        ("remaining_secs", "params"),
+        [
+            (7200, {"source": "dashboard", "hours": 2}),
+            (1830, {"source": "dashboard", "minutes": 30}),
+        ],
+    )
+    def test_the_note_copy_is_the_stored_english(self, remaining_secs: int, params: dict) -> None:
+        dropped = so.DroppedGrant(source="dashboard", remaining_secs=remaining_secs)
+        copy = so.dropped_grant_note_copy(dropped)
+        assert copy is not None
+        unit = "hours" if "hours" in params else "minutes"
+        assert copy == {"id": f"auto_approve_dropped_{unit}", "params": params}
+        catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+        notes = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
+        copies = notes["systemNote"]
+        assert copies["auto_approve_dropped_title"] == "Auto-approve was dropped by a restart"
+        english = copies[f"{copy['id']}_body"].replace("{{productName}}", "Kiro Crew")
+        for name, value in params.items():
+            english = english.replace("{{" + name + "}}", str(value))
+        assert english == so.describe_dropped_grant(dropped)
+
+    def test_a_record_that_names_no_source_keeps_its_english(self) -> None:
+        assert so.dropped_grant_note_copy(so.DroppedGrant(source="", remaining_secs=600)) is None
+
+    @pytest.mark.asyncio
+    async def test_the_boot_note_names_its_dashboard_copy(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Through the facade: importing it binds the names the owner module reads.
+        from kiro_crew.dashboard import server as dashboard_server
+        from kiro_crew.dashboard.server import _notify_restart_dropped_grant
+
+        dropped = so.DroppedGrant(source="dashboard", remaining_secs=1830)
+        monkeypatch.setattr(kept_yolo, "restore_at_boot", lambda: None)
+        monkeypatch.setattr(kept_grants, "boot_verdict", lambda: kept_grants.VERDICT_KEPT)
+        # The owner's functions read their names from the facade's namespace.
+        monkeypatch.setattr(dashboard_server, "_take_prior_dropped_grant", lambda: dropped)
+        state = MagicMock()
+        await _notify_restart_dropped_grant(state)
+        [note] = state.notify.call_args_list
+        title = "Auto-approve was dropped by a restart"
+        assert note.args == ("safety", title, so.describe_dropped_grant(dropped))
+        assert note.kwargs["i18n"] == {
+            "id": "auto_approve_dropped_minutes",
+            "params": {"source": "dashboard", "minutes": 30},
+        }
 
     def test_the_drop_is_audited(self, _isolated_breadcrumb: Path, monkeypatch) -> None:
         calls: list[dict] = []

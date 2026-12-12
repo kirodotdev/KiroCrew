@@ -4,6 +4,7 @@ import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem
 } from './ui/dropdown-menu'
 
+import { OverrideScrollBox } from './chat-input/OverrideScrollBox'
 import { i18nT } from '../i18n/t'
 
 /** One plain-language line on what a rule FAMILY protects, keyed by the slug the
@@ -63,7 +64,7 @@ export function denyOverrideSessionLabel(family: string | undefined): string {
  *  it while the person chooses. */
 export function DenyOverrideWarning({ rule, family, detail, command }: { rule: string; family?: string; detail?: string; command?: string }) {
   return (
-    <div role="alert" data-testid="deny-override-warning" className="px-3.5 pb-2.5 -mt-1 text-[12px] text-text select-text">
+    <OverrideScrollBox role="alert" data-testid="deny-override-warning" className="px-3.5 pb-2.5 -mt-1 text-[12px] text-text select-text">
       <div className="flex items-start gap-1.5 font-medium text-warn">
         <ShieldAlert size={12} className="shrink-0 mt-[3px]" />
         <span className="min-w-0 break-words" data-testid="deny-override-protects">{denyOverrideFamilyLine(family)}</span>
@@ -84,7 +85,7 @@ export function DenyOverrideWarning({ rule, family, detail, command }: { rule: s
         {detail && <p className="mt-0.5 break-words" data-testid="deny-override-detail">{detail}</p>}
         <p className="mt-0.5 break-all font-mono text-[11px]">{i18nT('components.denyOverride.rule_label', { rule })}</p>
       </details>
-    </div>
+    </OverrideScrollBox>
   )
 }
 

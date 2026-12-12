@@ -1395,6 +1395,43 @@ class TestSsmMintOutputRedaction:
         assert msg.startswith(lead)
         assert f"exited status=Failed code={exit_code}" in msg
 
+    @pytest.mark.asyncio
+    async def test_not_installed_mint_names_the_shell_the_install_and_the_guide(self, monkeypatch):
+        from kiro_crew.cloud import ssm as cloud_ssm
+        from kiro_crew.instances import ssm_token_mint as sm
+
+        def fake_run_command(target, command, profile, region, **kwargs):
+            return cloud_ssm.CommandResult(
+                status="Failed",
+                stdout="",
+                stderr="kirocrew binary not found in any of: ...",
+                exit_code=127,
+            )
+
+        monkeypatch.setattr(cloud_ssm, "run_command", fake_run_command)
+        with pytest.raises(sm.TokenMintError) as excinfo:
+            await sm.mint_remote_token_ssm(
+                "i-0123456789abcdef0",
+                aws_profile="crew-box",
+                aws_region="eu-west-2",
+                ssm_run_as="ubuntu",
+            )
+        msg = str(excinfo.value)
+        assert (
+            "aws ssm start-session --target i-0123456789abcdef0 "
+            "--profile crew-box --region eu-west-2)"
+        ) in msg
+        assert "sudo -iu ubuntu" in msg
+        assert "curl -fsSL https://download.crew.kiro.dev/cli.sh | sh" in msg
+        assert "kirocrew service install" in msg
+        assert "docs/guides/remote-crew-on-ec2.md" in msg
+
+    def test_not_installed_shell_omits_an_unset_profile_and_region(self):
+        from kiro_crew.instances import ssm_token_mint as sm
+
+        reason = sm.not_installed_reason("ubuntu", "i-0123456789abcdef0")
+        assert "(aws ssm start-session --target i-0123456789abcdef0)" in reason
+
     def test_connect_and_diagnose_word_the_mint_causes_alike(self):
         import kiro_crew.instances.diagnostics as diag
         from kiro_crew.instances import ssm_token_mint as sm

@@ -1,7 +1,9 @@
 // The look-preview frame's fences (utils/lookPreviewBoot.ts). Must stay the
 // very first import: ES modules evaluate in import order, and this has to run
 // before any module -- the base-path shim and the extension root included --
-// touches storage, fetch or a socket.
+// touches storage, fetch or a socket. (A relayed remote pane's opaque-origin
+// stand-ins, lib/opaqueOriginShim.ts, run before even this: the relay injects
+// them as the shell's first classic script, vendor/opaque-origin-shim.js.)
 import './utils/lookPreviewBoot'
 // Base-path transport shims (sub-path builds only) run before any module that
 // could capture `fetch`. A no-op in the stock build. See ./lib/basePath.ts.
@@ -32,7 +34,8 @@ import { StandaloneRouteRecorder } from './components/StandaloneRouteRecorder'
 import { restoreStandaloneLastRoute } from './lib/standaloneLastRoute'
 import { initRum } from './rum'
 import { isEmbeddedPane } from './lib/embedded'
-import { BASE_PATH, appPathname } from './lib/basePath'
+import { BASE_PATH, appPathname, isRelayedPane } from './lib/basePath'
+import { mirrorPaneDrafts, seedPaneDrafts } from './lib/paneDraftMirror'
 import { appPopoutRouterBasename } from './utils/appPopoutRoute'
 import { desktopWindowBridge, desktopWindowTarget } from './desktopWindow/desktopWindowTarget'
 // i18n must initialize before the first render — a component rendering ahead of
@@ -42,6 +45,7 @@ import { desktopWindowBridge, desktopWindowTarget } from './desktopWindow/deskto
 import { ensureCatalog, i18next, initI18n, isCatalogChunkError } from './i18n/lazy'
 import { isSpeculativeTerminalChunkError } from './components/terminalSessions'
 import { isSpeculativeAppRegistryChunkError } from './components/appRegistryPrefetch'
+import { isSpeculativePublishPanelChunkError } from './components/publishPanelLoad'
 import { isKatexChunkError } from './components/markdown/lazyKatex'
 import { DEFAULT_LANGUAGE } from './i18n/languages'
 import { LanguageProvider } from './i18n/LanguageProvider'
@@ -55,6 +59,7 @@ import { installStaleShellHeal } from './lib/staleShellHeal'
 import { installScrollReveal } from './lib/scrollReveal'
 import { installSwConnectedProbe } from './lib/swConnectedProbe'
 import { captureSafeReload, reloadKeepingSafe } from './lib/safeReload'
+import { failedChunkUrl, runningEntryScript, settleReloadBudget, takeReload, watchChunkLoaded } from './lib/preloadReloadBudget'
 import { captureUrlToken } from './lib/urlToken'
 import {
   hasUnreconciledKeys,
@@ -112,13 +117,19 @@ installSwConnectedProbe(() => store.getState().dashboard.connected)
 // strip) `?safe=1` before the router sees the URL. See lib/safeReload.ts.
 captureSafeReload()
 
+// Give the stale-chunk reload below its whole budget again once this load
+// proves the last reload worked (lib/preloadReloadBudget.ts).
+// One id per page load: Resource Timing's origin of this document.
+const preloadPageId = String(performance.timeOrigin)
+settleReloadBudget({ store: () => sessionStorage, entry: runningEntryScript(), page: preloadPageId, watchChunkLoaded })
+
 // Auto-recover from stale lazy-chunk errors after a frontend rebuild.
 // Vite fires `vite:preloadError` on window when a dynamic import() of a
 // hashed chunk 404s -- this happens when a tab loaded an old entry bundle
 // before a rebuild, then lazy-loads a page whose hash has since changed
 // (e.g. "Failed to fetch dynamically imported module: .../SomePage-<hash>.js").
 // Reloading pulls the fresh index.html + chunk map, which self-heals the tab.
-// Guarded by a short-lived sessionStorage timestamp so a genuinely-missing
+// Guarded in sessionStorage (lib/preloadReloadBudget.ts) so a genuinely-missing
 // chunk (persistent 404) can't trigger an infinite reload loop.
 window.addEventListener('vite:preloadError', (event) => {
   // Chromium and Firefox include the failed import URL in the Error message.
@@ -130,33 +141,15 @@ window.addEventListener('vite:preloadError', (event) => {
   // Nor is a hover or startup-mount load of the app registry (appRegistryPrefetch.ts).
   // Cancelled so Vite does not rethrow it; the load sees the failure itself.
   if (isSpeculativeAppRegistryChunkError(preloadError)) { event.preventDefault(); return }
+  // Nor is the artifact page's idle warm-up of its publish panel (publishPanelLoad.ts).
+  if (isSpeculativePublishPanelChunkError(preloadError)) { event.preventDefault(); return }
   // Nor is KaTeX: math stays TeX source and the next math block retries (lazyKatex.ts).
   if (isKatexChunkError(preloadError)) { event.preventDefault(); return }
-  const AT_KEY = 'vite-preload-reloaded-at'
-  const N_KEY = 'vite-preload-reload-count'
-  const COOLDOWN_MS = 10_000
-  const MAX_RELOADS = 3
-  let last = 0
-  let count = 0
-  try {
-    last = Number(sessionStorage.getItem(AT_KEY) || 0)
-    count = Number(sessionStorage.getItem(N_KEY) || 0)
-  } catch { /* storage blocked (privacy/partitioned) — treat as a first attempt */ }
-  // Bail (let the error surface via ErrorBoundary) if we reloaded very recently
-  // (tight-loop guard) OR have already reloaded too many times this session
-  // (a genuinely-missing chunk whose reload round-trip keeps exceeding the
-  // cooldown must not loop forever).
-  if (Date.now() - last < COOLDOWN_MS || count >= MAX_RELOADS) return
-  let persisted = false
-  try {
-    sessionStorage.setItem(AT_KEY, String(Date.now()))
-    sessionStorage.setItem(N_KEY, String(count + 1))
-    persisted = true
-  } catch { /* storage blocked */ }
-  // Only auto-reload if we could PERSIST the guard. If storage is blocked we
-  // cannot count reloads, so a genuinely-missing chunk would loop forever —
-  // let the error surface via ErrorBoundary instead.
-  if (!persisted) return
+  // Bail (let the error surface via ErrorBoundary) if we reloaded very recently,
+  // or have reloaded too many times in a row without a load that proved the
+  // reload worked, or cannot count the reload (lib/preloadReloadBudget.ts).
+  const page = { entry: runningEntryScript(), chunk: failedChunkUrl(preloadError, window.location.href), id: preloadPageId }
+  if (!takeReload(() => sessionStorage, Date.now(), page)) return
   // Prevent Vite from throwing the unhandled preload error before we reload.
   event.preventDefault()
   // Keep a crash-recovery load safe across this reload (see lib/safeReload.ts).
@@ -363,7 +356,19 @@ function boot(startSync: boolean): void {
   })
 }
 
-if (needsHydrate()) {
+if (isRelayedPane()) {
+  // A relayed pane's storage is an in-memory stand-in that starts empty on every
+  // load, so the reload the paths below take after a restore would hydrate and
+  // reload again forever. It restores the remote's preferences once into that
+  // storage and boots without a reload or a sync (the relay denies the write).
+  // shortcut: a preference a module read at import time keeps its default here
+  // until the pane is opened directly; restore before those imports to upgrade.
+  // Its unsent drafts come back from the host first (paneDraftMirror), so the
+  // composer reads them on mount, and every later change is mirrored back.
+  void seedPaneDrafts()
+    .then(() => { mirrorPaneDrafts(); return hydrateUiPrefs() })
+    .then(() => boot(false), () => boot(false))
+} else if (needsHydrate()) {
   void hydrateUiPrefs().then(
     (restored) => {
       if (restored > 0) reloadKeepingSafe()

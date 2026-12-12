@@ -716,9 +716,18 @@ def rmtree_force(
     The return value is what lets a caller tell a real deletion from a partial
     one; the boolean is derived from the filesystem rather than from the hook,
     because a surviving file is the only thing that actually matters.
+
+    On Windows the walk uses the extended-length spelling of *path* (``\\\\?\\``):
+    git writes entries past 260 characters under ``core.longpaths``, and without it
+    Win32 refuses them unless the machine turned long path support on.
     """
     failed: list[str] = []
     root = os.fspath(path)
+    # The path flavour, not ``IS_WINDOWS``: a test that patches that flag on POSIX
+    # must keep a POSIX path.
+    if os.name == "nt" and not root.startswith(("\\\\?\\", "\\\\.\\")):
+        root = os.path.abspath(root)
+        root = "\\\\?\\UNC\\" + root[2:] if root.startswith("\\\\") else "\\\\?\\" + root
     root_fd, refused = _open_root(root, expect)
     if refused:
         failed.append(root)
@@ -745,14 +754,14 @@ def rmtree_force(
             def _legacy(func: Any, target: str, exc_info: Any) -> None:
                 _hook(func, target, exc_info[1])
 
-            shutil.rmtree(path, onerror=_legacy)
+            shutil.rmtree(root, onerror=_legacy)
         else:
-            shutil.rmtree(path, onexc=_hook)  # type: ignore[call-arg]
-        gone = not os.path.lexists(path)
+            shutil.rmtree(root, onexc=_hook)  # type: ignore[call-arg]
+        gone = not os.path.lexists(root)
     except FileNotFoundError:
         # A missing ROOT is success. A nested entry can disappear during rmtree while
         # the root survives, especially through the Python <3.12 onerror path.
-        gone = not os.path.lexists(path)
+        gone = not os.path.lexists(root)
     except OSError:
         failed.append(root)
         gone = False

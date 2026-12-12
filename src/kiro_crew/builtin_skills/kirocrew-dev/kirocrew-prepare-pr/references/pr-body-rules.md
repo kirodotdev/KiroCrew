@@ -18,8 +18,13 @@ judged by `proof_line_check.py` the same way, and a `PROVEN` line is compared wi
 `prove.py`'s record: findings print, and are **exit 24** once CI enforces them. On a
 `fix`/`revert` body a missing `## Pattern harvest` heading, or one with no line
 starting `Rule candidate:` or `Not generalizable:`, is **exit 26**: PR Hygiene fails
-the same body, and the colon right after those words is what it matches. The
-lowest code wins.
+the same body, and the colon right after those words is what it matches. When
+the base's PR template carries a `## Real-machine verification` section, the body's
+section must hold either an `N/A -- <why>` line or a `Machine:`, `Before (...):`,
+`After (...):` and `Cleanup:` line each with its value; a missing, empty or "Not run"
+section, or a label left blank or holding only the template's `<...>` slots, is
+**exit 27** — run the loop in testing-conventions and record it, or ask the user
+when no machine can be had. The lowest code wins.
 
 ### Snapshot, not changelog
 

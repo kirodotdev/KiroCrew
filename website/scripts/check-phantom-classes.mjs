@@ -874,8 +874,8 @@ async function main(argv) {
 }
 
 // Run only as a program. Without this guard `import`ing the module to unit-test
-// `literals` / `violationsIn` would execute the whole scan and then call
-// `process.exit`, so the importing test would die mid-collection.
+// `literals` / `violationsIn` would execute the whole scan and set the importing
+// process's exit code.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exit(await main(process.argv.slice(2)))
+  process.exitCode = await main(process.argv.slice(2))
 }

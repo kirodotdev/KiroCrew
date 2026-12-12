@@ -432,7 +432,7 @@ export function useSessionCreate({ setNewChatError, dispatch, mode, onOpenSlotIn
       const originWindowCalls = crewWindowCalls()
       try {
         const prepared = await prepareAppSession(queryClient, item)
-        const slot = await dispatch(createSlot({ mode: mode || '', project: prepared.project, projectAtCreate: true, activate: false, ...(prepared.title ? { title: prepared.title } : {}) })).unwrap()
+        const slot = await dispatch(createSlot({ mode: mode || '', project: prepared.project, projectAtCreate: true, activate: false, sessionCreateItem: { app: item.app, id: item.id }, ...(prepared.title ? { title: prepared.title } : {}) })).unwrap()
         if (slot?.key && forkMayOpen(store.getState(), origin) && crewWindowCalls() === originWindowCalls) {
           const switching = dispatch(switchSlot({ key: slot.key, announceOnMissing: true, gesture: true, requestSeq: origin.seq }))
           release()

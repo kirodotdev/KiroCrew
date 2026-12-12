@@ -307,15 +307,16 @@ export function turnSentHere(messages: ReadonlyArray<Pick<ChatMessage, 'role' | 
 }
 
 /** Every tool call in the slot's tool log (`selectSlotToolLog`, where each new
- *  call adds an entry not yet returned) has returned or was refused; false
+ *  call adds an entry not yet returned) has returned, was refused or belongs
+ *  to a turn that ended without its result (`turn_ended`); false
  *  while the log holds none. A call is judged by its newest entry per
  *  `tool_call_id`, the one a result lands on, and a full log is never trusted:
  *  it may have dropped a call still running. */
-export function allToolCallsReturned(log: ReadonlyArray<Pick<ToolActivity, 'type' | 'output' | 'output_partial' | 'rejected' | 'tool_call_id'>>): boolean {
+export function allToolCallsReturned(log: ReadonlyArray<Pick<ToolActivity, 'type' | 'output' | 'output_partial' | 'rejected' | 'turn_ended' | 'tool_call_id'>>): boolean {
   if (log.length >= TOOL_LOG_CAP) return false
   const calls = new Map<string | number, (typeof log)[number]>()
   log.forEach((e, i) => { if (e.type === 'tool') calls.set(e.tool_call_id || i, e) })
-  return calls.size > 0 && [...calls.values()].every(e => e.rejected || (toolReturned(e) && !e.output_partial))
+  return calls.size > 0 && [...calls.values()].every(e => e.rejected || e.turn_ended || (toolReturned(e) && !e.output_partial))
 }
 
 /** Whether this view may watch the turn for a stall. A turn already running
@@ -376,7 +377,10 @@ function StallNotice({ since }: { since: number }) {
  *  (ChatEmbed) passes a window wider than its poll interval, because its tick
  *  only advances once per poll and a shorter window would flash the indicator
  *  between every two reads of a reply that is still arriving. */
-const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole, regenerating, stopState, streamTick = 0, sendUnconfirmed = false, streamIdleMs = STREAM_IDLE_MS, statusLabel, browserSessionKey = null, activityKey, sentHere = false, waitingOnUser = false, toolsReturned = false, thinkingTipRow = null }: {
+const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole, regenerating, stopState, streamTick = 0, sendUnconfirmed = false, streamIdleMs = STREAM_IDLE_MS, statusLabel, browserSessionKey = null, activityKey, sentHere = false, waitingOnUser = false, toolsReturned = false, thinkingTipRow = null, admissionQueued = false }: {
+  /** Shared Crew: the turn still waits in fair admission, so nothing runs yet and
+   *  the queued message's own line is the only status. */
+  admissionQueued?: boolean
   running: boolean; stopping: boolean; state: string; lastRole: string; regenerating?: boolean; stopState?: StopState; streamTick?: number; sendUnconfirmed?: boolean; streamIdleMs?: number
   /** `transcriptActivityKey(messages)` whenever the host's transcript is
    *  authoritative (loaded, no switch in flight), running or not; a host may
@@ -438,6 +442,7 @@ const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole
   // slot.running true for the whole turn, so the post-tool gap stays covered
   // rather than letting the indicator vanish mid-turn.
   if (!regenerating && !running && stopState !== 'soft_pending' && stopState !== 'killing') return null
+  if (admissionQueued && !regenerating && !stopping && stopState !== 'soft_pending' && stopState !== 'killing') return null
   // ...but never while text is actively arriving: MarkdownRenderer already renders
   // the real blinking caret (.streaming-caret) there, and a second indicator
   // alongside it reads as two cursors.

@@ -4,6 +4,7 @@ import { safeHttpUrl } from '../../lib/safeUrl'
 import { classifyShortName, rosterKeyFrom, sessionKeyFrom } from '../../utils/sessionKeys'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { ClosedSessionCtx, LinkUnfurlCtx, type SessionActions, type SidebarFolderActions } from './contexts'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /**
  * Where a rendered link or chip points: an in-app artifact route, whether an
@@ -209,6 +210,7 @@ export function resetClosedSessionProbes(): void {
   closedAnswers.clear()
   closedListeners.clear()
 }
+registerModuleStateReset(resetClosedSessionProbes)
 
 /**
  * Set on a closed-session target whose check failed (the background probe, or

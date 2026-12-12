@@ -261,9 +261,7 @@ def test_child_process_reads_of_every_kind_are_not_counted():
     assert read_budget.snapshot()["over_budget"] == 0
 
 
-# --------------------------------------------------------------------------- #
 # Ratchet: callers of the whole-unit read primitives. The count may only go down.
-# --------------------------------------------------------------------------- #
 
 #: Today's callers, per file. Lower a number when a caller moves to a bounded read;
 #: never raise one or add a file.

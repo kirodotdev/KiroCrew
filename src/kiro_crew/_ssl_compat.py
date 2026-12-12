@@ -12,9 +12,13 @@ from __future__ import annotations
 
 import logging
 import os
-import ssl
 import sys
 from pathlib import Path
+
+try:
+    import ssl
+except ImportError:  # a server started without OpenSSL (kiro_crew.mcp_no_openssl)
+    ssl = None  # type: ignore[assignment]
 
 try:  # macOS-only dependency (setup.cfg marker); absent on other platforms.
     import truststore
@@ -276,7 +280,13 @@ def _ensure_ssl_certs() -> None:
     file-based discovery still runs to export ``SSL_CERT_FILE`` /
     ``REQUESTS_CA_BUNDLE`` for child processes (kiro-cli, Node MCP servers)
     that inherit this environment and cannot inherit a monkey-patch.
+
+    A process without OpenSSL (``kiro_crew.mcp_no_openssl``) makes no TLS
+    connection and changes nothing: its children keep the bundle its parent
+    exported.
     """
+    if ssl is None:
+        return
     inherited: dict[str, tuple[str, str]] = {}
     if sys.platform != "win32":
         for name in _CA_BUNDLE_ENV:

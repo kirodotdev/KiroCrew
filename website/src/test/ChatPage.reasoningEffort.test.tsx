@@ -171,6 +171,10 @@ describe('ChatInput reasoning effort on the model chip', () => {
     expect(modelSupportsEffort('glm-5')).toBe(false)
   })
 
+  it('modelSupportsEffort offers Ergo, which no registry row lists', () => {
+    expect(modelSupportsEffort('amazon-ergo')).toBe(true)
+  })
+
   it('modelSupportsEffort offers Haiku 5.5 and later, never older Haiku (#26173)', () => {
     // kiro-cli accepts /effort on claude-haiku-5.5 and refuses it on 4.5.
     expect(modelSupportsEffort('claude-haiku-5.5')).toBe(true)

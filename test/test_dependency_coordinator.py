@@ -137,7 +137,7 @@ class TestOneSchedulePerScope:
         assert store.state_of("t0") == model.RETRY_WAIT
         assert all(store.state_of(f"t{i}") == model.WAITING_DEPENDENCY for i in range(1, 5))
         sched = coord.schedule(GH)
-        assert sched is not None and sched.phase == PHASE_PROBE and sched.in_flight == {"t0"}
+        assert sched is not None and sched.phase == PHASE_PROBE and sched.in_flight == {"t0": 1}
 
     def test_probe_failing_costs_the_scope_one_attempt_not_five(
         self, store: TaskStore, clock: Clock
@@ -291,7 +291,7 @@ class TestOneSchedulePerScope:
         assert coord.tick() == ["t1", "t2", "t3"]
         sched = coord.schedule(GH)
         assert sched is not None
-        assert sched.phase == PHASE_RAMP and sched.in_flight == {"t0", "t1", "t2", "t3"}
+        assert sched.phase == PHASE_RAMP and sched.in_flight == {"t0": 1, "t1": 1, "t2": 1, "t3": 1}
 
         reset_at = clock.t + 500.0
         v_server = coord.report("t1", _signal(retry_at=reset_at), generation=_rewoken(store, "t1"))
@@ -1187,7 +1187,7 @@ async def test_a_report_driven_give_up_releases_a_parked_run_on_the_loop(
     """A give-up reached through ``report`` hands its hooks to the LOOP.
 
     ``report`` runs on the store's writer thread (``store.run``), and after
-    ``_fail_scope`` clears the schedule the give-up hooks are the ONLY releaser
+    ``_take_scope_failure`` clears the schedule the give-up hooks are the ONLY releaser
     left for the scope's other waiters: they set loop-affine ``asyncio.Event``s (a
     sub-agent's ``_resume_event``, the runner admission's ``_wakes`` entry). Set
     from the writer thread, the loop is not woken to see it and the parked run

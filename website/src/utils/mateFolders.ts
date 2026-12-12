@@ -53,6 +53,19 @@ export function foldersForSessionList(
   return dropped.size ? folders.filter(f => !dropped.has(f.id)) : folders
 }
 
+/** The folders *listedSlots* sit in, as one stable string. It changes only when
+ *  a folder gains or loses its last listed session, so a memo keyed on it skips
+ *  the row writes that give the list a new identity and move no session. */
+export function listedFoldersKey(listedSlots: readonly { folder_id?: string | null }[]): string {
+  return [...new Set(listedSlots.map(s => s.folder_id || ''))].sort().join('\u0000')
+}
+
+/** `foldersForSessionList` read from a `listedFoldersKey`, the only field of a
+ *  listed slot it reads. */
+export function foldersForListedKey(folders: ChatFolder[], key: string): ChatFolder[] {
+  return foldersForSessionList(folders, key.split('\u0000').map(folder_id => ({ folder_id })))
+}
+
 /** Whether the person may delete *folder*: a folder INSIDE a Bot's home (never
  *  the home) that holds no session (*holdsSession*), no archived session
  *  (`history_count`) and no child folder. Its menu then offers Delete folder

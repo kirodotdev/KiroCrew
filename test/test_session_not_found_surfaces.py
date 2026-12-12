@@ -32,6 +32,7 @@ from kiro_crew.llm_helpers import (
     SESSION_NOT_FOUND_RETRY_NOTICE,
 )
 from kiro_crew.providers.base import EVENT_TOOL_CALL, LLMEvent
+from kiro_crew.slack import gateway as gw_mod
 from kiro_crew.testing.wait import async_wait_until
 
 
@@ -430,12 +431,44 @@ def test_cron_sequence_step_second_loss_raises_clear_error(gw_and_cb):  # noqa: 
     assert calls == 2
 
 
-def test_cron_sequence_step_defers_reset_when_subagents_pending(gw_and_cb):  # noqa: F811
-    """A lost step whose sibling completion is still injecting must not reset the
-    session out from under it, nor re-run the step; it defers the reset to
-    ``_subagent_done`` and ends on the give-up error."""
+def _process_exited(words: str = "ACP process exited (code=1)") -> AcpError:
+    """The transport's exit error, with a stderr tail only when *words* carries one.
+
+    The default words have none, as a run outside persistent memory sees it.
+    """
+    return AcpError(words)
+
+
+# What asks for a sequence step's re-run on a fresh runtime. A step whose re-run cannot
+# start says so ahead of that error, which may quote a lost session for a process death.
+_RE_RUN_CAUSES = pytest.mark.parametrize(
+    "cause",
+    [
+        _lost,
+        _process_exited,
+        lambda: _process_exited("ACP process exited (code=1) \u2014 Error: Session not found: s-1"),
+    ],
+    ids=["a lost session", "a process death", "a process death whose stderr names a lost session"],
+)
+
+
+def _assert_given_up_on(gw: Any, caught: pytest.ExceptionInfo[AcpError], cause: AcpError) -> None:
+    """The step's error and its alert both name *cause*, behind the one in-use sentence."""
+    error = f"{gw_mod._CRON_STEP_SESSION_IN_USE_TEXT} {cause}"
+    assert str(caught.value) == error
+    alerts = [c.args[2] for c in gw.dashboard_state.notify.call_args_list if c.args[0] == "cron"]
+    assert alerts == [f"Error: Job failed:\nAcpError: {error}"]
+
+
+@_RE_RUN_CAUSES
+def test_cron_sequence_step_defers_reset_when_subagents_pending(gw_and_cb, cause):  # noqa: F811
+    """A step that needs a re-run while a sibling completion is still injecting must
+    not reset the session out from under it, nor re-run the step; it defers the
+    reset to ``_subagent_done`` and says so ahead of the error that asked for the
+    re-run."""
     gw, get_cb, capture_cron = gw_and_cb
     gw.cron_svc = None
+    gw.dashboard_state = MagicMock()
     # A sibling step's subagent completion is mid-injection into this key.
     gw._cron_injecting = {"cron:seqdef:a": 1}
     calls = 0
@@ -443,12 +476,13 @@ def test_cron_sequence_step_defers_reset_when_subagents_pending(gw_and_cb):  # n
     async def resume(_c, _m, **_k):
         nonlocal calls
         calls += 1
-        raise _lost()
+        raise cause()
 
-    with pytest.raises(AcpError, match=SESSION_NOT_FOUND_GIVE_UP_TEXT):
+    with pytest.raises(AcpError) as caught:
         _run_cron(
             gw, get_cb, capture_cron, _job(agent_sequence=["a", "b"], id="seqdef"), resume=resume
         )
+    _assert_given_up_on(gw, caught, cause())
     # One attempt only: the step is not re-run while a completion is injecting.
     assert calls == 1
     # The retry path's unconditional reset was skipped; _subagent_done owns it.
@@ -456,13 +490,17 @@ def test_cron_sequence_step_defers_reset_when_subagents_pending(gw_and_cb):  # n
     assert reset_keys.count("cron:seqdef:a") == 0
 
 
-def test_cron_sequence_step_loss_does_not_reset_a_key_another_turn_holds(gw_and_cb):  # noqa: F811
-    """A lost step whose key another turn took after the release (the job's
-    dashboard tab shares it) leaves that turn running: neither reset tears
-    it down, and the step is given up rather than re-run on the stale
-    binding."""
+@_RE_RUN_CAUSES
+def test_cron_sequence_step_loss_does_not_reset_a_key_another_turn_holds(
+    gw_and_cb, cause  # noqa: F811
+):
+    """A step that needs a re-run while another turn holds its key (it took the key
+    after the release; the job's dashboard tab shares it) leaves that turn running:
+    neither reset tears it down, and the step is given up, saying so ahead of the
+    error that asked for the re-run, rather than re-run on the stale binding."""
     gw, get_cb, capture_cron = gw_and_cb
     gw.cron_svc = None
+    gw.dashboard_state = MagicMock()
     held = {"cron:seqbusy:a"}
 
     async def reset(key, *, skip_if_busy=False, skip_if_injecting=False):
@@ -475,20 +513,157 @@ def test_cron_sequence_step_loss_does_not_reset_a_key_another_turn_holds(gw_and_
     async def resume(_c, _m, **_k):
         nonlocal calls
         calls += 1
-        raise _lost()
+        raise cause()
 
-    with pytest.raises(AcpError, match=SESSION_NOT_FOUND_GIVE_UP_TEXT):
+    with pytest.raises(AcpError) as caught:
         _run_cron(
             gw, get_cb, capture_cron, _job(agent_sequence=["a", "b"], id="seqbusy"), resume=resume
         )
+    _assert_given_up_on(gw, caught, cause())
     assert calls == 1
     resets = gw.sessions.reset.await_args_list
     assert [c.args[0] for c in resets] == ["cron:seqbusy:a", "cron:seqbusy:a"]
-    # The step's end-of-run reset, then the lost-session retry's own.
+    # The step's end-of-run reset, then the re-run's own.
     assert [c.kwargs for c in resets] == [
         {"skip_if_busy": True, "skip_if_injecting": True},
         {"skip_if_busy": True},
     ]
+
+
+def _expired_credentials() -> AcpError:
+    """A stale-credential answer whose token expired, raised through the real path.
+
+    Like ``_credential_dead`` it asks for a fresh runtime, and its AWS code says only a
+    new sign-in clears it (``acp_error_needs_sign_in``).
+    """
+    from kiro_crew.acp.transport_errors import _raise_acp_error
+
+    try:
+        _raise_acp_error(
+            {
+                "code": -32603,
+                "message": (
+                    "Internal error: API Error: ExpiredTokenException: "
+                    "The security token included in the request is expired"
+                ),
+                "data": {"errorKind": "cloud_credential_error"},
+            }
+        )
+    except AcpError as exc:
+        return exc
+    raise AssertionError("_raise_acp_error did not raise")
+
+
+def _a_sub_agent_result_is_being_delivered_to(gw: Any, key: str) -> None:
+    gw._cron_injecting = {key: 1}
+
+
+def _another_turn_holds(gw: Any, key: str) -> None:
+    async def reset(reset_key, *, skip_if_busy=False, skip_if_injecting=False):
+        return not (skip_if_busy and reset_key == key)
+
+    gw.sessions.reset = AsyncMock(side_effect=reset)
+    gw.sessions.is_busy = MagicMock(side_effect=lambda busy_key: busy_key == key)
+
+
+@pytest.mark.parametrize(
+    "session_in_use",
+    [_a_sub_agent_result_is_being_delivered_to, _another_turn_holds],
+    ids=["a sub-agent result is being delivered to its key", "another turn holds its key"],
+)
+def test_an_expired_sign_in_whose_re_run_cannot_start_never_pauses_the_job(
+    gw_and_cb, session_in_use  # noqa: F811
+):
+    """Expired credentials ask for a re-run on a fresh runtime, which cannot start while
+    the step's session is in use. The failure is still read as a sign-in expiry, from the
+    error that asked for the re-run rather than the in-use error the step raises, so it
+    counts but never pauses the job."""
+    gw, get_cb, capture_cron = gw_and_cb
+    gw.cron_svc = None
+    gw.dashboard_state = MagicMock()
+    session_in_use(gw, "cron:seqexpired:a")
+
+    async def resume(_c, _m, **_k):
+        raise _expired_credentials()
+
+    # At a limit of one, a failure that counts toward the pause pauses the job at once.
+    job = _job(agent_sequence=["a", "b"], id="seqexpired", auto_pause_after_failures=1)
+    with pytest.raises(AcpError) as caught:
+        _run_cron(gw, get_cb, capture_cron, job, resume=resume)
+    _assert_given_up_on(gw, caught, _expired_credentials())
+    assert job.consecutive_failures == 1
+    assert job.failure_auth_expiry is True
+    assert job.auto_paused is False
+
+
+def test_an_expired_sign_in_whose_reset_for_its_re_run_fails_never_pauses_the_job(
+    gw_and_cb,  # noqa: F811
+):
+    """Expired credentials ask for a re-run on a fresh runtime, and the reset that
+    prepares it fails, so the step is not re-run. The failure is still read as a
+    sign-in expiry, from the error that asked for the re-run rather than the reconnect
+    error the step raises, so it counts but never pauses the job."""
+    gw, get_cb, capture_cron = gw_and_cb
+    gw.cron_svc = None
+    gw.dashboard_state = MagicMock()
+    gw.sessions.reset = AsyncMock(side_effect=RuntimeError("provider shutdown failed"))
+    calls = 0
+
+    async def resume(_c, _m, **_k):
+        nonlocal calls
+        calls += 1
+        raise _expired_credentials()
+
+    # At a limit of one, a failure that counts toward the pause pauses the job at once.
+    job = _job(agent_sequence=["a", "b"], id="seqexpiredreset", auto_pause_after_failures=1)
+    with pytest.raises(AcpError) as caught:
+        _run_cron(gw, get_cb, capture_cron, job, resume=resume)
+    assert str(caught.value) == f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} {_expired_credentials()}"
+    assert calls == 1
+    assert gw.sessions.reset.await_count == 1
+    assert job.consecutive_failures == 1
+    assert job.failure_auth_expiry is True
+    assert job.auto_paused is False
+
+
+@pytest.mark.parametrize(
+    ("cause", "error", "alert"),
+    [
+        (
+            _lost,
+            f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} Session not found: 3f2a-backend-sid",
+            f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} AcpError: Session not found: 3f2a-backend-sid",
+        ),
+        (_process_exited, "ACP process exited (code=1)", "AcpError: ACP process exited (code=1)"),
+    ],
+    ids=["a lost session", "a process death"],
+)
+def test_cron_sequence_step_whose_reset_fails_is_not_re_run(
+    gw_and_cb, cause, error, alert  # noqa: F811
+):
+    """A reset that fails while the step's session ends for its re-run cancels the
+    re-run, as on the single-agent site: the step ends on the error that asked for
+    it, and a lost session's says the reconnect did not happen."""
+    gw, get_cb, capture_cron = gw_and_cb
+    gw.cron_svc = None
+    gw.dashboard_state = MagicMock()
+    gw.sessions.reset = AsyncMock(side_effect=RuntimeError("provider shutdown failed"))
+    calls = 0
+
+    async def resume(_c, _m, **_k):
+        nonlocal calls
+        calls += 1
+        raise cause()
+
+    with pytest.raises(AcpError) as caught:
+        _run_cron(
+            gw, get_cb, capture_cron, _job(agent_sequence=["a", "b"], id="seqreset"), resume=resume
+        )
+    assert str(caught.value) == error
+    assert calls == 1
+    assert gw.sessions.reset.await_count == 1
+    alerts = [c.args[2] for c in gw.dashboard_state.notify.call_args_list if c.args[0] == "cron"]
+    assert alerts == [f"Error: Job failed:\n{alert}"]
 
 
 # ── subagent run ────────────────────────────────────────────────────────────
@@ -773,11 +948,6 @@ def _process_exited_after_tool() -> AcpError:
     exc = AcpError("ACP process exited (code=1) \u2014 Error: Session not found: s-1")
     setattr(exc, TOOL_ACTIVITY_ATTR, True)
     return exc
-
-
-def _process_exited() -> AcpError:
-    """The transport's exit error with no stderr tail, as a run outside persistent memory sees it."""
-    return AcpError("ACP process exited (code=1)")
 
 
 def _pipe_broken() -> AcpError:

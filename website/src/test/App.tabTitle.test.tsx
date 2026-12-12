@@ -25,12 +25,19 @@ import { ThemeProvider } from '../hooks/useTheme'
 import { BrandingProvider } from '../hooks/useBranding'
 import type { ChatSlot } from '../types'
 import { namedCeiling } from './namedCeiling'
+import { i18next } from '../i18n/all'
+import { labelCurrentRouteEntry } from '../lib/routeHistoryLabels'
 
 // Counts shell renders: `useAppShell` runs once per render of the whole shell.
 const shellRenders = vi.hoisted(() => ({ count: 0 }))
 vi.mock('../shell/appShell', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../shell/appShell')>()
   return { ...actual, useAppShell: () => { shellRenders.count++; return actual.useAppShell() } }
+})
+// The real writer, watched: what the shell names the history entry on screen.
+vi.mock('../lib/routeHistoryLabels', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/routeHistoryLabels')>()
+  return { ...actual, labelCurrentRouteEntry: vi.fn(actual.labelCurrentRouteEntry) }
 })
 vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="chat-page">ChatPage</div> }))
 vi.mock('../pages/SchedulePage', () => ({ default: () => <div data-testid="schedule-page">SchedulePage</div> }))
@@ -186,6 +193,25 @@ describe('main window tab title', () => {
       store.dispatch(setActiveSlot('s1'))
     })
     await waitFor(() => expect(document.title).toBe('Chat — Kiro Crew'))
+  })
+
+  it('names the tab and the history entry in the new language on the switch itself, with no repaint from above', async () => {
+    // A store-driven re-render that lands between the switch and the
+    // provider's repaint bails out, keeping the new label but dropping the
+    // effects that hand it on; following the switch itself closes that.
+    renderAt('/chat')
+    await waitFor(() => expect(document.title).toBe('Chat — Kiro Crew'))
+    await shellSettled()
+    expect(labelCurrentRouteEntry).toHaveBeenLastCalledWith('Chat')
+    try {
+      await act(async () => { await i18next.changeLanguage('ja') })
+      const chat = i18next.t('app.tab_title_chat')
+      expect(chat).not.toBe('Chat')
+      expect(document.title).toBe(`${chat} — Kiro Crew`)
+      expect(labelCurrentRouteEntry).toHaveBeenLastCalledWith(chat)
+    } finally {
+      await act(async () => { await i18next.changeLanguage('en') })
+    }
   })
 
   it('names the panel on any other page', async () => {

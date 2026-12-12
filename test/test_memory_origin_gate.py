@@ -2,15 +2,15 @@
 
 ``kiro_crew.memory_origin_gate`` tells a person's turn from an agent's relay or an
 automatic turn using markers the gateway writes, and ``memory.lesson_origin_gate``
-decides what that changes: nothing under ``off``, only a bounded log under
-``shadow``, a demotion to ``on_topic`` under ``enforce``. The default store's
+decides what that changes: nothing under ``off``, a demotion to ``on_topic`` and
+a bounded counter log under ``enforce`` (the default). The default store's
 consolidation lessons also record which session wrote them.
 """
 
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -117,15 +117,35 @@ def test_the_triggering_turn_is_the_latest_input_row_fail_closed() -> None:
     assert mog.triggering_turn(None) is None
 
 
+def test_a_withdrawn_steer_is_not_a_message_from_the_person() -> None:
+    # The row keeps its place and the person's marker, with its text cleared.
+    withdrawn = {
+        "role": "user",
+        "content": "",
+        "meta": {"steer": True, "steerState": "retracted", "human": True},
+    }
+    assert mog.classify_turn(withdrawn) is None
+    assert mog.has_human_turn([NUDGE, ASSISTANT, withdrawn]) is False
+    assert mog.triggering_turn([NUDGE, ASSISTANT, withdrawn]) == "automatic"
+    assert mog.triggering_turn([PERSON, ASSISTANT, withdrawn]) == "human"
+
+
 # the setting
 
 
 @pytest.mark.parametrize(
     "raw, mode",
-    [("off", "off"), ("shadow", "shadow"), ("enforce", "enforce"), ("ENFORCE", "off"), (1, "off")],
+    [
+        ("off", "off"),
+        ("enforce", "enforce"),
+        # ``shadow`` is a removed mode: a stored one reads as the default.
+        ("shadow", "enforce"),
+        ("ENFORCE", "enforce"),
+        (1, "enforce"),
+    ],
 )
-def test_the_setting_defaults_to_off(raw, mode) -> None:
-    assert _build_memory_config({}).lesson_origin_gate == "off"
+def test_the_setting_defaults_to_enforce(raw, mode) -> None:
+    assert _build_memory_config({}).lesson_origin_gate == "enforce"
     assert _build_memory_config({"lesson_origin_gate": raw}).lesson_origin_gate == mode
     assert mog.gate_consolidation_lessons(_answer(), [RELAY], raw).mode == mode
 
@@ -141,13 +161,16 @@ def test_off_hands_back_the_answer_itself_and_reads_nothing() -> None:
     assert not gate.loggable
 
 
-def test_shadow_writes_the_answer_unchanged_and_counts_the_demotions() -> None:
+def test_enforce_demotes_exactly_the_standing_lessons_it_counts() -> None:
     answer = _answer()
-    gate = mog.gate_consolidation_lessons(answer, [RELAY, ASSISTANT, NUDGE], "shadow")
-    assert gate.result is answer
-    assert answer == _answer()
+    gate = mog.gate_consolidation_lessons(answer, [RELAY, ASSISTANT, NUDGE], "enforce")
     assert (gate.lessons, gate.standing, gate.demoted, gate.no_human) == (3, 2, 2, True)
-    assert gate.demoted_keys == (_lesson_key(ALWAYS["rule"]), _lesson_key(UNTAGGED["rule"]))
+    moved = [
+        before["rule"]
+        for before, after in zip(answer["lessons"], gate.result["lessons"])
+        if before.get("applies") != after.get("applies")
+    ]
+    assert moved == [ALWAYS["rule"], UNTAGGED["rule"]], "the counted lessons are the moved ones"
 
 
 def test_enforce_stores_an_agent_spans_standing_lessons_as_findings() -> None:
@@ -197,18 +220,15 @@ def test_a_channel_session_is_left_as_it_is() -> None:
 
 
 def test_learn_add_from_a_person_keeps_its_authority() -> None:
-    for mode in ("shadow", "enforce"):
-        gate = mog.gate_learn_add("always", [PERSON], mode, rule="r")
-        assert (gate.applies, gate.source, gate.gate.demoted) == ("always", "user_explicit", 0)
+    gate = mog.gate_learn_add("always", [PERSON], "enforce", rule="r")
+    assert (gate.applies, gate.source, gate.gate.demoted) == ("always", "user_explicit", 0)
 
 
 def test_learn_add_after_a_relay_is_a_finding_with_its_own_source_under_enforce() -> None:
     gate = mog.gate_learn_add(None, [PERSON, RELAY], "enforce", rule="Use uv")
     assert (gate.applies, gate.source) == ("on_topic", mog.LESSON_SOURCE_AGENT_LEARN_ADD)
     assert gate.drop_negative
-    assert gate.gate.demoted_keys == (_lesson_key("Use uv"),)
-    shadow = mog.gate_learn_add(None, [PERSON, RELAY], "shadow", rule="Use uv")
-    assert (shadow.applies, shadow.source, shadow.gate.demoted) == (None, "user_explicit", 1)
+    assert gate.gate.demoted == 1
     # Already a finding: the source still says an agent turn asked for it.
     finding = mog.gate_learn_add("on_topic", [NUDGE], "enforce", rule="Use uv")
     assert (finding.applies, finding.source, finding.gate.demoted) == (
@@ -227,84 +247,69 @@ def test_learn_add_with_no_chat_to_read_is_left_as_submitted() -> None:
 # the bounded log
 
 
-def test_the_log_counts_by_mode_and_path_and_keeps_ids_only_in_shadow(tmp_path) -> None:
+def test_the_log_counts_by_mode_and_path_and_writes_no_ids(tmp_path) -> None:
     store = _v1(tmp_path)
     try:
-        shadow = mog.gate_consolidation_lessons(_answer(), [RELAY], "shadow")
-        assert mog.record_origin_gate(store, shadow, now=_T0)
         enforce = mog.gate_consolidation_lessons(_answer(), [RELAY], "enforce")
         assert mog.record_origin_gate(store, enforce, now=_T0)
+        learn = mog.gate_learn_add(None, [RELAY], "enforce", rule="Use uv").gate
+        assert mog.record_origin_gate(store, learn, now=_T0)
         assert not mog.record_origin_gate(
             store, mog.gate_consolidation_lessons(_answer(), [RELAY], "off"), now=_T0
         )
         log = _log(store)
     finally:
         store.close()
-    row = {"passes": 1, "no_human": 1, "lessons": 3, "standing": 2, "demoted": 2}
-    assert log[mog.COUNTS_PREFIX + "2026-10-01"] == {
-        "shadow": {"consolidation": row},
-        "enforce": {"consolidation": row},
+    assert log == {
+        mog.COUNTS_PREFIX
+        + "2026-10-01": {
+            "enforce": {
+                "consolidation": {
+                    "passes": 1,
+                    "no_human": 1,
+                    "lessons": 3,
+                    "standing": 2,
+                    "demoted": 2,
+                },
+                "learn_add": {
+                    "passes": 1,
+                    "no_human": 1,
+                    "lessons": 1,
+                    "standing": 1,
+                    "demoted": 1,
+                },
+            }
+        }
+    }, "counts only: no id, control or window row, no text"
+
+
+def test_rows_the_removed_shadow_wrote_stay_as_they_are(tmp_path) -> None:
+    old = {
+        "memory_origin_log:ids:2026-09-30": json.dumps([{"key": "lesson.a", "rules": 1}]),
+        "memory_origin_log:control:2026-09-30": json.dumps([{"key": "lesson.b", "rules": 1}]),
+        "memory_origin_log:shadow_started_at": "2026-09-30T00:00:00+00:00",
+        "memory_origin_log:rules_version": "1",
     }
-    ids = log[mog.IDS_PREFIX + "2026-10-01"]
-    assert [i["key"] for i in ids] == list(shadow.demoted_keys), "enforce adds no ids"
-    assert all(
-        set(i) == {"key", "path", "rules", "at"} for i in ids
-    ), "ids and counts only, no text"
-    assert all(i["at"] == _T0.isoformat() for i in ids)
-    assert ALWAYS["rule"] not in json.dumps(log)
-
-
-def _many(n: int) -> mog.OriginGate:
-    return mog.OriginGate(
-        {}, "shadow", "consolidation", n, n, True, n, tuple(f"lesson.k{i}" for i in range(n))
-    )
-
-
-def test_ids_stop_at_the_daily_cap_and_after_the_window(tmp_path) -> None:
     store = _v1(tmp_path)
     try:
-        mog.record_origin_gate(store, _many(100), now=_T0)
-        mog.record_origin_gate(store, _many(100), now=_T0 + timedelta(hours=1))
-        assert len(_log(store)[mog.IDS_PREFIX + "2026-10-01"]) == mog.IDS_PER_DAY
-        late = _T0 + timedelta(days=15)
-        mog.record_origin_gate(store, _many(5), now=late)
-        log = _log(store)
-        assert mog.IDS_PREFIX + late.date().isoformat() not in log, "the window has closed"
-        assert (
-            log[mog.COUNTS_PREFIX + late.date().isoformat()]["shadow"]["consolidation"]["demoted"]
-            == 5
-        ), "counters keep going"
+        with store._db_lock:
+            store.db.executemany(
+                "INSERT INTO memory_meta (key, value, updated_at) VALUES (?, ?, ?)",
+                [(k, v, "2026-09-30T00:00:00+00:00") for k, v in old.items()],
+            )
+            store.db.commit()
+        gate = mog.gate_consolidation_lessons(_answer(), [RELAY], "enforce")
+        assert mog.record_origin_gate(store, gate, now=_T0)
+        with store._db_lock:
+            kept = dict(
+                store.db.execute(
+                    "SELECT key, value FROM memory_meta WHERE key GLOB 'memory_origin_log:*'"
+                    " AND key NOT GLOB 'memory_origin_log:counts:*'"
+                ).fetchall()
+            )
     finally:
         store.close()
-
-
-def test_a_rules_version_change_restarts_the_window(tmp_path, monkeypatch) -> None:
-    store = _v1(tmp_path)
-    try:
-        mog.record_origin_gate(store, _many(1), now=_T0)
-        late = _T0 + timedelta(days=20)
-        monkeypatch.setattr(mog, "RULES_VERSION", mog.RULES_VERSION + 1)
-        mog.record_origin_gate(store, _many(1), now=late)
-        assert _log(store)[mog.IDS_PREFIX + late.date().isoformat()][0]["rules"] == (
-            mog.RULES_VERSION
-        )
-    finally:
-        store.close()
-
-
-def test_the_total_id_cap_holds(tmp_path, monkeypatch) -> None:
-    from kiro_crew import memory_kind_routing as mkr
-
-    # Five days sit inside the 14-day window, so the total cap is what binds.
-    monkeypatch.setattr(mkr, "SAMPLES_TOTAL", 400)
-    store = _v1(tmp_path)
-    try:
-        for day in range(5):
-            mog.record_origin_gate(store, _many(150), now=_T0 + timedelta(days=day))
-        ids = [v for k, v in _log(store).items() if k.startswith(mog.IDS_PREFIX)]
-        assert sum(len(v) for v in ids) == 400
-    finally:
-        store.close()
+    assert kept == old
 
 
 # the write paths
@@ -328,7 +333,7 @@ def _stored(store: VectorMemoryStore) -> dict[str, tuple[str | None, str]]:
 
 def test_v1_enforce_writes_the_demoted_tier_and_off_writes_todays(tmp_path) -> None:
     written = {}
-    for mode in ("off", "shadow", "enforce"):
+    for mode in ("off", "enforce"):
         store = _v1(tmp_path, mode)
         try:
             gate = mog.gate_consolidation_lessons(_answer(), [RELAY], mode)
@@ -341,7 +346,6 @@ def test_v1_enforce_writes_the_demoted_tier_and_off_writes_todays(tmp_path) -> N
         UNTAGGED["rule"]: (None, "consolidation"),
         FINDING["rule"]: ("on_topic", "consolidation"),
     }
-    assert written["shadow"] == written["off"]
     assert {applies for applies, _ in written["enforce"].values()} == {"on_topic"}
 
 
@@ -457,14 +461,10 @@ async def test_the_pass_gates_on_the_rows_the_model_read(monkeypatch) -> None:
     off_prompt, off_lessons, off_log = await _run_pass(monkeypatch, "off")
     assert off_lessons == _answer()["lessons"]
     assert off_log == []
-    for mode in ("shadow", "enforce"):
-        prompt, lessons, recorded = await _run_pass(monkeypatch, mode)
-        assert prompt == off_prompt, "no mode changes the prompt"
-        assert [g.demoted for g in recorded] == [2]
-        if mode == "shadow":
-            assert lessons == off_lessons
-        else:
-            assert {item.get("applies") for item in lessons} == {"on_topic"}
+    prompt, lessons, recorded = await _run_pass(monkeypatch, "enforce")
+    assert prompt == off_prompt, "the gate does not change the prompt"
+    assert [g.demoted for g in recorded] == [2]
+    assert {item.get("applies") for item in lessons} == {"on_topic"}
 
 
 SESSION = "dashboard:chat-1"
@@ -556,7 +556,6 @@ async def test_the_route_demotes_an_agent_triggered_learn_add_under_enforce(
     "mode, messages, internal",
     [
         ("off", [RELAY], True),
-        ("shadow", [RELAY], True),
         ("enforce", [RELAY, PERSON], True),
         # A person's own dashboard Add is the person, whatever the chat holds.
         ("enforce", [RELAY], False),
@@ -572,15 +571,18 @@ async def test_the_route_keeps_user_explicit_otherwise(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["shadow", "enforce"])
 async def test_the_route_leaves_a_channel_sessions_learn_add_as_it_is(
-    tmp_path, monkeypatch, mode
+    tmp_path, monkeypatch
 ) -> None:
     # A channel transport adds the person's row only after the reply, so the
     # latest row here is an unmarked one; reading it would demote the person.
     unmarked = {"role": "user", "content": "remember: use uv"}
     stored, log, _ = await _learn_add(
-        tmp_path, monkeypatch, mode, [PERSON, ASSISTANT, unmarked], session="slack:1700000000.1"
+        tmp_path,
+        monkeypatch,
+        "enforce",
+        [PERSON, ASSISTANT, unmarked],
+        session="slack:1700000000.1",
     )
     assert stored == ("always", "user_explicit")
     assert log == {}
@@ -651,7 +653,7 @@ async def test_enforce_refuses_an_agent_retier_into_the_standing_tier(
     "mode, messages, session",
     [
         ("enforce", [RELAY, PERSON], SESSION),
-        ("shadow", [RELAY], SESSION),
+        ("off", [RELAY], SESSION),
         ("enforce", [PERSON, ASSISTANT, {"role": "user", "content": "x"}], "slack:1700000000.1"),
     ],
 )
@@ -716,24 +718,11 @@ def test_cli_learn_add_from_an_agent_session_is_a_finding_under_enforce(
     assert "Stored as an on_topic finding" in capsys.readouterr().out
 
 
-def test_cli_learn_add_from_an_agent_session_is_counted_under_shadow(
-    tmp_path, monkeypatch, capsys
-) -> None:
-    stored, row, log, _ = _cli_learn_add(tmp_path, monkeypatch, "shadow", in_agent=True, name="s")
-    assert stored == (None, "user_explicit")
-    assert row.get("negative") == "pip"
-    day = _T0.date().isoformat()
-    assert log[mog.COUNTS_PREFIX + day]["shadow"][mog.PATH_CLI_LEARN_ADD]["demoted"] == 1
-    assert [i["path"] for i in log[mog.IDS_PREFIX + day]] == [mog.PATH_CLI_LEARN_ADD]
-    assert "on_topic finding" not in capsys.readouterr().out
-
-
 @pytest.mark.parametrize(
     "mode, in_agent",
     [
         ("off", True),
         # A person's own terminal carries no agent marker: never gated, never logged.
-        ("shadow", False),
         ("enforce", False),
     ],
 )

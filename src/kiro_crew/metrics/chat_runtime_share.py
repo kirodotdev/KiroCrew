@@ -11,7 +11,7 @@ name                                               kind     attributes
 =================================================  =======  ======================================
 ``kirocrew.chat_runtime_share.toggled``            counter  ``state`` (on / off)
 ``kirocrew.chat_runtime_share.placed``             counter  ``outcome``, ``reason``, ``tenants``,
-                                                            ``tree``
+                                                            ``tree``, ``harness``
 ``kirocrew.chat_runtime_share.processes``          gauge    none: live processes placed by sharing
 ``kirocrew.chat_runtime_share.tenants``            gauge    none: chat leases on those processes
 ``kirocrew.chat_runtime_share.rss_sampled``        counter  ``tenants``, ``rss``

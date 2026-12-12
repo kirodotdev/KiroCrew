@@ -754,7 +754,7 @@ export interface ChatState {
   /** Pending ask_question cards keyed by slot. Keyed (rather than a single
    *  card) so concurrent ask_question calls from two slots cannot evict each
    *  other — the losing agent would block until its timeout. */
-  pendingQuestions: Record<string, { slot: string; ask_id?: string; questions: Array<{ question: string; header?: string; options: Array<{ label: string; description?: string }>; multiSelect?: boolean }>; serverCardId?: string; native?: boolean; draftActive?: boolean; draftAnswers?: Record<string, string> }>
+  pendingQuestions: Record<string, { slot: string; ask_id?: string; questions: Array<{ question: string; header?: string; options: Array<{ label: string; description?: string }>; multiSelect?: boolean; choicesOnly?: boolean }>; serverCardId?: string; native?: boolean; draftActive?: boolean; draftAnswers?: Record<string, string> }>
   questionRequestsInFlight: Record<string, true | 'composer' | 'queued'>
   /** Ask ids whose successful settlement must suppress draft recovery on every surface. */
   questionsSettled: Record<string, true>

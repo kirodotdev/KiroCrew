@@ -73,9 +73,9 @@ AGENT_CAPTURE = (
 )
 
 READ_CALL = "toolu_read_image_1"
-BASH_CALL = "toolu_bdrk_01Mw9MiRV5WXgq8QTBVVeos4"
-EDIT_CALL = "toolu_bdrk_01HWYpmjz4g6Ue1RzvLu75ux"
-FETCH_CALL = "toolu_bdrk_01FdGjtLYMJkBRQbNujG9vCv"
+BASH_CALL = "toolu_stub_002_0"
+EDIT_CALL = "toolu_stub_003_0"
+FETCH_CALL = "toolu_stub_005_0"
 AGENT_CALL = "toolu_0001"
 CHILD_CALL = "toolu_0002"
 
@@ -210,7 +210,7 @@ def test_only_a_member_says_it_refines_tool_titles(backend: str) -> None:
 async def test_an_auto_allowed_read_is_renamed_on_its_card_row() -> None:
     """The Read the adapter announces as "Read File" reads as the file it read."""
     info, fired = await _run(_frames(READ_FIXTURE, ACP_BACKEND_CLAUDE))
-    refined = "Read /work/website/public/icon-192.png"
+    refined = "Read website/public/icon-192.png"
     assert _card(fired) == [("Read File", READ_CALL, False), (refined, READ_CALL, True)]
     [call, refinement] = [extra for kind, extra in fired if kind == "subagent_tool"]
     # The refinement lists no new call: the count the call frame moved stays.

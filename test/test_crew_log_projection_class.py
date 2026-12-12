@@ -22,9 +22,7 @@ from crew_log_projection_helpers import (  # noqa: F401 -- fixtures are used by 
 from kiro_crew.crew_log import CrewLog, CrewLogError
 from kiro_crew.crew_log import projection as crew_log
 
-# --------------------------------------------------------------------------- #
 # class
-# --------------------------------------------------------------------------- #
 
 
 def _opened_with_class(handle: CrewLog, **members: Any) -> None:

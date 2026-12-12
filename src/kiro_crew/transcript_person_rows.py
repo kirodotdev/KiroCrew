@@ -25,13 +25,14 @@ from typing import Any
 
 from kiro_crew.crew_log.projection_workers import _RELAY_PREFIX
 from kiro_crew.history_files import ARCHIVE_DIR_NAME, archive_segment_stem
+from kiro_crew.history_schema import is_retracted_steer_row
 from kiro_crew.jsonl_util import UnreadableRecord, strict_records
 from kiro_crew.session_summary import is_injected_text
 
 
 def is_person_sent_row(row: object) -> bool:
-    """Whether one transcript row is a message the person sent."""
-    if not isinstance(row, dict) or row.get("role") != "user":
+    """Whether one transcript row is a message the person sent; a steer they took back is not."""
+    if not isinstance(row, dict) or row.get("role") != "user" or is_retracted_steer_row(row):
         return False
     content = row.get("content")
     if not isinstance(content, str):

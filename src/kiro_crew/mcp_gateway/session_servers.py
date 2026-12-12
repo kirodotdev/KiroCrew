@@ -545,7 +545,7 @@ def _registry_ceiling_exemptions() -> frozenset[str] | None:
 
     Crew's own control plane is exempt on the same grounds it is exempt there: it
     is the host's own process, not a third-party server the catalog governs, and
-    ``agent._install_agent_spec`` stamps its managed entries ``"type":
+    ``agent._enforce_managed_mcp_ownership`` stamps its managed entries ``"type":
     "registry"`` precisely so the client keeps them. Withholding it would cost a
     governed install the tools it needs to report back at all. The name set is
     IMPORTED from :mod:`kiro_crew.mcp_cleanup` rather than retyped, because two

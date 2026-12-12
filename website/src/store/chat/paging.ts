@@ -4,6 +4,7 @@
  *  handle of the one older-history page in flight. */
 import type { ChatMessage } from '../../types'
 import { hasUnidentifiedDurableRow, isDurableRow, transcriptTsMs } from './transcript'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** Rows for the initial slot-open page and each older-history page. One size
  *  for both keeps the scrollback walk uniform: the first page a slot opens
@@ -218,6 +219,11 @@ export function slotCoverageShortfall(input: {
 // Aborts the in-flight older-history fetch, or null when none is running.
 // Module-level because switchSlot must reach a fetch it did not start.
 let activeOlderAbort: (() => void) | null = null
+/** Test seam: no older-history fetch in flight, as at load. */
+function __resetOlderFetchAbortForTests(): void {
+  activeOlderAbort = null
+}
+registerModuleStateReset(__resetOlderFetchAbortForTests)
 
 /** Record the abort handle of the older-history page now in flight. */
 export function claimOlderFetchAbort(abort: () => void): void {

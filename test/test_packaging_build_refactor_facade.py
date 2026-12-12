@@ -1,6 +1,6 @@
 """Importing the crew bundle builder imports every ``pipeline`` owner, before a test can patch.
 
-``packaging/build.py`` is a facade: every name it serves is read from the ``pipeline`` owner
+``crew_packaging/build.py`` is a facade: every name it serves is read from the ``pipeline`` owner
 that defines it. An owner binds what it imports by name when it first runs --
 ``pipeline/scan.py`` takes ``redact_credentials`` from ``kiro_crew.security`` -- so an owner
 loaded on the facade's first read, inside a test's patch of that source, would keep the
@@ -21,15 +21,13 @@ from pathlib import Path
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 _SRC = Path(__file__).resolve().parents[1] / "src"
-_CREW_ROOT = _SRC / "kiro_crew" / "apps" / "builtins" / "aws_control" / "crew"
-_BUILD_PY = _CREW_ROOT / "packaging" / "build.py"
-_FACADE = "kiro_crew.apps.builtins.aws_control.crew.packaging.build"
+_PACKAGE_DIR = _SRC / "kiro_crew" / "crew_packaging"
+_BUILD_PY = _PACKAGE_DIR / "build.py"
+_FACADE = "kiro_crew.crew_packaging.build"
 
 #: The owners on disk, read without the facade, so an emptied export table cannot pass.
 _OWNERS = sorted(
-    path.stem
-    for path in (_CREW_ROOT / "packaging" / "pipeline").glob("*.py")
-    if path.stem != "__init__"
+    path.stem for path in (_PACKAGE_DIR / "pipeline").glob("*.py") if path.stem != "__init__"
 )
 
 
@@ -75,13 +73,14 @@ def test_importing_the_builder_binds_every_owner_before_a_test_can_patch(tmp_pat
 
 
 def test_the_documented_entries_still_hold_with_owners_imported_eagerly(tmp_path: Path) -> None:
-    """``python -m packaging.build`` resolves its owners against ``__package__``; run by file
-    path there is none, so the facade imports no owner and the main guard refuses."""
-    entry = _child(["-m", "packaging.build", "--help"], tmp_path, _CREW_ROOT, _SRC)
+    """``python -m kiro_crew.crew_packaging.build`` resolves its owners against
+    ``__package__``; run by file path there is none, so the facade imports no owner and the
+    main guard refuses."""
+    entry = _child(["-m", _FACADE, "--help"], tmp_path, _SRC)
     assert entry.returncode == 0, entry.stdout + entry.stderr
-    assert entry.stdout.startswith("usage: python -m packaging.build"), entry.stdout
+    assert entry.stdout.startswith(f"usage: python -m {_FACADE}"), entry.stdout
     by_path = _child([str(_BUILD_PY)], tmp_path)
     assert by_path.returncode == 2, by_path.stdout + by_path.stderr
     assert by_path.stderr.startswith(
-        "refused: run the crew bundle builder as `python -m packaging.build`"
+        "refused: run the crew bundle builder as `kirocrew crew-bundle`"
     ), by_path.stderr

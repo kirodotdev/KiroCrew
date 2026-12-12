@@ -134,7 +134,8 @@ class TelemetryConfig:
             "OTLP Endpoint above, not to these entries. temporality "
             "is '' (core default), 'cumulative' or 'delta'; allow is a list of "
             "metric names or the preset 'PRODUCT_METRICS', and without it the "
-            "collector gets every metric; point_attributes adds fixed labels "
+            "collector gets every metric except a held one (no destination gets "
+            "those); point_attributes adds fixed labels "
             "from a reviewed key set (ClientType); resource_allow keeps only the "
             "named resource keys. Set enabled to false to turn an entry off. "
             "Every entry obeys the 'enabled' switch above and the "
@@ -262,6 +263,17 @@ class TelemetryConfig:
             "them. Empty = no alerts. Values must be above 0 and at most 1000; "
             "others are ignored. Needs the dashboard open, since the reading is "
             "taken when the credit pill refreshes.",
+        ),
+    )
+    day_spike_factor: float = field(
+        default=0.0,
+        metadata=_meta(
+            "Daily Credit Spike Factor",
+            "Send one notification a day when the credits you have used today are at "
+            "least this many times your average over the recent days you used any "
+            "(for example 3). 0 = off. Needs three such days and at least 5 credits "
+            "today. Needs the dashboard open, since the check runs when the credit "
+            "pill refreshes, and a refresh whose reading is another sign-in's is skipped.",
         ),
     )
     beacon_endpoint: str = field(

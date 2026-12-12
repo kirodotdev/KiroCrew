@@ -54,8 +54,7 @@ from urllib.parse import unquote, unquote_plus
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE_RUN_RE
 from kiro_crew.mcp_gateway.tool_surface import admits_name
 from kiro_crew.platform.tool_paths import strip_server_qualifier
-from kiro_crew.security.exfil import _URL_SCAN_RE, scan_exfiltration_urls
-from kiro_crew.security.exfil_url_rules import _MAX_URL_DECODE_PASSES
+from kiro_crew.security.exfil import _MAX_URL_DECODE_PASSES, _URL_SCAN_RE, scan_exfiltration_urls
 from kiro_crew.security.redaction import (
     redact_credentials,
     redact_credentials_with_records,

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -27,9 +28,7 @@ from kiro_crew.knowledge import llm_pool
 from kiro_crew.knowledge.llm_pool import CCWorker
 from kiro_crew.testing.wait import await_until
 
-# ---------------------------------------------------------------------------
 # Tests: CCWorker (mocked subprocess)
-# ---------------------------------------------------------------------------
 
 
 class TestCCWorker:
@@ -42,6 +41,38 @@ class TestCCWorker:
     async def test_shutdown_no_proc(self):
         worker = CCWorker()
         await worker.shutdown()  # should not raise
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("reap", "outcome", "level"),
+        [
+            ("exits", "exited", logging.DEBUG),
+            ("survives", "still_running", logging.WARNING),
+            ("raises", "error:ProcessLookupError", logging.DEBUG),
+        ],
+    )
+    async def test_shutdown_records_the_pid_and_outcome(
+        self, monkeypatch, caplog, reap: str, outcome: str, level: int
+    ):
+        proc = SimpleNamespace(returncode=None, pid=_UNALLOCATABLE_PID)
+
+        async def _kill_and_reap(p):
+            if reap == "raises":
+                raise ProcessLookupError("gone")
+            if reap == "exits":
+                p.returncode = -9
+
+        monkeypatch.setattr(llm_pool.platform_compat, "kill_and_reap", _kill_and_reap)
+        worker = CCWorker()
+        worker._proc = cast(Any, proc)
+        with caplog.at_level(logging.DEBUG, logger=llm_pool.__name__):
+            await worker.shutdown()
+        stops = [r for r in caplog.records if r.getMessage().startswith("child stop:")]
+        assert len(stops) == 1 and stops[0].levelno == level
+        assert (
+            f"what=knowledge_worker pid={_UNALLOCATABLE_PID} outcome={outcome} waited="
+            in stops[0].getMessage()
+        )
 
     @pytest.mark.asyncio
     async def test_start_raises_without_claude(self):

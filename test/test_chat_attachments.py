@@ -225,6 +225,38 @@ def test_a_foreign_entry_rides_along_and_is_purged_after_the_transcript(sessions
     assert purge_staged_attachments(staged) is True
 
 
+def test_a_folder_held_for_a_moment_is_still_moved_aside(sessions, tmp_path, monkeypatch):
+    """Windows refuses to move a folder while a file in it is open elsewhere (a
+    scanner or indexer). A hold that lets go within the shared retry window must
+    not fail the delete: the move is refused once, then lands."""
+    from kiro_crew import atomic_write, platform_compat
+
+    source = _write_png(tmp_path / "scratch" / "shot.png")
+    persist_inline_images(f"![s]({md_image_dest(source)})", sessions_dir=sessions, stem=STEM)
+    before = _stored_files(sessions)
+    target = str(attachments_dir(sessions, STEM))
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+    real_rename = os.rename
+    refused: list[str] = []
+
+    def _held_once(src, dst):
+        if str(src) == target and not refused:
+            refused.append(str(src))
+            raise PermissionError(13, "Access is denied", str(src))
+        real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", _held_once)
+    try:
+        staged = stage_attachments_removal(sessions, STEM)
+    except PermissionError as exc:
+        pytest.fail(f"a hold shorter than the retry window failed the move: {exc}")
+
+    assert refused == [target]
+    assert staged is not None
+    assert sorted(f.name for f in staged.iterdir()) == before
+
+
 def test_a_planted_link_is_refused_before_anything_moves(sessions, tmp_path):
     """A link where the directory should be must not be renamed (which would
     rename the link, not what it points at) nor followed."""

@@ -236,10 +236,20 @@ def _spawning_agents(runs: Iterable[Any], parent_session_key: str) -> tuple[str,
     3. else ``""``: the surface profile alone, as that run's own tool gate
        reads it. A template the run only inherits adds no name.
 
+    A ``cron:`` key names a cron session, not a sub-agent run: while a scheduled
+    turn runs on it, its spawning agent is the one that turn's tool gate judges
+    it as (``cron_turn_agents``). So the turn's own task profile decides its
+    spawns, as it decides its other calls.
+
     A caller vets every name and refuses on the first refusal; ``""`` is vetted
     with no ``parent_agent``. Empty when the key names no sub-agent run this
-    manager holds.
+    manager holds and no running cron turn.
     """
+    if parent_session_key.startswith("cron:"):
+        from kiro_crew.cron_turn_agents import running_cron_agent
+
+        cron_agent = running_cron_agent(parent_session_key)
+        return (cron_agent,) if cron_agent else ()
     prefix = "subagent:"
     if not parent_session_key.startswith(prefix):
         return ()
@@ -267,11 +277,12 @@ def _vet_spawn_governance(
 ) -> str | None:
     """Return a denial reason if governance forbids spawning, else None.
 
-    ``parent_agent`` is the agent the SPAWNING sub-agent run was started as. A
-    profile bound to that name (``{"type": "task", "id": parent_agent}``) is the
-    one that run's tool calls are judged by, so it is the one judged here, ahead
-    of the parent's surface profile. Empty, or a name with no profile, leaves the
-    surface profile deciding.
+    ``parent_agent`` is the agent the SPAWNING run is judged as: the agent a
+    sub-agent run was started as, or the one a streaming cron turn's tool gate
+    judges it as (``_spawning_agents``). A profile bound to that name
+    (``{"type": "task", "id": parent_agent}``) is the one that run's tool calls
+    are judged by, so it is the one judged here, ahead of the parent's surface
+    profile. Empty, or a name with no profile, leaves the surface profile deciding.
 
     ``app`` binds the calling app's OWN profile (precedence #1 in
     ``resolve_active_scope``): an app spawning through the SpawnSDK must be

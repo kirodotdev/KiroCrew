@@ -71,9 +71,11 @@ this" contract failed at least once:
   scan are both pinned to inert stand-ins -- the roots to an empty directory,
   the scan to fail-closed -- so no test deletes real orphaned bind-mount
   sources from the developer's machine or depends on host process state.
-* **The repository checkout.** The run fails when it ends with residue anywhere in
-  the checkout, which is how a subprocess spawned without ``cwd=`` announces
-  itself.
+* **The repository checkout.** The run fails when it leaves a new entry at the root
+  or changes what ``git status`` says about the checkout: a tracked file modified or
+  deleted, or a new file in any folder, or moves its HEAD or branch, or writes its own
+  git config or hooks. That is how a subprocess spawned without ``cwd=``, or a path
+  joined onto an empty string, announces itself.
 
 One consequence of living at the rootdir: the module name ``conftest`` is now
 resolvable from the repository root as well as from ``test/``, and 11 test modules
@@ -425,6 +427,7 @@ from conftest_floor_seams import (  # noqa: E402,F401 -- bound for pytest and fo
     _no_default_builtin_skills_sync,
     _no_model_download,
     _pin_agent_state_sidecar,
+    _pin_host_verdicts_not_self,
     _pin_kill_and_reap_group_probe,
     _pin_own_host_names,
     _reset_member_eventlog_singleton,
@@ -455,11 +458,15 @@ from conftest_floor_tmp import (  # noqa: E402,F401 -- bound for pytest and for 
     _TMP_PER_TEST,
     _TMP_PER_TEST_ENV,
     _TMP_RESIDUE_STRICT_ENV,
+    _check_the_checkout,
+    _checkout_start,
+    _CheckoutStart,
     _create_tmp_root,
     _prefer_short_tmp_base,
     _redirect_tempfile_base,
     _remove_tree,
     _root_residue_leaves,
+    _runner_owned,
     _stop_git_discovery_above_the_temp_roots,
     _tmp_residue,
     _tmp_residue_report,
@@ -1698,28 +1705,12 @@ def _isolate_tempfile_base(tmp_path_factory):
 #: Repository root. This file lives at the rootdir, so its parent IS the root.
 _REPO_ROOT = pathlib.Path(__file__).resolve().parent
 
-#: Name prefixes the TEST RUNNER owns, exempt regardless of what git says.
-#:
-#: These are created by pytest and coverage, not by a test, so they are outside
-#: what this guard is looking for. They are also all declared in `.gitignore`
-#: (`/.pytest_cache`, `/.coverage`, `/.coverage.*`, `/.cache`), so on a host where
-#: `git check-ignore` classifies them this list changes nothing. It exists because
-#: that classification proved platform-dependent: MEASURED, the same
-#: `.pytest_cache` at the same commit reports ignored on Linux and NOT ignored on
-#: the Windows runner, which fired this guard on three shards where every test
-#: passed. Matched by prefix rather than exact name because coverage writes
-#: per-process files (`.coverage.<host>.<pid>.<rand>`).
-_ROOT_RESIDUE_ALLOWED_PREFIXES: tuple[str, ...] = (".pytest_cache", ".coverage", ".cache")
-
-
-def _runner_owned(name: str) -> bool:
-    """Whether *name* is test-runner scratch rather than something a test wrote."""
-    return name.startswith(_ROOT_RESIDUE_ALLOWED_PREFIXES)
-
-
 #: Root listing taken before collection, so only what the RUN adds is reported.
 #: A developer's own untracked scratch file must not fail their suite.
 _ROOT_BASELINE: set[str] | None = None
+
+#: What the checkout guard read when the controller's session started (``_checkout_start``).
+_CHECKOUT_START: _CheckoutStart | None = None
 
 
 def _root_entries() -> set[str] | None:
@@ -1753,13 +1744,18 @@ def _not_ignored(names: set[str]) -> list[str] | None:
     a path with a byte outside printable ASCII (``core.quotePath``), so an ignored
     ``測試.scratch`` never matched the name ``iterdir`` gave and was reported as
     residue. ``os.fsencode``/``os.fsdecode`` round-trip the name byte for byte.
+
+    Asked with the status snapshots' git and environment (``_CHECKOUT_START``), so both
+    checks judge "ignored" by one configuration, whatever a fixture changed meanwhile.
     """
     if not names:
         return []
+    program, env = _CHECKOUT_START.git if _CHECKOUT_START is not None else ("git", None)
     try:
         proc = subprocess.run(
-            ["git", "check-ignore", "--stdin", "-z"],
+            [program, "check-ignore", "--stdin", "-z"],
             cwd=str(_REPO_ROOT),
+            env=env,
             input=b"\0".join(os.fsencode(name) for name in sorted(names)),
             capture_output=True,
             timeout=30,
@@ -1774,18 +1770,19 @@ def _not_ignored(names: set[str]) -> list[str] | None:
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
-    """Snapshot the repository root, on the controller only.
+    """Snapshot the repository root and its ``git status``, on the controller only.
 
     Under ``-n auto`` every worker shares this filesystem, so letting each one
     snapshot and report would turn a single stray file into one failure per
     worker. The controller's session brackets all of them, which is exactly the
     window this guard wants.
     """
-    global _ROOT_BASELINE, _WAIT_CLOCKS
+    global _CHECKOUT_START, _ROOT_BASELINE, _WAIT_CLOCKS
     _WAIT_CLOCKS = (time.monotonic, time.sleep, asyncio.sleep)
     if hasattr(session.config, "workerinput"):
         return
     _ROOT_BASELINE = _root_entries()
+    _CHECKOUT_START = _checkout_start(_REPO_ROOT, os.environ)
 
 
 def _prune_bytecode_mirror_of_this_runs_temp_roots(session: pytest.Session) -> None:
@@ -1826,7 +1823,7 @@ def _prune_bytecode_mirror_of_this_runs_temp_roots(session: pytest.Session) -> N
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    """Fail the run when the suite left new, non-ignored entries at the root.
+    """Fail the run when the suite left residue at the root or changed the checkout's git status.
 
     A test writes there without any ``touch`` or ``open`` in its own source: a
     child process inherits pytest's CWD, which is the repository root, so a
@@ -1872,14 +1869,18 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if sys.platform == "win32":
         _drain_windows_proactor_finalizers()
 
-    if hasattr(session.config, "workerinput") or _ROOT_BASELINE is None:
+    if hasattr(session.config, "workerinput"):
+        return
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if _CHECKOUT_START is not None:
+        _check_the_checkout(session, _REPO_ROOT, _CHECKOUT_START, _ROOT_BASELINE, _runner_owned)
+    if _ROOT_BASELINE is None:
         return
     current = _root_entries()
     if current is None:
         return
     added = {name for name in current - _ROOT_BASELINE if not _runner_owned(name)}
     residue = _not_ignored(added)
-    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if residue is None:
         # Said out loud rather than skipped silently: if this ever starts
         # happening in CI, the guard has stopped working and the log is the only

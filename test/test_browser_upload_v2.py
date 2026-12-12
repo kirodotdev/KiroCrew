@@ -556,9 +556,9 @@ def test_with_no_card_the_strict_hidden_folders_are_refused(
         "safe_copy_file_nolink",
         lambda src, *a, **k: copied.append(src) or real_copy(src, *a, **k),
     )
-    ctx = dataclasses.replace(
-        fake.ctx(), upload_dir=fake.tmp / "uploads", upload_grant_host="example.com"
-    )
+    # The route sets ``upload_strict`` for every upload with no card (an act grant,
+    # trust or YOLO); it is the one flag this fence reads.
+    ctx = dataclasses.replace(fake.ctx(), upload_dir=fake.tmp / "uploads", upload_strict=True)
     for path in (str(gh / "hosts.yml"), str(gh), str(gh / "*.yml")):
         out = asyncio.run(ops.run_op("upload", {"ref": "e4", "path": path, "via": "drop"}, ctx))
         # Named before any copy, by the folder rule, not by the copy's own fence: the
@@ -751,7 +751,10 @@ def test_with_no_card_the_tab_is_read_again_right_before_the_files_go(
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     fake.helpers["current_tab"] = {"url": "https://elsewhere.test/"}
     ctx = dataclasses.replace(
-        fake.ctx(), upload_dir=fake.tmp / "uploads", upload_grant_host="example.com"
+        fake.ctx(),
+        upload_dir=fake.tmp / "uploads",
+        upload_grant_host="example.com",
+        upload_strict=True,
     )
     args = {"ref": "e4", "path": str(_tree(tmp_path) / "a.png"), "via": "drop"}
     out = asyncio.run(ops.run_op("upload", args, ctx))
@@ -801,7 +804,10 @@ def test_with_no_card_the_kernel_views_go_to_the_card(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     ctx = dataclasses.replace(
-        fake.ctx(), upload_dir=fake.tmp / "uploads", upload_grant_host="example.com"
+        fake.ctx(),
+        upload_dir=fake.tmp / "uploads",
+        upload_grant_host="example.com",
+        upload_strict=True,
     )
     for path in ("/proc/self/environ", "/proc/[0-9]*/environ"):
         args = {"ref": "e4", "path": path, "via": "drop"}

@@ -287,6 +287,30 @@ class TestSeedDispatch:
         assert exited.value.code == 1
         assert order == ["doctor", "held-back line"]
 
+    def test_cloud_dispatch_prints_the_held_back_line_after_a_verb_that_exits(self, monkeypatch):
+        """The count of records kept off cloud's terminal follows the verb's output, also
+        when the verb ends in sys.exit(1) (no tag and no previous launch)."""
+        monkeypatch.setattr(sys, "argv", ["kirocrew", "cloud", "status"])
+        order: list[str] = []
+
+        def _cloud(_args):
+            order.append("cloud")
+            sys.exit(1)
+
+        with (
+            patch("kiro_crew.cli.handle_cloud", side_effect=_cloud),
+            patch(
+                "kiro_crew.cli.print_cloud_held_back_line",
+                side_effect=lambda: order.append("held-back line"),
+            ),
+            pytest.raises(SystemExit) as exited,
+        ):
+            from kiro_crew.cli import main
+
+            main()
+        assert exited.value.code == 1
+        assert order == ["cloud", "held-back line"]
+
     @pytest.mark.parametrize(
         "extra_argv, expect_replace",
         [
@@ -362,7 +386,7 @@ class TestGatewayLockRefusalExit:
             patch("kiro_crew.cli.asyncio.run") as mock_run,
             # The gateway path arms faulthandler on the real stderr descriptor,
             # which a capsys-replaced stream does not have.
-            patch("kiro_crew.cli.faulthandler.enable"),
+            patch("faulthandler.enable"),
         ):
             from kiro_crew.cli import main
 
@@ -724,7 +748,7 @@ class TestGatewayLogRotatesOnlyUnderTheLock:
             patch("kiro_crew.cli.GatewayLock", lock_cls),
             patch("kiro_crew.cli_server._gateway"),
             patch("kiro_crew.cli.asyncio.run"),
-            patch("kiro_crew.cli.faulthandler.enable"),
+            patch("faulthandler.enable"),
         ):
             from kiro_crew.cli import main
 

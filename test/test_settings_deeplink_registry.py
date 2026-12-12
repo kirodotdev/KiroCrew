@@ -40,7 +40,9 @@ _SCHEME_DOC_NAME = "settings-deeplink.md"
 _MIN_ENTRIES = 40
 
 _REQUIRED_FIELDS = ("id", "label", "tab", "route")
-_OPTIONAL_FIELDS = ("description", "hint", "configKey")
+#: ``guidable``: whether a guide link may open the entry (pinned to the gateway's
+#: own rule by ``test_guide_link_routes.py``).
+_OPTIONAL_FIELDS = ("description", "hint", "configKey", "guidable")
 
 
 def _load_registry() -> list[dict[str, str]]:

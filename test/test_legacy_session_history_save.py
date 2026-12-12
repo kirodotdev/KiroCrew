@@ -90,7 +90,7 @@ async def test_legacy_v2_record_saves_its_transcript(tmp_path, legacy_store):
 
     contents = [m.get("content") for m in state.conversation_log.read_messages(KEY)]
     assert contents == ["written on the old code", "before execution_context existed"]
-    _legacy_identity_is_the_members(legacy_store)
+    await asyncio.to_thread(_legacy_identity_is_the_members, legacy_store)
 
 
 @pytest.mark.asyncio
@@ -119,7 +119,7 @@ async def test_legacy_v2_record_close_archives_and_does_not_restore(tmp_path, le
     assert NAME not in state._slots, "a failed archive restored the slot to the list"
     meta = state.conversation_log.get_metadata(KEY)
     assert meta.get("closed") is True
-    _legacy_identity_is_the_members(legacy_store)
+    await asyncio.to_thread(_legacy_identity_is_the_members, legacy_store)
 
 
 @pytest.mark.asyncio

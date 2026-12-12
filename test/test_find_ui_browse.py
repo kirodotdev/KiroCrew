@@ -244,7 +244,7 @@ TASK_LOCATION: dict[str, str] = {
     "Add MCP server": "mcp.add-server",
     "MCP server status": "mcp.servers-view",
     "Telegram connection": "settings.sub.channels.telegram",
-    "UI language": "setting:display.language",
+    "UI language": "setting:general.language",
     "Theme": "setting:display.mode",
     "Response verbosity": "setting:chat.response-verbosity",
     "Approval mode": "settings.sub.security.approval",

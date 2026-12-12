@@ -1,10 +1,10 @@
 """A single-agent cron turn matches skill triggers on the job's own prompt.
 
-When a job carries acknowledged items, the cron turn appends Kiro Crew's own
-``[User has seen and acknowledged ALL of the following ...]`` list to the prompt
-before ``build_message``. Unless ``build_message`` gets ``skill_trigger_text``,
-triggers match that whole text, so a skill whose trigger appears only in the
-appended list loads into the run whatever the job asked for.
+When a job carries acknowledged items, the cron turn sends the job's prompt alone
+and passes the items to ``build_message`` as ``request_prefix_context``, framed as
+reference data ahead of the request. Triggers read the prompt
+(``skill_trigger_text``), never that prefix, so a skill whose trigger appears only
+in an acknowledged item does not load into the run whatever the job asked for.
 
 Each test drives the real cron callback with the builder's ``build_message``
 recorded, then renders the recorded call through a real ``ContextBuilder`` with
@@ -136,17 +136,18 @@ def _render(builder: ContextBuilder, args: tuple[Any, ...], kwargs: dict[str, An
         args[0],
         args[1],
         None,
+        request_prefix_context=kwargs.get("request_prefix_context"),
         skill_trigger_text=kwargs.get("skill_trigger_text"),
     )
     return rendered
 
 
 @pytest.mark.asyncio
-async def test_the_acked_list_alone_would_trigger_the_skill(tmp_path: Path) -> None:
-    """Control: matched as a whole, the delivered prompt selects the skill."""
-    args, _ = await _cron_call(_PROMPT, [_ACKED])
-    assert _ACKED in args[0], "the acknowledged item must reach the delivered prompt"
-    rendered, _ = _builder(tmp_path).build_message(args[0], args[1], None)
+async def test_the_acked_item_alone_would_trigger_the_skill(tmp_path: Path) -> None:
+    """Control: the item reaches the delivered prompt, and as a request it selects the skill."""
+    args, kwargs = await _cron_call(_PROMPT, [_ACKED])
+    assert _ACKED in _render(_builder(tmp_path / "delivered"), args, kwargs)
+    rendered, _ = _builder(tmp_path / "control").build_message(_ACKED, args[1], None)
     assert _BODY in rendered
 
 

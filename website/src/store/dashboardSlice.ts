@@ -2,7 +2,7 @@ import { savePrefExplicitly } from '../lib/uiPrefs'
 import { newerTs } from '../lib/slotReadRelay'
 import { jsonEqual } from '../utils/structuralEqual'
 import { slotSurfaceKey } from './slotIdentity'
-import { createSlice, createAsyncThunk, createSelector, type PayloadAction } from '@reduxjs/toolkit'
+import { createSlice, createAsyncThunk, createSelector, current as currentPlain, isDraft, type PayloadAction } from '@reduxjs/toolkit'
 import { api } from '../api/client'
 import { streamFlush } from './streamFlush'
 import { ApiError } from '../api/apiError'
@@ -79,6 +79,7 @@ const initialState: DashboardState = {
   sessionColorsMode: safeGet('mc-session-colors-mode', 'tint') as SessionColorMode,
   sessionColorsPalette: safeGet('mc-session-colors-palette', 'horizon') as PaletteName,
   sessionColorsIntensity: safeGet('mc-session-colors-intensity', 'clear') as IntensityName,
+  sessionHeaderBand: safeGet('mc-session-header-band', '1') !== '0',
   enabledAppIds: [],
 }
 
@@ -731,6 +732,10 @@ const paintOrder = (
 const gatePinOrder = (state: DashboardState, rows: ChatSlot[]): ChatSlot[] =>
   ORDER_GATES.reduce((gated, gate) => gateOrder(state, gated, gate), rows)
 
+/** *rows* as plain objects: the base row for every row no reducer in this
+ *  update touched, a plain copy for one it did (see `applySlots`). */
+const plainSlots = (rows: ChatSlot[]): ChatSlot[] => (isDraft(rows) ? currentPlain(rows) : rows)
+
 const applySlots = (state: DashboardState, rawRows: ChatSlot[]): void => {
   const incomingRows = gatePinOrder(state, rawRows)
   // `durablyRemoved` is the durable fast path for browser-history rewrites: a
@@ -793,14 +798,20 @@ const applySlots = (state: DashboardState, rawRows: ChatSlot[]): void => {
     }
     if (held.size) next = incomingRows.filter(s => !held.has(s.key))
   }
-  const prev = state.slots ?? []
+  // Compare plain values, never drafts. `state.slots` is an Immer draft, and so
+  // are rows a reducer read out of it (the removal path passes them back in).
+  // Walking a draft row field by field goes through a proxy trap for every key
+  // and mints a child draft for every nested object, which made this compare
+  // the most expensive step of a slot update. Immer's `current` hands back the base
+  // object for every row nothing in this reducer touched (and a plain copy of
+  // one it did), so the compare reads plain objects and an untouched row still
+  // keeps its identity.
+  const prev = plainSlots(state.slots ?? [])
   const byKey = new Map(prev.map(s => [s.key, s]))
   let changed = prev.length !== next.length
-  const merged = next.map((incoming, i) => {
+  const merged = next.map((rawIncoming, i) => {
+    const incoming = isDraft(rawIncoming) ? currentPlain(rawIncoming) : rawIncoming
     const existing = byKey.get(incoming.key)
-    // Reusing a draft row inside a freshly assigned array is fine: Immer
-    // finalizes drafts found in the assigned value within the same scope, so an
-    // untouched row resolves back to its base object and keeps its identity.
     // CONTRACT (leaned on cross-slice): a row keeps its object identity iff
     // it is jsonEqual to the incoming one; any changed or replaced row gets a
     // fresh object. chatSlice's switchSlot 404 eviction captures a row at
@@ -1476,6 +1487,10 @@ const dashboardSlice = createSlice({
       state.sessionColorsIntensity = action.payload
       savePrefExplicitly('mc-session-colors-intensity', action.payload)
     },
+    setSessionHeaderBand(state, action: PayloadAction<boolean>) {
+      state.sessionHeaderBand = action.payload
+      savePrefExplicitly('mc-session-header-band', action.payload ? '1' : '0')
+    },
     setEnabledAppIds(state, action: PayloadAction<string[]>) {
       state.enabledAppIds = action.payload
     },
@@ -1725,7 +1740,7 @@ const dashboardSlice = createSlice({
 })
 
 export const { triggerRefreshExceptCatalog, sseStatus, sseYolo, setYoloDuration, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, sseSlotListHolds, setSidebarOrder, sseTodoUpdate, sseMcpReportUpdate, touchSlotActivity, setChannelTrusted, sseSlotTitle, sseSlotPatch, addSlotOptimistic, removeSlotOptimistic, releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, armConfirmedCloseHold, updateSlot, updateSlotFolder, updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, triggerRefresh, triggerLiveRefresh, triggerCronRefresh, markSlotUnread, markSlotRead, remoteSlotRead, setUpdateProgress,
-  setDesktopUpdateAvailable, sseSlotColor, setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity, setEnabledAppIds, patchSlotSourceLinks, patchSlotLink, dropSlotLinks, setPinRanks, setPendingPinOrder, setPinOrderError, setManualRanks, setPendingManualOrder, setManualOrderError } = dashboardSlice.actions
+  setDesktopUpdateAvailable, sseSlotColor, setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity, setSessionHeaderBand, setEnabledAppIds, patchSlotSourceLinks, patchSlotLink, dropSlotLinks, setPinRanks, setPendingPinOrder, setPinOrderError, setManualRanks, setPendingManualOrder, setManualOrderError } = dashboardSlice.actions
 
 export { slotSurfaceKey, slotIsRemoteBound } from './slotIdentity'
 
@@ -1820,7 +1835,7 @@ export const selectSlotListPending = (state: { dashboard: DashboardState }): boo
 export default dashboardSlice.reducer
 
 /** True when the local bundled gateway's policy provider governs this install.
- * Shared by `usePolicyGovernedNotification`, `UpdateFoundModal`, `AboutPanel`. */
+ * Shared by `usePolicyGovernedNotification` and `AboutPanel`. */
 export function selectPolicyGoverned(s: { dashboard: DashboardState }): boolean {
   const st = s.dashboard.status
   return st?.update_bundled_by_app === true && st?.update_managed_by === 'command' && st?.update_can_apply === true

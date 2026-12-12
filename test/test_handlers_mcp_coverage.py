@@ -19,6 +19,7 @@ MCP server process, no capability-manager subprocess.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -845,6 +846,32 @@ class TestRemove:
         assert resp.status == 200
         assert _payload(resp)["removed"] is False
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("held", [True, False], ids=["present", "absent"])
+    async def test_a_name_with_a_newline_logs_as_one_line(
+        self,
+        sandbox: SimpleNamespace,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        held: bool,
+    ) -> None:
+        """The body's ``name`` is only stripped, so an inner newline reaches the
+        log; each record must stay one line so it cannot forge a second entry."""
+        from kiro_crew.dashboard.handlers import _shared
+
+        mgr = MagicMock()
+        mgr.available.return_value = True
+        mgr.uninstall_mcp = AsyncMock(side_effect=RuntimeError("aim exploded"))
+        monkeypatch.setattr(_shared, "_capability_manager", lambda: mgr)
+        name = "srv\nWARNING forged"
+        _write_global(sandbox, {name: {"command": "x"}} if held else {})
+        with caplog.at_level(logging.INFO, logger=mcp_mod.logger.name):
+            resp = await mcp_mod.api_mcp_remove(_request({"name": name}))
+        assert resp.status == 200
+        lines = [r.getMessage() for r in caplog.records if "srv" in r.getMessage()]
+        assert len(lines) >= 3
+        assert all("\n" not in line for line in lines), lines
+
 
 # ── PUT/DELETE /api/mcp/servers/{name} ──────────────────────────────────
 
@@ -996,6 +1023,21 @@ class TestServerDetail:
             "env": {"K": "v"},
         }
         assert sandbox.synced == [("srv", True, False)]
+
+    @pytest.mark.asyncio
+    async def test_put_logs_a_multi_line_command_as_one_line(
+        self, sandbox: SimpleNamespace, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """``command`` is the caller's text, kept as sent; its log line is one line."""
+        with caplog.at_level(logging.INFO, logger=mcp_mod.logger.name):
+            resp = await mcp_mod.api_mcp_server_detail(
+                _request(
+                    {"command": "node\nWARNING forged"}, match_info={"name": "srv"}, method="PUT"
+                )
+            )
+        assert resp.status == 200
+        [line] = [r.getMessage() for r in caplog.records if "register via REST" in r.getMessage()]
+        assert "\n" not in line, line
 
     @pytest.mark.asyncio
     async def test_put_expands_a_declared_env_path(

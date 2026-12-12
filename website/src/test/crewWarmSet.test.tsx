@@ -316,6 +316,21 @@ describe('useCrewWarmKeeper with auto-connect', () => {
     expect(bridge.closePane).not.toHaveBeenCalled()
   })
 
+  it('keeps a pane-relayed crew outside the set, whose drafts live only in its document', async () => {
+    installBridge()
+    serve(['a', 'x'].map(ssh), [], 1)
+    opened('ssh:a')
+    const store = createTestStore()
+    store.dispatch(setWarm({ id: 'a', conn: { port: 1, token: 't' } }))
+    store.dispatch(setActiveId(null))
+    await mountKeeper(store)
+    act(() => {
+      store.dispatch(setWarm({ id: 'x', conn: { port: 2, token: 't', relayCapability: 'cap-x', relayCapabilityPort: 2 } }))
+    })
+    await waitFor(() => expect(store.getState().instances.warm.a).toBeDefined())
+    expect(store.getState().instances.warm.x?.relayCapability).toBe('cap-x')
+  })
+
   it('drops an auto-connect answer for a crew that left the set while it connected', async () => {
     const bridge = installBridge()
     serve([ssh('a')], [relay('r1')], 1)

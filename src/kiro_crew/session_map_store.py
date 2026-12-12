@@ -379,10 +379,11 @@ def _serialize(self: SessionMap) -> tuple[str, int]:
     The string is the ONLY thing that crosses the thread boundary —
     ``_data`` itself never does. The ticket orders this snapshot against
     every other snapshot so :meth:`_write_payload` can refuse to land a
-    stale one over a newer one.
+    stale one over a newer one. A staged Slack link is written with it
+    (``_persisted_entries``), so the file holds a link before anything routes by it.
     """
     self._snapshot_seq += 1
-    return json.dumps(self._data), self._snapshot_seq
+    return json.dumps(self._persisted_entries()), self._snapshot_seq
 
 
 @_guarded

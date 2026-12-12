@@ -776,7 +776,7 @@ async def test_reselecting_the_agent_mid_session_names_the_copy(tmp_path, launch
     )
     sent = []
 
-    async def capture(data, request_id, method):
+    async def capture(data, request_id, method, **_kw):
         sent.append(json.loads(data))
 
     runtime._write_request_bounded = capture

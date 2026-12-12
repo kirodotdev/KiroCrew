@@ -460,6 +460,17 @@ class WarmSessionPool:
                     pre_spawn = await pre_spawn_identity(
                         getattr(self._owner, "spawn_identity_reader", None)
                     )
+                    # The permit wait runs with the fill lock released, so a
+                    # config apply can turn the pool off or swap the factory in
+                    # it. A provider whose pool was turned off, filled or given a
+                    # new factory in that wait is never started; the next
+                    # iteration re-reads the installed shape.
+                    if (
+                        self._owner._provider_factory is not factory
+                        or self._warm_pool.qsize() >= self._pool_size
+                    ):
+                        provider = None  # built, never started: nothing to discard
+                        continue
                     await provider.start()
                 # Fill-time is authentication time for a pooled provider --
                 # a claim months of seconds later must compare against THIS
@@ -570,8 +581,16 @@ class WarmSessionPool:
         """Bound, verify, and if necessary hard-kill a discarded provider."""
         client = getattr(provider, "_client", None) or getattr(provider, "client", None)
         pid = getattr(client, "_pid", None)
+        # A pooled process that is discarded unclaimed never ran a turn; its KAS
+        # session's record goes once the shutdown is confirmed. No session key maps
+        # it, so there is no resume to stop.
+        from kiro_crew.kas_record_retirement import never_prompted_session, retire_never_prompted
+
+        unused_sid = never_prompted_session(provider)
         try:
             await asyncio.wait_for(provider.shutdown(), timeout=self._deps.get_discard_timeout())
+            if unused_sid:
+                await asyncio.to_thread(retire_never_prompted, provider, unused_sid)
         except asyncio.CancelledError:
             # Awaiting an offload here would immediately re-raise cancellation;
             # synchronous kill blocks the loop, so dispatch before propagating.

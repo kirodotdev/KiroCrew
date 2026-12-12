@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import faulthandler
 import os
 import sys
 from pathlib import Path
@@ -197,7 +198,7 @@ def test_the_gateway_warning_is_the_explanation(monkeypatch, caplog, tmp_path):
 def test_the_gateway_is_quiet_when_this_account_owns_the_home(caplog, tmp_path):
     with caplog.at_level("WARNING", logger=data_home_owner.__name__):
         data_home_owner.warn_if_data_home_not_owned(tmp_path)
-    assert caplog.text == ""
+    assert [r for r in caplog.records if r.name == data_home_owner.__name__] == []
 
 
 def _start_gateway(monkeypatch, found: data_home_owner.DataHomeAccess) -> object:
@@ -210,7 +211,7 @@ def _start_gateway(monkeypatch, found: data_home_owner.DataHomeAccess) -> object
         cli.platform_compat, "limit_malloc_arenas", cli.platform_compat.MallocArenaCap
     )
     # The gateway path arms faulthandler on the real stderr descriptor.
-    monkeypatch.setattr(cli.faulthandler, "enable", lambda: None)
+    monkeypatch.setattr(faulthandler, "enable", lambda *a, **k: None)
     monkeypatch.setattr(cli.asyncio, "run", lambda *a, **k: pytest.fail("the gateway ran"))
     with pytest.raises(SystemExit) as excinfo:
         cli.main()

@@ -173,7 +173,8 @@ def build_session_context(
 
     *loads_project_memory* is the live provider's record that this session's harness
     loads the project's own memory files (``LLMProvider.loads_project_memory``); it
-    only decides whether the steering load leaves ``AGENTS.md`` out on Claude Code.
+    only decides whether the steering load and a member's essentials leave
+    ``AGENTS.md`` out on Claude Code.
 
     *context_groups* selects which switchable groups are injected (see
     ``SWITCHABLE_CONTEXT_GROUPS``). ``None`` injects all of them. An omitted
@@ -231,6 +232,7 @@ def build_session_context(
             desk_withheld=ctx._desk_withheld(execution_context, desk_member),
             provider_type=provider_type,
             dispatch_mounted=member_dispatch_mounted,
+            loads_project_memory=loads_project_memory,
         )
 
     # Minimal V1 is date/time + agent identity (~30-50k tokens less per cron
@@ -245,7 +247,9 @@ def build_session_context(
         parts.append("\n")
         # Minimal runs still render tool-call pills in the dashboard, so the
         # UI-language contract (chrome, not style) is kept; empty on "auto".
-        _min_cfg = ctx.KiroCrewConfig.load()
+        from kiro_crew.config import load_memo
+
+        _min_cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
         parts.append(
             ctx._build_ui_language_section(
                 _min_cfg,
@@ -344,10 +348,11 @@ def build_session_context(
     # Crew-member operating mode: only for a member's pinned DM session, and
     # only where the backend can mount the session_* tools the block teaches.
     # circular import: this file sits below kiro_crew.members in the layering.
+    from kiro_crew.config import load_memo
     from kiro_crew.members import DM_SLOT_MODE as _member_mode
 
     # One config read per build, shared by every gate below.
-    _cfg = ctx.KiroCrewConfig.load()
+    _cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
 
     # Config toggles (memory.inject_memory / memory.inject_lessons, under
     # memory.persistence_enabled) are applied here, the one method every

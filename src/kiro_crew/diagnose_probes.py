@@ -472,8 +472,9 @@ def probe_cron_failing(ctx: ProbeContext) -> dict[str, Any]:
     pid = "cron_failing"
     from kiro_crew.config.loader import config_dir
     from kiro_crew.cron_service.store import _CRONS_FILE, _read_job_records, _record_parked_by_run
+    from kiro_crew.cron_service.store_location import store_path
 
-    records, loadable = _read_job_records(config_dir() / _CRONS_FILE)
+    records, loadable = _read_job_records(store_path(config_dir()))
     if not records and not loadable:
         return finding(
             pid,

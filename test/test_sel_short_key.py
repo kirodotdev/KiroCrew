@@ -14,6 +14,7 @@ import pytest
 from cli_commands_coverage_helpers import _ns
 
 from kiro_crew import cli_commands as cc
+from kiro_crew import security_posture as posture
 from kiro_crew import sel as sel_mod
 
 
@@ -81,6 +82,15 @@ def test_security_events_warns_and_lists_with_a_short_key(short_trust_root, caps
     assert "Traceback" not in captured.err
 
 
+def test_security_events_by_type_warns_and_counts_the_live_log(short_trust_root, capsys):
+    cc._security(_ns(sec_action="events", by_type=True))
+
+    captured = capsys.readouterr()
+    assert "  api_access  2 event(s)" in captured.out
+    assert captured.err.startswith("warning: The security log signing key")
+    assert "Traceback" not in captured.err
+
+
 def test_security_verify_says_the_key_is_too_short_in_one_line(short_trust_root, capsys):
     with pytest.raises(SystemExit) as exc:
         cc._security(_ns(sec_action="verify"))
@@ -89,3 +99,13 @@ def test_security_verify_says_the_key_is_too_short_in_one_line(short_trust_root,
     err = capsys.readouterr().err
     assert err.count("\n") == 1
     assert "too short" in err and "remove it to start a new chain" in err
+
+
+def test_the_security_posture_audit_row_shows_the_repair_line(short_trust_root):
+    controls = posture.build_posture_snapshot()["controls"]
+
+    summary = next(c for c in controls if c["key"] == "audit_surfaces")["summary"]
+
+    assert "The security log signing key" in summary
+    assert "Restore it from backup, or remove it" in summary
+    assert "the chain is verifiable" not in summary

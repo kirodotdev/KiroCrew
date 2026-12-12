@@ -34,14 +34,18 @@ from kiro_crew.process_identity import (
 from kiro_crew.runtime_ownership import authorize_runtime_kill
 from kiro_crew.runtime_reconcile import build_reconciler
 from kiro_crew.session_background_hold import background_hold_secs, hold_expired_reason
+from kiro_crew.session_idle_clock import SweepTally as _SweepTally
 from kiro_crew.session_idle_clock import idle_limit as _idle_limit
 from kiro_crew.session_idle_clock import last_activity as _last_activity
+from kiro_crew.session_parts.provider_probes import _watchdog_handle_of
 from kiro_crew.session_rss_rebound import (
     RssFootprint,
     RssHold,
     RssRecycle,
     judge_rss_reading,
+    last_release_by_pid,
     prune_rss_records,
+    reading_settling,
     rss_recycle_reason,
 )
 from kiro_crew.watchdog import SessionWatchdog
@@ -317,6 +321,7 @@ class CleanupDeps:
     provider_background_launch: Callable[[LLMProvider], tuple[float, str] | None] = (
         _no_background_launch
     )
+    idle_held_keys: Callable[[], frozenset[str]] = frozenset  # SessionManager.set_idle_hold
 
 
 class SessionCleanup:
@@ -812,6 +817,7 @@ class SessionCleanup:
         # Cached within the tick only: the next tick re-measures, as the tree grows.
         rss_by_pid: dict[int, int] = {}
         if candidates and measure is not None:
+            released = last_release_by_pid((pid, s.last_used) for _k, pid, s in candidates)
             for key, pid, session in candidates:
                 rss = rss_by_pid.get(pid)
                 if rss is None:
@@ -819,6 +825,9 @@ class SessionCleanup:
                     rss = await loop.run_in_executor(executor, measure, pid)
                     rss_by_pid[pid] = rss
                     _spare.note_rss_measured(pid, rss)
+                ceiling, quiet = _spare.rss_limit_for(self, pid), now - released[pid]
+                if reading_settling(key, quiet, rss, ceiling, self._deps.logger):
+                    continue
                 limit = _spare.rss_limit_for(self, pid, rss)
                 # ``None`` leaves the session running: it is under the ceiling, its
                 # runtime's own footprint is over it, or recycling it cannot help.
@@ -1080,18 +1089,22 @@ class SessionCleanup:
                 for key, session in self._owner._sessions.items():
                     if not session.semaphore.locked():
                         continue
-                    handle = getattr(session.provider, "_handle", None)
+                    handle = _watchdog_handle_of(session.provider)
                     if handle is None:
                         continue
                     parked_for = getattr(handle, "parked_for_secs", None)
                     if not callable(parked_for):
                         continue
                     parked = float(parked_for())
+                    since_attr = "parked_since"
+                    if parked <= self._deps.get_stuck_turn_report_secs():  # time the first event
+                        parked = float(getattr(handle, "first_event_wait_secs", lambda: 0.0)())
+                        since_attr = "first_event_due_since"
                     if parked <= self._deps.get_stuck_turn_report_secs():
                         continue
                     if getattr(handle, "awaiting_permission", False):
                         continue
-                    began = getattr(handle, "parked_since", None)
+                    began = getattr(handle, since_attr, None)
                     ident = float(began) if isinstance(began, (int, float)) else parked
                     live_parks[key] = ident
                     if self.state.stuck_reported.get(key) == ident:
@@ -1104,7 +1117,7 @@ class SessionCleanup:
             for key, parked in stuck:
                 self._deps.logger.warning(
                     "Turn on session %s has not been pulled for %.0fs — its "
-                    "consumer is parked, so the in-band watchdog cannot run",
+                    "consumer is parked or no first event came, so the in-band watchdog cannot run",
                     key,
                     parked,
                 )
@@ -1667,15 +1680,15 @@ class SessionCleanup:
         return key.startswith("dashboard:") or key in self.state.slot_owned_keys
 
     def _idle_exempt_keys(self) -> frozenset[str]:
-        """The keys ``session.idle_exempt_keys`` takes off the idle clock.
+        """The keys ``session.idle_exempt_keys`` lists and the idle hold names, off the idle clock.
 
         Read at every sweep, so a config write applies at the next one. Only the
         idle axis asks: a listed session whose slot has closed is still reaped as
         orphaned, and the RSS recycle never consults the list.
         """
-        return frozenset(self._owner._cfg.session.idle_exempt_keys)
+        return frozenset(self._owner._cfg.session.idle_exempt_keys) | self._deps.idle_held_keys()
 
-    async def _expire_idle(self, timeout_secs: int) -> None:
+    async def _expire_idle(self, timeout_secs: int, tally: _SweepTally) -> None:
         now = self._deps.monotonic()
         # The session object travels with its key: every judgement below is
         # about THAT incarnation, and the reset must not land on a different one
@@ -1714,16 +1727,8 @@ class SessionCleanup:
             live_now = self.state.active_dashboard_slots or set()
             self.state.slot_owned_keys &= set(self._owner._sessions) | live_now
 
-        if expired:
-            self._deps.logger.warning(
-                "Idle sweep: %d checked, %d expired",
-                total_checked,
-                len(expired),
-            )
-        elif total_checked:
-            self._deps.logger.debug("Idle sweep: %d checked, 0 expired", total_checked)
-
-        for key, is_orphan, scanned in expired:
+        # the caller writes the summary, so it counts resets, not candidates
+        for key, is_orphan, scanned in tally.walk(expired, total_checked):
             # BOTH axes, before the split. A turn already committed to this
             # session must not be reset under it, and the axis that found the
             # session says nothing about that: the idle clock can elect a
@@ -1815,12 +1820,16 @@ class SessionCleanup:
                     launch[1],
                 )
                 continue
-            # Then the clock, on the idle axis only. A turn that started AND
-            # finished inside the await released the semaphore again but bumped
-            # ``last_used`` on its way in, so the session is not idle now.
-            # The orphan axis ignores the clock and re-asks the live set below.
+            # Then the clock and the exemption, on the idle axis only. A turn that
+            # started AND finished inside the await released the semaphore again but
+            # bumped ``last_used`` on its way in, so the session is not idle now, and
+            # the idle hold may name the key by now. The orphan axis ignores both and
+            # re-asks the live set below.
             limit = _idle_limit(scanned, timeout_secs, automated_timeout_secs)
-            if not is_orphan and self._deps.monotonic() - _last_activity(scanned, limit) <= limit:
+            if not is_orphan and (
+                key in self._idle_exempt_keys()
+                or self._deps.monotonic() - _last_activity(scanned, limit) <= limit
+            ):
                 self._deps.logger.info(
                     "Idle sweep: %s became active mid-sweep - left running",
                     key,
@@ -1966,6 +1975,7 @@ class SessionCleanup:
                     key,
                 )
             else:
+                tally.ended.append(key)
                 self._deps.emit_counter(
                     self._deps.get_session_idle_expired_event(),
                     {"turn_active": turn_active, "orphaned": bool(is_orphan)},

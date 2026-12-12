@@ -351,14 +351,26 @@ def credential_give_up_text(exc: BaseException | str) -> str:
     leave once the other had rewritten its surroundings is still removed. The
     frame's trailing ``data`` repr is dropped.
     """
+    return (
+        "The agent still could not load its cloud credentials after a restart. "
+        f"Fix them first. The provider said: {credential_give_up_detail(exc)}"
+    )
+
+
+def credential_give_up_detail(exc: BaseException | str) -> str:
+    """The provider's text that :func:`credential_give_up_text` quotes, redacted.
+
+    The text the harness sent before its error (``AcpError.harness_failure_text``)
+    when there was one, else the error's own message without the frame's
+    trailing ``data`` repr.
+    """
+    held = getattr(exc, "harness_failure_text", "")
+    if isinstance(held, str) and held:
+        return redact_via_context(held)
     detail, dropped = _FRAME_DATA_TAIL_RE.subn("", str(exc))
     if dropped:
         detail = detail.rstrip()
-    detail = redact_via_context(detail)
-    return (
-        "The agent still could not load its cloud credentials after a restart. "
-        f"Fix them first. The provider said: {detail}"
-    )
+    return redact_via_context(detail)
 
 
 #: Set by :func:`stream_and_collect` on an ``AcpError`` it propagates: True when a

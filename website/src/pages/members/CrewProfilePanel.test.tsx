@@ -41,6 +41,7 @@ import { useContext, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { i18nT } from '../../i18n/t'
 import CrewProfilePanel, { PROFILE_TABS, ProfilePagePushContext } from './CrewProfilePanel'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 
 /** The export view is `React.lazy`: the first open waits on its import. */
 const EXPORT_VIEW_WAIT_MS = 5000
@@ -489,6 +490,27 @@ describe('CrewProfilePanel closing', () => {
     expect(h.onClose).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(h.onClose).toHaveBeenCalledTimes(2)
+  })
+
+  it('one Escape inside the card pops or closes only the card, not a layer under it (#25202)', async () => {
+    const below: string[] = []
+    // A lower layer on the Escape stack, as the sidebar flyout registers one.
+    function Below() {
+      useEscapeLayer(true, () => { below.push('flyout'); return 'take' }, ESCAPE_PRIORITY.flyout)
+      return null
+    }
+    render(<Below />)
+    const h = setup()
+    fireEvent.click(screen.getByTestId('crew-profile-read-more'))
+    fireEvent.keyDown(screen.getByTestId('crew-profile-panel'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('crew-profile-page-about')).toBeNull())
+    fireEvent.keyDown(screen.getByTestId('crew-profile-panel'), { key: 'Escape' })
+    expect(h.onClose).toHaveBeenCalledTimes(1)
+    expect(below).toEqual([])
+    // A press outside the card is not the card's: it reaches the layer below.
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(below).toEqual(['flyout'])
+    expect(h.onClose).toHaveBeenCalledTimes(1)
   })
 
   it('pushing Notes lands focus on the back control, so Escape still pops; popping returns focus to the opener', async () => {

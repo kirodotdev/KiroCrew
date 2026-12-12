@@ -227,10 +227,6 @@ _ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
 _BANNER_DETAIL_MAX_CHARS = 200
-#: An IAM denial is one AWS sentence that names the action, the resource to grant
-#: and the policy gap, about 330 characters with the CLI's own prefix; cut at 200
-#: it loses the resource. Still a fixed bound on proxy-controlled text.
-_SSM_DENIAL_DETAIL_MAX_CHARS = 400
 
 
 def _sanitize_banner(

@@ -976,7 +976,9 @@ describe('ChatSidebar — surfaces that exist only during a drag', () => {
     await waitFor(() => expect(screen.getAllByText('Loose work').length).toBeGreaterThan(1))
     const ghosts = screen.getAllByText('Loose work').filter(el => !el.closest('.sidebar-inner'))
     expect(ghosts).toHaveLength(1)
-    expect(ghosts[0].parentElement).toBe(document.body)
+    // The label sits in the ghost's wrapper, which also carries the drag-to-pin
+    // badge, and that wrapper is what the portal mounts on the body.
+    expect(ghosts[0].closest('[data-testid="session-drag-ghost"]')?.parentElement).toBe(document.body)
   })
 
   // ── Ghost placement ──────────────────────────────────────────────────────
@@ -1036,6 +1038,28 @@ describe('ChatSidebar — surfaces that exist only during a drag', () => {
     expect(place(modifier, { over: null })).toEqual(CARRIED)
     const overPane = { ...overFolder, id: 'chat-pane-ref', data: { current: { type: 'chat-pane-ref' } } }
     expect(place(modifier, { over: overPane })).toEqual(CARRIED)
+  })
+
+  // A pinned row of the dragged session's own list, and the drag over it.
+  const overPinned = {
+    ...overFolder, id: 'pinned-session:list:k2',
+    data: { current: { type: 'pinned-session', key: 'k2', container: 'root' } },
+  }
+  const sessionOver = (pinned: boolean) => ({
+    id: `session:${SLOT_LOOSE}`,
+    data: { current: { type: 'session', key: SLOT_LOOSE, pinned, container: 'root' } },
+  }) as unknown as Parameters<Modifier>[0]['active']
+
+  it('steps the preview aside over a pinned row the drop would pin onto, as over a folder', async () => {
+    const modifier = await sessionGhostModifier()
+    // The row's insertion line is the cue there, and the preview would cover it.
+    expect(place(modifier, { active: sessionOver(false), over: overPinned }))
+      .toEqual({ ...CARRIED, x: CARRIED.x + ROW.width + SIDE_GAP, y: CARRIED.y + 8 })
+  })
+
+  it("leaves a pinned session's preview under the pointer over a pinned row it only moves past", async () => {
+    const modifier = await sessionGhostModifier()
+    expect(place(modifier, { active: sessionOver(true), over: overPinned })).toEqual(CARRIED)
   })
 
   it('prefers the open space to the right of the row when the viewport has it', async () => {

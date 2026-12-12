@@ -37,7 +37,7 @@ _REQUEST_ID_RE = re.compile(r"^req_[A-Za-z0-9_-]{1,64}$")
 #: One fixed sentence, the same for every caller, naming no port and no value.
 CREDENTIAL_HINT = "On this machine, `kirocrew token --bearer` prints a credential for the owner."
 
-# shortcut: only the statuses a route answers today (401, 403, 404, 409, 429; 5xx is
+# shortcut: only the statuses a route answers today (401, 403, 404, 409, 410, 429; 5xx is
 # handled below). Any other status gets ``invalid_request_error`` / ``invalid_request``.
 # Add a row with the first endpoint that can answer that status.
 _ERROR_TYPES = {

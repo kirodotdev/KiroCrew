@@ -51,7 +51,7 @@ RESERVED_ROUTE_APP_NAMES = frozenset({"library"})
 # SHARED route instead of the ``/api/apps/{name}`` installed-app catch-all
 # (registry listing/install, blob proxy, install, self-registration, registries
 # refresh). Source of truth is the route table in
-# ``kiro_crew.apps.routes.setup_routes``; this set is mirrored by
+# ``kiro_crew.apps.routes.register_app_routes``; this set is mirrored by
 # ``kiro_crew.dashboard.token_auth.RESERVED_APP_PATH_SEGMENTS`` — keep both in
 # sync with that table (they are duplicated rather than shared to avoid a
 # manifest <-> token_auth import cycle).

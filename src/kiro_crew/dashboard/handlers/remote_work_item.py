@@ -193,6 +193,29 @@ async def work_item_for_create(
     except work_ledger.WorkLedgerError as exc:
         _audit(_caller(request), "chat_slot_create.work_item", "denied", error=exc.code)
         return None, _refuse_store_error(exc)
+    # A trusted item starts a worker that approves its own tools until the grant
+    # expires, past any relayed pane's capability; a relayed approval is one call
+    # only, so a relayed create may not ask for that grant (instance_pane_marker).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        STANDING_APPROVAL_REFUSED,
+        relayed_by_pane,
+    )
+
+    if parsed.trust and relayed_by_pane(request):
+        _audit(
+            _caller(request),
+            "chat_slot_create.work_item",
+            "denied",
+            error=STANDING_APPROVAL_REFUSED,
+        )
+        return None, web.json_response(
+            {
+                "error": "a relayed pane cannot start a trusted worker",
+                "code": STANDING_APPROVAL_REFUSED,
+                "field": "trust",
+            },
+            status=403,
+        )
     if await asyncio.to_thread(mailbox.item_exists, parsed) and not await _free_stranded_copy(
         request.app["state"], parsed
     ):

@@ -10,7 +10,7 @@ previews it only when the backend marks the row: ``AcpClient`` sets
 the row as ``meta.read_path_arg``.
 
 The fixture ``claude/read-image.jsonl`` holds the tool frames and the reply of a live
-turn on claude-agent-acp 0.107.0 whose model opened a PNG with Read, normalized as its
+turn on claude-agent-acp 0.113.0 whose model opened a PNG with Read, normalized as its
 header says.
 
 Section 1 replays it through the real ``AcpClient._dispatch_events``, section 2 the

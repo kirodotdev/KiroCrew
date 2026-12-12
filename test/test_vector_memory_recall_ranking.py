@@ -8,8 +8,10 @@ FAISS upkeep are in ``test_vector_memory_embedding_lifecycle.py``.
 from __future__ import annotations
 
 import contextlib
+import heapq
 import logging
 import math
+import random
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -239,6 +241,138 @@ class TestMmrRerankNegativeScores:
         ]
         out = _mmr_rerank([dict(c) for c in cands], limit=2)
         assert len(out) == 2
+
+
+def _reference_mmr_rerank(
+    candidates: list[dict],
+    text_key: str = "text",
+    score_key: str = "score",
+    limit: int = 6,
+    lam: float = 0.6,
+) -> list[dict]:
+    """Reference implementation: the plain greedy MMR loop ``_mmr_rerank`` must match."""
+    if len(candidates) <= 1:
+        return candidates[:limit]
+    if len(candidates) > _MMR_MAX_POOL:
+        candidates = heapq.nlargest(_MMR_MAX_POOL, candidates, key=lambda c: c[score_key])
+    max_score = max(c[score_key] for c in candidates)
+    if max_score <= 0:
+        max_score = 1.0
+    token_cache = [_tokenize(c.get(text_key, "")) for c in candidates]
+    sim_cache: dict[tuple[int, int], float] = {}
+
+    def _pair_sim(i: int, j: int) -> float:
+        key = (i, j) if i < j else (j, i)
+        cached = sim_cache.get(key)
+        if cached is None:
+            cached = _jaccard(token_cache[i], token_cache[j])
+            sim_cache[key] = cached
+        return cached
+
+    selected: list[int] = []
+    remaining = set(range(len(candidates)))
+    for _ in range(min(limit, len(candidates))):
+        best_idx = -1
+        best_mmr = -float("inf")
+        for idx in remaining:
+            relevance = candidates[idx][score_key] / max_score
+            if selected:
+                max_sim = max(_pair_sim(idx, s) for s in selected)
+            else:
+                max_sim = 0.0
+            mmr = lam * relevance - (1 - lam) * max_sim
+            if mmr > best_mmr:
+                best_mmr = mmr
+                best_idx = idx
+        if best_idx < 0:
+            break
+        selected.append(best_idx)
+        remaining.discard(best_idx)
+    return [candidates[i] for i in selected]
+
+
+_MMR_VOCAB = [f"w{i}" for i in range(40)] + ["Alpha", "alpha", "BETA", "beta", "gamma"]
+
+
+def _random_pool(rng: random.Random, size: int) -> list[dict]:
+    mode = rng.choice(("ties", "uniform", "negative", "equal", "sparse", "nonfinite"))
+    texts = [" ".join(rng.choices(_MMR_VOCAB, k=rng.randint(0, 9))) for _ in range(5)]
+    pool: list[dict] = []
+    for i in range(size):
+        if mode == "ties":
+            score = rng.choice((0.9, 0.5, 0.5, 0.25, 0.0))
+        elif mode == "negative":
+            score = -rng.random() * 3
+        elif mode == "equal":
+            score = 0.7
+        elif mode == "nonfinite":
+            score = rng.choice((0.5, 0.25, float("nan"), float("inf"), -float("inf")))
+        else:
+            score = rng.uniform(-0.2, 1.0)
+        roll = rng.random()
+        if roll < 0.15:
+            text = rng.choice(texts)
+        elif roll < 0.2:
+            text = ""
+        else:
+            text = " ".join(rng.choices(_MMR_VOCAB, k=rng.randint(1, 12)))
+        row: dict = {"i": i, "score": score}
+        if mode != "sparse" or roll > 0.1:
+            row["text"] = text
+        pool.append(row)
+    return pool
+
+
+class TestMmrRerankMatchesReference:
+    """``_mmr_rerank`` returns exactly the reference greedy selection, ties included."""
+
+    @pytest.mark.parametrize("limit", [1, 3, 8])
+    def test_matches_reference_on_seeded_pools(self, limit: int) -> None:
+        sizes = (0, 1, max(limit - 1, 0), limit, 50, 1000)
+        lams = (0.0, 0.5, 1.0, 0.6)
+        cases = 0
+        for size in sizes:
+            for lam in lams:
+                for seed in range(3 if size == 1000 else 12):
+                    rng = random.Random(f"{limit}-{size}-{lam}-{seed}")
+                    pool = _random_pool(rng, size)
+                    want = _reference_mmr_rerank([dict(c) for c in pool], limit=limit, lam=lam)
+                    got = _mmr_rerank([dict(c) for c in pool], limit=limit, lam=lam)
+                    assert [c["i"] for c in got] == [c["i"] for c in want], (size, lam, seed)
+                    cases += 1
+        assert cases >= 200
+
+    def test_tokenizes_and_compares_only_what_selection_needs(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.vector_memory_runtime import text_scoring
+
+        rng = random.Random(1207)
+        pool = [
+            {"i": i, "text": " ".join(rng.choices(_MMR_VOCAB, k=8)), "score": 1.0 - i / 1000}
+            for i in range(1000)
+        ]
+        want = [c["i"] for c in _reference_mmr_rerank([dict(c) for c in pool], limit=8)]
+        calls = {"tokenize": 0, "jaccard": 0}
+        real_tokenize, real_jaccard = text_scoring._tokenize, text_scoring._jaccard
+
+        def counting_tokenize(text: str) -> set[str]:
+            calls["tokenize"] += 1
+            return real_tokenize(text)
+
+        def counting_jaccard(a: set[str], b: set[str]) -> float:
+            calls["jaccard"] += 1
+            return real_jaccard(a, b)
+
+        monkeypatch.setattr(text_scoring, "_tokenize", counting_tokenize)
+        monkeypatch.setattr(text_scoring, "_jaccard", counting_jaccard)
+        got = [c["i"] for c in text_scoring._mmr_rerank([dict(c) for c in pool], limit=8)]
+
+        assert got == want
+        # Eight picks from 1,000 rows: only the rows whose relevance can still win a
+        # step are tokenized, and each is compared once per row picked after it.
+        assert calls["tokenize"] <= 200, calls
+        assert calls["jaccard"] <= 8 * 200, calls
 
 
 @pytest.mark.skipif(not (_HAS_FAISS and _HAS_NUMPY), reason="faiss/numpy not available")

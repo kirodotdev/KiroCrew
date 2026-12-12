@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 from code_channel_tree_helpers import channel_tree
+from slack_code_channel_surface_helpers import _git
 from slack_code_channels_helpers import store_channel_binding
 from slack_code_workspace_repo import build_repo_template
 
@@ -90,12 +91,6 @@ def audits(monkeypatch):
         service, "_audit", lambda op, outcome, res, error="": rows.append((op, outcome, res, error))
     )
     return rows
-
-
-def _git(*args: str, cwd: Path) -> str:
-    return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
-    ).stdout.strip()
 
 
 @pytest.fixture(scope="session")

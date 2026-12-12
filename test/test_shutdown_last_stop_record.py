@@ -47,6 +47,31 @@ async def test_shutdown_records_the_chats_it_cuts_before_memory_or_sessions_stop
 
 
 @pytest.mark.asyncio
+async def test_a_stop_before_the_desktop_relaunch_records_a_planned_restart(monkeypatch):
+    """The desktop app's stop before its own relaunch resumes the chats it cuts on any build."""
+    from kiro_crew.dashboard import crew_api_approvals, restart_resume
+
+    order: list[str] = []
+    monkeypatch.setattr(
+        restart_resume, "write_intent", lambda names: order.append(f"boot record {names}")
+    )
+    monkeypatch.setattr(
+        restart_resume, "write_last_stop", lambda names: order.append(f"record {names}")
+    )
+    monkeypatch.setattr(crew_api_approvals, "finish_writes_before_restart", AsyncMock())
+    orch = _make_orchestrator()
+    orch.dashboard_state = _mock_dashboard_state()
+    orch.dashboard_state._slots = {"cut": SimpleNamespace(_turn_in_flight_generation=2)}
+    orch.dashboard_state._shutdown_is_restart = True
+    orch.sessions = _mock_sessions()
+
+    await orch._shutdown()
+
+    assert "boot record ['cut']" in order, order
+    assert not [step for step in order if step.startswith("record ")], order
+
+
+@pytest.mark.asyncio
 async def test_the_boot_after_a_stop_resumes_nothing_on_its_own(tmp_path, monkeypatch):
     """An operator who stops the gateway to end runaway turns must not see them re-run.
 

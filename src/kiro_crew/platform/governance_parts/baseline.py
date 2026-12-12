@@ -79,6 +79,7 @@ BASELINE_CONTROLS: Dict[str, Mapping[str, object]] = {
     # This machine's loopback origins are the floor and are never queried.
     "dashboard_origins": _OFF,
     "capabilities.computer_use": _CAPABILITY_OFF,
+    "capabilities.keep_screen_awake": _CAPABILITY_OFF,
     "capabilities.mobile_connect": _CAPABILITY_OFF,
     "capabilities.social_share": _CAPABILITY_OFF,
     "capabilities.feature_videos_download": _CAPABILITY_OFF,
@@ -90,7 +91,7 @@ BASELINE_CONTROLS: Dict[str, Mapping[str, object]] = {
     "capabilities.extension_install": _CAPABILITY_OFF,
     # Kept off by the owner (D3), with ``app_versions``.
     "capabilities.app_dev_mode": _CAPABILITY_OFF,
-    # The session's agent and tools run in Kiro's cloud, outside this ceiling.
+    # Kiro Cloud Sessions was removed; the row stays so existing policies parse.
     "capabilities.kiro_cloud_sessions": _CAPABILITY_OFF,
     # Credential redaction stays on, on every path the owner's setting reaches.
     "capabilities.credential_redaction_off": _CAPABILITY_OFF,

@@ -1115,6 +1115,57 @@ class TestPollingFailureReason:
         assert delays == [1.0, 2.0, 4.0]
 
 
+class TestPollBackoffLongOutage:
+    """A failure streak of any length keeps the 30 s ceiling and the loop alive.
+
+    The streak only resets on a successful poll, so a revoked token or a dead
+    route can push it past 1,024 failures, where ``2 ** 1024`` is too large
+    for a float.
+    """
+
+    def test_the_delay_holds_the_ceiling_at_any_streak(self) -> None:
+        client = TelegramClient(token="12345:testtoken")
+        attempts = [1, 2, 3, 4, 5, 6, 7, 1025, 1_000_000]
+        delays = [client._poll_backoff(n, "r") for n in attempts]
+        assert delays == [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0, 30.0]
+
+    @pytest.mark.parametrize("branch", ["answered", "raised"])
+    def test_a_long_outage_keeps_the_ceiling_and_the_loop(self, monkeypatch, branch) -> None:
+        client = TelegramClient(token="12345:testtoken")
+        failures = 1100
+        calls = {"n": 0}
+
+        async def _get_updates(err_out=None):
+            calls["n"] += 1
+            if calls["n"] <= failures:
+                if branch == "raised":
+                    raise OSError("network unreachable")
+                return None
+            if calls["n"] == failures + 1:
+                return [{"update_id": 1, "message": {}}]
+            client._closed = True
+            return []
+
+        dispatched: list[int] = []
+        delays: list[float] = []
+        real_backoff = client._poll_backoff
+
+        def _backoff(attempt: int, why: str) -> float:
+            # The real back-off, recorded instead of waited out.
+            delays.append(real_backoff(attempt, why))
+            return 0.0
+
+        monkeypatch.setattr(client, "_get_updates", _get_updates)
+        monkeypatch.setattr(client, "_poll_backoff", _backoff)
+        monkeypatch.setattr(client, "_dispatch", lambda u: dispatched.append(u["update_id"]))
+        monkeypatch.setattr(client, "_maybe_persist_offset", lambda: None)
+        asyncio.run(asyncio.wait_for(client._polling_loop(), default_timeout()))
+
+        assert len(delays) == failures
+        assert max(delays) == 30.0
+        assert dispatched == [1]
+
+
 class TestMalformedUpdateDoesNotDropTheBatch:
     """One update that makes ``_dispatch`` raise must cost only itself: every
     other update in the same getUpdates batch is still dispatched, so a single

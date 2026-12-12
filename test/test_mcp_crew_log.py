@@ -218,6 +218,47 @@ class TestTypedErrors:
         got.assert_not_called()
 
 
+class TestAProjectionOfAUnitWithNoLog:
+    """A unit with no log is ``unknown_unit`` here too, as ``crew_log_read`` says.
+
+    The projection route folds a missing log and an empty one alike, to seq 0, so
+    only the page route can tell the two apart.
+    """
+
+    @staticmethod
+    def _routes(page: dict[str, Any], seq: int = 0) -> Any:
+        def fake_get(path: str, *a: Any, **k: Any) -> dict[str, Any]:
+            if "/page?" in path:
+                return page
+            fold = {"credits": 0.0}
+            return {"session_id": UNIT, "name": "usage", "seq": seq, "value": fold, "revision": 0}
+
+        return fake_get
+
+    @staticmethod
+    def _project_usage() -> dict[str, Any]:
+        args = {"unit": UNIT, "name": "usage"}
+        return json.loads(server._call_tool("crew_log_projection", args))
+
+    def test_a_unit_with_no_log_is_unknown_as_the_page_says(self) -> None:
+        missing = {"error": f"no session crew log for {UNIT!r}", "code": "unknown_unit"}
+        with patch.object(server, "_get", side_effect=self._routes(missing)) as got:
+            body = self._project_usage()
+        assert body.get("error", {}).get("code") == "unknown_unit", body
+        assert [c.kwargs.get("session_key") for c in got.call_args_list] == [CALLER, CALLER]
+
+    def test_an_empty_log_still_answers_its_empty_fold(self) -> None:
+        with patch.object(server, "_get", side_effect=self._routes(_page([]))):
+            body = self._project_usage()
+        assert (body.get("unit"), body.get("seq")) == (UNIT, 0), body
+
+    def test_a_fold_with_entries_answers_in_one_request(self) -> None:
+        with patch.object(server, "_get", side_effect=self._routes({}, seq=4)) as got:
+            body = self._project_usage()
+        assert body.get("seq") == 4, body
+        assert got.call_count == 1
+
+
 class TestCaps:
     def test_the_limit_is_clamped_to_the_documented_maximum(self) -> None:
         """MUTATION GUARD: raise MAX_READ_LIMIT and this goes red.

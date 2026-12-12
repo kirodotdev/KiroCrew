@@ -48,6 +48,7 @@ async def _deliver_cron_agent_result(
     _turn_stats: dict[str, Any] | None,
     *,
     mcp_report: dict[str, Any] | None = None,
+    quiet_end: bool = False,
 ) -> str:
     """Deliver an agent cron result: dedup, silent, dashboard, channel, Slack.
 
@@ -60,10 +61,15 @@ async def _deliver_cron_agent_result(
     live by a caller that delivers after its reset (a multi-agent run, whose last
     step resets its session first), since the reset clears the report. ``None``
     reads it from *client* here.
+
+    *quiet_end* is the run's quiet end (``_cron_quiet_end``): it ended on
+    ``nothing_to_do`` and wrote no reply, so it reports to no Bot thread. Every
+    other leg delivers it as before.
     """
     if rh != job.last_posted_hash and self.dashboard_state:
         # A changed result of a crewmate's scheduled turn reaches that crewmate's
-        # thread as one of its worker reports; an identical one wakes nobody.
+        # thread as one of its worker reports; an identical one, or a quiet end,
+        # wakes nobody.
         # The session's own MCP report rides along, so the report names a server
         # of the crewmate's that this scheduled turn could not use.
         from kiro_crew.dashboard.mate_thread_wakes import note_cron_result, provider_mcp_payload
@@ -74,6 +80,7 @@ async def _deliver_cron_agent_result(
             session_key,
             result_text,
             mcp_report=provider_mcp_payload(client) if mcp_report is None else mcp_report,
+            quiet_end=quiet_end,
         )
     if rh == job.last_posted_hash:
         job.consecutive_dupes += 1
@@ -196,6 +203,19 @@ async def _deliver_cron_agent_result(
                 turn_stats=_turn_stats,
                 stored_line=await stored_cron_line(self.dashboard_state, job.id),
             )
+        if job.target_session_key and not job.hide_in_chat:
+            from kiro_crew.dashboard.cron_inject import post_result_to_target_session
+
+            # Best-effort: the job's own tab and the bell still carry the result.
+            try:
+                if await post_result_to_target_session(self.dashboard_state, job, result_text):
+                    # A note written or held durably reached the chat: a repeat
+                    # result is then suppressed like any delivered one.
+                    self._record_cron_delivery(job, rh)
+            except Exception:
+                logger.warning(
+                    "Cron '%s': posting into the target chat failed", job.name, exc_info=True
+                )
         run_tab = ""
         if job.new_chat_per_run and not job.persistent_session and not job.hide_in_chat:
             # The run's own tab, on the run's own session (``new_chat_per_run``).
@@ -285,6 +305,7 @@ async def _deliver_cron_agent_result(
                 f"{channel_caption}\n\n{result_text}" if channel_caption else result_text,
                 actor_key=session_key,
                 pin=(job.channel_type, job.target_id),
+                markdown=True,
             )
         except Exception:
             # The job SUCCEEDED. Letting a delivery error reach the

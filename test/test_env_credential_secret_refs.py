@@ -68,7 +68,7 @@ def test_a_reference_resolves_and_a_plaintext_passes_through(
             },
             home=home,
         )
-    assert caplog.text == ""
+    assert [r for r in caplog.records if r.name == loader.logger.name] == []
     assert resolved["TELEGRAM_BOT_TOKEN"] == _PLACEHOLDER
     assert resolved["DISCORD_BOT_TOKEN"] == "plaintext-placeholder"
     # Only credential keys resolve: an operator setting keeps its literal value.

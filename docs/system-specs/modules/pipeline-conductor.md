@@ -446,8 +446,8 @@ schema. Unbuilt, and deliberately not described above as behaviour:
 - Five RFC decisions remain open.
 
 Related but separate: `issue_radar_crew_read` / `issue_radar_crew_record` are the
-**Issue Radar** app's own repository crew ledger, owned by
-[issue-radar.md](issue-radar.md). The pipeline conductor does not mount them and
+**Issue Radar** app's own repository crew ledger, owned by that app's
+repository. The pipeline conductor does not mount them and
 is not granted them; its durable state is the session work ledger
 ([session-work-ledger.md](session-work-ledger.md)) plus
 `conductor-status/v1`. The work-ledger tool family generalized from the Issue

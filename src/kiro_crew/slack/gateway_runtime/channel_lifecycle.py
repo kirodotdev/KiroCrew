@@ -15,7 +15,7 @@ see :mod:`kiro_crew.slack.gateway_runtime`.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kiro_crew.slack.gateway import (
@@ -505,7 +505,25 @@ async def restart_channel(
             maintenance_executor(),
             lambda: _channel_transport_permitted(channel_type) if enabled else False,
         )
-        await loop.run_in_executor(maintenance_executor(), self._badge_unready_channels, (desc,))
+        state = self.dashboard_state
+        kept: dict[str, Any] = {}
+        if not permitted and state is not None:
+            # Nothing starts, so nothing would replace the reason the last start
+            # failed: a channel switched off or denied would keep its red row. The
+            # badge below still names what an enabled, unready channel is missing.
+            for field, cleared in (("connect_error", ""), ("connect_failed", False)):
+                name = f"{channel_type}_{field}"
+                if hasattr(state, name):
+                    kept[name] = getattr(state, name)
+                    setattr(state, name, cleared)
+        badged = await loop.run_in_executor(
+            maintenance_executor(), self._badge_unready_channels, (desc,)
+        )
+        if badged is False and getattr(getattr(cfg, channel_type, None), "enabled", False):
+            # The badge could not run: a channel still switched on in the config
+            # keeps the reason it had rather than showing none.
+            for name, value in kept.items():
+                setattr(state, name, value)
         if not permitted:
             logger.info("restart %s: channel is off after reload", channel_type)
             return None
@@ -515,22 +533,50 @@ async def restart_channel(
     # client this start produces is discarded below rather than stored.
     handles = await registry.start_channels(self, (desc,), {channel_type: True})
     client = handles.get(channel_type)
-    if client is None:
-        return None
     async with self._channel_restart_lock:
         if self._channel_restart_gen.get(channel_type, 0) != generation:
             # A newer close landed while this start was connecting: this
             # client was built from a superseded document, so it is torn
             # down rather than stored, and the newer restart brings up the
             # current one.
-            for closing in registry.shutdown_tasks({channel_type: client}, timeout=2.0):
-                try:
-                    await closing
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    logger.debug("restart %s: closing a superseded client failed", channel_type)
-            self._forget_superseded_start(channel_type, client)
+            if client is not None:
+                for closing in registry.shutdown_tasks({channel_type: client}, timeout=2.0):
+                    try:
+                        await closing
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.debug("restart %s: closing a superseded client failed", channel_type)
+                self._forget_superseded_start(channel_type, client)
+            state = self.dashboard_state
+            if (
+                state is not None
+                and not getattr(self, f"_{channel_type}_enabled", False)
+                and channel_type not in self._channel_handles
+            ):
+                # The newer restart left the channel off, but this start wrote its
+                # status after that restart cleared it. Take the status back and
+                # badge again from the current config, so an enabled, unready
+                # channel still names what it is missing. A channel the newer
+                # restart left enabled keeps what its own start writes.
+                setattr(state, f"{channel_type}_connected", False)
+                late: dict[str, Any] = {}
+                for field, cleared in (("connect_error", ""), ("connect_failed", False)):
+                    name = f"{channel_type}_{field}"
+                    if hasattr(state, name):
+                        late[name] = getattr(state, name)
+                        setattr(state, name, cleared)
+                badged = await asyncio.get_running_loop().run_in_executor(
+                    maintenance_executor(), self._badge_unready_channels, (desc,)
+                )
+                switched_on = getattr(getattr(self._cfg, channel_type, None), "enabled", False)
+                if badged is False and switched_on:
+                    # The badge could not run: a channel still switched on in the
+                    # config keeps the reason this start wrote rather than none.
+                    for name, value in late.items():
+                        setattr(state, name, value)
+            return None
+        if client is None:
             return None
         self._channel_handles[channel_type] = client
         # Published only now, under the lock and past the generation check: a
@@ -586,9 +632,9 @@ async def _close_channel_locked(self: GatewayOrchestrator, channel_type: str) ->
     dashboard's mirror registration (a closed transport must not stay
     registered for cross-surface sends), closes the client under
     ``registry.shutdown_tasks``' 2s bound, clears the legacy
-    ``_<channel>_client`` mirror, and bumps the channel's restart
-    generation so a start already connecting from an older document
-    discards its result.
+    ``_<channel>_client`` mirror and the dashboard's ``<channel>_connected``
+    flag, and bumps the channel's restart generation so a start already
+    connecting from an older document discards its result.
     """
     old = self._channel_handles.pop(channel_type, None)
     transports = getattr(self.dashboard_state, "channel_transports", None)
@@ -607,6 +653,14 @@ async def _close_channel_locked(self: GatewayOrchestrator, channel_type: str) ->
                     exc_info=True,
                 )
     setattr(self, f"_{channel_type}_client", None)
+    # The ``<channel>_connected`` flag the closed client's start published says that
+    # client is up. Most clients do not report their own shutdown through their state
+    # callback, so the close clears it: the settings API and System > Services read
+    # it and would keep answering "connected" for a channel that is off. A new start
+    # publishes its own value.
+    state = self.dashboard_state
+    if state is not None:
+        setattr(state, f"{channel_type}_connected", False)
     # Teams' inbound webhook route is pre-registered and OUTLIVES the client: it
     # dispatches to the late-bound ``state.teams_on_activity``, so a closed Teams
     # client whose handler stays bound would keep validating and running turns
@@ -912,7 +966,7 @@ async def _replay_spooled_inbound(self: GatewayOrchestrator, *, spool: Path | No
 
 def _badge_unready_channels(
     self: GatewayOrchestrator, bootable: "tuple[ChannelDescriptor, ...]"
-) -> None:
+) -> bool:
     """Give an ENABLED channel that cannot start a reason the dashboard shows.
 
     Each ``maybe_start_*`` returns None when a credential is missing, which is
@@ -931,14 +985,14 @@ def _badge_unready_channels(
 
     Runs in an executor: ``load_credentials`` reads the credential store.
     Best-effort by construction -- a diagnostic badge must never be able to stop
-    a transport from booting.
+    a transport from booting. Returns False when it could not run, True otherwise.
     """
     try:
         from kiro_crew.channels import channel_readiness
 
         state = self.dashboard_state
         if state is None:
-            return
+            return True
         bootable_types = {d.channel_type for d in bootable}
         # propagate=False: a post-boot readiness read only needs the resolved
         # map; re-seeding os.environ here could restore a credential the live
@@ -955,3 +1009,5 @@ def _badge_unready_channels(
             )
     except Exception:
         logger.debug("channel readiness badge unavailable", exc_info=True)
+        return False
+    return True

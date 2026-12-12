@@ -248,6 +248,7 @@ from kiro_crew.acp.liveness_interactive import (  # noqa: F401 - re-exported for
     NOT_INTERACTIVE,
     InteractiveClassification,
     _classify_segment,
+    _Confirm,
     _git_editor_settings,
     _has_flag,
     _segment_program,

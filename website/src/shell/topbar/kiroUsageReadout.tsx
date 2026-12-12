@@ -9,6 +9,7 @@ import type { KiroAccountUsage } from '../../components/KiroAccountModal'
 import { fmtCompact } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { useKiroAccountReading } from '../../hooks/useKiroAccountReading'
+import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import HoverTip from '../../components/HoverTip'
 
 /** {@link useKiroAccountReading} plus the account modal's open state and the
@@ -25,8 +26,10 @@ export function useKiroUsageReadout() {
   // sign-in status, never from the usage read: off KAS that read goes through
   // kiro-cli and says nothing about Crew's sign-in. A stored sign-in shows
   // nothing here (no balance is read for it off KAS); a lapsed one is the
-  // app-level sign-in notice's to report.
-  const signInOffered = useKiroSignInOffered() === true
+  // app-level sign-in notice's to report. Signing the Crew in is the Crew's
+  // owner's, so a Shared Crew teammate is not offered it.
+  const { notOwner } = useViewerIsNotOwner()
+  const signInOffered = useKiroSignInOffered() === true && !notOwner
   const { data: kasLogin } = useQuery<KasLoginStatus>({
     queryKey: ['kas-login'],
     queryFn: api.kasLoginStatus,

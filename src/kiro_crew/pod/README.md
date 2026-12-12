@@ -28,6 +28,7 @@ kirocrew pod install              # lay down the systemd --user template unit (L
 kirocrew pod provision <wt> [--venv-only]  # build the venv and, unless opted out, the SPA dist
 kirocrew pod up   <wt> [--json]   # bring up an isolated pod → {base_url, token, port}
 kirocrew pod up   <wt> --provision# provision (if needed) then bring it up
+kirocrew pod up   <wt> --checkout PATH  # boot PATH's real path instead of the resolved worktree
 kirocrew pod up   <wt> --approval reads  # boot its gateway in an approval mode
 kirocrew pod up   <wt> --crons          # boot its gateway with the cron scheduler on
 kirocrew pod up   <wt> --no-embeddings  # boot without the embedding model (keyword-search fallback)
@@ -36,20 +37,25 @@ kirocrew pod up   <wt> --seed minimal  # pre-populate its HOME from a named scen
 kirocrew pod scenarios [--json]        # list named scenarios and their descriptions
 kirocrew pod api  <wt> GET sessions    # authenticated request → fixed-key JSON
 kirocrew pod exec <wt> -- status        # run a kirocrew command in the pod environment
-kirocrew pod ls [--json]          # what's running (≈ kubectl get pods) + orphaned HOMEs (with age)
+kirocrew pod ls [--json [--orphans] [--usage]]  # what's running (≈ kubectl get pods) + orphaned HOMEs (with age)
 kirocrew pod prune [--older-than 3d] [--all] [--dry-run] [--json]  # bulk-reclaim orphaned HOMEs
-kirocrew pod status <wt> [--json] # up/down + health; --json also names its service unit and home
+kirocrew pod status <wt> [--json] # up/down + health; --json also names its unit, home, pin, build state and backend_present
 kirocrew pod token  <wt> [--ttl]  # (re)mint a dashboard token for a running pod
 kirocrew pod url    <wt> [--json] # print its base_url (--json: {name, port, base_url})
 kirocrew pod logs   <wt> [-n N] [--json]  # tail its log (the user journal on Linux, log files on macOS and Windows)
-kirocrew pod down   <wt>          # evict → delete its HOME, verified (zero residue)
+kirocrew pod down   <wt> [--expect-checkout PATH [--expect-missing]] [--json]  # evict → delete its HOME, verified (zero residue); refuse unless pinned to PATH (and PATH is gone)
 ```
 
 `<wt>` is a friendly worktree name. It is resolved to a checkout **git-natively**:
 `kirocrew pod up <name>` matches a linked worktree by its directory basename, its
 branch (`<name>` or `feat/<name>`), or an exact path — run it from inside any
 Kiro Crew checkout (or set `KIROCREW_POD_REPO`). The resolved path is pinned so the
-pod's gateway boots without re-consulting git.
+pod's gateway boots without re-consulting git. `pod up <wt> --checkout PATH` names the
+checkout instead: PATH is resolved once to its real path, every link followed, and that
+path is the one provisioned, pinned under the pod's lock and booted. A PATH that does not
+resolve to a directory refuses, and so does a pod already pinned to another checkout or
+whose pin cannot be read, before anything is built and again under the lock; `pod down`
+clears the pin first.
 
 ## The on-ramp (provisioning)
 
@@ -297,6 +303,31 @@ file under it. A lock that cannot be probed counts as in use. A `systemctl stop`
 that fails on a unit systemd was not running (it answers `Unit … not loaded` when
 there is no template to load the instance from) then just means there is nothing
 to stop. A HOME still in use is not listed, and `pod down` refuses and names why.
+`pod ls --json --orphans` prints `{pods, orphans}` for a program: `pods` is the bare
+`--json` array, unchanged, and `orphans` lists every HOME left behind, the in-use ones
+too, each with its `age` in seconds (`null` when it cannot be statted) and `unused`,
+`true` for the ones `pod ls` lists and `pod prune` reclaims. Every `pod ls --json` row
+names `provisioned`, `{venv, dist}` for the checkout the pod's env file pins (the
+`has_venv` / `has_dist` checks `pod up` makes) or `null` when no readable pin names a
+directory, and `--usage` adds `usage` to each row: on Linux the unit's
+`memory_current`, `memory_max`, `cpu_usage_nsec`, `tasks_current` and `invocation_id`
+from one `systemctl --user show`, and `null` on macOS and Windows, for a pod the query
+printed nothing for, or when the query fails. Without `--usage` nothing is asked.
+
+`pod down --json` prints one `{name, outcome, pin, checkout, was_up, had_home, refused,
+error}` object for a program that acts after the stop, and nothing else on stdout (the
+teardown's own diagnostics go to stderr). `outcome` is `stopped` (it ran;
+now stopped, its HOME verified gone, its pin cleared), `reclaimed` (nothing ran; the HOME
+it left, if any, verified gone and the pin cleared), `handed_over` (a new pod claimed the
+name mid-teardown, so its state was left alone) or `failed` (a guard refused, `refused`
+naming `expect_checkout` or `expect_missing`, or the stop did not complete; the env file
+is kept). Exit 0 means `stopped` or `reclaimed` and nothing else: `failed` and
+`handed_over` exit 1 with the object on stdout, a refusal before the pod is judged exits 1
+with no object, and a usage error exits 2. On Linux a failed stop of a name that was not
+running and left no HOME is `failed` in JSON, while the text form still prints "nothing
+to stop" and exits 0. `--expect-missing` (with `--expect-checkout PATH` only) also
+refuses while anything, a link included, is at PATH, judged under the same lock after
+the pin compare and before anything is stopped.
 
 ### Port derivation and allocation
 

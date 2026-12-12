@@ -166,3 +166,18 @@ def test_an_entry_that_cannot_be_built_is_undone(
     item = wl.read_work_item(CONDUCTOR, item_id)
     assert (item.status, item.summary) == ("blocked", "waiting on CI")
     assert _recorded == []
+
+
+def test_a_rebound_worker_gets_no_report_about_its_earlier_item(
+    _recorded: list[tuple[str, dict[str, Any]]],
+) -> None:
+    from kiro_crew.dashboard.memory_guard_report import record_guard_report
+
+    item_id = _bound_item_with_pointers()
+    got = asyncio.run(
+        record_guard_report(SimpleNamespace(), WORKER, SUMMARY, expect_item="it_00000000")
+    )
+    assert got == "" and _recorded == []
+    assert wl.read_work_item(CONDUCTOR, item_id).status == "blocked"
+    got = asyncio.run(record_guard_report(SimpleNamespace(), WORKER, SUMMARY, expect_item=item_id))
+    assert got == item_id

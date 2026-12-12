@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 
 from kiro_crew.security import shell_normalizer as sn
+from kiro_crew.security import shell_normalizer_options as sn_options
 from kiro_crew.security.deny_gate import is_denied
 
 PUSH = "git push origin main"
@@ -145,13 +146,13 @@ def test_many_option_carriers_share_one_scan(monkeypatch: "pytest.MonkeyPatch") 
     # Counted, not timed (a timed ratio measures the runner): the shared memo makes the
     # option reads grow linearly, so doubling n roughly doubles them, never quadruples.
     calls = {"n": 0}
-    real = sn._shell_option_value_count
+    real = sn_options._shell_option_value_count
 
     def counting(token: str, *, bash_mode: bool) -> "int | None":
         calls["n"] += 1
         return real(token, bash_mode=bash_mode)
 
-    monkeypatch.setattr(sn, "_shell_option_value_count", counting)
+    monkeypatch.setattr(sn_options, "_shell_option_value_count", counting)
 
     def reads_for(n: int) -> int:
         calls["n"] = 0

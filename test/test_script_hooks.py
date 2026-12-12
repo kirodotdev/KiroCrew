@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from denied_builtins_on import keystone_with_builtins_on
 from redaction_structured_cases import github_classic
 
 from kiro_crew import platform_compat
@@ -24,6 +25,7 @@ from kiro_crew.hooks import (
     ScriptHookStore,
     run_script_hook,
 )
+from kiro_crew.shell_quoting import shell_quoted
 
 _IS_MACOS = platform.system() == "Darwin"
 _IS_WINDOWS = platform.system() == "Windows"
@@ -1356,6 +1358,9 @@ class TestRunScriptHookShellDenyList:
             "kiro_crew.sandbox.wrap_argv", lambda argv, **k: (list(argv), None)
         )
         _floor_monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: list(argv))
+        # Every built-in rule ships off; these cases are about an owner who turned
+        # them on, which is what the vet then enforces.
+        keystone_with_builtins_on(_floor_monkeypatch)
 
     @pytest.mark.asyncio
     async def test_a_denylisted_command_is_refused_before_it_runs(self, tmp_path: Path):
@@ -1460,7 +1465,7 @@ class TestRunScriptHookShellDenyList:
         # everything) the gate must let it through.
         from kiro_crew.security import is_denied
 
-        command = f"chmod 777 {tmp_path / 'probe'}"
+        command = f"chmod 777 {shell_quoted(tmp_path / 'probe')}"
         # Precondition: this command IS denied by default, so the pass below is the
         # opt-out at work and not a command the gate never matched.
         assert is_denied(command), "precondition: chmod 777 is a default deny rule"

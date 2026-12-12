@@ -754,6 +754,13 @@ describe('App routing', () => {
     expect(scroller.className).toContain(mask)
     setOverflow(0)
     expect(scroller.className).not.toContain(mask)
+    // It scrolls only up and down: a finger gets vertical pans only, and a
+    // sideways offset that arrives another way is put back to 0.
+    expect(scroller).toHaveClass('touch-pan-y')
+    let left = 4
+    Object.defineProperty(scroller, 'scrollLeft', { configurable: true, get: () => left, set: (v: number) => { left = v } })
+    act(() => { scroller.dispatchEvent(new Event('scroll')) })
+    expect(scroller.scrollLeft).toBe(0)
   })
 
   it('keeps the overflow toggle visible while expanded (no disappear / layout shift)', async () => {

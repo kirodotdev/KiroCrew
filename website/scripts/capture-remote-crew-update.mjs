@@ -1,8 +1,7 @@
 /**
  * Screenshots of a remote crew that runs an older version: the Remote Crew
  * row's "Behind" badge and its Update action through confirm, each job phase
- * and each outcome, the crew-window header badge, and the offer that lists
- * behind crews after this machine updates.
+ * and each outcome, and the crew-window header badge.
  *
  * Gateway-free: every /api call is answered by route interception below. Each
  * frame asserts what it must show before it is written, and the script fails
@@ -14,17 +13,9 @@
  *   04-row-<phase>-dark       a running job in its restart and version-check phases
  *   05-row-<outcome>-dark     succeeded (with and without a version) / unchanged /
  *                             unverified / failed / restart-failed
- *   06-offer-<theme>          the post-update offer listing only the behind crew
  *   07-window-<width>-dark    the crew window header at a wide and a 408px pane
  *   08-row-read-failed-dark   the versions read failed: an error, not a quiet row
  *   09-row-refused-dark       the gateway refused the start (a job already runs)
- *   10-offer-read-failed-dark the post-update offer when the versions read failed
- *   11-offer-narrow-failed-dark  the offer on a 320x568 phone with three failed
- *                             updates and long error tails: the card stays on
- *                             screen, Dismiss stays visible, and the body scrolls
- *   12-offer-long-name-dark   the offer on a 320x568 phone, armed for a crew with
- *                             a 128-character unbroken name: confirm and Cancel
- *                             stay on screen
  *
  * Usage (two shells, from website/):
  *   npx vite --host 127.0.0.1 --port 6841 --strictPort
@@ -50,17 +41,6 @@ const VERSIONS = {
     { id: 'build', name: 'build-box', version: '0.9.1', behind: false, updatable: true },
   ],
 }
-// Three behind crews for the narrow offer frame, each with a failed update.
-const MANY_BEHIND = {
-  local_version: '0.9.1',
-  instances: ['dev-box', 'build-box', 'test-box'].map(name => ({ id: name, name, version: '0.9.0', behind: true, updatable: true })),
-}
-const LONG_TAIL = 'Collecting kiro-crew==0.9.1 ... ERROR: Could not find a version that satisfies the requirement '
-  + 'kiro-crew==0.9.1 (from versions: 0.8.4, 0.8.5, 0.9.0). ERROR: No matching distribution found for kiro-crew==0.9.1. '
-  + 'The release feed answered 404 for the requested build; check that this crew can reach the release channel '
-  + 'and that its configured index serves the new version. Retrying the download after a network timeout: '
-  + 'connection to the package index timed out after 30 seconds while fetching the wheel metadata for kiro-crew. '
-  + 'Update aborted; the installed version is unchanged and the gateway keeps running.'
 const CAPS = {
   instance_id: 'dev', version: '0.9.0', local_version: '0.9.1', version_match: true, behind: true,
   agents: [], default_agent: '', models: [], effort_levels: [], workspaces: [], default_workspace: '', unavailable: {},
@@ -85,7 +65,7 @@ function check(name, ok) {
   if (!ok) failed = true
 }
 
-async function open(view, theme, { jobState = null, width = 1000, height = 620, versionsFail = false, refuse = false, many = false, longName = '' } = {}) {
+async function open(view, theme, { jobState = null, width = 1000, height = 620, versionsFail = false, refuse = false } = {}) {
   const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 2 })
   const posts = []
   // A finished update re-reads the versions; the crew is current from then on,
@@ -93,8 +73,6 @@ async function open(view, theme, { jobState = null, width = 1000, height = 620, 
   let versionReads = 0
   const versionsNow = () => {
     versionReads += 1
-    if (many) return MANY_BEHIND
-    if (longName) return { ...VERSIONS, instances: [{ id: 'dev', name: longName, version: '0.9.0', behind: true, updatable: true }] }
     if (jobState?.state !== 'succeeded' || versionReads === 1) return VERSIONS
     return { ...VERSIONS, instances: VERSIONS.instances.map(r => (r.id === 'dev' ? { ...r, version: '0.9.1', behind: false } : r)) }
   }
@@ -116,7 +94,7 @@ async function open(view, theme, { jobState = null, width = 1000, height = 620, 
         ? json({ ok: false, code: 'already_running', error: 'dev-box is already updating' }, 409)
         : json({ ok: true, job: job({}) }, 202)
     }
-    if (/^\/api\/instances\/[^/]+\/update$/.test(path)) return json({ job: many || path.includes('/dev/') ? jobState : null })
+    if (/^\/api\/instances\/[^/]+\/update$/.test(path)) return json({ job: path.includes('/dev/') ? jobState : null })
     if (path === '/api/instances/dev/capabilities') return json(CAPS)
     if (path === '/api/instances/dev/proxy/api/chat/slots') return json([SLOT])
     if (path === '/api/instances/dev/proxy/api/chat/slots/release-notes') return json(DETAIL)
@@ -197,80 +175,6 @@ for (const [name, state, text, offersUpdate] of FRAMES) {
   await page.getByText('dev-box is already updating').waitFor({ timeout: 20_000 })
   check('09-row-refused-dark one POST, refused', posts.length === 1)
   await page.screenshot({ path: `${OUT}/09-row-refused-dark.png` })
-  await page.close()
-}
-
-for (const theme of ['dark', 'light']) {
-  const { page, posts } = await open('offer', theme, { height: 360 })
-  const offer = page.getByTestId('remote-update-offer')
-  await offer.waitFor({ timeout: 20_000 })
-  // The card rises in; shoot it settled, not mid-fade.
-  await offer.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
-  const text = await offer.innerText()
-  check(`06-offer-${theme} lists dev-box`, text.includes('dev-box: 0.9.0'))
-  check(`06-offer-${theme} omits build-box`, !text.includes('build-box'))
-  check(`06-offer-${theme} says it confirms first`, text.includes('Each update asks you to confirm first.'))
-  check(`06-offer-${theme} no POST`, posts.length === 0)
-  await page.screenshot({ path: `${OUT}/06-offer-${theme}.png` })
-  await page.close()
-}
-
-{
-  const { page, posts } = await open('offer', 'dark', { height: 360, versionsFail: true })
-  const offer = page.getByTestId('remote-update-offer')
-  await offer.waitFor({ timeout: 20_000 })
-  await offer.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
-  const text = await offer.innerText()
-  check('10-offer-read-failed-dark says the check failed', text.includes("Could not check your remote crews' versions after this update"))
-  check('10-offer-read-failed-dark no POST', posts.length === 0)
-  await page.screenshot({ path: `${OUT}/10-offer-read-failed-dark.png` })
-  await page.close()
-}
-
-{
-  const W = 320
-  const H = 568
-  const failedJob = job({ state: 'failed', finished_at: 2, error: LONG_TAIL })
-  const { page, posts } = await open('offer', 'dark', { width: W, height: H, many: true, jobState: failedJob })
-  const offer = page.getByTestId('remote-update-offer')
-  await offer.waitFor({ timeout: 20_000 })
-  await page.getByText(/The update on test-box failed/).waitFor({ timeout: 20_000 })
-  await offer.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
-  const card = await offer.boundingBox()
-  check('11-offer-narrow-failed-dark card inside the viewport', !!card && card.y >= 0 && card.y + card.height <= H)
-  const dismiss = await page.getByRole('button', { name: 'Dismiss' }).boundingBox()
-  check('11-offer-narrow-failed-dark Dismiss visible', !!dismiss && dismiss.y >= 0 && dismiss.y + dismiss.height <= H)
-  const body = page.getByTestId('remote-update-offer-body')
-  check('11-offer-narrow-failed-dark body scrolls', await body.evaluate(el => el.scrollHeight > el.clientHeight))
-  check('11-offer-narrow-failed-dark no POST', posts.length === 0)
-  await page.screenshot({ path: `${OUT}/11-offer-narrow-failed-dark.png` })
-  // The last crew's Try again is reachable by scrolling the body. Its accessible
-  // name is "Update <crew>" whichever label it shows.
-  const last = page.getByRole('button', { name: 'Update test-box' })
-  await last.scrollIntoViewIfNeeded()
-  const lastBox = await last.boundingBox()
-  check('11-offer-narrow-failed-dark last Try again reachable', !!lastBox && lastBox.y >= 0 && lastBox.y + lastBox.height <= H)
-  await page.screenshot({ path: `${OUT}/11-offer-narrow-failed-scrolled-dark.png` })
-  await page.close()
-}
-
-{
-  const W = 320
-  const H = 568
-  const longName = 'x'.repeat(128)
-  const { page, posts } = await open('offer', 'dark', { width: W, height: H, longName })
-  const offer = page.getByTestId('remote-update-offer')
-  await offer.waitFor({ timeout: 20_000 })
-  await offer.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
-  await page.getByRole('button', { name: `Update ${longName}` }).click()
-  const confirm = page.getByRole('button', { name: new RegExp(`Update “${longName}” now`) })
-  await confirm.waitFor()
-  const inside = box => !!box && box.x >= 0 && box.x + box.width <= W && box.y >= 0 && box.y + box.height <= H
-  check('12-offer-long-name-dark confirm inside the viewport', inside(await confirm.boundingBox()))
-  check('12-offer-long-name-dark Cancel inside the viewport', inside(await page.getByRole('button', { name: 'Cancel' }).boundingBox()))
-  check('12-offer-long-name-dark card inside the viewport', inside(await offer.boundingBox()))
-  check('12-offer-long-name-dark no POST', posts.length === 0)
-  await page.screenshot({ path: `${OUT}/12-offer-long-name-dark.png` })
   await page.close()
 }
 

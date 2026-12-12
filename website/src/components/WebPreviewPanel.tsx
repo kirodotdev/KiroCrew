@@ -302,6 +302,7 @@ export default function WebPreviewPanel({ sessionKey, active = true }: { session
   const canSnip = isScreenSnipSupported() && !isMobile
 
   const { origins, loaded: originsLoaded, loadError: originsError, allow } = usePreviewOrigins()
+  const pickOrigins = useMemo(() => origins.filter(o => normalizeLocalOrigin(o) !== null), [origins])
 
   // ── Native surface (desktop app) ──
   // Scoped by sessionKey: each Preview tab owns its own native view. `enabled`
@@ -803,11 +804,12 @@ export default function WebPreviewPanel({ sessionKey, active = true }: { session
             <div className="text-[11px] text-muted max-w-[300px] leading-snug">
               {i18nT('components.webPreviewPanel.enter_your_dev_server_url_above_e_g_a_vite_or_st')}
             </div>
-            {/* The configured origins as one-click starting points; with none
-                configured, the way to add one. */}
-            {origins.length > 0 ? (
+            {/* The configured loopback origins as one-click starting points (a
+                listed dev name is for the agent's browser, which this tab never
+                frames); with none configured, the way to add one. */}
+            {pickOrigins.length > 0 ? (
               <div className="flex flex-wrap gap-1.5 justify-center pt-1" data-testid="web-preview-origin-picks">
-                {origins.map(o => (
+                {pickOrigins.map(o => (
                   <button
                     key={o}
                     type="button"

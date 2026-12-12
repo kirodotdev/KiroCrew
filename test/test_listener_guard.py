@@ -39,9 +39,7 @@ from kiro_crew.testing.wait import async_wait_until, await_until
 IS_WINDOWS = sys.platform == "win32"
 
 
-# ---------------------------------------------------------------------------
 # Fixtures / helpers
-# ---------------------------------------------------------------------------
 
 
 async def _live(_request: web.Request) -> web.Response:
@@ -97,9 +95,7 @@ async def _wait_until(pred: Any, *, timeout: float = 5.0) -> None:
     await async_wait_until(pred, timeout=timeout)
 
 
-# ---------------------------------------------------------------------------
 # Pure helpers
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -147,9 +143,7 @@ async def test_http_probe_false_for_non_http_listener() -> None:
         await server.wait_closed()
 
 
-# ---------------------------------------------------------------------------
 # Recovery mechanics (every platform, real aiohttp server)
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -526,9 +520,7 @@ async def test_retire_lets_a_begun_rebind_finish_and_begins_no_other(monkeypatch
         assert guard.exit_code == 0
 
 
-# ---------------------------------------------------------------------------
 # Windows proactor: the real CPython path
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.skipif(not IS_WINDOWS, reason="proactor accept path is Windows-only")
@@ -614,9 +606,7 @@ async def test_windows_peer_rst_before_accept_keeps_serving() -> None:
         assert await _get_live(port) == 200
 
 
-# ---------------------------------------------------------------------------
 # Wiring: the gateway's exit path consults the guard
-# ---------------------------------------------------------------------------
 
 
 def test_gateway_shutdown_consults_listener_guard_exit_code() -> None:
@@ -824,9 +814,7 @@ async def test_arming_an_inert_site_double_is_a_no_op(monkeypatch: Any) -> None:
     assert getattr(state, "_listener_guard", None) is None
 
 
-# ---------------------------------------------------------------------------
 # Reserved-socket (SockSite) recovery keeps the exclusive option set
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

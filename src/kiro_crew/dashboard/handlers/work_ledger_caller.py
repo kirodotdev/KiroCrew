@@ -38,16 +38,12 @@ from kiro_crew.messaging.link import is_channel_session_key
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 
 
-async def _caller_key(
-    request: web.Request, operation: str
-) -> tuple[str, None] | tuple[None, web.Response]:
-    """Vet the calling session and fold its key to the ledger spelling.
+def _refuse_non_internal(request: web.Request, operation: str) -> web.Response | None:
+    """The refusal for a caller that did not present the internal secret, else ``None``.
 
-    Returns ``(key, None)`` or ``(None, refusal)``. Identical in shape and in
-    reasoning to ``session_ledger._resolve_ledger_key``: the recognition gate
-    decides whether this key names a session at all, and the fold is the lossless
-    dashboard-prefix strip so one session's two legitimate spellings reach one
-    record while two distinct channel keys can never collide.
+    :func:`_caller_key`'s first gate. The write routes run it before
+    ``session_control_replay.once`` as well, so a refused caller never takes room in
+    the shared table of kept replies.
     """
     if not request.get("internal_auth"):
         # The internal-secret principal, positively confirmed — NOT inferred from
@@ -72,12 +68,29 @@ async def _caller_key(
             resources="cookie_caller_block",
             error="internal_auth_required",
         )
-        return None, _refuse_403(
+        return _refuse_403(
             "internal_auth_required",
             "The work ledger is reachable only by an agent's MCP tools, which "
             "authenticate with the gateway's internal secret. A browser session "
             "cannot name which ledger it is.",
         )
+    return None
+
+
+async def _caller_key(
+    request: web.Request, operation: str
+) -> tuple[str, None] | tuple[None, web.Response]:
+    """Vet the calling session and fold its key to the ledger spelling.
+
+    Returns ``(key, None)`` or ``(None, refusal)``. Identical in shape and in
+    reasoning to ``session_ledger._resolve_ledger_key``: the recognition gate
+    decides whether this key names a session at all, and the fold is the lossless
+    dashboard-prefix strip so one session's two legitimate spellings reach one
+    record while two distinct channel keys can never collide.
+    """
+    internal = _refuse_non_internal(request, operation)
+    if internal is not None:
+        return None, internal
     state: DashboardState = request.app["state"]
     sk = request.headers.get("X-Session-Key", "")
     refusal = await _recognize_session(
@@ -160,6 +173,31 @@ _CODE_CHANNEL_CALLER = "work_ledger.code_channel_caller"
 def _code_channel_caller(request: web.Request) -> bool:
     """Whether this request's caller is a code channel's conductor (see above)."""
     return request.get(_CODE_CHANNEL_CALLER) is True
+
+
+async def _readmit_caller(
+    request: web.Request, operation: str, body: dict[str, Any]
+) -> web.Response | None:
+    """:func:`_caller_key` again, before a kept work-ledger reply is replayed.
+
+    ``session_control_replay.once`` keeps a write's reply for a resend of the same
+    ``request_id``. The caller can change between the two posts, as it can at any
+    gate, so the resend passes the gate the first post passed, which also records the
+    audience the replay is admitted under. A conductor admitted through the
+    code-channel exemption gets no replay of a record write: the kept reply may come
+    from before that route admitted it, when it was not cut to the published fields.
+    The tool then reports the first post's outcome as unknown.
+    """
+    _key, refusal = await _caller_key(request, operation)
+    if refusal is not None:
+        return refusal
+    if operation == "work_ledger_record" and _code_channel_caller(request):
+        return _refuse_403(
+            "channel_session",
+            "A kept reply is not replayed to a code channel's conductor; read the "
+            "board to see whether the first write landed.",
+        )
+    return None
 
 
 def caller_admission_with_route(

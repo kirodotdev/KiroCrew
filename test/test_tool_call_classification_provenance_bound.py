@@ -628,7 +628,11 @@ class TestTheProvenanceCachesShareOneBound:
             assert await handle._refuse_unretained_provenance(msg, event) is True
         # The host notice is steered first: the reject alone reads as a user's no.
         assert [entry[0] for entry in sent] == ["_session/steer", 21], sent
-        assert sent[1] == (21, {"outcome": {"outcome": "selected", "optionId": "reject"}})
+        rid, body = sent[1]
+        body = dict(body)
+        # The reject carries Crew's own reason on KAS (deny_notice.host_reject_reason).
+        assert body.pop("_meta")["kiro"]["rejectionReason"].startswith("Not the user:")
+        assert (rid, body) == (21, {"outcome": {"outcome": "selected", "optionId": "reject"}})
         notice = sent[0][1]["message"]
         assert "[Kiro Crew host notice]" in notice and "NOT a user action" in notice
         assert "could not keep the details it needs to check the call" in notice
@@ -1005,4 +1009,8 @@ class TestTheProvenanceCachesShareOneBound:
         event = handle._build_permission_event(msg)
         assert event is not None and event.raw_params_trusted is False
         assert await handle._refuse_unretained_provenance(msg, event) is True
-        assert sent == [(41, {"outcome": {"outcome": "selected", "optionId": "reject"}})]
+        [(rid, body)] = sent
+        body = dict(body)
+        # The reject carries Crew's own reason on KAS (deny_notice.host_reject_reason).
+        assert body.pop("_meta")["kiro"]["rejectionReason"].startswith("Not the user:")
+        assert (rid, body) == (41, {"outcome": {"outcome": "selected", "optionId": "reject"}})

@@ -111,6 +111,13 @@ fire condition. See `irq.save_state`, `irq.run`,
 `test_unwritable_state_delivers_instead_of_swallowing_the_window`, and
 `test_a_partial_fire_defers_to_the_unwritable_state_fallback`.
 
+A tick that ends with no window open and the state unchanged from what `load_state`
+read does not write: `run` skips the rewrite (`persist_if_changed`), so a quiet tick of
+a settled watch costs one read and no temp file or rename. A tick holding a window still
+writes each time, because that write is what shows whether the window can be remembered.
+See `test_quiet_ticks_do_not_rewrite_unchanged_state` and
+`test_a_tick_holding_a_window_still_writes_every_tick`.
+
 ## Dedupe and epochs
 
 `irq.run` stores `REVISION` and `NEVER` keys in separate sentinel

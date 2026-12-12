@@ -322,8 +322,9 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # reader sees the pause before a reload re-derives it. Not when the
     # store's pause changed while the run was in flight: that is a
     # resume (or another writer's pause), and the run, which started
-    # from the old state, must not write it back. The failure count
-    # goes with it, or the resume's fresh attempts are lost.
+    # from the old state, must not write it back. The failure count and
+    # its dedup anchor go with it, or the resume's fresh attempts are lost
+    # and the old streak's alert mutes the new one's.
     keep_pause = pause_changed_since_start(target, run.auto_paused_at_start)
     if not keep_pause:
         target.auto_paused = run.auto_paused
@@ -342,10 +343,10 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     target.last_posted_hash = run.last_posted_hash
     target.consecutive_dupes = run.consecutive_dupes
     target.last_posted_at = run.last_posted_at
-    target.last_failure_hash = run.last_failure_hash
-    target.last_failure_at = run.last_failure_at
     if not keep_pause:
         target.consecutive_failures = run.consecutive_failures
+        target.last_failure_hash = run.last_failure_hash
+        target.last_failure_at = run.last_failure_at
     # Same shape as the other runtime->disk copies on this call: a
     # field `_execute` sets on the in-memory `run` is invisible after
     # reload unless copied here explicitly. A cancelled run never

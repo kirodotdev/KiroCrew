@@ -25,18 +25,21 @@ if TYPE_CHECKING:
         _TITLE_ORIGIN_AGENT,
         _TITLE_ORIGIN_AUTO,
         _TITLE_ORIGIN_USER,
-        _TITLE_PROMPT_ROLES,
-        _TITLE_PROMPT_WINDOW,
+        FORK_TITLE_MARKER,
         NEW_SESSION_TITLE,
         DashboardState,
         _ChatSlot,
+        _conversation_rows,
         _current_ticket_key,
         _fallback_title_from_messages,
         _generate_title_via_kiro,
         _is_member_thread,
         _persist_title,
+        _session_title_window,
+        _split_ticket_prefix,
         _ticket_key_if_enabled,
         _with_ticket_prefix,
+        drop_title_notice,
         effective_session_key,
         is_slack_slot,
         logger,
@@ -54,37 +57,44 @@ async def generate_manual_title(state: DashboardState, slot: _ChatSlot) -> str:
     model and the heuristic fallback both had nothing better than the
     placeholder, so the caller keeps the current title. A crewmate's own DM
     thread always answers ``""``: its name is the crewmate's, not generated.
+    A fork's new name keeps the ``FORK_TITLE_MARKER`` its title leads with.
     """
     if _is_member_thread(slot):
         return ""
+    # As in ``maybe_refresh_title``: the marker goes back in front of the new
+    # name, and the ticket key is read from the name behind it.
+    marker = FORK_TITLE_MARKER if slot.title.startswith(FORK_TITLE_MARKER) else ""
     try:
-        # Window the RECENT conversational tail: the user reaches for
-        # "Regenerate title" when the current name does not fit, so the
-        # prompt must be built from what the session is about NOW, not its
-        # opening turns. Filter to the roles the prompt builder keeps BEFORE
-        # slicing — the raw list interleaves tool/permission/status rows, so
-        # a raw tail over a tool-heavy turn could window every usable line
-        # out and leave the click a silent no-op. The prompt builder's head
-        # slice is a no-op on this pre-windowed tail, so the initial
-        # auto-title path (which passes the full list and wants the opening
-        # messages) is unaffected.
-        convo = [m for m in slot.messages if m.get("role") in _TITLE_PROMPT_ROLES]
+        # Name the WHOLE session: the opening message, the latest compaction
+        # summary and the newest conversation rows, tool rows dropped first
+        # (``_session_title_window``). The window is never longer than the
+        # prompt builder's head slice, so that slice keeps all of it.
+        convo = _conversation_rows(slot.messages)
+        base_title = slot.title.removeprefix(marker)
         # Same label as the automatic paths: the key the title already leads
         # with, else the opening message's.
-        key = await _ticket_key_if_enabled(_current_ticket_key(slot.title, convo))
+        key = await _ticket_key_if_enabled(_current_ticket_key(base_title, convo))
+        # The model sees the name it replaces, as the refresh does: without the
+        # fork marker and the ticket key, which go back on unchanged below.
+        current = _split_ticket_prefix(base_title)[1] if key else base_title
+        if current == NEW_SESSION_TITLE:
+            current = ""
         # Ungated: a person is waiting, and a memory refusal would replace the
         # current title with the heuristic fallback below.
         title = await _generate_title_via_kiro(
             state,
-            convo[-_TITLE_PROMPT_WINDOW:],
+            _session_title_window(convo),
             session_key=effective_session_key(slot),
             memory_gate=False,
+            current_title=current,
         )
-        return _with_ticket_prefix(title, key)
+        title = _with_ticket_prefix(title, key)
     except Exception:
         logger.debug("Title generation failed for slot %s", slot.key, exc_info=True)
         title = _fallback_title_from_messages(slot.messages, slack=is_slack_slot(slot))
-        return "" if title == NEW_SESSION_TITLE else title
+        if title == NEW_SESSION_TITLE:
+            return ""
+    return f"{marker}{title}" if title else ""
 
 
 async def apply_regenerated_title(
@@ -117,6 +127,7 @@ async def apply_regenerated_title(
     slot._title_low_signal = False
     slot._title_epoch += 1
     epoch = slot._title_epoch
+    await drop_title_notice(state, slot)
     saved = await _persist_title(state, slot, still_current=still_current)
     # RE-CHECK after the persist await, mirroring the refresh path: a rename
     # landing during the write has already pushed ITS name, so pushing our
@@ -263,6 +274,12 @@ async def api_chat_slot_rename(request: web.Request) -> web.Response:
     # Best-effort save, as on main: the live slot stays authoritative and its
     # next full save writes the title (see ``apply_manual_title``).
     caller = request.get("app", "") or "dashboard"
+    # Saving the name the session already has renames nothing: keep its origin, so
+    # an unchanged save from the rename box does not lock an auto title as the
+    # person's own, and write no manual-rename row.
+    if title == slot.title:
+        record_rename_route_access(caller, slot.key)
+        return web.json_response({"ok": True, "title": title})
     await apply_manual_title(
         state, slot, title, route="rename_route", caller=caller, source="dashboard"
     )

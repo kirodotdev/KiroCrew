@@ -306,7 +306,9 @@ class TestProbeTeardownReporting:
         tunnel._monitor_task = asyncio.ensure_future(asyncio.sleep(0))
         with caplog.at_level(logging.WARNING, logger="kiro_crew.instances.ssh_tunnel_manager"):
             await tunnel._probe_teardown()
-        assert caplog.records == []
+        assert [
+            r for r in caplog.records if r.name == "kiro_crew.instances.ssh_tunnel_manager"
+        ] == []
 
 
 @pytest.mark.asyncio
@@ -389,7 +391,11 @@ class TestWindowsSurvivorWarning:
         with caplog.at_level(logging.WARNING, logger="kiro_crew.instances.ssh_tunnel_manager"):
             await tunnel.stop()
         assert tunnel.status.state == TunnelState.STOPPED
-        return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        return [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.instances.ssh_tunnel_manager" and r.levelno == logging.WARNING
+        ]
 
     @pytest.mark.asyncio
     async def test_open_pipes_after_stop_log_the_held_port(
@@ -429,3 +435,155 @@ class TestWindowsSurvivorWarning:
         monkeypatch.setattr(platform_compat, "IS_POSIX", True)
         assert await self._stop(False, caplog) == []
         assert signals == []
+
+
+class TestWindowsPinnedDrain:
+    """With the wrapper's creation time recorded, Windows ends the plugin it left."""
+
+    @pytest.fixture(autouse=True)
+    def windows(self, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
+        _floor_monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        _floor_monkeypatch.setattr(platform_compat, "IS_POSIX", False)
+        _floor_monkeypatch.setattr(child_mod, "_EXITED_SETTLE_SECS", 0)
+        _floor_monkeypatch.setattr(child_mod, "_TERMINATE_WAIT_SECS", 0)
+
+    @staticmethod
+    async def _stop(
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        *,
+        token: str | None,
+        drain: Any,
+    ) -> tuple[list[str], list[tuple[int, str, int]]]:
+        calls: list[tuple[int, str, int]] = []
+        wrapper = _ExitedWrapper(False)
+
+        def _pinned(pid: int, start: str, sig: int) -> bool:
+            calls.append((pid, start, sig))
+            return drain(wrapper)
+
+        monkeypatch.setattr(platform_compat, "kill_process_tree_pinned", _pinned)
+        tunnel = _ssm_tunnel()
+        tunnel._proc = wrapper  # type: ignore[assignment]
+        tunnel._child_pgid = None
+        tunnel._child_start_time = token
+        tunnel.status.state = TunnelState.CONNECTED
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.instances.ssh_tunnel_manager"):
+            await tunnel.stop()
+        warnings = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.instances.ssh_tunnel_manager" and r.levelno == logging.WARNING
+        ]
+        return warnings, calls
+
+    @pytest.mark.asyncio
+    async def test_a_drained_plugin_frees_the_port_without_a_warning(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def _drain(wrapper: _ExitedWrapper) -> bool:
+            wrapper.stdout._eof = wrapper.stderr._eof = True  # the plugin's pipes close
+            return True
+
+        warnings, calls = await self._stop(monkeypatch, caplog, token="1337", drain=_drain)
+        assert warnings == []
+        assert calls == [(4242, "1337", platform_compat.SIGKILL)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("outcome", ["refused", "raised", "unsettled"])
+    async def test_a_drain_that_does_not_free_the_port_logs_it_once(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, outcome: str
+    ) -> None:
+        def _drain(wrapper: _ExitedWrapper) -> bool:
+            if outcome == "raised":
+                raise OSError("incomplete cleanup")
+            return outcome == "unsettled"
+
+        warnings, calls = await self._stop(monkeypatch, caplog, token="1337", drain=_drain)
+        assert len(warnings) == 1
+        assert "127.0.0.1:53997 may still be held" in warnings[0]
+        assert len(calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_no_recorded_identity_signals_nothing(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        warnings, calls = await self._stop(monkeypatch, caplog, token=None, drain=lambda w: True)
+        assert len(warnings) == 1
+        assert calls == []
+
+    def test_the_identity_is_read_for_a_windows_ssm_wrapper_only(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(platform_compat, "process_start_time", lambda pid: f"t{pid}")
+        wrapper = _ExitedWrapper(False)
+        assert _SshTunnel._spawned_start_time(wrapper, "ssm") == "t4242"  # type: ignore[arg-type]
+        assert _SshTunnel._spawned_start_time(wrapper, "ssh") is None  # type: ignore[arg-type]
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        assert _SshTunnel._spawned_start_time(wrapper, "ssm") is None  # type: ignore[arg-type]
+
+
+#: Prints its pid on the pipes it inherited, then holds them until its stop file
+#: appears, so cleanup ends it without signalling any pid; 60 s bounds a stray one.
+_PIPE_HOLDING_PLUGIN = (
+    "import os, sys, time\n"
+    "print(os.getpid(), flush=True)\n"
+    "end = time.monotonic() + 60\n"
+    "while not os.path.exists(sys.argv[1]) and time.monotonic() < end:\n"
+    "    time.sleep(0.05)\n"
+)
+
+#: Starts the plugin on its own pipes, then exits once its go file appears.
+_EXITING_WRAPPER = (
+    "import os, subprocess, sys, time\n"
+    "subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]])\n"
+    "end = time.monotonic() + 60\n"
+    "while not os.path.exists(sys.argv[3]) and time.monotonic() < end:\n"
+    "    time.sleep(0.05)\n"
+)
+
+
+@pytest.mark.skipif(not platform_compat.IS_WINDOWS, reason="Windows process tree")
+@pytest.mark.asyncio
+async def test_windows_stop_ends_the_plugin_an_exited_wrapper_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A started Windows tunnel whose wrapper exited: stop ends the plugin, no warning."""
+    # The base interpreter, not the venv redirector's extra pid, so the plugin is the
+    # wrapper's own child, as session-manager-plugin is aws.exe's.
+    python = getattr(sys, "_base_executable", sys.executable)
+    stop, go = tmp_path / "plugin.stop", tmp_path / "wrapper.go"
+    argv = [python, "-c", _EXITING_WRAPPER, _PIPE_HOLDING_PLUGIN, str(stop), str(go)]
+    tunnel = _ssm_tunnel()
+    monkeypatch.setattr(tunnel, "_spawn_argv_env", lambda: (argv, dict(os.environ)))
+
+    async def _plugin_listening() -> bool:
+        # Stands in for the plugin's bound port: up once it printed its pid.
+        return bool(tunnel._stdout_buf.strip())
+
+    monkeypatch.setattr(tunnel, "_port_reachable", _plugin_listening)
+    plugin = 0
+    try:
+        assert await tunnel.start()
+        proc = tunnel._proc
+        assert proc is not None
+        plugin = int(tunnel._stdout_buf.split()[0])
+        go.write_text("", encoding="utf-8")  # the wrapper exits; the plugin keeps the pipes
+        await async_wait_until(lambda: proc.returncode is not None)
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.instances.ssh_tunnel_manager"):
+            await tunnel.stop()
+        assert [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.instances.ssh_tunnel_manager" and r.levelno >= logging.WARNING
+        ] == []
+        await async_wait_until(
+            lambda: not platform_compat.pid_exists(plugin),
+            timeout=10,  # flake-ok: the drain confirms exit, well under the 60 s self-exit
+        )
+    finally:
+        stop.write_text("", encoding="utf-8")
+        go.write_text("", encoding="utf-8")
+        await tunnel.stop()
+        if plugin:
+            await async_wait_until(lambda: not platform_compat.pid_exists(plugin))
