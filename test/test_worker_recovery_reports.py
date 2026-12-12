@@ -76,7 +76,9 @@ def _fake_clock(monkeypatch, rec: Any) -> _Clock:
             # callback runs, and gathering it again does not yield, so this would spin.
             while pending := [task for task in rec.inflight if not task.done()]:
                 await real.gather(*pending, return_exceptions=True)
-            clock.mono += timeout
+            # A wait with no deadline (a picked resume's own entry) ends on the kick its
+            # resume sets once it returns: no time passes.
+            clock.mono += timeout if timeout != float("inf") else 0.0
             raise real.TimeoutError
 
     monkeypatch.setattr(wr, "time", SimpleNamespace(monotonic=clock.monotonic, time=clock.time))
@@ -234,7 +236,7 @@ def test_a_sign_in_wait_keeps_its_60_s_poll(monkeypatch) -> None:
     clock = _fake_clock(monkeypatch, rec)
     probes: list[float] = []
 
-    async def fake_resume(name: str, reason: str, detail: str) -> None:
+    async def fake_resume(name: str, reason: str, detail: str, picked: Any = None) -> None:
         probes.append(clock.mono)
         if len(probes) < 4:
             rec.signed_out.add(name)  # still signed out: parked again
@@ -356,7 +358,7 @@ def _parks_run(monkeypatch, fake_resume: Any, setup: Any) -> tuple[Any, _Clock, 
         await wait_for(aw, timeout)
 
     monkeypatch.setattr(wr.asyncio, "wait_for", counted, raising=False)
-    monkeypatch.setattr(rec, "_resume", lambda n, r, d: fake_resume(rec, clock, n, r))
+    monkeypatch.setattr(rec, "_resume", lambda n, r, d, *_p: fake_resume(rec, clock, n, r))
     setup(rec, clock)
     asyncio.run(finished(rec._run(), "rec._run()"))
     return rec, clock, waits
@@ -367,7 +369,9 @@ def _broken_paced(rec: Any, why: str, times: int, clock: _Clock, raised: list[fl
     paced = rec._paced
 
     async def broken(coro: Any, **kw: Any) -> None:
-        if coro.cr_frame.f_locals.get("why") == why and len(raised) < times:
+        local = coro.cr_frame.f_locals  # the engine's own send, or one picked into ``due``
+        sent_for = local.get("why") or (local.get("picked") or ("", ""))[1]
+        if sent_for == why and len(raised) < times:
             raised.append(clock.mono)
             coro.close()
             raise RuntimeError("a bug in a probe")
@@ -453,7 +457,7 @@ def test_a_lone_worker_whose_traces_never_land_is_dropped_at_the_cap(monkeypatch
     rec, clock, rung, (name,) = _missing_fleet(monkeypatch, 1)
     sends: list[float] = []
 
-    async def engine(n: str, reason: str, detail: str) -> None:
+    async def engine(n: str, reason: str, detail: str, picked: Any = None) -> None:
         sends.append(clock.mono - 1000)
         await rec._missed(n, reason, detail)  # what _resume does when its trace misses
 
@@ -472,7 +476,7 @@ def test_a_capped_canary_does_not_hold_the_other_worker(monkeypatch) -> None:
     a, b = names
     resumed: dict[str, float] = {}
 
-    async def engine(n: str, reason: str, detail: str) -> None:
+    async def engine(n: str, reason: str, detail: str, picked: Any = None) -> None:
         if n == a:
             await rec._missed(n, reason, detail)
         elif clock.mono - 1000 < 120:

@@ -528,18 +528,18 @@ report that misses is tried again by a `_resume` with that reason, which sends n
 A start that fails after a Stop (`retries_start`) goes the same way. A Stop on the idle
 worker while it waits (a due resume, a held throttle retry, the sign-in wait) goes to
 `_Recovery.stop_waits` from `stop_held`. A due resume stays in `due` from the moment the
-loop picks it (its time set to infinity, so it is not picked twice) through the pace sleep
-and the resume's own reads, until its dispatch takes it (`_Recovery._claim`, in
-`prepare_dispatch` or before the signed-out queue start), so a Stop at any of those points
-finds it: every wait of the slot is dropped and the Stop is told at once through `_resume`
-with reason `stopped`, unless a newer turn began first (that turn's death tells itself).
-With the switch on, two windows are left after the claim and before the turn runs: while
-`prepare_dispatch` awaits the resume's trace write (`_trace`), and while
-`_start_next_queued_turn` awaits its parked-work check, which suspends only with Shared Crew
-admission installed and a queued entry carrying parked work (reached from
-`continue_slot_turn` and from the signed-out queue start). A Stop in either finds no entry
-and does not stop that resume.
-The claim stays before the trace so that no try is counted for a resume a Stop dropped.
+loop picks it (its time set to infinity, so it is not picked twice) through the pace sleep,
+the resume's own reads and its trace write (`_trace`), until its dispatch takes it
+(`_Recovery._claim`, in `continue_slot_turn`'s synchronous `before_dispatch` right before
+the queue insert, or before the signed-out queue start). The sign-in poll picks a parked
+worker into `due` the same way. So a Stop at any of those points finds it: every wait of the
+slot is dropped and the Stop is told at once through `_resume` with reason `stopped`,
+unless a newer turn began first (that turn's death tells itself). A Stop during the trace
+write still drops the resume, after the trace counted a try for it. With the switch on, one
+window is left after the claim and before the turn runs: while `_start_next_queued_turn`
+awaits its parked-work check, which suspends only with Shared Crew admission installed and a
+queued entry carrying parked work (reached from `continue_slot_turn` and from the
+signed-out queue start). A Stop there finds no entry and does not stop that resume.
 A told Stop marks the dead turn's newest row with meta
 after its newest turn opener (`meta.recovery_stop_told`, set in `_Recovery._stopped` and
 saved with `save_slot_off_loop` before the bell), and it is read at one place, `_resume`,
