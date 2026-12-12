@@ -1171,7 +1171,10 @@ probe to miss. The displacement policy has ONE implementation,
 `_detach_bg_runtime_locked(runtime, cause, *, park_only=False, kill_now=False)`:
 the runtime is
 killed if idle, and **parked on `_draining_bg_runtimes` if it has live or
-initializing handles**, except that `get_bg_session()` passes `kill_now` for the
+initializing handles** (a session whose `session/new` answered, in
+`_unclaimed_new_sessions` until `create_session` returns its handle or
+`terminate_session` tears it down, counts as initializing, so its harness's
+`after_session_start` step does not read idle), except that `get_bg_session()` passes `kill_now` for the
 `_BG_KILL_NOW_STALE_REASONS` (`"handles"` only), which kills it busy or idle:
 past the handle ceiling the process is the danger, and a park would keep it
 growing while it drains. `"rss"` is deliberately not a kill-now reason: killing on

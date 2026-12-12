@@ -659,6 +659,12 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
             # (an empty first ``rawInput``), so the batch window classifies the
             # call again; its open or settled state is left as it was.
             batch_guard.note_refined(getattr(self, "_batch_window", None), ev)
+            # The oracle's attribution takes that command too, once, so its
+            # shell-child match key is the command and not the first frame's
+            # placeholder (opencode's cwd). A refined judged call gets a fresh
+            # oracle: a child tracked on the old key is not this command's.
+            if self._tool_tracker.refine_shell(liveness_key(ev.tool_call_id or ""), ev.tool_input):
+                self._retire_liveness_state()
         elif ev.kind == EVENT_TOOL_RESULT:
             # The raw frame, not the display-cut ``tool_output``: the guard
             # learns what the model saw, up to its own scan bound.
