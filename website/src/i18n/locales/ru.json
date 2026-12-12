@@ -8898,7 +8898,8 @@
     "frameLinkBridge": {
       "openHost": "Открыть {{host}}",
       "openChat": "Открыть чат",
-      "openPage": "Открыть страницу"
+      "openPage": "Открыть страницу",
+      "openNamedPage": "Открыть {{page}}"
     },
     "useArtifactFolders": {
       "move_refused": "Не удалось переместить артефакт."

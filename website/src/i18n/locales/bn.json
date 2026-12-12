@@ -8566,7 +8566,8 @@
     "frameLinkBridge": {
       "openHost": "{{host}} খোলো",
       "openChat": "চ্যাট খোলো",
-      "openPage": "পেজ খোলো"
+      "openPage": "পেজ খোলো",
+      "openNamedPage": "{{page}} খোলো"
     },
     "useArtifactFolders": {
       "move_refused": "আর্টিফ্যাক্টটি সরানো যায়নি।"

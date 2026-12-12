@@ -8566,7 +8566,8 @@
     "frameLinkBridge": {
       "openHost": "{{host}} öffnen",
       "openChat": "Chat öffnen",
-      "openPage": "Seite öffnen"
+      "openPage": "Seite öffnen",
+      "openNamedPage": "{{page}} öffnen"
     },
     "useArtifactFolders": {
       "move_refused": "Das Artefakt konnte nicht verschoben werden."

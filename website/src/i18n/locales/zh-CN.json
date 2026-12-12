@@ -8400,7 +8400,8 @@
     "frameLinkBridge": {
       "openHost": "打开 {{host}}",
       "openChat": "打开聊天",
-      "openPage": "打开页面"
+      "openPage": "打开页面",
+      "openNamedPage": "打开 {{page}}"
     },
     "useArtifactFolders": {
       "move_refused": "产物未能移动。"

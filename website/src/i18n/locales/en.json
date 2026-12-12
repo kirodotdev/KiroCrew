@@ -3778,7 +3778,8 @@
     "frameLinkBridge": {
       "openHost": "Open {{host}}",
       "openChat": "Open chat",
-      "openPage": "Open page"
+      "openPage": "Open page",
+      "openNamedPage": "Open {{page}}"
     },
     "useArtifactFolders": {
       "move_refused": "The artifact was not moved."
