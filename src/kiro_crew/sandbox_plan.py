@@ -252,6 +252,10 @@ class PlanHost:
     git_control_readonly: tuple[str, ...] = ()
     #: The probes for each absolute ``extra_writable_dirs`` candidate.
     carveout_probes: tuple[CarveoutProbe, ...] = ()
+    #: The canonical spellings of the sealed ``app-sources`` roots that differ from the
+    #: ones the plan seals (a data home reached through a symlink), so an installer
+    #: carve-out's canonical spelling still lies inside a carveable parent.
+    installer_canonical_parents: tuple[str, ...] = ()
     #: The operator's ``agent.sandbox_readonly_paths``, one probe per configured entry
     #: (``~`` already expanded). Empty when the key is unset, which plans exactly what
     #: it planned before the key existed.
@@ -836,7 +840,9 @@ def writable_carveouts(
 
     ``extra_writable_dirs`` is NOT general-purpose: it exists for a caller that hands a
     child its OWN self-derived directory INSIDE the sealed runtime parent
-    (``<data home>/run``) and needs that one directory writable. The uses are:
+    (``<data home>/run``) and needs that one directory writable, or, for the registry
+    installer, the ONE app checkout directly under the sealed ``app-sources`` root
+    (:func:`installer_carveable_parents`). The uses are:
 
     * ``run/t/<probe>`` -- the MCP probe's private ``TMPDIR``;
     * the npm resolver's private install prefix (``mcp_gateway.resolve_once``);
@@ -854,7 +860,8 @@ def writable_carveouts(
     and canonical spelling against every seal the plan emits:
 
     * it must lie inside a ``carveable_parents`` entry -- the runtime parent's write
-      seal is the ONLY seal this parameter may punch through;
+      seal and the installer's ``app-sources`` root are the ONLY seals this parameter
+      may punch through;
     * no guard (``subtree_guards`` -- read-hidden trees, read-only ceilings, the voice
       runtime -- or ``literal_guards`` -- sealed single files, rename guards) may equal
       the carve-out or live inside it, since the override would re-open that guard;
@@ -915,6 +922,25 @@ def writable_carveouts(
             continue
         approved.extend(spellings)
     return list(dict.fromkeys(approved)), refusals
+
+
+#: The sealed crew-home leaf the registry installer writes into: the one read-only
+#: entry that may hold a write carve-out for a single checkout (see
+#: :func:`writable_carveouts`).
+INSTALLER_CARVEABLE_LEAF = "app-sources"
+
+
+def installer_carveable_parents(readonly: Iterable[str]) -> list[str]:
+    """The sealed app-checkout roots among *readonly*, at every spelling it holds.
+
+    The registry installer's sandboxed git, build and install-script steps write ONE
+    checkout under it, so that checkout may be re-opened read-write while the others
+    stay sealed. The root itself is a guard, so it is never re-opened, and every other
+    read-only entry stays a hard seal.
+    """
+    return [
+        p for p in readonly if os.path.basename(os.path.normpath(p)) == INSTALLER_CARVEABLE_LEAF
+    ]
 
 
 def stand_in_roots(uid: int) -> list[str]:
@@ -1319,7 +1345,9 @@ def _namespace_plan(
         + [path for path in readonly if path not in set(runtime_parents)]
         + ([os.path.join(home, ".ssh")] if hide_ssh else []),
         literal_guards=[fold(os.path.join(home, f)) for f in files],
-        carveable_parents=runtime_parents,
+        carveable_parents=runtime_parents
+        + installer_carveable_parents(readonly)
+        + list(host.installer_canonical_parents),
     )
     # The operator's layer, checked against every crew rule this plan emits. The
     # launcher applies it before them all, so each crew rule lands on top of it.
@@ -1594,7 +1622,9 @@ def _seatbelt_plan(
         {probe.raw: probe for probe in host.carveout_probes},
         subtree_guards=masked_targets + readonly + caller_targets + ([ssh_dir] if hide_ssh else []),
         literal_guards=ancestor_guards + home_files,
-        carveable_parents=runtime_parents,
+        carveable_parents=list(runtime_parents)
+        + installer_carveable_parents(readonly)
+        + list(host.installer_canonical_parents),
     )
     # The operator's layer is rendered FIRST and the crew rules after it, so on every
     # path both match, the later crew rule decides. Its exceptions are still checked
