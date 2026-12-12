@@ -50,6 +50,7 @@ from typing import Any, Awaitable, Callable, Iterator, Mapping, Protocol, Sequen
 
 from kiro_crew import _facade_mirror, acp_tool_gate, platform_compat
 from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, is_windows_spawn_blocked
+from kiro_crew.acp.spawn_env_record import log_spawn_env
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import _STDOUT_BUFFER_LIMIT
 from kiro_crew.agent_sdk.backends import launch_for
@@ -1567,10 +1568,10 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # scrub, which still removes any denied name. Off-loop (reads config);
     # guarded because the sandbox launcher above is live. A driver that already
     # read it for this spawn hands that snapshot over instead.
-    if request.agent_env is not None:
-        env.update(request.agent_env)
-    else:
-        env.update(await host._to_thread_guarding_sandbox(tools.agent_env_overlay))
+    agent_env = request.agent_env
+    if agent_env is None:
+        agent_env = await host._to_thread_guarding_sandbox(tools.agent_env_overlay)
+    env.update(agent_env)
     if request.extra_env:
         env.update(request.extra_env)
     # The contributed MCP launcher dirs go LAST, after everything the gateway's
@@ -1591,7 +1592,9 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # point there. Kept after the driver's credential repair so no resolver can
     # reintroduce a denied variable. forward_ssh_auth_sock is the verdict the wrap
     # applied, handed back above.
+    before_scrub = frozenset(env)
     env = tools.scrub_agent_subprocess_env(env, forward_ssh_auth_sock=forward_ssh_auth_sock)
+    scrubbed = len(before_scrub - frozenset(env))
     if had_ssh_auth_sock and not forward_ssh_auth_sock:
         await _note_ssh_auth_sock_withheld(host, tools, request)
     # ACP harnesses can start their own managed MCP children, which boot an
@@ -1648,6 +1651,14 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # Names only, never values: what a ``${NAME}`` the child expands itself can
     # resolve to (``mcp_ref_guard.warn_unset_env_placeholders``).
     host._child_env_names = frozenset(env)
+    log_spawn_env(
+        tools.logger,
+        env,
+        scrubbed=scrubbed,
+        from_agent_env=len(agent_env),
+        from_extra_env=len(request.extra_env or {}),
+        fold_case=not tools.platform_compat.IS_POSIX,
+    )
 
     await host._discard_bound_workspace()
     if request.internal_sandbox:
