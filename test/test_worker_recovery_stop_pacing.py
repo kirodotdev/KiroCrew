@@ -83,25 +83,27 @@ def test_a_stop_before_the_pace_sleep_sends_nothing(monkeypatch) -> None:
 def test_a_stop_during_the_pace_sleep_drops_that_resume(monkeypatch) -> None:
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def held_sleep(_secs: float) -> None:
-        entered.set()
-        await release.wait()
-
     async def main() -> _World:
-        world = _World(monkeypatch, ["a", "b"])
-        monkeypatch.setattr(wr.asyncio, "sleep", held_sleep)
-        world.rec.next_start = wr.time.monotonic() + 3600  # b waits its turn behind a
-        world.rec.due.pop("a")
+        world = _World(monkeypatch, ["a"])
+        real = world.rec._paced
+
+        async def held_pace(coro: Any, *, paced: bool = True) -> None:
+            entered.set()  # where the pace sleep waits its turn
+            await release.wait()
+            await real(coro, paced=paced)
+
+        monkeypatch.setattr(world.rec, "_paced", held_pace)
         loop = asyncio.ensure_future(world.rec._run())
-        await asyncio.wait_for(entered.wait(), 30)  # b is in the pace sleep
-        assert world.stop("b") is True
+        await asyncio.wait_for(entered.wait(), 30)
+        assert world.stop("a") is True
+        monkeypatch.setattr(world.rec, "_paced", real)
         release.set()
         await finished(loop, "rec._run()")
         await finished(asyncio.gather(*list(world.rec.inflight)), "the started resumes")
         return world
 
     world = asyncio.run(main())
-    assert world.sent == [] and world.told == ["b"]
+    assert world.sent == [] and world.told == ["a"]
 
 
 def test_a_stop_while_the_resume_is_prepared_drops_its_dispatch(monkeypatch) -> None:
