@@ -281,6 +281,9 @@ class LocalCredential:
     paused: bool = False
     #: The entitlements both the token's ``ent`` and the grant's record hold now.
     entitlements: frozenset[str] = frozenset()
+    #: The grant record's kind and, for :data:`KIND_INSTALLED`, its App: never a claim.
+    kind: str = KIND_LOCAL
+    app: str = ""
 
     def allows(self, scope: str) -> bool:
         return scope in self.scopes
@@ -1493,6 +1496,7 @@ class LocalAuthorization:
             # An installed App turned off, with the feature preview off, or reinstalled is
             # refused as paused even when no pause was written.
             paused = grant["status"] == PAUSED or _app_off(grant)
+            installed = grant.get("kind") == KIND_INSTALLED
             # A paused credential may do nothing, so its scopes only name what it was
             # given; they never read the App's live state, which may be another install's.
             usable = grant["scopes"] if paused else _effective_scopes(grant)
@@ -1505,6 +1509,8 @@ class LocalAuthorization:
                 # Both must hold it: an owner who took one back refuses the next request.
                 entitlements=frozenset(_entitlements(claims.get("ent")))
                 & frozenset(_entitlements(grant.get("entitlements"))),
+                kind=KIND_INSTALLED if installed else KIND_LOCAL,
+                app=str(grant.get("app", "")) if installed else "",
             )
         except (OSError, ValueError, KeyError, TypeError):
             return None

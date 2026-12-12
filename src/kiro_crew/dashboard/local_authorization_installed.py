@@ -31,7 +31,12 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
-from kiro_crew.apps.crew_api_grant import INSTALLED_SCOPES, installed_scopes, same_install_digest
+from kiro_crew.apps.crew_api_grant import (
+    INSTALLED_ONLY_SCOPES,
+    INSTALLED_SCOPES,
+    installed_scopes,
+    same_install_digest,
+)
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.sel import sel
 
@@ -85,11 +90,18 @@ def _audit(operation: str, caller: str, grant_id: str, app: str, outcome: str) -
     )
 
 
+def _entitled_by(entitlement: object, scopes: Iterable[str]) -> bool:
+    """Whether one of *scopes* is the installed-only scope *entitlement* goes with."""
+    return any(INSTALLED_ONLY_SCOPES.get(s) == entitlement for s in scopes)
+
+
 def _apply(grant: dict[str, Any], terms: InstalledTerms) -> None:
     """Set *grant*'s scopes, name and Bots to *terms*, with the meanings the install showed."""
     scopes = installed_scopes(terms.scopes)
     grant["client_name"] = terms.display_name[: la.CLIENT_NAME_MAX]
     grant["scopes"] = scopes
+    # An installed-only scope's entitlement is held exactly while the scope is.
+    grant["entitlements"] = [e for e in INSTALLED_ONLY_SCOPES.values() if _entitled_by(e, scopes)]
     grant["install"] = terms.install
     # The install showed what bots:chat means; the memory default is local
     # authorization's own.
@@ -197,6 +209,9 @@ def narrow(store: la.LocalAuthorization, app: str, scopes: Iterable[str], *, cal
             kept = [s for s in grant["scopes"] if s in allowed]
             if kept:
                 grant["scopes"] = kept
+                grant["entitlements"] = [
+                    e for e in grant.get("entitlements", ()) if _entitled_by(e, kept)
+                ]
             else:
                 la._revoke(grant, now)
         serialized = store._encode(state, now)

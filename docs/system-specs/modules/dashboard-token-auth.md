@@ -623,7 +623,7 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      | The pattern is in `OWNER_ONLY_PUBLIC_ROUTES` and no key of `APP_SERVED_ROUTES` names it (`app_owner_only_routes()`): read before the table, whatever the row says | `403 owner_only` | `owner_only` |
      | No row: a path with no route, or a route the spec does not have | `403 owner_only` | `owner_only:no-row` |
      | The row's tier is Owner | `403 owner_only` | `owner_only` |
-     | The row names an entitlement the credential lacks (`LocalCredential.entitlements`: those both the token's `ent` and the grant's record hold) | `403 entitlement_required`; the body's `entitlement` is the first one the spec lists that the credential lacks | `entitlement_required` |
+     | The row names an entitlement the credential lacks (`LocalCredential.entitlements`: those both the token's `ent` and the grant's record hold; `LocalCredential.kind` and `.app` are the grant record's, never a claim) | `403 entitlement_required`; the body's `entitlement` is the first one the spec lists that the credential lacks | `entitlement_required` |
      | The row's scope is `embed` | `403 approval_requires_first_party` | `approval_requires_first_party` |
      | The credential holds none of the row's scopes | `403 insufficient_scope`, the message names them | `insufficient_scope` |
      | The row admits it (its scope is `any`, or the credential holds one) and the route is not in `APP_SERVED_ROUTES` | `403 owner_only` | `owner_only:no-app-route` |
@@ -706,7 +706,11 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      (`request["crew_api_credential"]`) is judged by the table; a first-party
      session (`request["is_dashboard_user"] is True` with `request["app"] == ""`)
      passes to the route's own gate; any other request, one with neither marker
-     included, is `403 owner_only`.
+     included, is `403 owner_only`. After reading a GitHub command's body,
+     `crew_api_github_commands` calls `recheck_app_credential` to reuse token auth's
+     judgement of grant state, pause, expiry, App availability, preview, scope and
+     entitlement with one bearer verification, then checks installed kind and the
+     admitted App identity on that same credential before running the command.
 
      This table is not `route_access.ROUTES`, which labels every gateway route with
      an action name and a stability tier and is read by no request.

@@ -1363,8 +1363,48 @@ def mask_sensitive_files(launch):
         _verify_masked_name(launch, _path_bytes(f), _empty_id, f)
         if _sealed is not None:
             _retire_unreadable_stage(launch, _sealed, f)
+    _mask_bus_sockets(launch)
     if launch.nondumpable:
         launch.libc.prctl(_PR_SET_DUMPABLE, 1, 0, 0, 0)
+
+
+def _mask_bus_sockets(launch):
+    """Bind an empty file over each session-bus socket name in ``bus_sockets``.
+
+    A same-uid process connected to the session bus can ask the user service manager
+    (or another bus service) to start a program, and that program runs outside this
+    sandbox. A ``connect()`` to a name that now reaches a regular file fails with
+    ``ECONNREFUSED``. The name is pinned as a socket the same way a file mask pins a
+    regular file; an absent name, or one holding something other than a socket, is
+    skipped, as the file loop skips. Runs before dumpability is restored, like every
+    other mask.
+
+    The mask holds the name as it is now. A host process that later removes the socket
+    and binds a new one at the same name (the user manager does this when it starts
+    again) detaches the mask in every namespace, so the new socket is reachable; the
+    manager's own socket sits in a directory masked as a whole, which that does not
+    undo.
+    """
+    for f in launch.bus_sockets:
+        _sock_fd, _sock_target = _pin_mount_path(launch, _path_bytes(f), stat.S_ISSOCK)
+        if _sock_target is None:
+            continue
+        try:
+            fd, empty_path = _stand_in_mkstemp(launch)
+            _empty_st = os.fstat(fd)
+            os.close(fd)
+            _empty_id = (_empty_st.st_dev, _empty_st.st_ino)
+            _register_stand_in(launch, _empty_id, _sock_fd)
+            _mount_or_die(
+                launch,
+                _path_bytes(empty_path),
+                _sock_target,
+                _MS_BIND,
+                "hiding session bus socket %s" % f,
+            )
+        finally:
+            os.close(_sock_fd)
+        _verify_masked_name(launch, _path_bytes(f), _empty_id, f)
 
 
 def mask_ssh_keys(launch):

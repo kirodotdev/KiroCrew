@@ -18,6 +18,8 @@ from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.security.redaction_structured import charsets, encoded, known_key
 from kiro_crew.security.redaction_structured.compat import closer_end, ends_word
 from kiro_crew.security.redaction_structured.engine import redact_hits
+from kiro_crew.security.redaction_structured.stream import CONTEXT
+from kiro_crew.security.redaction_structured.stream import StreamRedactor as StructuredStream
 from kiro_crew.security.redaction_structured.table import TABLE
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
 
@@ -169,6 +171,69 @@ def test_a_full_width_quoted_value_holding_another_label_is_masked_whole(text: s
     assert out.count(TAG) == 1
     r = StreamRedactor()
     assert "".join(r.feed(ch) for ch in text) + r.flush() == out
+
+
+_WIDE_PW = "Ｚｑ８ｖＬｍ２Ｋｄ９ｐＲｔ４"
+_WIDE_BASIC = "ＺＧＶｗｂＧ９５ＯｌｐｘＯＨＺＭｂＴＪＬＺＤｌｗＵｎＱ０"
+
+
+# A header name, scheme or value in full-width forms reads as its ASCII form, in the
+# whole text and in a stream alike; a placeholder and prose naming the header stay.
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        (f"Authorization: Bearer {_WIDE_PW}", f"Authorization: Bearer {TAG}"),
+        (f"Authorization: Bearer abcd{_WIDE_PW}", f"Authorization: Bearer {TAG}"),
+        (
+            f"Ａｕｔｈｏｒｉｚａｔｉｏｎ：　Ｂｅａｒｅｒ　{_WIDE_PW}",
+            f"Ａｕｔｈｏｒｉｚａｔｉｏｎ：　Ｂｅａｒｅｒ　{TAG}",
+        ),
+        (f"Ａｕｔｈｏｒｉｚａｔｉｏｎ: Bearer {PW}", f"Ａｕｔｈｏｒｉｚａｔｉｏｎ: Bearer {TAG}"),
+        ('{"Authorization": "Bearer ' + _WIDE_PW + '"}', '{"Authorization": "Bearer ' + TAG + '"}'),
+        (f"ｘ－ａｐｉ－ｋｅｙ：{_WIDE_PW}", f"ｘ－ａｐｉ－ｋｅｙ：{TAG}"),
+        (
+            f"日志：Authorization: Bearer {_WIDE_PW}，完成",
+            f"日志：Authorization: Bearer {TAG}，完成",
+        ),
+        (f"Authorization: Basic {_WIDE_BASIC}", f"Authorization: Basic {TAG}"),
+        (
+            f'curl -H "Authorization: Bearer {_WIDE_PW}" https://example.invalid',
+            f'curl -H "Authorization: Bearer {TAG}" https://example.invalid',
+        ),
+        (
+            f"Ａｕｔｈｏｒｉｚａｔｉｏｎ: Bearer\n{_WIDE_PW}",
+            f"Ａｕｔｈｏｒｉｚａｔｉｏｎ: Bearer\n{TAG}",
+        ),
+        ("Authorization: Bearer ＹＯＵＲ＿ＴＯＫＥＮ＿ＨＥＲＥ",) * 2,
+        ("请在Authorization：Ｂｅａｒｅｒ 后面填写令牌，不要提交。",) * 2,
+    ],
+)
+def test_a_full_width_header_is_read(text: str, want: str) -> None:
+    assert redact(text) == want
+    r = StreamRedactor()
+    assert "".join(r.feed(ch) for ch in text) + r.flush() == want
+
+
+# A blank run longer than the stream's look-behind between the header name and its
+# scheme: a window that ends on the scheme waits, so the stream keeps the name.
+@pytest.mark.parametrize("size", [1, 3, 7])
+@pytest.mark.parametrize(
+    ("name", "blank", "rest"),
+    [
+        ("Ａｕｔｈｏｒｉｚａｔｉｏｎ：", "　", f"Ｂｅａｒｅｒ　{_WIDE_PW}"),
+        ("Ａｕｔｈｏｒｉｚａｔｉｏｎ:", " ", f"Bearer {PW}"),
+        ("Authorization:", " ", f"Bearer {PW}"),
+    ],
+)
+def test_a_long_gap_before_the_scheme_streams_as_the_whole_text(
+    name: str, blank: str, rest: str, size: int
+) -> None:
+    text = name + blank * (CONTEXT + 6) + rest
+    want = text[: -len(PW)] + TAG
+    assert redact(text) == want
+    for stream in (StreamRedactor(), StructuredStream()):
+        chunks = (text[i : i + size] for i in range(0, len(text), size))
+        assert "".join(stream.feed(c) for c in chunks) + stream.flush() == want
 
 
 _LABEL_SHAPES = (

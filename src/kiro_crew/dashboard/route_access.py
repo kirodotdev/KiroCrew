@@ -29,6 +29,7 @@ __all__ = [
     "TIERS",
     "UNSTABLE",
     "RouteAccess",
+    "builtin_labels",
 ]
 
 # Request and response shapes only gain fields.
@@ -381,6 +382,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/artifacts/{artifact_id}/comments"): RouteAccess(
         "crew_api.artifacts.comments.create", PREVIEW
     ),
+    # An installed App's credential that holds github:run and github.run, and nothing
+    # else; a first-party session is 404 (crew_api_github_commands). Contract test:
+    # test_crew_api_github_commands.py.
+    ("POST", "/v1/crew/github/commands/{command_id}"): RouteAccess(
+        "crew_api.github.commands.run", PREVIEW
+    ),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.
@@ -473,3 +480,28 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/notifications/dnd"): RouteAccess("notifications.dnd.read", UNSTABLE),
     ("PUT", "/api/notifications/dnd"): RouteAccess("notifications.dnd.change", UNSTABLE),
 }
+
+
+def builtin_labels() -> dict[tuple[str, str], RouteAccess]:
+    """The labels each built-in app gives its own in-gateway routes.
+
+    A built-in that registers routes in the gateway may label them in its own
+    ``gateway_routes.ROUTE_ACCESS``, a dict shaped like :data:`ROUTES`, so this core
+    table names no app. Read by the label test only; importing the route modules
+    costs what the gateway's own ``register_routes`` loop pays.
+    """
+    import importlib
+
+    from kiro_crew.apps.builtins import BUILTIN_NAMES
+
+    labels: dict[tuple[str, str], RouteAccess] = {}
+    for name in BUILTIN_NAMES:
+        module_name = f"kiro_crew.apps.builtins.{name}.gateway_routes"
+        try:
+            module = importlib.import_module(module_name)
+        except ModuleNotFoundError as exc:
+            if exc.name != module_name:
+                raise
+            continue
+        labels.update(getattr(module, "ROUTE_ACCESS", {}))
+    return labels

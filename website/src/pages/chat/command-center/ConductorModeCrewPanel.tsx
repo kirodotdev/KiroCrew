@@ -825,12 +825,14 @@ function PersonAskRow({ root, item, options, onAct, back }: { root: string; item
   )
 }
 
-export default function ConductorModeCrewPanel({ root, viewing, active, onAct }: {
+export default function ConductorModeCrewPanel({ root, viewing, active, onAct, onOpenSteering }: {
   root: string
   viewing: string | null
   active: boolean
   /** Put a reply into the main chat's composer (the side panel's composer insert). */
   onAct?: (text: string) => void
+  /** Open this chat's "Steering in this chat" list (the side panel's Context breakdown tab). */
+  onOpenSteering?: () => void
 }) {
   const dispatch = useAppDispatch()
   const store = useAppStore()
@@ -1102,7 +1104,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
           {/* (1) Overview: the ledger's goal in one line, and what "done" means. */}
           <section data-testid="conductor-mode-overview" className="space-y-0.5">
             {/* The chat's worker guidance chip; nothing while its preview is off. */}
-            {(!viewing || viewing === root) && <WorkerGuidanceChip conductor={root} />}
+            {(!viewing || viewing === root) && <WorkerGuidanceChip conductor={root} onOpenSteering={onOpenSteering} />}
             <h3 className="text-[11px] font-semibold uppercase tracking-[1px] text-muted">{i18nT('components.crewMode.conductor_mode_overview')}</h3>
             {runState && <RunLine state={runState} run={board.data?.run} />}
             <p className="text-[14px] font-semibold text-text [overflow-wrap:anywhere]" data-testid="conductor-mode-goal">{goalFull || i18nT('components.crewMode.conductor_mode_goal_none')}</p>

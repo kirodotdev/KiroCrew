@@ -208,6 +208,15 @@ describe('a gateway-written note', () => {
     expect(screen.getByText(copy.overnight_update_not_installed_body.replace('{{productName}}', 'Kiro Crew'))).toBeInTheDocument()
   })
 
+  // A send owed to a linked Slack thread that a failed Slack reconnect left with no client: one copy per send.
+  it.each(['slack_reply_not_delivered', 'slack_approval_not_posted', 'slack_thread_not_tidied'] as const)('renders the %s copy in the dashboard language', async (id) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id } })} />)
+    const copy = zh.components.notifications.systemNote
+    expect(screen.getByText(copy[`${id}_title`])).toBeInTheDocument()
+    expect(screen.getByText(copy[`${id}_body`])).toBeInTheDocument()
+  })
+
   it.each(['not_a_copy', 'constructor'])('keeps the stored English for the id %s', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ title: 'Build finished', body: '42 rows', i18n: { id } })} />)

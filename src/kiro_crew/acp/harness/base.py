@@ -583,8 +583,9 @@ class TeardownPolicy:
     ``None`` means the verb, or the kiro-cli transcript sweep the shared runtime
     already runs, answers for the record. codex evicts and keeps the rollout under
     ``CODEX_HOME``, so its harness names the rollout delete here. The shared
-    runtime calls it for an incognito or temporary session with the session id
-    and the runtime's ``extra_env``, which can move the store the child wrote.
+    runtime calls it for an incognito or temporary session, and for Crew's own
+    background one-liner (``crew_background``), with the session id and the
+    runtime's ``extra_env``, which can move the store the child wrote.
     Returns whether the cleanup completed.
     """
 

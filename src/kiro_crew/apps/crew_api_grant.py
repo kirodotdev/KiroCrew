@@ -38,6 +38,7 @@ import logging
 import threading
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import AsyncExitStack, contextmanager
+from types import MappingProxyType
 from typing import Any, Final
 
 logger = logging.getLogger(__name__)
@@ -47,7 +48,8 @@ logger = logging.getLogger(__name__)
 #: need no entitlement. ``bots:wake`` is left out because its own route does not serve
 #: an app credential yet, and the chat list scope because it reaches the owner's own
 #: chats, which the install does not show. Kept here, with no import of the grant
-#: record, so parsing a manifest stays light.
+#: record, so parsing a manifest stays light. The last ones are the
+#: :data:`INSTALLED_ONLY_SCOPES`.
 INSTALLED_SCOPES: Final[tuple[str, ...]] = (
     "responses:write",
     "conversations:read",
@@ -56,7 +58,12 @@ INSTALLED_SCOPES: Final[tuple[str, ...]] = (
     "bots:read",
     "artifacts:read",
     "artifacts:write",
+    "github:run",
 )
+#: The scopes only an installed App's grant may hold, each with the entitlement the
+#: grant holds exactly while it holds the scope (the Crew API RFC, "Installed Apps").
+#: Local authorization never offers either, so no other grant can be given one.
+INSTALLED_ONLY_SCOPES: Final[Mapping[str, str]] = MappingProxyType({"github:run": "github.run"})
 
 #: The manifest key, ``permissions.crewApi``, and the grant family it is staged under.
 GRANT_FAMILY: Final = "crewApi"
@@ -390,6 +397,7 @@ def installed_grant_id(name: str) -> str | None:
 
 __all__ = [
     "GRANT_FAMILY",
+    "INSTALLED_ONLY_SCOPES",
     "INSTALLED_SCOPES",
     "PREVIEW_NAME",
     "after_enable",

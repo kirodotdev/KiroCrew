@@ -657,6 +657,13 @@ reach: the check only refuses, the row is one the app's server can already write
 through ``serve_mcp_tools``, a critical row follows ``record_or_raise``'s rule, every
 field it takes is redacted by the log's writer, and it takes no caller, agent, source,
 session key, resources or metadata.
+
+Level 93 adds ``keep_session_services=True`` on the backend SDK's ``sandboxed_argv`` and
+``sandboxed_argv_async``, for a call that starts, stops or reads pods as user units:
+that child's plan leaves the user service manager and the session buses reachable,
+which Kiro Crew's sandbox keeps from every other sandboxed child. It adds no reach to a
+caller already inside a sandbox (a spawned backend, an MCP server), whose child passes
+through that sandbox, and gateway-side hook code already runs unconfined.
 """
 
-APP_SDK_LEVEL = 92
+APP_SDK_LEVEL = 93

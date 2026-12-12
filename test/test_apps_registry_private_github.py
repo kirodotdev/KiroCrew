@@ -451,6 +451,30 @@ async def test_a_private_app_installs_through_gh_on_the_network_step_only(
 
 
 @pytest.mark.asyncio
+async def test_a_gh_token_kept_in_the_keyring_reaches_the_gh_fetch_alone(
+    fake_git: _FakeGit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sandboxed helper cannot reach the session bus, so the gateway reads gh's
+    keyring token for it; only the network step that runs the helper carries it."""
+    from kiro_crew import gh_keyring_handoff
+
+    monkeypatch.setattr(
+        gh_keyring_handoff,
+        "gh_keyring_token_env",
+        lambda host, env: {"GH_TOKEN": "gho_keyring"} if host == "github.com" else {},
+    )
+    dest = tmp_path / "sources" / "private-app"
+    with patch.object(registry, "_gh_access", new=AsyncMock(return_value=(_GH, ""))):
+        assert await registry._git_clone_or_pull(_URL, "main", dest, []) is None
+    first, second = fake_git.network_calls()
+    assert second["env"].get("GH_TOKEN") == "gho_keyring"
+    assert "GH_TOKEN" not in first["env"]
+    for call in fake_git.calls:
+        if call is not second:
+            assert call["env"].get("GH_TOKEN") != "gho_keyring", call["argv"]
+
+
+@pytest.mark.asyncio
 async def test_the_gh_fetch_gets_no_owner_config_subset(
     fake_git: _FakeGit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
