@@ -79,6 +79,7 @@ from source_corpus import (
     parsed_candidates,
 )
 from spawn_audit_app_spawns import BENIGN_APP_SPAWNS
+from spawn_audit_desktop_spawns import BENIGN_DESKTOP_SPAWNS
 from spawn_audit_helpers import BENIGN_PACKAGE_SPAWNS
 
 _SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
@@ -170,6 +171,8 @@ _SPAWN_NAMES = {
     "popen_limited",
     # kiro_prerequisite's one-shot wrapper; its call sites must stay visible.
     "spawn_supervised_oneshot",
+    # supervised_tree's owned-tree spawn; its call sites must stay visible.
+    "spawn_supervised",
     # platform_compat's timeout-kills-the-tree run; its call sites must stay visible.
     "run_killing_tree_on_timeout",
     "stdlib_run_killing_tree_on_timeout",
@@ -824,6 +827,24 @@ def test_benign_allowlist_has_no_stale_entries():
         "Stale BENIGN_SPAWNS or CALLER_CONFINEMENT_SPAWNS entries (no longer an unrouted "
         "spawn; remove them or they mask future regressions):\n  " + "\n  ".join(sorted(stale))
     )
+
+
+#: The computer-use, speech and voice code ``BENIGN_DESKTOP_SPAWNS`` holds the rows of.
+_DESKTOP_SPAWN_PATHS = (
+    "computer_use/",
+    "apple_speech/",
+    "speech_providers.py",
+    "stt/",
+    "transcribe",
+    "voice_reply.py",
+)
+
+
+def test_a_desktop_row_keys_on_desktop_code():
+    """A row lives in the table of the path it keys on (the comment above ``BENIGN_SPAWNS``),
+    so a spawn primitive at the package root sits in ``BENIGN_OTHER_SPAWNS`` whoever calls it."""
+    misplaced = sorted(r for r in BENIGN_DESKTOP_SPAWNS if not r.startswith(_DESKTOP_SPAWN_PATHS))
+    assert not misplaced, misplaced
 
 
 def test_agent_influenced_sites_are_routed():

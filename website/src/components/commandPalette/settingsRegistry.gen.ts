@@ -2656,6 +2656,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1
   },
   {
+    "id": "computer-use.private-desktop",
+    "label": "Private desktop",
+    "labelKey": "pages.settings.computerUsePrivateDesktop.label",
+    "tab": "computer-use",
+    "type": "toggle",
+    "occurrence": 1
+  },
+  {
     "id": "computer-use.screenshot-width",
     "label": "Screenshot width",
     "labelKey": "pages.settings.computerUsePanel.screenshot_width",

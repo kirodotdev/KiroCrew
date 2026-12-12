@@ -81,17 +81,26 @@ def _fresh_computer_use_driver_runtime():
 
 @per_test_guard
 def _fresh_computer_use_gateway_facts():
-    """Start and end every test with no Windows gateway fact remembered.
+    """Start and end every test with no gateway fact remembered.
 
     ``windows_program_identity._facts`` keeps the WOW64 and elevation answers for the
     life of the process, so an answer a test scripted would otherwise decide the
-    allowed-apps check of a later test on the same worker.
+    allowed-apps check of a later test on the same worker. ``lifecycle_hooks._gateway``
+    says this process is a gateway, which lets the private desktop's owner start, and
+    ``private_desktop._shared`` is the owner a read made, with its offer read from an
+    earlier test's environment and home; each goes back to none, the owner stopped.
     """
 
     def clear():
         module = sys.modules.get("kiro_crew.computer_use.windows_program_identity")
         if module is not None:
             module.reset_gateway_facts()
+        hooks = sys.modules.get("kiro_crew.computer_use.lifecycle_hooks")
+        if hooks is not None:
+            hooks._gateway = False
+        desktop = sys.modules.get("kiro_crew.computer_use.private_desktop")
+        if desktop is not None:
+            desktop.shutdown_shared(forget=True)
 
     clear()
     try:

@@ -7365,6 +7365,14 @@ root's pid can keep the row, which is why the line names only possible children;
 kept row keeps its dead gateway in `retained_gateway_pids()`. Each lasts only as long as
 that process does.
 
+Two readers only read the ledger, under its lock, and change nothing:
+`retained_gateway_pids()` (the gateway pids that have a row) and
+`recorded_session_pids(gw_pid)` (the child pids of one gateway's rows, alive or not),
+which the private desktop reads for this gateway's agent runtimes before each start and
+each monitor tick ([computer-use](computer-use.md), "Private desktop"). Both raise
+`OSError` for a ledger that cannot be read, never an empty answer: each caller decides
+something on the answer and fails closed.
+
 The periodic sweep's two phases do not pass a verdict between them. The kill phase
 re-reads the entry and re-applies the subtractive check, since an event-loop hop
 separates the phases and a PID can be reallocated across it. A candidate whose entry is

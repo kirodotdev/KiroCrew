@@ -7,7 +7,8 @@ import { fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import ErrorNotice from './ErrorNotice'
 
-export default function RestartButton() {
+/** `onRestarted` runs once the sessions restarted, whatever the MCP sync after them did. */
+export default function RestartButton({ onRestarted }: { onRestarted?: () => void } = {}) {
   const { confirm, confirmDialog, confirmOpen } = useConfirm()
   const [restarting, setRestarting] = useState(false)
   const [ok, setOk] = useState('')
@@ -31,6 +32,7 @@ export default function RestartButton() {
     setOk('')
     try {
       const res = await api.restartSessions()
+      onRestarted?.()
       // The sessions DID restart, but a failed reconcile means they restarted
       // against a config that may not match the sources — reporting "config
       // applied" there would be the exact lie this button exists to avoid.

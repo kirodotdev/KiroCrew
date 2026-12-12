@@ -17636,6 +17636,22 @@
         "live_view": "Vue en direct de la fenêtre de l’agent",
         "live_view_summary": "Tes coéquipiers ne la voient jamais."
       },
+      "computerUsePrivateDesktop": {
+        "label": "Bureau privé",
+        "offer_title": "Démarrer un bureau privé",
+        "offer_what": "Un écran caché sur cet ordinateur, où l’agent ouvre des apps.",
+        "offer_risk": "Seul ce compte de l’ordinateur peut l’atteindre. Les apps que l’agent y ouvre peuvent utiliser les fichiers et le réseau de ce compte jusqu’à ce que tu désactives Bureau privé dans Paramètres › Utilisation de l'ordinateur.",
+        "start_action": "Démarrer le bureau privé",
+        "missing_title": "Installe les programmes manquants",
+        "unavailable_title": "Le bureau privé ne peut pas tourner ici",
+        "failed_title": "Le bureau privé ne tourne pas",
+        "stuck_title": "Redémarre {{productName}}",
+        "status_running": "En marche.",
+        "row_idle": "Démarre à la prochaine action de l’agent dans Computer Use.",
+        "row_computer_use_off": "Démarre une fois Computer Use activé.",
+        "row_starting": "Démarrage.",
+        "status_not_running": "Activé, mais ne tourne pas."
+      },
       "computerUseSetup": {
         "dialog_title": "Configurer Computer Use",
         "loading": "Lecture de l’état de la configuration…",
@@ -18541,6 +18557,7 @@
           "hint_deny_all_off": "Désactive toutes les règles intégrées qui bloquent des commandes.",
           "hint_deny_rules": "Change les règles de blocage de commandes qui s’appliquent.",
           "hint_computer_use_on": "Permet aux agents de contrôler l’écran, le clavier et la souris de cet ordinateur.",
+          "hint_private_desktop_on": "Permet aux agents d’exécuter des applications sur un bureau privé, hors de leur sandbox.",
           "hint_section": "Cette partie du fichier contient des réglages de sécurité.",
           "no_key_changes": "Aucun réglage n’a changé. Seule la mise en forme du fichier diffère.",
           "truncated": "Plus de clés ont changé que celles listées ici.",

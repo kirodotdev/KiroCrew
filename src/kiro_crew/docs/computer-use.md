@@ -54,6 +54,12 @@ differently on this computer.
 To turn Computer Use off again, use the **Enable Computer Use** switch at the top
 of the page. Nothing else turns it on or off, and an agent cannot.
 
+The private desktop of a Linux computer with no desktop session has its own
+switch, `virtual_desktop` in `computer_use.json`. Only Start and Stop for the
+private desktop on this Settings page change it. A save of the file through the
+settings API that names it is refused, and so is a hand edit of it under
+**Settings → Security**.
+
 ## The driver
 
 Kiro Crew has two drivers: the **built-in driver** (its own, on macOS, Windows
@@ -527,6 +533,95 @@ Computer use still works there. If the check fails, the dialog names why, for
 example that no window it may use is open or that a window's controls could not
 be read. Fix that, then choose **Run check**.
 
+### A Linux computer with no desktop session
+
+A Linux computer with no desktop session, such as a Remote Crew, can run a private
+desktop: a hidden screen that Kiro Crew starts for Computer Use, where the agent
+opens apps. The apps on it run outside the agent's sandbox, so it starts only when
+all of these hold:
+
+- Kiro Crew runs as a regular user, not root, on Linux 5.3 or later.
+- The agent sandbox is in effect: `agent.sandbox` is a sandbox level,
+  `agent.sandbox_allow_unsandboxed_exec` is off, and Linux user namespaces work.
+  Restart the chat sessions after you turn the sandbox on, with Apply & Restart in
+  Settings > Connections; setup offers the same button when it waits on that.
+- These packages are installed from your system's packages, not copied in by
+  hand: `xorg-x11-server-Xvfb`, `dbus-daemon`, `at-spi2-core` and
+  `gsettings-desktop-schemas` (on Debian or Ubuntu: `xvfb`, `dbus-daemon`,
+  `at-spi2-core` and `gsettings-desktop-schemas`). `at-spi2-atk` and
+  `dejavu-sans-fonts` (`libatk-adaptor` and `fonts-dejavu-core`) are recommended.
+  Setup shows the install command for your system and lists what is missing.
+- The accessibility bus configuration is the one the `at-spi2-core` package
+  installs, with no extra includes, and its launcher puts the bus under
+  `XDG_RUNTIME_DIR`, as current releases do. An older launcher, such as Amazon
+  Linux 2's, cannot run the private desktop: the first Start says so, and Settings
+  then shows that this Linux version is too old for a private desktop.
+- Kiro Crew's data folder path is short enough for the desktop's sockets. A very
+  long `KIROCREW_HOME` is refused with the length it needs.
+
+Only you turn it on, in Settings > Computer Use on the computer that runs it: Start
+sets the built-in Linux driver and turns the private desktop on, and Stop turns it
+off again, even where your organization's policy turns Computer Use off. While a
+change made outside Kiro Crew to `computer_use.json` waits for review in Settings >
+Security, Start and Stop change nothing until you apply or discard it. Start does
+nothing when a desktop session is found on the computer, since Computer Use then
+works on that desktop, or while the list above is not met: Settings says which item
+is missing, and with programs missing it shows the command that installs them, so
+you can install them and check again. To finish setup, ask the agent to open an app
+on the private desktop, then run the desktop check; Settings shows it ready once the
+check passes, and an empty desktop fails the check with a note saying so.
+Start private desktop is in the setup dialog, and the Settings card shows the
+setting's own switch, Private desktop, wherever it can run, on or off. Only your
+computer account can reach the private desktop. Its apps run outside the agent's
+sandbox and no one watches its screen, and your allowed and denied apps apply there
+as on any desktop. While the switch is on, its line says what the desktop does:
+Running., Starting., Starts on the agent's next Computer Use action. while it
+waits, or On, but not running. (with the cause under it). Turning Computer Use off
+leaves the switch on, reading Starts once Computer Use is on., and you can still
+switch it off there. Switching it
+on opens the setup dialog, where Start is, and the switch reads on once Start goes
+through; switching it off turns it off, closing every app on it, or cancelling a
+start that is still running, and the switch stays on the card, off.
+Searching Settings for Private desktop opens the Computer Use tab.
+While it starts, neither the card nor the setup dialog offers Run check or Start.
+
+Apps on the private desktop get a home folder of their own, which starts empty
+every time the private desktop starts. They keep no settings between starts, and
+they never read the settings, add-ons or files of your own home folder on their own.
+An app the agent drives can still open any file your account can open. Two Kiro Crew
+gateways that share one data folder each run their own private desktop, and neither
+removes the other's files while it runs.
+
+Once it is on, the private desktop starts with the next Computer Use call that needs
+it, which waits up to 10 seconds for it and otherwise asks the agent to call again.
+It stops, and every app on it closes, when you turn it off, when the computer no
+longer meets the list above, and when Kiro Crew stops or restarts. After a stop, the
+agent's next call is told that it stopped and that its apps closed, and the call
+after that starts it again. It runs up to 12
+apps at once, placed in the four quarters of its screen. If it stops three times in
+ten minutes without you starting it, it does not start again by itself until you
+start it in Settings > Computer Use. If one of its programs does not stop, restart
+Kiro Crew before you start it again: the setup dialog offers that restart.
+
+While it is off on such a computer, the agent's Computer Use calls answer that no
+screen is attached and that you can start a private desktop in
+Settings > Computer Use (or that it needs programs installed first). The agent tells
+you so once rather than retrying, and never starts a display of its own.
+The private desktop is offered only with the built-in driver. While the open-source
+driver is selected, Settings shows no private desktop and its calls answer as they
+always have.
+While it is on, Computer Use uses only the private desktop, never another display of
+your account. It does not open Flatpak or Snap apps; open an app installed from your
+system's own packages. A desktop check you passed on it stays valid when it starts
+again, until its X server is replaced by an update, so Settings shows it ready while
+it waits for the next call.
+
+The private desktop belongs to the running Kiro Crew, so `kirocrew computer call`
+and `kirocrew computer apps` in a terminal are refused while it is on.
+`kirocrew computer doctor` shows whether it is on and which programs it still
+needs, with the command that installs them; its state is shown in Settings >
+Computer Use.
+
 ## Watch the window it drives
 
 While the agent works, the **desktop view** in the bottom-left corner of the dashboard
@@ -703,7 +798,9 @@ accessibility bus. A gateway started over SSH or from a system service has
 neither. The built-in Linux driver then looks for a desktop you are logged in to,
 or an X server running as your own user, and for the accessibility bus your
 desktop's programs use; when it finds none, log in to your desktop first, then
-choose **Check again**.
+choose **Check again**. On a computer with no desktop at all, such as a Remote Crew,
+start a private desktop instead (see
+[A Linux computer with no desktop session](#a-linux-computer-with-no-desktop-session)).
 
 **The built-in Linux driver says this is a Wayland desktop.** It does not send
 keystrokes or clicks at a point or capture a window on a Wayland desktop. It still
@@ -773,6 +870,11 @@ and starts the walk over. It does not remove any permission you granted.
   32-bit gateway on 64-bit Windows, windows of packaged apps such as Settings are
   listed under their host's name rather than their title, whatever the list holds.
   On macOS and Linux an entry still matches the app's name for now.
+- **The private desktop's files are hidden from agents.** On a Linux computer
+  with no desktop session, the private desktop keeps its display cookie, its bus
+  sockets and the home folder its apps use in the `computer-use-desktop` folder
+  of Kiro Crew's data folder. Commands an agent runs in its sandbox see that folder
+  empty, and the agent's file tools cannot open it.
 
 ## How it drives a window
 
