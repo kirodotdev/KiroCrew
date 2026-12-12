@@ -175,3 +175,34 @@ def test_an_org_ask_on_a_kas_web_call_is_refused_during_decomposition(
         provider.approve_tool.assert_not_awaited()
     else:
         provider.approve_tool.assert_awaited_once_with("r1")
+
+
+def test_a_kas_plan_handoff_is_refused_during_decomposition(audit_rows):
+    """``person_ask.plan_handoff``: decomposition has nobody to ask, so a Kiro Agent workflow plan
+    handoff is refused even where the hook gate allows the call, in any build."""
+    from kiro_crew.person_ask import PLAN_TERM
+
+    provider = MagicMock()
+
+    async def _stream(message: str):
+        yield LLMEvent(
+            kind="permission_request",
+            title="update_workflow",
+            request_id="r1",
+            harness_tool_id="update_workflow",
+            kas_builtin_ids=True,
+        )
+        yield LLMEvent(kind="text_chunk", text='{"steps": []}')
+        yield LLMEvent(kind="complete")
+
+    provider.stream = _stream
+    provider.approve_tool = AsyncMock()
+    provider.reject_tool = AsyncMock()
+
+    asyncio.run(
+        decompose("spec", _sessions_with(provider), ctx=_ctx_with_hook(TOOL_ALLOW), task_id="t1")
+    )
+
+    assert audit_rows() == [("update_workflow", "denied", "r1", PLAN_TERM, _DECOMPOSITION)]
+    provider.reject_tool.assert_awaited_once_with("r1")
+    provider.approve_tool.assert_not_awaited()

@@ -505,3 +505,21 @@ def test_an_org_ask_on_a_kas_web_call_is_refused_by_a_webhook_turn(monkeypatch, 
         assert [r["error"] for r in _denial_rows(sel)] == ["web_ask_rule"]
     else:
         assert client.approved == [_REQUEST_ID]
+
+
+def test_a_kas_plan_handoff_is_refused_by_a_webhook_turn(monkeypatch):
+    """``person_ask.plan_handoff``: nobody is attached to a webhook turn, so a hook auto-approve
+    does not answer a Kiro Agent workflow plan handoff, in any build."""
+    from kiro_crew.person_ask import PLAN_TERM
+
+    client = _SteeringClient()
+    client._permission_event = _permission_event(
+        title="Approve the workflow plan",
+        tool_kind="other",
+        harness_tool_id="update_workflow",
+        kas_builtin_ids=True,
+    )
+    _client, sel, _gate, _text = _drive(monkeypatch, TOOL_AUTO_APPROVE, client=client)
+    assert client.approved == [] and client.rejected == [_REQUEST_ID]
+    assert [r["error"] for r in _denial_rows(sel)] == [PLAN_TERM]
+    assert "hands a Kiro Workflows run its plan" in _notice(client)
