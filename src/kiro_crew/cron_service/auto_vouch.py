@@ -191,9 +191,13 @@ def _context_of(document: Any) -> _Context:
     return predates_local_default(document.get("version")), follows_default_ids(document)
 
 
-def _mac(key: bytes, record: dict[str, Any], context: _Context) -> str:
+def _zoned(record: dict[str, Any]) -> bool:
     zone = record.get("timezone")
-    if not (isinstance(zone, str) and zone.strip()):
+    return isinstance(zone, str) and bool(zone.strip())
+
+
+def _mac(key: bytes, record: dict[str, Any], context: _Context) -> str:
+    if not _zoned(record):
         predates, follows = context
         record = {**record, "\u0000zone_context": [predates, str(record.get("id")) in follows]}
     text = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -474,7 +478,13 @@ def strip_unvouched_jobs(store_dir: Path, raw: bytes, jobs: list[Any]) -> list[s
 
 
 def vouch_loaded_jobs(
-    store_dir: Path, raw: bytes, jobs: list[Any], stripped: Iterable[str], unknown_fields: Any
+    store_dir: Path,
+    raw: bytes,
+    jobs: list[Any],
+    stripped: Iterable[str],
+    unknown_fields: Any,
+    *,
+    deferred: bool = False,
 ) -> None:
     """Also vouch the form a save would write for each granted job that passed the check.
 
@@ -502,13 +512,15 @@ def vouch_loaded_jobs(
         raw_macs = {str(r.get("id")): _mac(key, r, context) for r in _jobs_of(data) if _granted(r)}
         # The context a save of these jobs carries: the current version, nothing
         # listed as following the default. A save that writes another (an upgrade
-        # still waiting) is vouched by its own publish_store.
+        # still waiting, *deferred*) is vouched by its own publish_store, so while
+        # the upgrade waits only a saved form with a zone is vouched here: the
+        # deferred save writes other metadata for an unzoned one.
         saved_data = _document_of(encode_store(kept, unknown_fields=unknown_fields))
         saved_context = _context_of(saved_data)
         saved = {
             str(r.get("id")): _mac(key, r, saved_context)
             for r in _jobs_of(saved_data)
-            if _granted(r)
+            if _granted(r) and (_zoned(r) or not deferred)
         }
         with _vouch_lock(store_dir, wait=False) as held:
             if not held:
@@ -617,6 +629,11 @@ def publish_store(store_dir: Path, path: Path, document: str) -> None:
                 logger.warning("cron auto vouch: could not restore the record", exc_info=True)
         raise
     if old is not None and not revoke_only:
+        from kiro_crew.atomic_write import fsync_dir
+
+        # The store's rename must be durable before the replaced MACs go: a crash
+        # that lost it would bring back a record whose MAC was already dropped.
+        fsync_dir(path.parent, best_effort=True)
         try:  # the store holds only `new` now: drop the MACs this save replaced
             with _vouch_lock(store_dir):
                 current = _read_record(store_dir)
