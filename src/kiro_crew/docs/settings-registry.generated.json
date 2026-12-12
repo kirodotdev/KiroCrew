@@ -1428,7 +1428,7 @@
       "label": "Sessions per creator",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Asession.max_per_creator",
-      "hint": "The most sessions one Bot or agent can keep open at once: 10 to 450, default 50. Chats you open yourself do not count. All sessions together stop at 500. The Runtime Fabric preview lifts both limits where chats share engines.",
+      "hint": "The most sessions one Bot or agent can keep open at once: 10 to 450, default 50. Chats you open yourself do not count. All sessions together stop at 500. Runtime Fabric lifts both limits where chats share engines.",
       "configKey": "session.max_per_creator",
       "guidable": true
     },
@@ -2065,7 +2065,7 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.runtime-fabric",
       "description": "Takes effect after a restart.",
-      "hint": "On: automated sessions, such as a conductor's workers, cron runs and sub-agents, share a few agent engines, and so do dashboard chats, with limits and defaults sized for that. Off: each chat keeps one process of its own, as before. Takes effect after you restart Kiro Crew.",
+      "hint": "On: automated sessions (a conductor's workers, cron runs, sub-agents) and dashboard chats share a few agent engines, with limits and defaults sized for that. Off: each chat keeps its own process, as before. Takes effect after you restart Kiro Crew.",
       "guidable": true
     },
     {
