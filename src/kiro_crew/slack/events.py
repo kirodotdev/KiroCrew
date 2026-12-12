@@ -202,34 +202,71 @@ async def init_socket_mode(
 ) -> None:
     """Wire up the Socket Mode client and attach the event listener.
 
-    Does nothing when Slack is disabled (missing tokens or no allowed
-    users).  Mutates ``orch._socket_client`` in place.
+    Does nothing when Slack is disabled. Mutates ``orch._socket_client`` in place.
 
     ``declared_yolo=False`` skips the start-up YOLO grant: an in-place Slack
     reconnect rebuilds the socket and must keep the approval state the owner
     set since start-up (a ``!yolo off`` stays off).
 
-    Awaited on the gateway loop, never offloaded whole: constructing
-    ``WSSocketModeClient`` requires a current event loop in the constructing
-    thread (its ``__init__`` ends in ``asyncio.ensure_future``), so running
-    this function in a worker thread crashes every Slack-enabled boot with
-    ``RuntimeError: There is no current event loop``.  The two blocking calls
-    it contains — the YOLO grant's profiles-dir walk and the enterprise
-    ``auth.test`` network call — are offloaded individually below instead,
-    which keeps the security-relevant early-return ordering (owner check,
-    then YOLO grant, then enterprise validation) intact.
+    Awaited on the gateway loop, never offloaded whole: ``WSSocketModeClient``'s
+    ``__init__`` needs a current event loop in the constructing thread.
+    :func:`prepare_slack` offloads its two blocking calls (the YOLO grant, the
+    enterprise ``auth.test``) one by one, keeping the owner-YOLO-enterprise order.
     ``test_slack_events_coverage.py::TestInitSocketMode`` pins both halves.
     """
     if not orch._slack_enabled:
         return
+    if not await prepare_slack(orch, declared_yolo=declared_yolo):
+        return
 
+    web_client = AsyncWebClient(token=orch._bot_token)
+    # slack.shared_access checks each listed id with this client (users.info).
+    install_shared_access(web_client)
+    orch._socket_client = WSSocketModeClient(
+        app_token=orch._app_token,
+        web_client=web_client,
+    )
+    _wire_slack_code_capability_probe(orch, web_client)
+
+    async def _on_event(client: WSSocketModeClient, req: SocketModeRequest) -> None:
+        # Reserve before the ACK's first suspension. A paused update returns
+        # without acknowledging, so Slack retries the whole envelope on the new
+        # gateway instead of accepting a card/command that this process cannot
+        # durably finish. The Socket Mode SDK runs this listener in one task per
+        # envelope, so task-lifetime release covers ACK plus all inline routing.
+        if orch.sessions is not None and not await admit_inbound_callback(
+            orch.sessions,
+            channel_type="slack",
+            route=None,
+            human_input=False,
+        ):
+            logger.info("slack envelope left unacknowledged during update restart")
+            return
+
+        # Always ack immediately so Slack doesn't retry
+        try:
+            await client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
+        except Exception:
+            logger.debug("Failed to ack event (WebSocket not ready), skipping")
+            return
+
+        await dispatch_envelope(orch, seen, req.type, req.payload or {})
+
+    orch._socket_client.socket_mode_request_listeners.append(_on_event)  # type: ignore[arg-type]
+    register_drain(_CHANNEL, lambda session_key: _drain_slack_queue(orch, session_key))
+
+
+async def prepare_slack(orch: GatewayOrchestrator, *, declared_yolo: bool = True) -> bool:
+    """The start-up both transports share: owner check, module state, enterprise gate.
+
+    ``False`` when Slack must stay off; ``orch._slack_connect_error`` says why."""
     if not orch._owner_id:
         logger.error("KIROCREW_OWNER_ID is not set — Slack disabled for security")
         # The status surfaces show this reason instead of a bare "Not connected".
         orch._slack_connect_error = "KIROCREW_OWNER_ID is not set"
         orch._slack_enabled = False
         orch.slack = None
-        return
+        return False
 
     # Invariant: _allowed_users contains only the owner (multi-user disabled)
     assert orch._owner_id, "owner_id must be set"
@@ -274,184 +311,157 @@ async def init_socket_mode(
         orch._slack_connect_error = "workspace failed enterprise validation"
         orch._slack_enabled = False
         orch.slack = None
+        return False
+    return True
+
+
+async def dispatch_envelope(
+    orch: GatewayOrchestrator, seen: SeenCache, kind: str, payload: dict
+) -> None:
+    """Route one taken envelope; *kind* is Socket Mode's type (``events_api``, ...).
+
+    The socket listener calls it after its ack, the relay door after its 2xx."""
+    if kind == "interactive":
+        t = asyncio.create_task(dispatch_interactive(payload))
+        orch._handler_tasks.add(t)
+        t.add_done_callback(orch._handler_tasks.discard)
         return
 
-    web_client = AsyncWebClient(token=orch._bot_token)
-    # slack.shared_access checks each listed id with this client (users.info).
-    install_shared_access(web_client)
-    orch._socket_client = WSSocketModeClient(
-        app_token=orch._app_token,
-        web_client=web_client,
+    if kind == "slash_commands":
+        t = asyncio.create_task(_handle_slash(orch, payload))
+        orch._handler_tasks.add(t)
+        t.add_done_callback(orch._handler_tasks.discard)
+        return
+
+    if kind != "events_api":
+        return
+
+    event = payload.get("event", {})
+    event_type = event.get("type")
+
+    # ── Tracking-channel join → allowlist prompt ──
+    if event_type == "member_joined_channel":
+        _maybe_prompt_owner(orch, event)
+        return
+
+    # ── Home Tab ──
+    if event_type == "app_home_opened":
+        user = event.get("user")
+        if event.get("tab") == "home" and user:
+            # Owner-only: the Home tab lists sessions and settings.
+            if is_allowed_user(user):
+                sel().log_api_access(
+                    caller=user,
+                    operation="slack.home_tab",
+                    outcome="allowed",
+                    source="slack",
+                )
+                if _home_tab_builtin_enabled(orch):
+                    task = asyncio.ensure_future(_publish_home_tab(orch, user))
+                    _background_tasks.add(task)
+                    task.add_done_callback(_background_tasks.discard)
+            else:
+                sel().log_api_access(
+                    caller=user,
+                    operation="slack.home_tab",
+                    outcome="denied",
+                    source="slack",
+                    error="unauthorized sender",
+                )
+        return
+
+    # ── Agent sessions: native Stop and user renames (agent_sessions) ──
+    if event_type in AGENT_SESSION_EVENTS:
+        dispatch_agent_session_event(orch, payload, event)
+        return
+
+    # ── Code channels: archive, unarchive, rename ──
+    if event_type in code_channel_lifecycle.LIFECYCLE_EVENTS:
+        code_channel_lifecycle.dispatch(payload, event)
+        return
+
+    # ── Code channels: a context-bar action item was clicked ──
+    if event_type == CODE_CHANNEL_ACTION_EVENT:
+        dispatch_code_channel_action(orch, payload, event)
+        return
+
+    # ── Messages and mentions ──
+    if event_type not in ("message", "app_mention"):
+        return
+    _bot_id = event.get("bot_id")
+    _subtype = event.get("subtype")
+    # ── message_deleted: cancel queued or in-flight messages ──
+    if _subtype == "message_deleted":
+        await _handle_message_deleted(orch, event)
+        return
+    # A bot-authored event is admitted ONLY on a positive match of its
+    # bot_id against the slack.trusted_bot_ids allowlist. The rule itself
+    # (deny by default, own id never trusted, unverified self id fails
+    # closed) lives in ONE place — trusted_bot_admission — which the
+    # transport applies too, so one owner keeps both drop sites in step.
+    #
+    # The admission is carried as from_trusted_bot so _route_message lets
+    # the bot_id stand in as sender_id and handle_message suppresses error
+    # replies (echo-loop guard). Successful-reply loops are bounded by the
+    # per-thread turn cap in _route_message (slack.trusted_bot_turn_limit);
+    # richer cross-bot coordination is the agent layer's job (envelope
+    # protocol).
+    #
+    # READ TIMING: this site passes the LIVE config, so an operator's
+    # allowlist edit takes effect on the next event without a restart. The
+    # transport deliberately freezes a snapshot instead; the predicate
+    # takes the set as an argument precisely so each site owns that choice.
+    #
+    # The trust decision runs BEFORE the generic subtype filter because a
+    # bot-authored message commonly carries subtype == "bot_message": the
+    # untrusted denial must be audited (not silently subtype-dropped), and
+    # a trusted bot's bot_message must pass the subtype gate below.
+    _from_trusted_bot, _deny_error = trusted_bot_admission(
+        _bot_id or "", orch._cfg.slack.trusted_bot_ids
     )
-    _wire_slack_code_capability_probe(orch, web_client)
-
-    async def _on_event(client: WSSocketModeClient, req: SocketModeRequest) -> None:
-        # Reserve before the ACK's first suspension. A paused update returns
-        # without acknowledging, so Slack retries the whole envelope on the new
-        # gateway instead of accepting a card/command that this process cannot
-        # durably finish. The Socket Mode SDK runs this listener in one task per
-        # envelope, so task-lifetime release covers ACK plus all inline routing.
-        if orch.sessions is not None and not await admit_inbound_callback(
-            orch.sessions,
-            channel_type="slack",
-            route=None,
-            human_input=False,
-        ):
-            logger.info("slack envelope left unacknowledged during update restart")
-            return
-
-        # Always ack immediately so Slack doesn't retry
-        try:
-            await client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
-        except Exception:
-            logger.debug("Failed to ack event (WebSocket not ready), skipping")
-            return
-
-        if req.type == "interactive":
-            t = asyncio.create_task(dispatch_interactive(req.payload or {}))
-            orch._handler_tasks.add(t)
-            t.add_done_callback(orch._handler_tasks.discard)
-            return
-
-        if req.type == "slash_commands":
-            payload = req.payload or {}
-            t = asyncio.create_task(_handle_slash(orch, payload))
-            orch._handler_tasks.add(t)
-            t.add_done_callback(orch._handler_tasks.discard)
-            return
-
-        if req.type != "events_api":
-            return
-
-        event = (req.payload or {}).get("event", {})
-        event_type = event.get("type")
-
-        # ── Tracking-channel join → allowlist prompt ──
-        if event_type == "member_joined_channel":
-            _maybe_prompt_owner(orch, event)
-            return
-
-        # ── Home Tab ──
-        if event_type == "app_home_opened":
-            user = event.get("user")
-            if event.get("tab") == "home" and user:
-                # Owner-only: the Home tab lists sessions and settings.
-                if is_allowed_user(user):
-                    sel().log_api_access(
-                        caller=user,
-                        operation="slack.home_tab",
-                        outcome="allowed",
-                        source="slack",
-                    )
-                    if _home_tab_builtin_enabled(orch):
-                        task = asyncio.ensure_future(_publish_home_tab(orch, user))
-                        _background_tasks.add(task)
-                        task.add_done_callback(_background_tasks.discard)
-                else:
-                    sel().log_api_access(
-                        caller=user,
-                        operation="slack.home_tab",
-                        outcome="denied",
-                        source="slack",
-                        error="unauthorized sender",
-                    )
-            return
-
-        # ── Agent sessions: native Stop and user renames (agent_sessions) ──
-        if event_type in AGENT_SESSION_EVENTS:
-            dispatch_agent_session_event(orch, req.payload or {}, event)
-            return
-
-        # ── Code channels: archive, unarchive, rename ──
-        if event_type in code_channel_lifecycle.LIFECYCLE_EVENTS:
-            code_channel_lifecycle.dispatch(req.payload or {}, event)
-            return
-
-        # ── Code channels: a context-bar action item was clicked ──
-        if event_type == CODE_CHANNEL_ACTION_EVENT:
-            dispatch_code_channel_action(orch, req.payload or {}, event)
-            return
-
-        # ── Messages and mentions ──
-        if event_type not in ("message", "app_mention"):
-            return
-        _bot_id = event.get("bot_id")
-        _subtype = event.get("subtype")
-        # ── message_deleted: cancel queued or in-flight messages ──
-        if _subtype == "message_deleted":
-            await _handle_message_deleted(orch, event)
-            return
-        # A bot-authored event is admitted ONLY on a positive match of its
-        # bot_id against the slack.trusted_bot_ids allowlist. The rule itself
-        # (deny by default, own id never trusted, unverified self id fails
-        # closed) lives in ONE place — trusted_bot_admission — which the
-        # transport applies too, so one owner keeps both drop sites in step.
-        #
-        # The admission is carried as from_trusted_bot so _route_message lets
-        # the bot_id stand in as sender_id and handle_message suppresses error
-        # replies (echo-loop guard). Successful-reply loops are bounded by the
-        # per-thread turn cap in _route_message (slack.trusted_bot_turn_limit);
-        # richer cross-bot coordination is the agent layer's job (envelope
-        # protocol).
-        #
-        # READ TIMING: this site passes the LIVE config, so an operator's
-        # allowlist edit takes effect on the next event without a restart. The
-        # transport deliberately freezes a snapshot instead; the predicate
-        # takes the set as an argument precisely so each site owns that choice.
-        #
-        # The trust decision runs BEFORE the generic subtype filter because a
-        # bot-authored message commonly carries subtype == "bot_message": the
-        # untrusted denial must be audited (not silently subtype-dropped), and
-        # a trusted bot's bot_message must pass the subtype gate below.
-        _from_trusted_bot, _deny_error = trusted_bot_admission(
-            _bot_id or "", orch._cfg.slack.trusted_bot_ids
+    if _deny_error:
+        sel().log_api_access(
+            caller=_bot_id,
+            operation="slack.message",
+            outcome="denied",
+            source="slack",
+            error=_deny_error,
         )
-        if _deny_error:
-            sel().log_api_access(
-                caller=_bot_id,
-                operation="slack.message",
-                outcome="denied",
-                source="slack",
-                error=_deny_error,
-            )
-            return
-        if _subtype and _subtype not in PERSON_SUBTYPES:
-            if not (_from_trusted_bot and _subtype == "bot_message"):
-                return
-
-        # Enterprise Grid: envelope team_id is the *bot's* workspace;
-        # event["team"] may be the *sender's* workspace in shared channels.
-        # Always prefer envelope to prevent cross-workspace bypass.
-        outer_team = (req.payload or {}).get("team_id", "")
-        # The install's Enterprise Grid org ("" outside one), from the same
-        # envelope: a code channel's user rows name it with the sender.
-        event["enterprise"] = str((req.payload or {}).get("enterprise_id") or "")
-        if outer_team:
-            event["team"] = outer_team
-        elif not event.get("team"):
-            logger.warning(
-                "Enterprise Grid: no team_id from event or envelope " "(sender=%s) — rejecting",
-                event.get("user", "unknown"),
-            )
-            sel().log_api_access(
-                caller=event.get("user", "unknown"),
-                operation="slack.message",
-                outcome="denied",
-                source="slack",
-                error="missing_team_id",
-            )
+        return
+    if _subtype and _subtype not in PERSON_SUBTYPES:
+        if not (_from_trusted_bot and _subtype == "bot_message"):
             return
 
-        await _route_message(
-            orch,
-            event,
-            seen,
-            is_mention=(event_type == "app_mention"),
-            from_trusted_bot=_from_trusted_bot,
+    # Enterprise Grid: envelope team_id is the *bot's* workspace;
+    # event["team"] may be the *sender's* workspace in shared channels.
+    # Always prefer envelope to prevent cross-workspace bypass.
+    outer_team = payload.get("team_id", "")
+    # The install's Enterprise Grid org ("" outside one), from the same
+    # envelope: a code channel's user rows name it with the sender.
+    event["enterprise"] = str(payload.get("enterprise_id") or "")
+    if outer_team:
+        event["team"] = outer_team
+    elif not event.get("team"):
+        logger.warning(
+            "Enterprise Grid: no team_id from event or envelope " "(sender=%s) — rejecting",
+            event.get("user", "unknown"),
         )
+        sel().log_api_access(
+            caller=event.get("user", "unknown"),
+            operation="slack.message",
+            outcome="denied",
+            source="slack",
+            error="missing_team_id",
+        )
+        return
 
-    orch._socket_client.socket_mode_request_listeners.append(_on_event)  # type: ignore[arg-type]
-    register_drain(_CHANNEL, lambda session_key: _drain_slack_queue(orch, session_key))
+    await _route_message(
+        orch,
+        event,
+        seen,
+        is_mention=(event_type == "app_mention"),
+        from_trusted_bot=_from_trusted_bot,
+    )
 
 
 async def _route_message(

@@ -118,6 +118,7 @@ from kiro_crew.slack.renderer import (
     SlackApprovalDecider,
     split_approval_token,
 )
+from kiro_crew.slack.repeat_clicks import click_seen_before
 from kiro_crew.slack.scope_probe import log_probe_failure, warn_unreadable_tracked_channels
 from kiro_crew.slack.shared_access import (
     SHARED_OWNER_ONLY_TEXT,
@@ -175,6 +176,9 @@ async def dispatch(payload: dict) -> None:
         return
 
     action = actions[0]
+    if click_seen_before(payload, action):
+        logger.info("dropped a repeated Slack button click (%s)", action.get("action_id", ""))
+        return
     action_id = action.get("action_id", "")
     channel = payload.get("channel", {}).get("id", "")
     msg_ts = payload.get("message", {}).get("ts", "")

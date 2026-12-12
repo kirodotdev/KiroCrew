@@ -24,7 +24,7 @@ import ipaddress
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from kiro_crew.relay_client.client import (
     STATE_CONNECTED,
@@ -99,6 +99,9 @@ class RelaySettings:
     #: leaves it stopped with a WARNING, not an error
     #: (``remote_control.hosting.personal_by_default``).
     personal_default: bool = False
+    #: Service sources the Crew offers the relay (``relay_client.services``):
+    #: none until the Crew can answer a source through the relay as well.
+    services: Tuple[str, ...] = ()
 
     @classmethod
     def from_config(cls, cfg: Any) -> "RelaySettings":
@@ -464,6 +467,7 @@ class RelayTunnelProvider:
             token_source=self._tokens,
             ingress=ingress,
             client_version=self._client_version or _crew_version(),
+            services=self._settings.services,
         )
         client.register_callbacks(on_connect=self._on_connect, on_disconnect=self._on_disconnect)
         self._client = client

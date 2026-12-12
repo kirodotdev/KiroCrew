@@ -485,6 +485,8 @@ from kiro_crew.config.sections_slack import (  # noqa: F401
     CODE_CHANNEL_APPROVAL_ASK,
     CODE_CHANNEL_APPROVAL_MODES,
     CODE_CHANNEL_DEFAULT_MAX,
+    SLACK_TRANSPORT_RELAY,
+    SLACK_TRANSPORT_SOCKET,
     ChannelConfig,
     CodeChannelDefaultsConfig,
     SlackConfig,

@@ -823,6 +823,10 @@ class GatewayOrchestrator:
     _tracking_channels: set[str]
     _open_channels: set[str]
     _slack_enabled: bool
+    #: ``slack.transport`` at boot: ``socket`` or ``relay``.
+    _slack_transport: str
+    #: Relay mode's Slack door (``slack.relay_inbound.SlackRelayDoor``), or None.
+    _slack_relay_door: Any
     _slack_seen: SeenCache | None
     _slack_team_id: str
     _slack_workspace_pinned: bool

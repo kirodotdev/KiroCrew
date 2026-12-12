@@ -26,6 +26,12 @@ CODE_CHANNEL_DEFAULT_MAX = 256
 CODE_CHANNEL_APPROVAL_ASK = "ask"
 CODE_CHANNEL_APPROVAL_MODES = (CODE_CHANNEL_APPROVAL_ASK, "trust_reads", "trust")
 
+#: How Slack reaches the Crew. ``socket`` is the Crew's own app over Socket Mode;
+#: ``relay`` is the Kiro relay's shared app, over the host connection. No setting
+#: selects ``relay`` yet: it needs the relay-mode answers as well.
+SLACK_TRANSPORT_SOCKET = "socket"
+SLACK_TRANSPORT_RELAY = "relay"
+
 
 @dataclass
 class CodeChannelDefaultsConfig:
