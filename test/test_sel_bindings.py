@@ -74,6 +74,8 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_initialized": ("data", False, "", ""),
     "_instance": ("data", False, "", ""),
     "_iter_lines_backward": ("function", False, "7a5aa6573f86", "sel_reader"),
+    # The one window walk behind `recent` and `security events --by-type`.
+    "_iter_window_rows": ("function", False, "0e7bda49b4a3", "sel_reader"),
     "_live_identity": ("function", False, "73f46ab0b3bf", "sel_append"),
     "_live_size": ("function", False, "fa6cfecd5574", "sel_append"),
     "_load_or_create_hmac_key": ("function", False, "d535b099352d", "sel_trust_root"),
@@ -101,7 +103,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_writer_loop": ("function", False, "b60c5fea256e", "sel"),
     "flush": ("function", False, "a9c45e0c08a5", "sel"),
     "log": ("function", False, "105f9e23f712", "sel"),
-    "log_api_access": ("function", False, "205f9b11a348", "sel"),
+    "log_api_access": ("function", False, "0144e5c4e26e", "sel"),
     # `redact` added for the context-less MCP gateway daemon (OTLP host audit).
     "log_governance_decision": ("function", False, "f3c3785395e6", "sel"),
     "log_governance_degraded": ("function", False, "9b129b9270d1", "sel"),

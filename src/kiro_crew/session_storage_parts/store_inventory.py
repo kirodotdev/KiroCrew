@@ -297,7 +297,7 @@ def _scan_raw_uncached(sid_for_stem: Mapping[str, str], *, strict: bool = False)
                 except OSError:
                     continue
                 sid = entry.name.rsplit(".", 1)[0]
-                if not _UNIT_ID_RE.match(sid):
+                if not _UNIT_ID_RE.fullmatch(sid):
                     continue
                 sids[sid] = sid
                 stems.setdefault(sid, [])
@@ -325,7 +325,7 @@ def _scan_raw_uncached(sid_for_stem: Mapping[str, str], *, strict: bool = False)
                 except OSError:
                     continue
                 stem = entry.name[: -len(_TRANSCRIPT_SUFFIX)]
-                if not _UNIT_ID_RE.match(stem):
+                if not _UNIT_ID_RE.fullmatch(stem):
                     continue
                 uid = attribute(stem)
                 add_stem(uid, stem)
@@ -349,7 +349,7 @@ def _scan_raw_uncached(sid_for_stem: Mapping[str, str], *, strict: bool = False)
         adirs = []
     for name in adirs:
         stem = name[: -len(ATTACHMENTS_DIR_SUFFIX)]
-        if not _UNIT_ID_RE.match(stem):
+        if not _UNIT_ID_RE.fullmatch(stem):
             continue
         try:
             files = _attachment_files(_crew_sessions_dir() / name)
@@ -414,7 +414,7 @@ def _scan_raw_uncached(sid_for_stem: Mapping[str, str], *, strict: bool = False)
     scan_now = time.time()
     for name, sidecar_st in thread_entries:
         stem = name[: -len(THREADS_SIDECAR_SUFFIX)]
-        if not _UNIT_ID_RE.match(stem):
+        if not _UNIT_ID_RE.fullmatch(stem):
             continue
         uid = attribute(stem)
         if uid not in sizes and uid not in stems:
@@ -525,7 +525,7 @@ def _crew_log_owner(
                 return owner
     if unit_id in units:
         return unit_id
-    return unit_id if _UNIT_ID_RE.match(unit_id) else ""
+    return unit_id if _UNIT_ID_RE.fullmatch(unit_id) else ""
 
 
 def _cli_index() -> dict[str, list[Path]]:
@@ -551,7 +551,7 @@ def _cli_index() -> dict[str, list[Path]]:
                 except OSError:
                     continue
                 sid = entry.name.rsplit(".", 1)[0]
-                if not _UNIT_ID_RE.match(sid):
+                if not _UNIT_ID_RE.fullmatch(sid):
                     continue
                 index.setdefault(sid, []).append(Path(entry.path))
     except OSError:
@@ -989,7 +989,7 @@ def cotenant_sids(*, cached: bool = False) -> tuple[frozenset[str], tuple[tuple[
             # exists for — a co-tenant old enough to predate the pod store split
             # is also old enough to have been written in that format.
             if isinstance(entry, str):
-                if entry and _UNIT_ID_RE.match(entry):
+                if entry and _UNIT_ID_RE.fullmatch(entry):
                     claimed.add(entry)
                 continue
             if not isinstance(entry, dict):
@@ -1000,7 +1000,7 @@ def cotenant_sids(*, cached: bool = False) -> tuple[frozenset[str], tuple[tuple[
             # instance's behalf.
             for field_name in ("sid", "discarded_sid"):
                 value = entry.get(field_name)
-                if isinstance(value, str) and value and _UNIT_ID_RE.match(value):
+                if isinstance(value, str) and value and _UNIT_ID_RE.fullmatch(value):
                     claimed.add(value)
 
         protected |= claimed

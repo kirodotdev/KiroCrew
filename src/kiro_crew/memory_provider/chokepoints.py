@@ -314,11 +314,21 @@ async def put_lesson(
     """
     from kiro_crew.learn import lesson_contains_injection
     from kiro_crew.lesson_validation import contains_volatile_lesson_fact
-    from kiro_crew.memory_provider.migration import redact_model_written
+    from kiro_crew.memory_provider.migration import published_lesson_reason, redact_model_written
 
     if not isinstance(rule, str) or not rule.strip():
         return False
-    if contains_volatile_lesson_fact(rule, negative) or lesson_contains_injection(rule, negative):
+    # A non-string clause is no clause, as every other lesson writer reads it: the
+    # model's value is forwarded unchecked, and ``str()`` of it below would store
+    # text no screen measured.
+    negative = negative if isinstance(negative, str) else None
+    # Each screen refusal is logged by its reason, never the rule text, as the
+    # task runner logs a refusal from Crew's own stores.
+    if contains_volatile_lesson_fact(rule, negative):
+        logger.info("task lesson refused for the memory provider: volatile_session_fact")
+        return False
+    if lesson_contains_injection(rule, negative):
+        logger.info("task lesson refused for the memory provider: injection_blocked")
         return False
     scope = render.scope_for(store, session_key=session_key, execution_context=execution_context)
     if route.provider is None or scope is None or scope.memory_mode != "persistent":
@@ -326,13 +336,18 @@ async def put_lesson(
     meta = {"crew.category": str(category or "tool")}
     if negative:
         meta["negative"] = str(negative)
+    item = redact_model_written(NewItem(kind="rule", text=rule.strip(), meta=meta))
+    too_long = published_lesson_reason(item)
+    if too_long is not None:
+        logger.info("task lesson refused for the memory provider: %s", too_long)
+        return False
     try:
         if not (await asyncio.to_thread(route.provider.capabilities)).supports_lessons:
             logger.info("memory provider takes no lessons; task lesson skipped")
             return False
         result = await route.provider.put(
             scope,
-            redact_model_written(NewItem(kind="rule", text=rule.strip(), meta=meta)),
+            item,
             # One key per task run: a lesson deleted and extracted again must be
             # stored again, not answered with the earlier insert.
             f"{lesson_idempotency_key(rule.strip(), None)}:{secrets.token_hex(8)}",

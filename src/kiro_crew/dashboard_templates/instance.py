@@ -81,6 +81,7 @@ from kiro_crew.dashboard_templates.manifest import (
     check_parity,
     parse_manifest,
 )
+from kiro_crew.lock_deadline_record import try_lock_at_deadline
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.platform_compat import (
     open_create_or_existing,
@@ -752,6 +753,8 @@ def _locked(
         deadline = time.monotonic() + _LOCK_TIMEOUT_SECS
         while not try_acquire_lock(fd, exclusive=True):
             if time.monotonic() >= deadline:
+                if try_lock_at_deadline(fd, lock_file, _LOCK_TIMEOUT_SECS, logger):
+                    break
                 raise InstanceError(
                     "this dashboard instance is being written by another writer; try again"
                 )

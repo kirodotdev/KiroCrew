@@ -12,8 +12,9 @@ directory`` before exec'ing the wrapped command -- every agent respawn, cron
 script and app backend would fail until a restart. The probe must instead give
 a long-running gateway the same answer a gateway started after the logout gets.
 
-These tests stand up a FAKE user manager: a real listening ``AF_UNIX`` socket in a
-runtime directory under ``tmp_path``, plus a fake delegated-controllers file. The
+These tests stand up a FAKE user manager: real listening ``AF_UNIX`` sockets (its
+``systemd/private`` and its ``bus``) in a runtime directory under ``tmp_path``, plus a
+fake delegated-controllers file. The
 manager "vanishing" is that directory being removed, exactly what logind does. The
 real user manager on the host running the suite is never contacted, stopped or
 reconfigured: the session floor in the rootdir conftest already strips the real
@@ -44,47 +45,48 @@ _REAL_TRUSTED_SYSTEM_BIN_QUIET = sb.platform_compat.trusted_system_bin_quiet
 class _FakeUserManager:
     """A stand-in for the per-user systemd manager's runtime footprint.
 
-    ``start()`` creates the runtime directory with a LISTENING bus socket and the
-    user slice's ``cgroup.controllers``; ``stop()`` removes both, which is what
-    logind does to ``/run/user/<uid>`` and ``user-<uid>.slice`` at the last logout.
+    ``start()`` creates the runtime directory with the manager's LISTENING private
+    and bus sockets and the user slice's ``cgroup.controllers``; ``stop()`` removes
+    both, which is what logind does to ``/run/user/<uid>`` and ``user-<uid>.slice``
+    at the last logout.
     """
 
     def __init__(self, root) -> None:
         self.runtime_dir = str(root / "rt")
+        self.manager_path = os.path.join(self.runtime_dir, "systemd", "private")
         self.bus_path = os.path.join(self.runtime_dir, "bus")
         self.slice_dir = str(root / "slice")
         self.controllers = os.path.join(self.slice_dir, "cgroup.controllers")
-        self._listener: socket.socket | None = None
+        self.listeners: dict[str, socket.socket] = {}
 
     def start(self) -> None:
-        os.makedirs(self.runtime_dir, exist_ok=True)
+        os.makedirs(os.path.dirname(self.manager_path), exist_ok=True)
         os.makedirs(self.slice_dir, exist_ok=True)
         with _REAL_OPEN(self.controllers, "w", encoding="utf-8") as fh:
             fh.write("cpu memory pids\n")
-        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        listener.bind(self.bus_path)
-        listener.listen(8)
-        self._listener = listener
+        for path in (self.manager_path, self.bus_path):
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(path)
+            listener.listen(8)
+            self.listeners[path] = listener
 
     def stop(self) -> None:
-        if self._listener is not None:
-            self._listener.close()
-            self._listener = None
+        self.leave_stale_socket()
         shutil.rmtree(self.runtime_dir, ignore_errors=True)
         shutil.rmtree(self.slice_dir, ignore_errors=True)
 
     def leave_stale_socket(self) -> None:
-        """The manager died but its socket file stayed behind (nothing listens)."""
-        if self._listener is not None:
-            self._listener.close()
-            self._listener = None
+        """The manager died but its socket files stayed behind (nothing listens)."""
+        for listener in self.listeners.values():
+            listener.close()
+        self.listeners.clear()
 
 
 @pytest.fixture
 def fake_manager(tmp_path, monkeypatch):
     # AF_UNIX paths are capped at 107 bytes; a deep basetemp would make bind()
     # fail for a reason unrelated to the code under test.
-    if len(str(tmp_path / "rt" / "bus")) > 100:
+    if len(str(tmp_path / "rt" / "systemd" / "private")) > 100:
         pytest.skip(f"tmp_path too long for an AF_UNIX socket: {tmp_path}")
     mgr = _FakeUserManager(tmp_path)
     uid = os.getuid()
@@ -212,14 +214,14 @@ def test_a_second_outage_is_reported_too(fake_manager, caplog):
 
 
 def test_bus_gone_but_slice_still_delegated_is_unavailable(fake_manager):
-    """Only the bus disappears (the slice outlives it): still no wrapping.
+    """Only the manager's socket goes (its bus and the slice outlive it): still no wrapping.
 
     Isolates the bus gate from the controllers gate, so neither can stand in
     for the other.
     """
     assert sb._probe_cgroup_scope()[0] is True
-    fake_manager.leave_stale_socket()
-    os.unlink(fake_manager.bus_path)
+    fake_manager.listeners.pop(fake_manager.manager_path).close()
+    os.unlink(fake_manager.manager_path)
     assert os.path.exists(fake_manager.controllers)
 
     assert sb.cgroup_scope_argv(["true"]) == ["true"]
@@ -258,14 +260,14 @@ def test_a_listener_with_a_full_backlog_is_reachable_and_never_blocks(fake_manag
     Treating it as unreachable would drop the ceiling under load, and a BLOCKING
     connect would stall the event loop the spawn runs on until the bus drained.
     """
-    fake_manager._listener.listen(0)
+    fake_manager.listeners[fake_manager.manager_path].listen(0)
     fillers = []
     try:
         for _ in range(64):
             filler = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             filler.setblocking(False)
             fillers.append(filler)
-            if filler.connect_ex(fake_manager.bus_path) != 0:
+            if filler.connect_ex(fake_manager.manager_path) != 0:
                 break
         else:
             pytest.skip("could not saturate the AF_UNIX backlog on this kernel")
@@ -274,6 +276,33 @@ def test_a_listener_with_a_full_backlog_is_reachable_and_never_blocks(fake_manag
     finally:
         for filler in fillers:
             filler.close()
+
+
+def test_a_session_bus_with_no_manager_behind_it_is_unavailable(
+    fake_manager, monkeypatch, tmp_path
+):
+    """A bus that answers is not a user manager.
+
+    A gateway under its own session bus (``dbus-run-session``) keeps that bus when
+    the user manager stops while the user slice stays; ``systemd-run --user
+    --scope`` then fails, because no manager can admit the scope.
+    """
+    own_bus = tmp_path / "dbus-own"
+    own = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    own.bind(os.fspath(own_bus))
+    own.listen(8)
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={own_bus}")
+    try:
+        assert sb._probe_cgroup_scope() == (True, "ok")
+        fake_manager.leave_stale_socket()
+        shutil.rmtree(fake_manager.runtime_dir)  # the slice stays
+
+        available, reason = sb._probe_cgroup_scope()
+
+        assert available is False, reason
+        assert sb.cgroup_scope_argv(["true"]) == ["true"]
+    finally:
+        own.close()
 
 
 def test_a_percent_escaped_bus_address_is_decoded(fake_manager, monkeypatch, tmp_path):
@@ -291,6 +320,30 @@ def test_a_percent_escaped_bus_address_is_decoded(fake_manager, monkeypatch, tmp
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={escaped},guid=0123")
 
     assert sb._probe_cgroup_scope() == (True, "ok")
+
+
+def test_a_manager_socket_beside_a_dead_bus_is_unavailable(fake_manager, monkeypatch, tmp_path):
+    """Outside ``XDG_RUNTIME_DIR``, ``systemd-run`` reaches the manager only through its bus.
+
+    It dials ``$XDG_RUNTIME_DIR/systemd/private`` and then the session bus, never
+    the ``systemd/private`` beside that bus, so a live manager socket there is
+    no route when the bus beside it is dead: every wrapped spawn would fail.
+    """
+    empty = tmp_path / "empty-rt"
+    empty.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(empty))
+    assert sb._probe_cgroup_scope() == (True, "ok")  # the manager and its bus both answer
+
+    fake_manager.listeners.pop(fake_manager.bus_path).close()
+    os.unlink(fake_manager.bus_path)
+
+    available, reason = sb._probe_cgroup_scope()
+
+    assert available is False, reason
+    assert reason.startswith("user bus unreachable ("), reason
+    assert f"{fake_manager.bus_path}: " in reason
+    assert f"{fake_manager.manager_path}: " not in reason  # it answered
+    assert sb.cgroup_scope_argv(["true"]) == ["true"]
 
 
 def test_a_probe_refresh_never_walks_path(fake_manager, monkeypatch):
@@ -341,7 +394,7 @@ def test_a_bus_address_naming_no_socket_never_breaks_a_spawn(fake_manager, monke
     """A decoded NUL cannot name a socket; it is skipped, not passed to ``os.stat``."""
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", address)
 
-    assert sb._probe_cgroup_scope() == (True, "ok")  # the XDG_RUNTIME_DIR bus is live
+    assert sb._probe_cgroup_scope() == (True, "ok")  # the XDG_RUNTIME_DIR manager is live
     assert _is_scope_wrapped(sb.cgroup_scope_argv(["true"]))
 
 

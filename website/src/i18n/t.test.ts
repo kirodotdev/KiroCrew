@@ -39,9 +39,42 @@ describe('i18nT plain-call cache', () => {
     expect(i18nT(KEY)).toBe('hello')
   })
 
-  it('never caches a call with vars', () => {
+  it('keys a call with vars by its values', () => {
     i18next.addResource('en', 'translation', KEY, 'n={{n}}')
     expect(i18nT(KEY, { n: 1 })).toBe('n=1')
     expect(i18nT(KEY, { n: 2 })).toBe('n=2')
+    expect(i18nT(KEY, { n: '1' })).toBe('n=1')
+    expect(i18nT(KEY, { n: true })).toBe('n=true')
+  })
+
+  it('caches a call whose values are plain', () => {
+    i18next.addResource('en', 'translation', KEY, 'a={{label}}')
+    expect(i18nT(KEY, { label: 'x.ts' })).toBe('a=x.ts')
+    i18next.addResource('en', 'translation', KEY, 'b={{label}}', { silent: true })
+    expect(i18nT(KEY, { label: 'x.ts' })).toBe('a=x.ts')
+    expect(i18nT(KEY, { label: 'y.ts' })).toBe('b=y.ts')
+  })
+
+  it('keeps a value apart from one that spells another set of values', () => {
+    i18next.addResource('en', 'translation', KEY, '{{a}}|{{b}}')
+    expect(i18nT(KEY, { a: 'x","b":"y' })).toBe('x","b":"y|{{b}}')
+    expect(i18nT(KEY, { a: 'x', b: 'y' })).toBe('x|y')
+  })
+
+  it('follows plurals and a language switch for a call with vars', async () => {
+    i18next.addResourceBundle('en', 'translation', { test: { i18nTCache: { [`k${n}_one`]: 'one item', [`k${n}_other`]: '{{count}} items' } } }, true, true)
+    expect(i18nT(KEY, { count: 1 })).toBe('one item')
+    expect(i18nT(KEY, { count: 3 })).toBe('3 items')
+    i18next.addResourceBundle('fr', 'translation', { test: { i18nTCache: { [`k${n}_one`]: 'un', [`k${n}_other`]: '{{count}} éléments' } } }, true, true)
+    await i18next.changeLanguage('fr')
+    expect(i18nT(KEY, { count: 3 })).toBe('3 éléments')
+  })
+
+  it('never caches a call with a value it cannot key', () => {
+    i18next.addResource('en', 'translation', KEY, 'v={{v}}')
+    const value = { toString: () => 'obj' }
+    i18nT(KEY, { v: value })
+    i18next.addResource('en', 'translation', KEY, 'w={{v}}', { silent: true })
+    expect(i18nT(KEY, { v: value })).toMatch(/^w=/)
   })
 })

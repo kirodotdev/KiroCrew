@@ -45,6 +45,7 @@ from kiro_crew.session_compaction import (
     COMPACT_OUTCOME_COMPACTED,
     COMPACT_OUTCOME_COMPACTED_IDLE,
     COMPACT_OUTCOME_RECYCLED,
+    COMPACT_OUTCOME_RESET,
     COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE,
     COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS,
 )
@@ -175,6 +176,15 @@ _AUTO_RESTART_UNCOMPACTABLE_NOTICE = (
 )
 
 
+#: The compaction ran but freed too little, so the session was reset with its
+#: conversation cleared. No excerpt is replayed (the reset suppresses replay), so
+#: unlike the restart notices this one promises no memory of the conversation.
+_AUTO_COMPACT_RESET_NOTICE = (
+    "♻ Compaction at {pct:.0f}% freed too little room, so the session was reset. "
+    "The conversation above is still here, but the agent's next reply starts without it."
+)
+
+
 #: A user Stop ended the compaction turn. The only Stop that reaches a compacting
 #: session is the FORCED one, and a forced stop restarts the session, so the
 #: notice says so with the restart notices' own verb and memory tail; what tells
@@ -196,6 +206,14 @@ _AUTO_COMPACT_WAITING_NOTICE = (
 _AUTO_COMPACT_FAILED_NOTICE = (
     "⚠ Auto-compact failed at {pct:.0f}% — will retry after cooldown. "
     "You can run `/compact` manually."
+)
+
+
+#: The restart of a backend that cannot compact did not start its new session, so
+#: the old one was kept. No ``/compact`` advice: this backend has none.
+_AUTO_RESTART_UNCOMPACTABLE_FAILED_NOTICE = (
+    "⚠ Context reached {pct:.0f}% and this backend cannot compact, but the session "
+    "could not be restarted, so it was kept. The restart retries after a cooldown."
 )
 
 
@@ -367,12 +385,16 @@ def wire_session_compact_callback(self: DashboardState) -> None:
             template = _AUTO_COMPACT_CANCELLED_NOTICE
         elif not success and outcome == COMPACT_OUTCOME_COMPACTED_IDLE:
             template = _AUTO_COMPACT_IDLE_FAILED_NOTICE
+        elif not success and outcome == COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE:
+            template = _AUTO_RESTART_UNCOMPACTABLE_FAILED_NOTICE
         elif not success:
             template = _AUTO_COMPACT_FAILED_NOTICE
         elif outcome == COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE:
             template = _AUTO_RESTART_UNCOMPACTABLE_NOTICE
         elif outcome == COMPACT_OUTCOME_RECYCLED:
             template = _AUTO_RECYCLE_NOTICE
+        elif outcome == COMPACT_OUTCOME_RESET:
+            template = _AUTO_COMPACT_RESET_NOTICE
         elif outcome == COMPACT_OUTCOME_COMPACTED_IDLE:
             template = _AUTO_COMPACT_IDLE_NOTICE
         else:
@@ -930,5 +952,7 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
     self.sessions.on_rss_hold = _on_rss_hold
 
     from kiro_crew.dashboard.memory_guard_events import wire_memory_guard
+    from kiro_crew.dashboard.prewarm_pressure import wire_prewarm_pressure
 
     wire_memory_guard(self)
+    wire_prewarm_pressure(self)

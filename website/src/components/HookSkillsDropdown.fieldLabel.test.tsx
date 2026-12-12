@@ -30,6 +30,7 @@ function renderDropdown() {
       filter=""
       setFilter={vi.fn()}
       onClose={vi.fn()}
+      catalogStatus="success"
       selected={[]}
       filtered={[{ key: 'dev/pod-e2e', name: 'pod-e2e' }]}
       byKey={new Map()}

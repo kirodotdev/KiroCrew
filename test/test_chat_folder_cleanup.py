@@ -14,6 +14,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.chat_folder_cleanup import api_chat_folders_cleanup, removable_folder_ids
 from kiro_crew.dashboard.folder_repository import FolderRepository
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -524,7 +525,8 @@ class TestCronChatFolderIds:
         svc.add_job("b", "m", every_secs=300)
         assert await svc.chat_folder_ids_async() == {"f1"}
 
-        (tmp_path / "crons.json").write_text("{not json", encoding="utf-8")
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text("{not json", encoding="utf-8")
         with pytest.raises(CronStoreUnreadable):
             await svc.chat_folder_ids_async()
 

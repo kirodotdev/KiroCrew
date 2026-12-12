@@ -59,6 +59,9 @@ def _touch(path: Path, *, mtime: float, content: str = "{}") -> Path:
         ("tmp0.tmp", "temp"),
         ("spec.bak-1700000000", "backup"),
         ("spec.json.bak.42", "backup"),
+        ("kirocrew-lite.json.bak.5344", "own_copy"),
+        ("kirocrew.json.bak.1", "own_copy"),
+        ("xkirocrew.json.bak.1", "backup"),
     ],
 )
 def test_classifies_junk_shapes(name: str, kind: str) -> None:
@@ -192,6 +195,30 @@ def test_backups_left_alone_when_gated_off(tmp_path: Path) -> None:
     assert not temp.exists()
     assert result.removed == 1
     assert result.removed_names == [temp.name]
+
+
+def test_numbered_copies_of_crew_specs_are_swept_at_any_age(tmp_path: Path) -> None:
+    # kiro-cli keeps ``<spec>.json.bak.N`` on every rewrite of one of Crew's own
+    # specs; tens of thousands of them leave the engine unable to spawn
+    # (``spawn EBADF``). They are swept fresh and with backups gated off.
+    copies = [
+        _touch(tmp_path / f"{spec}.bak.{n}", mtime=_FRESH)
+        for spec in ("kirocrew-lite.json", "kirocrew-guest.json", "kirocrew-heartbeat.json")
+        for n in (1, 2, 5344)
+    ]
+    plain = _touch(tmp_path / "kirocrew-lite.json.bak", mtime=_FRESH)
+    live = _touch(tmp_path / "kirocrew-lite.json", mtime=_FRESH)
+    foreign = _touch(tmp_path / "my-agent.json.bak.3", mtime=_FRESH)
+    lookalike = _touch(tmp_path / "kirocrew-custom.json.bak.1700000000", mtime=_FRESH)
+    # A crewmate spec in this directory is one a person changed; its copies are theirs.
+    mate = _touch(tmp_path / "kirocrew-mate-worker.json.bak.2", mtime=_FRESH)
+
+    result = sweep_agents_dir(tmp_path, now=_NOW, sweep_backups=False)
+
+    assert [p for p in copies if p.exists()] == []
+    assert sorted(result.removed_names) == sorted(p.name for p in copies)
+    assert plain.exists() and live.exists() and foreign.exists() and lookalike.exists()
+    assert mate.exists()
 
 
 def test_keeps_fresh_temp(tmp_path: Path) -> None:

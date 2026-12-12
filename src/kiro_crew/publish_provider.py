@@ -292,6 +292,8 @@ class CapabilityNotSupportedError(PublishError):
 
 # ── Comment value types (provider-neutral) ───────────────────────────────────
 
+CommentStatus = Literal["open", "review", "resolved"]
+
 
 @dataclass
 class CommentAnchor:
@@ -317,7 +319,7 @@ class RemoteComment:
     body: str
     anchor: CommentAnchor | None = None
     parent_id: str | None = None
-    status: str = "open"  # open | review | resolved
+    status: CommentStatus = "open"
     deleted: bool = False
     is_agent: bool = False
     created_at: str = ""

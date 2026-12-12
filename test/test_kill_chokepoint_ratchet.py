@@ -7,7 +7,8 @@ should. Routing those callers through one gated place
 (:func:`kiro_crew.runtime_ownership.authorize_runtime_kill`, which both refuses a
 leased runtime and writes the attribution) is the work of several changes, so this module measures the remainder and ratchets it:
 :data:`BYPASS_SITES` records the remainder per module, exactly: an entry may go
-DOWN in any change and may never go up, and a new kill site must attribute itself.
+DOWN in any change and goes up only for an exception recorded beside it (see
+:data:`BYPASS_SITES`), and a new kill site must attribute itself.
 
 Three things are pinned, and the third is what makes the first two mean anything:
 
@@ -68,7 +69,8 @@ PID_KILL_PRIMITIVES = frozenset(
 #: Direct primitive calls outside :data:`PRIMITIVE_HOME`, by module under
 #: ``src/kiro_crew``. RATCHET: lower a module's entry (delete it at zero) when a
 #: change routes a site through an attributed path; never raise one for a site of
-#: your own. Each entry is exact, and the record is one line per module rather than
+#: your own unless a maintainer has accepted it as one of the exceptions recorded
+#: below. Each entry is exact, and the record is one line per module rather than
 #: one total, so two changes to different modules edit different lines and stay
 #: green merged (testing-conventions.md § Merge-safe ratchets and counts).
 #:
@@ -81,26 +83,32 @@ PID_KILL_PRIMITIVES = frozenset(
 #: remain counted here, because the gate brackets their escalation rather than
 #: replacing it.
 #:
-#: The one legitimate reason to raise an entry is a site the BASE branch gained, which
-#: this record tracks and does not govern: the PDF extractor's Windows-only tree
-#: kill is such a site, and it kills a document-parsing subprocess that owns no
-#: session runtime, so an ownership gate there would consult a table that can
-#: never hold a lease for it. Raising it for a site the change itself adds is what
-#: the ratchet exists to stop.
+#: An entry is raised for two reasons only. One is a site the BASE branch gained,
+#: which this record tracks and does not govern: the PDF extractor's Windows-only
+#: tree kill is such a site, and it kills a document-parsing subprocess that owns
+#: no session runtime, so an ownership gate there would consult a table that can
+#: never hold a lease for it. The other is a site a change adds that can never
+#: reach the gate, accepted by a maintainer and recorded here:
+#: ``remote_session/workspace_tools.py`` is a stdlib-only guest script that runs on
+#: a remote machine without ``kiro_crew``, so it cannot import
+#: ``platform_compat_kill``. Its one group signal (``_signal_group``) is counted
+#: here; the group is the session ``run_command`` started itself and owns no
+#: session runtime, the same ground as the PDF extractor's. Raising an entry for
+#: any other site the change itself adds is what the ratchet exists to stop.
 BYPASS_SITES: dict[str, int] = {
     "acp/runtime_process_tree.py": 1,
     "apps/backend_runtime/stale_reap.py": 2,
     "apps/backend_runtime/termination.py": 7,
     "apps/builtins/auto_improvement/spine/agent_runner.py": 2,
-    "apps/builtins/aws_control/crew/runtime/container/supervisor/__main__.py": 1,
-    "apps/builtins/aws_control/crew/runtime/container/supervisor/process.py": 1,
-    "apps/builtins/aws_control/crew/runtime/container_tests/test_supervisor_process.py": 1,
     "apps/builtins/dev_fleet/runtime.py": 2,
     "builtin_skills/ios-simulator-preview/scripts/sim_mirror.py": 1,
     "builtin_skills/security-conductor/scripts/verify_finding.py": 1,
     "cli_server_stop.py": 1,
     "cloud/ssm.py": 1,
     "computer_use/overlay.py": 2,
+    "crew_image/runtime/container/supervisor/__main__.py": 1,
+    "crew_image/runtime/container/supervisor/process.py": 1,
+    "crew_image/runtime/container_tests/test_supervisor_process.py": 1,
     "cron_script_procs.py": 4,
     "dashboard/file_api/grep.py": 1,
     "dashboard/port_reclaim.py": 1,
@@ -111,6 +119,7 @@ BYPASS_SITES: dict[str, int] = {
     "mcp_gateway/daemon_control.py": 1,
     "monitoring/provider_cli.py": 1,
     "pdf_extract.py": 1,
+    "remote_session/workspace_tools.py": 1,
     "sandbox_probe.py": 1,
     "session_pid.py": 7,
     "session_pid_orphan_kill.py": 4,

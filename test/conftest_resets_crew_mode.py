@@ -17,15 +17,20 @@ def _fresh_crew_mode_conductor(_floor_monkeypatch):
     """Every test starts on the shipped conductor, with no configured name marked unusable.
 
     ``crew_mode.remember`` keeps the ``agent.crew_mode_agent`` of every config a reader
-    is handed, and the migration records an unusable name in ``_unusable``. Both are
-    module values, so a test that resolves a custom conductor would otherwise move the
-    Crew Mode lock of whichever test runs next on the worker onto that name. Reset only
-    when the module is already imported.
+    is handed, and the migration records an unusable name in ``_unusable`` and the name
+    it last reported in its own ``_reported_unusable``. All are module values, so a test
+    that resolves a custom conductor would otherwise move the Crew Mode lock of
+    whichever test runs next on the worker onto that name, or silence its notice. Reset
+    only when the module is already imported.
     """
     module = sys.modules.get("kiro_crew.crew_mode")
     if module is not None:
         _floor_monkeypatch.setattr(module, "_configured", module.DEFAULT_CREW_MODE_AGENT)
         _floor_monkeypatch.setattr(module, "_unusable", {})
+    migration = sys.modules.get("kiro_crew.dashboard.crew_mode_migration")
+    if migration is not None:
+        # ``raising=False``: prove.py runs these tests against the base's module too.
+        _floor_monkeypatch.setattr(migration, "_reported_unusable", None, raising=False)
 
 
 @per_test_guard

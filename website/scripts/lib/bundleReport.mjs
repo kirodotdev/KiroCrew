@@ -410,9 +410,8 @@ export function diffSummaries(before, after) {
  * maps codes to its own exit behavior. Codes: 'missing' (no file at `file`),
  * 'invalid' (unparseable / not a report object / unsupported version).
  *
- * `hint` is appended to the missing-file message so each caller can name the
- * command that produces the report in ITS context (`npm run analyze` for the
- * renderer, the CI analyze build for the gate).
+ * `hint` is appended to the missing-file message so it can name the command
+ * that produces the report.
  */
 export function loadBundleSummary(file, { hint = '' } = {}) {
   if (!existsSync(file)) {
@@ -440,10 +439,10 @@ export function loadBundleSummary(file, { hint = '' } = {}) {
   return { summary: parsed }
 }
 
-/** What produces the report in a gate's context. Module-private: the only reader
- * is loadSummaryOrExit's default below, and the renderer passes its own text. */
+/** What produces the report, for both gates and the renderer. Module-private: the
+ * only reader is loadSummaryOrExit's default below. */
 const ANALYZE_BUILD_HINT =
-  'Run `vite build --mode analyze` first -- a plain `npm run build` deliberately ' +
+  'Run `npm run analyze` first -- a plain `npm run build` deliberately ' +
   'does not write one, so the normal build stays unaffected.'
 
 /**
@@ -463,9 +462,8 @@ export function failGate(message, code = 1) {
  *
  * That mapping and the accompanying hint were duplicated verbatim in
  * check-bundle-size.mjs and check-chunk-cycles.mjs, so the two would have drifted
- * the moment either message was reworded. The renderer passes its own `hint`
- * because it names a different command (`npm run analyze`), which is a real
- * difference rather than drift -- everything else about the contract is shared.
+ * the moment either message was reworded. The renderer uses the same hint: all
+ * three need the same command, `npm run analyze`.
  *
  * Exit codes beyond 3 stay with each caller: they describe what THAT gate could
  * not measure, not what the report failed to be.

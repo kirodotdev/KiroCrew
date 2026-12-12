@@ -83,6 +83,7 @@ export default function ReportProblemModal({ open, onClose, initialNote = '' }: 
     <Modal
       open={open}
       onClose={close}
+      guardAccidentalDismiss={note !== initialNote && !result && !mut.isPending}
       title={i18nT('components.reportProblemModal.report_a_problem')}
       maxWidth={560}
       footer={

@@ -32,6 +32,20 @@ def discards_mcp_oauth(provider: object) -> bool:
     return engine_discards_oauth(engine)
 
 
+def oauth_version_features(provider: object) -> frozenset[str]:
+    """The ``oauth`` wire features *provider*'s engine has by its version alone
+    (``kas_engine_features.version_features``): which ``oauth.mode`` values and
+    whether ``oauth.issuer`` reach it. Empty when the version is unknown. Read the
+    way :func:`discards_mcp_oauth` reads the version.
+    """
+    from kiro_crew.acp.kas_engine_features import version_features
+
+    engine = _field(provider, "kas_bundle_engine_version") or _field(
+        provider, "kas_relay_engine_version"
+    )
+    return version_features(engine)
+
+
 def sends_mcp_client_secret(provider: object) -> bool:
     """Whether *provider*'s engine announced ``mcpOAuthClientSecret``, so Crew sends a
     confidential MCP client's block without its secret and the secret through

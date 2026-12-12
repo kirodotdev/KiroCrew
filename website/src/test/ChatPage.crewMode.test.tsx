@@ -802,7 +802,9 @@ describe('Conductor mode on ChatPage', () => {
     await renderWith({ messages: [{ role: 'user', content: 'hello' }] })
     const sw = screen.getByTestId('crew-mode-switch')
     expect(sw).toHaveAttribute('aria-pressed', 'false')
-    expect(sw).toHaveTextContent('Conductor mode')
+    // The bolt alone: the name is on the button, not in it.
+    expect(sw).toHaveAccessibleName('Conductor mode')
+    expect(sw.textContent).toBe('')
     const perm = screen.getByRole('button', { name: /^Approval mode:/ })
     expect(perm.nextElementSibling ?? perm.parentElement?.nextElementSibling).toBe(sw)
   })

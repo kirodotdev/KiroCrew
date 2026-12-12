@@ -63,7 +63,8 @@ vi.mock('../../api/client', () => ({
 }))
 
 import { api } from '../../api/client'
-import { SecurityPanel } from './SecurityPanel'
+import { SECTION_LABEL_KEY, SecurityPanel } from './SecurityPanel'
+import { i18nT } from '../../i18n/t'
 import { TAILNET_OFF, snapshot, posture, govNoPolicy } from '../../test/SecurityPanelTestUtils'
 
 describe('SecurityPanel — inspector rail', () => {
@@ -91,21 +92,11 @@ describe('SecurityPanel — inspector rail', () => {
     renderWithProviders(<SecurityPanel />)
 
     const rows = railRows()
-    expect(rows.map(r => r.textContent)).toEqual([
-      expect.stringContaining('Live Security Posture'),
-      expect.stringContaining('YOLO (auto-approve)'),
-      expect.stringContaining('Denied Commands'),
-      expect.stringContaining('Tailnet origin'),
-      expect.stringContaining('Third-party apps'),
-      expect.stringContaining('Registry trust'),
-      expect.stringContaining('Redaction'),
-      expect.stringContaining('Message body fields'),
-      expect.stringContaining('Safety switches'),
-      expect.stringContaining('SSH agent'),
-      expect.stringContaining('Defense-in-Depth Architecture'),
-      expect.stringContaining('Governance Policy'),
-      expect.stringContaining('Documentation'),
-    ])
+    // One row per section, in the registry's order, read from the registry itself.
+    const labels = Object.values(SECTION_LABEL_KEY).map(key => i18nT(key))
+    expect(labels.length).toBeGreaterThan(0)
+    expect(rows.map(r => r.textContent)).toEqual(labels.map(label => expect.stringContaining(label)))
+    expect(labels).toContain('Browser')
     expect(rows[0]).toHaveAttribute('aria-selected', 'true')
     // ...and exactly one row is selected, so the rail never reads as two panes.
     expect(rows.filter(r => r.getAttribute('aria-selected') === 'true')).toHaveLength(1)

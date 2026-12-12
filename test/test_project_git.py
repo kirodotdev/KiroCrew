@@ -38,6 +38,7 @@ from kiro_crew.dashboard.handlers.files import (
 )
 from kiro_crew.security import redact
 from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture
@@ -117,6 +118,7 @@ def _git(cwd, *args, check: bool = True) -> subprocess.CompletedProcess:
         # builder below. os.devnull rather than a literal /dev/null: this file is
         # collected on Windows, where that path does not exist.
         env=_fixture_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 

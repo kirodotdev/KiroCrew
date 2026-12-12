@@ -100,4 +100,4 @@ def test_no_source_module_stamps_a_remote_executor_except_the_disk_reader():
             for target in node.targets:
                 if isinstance(target, ast.Attribute) and target.attr == "executor":
                     stamps.append(path.relative_to(root).as_posix())
-    assert stamps == ["slot_persistence/metadata_codec.py"]
+    assert stamps == ["slot_persistence/metadata_values.py"]

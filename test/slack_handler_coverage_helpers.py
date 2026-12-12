@@ -17,9 +17,7 @@ from conftest import MockSlackClient
 from kiro_crew.slack import handler as h
 
 
-# ──────────────────────────────────────────────────────────────────────
 # state hygiene
-# ──────────────────────────────────────────────────────────────────────
 @pytest.fixture(autouse=True)
 def _clean_handler_state():
     """Clear every module-level cache the handler mutates.

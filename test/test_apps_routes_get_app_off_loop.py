@@ -18,6 +18,9 @@ import kiro_crew.apps.routes as routes_mod
 def _request() -> MagicMock:
     request = MagicMock()
     request.match_info = {"name": "demo"}
+    # The update route reads its body before the shared update sequence looks
+    # the app up.
+    request.json = AsyncMock(return_value={})
     state = MagicMock()
     state.owner_id = ""
     request.app = {"state": state}

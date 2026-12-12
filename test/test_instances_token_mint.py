@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import re
+import shlex
 import subprocess
 
 import pytest
@@ -468,7 +469,7 @@ class TestTokenMintHomePointer:
     def _plant_marker(self, home, rel):
         """Give the *rel* data home a marker naming a script that touches X."""
         plant = home / "plant"
-        plant.write_text(f"#!/bin/sh\ntouch {home}/X\n")
+        plant.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(home))}/X\n")
         plant.chmod(0o755)
         marker = home / rel / "run" / f"gateway-{self.PORT}.bin"
         marker.parent.mkdir(parents=True, exist_ok=True)

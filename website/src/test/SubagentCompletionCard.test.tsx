@@ -507,6 +507,37 @@ describe('structured meta path (the #1792 fix)', () => {
     }
   })
 
+  // `costUsd` follows the credits rule; each count key is a whole number above zero.
+  it('reads the dollar cost and the four counts from a single completion', () => {
+    const usage = { costUsd: 0.1134567, inputTokens: 1200, outputTokens: 340, cachedReadTokens: 5000, cachedWriteTokens: 70 }
+    const p = parseSubagentCompletion(SINGLE, {
+      subagentCompletion: { ...SINGLE_META.subagentCompletion, ...usage },
+    })
+    expect(p).toMatchObject({ kind: 'single', ...usage })
+  })
+
+  it('omits a zero, negative, fractional or wrong-typed cost and count', () => {
+    for (const bad of [0, -1, NaN, Infinity, '12', true, null]) {
+      const p = parseSubagentCompletion(SINGLE, {
+        subagentCompletion: { ...SINGLE_META.subagentCompletion, costUsd: bad, inputTokens: bad, outputTokens: 4 },
+      })
+      expect(p).toMatchObject({ kind: 'single', outputTokens: 4 })
+      expect(p).not.toHaveProperty('costUsd')
+      expect(p).not.toHaveProperty('inputTokens')
+    }
+    const fractional = parseSubagentCompletion(SINGLE, {
+      subagentCompletion: { ...SINGLE_META.subagentCompletion, inputTokens: 12.5 },
+    })
+    expect(fractional).not.toHaveProperty('inputTokens')
+  })
+
+  it('adds no cost or count key when the meta carries none', () => {
+    const p = parseSubagentCompletion(SINGLE, SINGLE_META)
+    for (const key of ['costUsd', 'inputTokens', 'outputTokens', 'cachedReadTokens', 'cachedWriteTokens']) {
+      expect(p).not.toHaveProperty(key)
+    }
+  })
+
   it('reads the chunk credits sum from a final and a mid-wave digest', () => {
     const midContent = [
       '[Subagent batch completion event]',

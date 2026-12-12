@@ -224,6 +224,27 @@ class TestParser:
         assert "tools" not in parse_markdown_spec("---\ntools: ''\n---\nhi\n")
         assert parse_markdown_spec("---\ntools: [read]\n---\nhi\n")["tools"] == ["read"]
 
+    @pytest.mark.parametrize(
+        ("name", "text"),
+        [
+            ("a.json", '{"excludedTools": "@s/t, fs_write ,"}'),
+            ("a.md", "---\nexcludedTools: '@s/t, fs_write ,'\n---\nhi\n"),
+        ],
+    )
+    def test_a_string_excluded_tools_becomes_the_list_shape_in_both_forms(
+        self, name: str, text: str
+    ) -> None:
+        """Every reader takes a non-list ``excludedTools`` as nothing excluded, so the
+        shared parser reads a string as its comma-separated list instead."""
+        assert parse_agent_spec_text(text, name)["excludedTools"] == ["@s/t", "fs_write"]
+
+    def test_a_list_or_empty_excluded_tools_keeps_its_meaning(self) -> None:
+        assert parse_agent_spec_text('{"excludedTools": ["a, b"]}', "a.json") == {
+            "excludedTools": ["a, b"]
+        }
+        assert parse_agent_spec_text('{"excludedTools": " "}', "a.json") == {"excludedTools": []}
+        assert parse_agent_spec_text('{"excludedTools": 3}', "a.json") == {"excludedTools": 3}
+
     def test_frontmatter_always_loads_to_json_types(self) -> None:
         """Every consumer re-serializes the parsed spec as JSON (the KAS
         projection over JSON-RPC, the overlay, the roster), so a YAML value

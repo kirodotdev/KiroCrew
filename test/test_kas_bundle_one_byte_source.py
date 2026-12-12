@@ -1,0 +1,245 @@
+"""The KAS engine's source is stored as one-byte text, but only for a known file.
+
+One character above U+00FF makes V8 hold the whole 18 M-character ``acp-server.js``
+two bytes per character (about 18 MB more per engine). ``_store_source_one_byte``
+escapes each such character as ``\\uXXXX``, but only in a file whose sha256 is
+pinned, only when the result has the pinned sha256 and passes ``node --check``.
+These tests pin that every other file, including the shapes where the escape would
+change or break the code, is left byte for byte as shipped, that a failure never
+stops the install, and that the regex literals 0.66.157 carries match exactly what
+they matched before.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from kiro_crew.acp import kas_bundle
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+posix_only = pytest.mark.skipif(os.name == "nt", reason="a shell-script node and POSIX modes")
+
+#: The regex literals of KAS 0.66.157's ``acp-server.js`` that hold a character above
+#: U+00FF: all 42 such characters in that file sit in these.
+_ENGINE_REGEXES = [
+    r"/^(ad(vertising|vertisement)?|pub(licité)?|werb(ung)?|广告|Реклама|Anuncio)$/iu",
+    r"/^((loading|正在加载|Загрузка|chargement|cargando)(…|\.\.\.)?)$/iu",
+    r"/^[-*•]\s+(.+)$/",
+    r"/←\s*$/",
+    r"/^[\s>*\-•\u2022]+/",
+    r"/^(?:[-*•\u2022>]+|\d+[.)])\s*/",
+    r"""/^["'`“”‘’]+|["'`“”‘’]+$/g""",
+    r"""/[`*_"'“”‘’]/g""",
+    r"""/"[^"]*"|“[^”]*”|`[^`]*`|(?<!\w)'[^']*'(?!\w)/g""",
+    r"/\b(?:actually|don['’]?t|do\s+not|instead|never\s*mind|cancel|scratch\s+that)\b/i",
+]
+
+_SAMPLES = [
+    "",
+    "a",
+    "广告",
+    "Реклама",
+    "ANUNCIO",
+    "publicité",
+    "正在加载…",
+    "Загрузка...",
+    "• item",
+    "- item",
+    "1) x",
+    "fn(a ←  ",
+    "“quoted”",
+    "‘q’",
+    '"x" and “y”',
+    "don’t",
+    "don't",
+    "Actually no",
+    "‘’“”",
+    "x ← y",
+    "•\u2022•",
+]
+
+#: Shapes where a blind ``\uXXXX`` changes what the code does or stops it parsing.
+#: None of them is a pinned file.
+_UNSAFE_SHAPES = {
+    "String.raw template": "module.exports=String.raw`“q”`;\n",
+    "tagged template reading raw": "const t=(s)=>s.raw[0];module.exports=t`→ go`;\n",
+    "RegExp.source": "module.exports=/←/.source;\n",
+    "Function.toString": "module.exports=(function(){return '•'}).toString().length;\n",
+    "U+2028 in a line comment": "var a=1;// x\u2028a=2;\nmodule.exports=a;\n",
+    "U+3000 between tokens": "var\u3000a=3;module.exports=a;\n",
+    "U+FEFF between tokens": "var a=\ufeff4;module.exports=a;\n",
+    "wide char after an odd backslash": "module.exports=/\\•/;\n",
+    "astral char": "module.exports='😀';\n",
+}
+
+_NODE = shutil.which("node")
+
+
+def _source(tmp_path: Path, text: str, mode: int = 0o755) -> Path:
+    path = tmp_path / "acp-server.js"
+    path.write_bytes(text.encode("utf-8"))
+    path.chmod(mode)
+    return path
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _escaped(text: str) -> bytes:
+    return "".join(c if ord(c) <= 0xFF else f"\\u{ord(c):04x}" for c in text).encode("utf-8")
+
+
+def _engine_like() -> str:
+    return "module.exports=[\n" + ",\n".join(_ENGINE_REGEXES) + "\n];\n"
+
+
+def _node(tmp_path: Path, exit_code: int = 0) -> Path:
+    """A stand-in node whose ``--check`` exits *exit_code*."""
+    path = tmp_path / "bin" / "node"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"#!/bin/sh\nexit {exit_code}\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _pin(monkeypatch, text: str, *, result: bytes | None = None) -> None:
+    shipped = text.encode("utf-8")
+    want = _sha(result if result is not None else _escaped(text))
+    monkeypatch.setattr(kas_bundle, "_ONE_BYTE_SOURCES", {_sha(shipped): want})
+
+
+@posix_only
+def test_a_pinned_file_is_rewritten_to_the_pinned_sha(tmp_path, monkeypatch):
+    text = _engine_like()
+    _pin(monkeypatch, text)
+    path = _source(tmp_path, text)
+
+    assert kas_bundle._store_source_one_byte(path, _node(tmp_path)) is True
+    out = path.read_bytes()
+    assert _sha(out) == _sha(_escaped(text))
+    assert max(out.decode("utf-8"), key=ord) <= "\xff"
+    assert "\\u5e7f\\u544a" in out.decode("utf-8") and "licité" in out.decode("utf-8")
+    assert stat.S_IMODE(path.stat().st_mode) == 0o755
+    assert [p.name for p in tmp_path.iterdir() if p.is_file()] == ["acp-server.js"]
+
+
+def test_the_pin_is_the_0_66_157_pair():
+    # Shipped and rewritten sha256 of 0.66.157's acp-server.js, checked by a full
+    # acorn parse of both (same 5,232,419 tokens; all 42 changes inside regex tokens).
+    assert kas_bundle._ONE_BYTE_SOURCES == {
+        "e7ada0b49f8baf068a6d692fd624d05fa26a7aad2778fdf7f41a524bf18d2bec": (
+            "62da5fa948489a8a435f67989588e0eab41d47d09786d89d1df225d23cb1ed09"
+        )
+    }
+
+
+@pytest.mark.parametrize("shape", sorted(_UNSAFE_SHAPES))
+def test_an_unknown_file_is_left_exactly_as_shipped(tmp_path, shape):
+    text = _UNSAFE_SHAPES[shape]
+    path = _source(tmp_path, text)
+    before = path.stat()
+
+    assert kas_bundle._store_source_one_byte(path, tmp_path / "no-node") is False
+    assert path.read_bytes() == text.encode("utf-8")
+    assert path.stat().st_ino == before.st_ino
+
+
+def test_an_unknown_engine_shaped_file_is_left_as_shipped(tmp_path):
+    text = _engine_like()
+    path = _source(tmp_path, text)
+    assert kas_bundle._store_source_one_byte(path, tmp_path / "no-node") is False
+    assert path.read_bytes() == text.encode("utf-8")
+
+
+@posix_only
+def test_a_rewrite_that_is_not_the_pinned_one_is_dropped(tmp_path, monkeypatch, caplog):
+    text = _engine_like()
+    _pin(monkeypatch, text, result=b"something else")
+    path = _source(tmp_path, text)
+    assert kas_bundle._store_source_one_byte(path, _node(tmp_path)) is False
+    assert path.read_bytes() == text.encode("utf-8")
+    assert "left as shipped" in caplog.text
+
+
+@posix_only
+def test_a_rewrite_node_rejects_is_dropped_with_no_temp_file(tmp_path, monkeypatch):
+    text = _engine_like()
+    _pin(monkeypatch, text)
+    path = _source(tmp_path, text)
+    assert kas_bundle._store_source_one_byte(path, _node(tmp_path, exit_code=1)) is False
+    assert path.read_bytes() == text.encode("utf-8")
+    assert [p.name for p in tmp_path.iterdir() if p.is_file()] == ["acp-server.js"]
+
+
+@posix_only
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores modes")
+def test_a_read_only_folder_leaves_the_file_and_does_not_raise(tmp_path, monkeypatch):
+    text = _engine_like()
+    _pin(monkeypatch, text)
+    node = _node(tmp_path)
+    folder = tmp_path / "server"
+    folder.mkdir()
+    path = _source(folder, text)
+    folder.chmod(0o555)
+    try:
+        assert kas_bundle._store_source_one_byte(path, node) is False
+    finally:
+        folder.chmod(0o755)
+    assert path.read_bytes() == text.encode("utf-8")
+    assert [p.name for p in folder.iterdir()] == ["acp-server.js"]
+
+
+@posix_only
+def test_a_failed_rename_keeps_the_original_and_no_temp_file(tmp_path, monkeypatch):
+    text = _engine_like()
+    _pin(monkeypatch, text)
+    path = _source(tmp_path, text)
+
+    def refuse(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", refuse)
+    assert kas_bundle._store_source_one_byte(path, _node(tmp_path)) is False
+    assert path.read_bytes() == text.encode("utf-8")
+    assert [p.name for p in tmp_path.iterdir() if p.is_file()] == ["acp-server.js"]
+
+
+@pytest.mark.skipif(_NODE is None, reason="no node on this host")
+def test_each_engine_regex_matches_the_same_inputs(tmp_path, monkeypatch):
+    text = _engine_like()
+    _pin(monkeypatch, text)
+    old = _source(tmp_path, text)
+    new = tmp_path / "new" / "acp-server.js"
+    new.parent.mkdir()
+    shutil.copy2(old, new)
+    assert kas_bundle._store_source_one_byte(new, Path(_NODE)) is True
+
+    probe = (
+        "const [a,b]=process.argv.slice(1).map(p=>require(p));"
+        f"const samples={json.dumps(_SAMPLES)};"
+        "const run=r=>samples.map(t=>{r.lastIndex=0;return JSON.stringify(r.exec(t))+"
+        "JSON.stringify(t.replace(r,'#'))});"
+        "console.log(JSON.stringify(a.map((r,i)=>[r.flags===b[i].flags,"
+        "JSON.stringify(run(r))===JSON.stringify(run(b[i])),run(r).some(x=>!x.startsWith('null'))])))"
+    )
+    done = subprocess.run(
+        [_NODE, "-e", probe, str(old), str(new)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    assert done.returncode == 0, done.stderr
+    verdicts = json.loads(done.stdout)
+    assert len(verdicts) == len(_ENGINE_REGEXES)
+    assert all(same_flags and same for same_flags, same, _ in verdicts)
+    assert all(matched for _, _, matched in verdicts)  # the samples do exercise each one

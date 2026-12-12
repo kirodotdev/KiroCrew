@@ -388,9 +388,7 @@ def test_each_owner_names_the_fields_it_writes_and_reads(owner: str) -> None:
     assert _listed(doc, "Instance fields read") == read
 
 
-# --------------------------------------------------------------------------- #
 # The mirror: a write through the facade reaches every owner that binds the name.
-# --------------------------------------------------------------------------- #
 
 
 def _index() -> Any:

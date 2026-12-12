@@ -70,6 +70,7 @@ from kiro_crew.messaging.display_safety import (
     redact_for_display,
     safe_split_offset,
     severs_a_credential,
+    telegram_fallback_fence_text,
     telegram_fallback_heading_text,
 )
 from kiro_crew.messaging.outbound_files import (
@@ -113,6 +114,7 @@ from kiro_crew.telegram.client import (
     TELEGRAM_RICH_MAX_CHARS,
     truncate_html_safe,
 )
+from kiro_crew.telegram.html_nesting import nest_tags
 from kiro_crew.telegram.renderer_display import (
     _MIN_SPLIT_LIMIT,
     _delivered_form,
@@ -342,9 +344,13 @@ def _md_to_telegram_html(text: str) -> str:
         stash.append(fragment)
         return f"\x00{len(stash) - 1}\x00"
 
-    text = TELEGRAM_FALLBACK_FENCE.sub(
-        lambda m: _keep(f"<pre>{html.escape((m.group(1) or '').rstrip(chr(10)))}</pre>"), text
-    )
+    def _keep_fence(m: re.Match[str]) -> str:
+        inner = telegram_fallback_fence_text(m)
+        if m.group(1) is None:  # ```x``` on one line is a code span, not an empty block
+            return _keep(f"<code>{html.escape(inner)}</code>") if inner else ""
+        return _keep(f"<pre>{html.escape(inner.rstrip(chr(10)))}</pre>")
+
+    text = TELEGRAM_FALLBACK_FENCE.sub(_keep_fence, text)
     text = TELEGRAM_FALLBACK_INLINE_CODE.sub(
         lambda m: _keep(f"<code>{html.escape(m.group(1))}</code>"), text
     )
@@ -382,7 +388,7 @@ def _md_to_telegram_html(text: str) -> str:
         text,
     )
     text = re.sub(r"\x00(\d+)\x00", lambda m: stash[int(m.group(1))], text)
-    return text
+    return nest_tags(text)
 
 
 def _rendered_len(source: str) -> int:
@@ -493,7 +499,7 @@ def _strip_md(text: str) -> str:
     display-safety screen's own objects and replacements, in the order its
     ``_plain_reading`` applies them. The bullet pass keeps a visible bullet
     between surrounding text and remains this renderer's own."""
-    text = TELEGRAM_FALLBACK_FENCE.sub(lambda m: m.group(1) or "", text)
+    text = TELEGRAM_FALLBACK_FENCE.sub(telegram_fallback_fence_text, text)
     text = TELEGRAM_FALLBACK_INLINE_CODE.sub(lambda m: m.group(1), text)
     text = TELEGRAM_FALLBACK_HEADING.sub(telegram_fallback_heading_text, text)
     text = TELEGRAM_FALLBACK_BOLD_STAR.sub(lambda m: m.group(1), text)
@@ -1256,15 +1262,28 @@ class TelegramRenderer(Renderer):
                 self._buf = [summary + ("\n\n" + body if body else "")]
         await self._rotate_on_length()
         if not self._segment_text().strip():
-            # Nothing to post. Earlier rotated segments carried the turn -> stay
-            # silent; otherwise show a placeholder. An extracted keyboard (an
-            # options-only body) is user-facing content and must ALWAYS reach
-            # the user — attach it to the placeholder instead of dropping it.
-            if self._seal_count > 0 and keyboard is None:
-                await self._post_thinking()
-                await self._maybe_send_redaction_notice()
-                return
-            placeholder = "…" if ok else (self._failure_reason or _GENERIC_ERROR_TEXT)
+            # Nothing to post. Earlier rotated segments carried a turn that ended well -> stay
+            # silent; otherwise show a placeholder. An extracted keyboard (an options-only body)
+            # is user-facing content and must ALWAYS reach the user — attach it to the placeholder.
+            failed = not ok
+            # A seal count alone does not prove a segment carried text: an acked steer
+            # seals an empty pre-steer segment, so the driver's verdict decides whether
+            # the turn had no text at all.
+            if self._seal_count > 0 and keyboard is None and not self.empty_turn_notice:
+                # A synthesised ``error:`` stop (a tool stall) fails too. A good end retires
+                # the bubble a tool call or stall mark opened after the last steer: no answer.
+                from kiro_crew.agent_sdk.drivers import acp_vocab as vocab
+
+                stop_class = vocab.classify_stop_reason(stop_reason).name
+                if stop_class in (vocab.STOP_CLASS_SUCCEEDED, vocab.STOP_CLASS_CANCELLED):
+                    await self._retire_live_frame()
+                    await self._post_thinking()
+                    await self._maybe_send_redaction_notice()
+                    return
+                failed = True
+            placeholder = self.empty_turn_notice or (
+                (self._failure_reason or _GENERIC_ERROR_TEXT) if failed else "…"
+            )
             # A failed edit falls through to a send that replaces the frame, as the seal does.
             async with self._frame_lock:
                 stale_mid = self._stream_mid

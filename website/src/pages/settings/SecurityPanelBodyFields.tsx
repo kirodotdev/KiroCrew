@@ -81,9 +81,6 @@ function BodyFieldsCard() {
 
   return (
     <SettingsCard>
-      <p className="m-0 mb-3 text-[12px] leading-relaxed text-muted">
-        {i18nT('pages.settings.securityPanel.bodyFields.desc')}
-      </p>
       {isError && (
         <ErrorNotice
           variant="inline"
@@ -105,11 +102,8 @@ function BodyFieldsCard() {
         <div className="flex flex-col gap-4">
           <div>
             <PanelSectionHeader className="mb-1" label={i18nT('pages.settings.securityPanel.bodyFields.refused_title')} count={view.refused.length} />
-            {view.refused.length === 0 ? (
-              <div className="text-[12px] text-muted" data-testid="body-fields-refused-empty">
-                {i18nT('pages.settings.securityPanel.bodyFields.refused_empty')}
-              </div>
-            ) : (
+            {/* An empty group shows only its heading: the count reads 0. */}
+            {view.refused.length > 0 && (
               <div className="divide-y divide-border" data-testid="body-fields-refused">
                 {view.refused.map(row => (
                   <motion.div key={rowKey(row)} {...rowMotion(row)} className="flex flex-col items-stretch gap-3 py-2 sm:flex-row sm:items-center sm:justify-between">
@@ -122,6 +116,7 @@ function BodyFieldsCard() {
                     <div className="flex w-full flex-col items-stretch gap-1 sm:w-auto sm:max-w-[280px] sm:shrink-0 sm:items-end">
                       <Btn
                         primary
+                        className="whitespace-nowrap"
                         disabled={busy}
                         onClick={() => allow.mutate({ server: row.server, tool: row.tool, field: row.field })}
                         data-testid="body-fields-allow"
@@ -139,11 +134,7 @@ function BodyFieldsCard() {
           </div>
           <div>
             <PanelSectionHeader className="mb-1" label={i18nT('pages.settings.securityPanel.bodyFields.owner_title')} count={view.owner.length} />
-            {view.owner.length === 0 ? (
-              <div className="text-[12px] text-muted" data-testid="body-fields-owner-empty">
-                {i18nT('pages.settings.securityPanel.bodyFields.owner_empty')}
-              </div>
-            ) : (
+            {view.owner.length > 0 && (
               <div className="divide-y divide-border" data-testid="body-fields-owner">
                 {view.owner.map(row => (
                   <motion.div key={rowKey(row)} {...rowMotion(row)} className="flex flex-col items-stretch gap-3 py-2 sm:flex-row sm:items-center sm:justify-between">
@@ -181,7 +172,7 @@ function BodyFieldsCard() {
 /** Settings -> Security -> Message body fields. */
 export function BodyFieldsSection() {
   return (
-    <SettingsSection title={i18nT('pages.settings.securityPanel.bodyFields.section_title')}>
+    <SettingsSection title={i18nT('pages.settings.securityPanel.bodyFields.section_title')} hint={i18nT('pages.settings.securityPanel.bodyFields.desc')}>
       <BodyFieldsCard />
     </SettingsSection>
   )

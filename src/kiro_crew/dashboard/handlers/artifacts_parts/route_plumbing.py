@@ -1,9 +1,9 @@
 """The request plumbing every artifact route shares.
 
 JSON and error responses, the owner gate on write routes (``_non_owner_refusal``), the
-capped JSON body read, the saving session's key and source, the SEL audit record, the
-live-refresh broadcast, the off-loop store runner, folder-reference resolution and the
-publish governance refusal.
+capped JSON body read, the saving session's key and source, the app whose own token is
+saving (``creating_app``), the SEL audit record, the live-refresh broadcast, the off-loop
+store runner, folder-reference resolution and the publish governance refusal.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import sel as _sel_mod
+from kiro_crew.artifact_store_pool import artifact_store_executor
 from kiro_crew.artifacts import (
     MAX_CONTENT_BYTES,
     ArtifactError,
@@ -33,7 +34,6 @@ from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import (
     _redact_audit_metadata,
     _redact_text,
 )
-from kiro_crew.executors import subprocess_executor
 from kiro_crew.notifications.bus import _finite_json
 from kiro_crew.publish_governance import bind_egress_session, publish_denied_reason
 from kiro_crew.validation import infer_use_case
@@ -121,6 +121,29 @@ def _is_agent_call(request: web.Request) -> bool:
     alone would take a socket agent for the person. Never read from the body.
     """
     return "X-Internal-Secret" in request.headers or request.get("internal_auth") is True
+
+
+def creating_app(request: web.Request) -> str:
+    """The installed app whose own app token authenticated *request*, else ``""``.
+
+    The identity an artifact's ``created_by_app`` mark is written from, and the one an
+    app's delete of its own artifact is judged by. It is the app claim token auth
+    verified on an app token (``request["auth_token"]`` set), never a body field or a
+    header. The internal-secret transport is no app's, even where token auth derived an
+    app from its calling session: that secret proves only that the call came from
+    inside, and a process in an agent sandbox can read it. A claim that is not an
+    admissible app name (a dashboard user's empty claim, a Crew API grant's
+    ``local-grant:`` claim) is no app's either.
+    """
+    # Inside the function: a module-level import would add a name the facade serves.
+    from kiro_crew.apps.manifest_names import app_name_error  # noqa: PLC0415
+
+    if request.get("internal_auth") is True or not request.get("auth_token"):
+        return ""
+    claim = request.get("app")
+    if not isinstance(claim, str) or not claim or app_name_error(claim) is not None:
+        return ""
+    return claim
 
 
 async def _non_owner_refusal(request: web.Request, operation: str) -> web.Response | None:
@@ -320,17 +343,17 @@ async def _resolve_folder_ref_off_loop(
     """
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
-        subprocess_executor(),
+        artifact_store_executor(),
         lambda: _resolve_folder_ref(ref, create_missing=create_missing, as_parent=as_parent),
     )
 
 
 async def _run_off_loop(fn):  # type: ignore[no-untyped-def]
-    """Run a blocking store call (small filesystem read/write) in the shared
-    executor so its ``os.fsync``/``os.replace`` never blocks the event loop.
+    """Run a blocking store call (a read, a listing or a write) in the artifact
+    store's pool so its ``os.fsync``/``os.replace`` never blocks the event loop.
     Exceptions raised by ``fn`` propagate to the caller unchanged."""
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(subprocess_executor(), fn)
+    return await loop.run_in_executor(artifact_store_executor(), fn)
 
 
 def _set_folder_and_reload(slug: str, folder_id: str) -> Any:

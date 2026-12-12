@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Memory index
 
-- Status: in-progress. Phases 1 and 2 are in [#42927](https://github.com/kirodotdev/KiroCrew/pull/42927), behind `memory.index.mode` (default `off`).
+- Status: in-progress. Phases 1 and 2 are in [#42927](https://github.com/kirodotdev/KiroCrew/pull/42927), behind `memory.index.mode`, which defaults to `on` since phase 4 (section 7).
 - Tracking issue: [#42910](https://github.com/kirodotdev/KiroCrew/issues/42910).
 - Code read at `a720d40f925`. Every number below names how it was measured
   (section 2). All of them were taken at host load 29-38 on 32 cores, so treat
@@ -222,13 +222,15 @@ for the first real second backend, so a caller shapes its contract.
 
 | Config key | Default | Meaning |
 |---|---|---|
-| `memory.index.mode` | `off` | `off`: today's scans. `shadow`: build the index, answer from the scan, and count differences. `on`: answer from the index |
+| `memory.index.mode` | `on` | `off`: today's scans. `shadow`: build the index, answer from the scan, and count differences. `on`: answer from the index |
 | `memory.index.backend` | `local` | registry key |
 | `memory.index.exact_rows` | `20000` | below this many live vectors, `local` scans exactly |
 | `memory.index.<backend>.*` | - | backend settings. Secrets are SecretVault names, never values |
 
-The default moves from `off` to `on` only after `shadow` meets the bar in
-section 4.5 on real stores.
+The default was to move from `off` to `on` only after `shadow` met the bar in
+section 4.5 on real stores. On 2026-12-03 the maintainer decided to skip that shadow
+release and default to `on`, because the index is an optimization of recall, not a new
+feature. Section 7 step 4 records it.
 
 ### 4.3 The local backend
 
@@ -491,8 +493,11 @@ Phases 1 and 2 ship together, so the interface lands with its first caller.
    page changes that rewrite those paths land.
    - Exit: word search returns the same rows as today's substring scan.
 4. **Default on.** Flip `memory.index.mode` to `on`.
-   - Exit: doctor's shadow counters on real stores show the section 4.5 bar
-     over one release.
+   - Exit, as first written: doctor's shadow counters on real stores show the
+     section 4.5 bar over one release. On 2026-12-03 the maintainer decided to skip
+     that shadow release and flip the default directly: the index is an
+     optimization, `off` still sends every read back to the scan at once, and a
+     host where the index cannot install keeps scanning without a notification.
 
 ## 8. Backward compatibility and undo
 

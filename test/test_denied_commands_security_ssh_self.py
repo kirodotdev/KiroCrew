@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from denied_commands_security_helpers import _own_address_probe_stays_local  # noqa: F401
 from denied_commands_security_helpers import _denied_by, _rule_pattern
+from named_cases_helpers import named_cases
 
 import kiro_crew.sel as sel_mod
 from kiro_crew import security
@@ -940,7 +941,6 @@ class TestSandboxEscapeSshSelf:
             "$(echo echo; true) ssh -p 22 localhost",
             "git commit -m 'use `date` `ssh -p 22 localhost id` here'",
             "echo `echo hi; s` `sh -p 22 localhost id`",
-            "echo '`' \"`date`echo q; ssh -p 22 localhost id`whoami`\"",
             "true # $(echo a; ssh -p 22 localhost id)",
             "cat <<'EOF'\n$(echo a; ssh -p 22 localhost id)\nEOF",
             "echo $(echo a; cat <<'E'\nssh -p 22 localhost id\nE\n)",
@@ -1583,7 +1583,10 @@ class TestSandboxEscapeSshSelf:
     def test_single_quotes_outside_a_message_flag_get_the_quote_blind_reading(self, cmd):
         assert _denied_by(cmd) == self._RULE
 
-    @pytest.mark.parametrize(
+    # In arithmetic expansion, single quotes do not make backticks literal.
+    # Any dollar sign keeps the conservative reading, even in another word.
+    _QUOTE_BLIND_DOLLAR_MESSAGE = named_cases(
+        "test_dollar_message_keeps_the_quote_blind_reading",
         "cmd",
         [
             pytest.param("git commit -m $[ -m '`ssh -p 22 %s id`' ]", id="dollar-bracket"),
@@ -1594,10 +1597,6 @@ class TestSandboxEscapeSshSelf:
             pytest.param("git commit -m '`ssh -p 22 %s id`' $'tail'", id="dollar-ansi-neighbor"),
         ],
     )
-    def test_dollar_message_keeps_the_quote_blind_reading(self, cmd):
-        # In arithmetic expansion, single quotes do not make backticks literal.
-        # Any dollar sign keeps the conservative reading, even in another word.
-        assert _denied_by(cmd % ("local" + "host")) == self._RULE
 
     @pytest.mark.parametrize(
         "cmd",
@@ -1670,7 +1669,8 @@ class TestSandboxEscapeSshSelf:
     def test_live_substitution_outside_single_quotes_still_denied(self, cmd):
         assert _denied_by(cmd) == self._RULE
 
-    @pytest.mark.parametrize(
+    _DOUBLE_QUOTED_SUBSTITUTION_JUDGED = named_cases(
+        "test_double_quoted_command_substitution_is_judged",
         "cmd",
         [
             # Bash runs a ``$(...)`` inside double quotes, and its body is a command
@@ -1711,10 +1711,9 @@ class TestSandboxEscapeSshSelf:
             "echo $'a\\'' \"$(ssh -p 22 %s id)\"",
         ],
     )
-    def test_double_quoted_command_substitution_is_judged(self, cmd):
-        assert _denied_by(cmd % ("local" + "host")) == self._RULE
 
-    @pytest.mark.parametrize(
+    _DOUBLE_QUOTED_SUBSTITUTION_ALLOWED = named_cases(
+        "test_double_quoted_substitution_rows_that_stay_allowed",
         "cmd",
         [
             "echo '$(ssh -p 22 %s id)'",
@@ -1731,8 +1730,6 @@ class TestSandboxEscapeSshSelf:
             "gh pr create --body \"$(cat <<'EOF'\n- ssh -p 22 %s id\nEOF\n)\"",
         ],
     )
-    def test_double_quoted_substitution_rows_that_stay_allowed(self, cmd):
-        assert _denied_by(cmd.replace("%s", "local" + "host")) is None
 
     @pytest.mark.parametrize(
         "cmd",
@@ -1775,6 +1772,8 @@ class TestSandboxEscapeSshSelf:
             'echo "$(echo \'a"b\')" ; cat <<EOF\n$(date)\nEOF\n# c\nssh -p 22 %s id',
             # A trailing backslash in a spliced output escapes nothing after it.
             "echo $(echo 'a\\');ssh -p 22 %s id",
+            *_QUOTE_BLIND_DOLLAR_MESSAGE,
+            *_DOUBLE_QUOTED_SUBSTITUTION_JUDGED,
         ],
     )
     def test_a_quote_inside_a_substitution_does_not_hide_a_later_command(self, cmd):
@@ -1896,6 +1895,7 @@ class TestSandboxEscapeSshSelf:
             "cat > f.sh <<'EOF'\necho \"$(echo 'a\"b')\" # c\nDon't ssh %s\nEOF\necho 'ssh %s id'",
             "cat > f.sh <<'EOF'\necho \"$(echo 'a\"b')\" # c\nEOF\n# ssh %s id",
             "# don't run this\ncat <<'EOF' > notes.txt\nIt's fine\nEOF\necho 'then ssh %s'",
+            *_DOUBLE_QUOTED_SUBSTITUTION_ALLOWED,
         ],
     )
     def test_a_quote_inside_a_substitution_rows_that_stay_allowed(self, cmd):

@@ -65,9 +65,7 @@ async def _register(state: DashboardState, approval_id: str, slot_key: str) -> a
     return task
 
 
-# --------------------------------------------------------------------------- #
 # Projection: the slot dict reads coordinator records for its own key.
-# --------------------------------------------------------------------------- #
 
 
 def test_projection_reads_coordinator_record_for_this_slot() -> None:
@@ -341,9 +339,7 @@ def test_projection_reads_only_the_oldest_record() -> None:
     assert info["request_id"] == "spawn:first"
 
 
-# --------------------------------------------------------------------------- #
 # State lookup: which records count for which slot.
-# --------------------------------------------------------------------------- #
 
 
 def test_pending_coordinator_approvals_filters_by_slot_and_liveness(tmp_path) -> None:
@@ -380,9 +376,7 @@ def test_state_created_slot_is_wired_to_the_lookup(tmp_path) -> None:
     assert slot._coordinator_approvals == state.pending_coordinator_approvals
 
 
-# --------------------------------------------------------------------------- #
 # End to end through the coordinator: request, resolve, expire.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio

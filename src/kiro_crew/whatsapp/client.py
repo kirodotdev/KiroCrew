@@ -49,12 +49,21 @@ STATE_CONNECTED = "connected"
 STATE_LOGGED_OUT = "logged_out"
 STATE_BANNED = "banned"
 STATE_ERROR = "error"
+#: Where an intentional ``close()`` (a gateway stop, the channel turned off or
+#: reloaded) leaves the client: not connected, and not a failure either.
+STATE_STOPPED = "stopped"
 #: The lifecycle states that mean the link is broken. Every other non-connected
 #: state (``unpaired``, ``pairing``) is a step the operator still has to take,
 #: so its detail is an instruction rather than a failure.
 FAILED_STATES = frozenset({STATE_LOGGED_OUT, STATE_BANNED, STATE_ERROR})
 
 _INTER_CHUNK_DELAY_S = 0.4
+
+#: How long ``disconnect()`` waits for its cancelled turns to send their last reply.
+#: Kept under the 2 s the channel registry gives a whole ``close()``
+#: (``registry.shutdown_tasks``), so a turn that ignores its cancel cannot hold the
+#: SDK client open past that bound.
+_DISCONNECT_DRAIN_GRACE_S = 1.0
 
 #: How long WhatsApp accepts an edit to a sent message. whatsmeow pins
 #: ``EditWindow = 20 * time.Minute``; neither it nor neonize ENFORCES it, so a
@@ -387,7 +396,7 @@ class WhatsAppClient:
             client.idle(), name="whatsapp-idle"
         )
 
-    async def disconnect(self) -> None:
+    async def disconnect(self, *, stopped: bool = False) -> None:
         if self._idle_task is not None:
             self._idle_task.cancel()
             try:
@@ -395,15 +404,44 @@ class WhatsAppClient:
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             self._idle_task = None
-        if self._client is not None:
-            try:
-                await self._client.stop()
-            except Exception:  # noqa: BLE001 — best-effort teardown
-                logger.debug("whatsapp: stop() during disconnect failed", exc_info=True)
-            self._client = None
-        if self.state == STATE_CONNECTED:
+        try:
+            # Before the SDK client stops: a turn cut here must still be able to
+            # send what it has and its error line, or the person gets silence.
+            # Snapshot first: a retiring turn removes itself from the set.
+            handlers = [t for t in self._handler_tasks if t is not asyncio.current_task()]
+            for task in handlers:
+                task.cancel()
+            if handlers:
+                await asyncio.wait(handlers, timeout=_DISCONNECT_DRAIN_GRACE_S)
+        finally:
+            # Cleared before the await, so the registry's timeout cancelling a
+            # slow stop() cannot leave the stopped client behind as the live one.
+            client, self._client = self._client, None
+            if stopped:
+                # Also before the await, for the same timeout: the badge must not
+                # keep reading "connected" for a client that is being stopped.
+                self._set_state(STATE_STOPPED)
+            if client is not None:
+                try:
+                    await client.stop()
+                except Exception:  # noqa: BLE001 — best-effort teardown
+                    logger.debug("whatsapp: stop() during disconnect failed", exc_info=True)
+        if not stopped and self.state == STATE_CONNECTED:
             has_session = await asyncio.to_thread(self.session_exists)
             self._set_state(STATE_UNPAIRED if not has_session else STATE_ERROR, "disconnected")
+
+    async def close(self) -> None:
+        """The channel handle's teardown: gateway stop and channel reload.
+
+        ``registry.shutdown_tasks`` closes a channel through ``close()`` and skips
+        a handle without one, so this is what stops the SDK client of a reloaded
+        or stopped channel and lets its running turns send their last reply.
+
+        It ends in ``STATE_STOPPED``: an intentional close is not a failed link,
+        so Settings shows the channel as not connected rather than as "did not
+        connect".
+        """
+        await self.disconnect(stopped=True)
 
     async def logout(self) -> None:
         """Unlink this device (invalidates the session DB server-side).

@@ -36,17 +36,26 @@ _WEB_FETCH = "web_fetch"
 
 
 def _path_denied(target: str, patterns: Sequence[str], cwd: str) -> bool | None:
-    """Whether a deny in *patterns* covers the write *target*, or ``None`` (unknown).
+    r"""Whether a deny in *patterns* covers the write *target*, or ``None`` (unknown).
 
     Read wider than :func:`gate_tiers._write_target_uncovered` reads an allowlist:
     the target is denied when ANY of its spellings (as written, normalized, or
     symlink-resolved) is covered, or covered by an entry whose directory part is
     resolved through a link. A relative target with no session directory, or a
-    resolution that stalls or fails, is unknown.
+    resolution that stalls or fails, is unknown. On Windows a local-drive alias
+    (``\\?\C:\...``) is also judged as its plain spelling where Win32 opens one file
+    for both (:func:`paths_resolver._fold_same_file_alias`).
     """
-    from kiro_crew.security.paths_resolver import PathResolutionStalled, _resolved_forms_bounded
+    from kiro_crew.security.paths_resolver import (
+        PathResolutionStalled,
+        _fold_same_file_alias,
+        _resolved_forms_bounded,
+    )
 
     expanded = os.path.expanduser(target)
+    plain = _fold_same_file_alias(expanded)
+    if plain != expanded and _path_denied(plain, patterns, cwd) is True:
+        return True
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
             return None
@@ -479,10 +488,13 @@ def denied_grant_applies(call: ToolCall, names: tuple[str, ...]) -> bool:
     shell = call.is_shell and bool(_SHELL_NAMES.intersection(names))
     by_name = bool(grant.builtins.intersection(names))
     if _WEB_FETCH in names:
-        # By name only when the URL is clear of every readable blocked entry; the
-        # projection lifts it only where its asks alone held the fetch back.
+        # By name only when the URL is clear of every blocked entry, so only when
+        # the record carries them all; the projection lifts it only where its asks
+        # alone held the fetch back.
         return _web_fetch_granted(call, grant) or (
-            _WEB_FETCH in grant.builtins and web_fetch_blocked_match(call, grant) is False
+            _WEB_FETCH in grant.builtins
+            and grant.web_fetch_blocked_complete
+            and web_fetch_blocked_match(call, grant) is False
         )
     by_command = (
         shell

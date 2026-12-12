@@ -12,11 +12,20 @@ rule so it cannot silently revert.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 import pytest
 
-from kiro_crew import agent, mcp_cleanup, mcp_core, mcp_discovery, mcp_work, validation
+from kiro_crew import (
+    agent,
+    mcp_cleanup,
+    mcp_core,
+    mcp_discovery,
+    mcp_work,
+    mcp_work_once,
+    validation,
+)
 from kiro_crew import work_ledger as wl
 from kiro_crew.validation import (
     MCP_WORK_SCHEMAS,
@@ -29,6 +38,9 @@ from kiro_crew.validation import (
 
 SERVER = "kirocrew-work"
 SUBCOMMAND = "mcp-work"
+
+#: The per-write resend id every write carries (``mcp_work_once``).
+_RESEND_FIELDS = (mcp_work_once.REQUEST_ID_FIELD, mcp_work_once.ATTEMPT_FIELD)
 
 
 # ── the advertised surface ────────────────────────────────────────────────
@@ -278,7 +290,7 @@ def test_the_verified_key_is_what_travels(monkeypatch):
     monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-verified")
     seen: dict[str, Any] = {}
 
-    def _fake_get(path: str, session_key: str | None = None) -> dict:
+    def _fake_get(path: str, session_key: str | None = None, **k: Any) -> dict:
         seen["path"] = path
         seen["session_key"] = session_key
         return {"brief": {"item_id": "it_00000000", "title": "t"}}
@@ -341,7 +353,7 @@ def test_the_report_tool_forwards_only_its_own_four_fields(monkeypatch):
         "work_report",
         {"status": "done", "summary": "s", "item_id": "it_deadbeef", "verdict": "pass"},
     )
-    assert set(sent) == {"status", "summary"}
+    assert set(sent) == {"status", "summary", *_RESEND_FIELDS}
 
 
 # ── the server carries no autoApprove, and is opt-in ──────────────────────
@@ -531,6 +543,122 @@ def test_a_refused_rebuild_quotes_the_store_code(monkeypatch):
     )
 
 
+#: What ``gateway._post`` answers when the post reached the gateway and its reply
+#: did not come back in time: the write may still land.
+_LOST = {"error": "<urlopen error timed out>", "transport_error": True}
+
+
+@pytest.fixture
+def _no_resend_pause(monkeypatch):
+    """A lost reply is resent after ``PAUSE_S``; these fakes lose every one."""
+    monkeypatch.setattr(mcp_work_once, "PAUSE_S", 0.0)
+
+
+_ASK = {
+    "item_id": "it_00000001",
+    "what": "Merge?",
+    "why": "Only you can.",
+    "options": [{"label": "Merge", "outcome": "ships"}],
+}
+
+
+@pytest.mark.parametrize(
+    "tool, args, subject, check",
+    [
+        ("work_report", {"status": "question", "summary": "s"}, "Your report", "work_brief"),
+        ("work_ask_record", _ASK, "The ask", "work_ledger_read item_id=it_00000001"),
+        # One post: a rebuild carries no request id (a second one rebuilds the same board).
+        ("work_ledger_rebuild", {}, "The rebuild", "work_ledger_read before"),
+        (
+            "work_ledger_record",
+            {"action": "decide", "item_id": "it_00000002", "decision": "d"},
+            "This decide",
+            "work_ledger_read item_id=it_00000002",
+        ),
+        (
+            "work_ledger_record",
+            {"action": "create", "title": "t"},
+            "This create",
+            "read work_ledger_read, and",
+        ),
+    ],
+)
+def test_a_write_whose_reply_was_lost_says_it_may_still_be_recorded(
+    monkeypatch, _no_resend_pause, tool, args, subject, check
+):
+    """The gateway finishes the write after the client stopped waiting, so "could not"
+    would send the caller to resend a write that is already on the item."""
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
+    posts: list[dict[str, Any]] = []
+
+    def _lost(path: str, body: dict | None = None, **k: Any) -> dict:
+        posts.append(dict(body or {}))
+        return dict(_LOST)
+
+    monkeypatch.setattr(mcp_work, "_post", _lost)
+    out = mcp_work._call_tool_inner(tool, args)
+    tries = 1 if tool == "work_ledger_rebuild" else mcp_work_once.MAX_ATTEMPTS
+    assert len(posts) == tries
+    after = f" after {tries} tries" if tries > 1 else ""
+    assert out.startswith(f"Error: no reply from the gateway{after} (<urlopen error"), out
+    assert f"{subject} may still be recorded" in out, out
+    assert "Do NOT send it again yet" in out, out
+    assert check in out, out
+    assert "could not" not in out, out
+
+
+def test_a_refused_write_still_says_it_was_refused(monkeypatch):
+    """Only a lost reply is an unknown outcome: a refusal the gateway sent is definite."""
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
+    monkeypatch.setattr(
+        mcp_work, "_post", lambda *a, **k: {"error": "item it_1 is accepted", "code": "item_closed"}
+    )
+    out = mcp_work._call_tool_inner("work_report", {"status": "done", "summary": "s"})
+    assert out == "Error: could not record your report: item it_1 is accepted [item_closed]"
+
+
+def test_a_lost_verdict_says_the_item_was_not_closed(monkeypatch, _no_resend_pause):
+    """A close carrying a verdict is two writes; the first one's reply was lost."""
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
+    posted: list[dict[str, Any]] = []
+
+    def _fake_post(path: str, body: dict | None = None, **k: Any) -> dict:
+        posted.append(dict(body or {}))
+        return dict(_LOST)
+
+    monkeypatch.setattr(mcp_work, "_post", _fake_post)
+    out = mcp_work._call_tool_inner(
+        "work_ledger_record",
+        {"action": "close", "item_id": "it_00000002", "state": "accepted", "verdict": "pass"},
+    )
+    # The verdict's own resends, under one id; no close after a verdict whose reply
+    # never came.
+    assert [body["action"] for body in posted] == ["verdict"] * mcp_work_once.MAX_ATTEMPTS
+    assert len({body[mcp_work_once.REQUEST_ID_FIELD] for body in posted}) == 1
+    assert "The verdict may still be recorded" in out, out
+    assert "the item was not closed" in out, out
+    assert "send the close alone" in out, out
+
+
+def test_a_lost_close_after_its_verdict_names_the_close(monkeypatch, _no_resend_pause):
+    """The verdict landed and the close's reply was lost: the retry is the close alone."""
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
+
+    def _fake_post(path: str, body: dict | None = None, **k: Any) -> dict:
+        if (body or {}).get("action") == "verdict":
+            return {"ok": True, "action": "verdict", "item": {"item_id": "it_00000002"}}
+        return dict(_LOST)
+
+    monkeypatch.setattr(mcp_work, "_post", _fake_post)
+    out = mcp_work._call_tool_inner(
+        "work_ledger_record",
+        {"action": "close", "item_id": "it_00000002", "state": "accepted", "verdict": "pass"},
+    )
+    assert "The verdict was recorded. The close may still be recorded" in out, out
+    assert "work_ledger_read item_id=it_00000002" in out, out
+    assert "send the close alone only if the item is still open" in out, out
+
+
 def test_the_record_tool_forwards_only_the_registered_fields(monkeypatch):
     """Same defence as the worker report: a stray key never reaches the wire."""
     monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
@@ -547,7 +675,7 @@ def test_the_record_tool_forwards_only_the_registered_fields(monkeypatch):
         {"action": "create", "title": "t", "acceptance": "a", "status": "done", "pr": "x"},
     )
     assert sent.pop("path") == mcp_work._RECORD_PATH
-    assert set(sent) == {"action", "title", "acceptance"}
+    assert set(sent) == {"action", "title", "acceptance", *_RESEND_FIELDS}
 
 
 def test_the_ask_tool_sends_the_record_routes_ask_write(monkeypatch):
@@ -570,7 +698,7 @@ def test_the_ask_tool_sends_the_record_routes_ask_write(monkeypatch):
     assert reply.startswith("Recorded ask. item=it_00000001")
     assert sent.pop("path") == mcp_work._RECORD_PATH
     assert sent.pop("action") == "ask"
-    assert set(sent) == {"item_id", "what", "why", "options", "pick", "pick_why"}
+    assert set(sent) == {"item_id", "what", "why", "options", "pick", "pick_why", *_RESEND_FIELDS}
 
 
 def test_an_item_write_reports_the_committed_item(monkeypatch):
@@ -756,8 +884,8 @@ def test_open_rows_go_oldest_created_first_and_the_newest_stays():
 
 
 def test_a_board_at_the_item_ceiling_trims_in_few_renders(monkeypatch):
-    """Dropping rows bisects the count: a 256-row board must not re-render once
-    per dropped row, each render running the whole egress scrub."""
+    """Dropping rows searches the count in O(log n) renders: a 256-row board must
+    not re-render once per dropped row, each render running the whole egress scrub."""
     board = _fat_board(256, chars=1_000)
     for i, row in enumerate(board["items"]):
         row["created_at"] = f"2026-09-01T{i // 60:02d}:{i % 60:02d}:00+00:00"
@@ -774,6 +902,62 @@ def test_a_board_at_the_item_ceiling_trims_in_few_renders(monkeypatch):
     assert calls <= 16
     assert doc["items"][-1]["item_id"] == "it_000000ff"
     assert len(doc["items"]) + len(doc["omitted_items"]) == 256
+
+
+def _conductor_ledger(closed: int, open_items: int = 5, *, events: bool) -> dict[str, Any]:
+    rows = []
+    for i in range(closed + open_items):
+        rows.append(
+            {
+                "item_id": f"it_{i:06d}",
+                "title": f"Fix issue number {i} in the gateway's read path",
+                "state": "closed" if i < closed else "open",
+                "created_at": f"2026-12-{1 + i // 100:02d}T{(i // 4) % 24:02d}:{i % 60:02d}:00+00:00",
+                "acceptance": {"kind": "file", "path": f"/srv/out/report-{i}.md"},
+                "summary": "Opened the fix, ran the gate, all green; the PR waits on review. " * 12,
+                "events": [{"status": "progress", "summary": "step " * 40}] * (3 if events else 0),
+            }
+        )
+    return {"conductor": "chat-1-conductor", "items": rows}
+
+
+def _with_one_fewer_dropped(doc: dict[str, Any], out: dict[str, Any]) -> str:
+    """The reply with the last dropped row kept. Rebuilds only what
+    :func:`_conductor_ledger` carries: no batch and no oversized acceptance."""
+    gone = set(out["omitted_items"][:-1])
+    trial = dict(doc, truncated=True, truncation_hint=out["truncation_hint"])
+    if "dropped_events_for" in out:
+        trial["dropped_events_for"] = out["dropped_events_for"]
+    trial["items"] = [dict(r, events=[]) for r in doc["items"] if r["item_id"] not in gone]
+    trial["omitted_items"] = out["omitted_items"][:-1]
+    return mcp_work._render(trial)
+
+
+@pytest.mark.parametrize("events", [False, True], ids=["compact", "full"])
+def test_a_long_conductor_ledger_is_cut_in_fewer_renders_than_bisection(events: bool) -> None:
+    """Rows alike in size let the search interpolate the cut: at most half the
+    steps a plain bisection over the droppable rows takes, plus the renders
+    before the search (entry, after the event tails, every row dropped)."""
+    doc = _conductor_ledger(395, events=events)
+    reference = json.loads(json.dumps(doc))
+    droppable = len(doc["items"]) - 1
+    real = mcp_work._render
+    sizes: list[int] = []
+
+    def spy(value: Any) -> str:
+        text = real(value)
+        sizes.append(len(text))
+        return text
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(mcp_work, "_render", spy)
+        out_text = mcp_work.fit_ledger(doc)
+    out = json.loads(out_text)
+    assert len(out_text) <= mcp_work._READ_BUDGET_CHARS
+    assert out["omitted_items"]
+    # The cut is still the smallest that fits.
+    assert len(_with_one_fewer_dropped(reference, out)) > mcp_work._READ_BUDGET_CHARS
+    assert len(sizes) <= 3 + math.ceil(math.log2(droppable)) // 2, sizes
 
 
 def test_one_oversized_acceptance_does_not_evict_the_other_rows():
@@ -893,7 +1077,9 @@ def test_clamp_report_answers_none_for_a_value_nothing_clamped():
 def _stub_transport(monkeypatch, captured: dict[str, Any]) -> None:
     """Replace the loopback POST and the identity probe; the store has its own suite."""
 
-    def _fake_post(path: str, payload: dict[str, Any], *, session_key: str) -> dict[str, Any]:
+    def _fake_post(
+        path: str, payload: dict[str, Any], *, session_key: str, **_: Any
+    ) -> dict[str, Any]:
         captured.update(payload)
         return {"status": payload["status"], "item_id": "it_abcd1234"}
 

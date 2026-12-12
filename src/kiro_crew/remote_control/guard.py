@@ -39,6 +39,8 @@ _CONNECTED = "connected"
 #: ...and this while a running client is starting or reconnecting, so it connects
 #: on its own with no restart.
 _STARTING = "starting"
+#: The provider's state when the relay refused to start on a bind it cannot reach.
+_STOPPED = "stopped"
 
 
 def _relay_http_idle(provider: Any) -> bool:
@@ -121,6 +123,16 @@ class RemoteControlGuard:
         state = await self._provider.ensure_available(install=False)
         return state == _CONNECTED
 
+    async def waits_for_restart(self) -> bool:
+        """Whether no relay client runs and none was refused at start, so a restart starts one.
+
+        True once an off stopped the relay. A start the relay refused (a bind it cannot
+        reach, a setting it cannot use) keeps its error, and a restart meets it again.
+        """
+        if await self.running():
+            return False
+        return not (self._provider.status_snapshot() or {}).get("error")
+
     async def connecting(self) -> bool:
         """Whether the client is still starting, so it connects on its own.
 
@@ -129,6 +141,20 @@ class RemoteControlGuard:
         """
         snapshot = self._provider.status_snapshot() or {}
         return snapshot.get("state") == _STARTING
+
+    def cannot_host_yet(self) -> bool:
+        """Whether a default-on personal relay waits on this Crew's own sign-in or account.
+
+        The running provider's settings must be personal by default. A bind the relay
+        cannot reach (``stopped``) is excluded: no sign-in helps there.
+        """
+        snapshot = self._provider.status_snapshot() or {}
+        settings = getattr(self._provider, "settings", None)
+        return (
+            bool(getattr(settings, "personal_default", False))
+            and bool(snapshot.get("cannot_host_yet"))
+            and snapshot.get("state") != _STOPPED
+        )
 
     async def tick(self) -> None:
         """Read the setting once and stop the relay if it is off."""

@@ -2,22 +2,17 @@
 
 git resolves a short ``origin/<base>`` to a local branch, tag or other ref of that
 name before ``refs/remotes/origin/<base>``, and only warns that the name is
-ambiguous, and it reads a bare ``<base>`` as the local branch. The scans fail on a
-script or a profile command that builds the short form, so a new site cannot land
-beside the full ``refs/remotes/origin/<base>`` that ``push_guard.py`` reads. A line
-that needs the short name itself (preflight asks git what it resolves to) carries
-``# short-origin-ok: <reason>``. The spelling rows run each script that takes a base
-with ``main``, ``origin/main`` and ``refs/remotes/origin/main`` in a clone where the
-local ``main`` and a local ``origin/main`` both disagree with origin's.
+ambiguous, and it reads a bare ``<base>`` as the local branch. The spelling rows run
+each script that takes a base with ``main``, ``origin/main`` and
+``refs/remotes/origin/main`` in a clone where the local ``main`` and a local
+``origin/main`` both disagree with origin's. ``test_script_remote_base_refs.py``
+holds the scan that keeps every script from building the short form.
 """
 
 from __future__ import annotations
 
-import ast
 import importlib.util
-import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -30,143 +25,16 @@ from skill_script_helpers import load_skill_script
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
 from kiro_crew.testing.wait import default_timeout
 
+# guard-tier: not a member -- it loads named prepare-pr scripts and builds a scratch clone
+
 REPO = Path(__file__).resolve().parents[1]
 SKILL = REPO / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
 SCRIPTS = SKILL / "scripts"
 # The repository script the skill runs by name, held to the same rule.
 LOCAL_GATE = REPO / "scripts" / "local-gate.py"
-SHORT_PREFIX = "origin/"
-ALLOWED = re.compile(r"#\s*short-origin-ok:\s*\S.{9,}")
-# A whole short ref such as ``origin/main``: a name right after the prefix and no
-# whitespace, so a message that mentions the base in a sentence is not read as one.
-# One trailing newline still counts: that is the ref written to git's stdin.
-WHOLE_SHORT_REF = re.compile(r"origin/[\w.-][^\s{}%]*\n?")
-# The same in a shell command; a full ``refs/remotes/origin/...`` has a slash before it.
-SHELL_SHORT_REF = re.compile(r"(?<![\w./-])origin/[\w.-]")
 # The three ways a caller names origin's main.
 SPELLINGS = ("main", "origin/main", "refs/remotes/origin/main")
 ORIGIN_MAIN = "refs/remotes/origin/main"
-
-
-def _starts_a_short_ref(text: str) -> bool:
-    name = text.removesuffix("\n")
-    return name.startswith(SHORT_PREFIX) and not any(ch.isspace() for ch in name)
-
-
-def short_ref_builds(source: str) -> list[int]:
-    """The lines of ``source`` that build a short ``origin/<name>`` ref."""
-    lines = source.splitlines()
-    found = set()
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
-            head = node.left
-            builds = isinstance(head, ast.Constant) and isinstance(head.value, str)
-            builds = builds and _starts_a_short_ref(head.value)
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            head = node.func.value
-            builds = node.func.attr == "format" and isinstance(head, ast.Constant)
-            builds = builds and isinstance(head.value, str) and _starts_a_short_ref(head.value)
-        elif isinstance(node, ast.JoinedStr):
-            head = node
-            text = "".join(part.value for part in node.values if isinstance(part, ast.Constant))
-            builds = bool(node.values) and isinstance(node.values[0], ast.Constant)
-            builds = builds and _starts_a_short_ref(text)
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            head = node
-            builds = bool(WHOLE_SHORT_REF.fullmatch(node.value))
-        else:
-            continue
-        if builds and not ALLOWED.search(lines[head.lineno - 1]):
-            found.add(head.lineno)
-    return sorted(found)
-
-
-def test_no_prepare_pr_script_builds_a_short_origin_ref() -> None:
-    scripts = sorted(SCRIPTS.glob("*.py"))
-    assert len(scripts) > 10, "the scan found too few scripts to mean anything"
-
-    offenders = [
-        "{}:{}".format(path.name, line)
-        for path in [*scripts, LOCAL_GATE]
-        for line in short_ref_builds(path.read_text(encoding="utf-8"))
-    ]
-
-    assert not offenders, (
-        "these lines build a short origin/<name> ref, which a local branch, tag or "
-        "other ref of that name shadows; spell refs/remotes/origin/<name>, or mark a "
-        "line that needs the short name with '# short-origin-ok: <reason>': " + ", ".join(offenders)
-    )
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        'ref = "origin/" + base',
-        'ref = "origin/%s" % base',
-        'ref = "origin/{}".format(base)',
-        'ref = f"origin/{base}"',
-        'ref = "origin/main"',
-        'ref = "origin/main\\n"',
-        'ref = "origin/%s\\n" % base',
-        'ref = "origin/{}\\n".format(base)',
-        'ref = f"origin/{base}\\n"',
-        'run(["git", "merge-base", "HEAD", "origin/main"])',
-        'ref = "origin/" + base  # short-origin-ok: too short',
-    ],
-)
-def test_the_scan_finds_each_way_a_script_builds_one(line: str) -> None:
-    assert short_ref_builds(line) == [1]
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        'ref = "refs/remotes/origin/" + base',
-        'ref = "refs/remotes/origin/{}".format(base)',
-        'print("STALE: origin/{} gained a commit".format(base))',
-        'print("origin/{}:     {}".format(base, sha))',
-        'name = base[len("origin/") :] if base.startswith("origin/") else base',
-        'prefixes = ("refs/remotes/origin/", "origin/")',
-        'note = "push_guard: squash onto origin/" + base',
-        'ref = "origin/" + base  # short-origin-ok: the probe asks what this name resolves to',
-    ],
-)
-def test_the_scan_leaves_messages_full_refs_and_marked_lines_alone(line: str) -> None:
-    assert short_ref_builds(line) == []
-
-
-def test_no_profile_command_names_the_base_by_its_short_name() -> None:
-    profiles = sorted((SKILL / "profiles").glob("*.json"))
-    assert profiles, "no bundled profile found"
-
-    offenders = []
-    for path in profiles:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        commands = [*data.get("setup", []), *data.get("gates", [])]
-        assert commands, "{} lists no setup or gate commands".format(path.name)
-        offenders += [
-            "{}: {}".format(path.name, command)
-            for command in commands
-            if SHELL_SHORT_REF.search(command)
-        ]
-
-    assert not offenders, (
-        "these profile commands read the base as a short origin/<name>, which a local "
-        "ref of that name shadows; spell refs/remotes/origin/<name>: " + "; ".join(offenders)
-    )
-
-
-@pytest.mark.parametrize(
-    ("command", "short"),
-    [
-        ('BASE="$(git merge-base HEAD origin/main)" && X="$BASE" true', True),
-        ("git diff --quiet origin/main -- website/src", True),
-        ('BASE="$(git merge-base HEAD refs/remotes/origin/main)" && X="$BASE" true', False),
-        ("python3 scripts/check_brand_name.py --test", False),
-    ],
-)
-def test_the_profile_scan_tells_a_short_base_from_a_full_one(command: str, short: bool) -> None:
-    assert bool(SHELL_SHORT_REF.search(command)) is short
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -340,7 +208,7 @@ class _ResolveProfile:
     def default_base_ref(self, worktree):
         return self.default
 
-    def resolve(self, worktree, base_ref=None):
+    def resolve(self, worktree, base_ref=None, rerun=None):
         self.profile_refs.append(base_ref)
         return {
             "reviewers": [{"name": "gpt", "contract": "x.yml"}],
@@ -416,7 +284,9 @@ def test_resolve_profile_reads_the_profile_from_origins_main(
 ) -> None:
     profile = _script(SCRIPTS / "resolve_profile.py")
     read_from = []
-    monkeypatch.setattr(profile, "resolve", lambda root, base_ref=None: read_from.append(base_ref))
+    monkeypatch.setattr(
+        profile, "resolve", lambda root, base_ref=None, rerun=None: read_from.append(base_ref)
+    )
 
     assert profile.main(["resolve_profile.py", str(shadowed_clone), spelling]) == 0
     assert read_from == [ORIGIN_MAIN]

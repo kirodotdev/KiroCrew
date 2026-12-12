@@ -17,6 +17,7 @@ from kiro_crew.platform.tool_paths import edit_target_candidates
 from kiro_crew.security import (
     MAX_SCANNABLE_COMMAND_CHARS,
     MAX_SCANNABLE_SOURCE_BODY_CHARS,
+    enabled_rule_ids,
     is_denied,
     is_sensitive_bash_command,
     is_unverifiable_path_refusal,
@@ -254,7 +255,11 @@ def _title_denial(
         if is_unverifiable_path_refusal(path_refusal):
             return ("path", path_refusal)
         return ("path", f"Blocked: sensitive path: {title}")
-    bash_reason = is_sensitive_bash_command(title if bash_subject is None else bash_subject)
+    # The IMDS branch is a catalog row's: it follows the same effective set.
+    bash_reason = is_sensitive_bash_command(
+        title if bash_subject is None else bash_subject,
+        enabled_ids=enabled_rule_ids(denied_regexes),
+    )
     if bash_reason:
         return ("bash", bash_reason)
     deny_reason = is_denied(title, denied_regexes=denied_regexes)
@@ -372,6 +377,8 @@ def _first_tool_input_denial(
     the HookManager.
     """
     limit = _MAX_SCANNABLE_TOOL_INPUT_CHARS if command_rules else MAX_SCANNABLE_SOURCE_BODY_CHARS
+    # The IMDS branch is a catalog row's: it follows the same effective set.
+    enabled_ids = enabled_rule_ids(denied_regexes)
     for s in strings:
         if len(s) > limit:
             # Fail closed: too long to scan inside the loop's liveness budget,
@@ -400,7 +407,7 @@ def _first_tool_input_denial(
             return ("path", f"Blocked: sensitive path in tool_input: {s}", s)
         if not command_rules:
             continue
-        _input_bash = is_sensitive_bash_command(s)
+        _input_bash = is_sensitive_bash_command(s, enabled_ids=enabled_ids)
         if _input_bash:
             return ("bash", _input_bash, s)
         _input_deny = is_denied(s, denied_regexes=denied_regexes)

@@ -977,7 +977,7 @@ class TestOpenTaskSession:
         dup = _provider(shutdown=AsyncMock(side_effect=RuntimeError("terminate failed")))
         with patch(
             "kiro_crew.acp.session_provider.AcpSessionProvider",
-            side_effect=lambda handle, rt: dup,
+            side_effect=lambda handle, rt, **_kw: dup,
         ):
             provider, is_new, resumed = await mgr.open_task_session("taskrunner:run1", key)
 
@@ -1034,7 +1034,8 @@ class TestTaskStepCliDefaultModel:
         monkeypatch.setattr("kiro_crew.acp.kas_cli_settings.kiro_cli_default_model", _cli_default)
         monkeypatch.setattr(mgr._cfg, "acp_effective_model", lambda agent, override: agent_model)
         monkeypatch.setattr(
-            "kiro_crew.session._load_acp_session_provider_type", lambda: lambda h, rt: _provider()
+            "kiro_crew.session._load_acp_session_provider_type",
+            lambda: lambda h, rt, **_kw: _provider(),
         )
         await mgr.open_task_session("taskrunner:run7", key, agent="kirocrew", cwd=cwd)
         mgr.release(key)

@@ -16,6 +16,7 @@ import { api, type MemberRosterRow } from '../../api/client'
 import { membersRosterQuery } from '../../api/membersQuery'
 import { AUTONUDGE_LOOPS_QUERY_KEY } from '../../components/autoNudgeLoop'
 import { useQuery } from '@tanstack/react-query'
+import { shallowEqual } from 'react-redux'
 import { useAppSelector } from '../../store'
 import { selectAutomationForSlot } from '../../store/chatSlice'
 import {
@@ -33,6 +34,13 @@ import { queryReadFailed } from '../../utils/queryReadFailed'
 /** Stable empty roster for the not-yet-answered read, so the memos keyed on
  *  `members` do not recompute on every render while the first fetch is out. */
 const EMPTY_ROSTER: readonly MemberRosterRow[] = []
+
+/** The last merge of each server row, with the pushed view it was merged with.
+ *  A merge is a pure function of the two objects, so while both are the same
+ *  objects the row keeps its merged object, and one member's `roster` frame
+ *  leaves every other row's `m` untouched for the memoized `MemberRow`. Keyed
+ *  on the row object, so an entry goes when React Query drops that row. */
+const MERGED_ROWS = new WeakMap<MemberRosterRow, { view: RosterView; merged: MemberRosterRow }>()
 
 /** The roster read, merged with each member's pushed projection. */
 export function useMembersPageRoster() {
@@ -94,6 +102,8 @@ export function useMembersPageRoster() {
         if (collidingSlugs.has(r.slug)) return r
         const v = rosterViews.get(r.slug)
         if (!v) return r
+        const held = MERGED_ROWS.get(r)
+        if (held?.view === v) return held.merged
         // Field-by-field, like MemberRow: a value the projection OMITS
         // (undefined) must not clobber the row's own field, so spreading the
         // whole view is wrong — only defined projection fields win.
@@ -139,6 +149,7 @@ export function useMembersPageRoster() {
           const pv = v[key]
           if (pv !== undefined) (merged as Record<string, unknown>)[key] = pv
         }
+        MERGED_ROWS.set(r, { view: v, merged })
         return merged
       }),
     [rows, rosterViews, collidingSlugs],
@@ -153,6 +164,24 @@ export type MembersPageRosterRead = ReturnType<typeof useMembersPageRoster>
 
 /** How many hidden crewmates the roster's hidden line names; the rest are counted. */
 const HIDDEN_NAMES_MAX = 3
+
+/** The records *automations* holds for *slotKeys*, under the keys the store
+ *  uses, so `selectAutomationForSlot` answers the same over either map. The
+ *  page selects this, compared with `shallowEqual`, in place of the whole
+ *  map: every loop or monitor frame of any session gives the whole map a new
+ *  identity, and a frame about a session that is not on the roster must not
+ *  render the page and every row again. */
+function automationsOfSlots(
+  automations: Record<string, AutomationRecord>,
+  slotKeys: readonly string[],
+): Record<string, AutomationRecord> {
+  const picked: Record<string, AutomationRecord> = {}
+  for (const key of slotKeys) {
+    const record = selectAutomationForSlot({ chat: { automations } }, key)
+    if (record) picked[key] = record
+  }
+  return picked
+}
 
 interface MembersPageRosterSignalsOptions {
   rosterRead: MembersPageRosterRead
@@ -187,7 +216,15 @@ export function useMembersPageRosterSignals({ rosterRead, rosterView, slotKeyOf 
     refetchOnReconnect: true,
   })
   const patrol = useMemo(() => ({ failed: patrolQuery.isError }), [patrolQuery.isError])
-  const liveAutomations = useAppSelector((s) => s.chat.automations)
+  // Only the records of the roster's own slots: a frame about any other
+  // session's loop or monitor leaves this selection, and the page, as it was.
+  // Keyed by `slotKeyOf`, so a thread slot confirmed later under a new key
+  // rebuilds the selection for it.
+  const rosterSlotKeys = useMemo(() => members.map((m) => slotKeyOf(m)).filter(Boolean), [members, slotKeyOf])
+  const liveAutomations = useAppSelector(
+    (s) => automationsOfSlots(s.chat.automations, rosterSlotKeys),
+    shallowEqual,
+  )
   const legacyAutomations = useMemo(() => {
     const records: Record<string, AutomationRecord> = {}
     if (patrolQuery.data === undefined || patrolQuery.isError) return records

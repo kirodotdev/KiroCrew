@@ -275,7 +275,7 @@ def bench_scope(run_id: str, unit_id: str) -> ProviderScope:
     Both parts are plain ids, so no store a live session uses can be named this way.
     """
     for part, label in ((run_id, "run id"), (unit_id, "unit id")):
-        if not isinstance(part, str) or not _BENCH_PART.match(part) or part in (".", ".."):
+        if not isinstance(part, str) or not _BENCH_PART.fullmatch(part) or part in (".", ".."):
             raise ValueError(f"{label} must be 1 to 64 letters, digits, '.', '_' or '-'")
     return ProviderScope(
         store_id=f"{BENCH_STORE_PREFIX}{run_id}/{unit_id}",

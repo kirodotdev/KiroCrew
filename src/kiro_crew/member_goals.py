@@ -73,6 +73,7 @@ from kiro_crew import dashboard_frame, member_goals_hours, member_records, platf
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.config.paths import data_home
+from kiro_crew.member_goals_check_ins import kept_check_ins, no_goals_left, restore_check_ins
 
 logger = logging.getLogger(__name__)
 
@@ -133,11 +134,9 @@ CADENCES = (CADENCE_DAILY, CADENCE_WEEKLY, CADENCE_MONTHLY, CADENCE_HEARTBEAT)
 #: 30-minute floor and an hourly default (RFC "Crewmate heartbeat", Cost and cache).
 HEARTBEAT_INTERVALS = (30, 60, 120, 240)
 DEFAULT_HEARTBEAT_INTERVAL = 60
-#: The user's answer to the Heartbeat checkbox on a ``crewmate.goal`` card, kept
-#: as the record's ``heartbeat_offer``: a decline is remembered, so no later goal
-#: card offers the Heartbeat again, and either answer tells the goal-setup turn
-#: that the card already settled it. A goal card offers the Heartbeat while it is
-#: off and this is not ``declined`` (``change_card_catalog_plans._goal_heartbeat_offer``).
+#: A goal card's Heartbeat checkbox answer (``heartbeat_offer``): either tells the goal-setup
+#: turn the card settled it; a decline is kept, an accept is dropped with the last goal. A card
+#: offers it while off and not declined (``change_card_catalog_plans._goal_heartbeat_offer``).
 HEARTBEAT_OFFER_ACCEPTED = "accepted"
 HEARTBEAT_OFFER_DECLINED = "declined"
 HEARTBEAT_OFFER_ANSWERS = (HEARTBEAT_OFFER_ACCEPTED, HEARTBEAT_OFFER_DECLINED)
@@ -163,7 +162,7 @@ LEGACY_GOAL_ID = "g00000000"
 
 def is_goal_id(value: Any) -> bool:
     """Whether *value* has the shape of a goal id (``g`` and 8 hex digits)."""
-    return isinstance(value, str) and bool(_GOAL_ID_RE.match(value))
+    return isinstance(value, str) and bool(_GOAL_ID_RE.fullmatch(value))
 
 
 _LOCKS: dict[str, threading.Lock] = {}
@@ -480,7 +479,7 @@ def _normalize(data: dict[str, Any]) -> dict[str, Any]:
         out = rec["schedules"]
         for cadence in CADENCES:
             out[cadence] = sched.get(cadence) is True
-        if isinstance(sched.get("time"), str) and _TIME_RE.match(sched["time"]):
+        if isinstance(sched.get("time"), str) and _TIME_RE.fullmatch(sched["time"]):
             out["time"] = sched["time"]
         if isinstance(sched.get("timezone"), str):
             out["timezone"] = sched["timezone"][:64]
@@ -515,6 +514,7 @@ def _normalize(data: dict[str, Any]) -> dict[str, Any]:
             "kr": kr,
             "index": removed["index"],
             "at": float(removed["at"]),
+            "with_goal": removed.get("with_goal") is not False,  # saved before it: refuse as before
         }
     gone = data.get("removed_goal")
     if (
@@ -533,6 +533,7 @@ def _normalize(data: dict[str, Any]) -> dict[str, Any]:
                 "key_result_ids": [
                     k for k in (links if isinstance(links, list) else []) if isinstance(k, str)
                 ],
+                "check_ins": kept_check_ins(gone.get("check_ins"), CADENCES),
             }
     if data.get("heartbeat_offer") in HEARTBEAT_OFFER_ANSWERS:
         rec["heartbeat_offer"] = data["heartbeat_offer"]
@@ -784,11 +785,10 @@ def _strip_goal(rec: dict[str, Any], gid: str) -> list[str]:
     return served
 
 
-def _no_goals_left(rec: dict[str, Any]) -> None:
-    # A crewmate with no goal has nothing to be reminded of.
-    if not rec["goals"]:
-        for cadence in CADENCES:
-            rec["schedules"][cadence] = False
+def _no_goals_left(rec: dict[str, Any]) -> list[str]:
+    if not rec["goals"] and rec.get("heartbeat_offer") == HEARTBEAT_OFFER_ACCEPTED:
+        rec["heartbeat_offer"] = None  # nothing to be reminded of: a goal card's yes is spent
+    return no_goals_left(rec, CADENCES)
 
 
 def set_goal(
@@ -901,8 +901,8 @@ def remove_goal(slug: str, member: str, goal_id: Any) -> dict[str, Any]:
             "index": index,
             "at": _now(),
             "key_result_ids": served,
+            "check_ins": _no_goals_left(rec),
         }
-        _no_goals_left(rec)
         return {"removed": copy.deepcopy(goal), "record": copy.deepcopy(rec)}
 
     return _mutate(slug, member, fn)
@@ -924,12 +924,13 @@ def restore_goal(slug: str, member: str, goal_id: Any) -> dict[str, Any]:
         ):
             rec["removed_goal"] = None
             return {"stale": True}
+        on = restore_check_ins(rec, removed["check_ins"])
         rec["goals"].insert(min(int(removed["index"]), len(rec["goals"])), copy.deepcopy(goal))
         for kr in _key_results_with_held(rec):
             if kr["id"] in removed["key_result_ids"] and goal["id"] not in kr["goal_ids"]:
                 kr["goal_ids"].append(goal["id"])
         rec["removed_goal"] = None
-        return {"restored": copy.deepcopy(goal), "record": copy.deepcopy(rec)}
+        return {"restored": copy.deepcopy(goal), "record": copy.deepcopy(rec), "check_ins": on}
 
     result = _mutate(slug, member, fn)
     if result.get("stale"):
@@ -984,7 +985,7 @@ def _clean_kr_items(items: Any) -> list[dict[str, Any]]:
         if kid is not None:
             # The owner's editor names the key result it edits, so a reworded
             # one keeps its readings; set_key_results checks it is in the set.
-            if not isinstance(kid, str) or not _KR_ID_RE.match(kid):
+            if not isinstance(kid, str) or not _KR_ID_RE.fullmatch(kid):
                 raise GoalError("invalid_key_results", "a key result id is k and 8 hex digits")
             if any(k.get("id") == kid for k in out):
                 raise GoalError("duplicate_key_result", "two key results have the same id")
@@ -1151,7 +1152,7 @@ def restore_key_results(
     if not all(_valid_kr(r) for r in records):
         raise GoalError("invalid_key_results", "the key results to restore are malformed")
     if len({r["id"] for r in records}) != len(records) or not all(
-        _KR_ID_RE.match(r["id"]) for r in records
+        _KR_ID_RE.fullmatch(r["id"]) for r in records
     ):
         raise GoalError("invalid_key_results", "the key results to restore are malformed")
     clean = _loose_krs(records)
@@ -1220,7 +1221,8 @@ def remove_key_result(slug: str, member: str, kr_id: Any) -> dict[str, Any]:
         if index is None:
             raise GoalError("key_result_not_found", "no key result has that id")
         kr = rec["key_results"].pop(index)
-        rec["removed_key_result"] = {"kr": copy.deepcopy(kr), "index": index, "at": _now()}
+        with_goal = has_goal(rec)
+        rec["removed_key_result"] = {"kr": kr, "index": index, "at": _now(), "with_goal": with_goal}
         return {"removed": copy.deepcopy(kr), "record": copy.deepcopy(rec)}
 
     return _mutate(slug, member, fn)
@@ -1235,18 +1237,16 @@ def restore_key_result(slug: str, member: str, kr_id: Any) -> dict[str, Any]:
             raise GoalError("undo_unavailable", "that removal can no longer be undone")
         kr = removed["kr"]
         shape = (kr["text"], kr["target"])
+        # Spent either way: a refused Undo never succeeds, and a kept one refuses every click.
+        rec["removed_key_result"] = None
         if (
-            not has_goal(rec)
+            (removed["with_goal"] and not has_goal(rec))  # the last goal went since
             or any((k["text"], k["target"]) == shape for k in rec["key_results"])
             or any(k["id"] == kr["id"] for k in rec["key_results"])
         ):
-            # Refused, but the dead Undo is cleared on disk first: it can never
-            # succeed now, and a kept one would refuse every later click too.
-            rec["removed_key_result"] = None
             return {"stale": True}
         index = min(int(removed["index"]), len(rec["key_results"]))
         rec["key_results"].insert(index, copy.deepcopy(kr))
-        rec["removed_key_result"] = None
         return {"restored": copy.deepcopy(kr), "record": copy.deepcopy(rec)}
 
     result = _mutate(slug, member, fn)
@@ -1264,7 +1264,7 @@ def _new_kr_id(taken: set[str]) -> str:
 
 def record_key_result(slug: str, member: str, kr_id: Any, current: Any) -> dict[str, Any]:
     """Record a new reading for one key result (the crewmate's, no sign-off)."""
-    if not isinstance(kr_id, str) or not _KR_ID_RE.match(kr_id):
+    if not isinstance(kr_id, str) or not _KR_ID_RE.fullmatch(kr_id):
         raise GoalError("invalid_id", "that is not a key result id")
     reading = _clean_text(
         current, max_chars=KR_READING_MAX_CHARS, multiline=False, what="a reading"
@@ -1281,7 +1281,7 @@ def record_key_result(slug: str, member: str, kr_id: Any, current: Any) -> dict[
                 item["readings"] = _prune_readings(
                     [*item.get("readings", []), {"value": reading, "at": now}], now
                 )
-                return {"item": dict(item), "record": copy.deepcopy(rec)}
+                return {"item": dict(item)}  # no record copy: the route sends the item alone
         raise GoalError("key_result_not_found", "no key result has that id")
 
     return _mutate(slug, member, fn)
@@ -1289,7 +1289,7 @@ def record_key_result(slug: str, member: str, kr_id: Any, current: Any) -> dict[
 
 def is_check_in_time(value: str) -> bool:
     """Whether *value* is a check-in time the record accepts (``HH:MM``, 24-hour)."""
-    return bool(_TIME_RE.match(value))
+    return bool(_TIME_RE.fullmatch(value))
 
 
 def interval_label(minutes: Any) -> str:
@@ -1348,7 +1348,7 @@ def _validate_schedules(changes: Any) -> None:
         if cadence in changes and not isinstance(changes[cadence], bool):
             raise GoalError("invalid_schedule", f"{cadence} must be true or false")
     if "time" in changes and (
-        not isinstance(changes["time"], str) or not _TIME_RE.match(changes["time"])
+        not isinstance(changes["time"], str) or not _TIME_RE.fullmatch(changes["time"])
     ):
         raise GoalError("invalid_time", "time must be HH:MM (24-hour)")
     if "timezone" in changes and (

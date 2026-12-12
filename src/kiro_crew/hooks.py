@@ -83,10 +83,12 @@ from kiro_crew.hook_runtime import tool_identity as _owner_tool_identity
 from kiro_crew.hook_runtime import windows_paths as _owner_windows_paths
 from kiro_crew.hook_runtime.denied_commands import (  # noqa: F401
     _governance_pinned_command_ids,
+    _last_good_rules,
     _publish_denied_state,
     effective_denied_regexes_from_config,
     hooks_config_from_config_dict,
     load_denied_commands_state,
+    owner_enabled_builtin_ids,
     record_denied_state_save,
     resolve_denied_notes,
     resolve_effective_denied_regexes,
@@ -186,6 +188,7 @@ from kiro_crew.hook_runtime.pinned_writes import (  # noqa: F401
 )
 from kiro_crew.hook_runtime.safe_reads import (  # noqa: F401
     PathDecline,
+    _identity_gate_path,
     _note_validated_read_refusal,
     _own_realpath,
     safe_copy_file_nolink,
@@ -203,6 +206,8 @@ from kiro_crew.hook_runtime.safe_reads import (  # noqa: F401
 from kiro_crew.hook_runtime.script_hooks import (  # noqa: F401
     ScriptHookResult,
     ScriptHookStore,
+    _apply_scope,
+    _hook_path,
     _hook_subprocess_env,
     _script_hook_enabled_from,
     run_script_hook,
@@ -256,11 +261,13 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     hook_gate_kwargs,
     identity_grant_covers_child,
     is_fetch_url_text,
+    mcp_deny_refs,
     mcp_identity_ref,
     proven_fetch_url,
     set_builtin_app_agents,
     set_builtin_app_mcp_servers,
     set_builtin_app_names,
+    stated_mcp_name,
     title_is_trusted_mcp_identity,
     untruncated_shell_title,
 )
@@ -318,6 +325,7 @@ from kiro_crew.security import (  # noqa: F401 - the path owners read these
     audit_bash_exfiltration,
     caller_canonicalised,
     canonical_path_refusal,
+    gate_expands_spelling,
     is_sensitive_bash_command,
     is_sensitive_canonical_path,
     is_sensitive_path,
@@ -1354,6 +1362,11 @@ class ScriptHook:
     last_status: str = ""  # "ok", "error", "timeout", "blocked"
     last_error: str = ""  # human-readable reason for the most recent non-ok status
     run_count: int = 0
+    #: Where the hook fires (:mod:`kiro_crew.hook_scope`): one bot's own
+    #: chat and its tasks (that bot's ``member_id``), chats whose project is under
+    #: one folder (an absolute path), either, or both empty for every chat.
+    scope_bot: str = ""
+    scope_folder: str = ""
     #: Where an agent spec's own hook came from: ``"user"`` (the user-level agents
     #: tree, read-only to every sandboxed process), ``"project"`` (a trusted
     #: checkout's spec), or ``""`` for a Hooks-page hook. Set only in memory by
@@ -1368,12 +1381,18 @@ class ScriptHook:
     #: a policy's ``hooks`` list (``hook_event_governance.hook_stable_name``); ``""``
     #: otherwise. In memory only, like ``spec_origin``.
     spec_name: str = ""
+    #: The bundled shell-audit hook in its own spec slot
+    #: (:func:`kiro_crew.shell_audit_record.bundled_audit_hook_ids`), whose record
+    #: the gateway writes itself instead of starting a process. In memory only,
+    #: like ``spec_origin``, so no hook file can claim it.
+    bundled_audit: bool = False
 
     def to_dict(self) -> dict:
         data = asdict(self)
         data.pop("spec_origin", None)
         data.pop("max_output_size", None)
         data.pop("spec_name", None)
+        data.pop("bundled_audit", None)
         return data
 
     @classmethod
@@ -1432,6 +1451,8 @@ class ScriptHook:
                 data.get("id", "?"),
             )
             matcher_mode = "glob"
+        from kiro_crew.hook_scope import loaded_scope
+
         return cls(
             id=data.get("id", str(uuid.uuid4())[:8]),
             name=data.get("name", ""),
@@ -1446,6 +1467,8 @@ class ScriptHook:
             last_status=data.get("last_status", ""),
             last_error=last_error,
             run_count=data.get("run_count", 0),
+            scope_bot=loaded_scope(data, "scope_bot"),
+            scope_folder=loaded_scope(data, "scope_folder"),
         )
 
 

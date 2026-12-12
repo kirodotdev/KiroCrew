@@ -7,8 +7,8 @@ import { fireEvent, screen } from "@testing-library/react";
 import { renderWithProviders as render } from "./helpers";
 
 vi.mock("../pages/members/CrewDynamicDashboard", () => ({
-  default: (p: { target: { slug: string }; displayName: string; onOpenLink?: (url: string) => boolean }) => (
-    <button type="button" data-testid="frame-stub" onClick={() => p.onOpenLink?.("https://dash.example/artifacts/x")}>
+  default: (p: { target: { slug: string }; displayName: string; running?: boolean; onOpenLink?: (url: string) => boolean }) => (
+    <button type="button" data-testid="frame-stub" data-running={String(p.running)} onClick={() => p.onOpenLink?.("https://dash.example/artifacts/x")}>
       {`${p.target.slug}/${p.displayName}`}
     </button>
   ),
@@ -38,6 +38,11 @@ describe("CrewDashboardTab", () => {
     expect(
       (await screen.findByTestId("frame-stub", undefined, LAZY_IMPORT_READY)).textContent,
     ).toBe("ada/Ada");
+  });
+
+  it("tells the page whether the mate's thread is running a turn", async () => {
+    render(<CrewDashboardTab slug="ada" member="Ada" displayName="Ada" running />);
+    expect(await screen.findByTestId("frame-stub", undefined, LAZY_IMPORT_READY)).toHaveAttribute("data-running", "true");
   });
 
   it("hands the host's link opener to the page", async () => {

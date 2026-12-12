@@ -124,12 +124,10 @@ def test_restore_shape_named_user_slot_does_not_increment(tmp_path) -> None:
     assert spc.get_user_session_count() == 0
 
 
-# ---------------------------------------------------------------------------
 # Structural pins on the call sites. The behavioral tests above exercise
 # get_or_create_slot directly; these pin WHICH callers opt in, so mutating a
 # call site (e.g. passing True at the session-control create verb, or dropping
 # the flag from a human path) fails a test without needing a full HTTP stack.
-# ---------------------------------------------------------------------------
 
 
 def _opted_in_call_counts() -> dict[str, int]:

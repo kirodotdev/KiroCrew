@@ -32,6 +32,14 @@ def by_default() -> bool:
     return hosting_by_default(KiroCrewConfig.load().tunnel)
 
 
+def personal_by_default() -> bool:
+    """Whether a personal Crew, on its own Kiro sign-in, is on only because of the default."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.remote_control import hosting
+
+    return hosting.personal_by_default(KiroCrewConfig.load().tunnel)
+
+
 def start_problem() -> str | None:
     """Why config keeps the relay from starting, or ``None``. Loads the relay client."""
     from kiro_crew.config.loader import KiroCrewConfig

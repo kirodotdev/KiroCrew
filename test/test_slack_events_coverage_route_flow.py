@@ -127,6 +127,21 @@ class TestRouteMessageStopCommand:
         assert _audit_rows(_real_sel, "!stop") == [("100.0", "idle", "")]
 
     @pytest.mark.asyncio
+    async def test_idle_stop_on_a_still_held_session_reads_as_stopped(self, _real_sel):
+        """A turn still building its prompt holds the session with no provider turn;
+        the Stop recorded before ``stop_turn`` ends it before the prompt goes out."""
+        orch = _make_orch()
+        orch.sessions.has_session = MagicMock(return_value=True)
+        orch.sessions.is_busy = MagicMock(return_value=True)
+        orch.sessions.stop_turn = AsyncMock(return_value="idle")
+        with patch("kiro_crew.slack.events.is_allowed_user", return_value=True):
+            with patch("kiro_crew.slack.events.is_owner", return_value=True):
+                await ev._route_message(orch, _event(text="!stop"), ev.SeenCache())
+        orch.slack.post_message.assert_awaited_with("D1", "⏹ Execution stopped.", "100.0")
+        orch.sessions.is_busy.assert_any_call("100.0")
+        assert _audit_rows(_real_sel, "!stop") == [("100.0", "idle", "")]
+
+    @pytest.mark.asyncio
     async def test_bang_restart_delegates_to_restart_handler(self):
         orch = _make_orch()
         captured: list[str] = []

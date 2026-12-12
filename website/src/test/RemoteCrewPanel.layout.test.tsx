@@ -102,6 +102,8 @@ beforeEach(() => {
     ssm_reachable: true, session_manager_plugin: true, note: '', detail: '',
   } as never)
   vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
+  // vi.fn() answers outlive a test (restoreMocks covers spies only), so each test starts with no relay Crews.
+  vi.mocked(api.relayViewerCrews).mockResolvedValue({ crews: [] } as never)
   vi.mocked(api.cloudLaunchStatus).mockResolvedValue(RUNNING_JOB as never)
   vi.mocked(api.instancesVersions).mockResolvedValue({ local_version: '1.0.0', instances: [] } as never)
   vi.mocked(api.listInstances).mockResolvedValue(list([CONNECTED]))
@@ -133,6 +135,61 @@ describe('Remote Crew sections', () => {
     expect(within(settings).getByRole('switch', { name: /Auto-connect crews/i })).toBeInTheDocument()
     expect(within(settings).getByTestId('default-destination-crew')).toBeInTheDocument()
     expect(within(mine).queryByTestId('default-destination-crew')).not.toBeInTheDocument()
+  })
+
+  it('lists the person\'s own relay Crews as rows of My Crews, and only the shared ones under Shared with me', async () => {
+    ;(window as { relayCrewAPI?: unknown }).relayCrewAPI = { open: vi.fn(async () => ({ ok: true })) }
+    vi.mocked(api.listInstances).mockResolvedValue(list([]))
+    vi.mocked(api.relayViewerCrews).mockResolvedValue({
+      crews: [
+        {
+          endpointId: 'ep-p', name: 'home-desk', crewType: 'PERSONAL', presence: 'CONNECTED',
+          relayConnectionStatus: 'CONNECTED', crewUrl: 'https://ep-p.relay.example',
+        },
+        {
+          endpointId: 'ep-1', name: 'Platform Team', crewType: 'TEAM', presence: 'CONNECTED',
+          relayConnectionStatus: 'CONNECTED', crewUrl: 'https://ep-1.relay.example',
+        },
+      ],
+    } as never)
+    renderWithProviders(<RemoteCrewPanel />)
+
+    const mine = await screen.findByRole('region', { name: 'My Crews' })
+    const own = await within(mine).findByTestId('shared-crew-row')
+    expect(own).toHaveTextContent('home-desk')
+    expect(own).toHaveTextContent('Private')
+    // The instance list and the launches have loaded, so the empty text is judged on all three kinds.
+    await waitFor(() => expect(within(mine).queryByText('Loading…')).not.toBeInTheDocument())
+    expect(within(mine).getByTestId('panel-section-header').textContent).toMatch(/^My Crews1\b/)
+    expect(within(mine).queryByText(/No crews yet/)).not.toBeInTheDocument()
+
+    const shared = screen.getByRole('region', { name: 'Shared with me' })
+    const sharedRows = within(shared).getAllByTestId('shared-crew-row')
+    expect(sharedRows).toHaveLength(1)
+    expect(sharedRows[0]).toHaveTextContent('Platform Team')
+  })
+
+  it('does not say My Crews is empty while the person\'s own relay Crews are unknown: the read failed', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([]))
+    vi.mocked(api.relayViewerCrews).mockRejectedValue(new ApiError(502, 'Bad Gateway', JSON.stringify({ code: 'SERVICE_ERROR' })))
+    renderWithProviders(<RemoteCrewPanel />)
+
+    const mine = await screen.findByRole('region', { name: 'My Crews' })
+    // The failed read has rendered, and the instance list and the launches have loaded.
+    const shared = await screen.findByRole('region', { name: 'Shared with me' })
+    expect(await within(shared).findByTestId('shared-crews-refresh-failed')).toHaveTextContent("Couldn't load your Shared Crews.")
+    await waitFor(() => expect(within(mine).queryByText('Loading…')).not.toBeInTheDocument())
+    expect(within(mine).getByTestId('panel-section-header').textContent).toMatch(/^My Crews0\b/)
+    expect(within(mine).queryByText(/No crews yet/)).not.toBeInTheDocument()
+  })
+
+  it('says My Crews is empty once the relay list has answered with none of the person\'s own', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([]))
+    renderWithProviders(<RemoteCrewPanel />)
+
+    const mine = await screen.findByRole('region', { name: 'My Crews' })
+    expect(await within(mine).findByText(/No crews yet/)).toBeInTheDocument()
+    expect(api.relayViewerCrews).toHaveBeenCalled()
   })
 })
 

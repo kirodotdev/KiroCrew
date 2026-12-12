@@ -342,12 +342,16 @@ const HEADER_BAND_MAX_PCT = 18
 
 /** CSS variables for a coloured thread header. The band uses the boost's idle
  *  blend, the one its muted colour was adapted against, and the header carries
- *  that adapted `--muted` so the resting title keeps its contrast over the band. */
+ *  that adapted `--muted` so the resting title keeps its contrast over the band.
+ *  With `withBand` false it returns only `--session-color`, which the header dot
+ *  still reads. */
 export function headerBandStyle(
   color: ResolvedSessionColor,
   boost: PaletteBoost,
   boostFor: (hex: string) => PaletteBoost,
+  withBand = true,
 ): Record<string, string> {
+  if (!withBand) return { '--session-color': color.hex }
   const b = color.index != null ? boost : boostFor(color.hex)
   const i = color.index ?? 0
   const idle = b.idlePct[i]

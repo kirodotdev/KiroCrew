@@ -39,7 +39,7 @@ class TestGatewayRowBusyVsDown:
         def _times_out(*_a: object, **_k: object) -> None:
             raise TimeoutError("read timed out")
 
-        monkeypatch.setattr(services.urllib.request, "urlopen", _times_out)
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", _times_out)
         issues: list[str] = []
         services._doctor_gateway_reachability(_binding(), issues)
         out = capsys.readouterr().out
@@ -55,7 +55,7 @@ class TestGatewayRowBusyVsDown:
         def _refused(*_a: object, **_k: object) -> None:
             raise urllib.error.URLError(ConnectionRefusedError("refused"))
 
-        monkeypatch.setattr(services.urllib.request, "urlopen", _refused)
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", _refused)
         issues: list[str] = []
         services._doctor_gateway_reachability(_binding(), issues)
         out = capsys.readouterr().out
@@ -71,7 +71,7 @@ class TestGatewayRowBusyVsDown:
         def _connect_timeout(*_a: object, **_k: object) -> None:
             raise urllib.error.URLError(TimeoutError("connect timed out"))
 
-        monkeypatch.setattr(services.urllib.request, "urlopen", _connect_timeout)
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", _connect_timeout)
         issues: list[str] = []
         services._doctor_gateway_reachability(_binding(), issues)
         out = capsys.readouterr().out
@@ -110,7 +110,6 @@ def _gateway_answers(
         assert isinstance(health, bytes)
         return _Response(health)
 
-    monkeypatch.setattr(services.urllib.request, "urlopen", _urlopen)
     monkeypatch.setattr(loopback_http, "loopback_urlopen", _urlopen)
 
 
@@ -183,7 +182,6 @@ class TestRunningVersionRow:
             probed.append(getattr(req, "full_url", str(req)))
             raise urllib.error.URLError(ConnectionRefusedError("refused"))
 
-        monkeypatch.setattr(services.urllib.request, "urlopen", _refused)
         monkeypatch.setattr(loopback_http, "loopback_urlopen", _refused)
         services._doctor_gateway_reachability(_binding(), [])
         out = capsys.readouterr().out

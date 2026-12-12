@@ -14,7 +14,7 @@ import logging
 import math
 import struct
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Iterable
 
 from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_NORMAL
 
@@ -206,6 +206,25 @@ def try_embed(
             logger.debug("Embed failed for text_len=%d", len(text), exc_info=True)
             return None
     return None
+
+
+def bind_embed_fn_where_unset(
+    stores: Iterable[VectorMemoryStore], embed_fn: Callable[..., list[float] | None]
+) -> int:
+    """Bind *embed_fn* on each store that has a factory and no function; return the count.
+
+    A store opened while the embedding model file was missing wires only its
+    factory. The code that learns the file has arrived calls this on the open
+    stores, so they stop ranking by keyword without waiting for a caller to reach
+    the lazy rebind in :func:`try_embed`. The condition is that rebind's, without
+    its probe: binding loads no model and embeds nothing.
+    """
+    bound = 0
+    for store in stores:
+        if store.embed_fn is None and store.embed_fn_factory is not None:
+            store.embed_fn = embed_fn
+            bound += 1
+    return bound
 
 
 def embed_bulk_row(

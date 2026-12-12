@@ -59,9 +59,9 @@ rules:
     paths:
       include:
         - test/**
-        # Recursive on purpose: a built-in app's suites are not all one level
-        # down. aws_control/crew/packaging/tests is collected like any other,
-        # and a single-star include reads straight past it.
+        # Recursive on purpose: a built-in app's suite need not sit one level
+        # down. A tests package inside an app's subpackage is collected like any
+        # other, and a single-star include reads straight past it.
         - src/kiro_crew/apps/builtins/**/tests/**
     message: >
       This pid is a number a live process can own, so a cleanup path that

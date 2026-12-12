@@ -70,7 +70,7 @@ _CALL_MARK = "off-loopback network refused in a test: "
 _TEARDOWN_END = ". Stub the network"
 
 #: Roots pytest collects from (``testpaths`` in setup.cfg).
-_TEST_ROOTS = ("test/", "src/kiro_crew/apps/builtins/")
+_TEST_ROOTS = ("test/", "src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")
 
 
 def _load_scope():

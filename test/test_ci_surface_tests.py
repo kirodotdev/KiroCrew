@@ -86,8 +86,6 @@ _BACKEND_GUARDS = (
     "test/test_artifact_import_parity.py",
     "test/test_knowledge_formats_parity.py",
     "test/test_windows_signing_contract.py",
-    # Under the third testpath root, src/kiro_crew/apps/builtins in _BACKEND_ROOTS.
-    "src/kiro_crew/apps/builtins/ops_mission_control/tests/test_routes_claim_and_slot.py",
 )
 
 _FRONTEND_GUARDS = (
@@ -683,16 +681,7 @@ def test_windows_filter_is_scoped_to_the_test_root(tmp_path, monkeypatch) -> Non
 # NOT skip when all are present, or the suite stops running everywhere.
 
 _CONTAINER_CONFTEST = (
-    _REPO_ROOT
-    / "src"
-    / "kiro_crew"
-    / "apps"
-    / "builtins"
-    / "aws_control"
-    / "crew"
-    / "runtime"
-    / "container_tests"
-    / "conftest.py"
+    _REPO_ROOT / "src" / "kiro_crew" / "crew_image" / "runtime" / "container_tests" / "conftest.py"
 )
 
 

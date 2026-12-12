@@ -363,7 +363,6 @@ class _Runtime:
         self.send_error = AsyncMock()
         self.supports_image_prompt = False
         self.acp_backend = ""
-        self.is_cloud_sandbox = False
         self._last_activity = time.monotonic()
 
     def mark_turn_active(self, session_id: str, active: bool) -> None:
@@ -391,6 +390,28 @@ async def test_handle_declines_an_unrenderable_request_even_with_a_consumer() ->
     assert await handle._handle_elicitation_request(_kas_url(url="javascript:x")) is None
     runtime.send_response.assert_awaited_once_with(8, {"action": "decline"})
     runtime.send_error.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message", ["absent", None, "", "   "])
+async def test_a_url_ask_with_no_message_is_still_put_to_the_person(message: Any) -> None:
+    """MCP makes ``message`` required, but a server or gateway can leave it out of
+    a URL ask; the card names the server, host and link, so it is not declined."""
+    handle, runtime = _handle()
+    handle.accepts_elicitation = True
+    msg = _kas_url()
+    if message == "absent":
+        del msg.params["elicitation"]["message"]
+    else:
+        msg.params["elicitation"]["message"] = message
+    event = await handle._handle_elicitation_request(msg)
+    assert event is not None and event.title == ""
+    assert event.elicitation and event.elicitation["url"] == "https://example.com/confirm"
+    runtime.send_response.assert_not_awaited()
+    other = _kas_url(rid=9)
+    other.params["elicitation"]["message"] = 7
+    assert await handle._handle_elicitation_request(other) is None
+    runtime.send_response.assert_awaited_once_with(9, {"action": "decline"})
 
 
 @pytest.mark.asyncio

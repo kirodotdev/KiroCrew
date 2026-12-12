@@ -7,9 +7,13 @@ instance fails closed with its own reason.
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from closed_peer_helpers import refused_peer_connects  # noqa: F401
 from instances_helpers import _FakeTunnel, _patch_port_probe
+
+from kiro_crew.testing.wait import await_until
 
 pytestmark = pytest.mark.usefixtures("refused_peer_connects")
 
@@ -235,6 +239,86 @@ class TestResolverForward:
         await mgr.shutdown()
 
     @pytest.mark.asyncio
+    async def test_a_recovery_from_the_row_resolves_the_group_and_mints_on_what_it_names(
+        self, tmp_path, monkeypatch
+    ):
+        """A connect that displaced the recovery and then failed leaves no forward
+        tracked, so there is no dialled instance to validate. The recovery still
+        runs: it resolves the group, mints on the instance it names now and
+        rebuilds there."""
+        import time
+
+        from kiro_crew.instances.ssh_tunnel_manager import TunnelState
+
+        answers, dialled, minted = [_ID_A], [], []
+        reg, mgr = _manager(tmp_path, monkeypatch, answers, dialled, minted)
+        await mgr.connect("asg-crew")
+
+        # The forward exits (the window opens), then a connect replaces the tunnel,
+        # fails and pops it: the generation moved and nothing is tracked.
+        mgr._recover_since["asg-crew"] = time.monotonic()
+        mgr._tunnels.pop("asg-crew")
+        mgr._tunnel_epoch["asg-crew"] += 1
+        answers[0] = _ID_B
+
+        await mgr._recover("asg-crew")
+
+        assert dialled[-1] == _ID_B
+        assert mgr.status("asg-crew").state == TunnelState.CONNECTED
+        assert minted[-1] == _ID_B
+        assert mgr.get_token("asg-crew") == f"TOK-{_ID_B}"
+        assert reg.get("asg-crew").was_connected is True
+        await mgr.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_shutdown_fences_a_recovery_running_from_the_row(self, tmp_path, monkeypatch):
+        """A recovery running from the row has no tracked tunnel for shutdown's
+        epoch bump to find while it mints, so shutdown fences the instances with
+        a recovery in flight as well: a survivor whose cancellation was swallowed
+        in the mint finds the stamp moved and installs nothing after cleanup."""
+        import time
+
+        import kiro_crew.instances.ssh_tunnel_manager as mod
+
+        answers, dialled, minted = [_ID_A], [], []
+        _reg, mgr = _manager(tmp_path, monkeypatch, answers, dialled, minted)
+        await mgr.connect("asg-crew")
+        mgr._recover_since["asg-crew"] = time.monotonic()
+        mgr._tunnels.pop("asg-crew")
+        mgr._tunnel_epoch["asg-crew"] += 1
+        answers[0] = _ID_B
+
+        minting = asyncio.Event()
+        release = asyncio.Event()
+
+        async def parked_mint(target, **_kw):
+            minting.set()
+            # A swallowed cancellation: absorb it and keep going, the way a child-task
+            # await inside the product can.
+            while True:
+                try:
+                    await await_until(release, what="the test releasing the mint")
+                    break
+                except asyncio.CancelledError:
+                    continue
+            return f"TOK-{target}"
+
+        monkeypatch.setattr(mod, "mint_remote_token_ssm", parked_mint)
+        recovery = asyncio.create_task(mgr._recover("asg-crew"))
+        mgr._track_recovery("asg-crew", recovery)
+        await await_until(minting, what="the row-driven recovery reaching its mint")
+        assert "asg-crew" not in mgr._tunnels
+
+        await mgr.shutdown()
+        release.set()
+        await await_until(
+            asyncio.gather(recovery, return_exceptions=True), what="the recovery settling"
+        )
+
+        assert "asg-crew" not in mgr._tunnels
+        assert dialled == [_ID_A], "the survivor built a forward after shutdown"
+
+    @pytest.mark.asyncio
     async def test_a_connect_during_self_heals_lookup_keeps_its_tunnel(self, tmp_path, monkeypatch):
         from kiro_crew.instances.ssh_tunnel_manager import TunnelState
 
@@ -256,6 +340,84 @@ class TestResolverForward:
         tunnel = mgr._tunnels["asg-crew"]
         assert tunnel.status.state == TunnelState.CONNECTED and not tunnel.stopped
         assert dialled == [_ID_A, _ID_B]
+        await mgr.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_connect_that_fails_during_the_lookup_leaves_the_recovery_running(
+        self, tmp_path, monkeypatch
+    ):
+        """The dashboard connect lands while the recovery waits on its lookup and
+        fails: it pops the tunnel the recovery was validated against. The
+        recovery validates against the record it took under the lock, stands down
+        for the moved generation, and resumes from the row."""
+        from kiro_crew.instances.ssh_tunnel_manager import TunnelState
+
+        answers, dialled, minted = [_ID_A], [], []
+        _reg, mgr = _manager(tmp_path, monkeypatch, answers, dialled, minted)
+        mgr._recover_backoff_max = 0.0
+        await mgr.connect("asg-crew")
+        mgr._tunnels["asg-crew"].status.state = TunnelState.ERROR
+        mgr._on_tunnel_exit("asg-crew")
+        lookup = mgr._with_resolved_target
+        build = mgr._tunnel_factory
+
+        def failing_factory(*a, **kw):
+            tunnel = build(*a, **kw)
+            tunnel.start_result = False
+            return tunnel
+
+        async def lookup_while_a_connect_fails(inst):
+            del mgr._with_resolved_target
+            mgr._tunnel_factory = failing_factory
+            status = await mgr.connect("asg-crew")
+            assert status.state == TunnelState.ERROR
+            mgr._tunnel_factory = build
+            return await lookup(inst)
+
+        mgr._with_resolved_target = lookup_while_a_connect_fails
+        answers[0] = _ID_B
+        for _ in range(8):
+            pending = [t for t in mgr._recovery_by_instance.get("asg-crew", ()) if not t.done()]
+            if not pending:
+                break
+            await await_until(
+                asyncio.gather(*pending, return_exceptions=True), what="the recoveries settling"
+            )
+        assert all(
+            t.done() for t in mgr._recovery_by_instance.get("asg-crew", ())
+        ), "recovery tasks for asg-crew kept scheduling successors"
+
+        assert mgr.status("asg-crew").state == TunnelState.CONNECTED
+        assert dialled[-1] == _ID_B
+        assert mgr.get_token("asg-crew") == f"TOK-{_ID_B}"
+        await mgr.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_malformed_region_in_the_file_aborts_self_heal_with_its_reason(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """The registry file is read without validation, so a hand-edited region
+        reaches self-heal's lookup, which refuses it: the recovery logs why it
+        stopped, for this crew, instead of escaping its task."""
+        import json
+        import logging
+
+        from kiro_crew.instances.ssh_tunnel_manager import TunnelState
+
+        answers, dialled, minted = [_ID_A], [], []
+        _reg, mgr = _manager(tmp_path, monkeypatch, answers, dialled, minted)
+        await mgr.connect("asg-crew")
+        path = tmp_path / "instances.json"
+        doc = json.loads(path.read_text())
+        doc["instances"][0]["aws_region"] = "eu west 2"
+        path.write_text(json.dumps(doc))
+        mgr._tunnels["asg-crew"].status.state = TunnelState.ERROR
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.instances.ssh_tunnel_manager"):
+            await mgr._recover("asg-crew")
+
+        assert "Self-heal aborted for asg-crew: aws_region 'eu west 2'" in caplog.text
+        assert dialled == [_ID_A]
         await mgr.shutdown()
 
     @pytest.mark.asyncio

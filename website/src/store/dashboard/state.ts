@@ -199,5 +199,6 @@ export interface DashboardState extends CloseWatchState {
   sessionColorsMode: SessionColorMode
   sessionColorsPalette: PaletteName
   sessionColorsIntensity: IntensityName
+  sessionHeaderBand: boolean
   enabledAppIds: string[]
 }

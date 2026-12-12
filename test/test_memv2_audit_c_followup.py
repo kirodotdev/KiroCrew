@@ -209,6 +209,31 @@ def test_bulk_shared_cache_retries_after_explicit_deadline(tmp_path, monkeypatch
         backend.close()
 
 
+def test_expired_work_still_reads_a_cached_vector(tmp_path, monkeypatch):
+    """A cache hit waits for nothing, so the deadline only refuses new inference."""
+    backend = emb.LlamaCppEmbedder(model_path=tmp_path / "model.gguf", dim=2)
+    calls = []
+
+    def infer(texts):
+        calls.extend(texts)
+        return {"data": [{"embedding": [1.0, 0.0]} for _ in texts]}
+
+    backend._llm = SimpleNamespace(create_embedding=infer)
+    monkeypatch.setattr(emb, "get_shared_embedder", lambda: backend)
+    try:
+        assert emb._shared_sync_embed("cached") == [1.0, 0.0]
+        previous = emb.embedding_work.get()
+        emb.embedding_work.set(emb.EmbeddingWork(deadline=0))
+        try:
+            assert emb._shared_sync_embed("cached") == [1.0, 0.0]
+            assert emb._shared_sync_embed("new") is None
+        finally:
+            emb.embedding_work.set(previous)
+        assert calls == ["cached"]
+    finally:
+        backend.close()
+
+
 @pytest.mark.parametrize("pace", [False, True])
 def test_expired_backfill_remains_pending_for_next_repair(tmp_path, monkeypatch, pace):
     from kiro_crew.vector_memory import VectorMemoryStore

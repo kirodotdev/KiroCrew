@@ -64,7 +64,7 @@ try {
   await expect(page.getByTestId('kiro-account-status-line')).toBeVisible()
   await page.screenshot({ path: resolve(out, 'fixture-orchestrator-memory-on.png') })
   await row.locator('[data-settings-hint] button').click()
-  await expect(page.getByRole('tooltip')).toHaveText("Uses Kiro Memory alongside Kiro Crew’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. Kiro Crew’s learning behavior and each Bot’s separate memory are unchanged.")
+  await expect(page.getByRole('tooltip')).toHaveText("Uses Kiro Memory alongside Kiro Crew’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. Kiro Crew’s learning behavior and each Bot’s separate memory are unchanged. While this is off, Kiro Agent chats here use no Kiro memories, whatever memory setting other Kiro clients have.")
   await expect(toggle).toHaveAttribute('aria-checked', 'true')
   await page.screenshot({ path: resolve(out, 'fixture-orchestrator-memory-details.png') })
   await page.keyboard.press('Escape')

@@ -368,7 +368,6 @@ def test_the_second_ledger_call_reports_kernel_deltas(probe) -> None:
     main_first = next(t for t in first["threads"] if t["name"] == "MainThread")
     assert main_first["cpu_delta_ms"] is None
 
-    time.sleep(0.1)
     second = dt.ledger_now()
     main_second = next(t for t in second["threads"] if t["name"] == "MainThread")
     assert main_second["cpu_delta_ms"] is not None

@@ -7,6 +7,8 @@
  *  too, on a switch made any other way. In Split View the row never arms it
  *  (`SessionRowView.reclickPanel`). */
 
+import { registerModuleStateReset } from './moduleStateReset'
+
 /** How long the click waits before it toggles: the chip debounce in FollowUpBar,
  *  so a double-click on the title opens rename without also flipping the panel. */
 export const RECLICK_PANEL_DELAY_MS = 220
@@ -24,6 +26,13 @@ let reclickFired = false
 export function cancelReclickPanelToggle(): void {
   if (reclickTimer !== null) { clearTimeout(reclickTimer); reclickTimer = null }
 }
+
+/** Test seam: no toggle waiting or fired, as at load. */
+export function __resetReclickPanelToggleForTests(): void {
+  cancelReclickPanelToggle()
+  reclickFired = false
+}
+registerModuleStateReset(__resetReclickPanelToggleForTests)
 
 /** `eligible` is the row's "I am the open chat, on a desktop layout, and not
  *  being renamed". Returns true when the click is consumed. A click with a

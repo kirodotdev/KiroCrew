@@ -6,6 +6,7 @@ import { describeAnnotationTarget } from '../utils/browserAnnotations'
 import type { useNativeBrowser } from '../hooks/useNativeBrowser'
 import { annotateRoleNames, type useWebPreviewPanelAnnotate } from './useWebPreviewPanelAnnotate'
 
+import { useImeGuard } from '../hooks/useImeGuard'
 import { i18nT } from '../i18n/t'
 
 // Native browse surface — the counterpart to `liveMirror` for the case where
@@ -21,6 +22,7 @@ export default function WebPreviewPanelNativeSurface({ native, annotate, draft, 
   commitNative: (raw: string) => void
   nativeInputRef: RefObject<HTMLInputElement>
 }) {
+  const ime = useImeGuard()
   const {
     canAnnotate, toggleAnnotate, annotateBusy, picking, annotateError, annotateErrorAskAgent, setAnnotateError,
     annotations, clearAnnotations, clearArmed, sendAnnotations, canSend, addedAck, editing, noteInputRef,
@@ -190,9 +192,11 @@ export default function WebPreviewPanelNativeSurface({ native, annotate, draft, 
                         type="text"
                         value={editing.text}
                         onChange={e => setEditingText(e.target.value)}
+                        {...ime.bindComposition()}
                         onKeyDown={e => {
-                          if (e.key === 'Enter') { e.preventDefault(); commitNote() }
-                          else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelNote() }
+                          if (e.key === 'Enter') {
+                            if (ime.claimEnter(e)) commitNote()
+                          } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelNote() }
                         }}
                         placeholder={i18nT('components.webPreviewPanel.annotate_note_placeholder')}
                         aria-label={i18nT('components.webPreviewPanel.annotate_note_for_n', { n: a.n })}

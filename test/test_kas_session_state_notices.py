@@ -11,12 +11,21 @@ counting them as unroutable frames buried real routing loss in
 import pytest
 from acp_runtime_helpers import _drain, _feed, _make_runtime, _register, _start_reader, _stop_reader
 
+from kiro_crew import kas_registry_loopback
+
 # The payloads kiro-cli 3.5.0 sends, with the inventories emptied.
 _NOTICES = {
     "_kiro/governance/state": {
         "sessionId": "sess-new",
         "isEnterprise": False,
         "features": {"mcpEnabled": True, "webToolsEnabled": True},
+    },
+    # Not sent by 3.5.0. This is the shape kiro-cli 3.7.1 sent on a host without bubblewrap.
+    "_kiro/sandbox/status": {
+        "sessionId": "sess-new",
+        "backend": "bubblewrap",
+        "reason": "Sandbox unavailable: bubblewrap (bwrap) not found.",
+        "status": "unavailable",
     },
     "_kiro/powers/items_changed": {"sessionId": "sess-new", "status": "success", "powers": []},
     "_kiro/steering/documents_changed": {
@@ -31,6 +40,30 @@ _NOTICES = {
 
 def _frame(method: object, params: dict) -> dict:
     return {"jsonrpc": "2.0", "method": method, "params": params}
+
+
+@pytest.fixture(autouse=True)
+def _rule_seen(_floor_monkeypatch):
+    """The reader keeps the sandbox-rule frames process-wide; give each test its own map."""
+    seen: dict = {}
+    _floor_monkeypatch.setattr(kas_registry_loopback, "_RULE_SEEN", seen)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_the_sandbox_rule_frames_are_still_read_before_they_are_dropped(_rule_seen):
+    rt, reader, _ = _make_runtime()
+    task = await _start_reader(rt)
+    try:
+        for method in ("_kiro/governance/state", "_kiro/sandbox/status"):
+            _feed(reader, _frame(method, _NOTICES[method]))
+        await _drain(reader)
+        assert rt._dropped_frames == {}
+    finally:
+        await _stop_reader(task)
+    assert _rule_seen == {
+        "sess-new": {"_kiro/governance/state": False, "_kiro/sandbox/status": True}
+    }
 
 
 @pytest.mark.asyncio

@@ -14,6 +14,7 @@ import {
   type PreviewFlagChange,
 } from '../utils/previewFlags'
 import { safeGetItem, safeRemoveItem } from '../utils/safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** The slice of the `['kirocrewConfig']` body this sync reads. */
 export type PreviewFlagsConfigBody = { dashboard?: { feature_previews?: unknown }; locked_controls?: unknown }
@@ -94,6 +95,7 @@ export function __resetPreviewFlagServerSyncForTests(): void {
   tails.clear()
   baselines.clear()
 }
+registerModuleStateReset(__resetPreviewFlagServerSyncForTests)
 
 /** The server's `{name: bool}` map, or `null` when the body has none to trust. */
 function serverFlags(body: PreviewFlagsConfigBody | undefined): Record<string, unknown> | null {

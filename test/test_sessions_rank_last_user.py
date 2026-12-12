@@ -94,9 +94,7 @@ def _sessions_dir(tmp_path: Path) -> Path:
     return d
 
 
-# ---------------------------------------------------------------------------
 # The ranking key
-# ---------------------------------------------------------------------------
 
 
 class TestRanksByHumanActivity:
@@ -326,9 +324,7 @@ class TestRanksByHumanActivity:
         assert len(_collect_recent_sessions(None, sessions_dir=d, limit=None)) == 1  # type: ignore[arg-type]
 
 
-# ---------------------------------------------------------------------------
 # The writer
-# ---------------------------------------------------------------------------
 
 
 def _human(ts: str, content: str = "typed") -> dict:
@@ -449,9 +445,7 @@ class TestSlotSaveRecordsHumanActivity:
         # carry_unowned_metadata keeps the stored value instead.
         assert _META_LAST_USER_AT not in SLOT_OWNED_META_KEYS
 
-    # ---------------------------------------------------------------------------
     # The configurable limit
-    # ---------------------------------------------------------------------------
 
     def test_a_boundary_row_stamp_costs_only_itself(self):
         # Same hazard on the write side, and worse: an unguarded raise here aborts

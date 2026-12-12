@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import asset_downloader  # noqa: F401 - re-export
+from kiro_crew import step_progress  # noqa: F401 - re-export
 from kiro_crew import extras as _extras
 from kiro_crew.config.paths import data_home  # noqa: F401 - re-export
 from kiro_crew.extras import dist_name as _dist_name

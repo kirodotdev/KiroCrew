@@ -23,6 +23,7 @@ import { useAvailableModelsQuery } from '../../hooks/useAvailableModels'
 import { i18nT } from '../../i18n/t'
 import { compareText } from '../../i18n/format'
 import { setConfigPathValue, useOptimisticConfigPaths } from './useOptimisticConfigPaths'
+import { saveFailureText } from '../../api/apiError'
 
 type AppsTable = Record<string, { model?: unknown } | undefined>
 type ConfigWithApps = { apps?: AppsTable; agent?: { model?: unknown } }
@@ -92,7 +93,7 @@ function AppModelRow({
       path: () => path,
       displayValue: value => value,
       applyToCache: (cached, value) => setConfigPathValue(cached as ConfigWithApps, path, value),
-      onFailure: () => onFailure(path, i18nT('pages.settings.appModels.failed_to_save', { app: name })),
+      onFailure: (err: unknown) => onFailure(path, saveFailureText(err, i18nT('pages.settings.appModels.failed_to_save', { app: name }))),
       onSupersede,
     }),
   )
@@ -139,7 +140,7 @@ export function AppModelsSection({ index }: { index?: number }) {
 
   return (
     <div className="mt-8" data-testid="app-models-section">
-      <SettingsGroupHeader title={i18nT('pages.settings.appModels.title')} description={i18nT('pages.settings.appModels.description')} />
+      <SettingsGroupHeader title={i18nT('pages.settings.appModels.title')} />
       {/* No hand-off: this group mounts inside ChatPanel, whose `localRoleOther` /
           `localBudget` / `localKeepChars` drafts stay mounted while the Model page
           is open, so the agent-chat navigation would discard them. A refused save

@@ -27,11 +27,43 @@ import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
-_TAB_LINE = re.compile(
-    r"^- (?P<index>\d+): (?P<current>\(current\) )?\[.*\]\(.*\)"
-    r"(?: \[isolatedContext: (?P<ctx>[^\]]+)\])?\s*$"
-)
+# A tab line is ``- <index>: [(current) ][<title>](<url>)[ [crashed]][ [isolatedContext: <ctx>]]``.
+# Only the prefix is matched by a regex; the tails are peeled off the right end
+# with plain string operations, so a page-chosen title full of ``]`` and ``(``
+# costs linear time whether or not the line turns out to be a tab line.
+_TAB_PREFIX = re.compile(r"- (?P<index>\d{1,9}): (?P<current>\(current\) )?")
+_CTX_OPEN = " [isolatedContext: "
+_CRASHED = " [crashed]"
 _ACTIONS = frozenset({"list", "new", "close", "select"})
+
+
+def _parse_tab_line(line: str) -> Optional[tuple[Tab, int]]:
+    """``(tab, end of its index digits)`` for one tab line, or ``None`` when *line* is not one."""
+    m = _TAB_PREFIX.match(line)
+    if m is None:
+        return None
+    body = line[m.end() :].rstrip()
+    if not body.startswith("["):
+        return None
+    ctx = ""
+    if body.endswith("]"):
+        # The context name holds no ``]``, so its opener is the last one after
+        # the last ``]`` before the closing one. A fixed number of scans, none
+        # repeated per opener, keeps a title full of openers linear. Context
+        # names are ``kc-<hex>``, so one that holds the opener text itself is
+        # not read.
+        floor = body.rfind("]", 0, len(body) - 1) + 1
+        at = body.rfind(_CTX_OPEN, floor)
+        if at >= 0 and at + len(_CTX_OPEN) < len(body) - 1:
+            ctx = body[at + len(_CTX_OPEN) : -1]
+            body = body[:at]
+    body = body.removesuffix(_CRASHED)
+    # ``[<title>](<url>)``: a title and URL may hold any of ``[]()``.
+    if not (body.endswith(")") and body.find("](", 1) != -1):
+        return None
+    if body.find("](", 1) + 2 > len(body) - 1:
+        return None
+    return Tab(int(m["index"]), bool(m["current"]), ctx), m.end("index")
 
 
 def ceiling_bundled() -> bool:
@@ -109,9 +141,9 @@ def parse_tabs(text: str) -> list[Tab]:
     """Every tab line in a listing or an ``### Open tabs`` section."""
     tabs = []
     for line in text.splitlines():
-        m = _TAB_LINE.fullmatch(line)
-        if m:
-            tabs.append(Tab(int(m["index"]), bool(m["current"]), m["ctx"] or ""))
+        parsed = _parse_tab_line(line)
+        if parsed is not None:
+            tabs.append(parsed[0])
     return tabs
 
 
@@ -131,13 +163,13 @@ def rewrite_listing(text: str, ctx: str, *, whole: bool = False) -> str:
     for line in text.split("\n"):
         if line.startswith("### "):
             in_tabs = whole or line.strip() == "### Open tabs"
-        m = _TAB_LINE.fullmatch(line) if in_tabs else None
-        if m is None:
+        parsed = _parse_tab_line(line) if in_tabs else None
+        if parsed is None:
             out.append(line)
             continue
-        if (m["ctx"] or "") != ctx:
+        if parsed[0].context != ctx:
             continue
-        out.append(f"- {n}: " + line[m.end("index") + 2 :])
+        out.append(f"- {n}: " + line[parsed[1] + 2 :])
         n += 1
     return "\n".join(out)
 

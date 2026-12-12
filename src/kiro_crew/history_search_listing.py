@@ -19,6 +19,7 @@ transcript's head from its own handle, and the path head scan the facade passes 
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 from collections.abc import Callable
@@ -31,7 +32,8 @@ from kiro_crew.mrkdwn_title import (
     slack_title_text,
     stored_title_is_mrkdwn,
 )
-from kiro_crew.shared_crew.attribution import public_attribution_from_meta
+from kiro_crew.shared_crew.attribution import creator_of_public, public_attribution_from_meta
+from kiro_crew.shared_crew.participants import other_participants_from_meta
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
@@ -127,8 +129,27 @@ def _warn_unreadable_session_file(path: str, error: OSError) -> None:
     )
 
 
+def _epoch_seconds(value: object) -> float | None:
+    """*value* as a finite number of epoch seconds, else None.
+
+    A ``closed_at`` stamp is written as a number; anything else, such as an ISO
+    string or a boolean, carries no close time a row can sort by.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        seconds = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return seconds if math.isfinite(seconds) else None
+
+
 def _apply_metadata(meta: dict, line: dict, key: str) -> None:
-    """Copy the fields of metadata *line* that a catalog row carries onto *meta*."""
+    """Copy the fields of metadata *line* that a catalog row carries onto *meta*.
+
+    ``closed_at`` is copied only while the line says ``closed``: a resume clears
+    the flag, and the row of a session open again carries no close time.
+    """
     if line.get("created_at"):
         meta["created"] = line["created_at"]
     if line.get("title"):
@@ -140,10 +161,17 @@ def _apply_metadata(meta: dict, line: dict, key: str) -> None:
         meta["mode"] = line["mode"]
     if line.get("folder_id"):
         meta["folder_id"] = line["folder_id"]
+    if line.get("closed"):
+        closed_at = _epoch_seconds(line.get("closed_at"))
+        if closed_at is not None:
+            meta["closed_at"] = closed_at
     if isinstance(line.get("cron_run"), str) and line["cron_run"]:
         meta["cron_run"] = line["cron_run"]
     _project_crew_fields(meta, line)
     meta["attribution"] = public_attribution_from_meta(line, key=key)
+    others = other_participants_from_meta(line, creator_of_public(meta["attribution"]).id)
+    if others:
+        meta["other_participants"] = others
 
 
 def _parse_metadata_line(meta: dict, first_line: str, key: str) -> dict | None:
@@ -230,7 +258,10 @@ def listing_row(
         return ListingRow("link", None, False, None, None, True)
     meta: dict = {
         "key": key,
+        # A size estimate, not a count: a row holding tool output runs far past 200
+        # bytes. ``size_bytes`` is what a listing prints.
         "messages": max(1, int(stat.st_size / 200)),
+        "size_bytes": stat.st_size,
         "modified": stat.st_mtime,
         "created": datetime.fromtimestamp(stat.st_mtime).isoformat(),
     }

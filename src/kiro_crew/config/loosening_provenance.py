@@ -1153,6 +1153,9 @@ _CONFIG_SECURITY_KEYS = (
     "hooks.auto_approve_tools",
     # The per-tool "Always allow" grants, which widen what runs the same way.
     "hooks.auto_approve_tool_identities",
+    # The launches each of those grants is bound to: dropping or widening one lets
+    # its grant approve a server it was not given for.
+    "hooks.auto_approve_tool_identity_launches",
     # The standing approve-every-tool grant, in each spelling the loader reads.
     "agent.dangerously_skip_permissions",
     "agent.dangerouslySkipPermissions",
@@ -1162,7 +1165,7 @@ _CONFIG_SECURITY_KEYS = (
 _SECURITY_KEYS: dict[str, tuple[str, ...]] = {
     LEAF_CONFIG: _CONFIG_SECURITY_KEYS,
     LEAF_CONFIG_LOCAL: _CONFIG_SECURITY_KEYS,
-    LEAF_DENIED_COMMANDS: ("disable_all", "disabled_ids", "user_added"),
+    LEAF_DENIED_COMMANDS: ("disable_all", "disabled_ids", "enabled_ids", "user_added"),
     LEAF_COMPUTER_USE: ("enabled",),
 }
 _MAX_SHOWN_STR = 200

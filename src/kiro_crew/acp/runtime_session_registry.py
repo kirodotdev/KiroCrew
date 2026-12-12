@@ -9,8 +9,9 @@ of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_announced_children``, ``_announced_overflow``,
 ``_mcp_consent_hooks``, ``_mcp_sign_in_ended_hooks``, ``_pending_init_notifications``,
-``_routed_requests``, ``_session_activity_at``, ``_session_cwds``, ``_session_harness_states``,
-``_session_inits_in_flight``, ``_session_mcp_reports``, ``_session_queues``,
+``_prompt_request_ids``, ``_routed_requests``, ``_session_activity_at``, ``_session_cwds``,
+``_session_harness_states``, ``_session_inits_in_flight``, ``_session_mcp_reports``,
+``_session_queues``,
 ``_subagent_owner``, ``_subagent_roster_overflow``, ``_subagent_sessions``,
 ``_turn_active_sessions``.
 
@@ -26,9 +27,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import TYPE_CHECKING, Any
+import time
+from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import kas_registry_loopback
+from kiro_crew.acp import kas_mcp_apps as _kas_mcp_apps
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime_start import _split_init_frames
 from kiro_crew.acp.session_frame_queue import set_parked
@@ -67,7 +70,8 @@ _MCP_PROGRESS_NAME_LEN_CAP = 64
 #: ``test/fixtures/acp_frames/<harness>/session-evict-live.jsonl``):
 #:   - kiro-cli: ``data: "Session not found"``
 #:   - KAS: ``message: "Session '<sid>' not found"``
-#:   - codex-acp: ``data: {"details": "Session <sid> not found"}``
+#:   - codex-acp: ``message: "Session <sid> not found"`` (up to 2.3.0:
+#:     ``data: {"details": "Session <sid> not found"}``)
 _RPC_SESSION_ABSENT_RE = re.compile(
     r"\bsession(?:\s+(?:'[^']*'|\"[^\"]*\"|[\w.:-]+))?\s+not found\b",
     re.IGNORECASE,
@@ -83,7 +87,8 @@ def _rpc_error_is_session_absent(rpc_error: object) -> bool:
     """
     if not isinstance(rpc_error, dict):
         return False
-    # Check both `message` and `data`; codex nests the text inside a `data` dict.
+    # Check both `message` and `data`; codex-acp up to 2.3.0 nests the text inside
+    # a `data` dict.
     parts: list[str] = []
     for field in ("message", "data"):
         value = rpc_error.get(field)
@@ -166,6 +171,33 @@ def _queued_behind_note(ahead: list[tuple[str, float]]) -> str:
 _TERMINATE_TIMEOUT = 5.0
 
 
+def _when_answered_late(exc: BaseException, what: str, then: Callable[[], None]) -> None:
+    """Run *then* if the request *exc* timed out on is answered with success later.
+
+    ``_send_and_await`` keeps listening for a teardown verb it lists in
+    ``_LATE_ANSWER_METHODS`` and hands the caller the request's future as
+    ``late_answer``. Any other failure carries none. A late error answer and the
+    runtime's death run nothing, so the caller's unconfirmed state and retry stand.
+    """
+    late = getattr(exc, "late_answer", None)
+    if late is None:
+        return
+    since = time.monotonic()
+
+    def settle(answer: "asyncio.Future[Any]") -> None:
+        if answer.cancelled() or answer.exception() is not None:
+            return
+        logger.info(
+            "%s answered %.1fs after the %gs wait ended",
+            what,
+            time.monotonic() - since,
+            _TERMINATE_TIMEOUT,
+        )
+        then()
+
+    late.add_done_callback(settle)
+
+
 def session_activity_at(self: AcpRuntime, session_id: str) -> float | None:
     """Monotonic time of the last backend frame attributable to *session_id*.
 
@@ -186,6 +218,7 @@ def unregister_session(self: AcpRuntime, session_id: str) -> None:
     self._session_activity_at.pop(session_id, None)
     self._mcp_sign_in_ended_hooks.pop(session_id, None)
     self._mcp_consent_hooks.pop(session_id, None)
+    _kas_mcp_apps.forget_app_asks(self, session_id)
     # Its registry loopback record too: a load the host refused is evicted with
     # no handle to tear down, and the fresh session that replaces it on this
     # runtime must not find that record beside its own.
@@ -238,9 +271,35 @@ def mark_turn_active(self: AcpRuntime, session_id: str, active: bool) -> None:
     set_parked(self._session_queues.get(session_id), not active)
 
 
-async def terminate_session(
-    self: AcpRuntime, session_id: str, *, delete_cloud_session: bool = False
-) -> None:
+def forget_routed_request(self: AcpRuntime, req_id: int) -> None:
+    """Stop routing *req_id*: the engine ended that request without answering it.
+
+    For a terminal the engine signals in band and never answers (kiro-cli's
+    tool-interrupted marker: it waits for the next prompt). A late answer then
+    falls to "Unmatched response id", and the session reads as owing nothing.
+    """
+    self._routed_requests.pop(req_id, None)
+    self._prompt_request_ids.discard(req_id)
+
+
+def session_prompt_unanswered(self: AcpRuntime, session_id: str) -> bool:
+    """Whether the engine still owes *session_id* the answer to a prompt it was sent.
+
+    The engine's own view of "this session's turn is still running". The reader
+    pops a prompt's routed id when the engine's answer arrives, before the answer
+    reaches the session queue, so this turns False at a real terminal whatever the
+    consumer is still doing. A synthetic terminal (the cancel-unacked recovery, a
+    tool stall, the turn ceiling, an abandoned consumer) gets no answer, so the id
+    stays routed. It is keyed by the session id, so it does not depend on any
+    handle's ``_cancelled`` / ``_turn_done`` flags and survives a handle swap.
+    Death and ``unregister_session`` drop the ids with the session.
+    """
+    return any(
+        self._routed_requests.get(req_id) == session_id for req_id in self._prompt_request_ids
+    )
+
+
+async def terminate_session(self: AcpRuntime, session_id: str) -> None:
     """Evict a session from kiro-cli (freeing its memory), then unregister locally.
 
     Sends the ``_kiro.dev/session/terminate`` request so the multiplexed
@@ -295,7 +354,7 @@ async def terminate_session(
         if not self._dead and self._process is not None:
             policy = self._harness.teardown
             unclaimed = session_id in self._unclaimed_new_sessions
-            if policy.local_only and not (delete_cloud_session or unclaimed):
+            if policy.local_only and not unclaimed:
                 return
             self._unconfirmed_teardowns.add(session_id)
             try:
@@ -312,7 +371,12 @@ async def terminate_session(
                         timeout=_TERMINATE_TIMEOUT,
                     )
                     self._unconfirmed_teardowns.discard(session_id)
-            except Exception:
+            except Exception as exc:
+                _when_answered_late(
+                    exc,
+                    f"the teardown of {session_id}",
+                    lambda: self._unconfirmed_teardowns.discard(session_id),
+                )
                 logger.debug(
                     "session teardown failed for %s (runtime dead/slow); "
                     "proceeding with local unregister",
@@ -618,16 +682,18 @@ async def release_session(self: AcpRuntime, session_id: str) -> bool:
         self.unregister_session(session_id)
 
 
-async def delete_session_record(self: AcpRuntime, session_id: str) -> bool:
+async def delete_session_record(
+    self: AcpRuntime, session_id: str, *, timeout: float = _TERMINATE_TIMEOUT
+) -> bool:
     """Delete the persisted record of a session this process need not hold.
 
     Sends the harness's teardown verb for a session that was released
     earlier, possibly by another process that has since exited. On KAS that
     is ``_kiro/session/delete``, which finds the record by its id alone and
     answers success for an id it does not hold. Returns ``True`` only when
-    the host answered, so the caller keeps the record's entry and tries
-    again on any failure. A host whose teardown is a notification cannot
-    confirm a delete, and answers ``False``.
+    the host answered within *timeout*, so the caller keeps the record's entry
+    and tries again on any failure. A host whose teardown is a notification
+    cannot confirm a delete, and answers ``False``.
     """
     policy = self._harness.teardown
     if self._dead or self._process is None or policy.notification:
@@ -636,7 +702,7 @@ async def delete_session_record(self: AcpRuntime, session_id: str) -> bool:
         await self._send_and_await(
             policy.method,
             {"sessionId": session_id},
-            timeout=_TERMINATE_TIMEOUT,
+            timeout=timeout,
         )
     except Exception:
         logger.debug("deleting the record of %s failed", session_id, exc_info=True)
@@ -691,31 +757,40 @@ def _mcp_init_progress(self: AcpRuntime, expected: Any, *, queued_behind: bool =
 
     Reports are runtime-wide rather than per-session: a request that never
     answered has no session id to match its frames against, so a concurrent
-    init is called out in the text instead of being silently folded in. What
-    keeps that bounded to the CONCURRENT inits is that a start whose caller
-    already gave up keeps its own frames on its :class:`StartCollector`
-    instead of here — un-keyed by name, they would otherwise be read as this
-    attempt's progress and hide the servers that never reported.
+    init is called out in the text instead of being silently folded in. A
+    start whose caller already gave up counts as one of those: its
+    :class:`StartCollector` keeps its own frames, but while this init is open
+    the same frames are staged here as well, and un-keyed by name they would
+    otherwise be read as this attempt's progress and hide the servers that
+    never reported.
     Likewise the staging deque is bounded, so on a very large fleet the
     reported count is a floor, not an exact tally.
+
+    Each server is named by its LAST frame, as the session's own report keeps
+    it (:class:`McpSessionReport`): ``failure`` then ``initialized`` is the
+    normal shape of a server that needed authorization, so a server that came
+    up is not named failed or awaiting authorization for what it said before.
+    Frames of different sessions (a frame with no session id is a source of
+    its own) are folded apart and the worst state wins.
     """
     roster = [
         _sanitize_progress_name(str(e.get("name") or ""))
         for e in (expected if isinstance(expected, list) else [])
         if isinstance(e, dict) and e.get("name")
     ]
-    ready: list[str] = []
-    failed: list[str] = []
-    failure_text: dict[str, str] = {}
-    awaiting_auth: list[str] = []
+    # The last frame wins within one session. Across sessions (another start's
+    # frames share this deque) the worst state wins, so a server another
+    # session brought up never hides a failure this start may own. A frame
+    # with no session id is a source of its own.
+    by_session: dict[tuple[str, str], tuple[str, str]] = {}
     for msg in self._pending_init_notifications:
         params = msg.params if isinstance(msg.params, dict) else {}
         name = _sanitize_progress_name(str(params.get("serverName") or params.get("name") or ""))
         if not name:
             continue
+        key = (str(params.get("sessionId") or ""), name)
         if msg.is_method(METHOD_MCP_SERVER_INITIALIZED):
-            if name not in ready:
-                ready.append(name)
+            by_session[key] = ("ready", "")
         elif msg.is_method(METHOD_MCP_SERVER_INIT_FAILURE):
             # A failed server's error text can carry connection strings or
             # tokens from its startup, so it takes the same scrub the
@@ -724,15 +799,30 @@ def _mcp_init_progress(self: AcpRuntime, expected: Any, *, queued_behind: bool =
 
             err = redact(str(params.get("error") or ""))
             err = _strip_unprintable(" ".join(err.split()))[:_MCP_PROGRESS_ERROR_CAP]
-            if name not in failed:
-                failed.append(name)
+            by_session[key] = ("failed", err)
+        elif msg.is_method(METHOD_MCP_OAUTH_REQUEST):
+            by_session[key] = ("auth", "")
+    rank = {"ready": 1, "auth": 2, "failed": 3}
+    state: dict[str, str] = {}
+    failure_text: dict[str, str] = {}
+    for (_sid, name), (kind, err) in by_session.items():
+        held = rank.get(state.get(name, ""), 0)
+        if rank[kind] > held or (rank[kind] == held and err and not failure_text.get(name)):
+            state[name] = kind
             if err:
                 failure_text[name] = err
-        elif msg.is_method(METHOD_MCP_OAUTH_REQUEST):
-            if name not in awaiting_auth:
-                awaiting_auth.append(name)
+            else:
+                failure_text.pop(name, None)
+    ready = [n for n, s in state.items() if s == "ready"]
+    failed = [n for n, s in state.items() if s == "failed"]
+    awaiting_auth = [n for n, s in state.items() if s == "auth"]
 
     reported = set(ready) | set(failed)
+    # A start whose caller gave up is still in flight on the host: its collector
+    # owns the unanswered request, and while this init is open the frames its
+    # session sends land in the same deque (``_stage_init_frame``). This start's
+    # own collector is registered only after this text is built.
+    in_flight = self._session_inits_in_flight + len(self._start_collectors)
     parts: list[str] = []
     if roster:
         # Count only reports that belong to the roster. kiro-cli initializes
@@ -748,7 +838,7 @@ def _mcp_init_progress(self: AcpRuntime, expected: Any, *, queued_behind: bool =
         silent = [n for n in roster if n not in reported]
         if silent:
             parts.append(f"no report from {_capped_names(silent)}")
-        elif not set(failed) & set(roster) and not queued_behind:
+        elif not set(failed) & set(roster) and not queued_behind and in_flight <= 1:
             # Every roster member reported READY. A member that reported an
             # init failure counts as reported (so it is never chased as
             # silent) but is named under ``failed:`` below, and the stall
@@ -756,6 +846,8 @@ def _mcp_init_progress(self: AcpRuntime, expected: Any, *, queued_behind: bool =
             # withheld then. It is withheld too when the start was sent
             # behind unanswered requests: the budget may have gone to those
             # before this start ran at all, which is not "later in startup".
+            # And it is withheld while another start is in flight: the reports
+            # may all be that start's, so they prove nothing about this one.
             parts.append(MCP_ROSTER_COMPLETE_NOTE)
     else:
         # No roster to attribute against: these reports belong to the agent
@@ -771,11 +863,8 @@ def _mcp_init_progress(self: AcpRuntime, expected: Any, *, queued_behind: bool =
         )
     if awaiting_auth:
         parts.append(f"awaiting authorization: {_capped_names(awaiting_auth)}")
-    if self._session_inits_in_flight > 1:
-        parts.append(
-            f"{self._session_inits_in_flight} session inits in flight, "
-            "so these reports are runtime-wide"
-        )
+    if in_flight > 1:
+        parts.append(f"{in_flight} session inits in flight, so these reports are runtime-wide")
     return "; ".join(parts)
 
 
@@ -841,6 +930,7 @@ def _open_mcp_report(self: AcpRuntime, session_id: str, servers: Any) -> McpSess
     """
     report = McpSessionReport(folded_on_arrival=True)
     report.begin_session(servers)
+    report.gateway_stub_names = _kas_mcp_apps.gateway_stub_names(servers)
     self._mcp_reports()[session_id] = report
     return report
 

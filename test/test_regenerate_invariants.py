@@ -38,7 +38,7 @@ async def test_i1_no_retired_row_is_credited_at_the_window_cap(
 ) -> None:
     """The window sits one under, at, or one over the cap while rows land during
     the replace write: the old reply never comes back and no row is written twice."""
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     chat_runner._note_reply_row(slot, slot.append("assistant", "new"))
     _save_slot_to_history(state, slot)
     cap = len(slot.messages) + cap_delta
@@ -80,7 +80,7 @@ async def test_i2_a_regenerate_during_the_swap_is_refused_and_after_it_works(
     slot.append("user", "hi")
     slot.append("assistant", "old")
     slot.drain()
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
     events = [
         LLMEvent(kind=EVENT_TEXT_CHUNK, text="fresh"),
         LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
@@ -134,7 +134,7 @@ async def test_i2_a_regenerate_during_the_swap_is_refused_and_after_it_works(
 
 @pytest.mark.asyncio
 async def test_i3_a_cancelled_regenerate_leaves_the_reply_and_its_versions(state) -> None:
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     slot.messages[-1]["variants"] = [{"content": "older"}, {"content": "old"}]
     before = [dict(m) for m in slot.messages]
     target = slot._regenerate_target
@@ -152,7 +152,7 @@ async def test_i3_reload_mid_swap_reads_one_whole_transcript(state, committed: b
     """A gateway gone mid-swap reloads from disk: before the replace write commits
     that is the old reply untouched, after it the new reply with its versions,
     never a mix."""
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     chat_runner._note_reply_row(slot, slot.append("assistant", "new"))
     _save_slot_to_history(state, slot)
     real = chat_runner.save_slot_off_loop

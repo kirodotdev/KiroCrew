@@ -94,6 +94,7 @@ def create_agent_folder(
     app="",
     execution_context=None,
     backend=None,
+    require=(),
     depth=None,
     silent=False,
 ) -> Path:
@@ -133,6 +134,10 @@ def create_agent_folder(
         # The per-spawn backend, so a continuation after a restart resumes the
         # conversation on the harness that holds it. Absent = the default.
         **({"backend": backend} if isinstance(backend, str) else {}),
+        # The harness guarantees the run requires, beside its backend: a continue
+        # re-checks that backend against them. Absent = not required, so an older
+        # row reads as it always did.
+        **({"require": [str(r) for r in require]} if require else {}),
         # The lineage depth, so a continuation after a restart carries it back
         # into admission instead of restarting the count. Absent = unknown.
         **({"depth": depth} if type(depth) is int else {}),
@@ -151,7 +156,18 @@ def create_agent_folder(
         _LIVE_RUN_STATES[_live_run_key(agent_id)] = state
     else:
         ensure_directory(d)
-        _atomic_write(d / "state.json", state)
+        # The spawn hands this call to a worker thread (``_log_spawned``), where
+        # it takes the per-agent lock like every off-loop writer: retention
+        # promotion's on-loop probe then reads ``RETRYABLE`` instead of writing
+        # beside it. A caller on the loop has none to wait on (``update_state``).
+        holder = None if _on_event_loop() else _lock_for_agent(agent_id)
+        if holder is not None:
+            holder.lock.acquire()
+        try:
+            _atomic_write(d / "state.json", state)
+        finally:
+            if holder is not None:
+                holder.lock.release()
     return d
 
 
@@ -207,9 +223,9 @@ def update_execution_context(agent_id: str, execution, *, expected=...) -> None:
 
     Unlike :func:`update_state`, the per-agent lock is held unconditionally,
     across the admission checks, the read and the write: session binding, mode
-    tightening and the pre-run write reach this from pool threads. The one
-    on-loop caller, :func:`create_agent_folder`, runs on the spawn path, not per
-    turn, so the blocking acquire is affordable there.
+    tightening and the pre-run write reach this from pool threads, and so does
+    :func:`create_agent_folder`: the spawn hands it to one (``_log_spawned``).
+    No event-loop caller waits on the lock.
 
     A non-persistent owner keeps this turn's body out of the durable file: only
     identity and mode metadata are tightened on disk, and the live record carries
@@ -300,9 +316,13 @@ def _read_tombstone_at(path: Path) -> tuple[dict | None, bool]:
 
     The two answers are separate because their meanings are: nothing recorded an
     ending, versus an ending was recorded and cannot be read.
+
+    Off the loop, a Windows sharing violation on the read is retried like the
+    rename at the other end of a rewrite, so a briefly held file is not taken
+    for an unreadable one and its ending dropped by the next write.
     """
     try:
-        tombstone = json.loads(path.read_text(encoding="utf-8"))
+        tombstone = json.loads(read_bytes_with_retry(path).decode("utf-8"))
     except (OSError, ValueError, RecursionError):
         try:
             return None, path.exists()
@@ -336,9 +356,10 @@ def read_tombstone(agent_id: str) -> dict | None:
 #: on a pool thread's fsync would block the event loop. Retention promotion probes
 #: the same lock non-blocking and returns RETRYABLE when busy, so no older pool
 #: writer can overwrite its ``keep`` write. See :func:`update_state` for the
-#: remaining on-loop limitation. The ordinary acquire is unbounded because its
-#: only on-loop caller, ``create_agent_folder``, runs on the spawn path, not per
-#: turn.
+#: remaining on-loop limitation. The ordinary acquire is unbounded because no
+#: event-loop caller reaches it: the spawn hands ``create_agent_folder`` to a
+#: worker thread (``_log_spawned``), and only a caller with no running loop --
+#: one with no loop to hold -- calls it inline.
 #:
 #: In-process only, like ``learn._lock_for``, ``artifacts._lock_for_root`` and
 #: ``history.ConversationLog._file_locks``: every ``update_state`` caller lives in

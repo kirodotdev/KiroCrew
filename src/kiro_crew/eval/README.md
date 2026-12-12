@@ -123,6 +123,40 @@ own eval home, and scores them PASSED / FAILED / VOID (`tasks.py`, `arms.py`).
 `--check` proves each case without a model. See
 [`evals/tasks/README.md`](../../../evals/tasks/README.md).
 
+## Save a chat as a scenario
+
+```bash
+# Write ./evals/captured_dashboard_chat-3-1700000000.json from a recorded chat
+kirocrew eval capture chat-3-1700000000
+
+# Choose the file; --force replaces one that exists
+kirocrew eval capture chat-3-1700000000 --out ./evals/refund_bug.json --force
+
+kirocrew eval --file ./evals/refund_bug.json
+```
+
+Each user message of the chat becomes a turn. Every turn is seeded with a
+`tool_called` assertion for each distinct tool the agent called, a `tool_order`
+assertion when it called two or more, and a `judge` criterion that `--judge` scores
+(without `--judge` it is not checked, so a scenario with no tool assertion reads SKIP
+and the run exits 1). Edit them before you rely on the file: the seeds record
+what happened, not what should have. A call counts once even when it left an approval
+or refusal row too. A tool call whose row recorded no tool name is left out and counted
+in the command's output. A turn that a scheduled delivery, an auto-nudge or a subagent's
+completion opened is not a user message: its tool calls are never given to the user turn
+before it, and the output counts how many were left out.
+
+Credentials are redacted from every message before it is written. An incognito or
+temporary chat, or one that cannot be read right now, is never captured: the command
+prints one warning and writes nothing. It also writes nothing for a chat with no user
+message, and it keeps an existing file unless `--force` is given. The default file
+name comes from the chat's transcript key, with every character other than a letter,
+a digit, `-` or `_` written as `_`. An `--out` that
+names an existing folder gets the default file name inside it; any other path is
+written as given. Only the first 200 user messages are kept, each cut to 4,000
+characters, and the first 50 tool calls of a turn; the output says how many were left
+out or cut.
+
 ## Available Scenarios
 
 | Name | Turns | Sessions | Dimensions | Time est. |
@@ -289,6 +323,10 @@ Scenarios are JSON files in `src/kiro_crew/eval/scenarios/`. Each defines sessio
 | `judge` | Runs only with `--judge`; otherwise it is not checked. A turn, session or scenario whose only assertions are `judge` ones, and in which no turn errored, then reads `SKIP` (not evaluated), never `PASS`: the JSON summary records the count as `not_run` and marks the scenario `not_evaluated`, it is left out of the dimension rates, and it does not count as passed, so the run exits 1. A turn that also has other assertions is scored on those. A separate LLM judge scores the response 1–5 against the assertion's `value`, else the scenario's top-level `judge_criteria`, else its `description`; it passes at a score of 3 or more (`LLMJudge` `pass_threshold` 3.0, no CLI override). An unparseable judge reply scores 0 and fails |
 
 String-matching assertions are case-insensitive by default. Add `case_sensitive: true` to override.
+
+The `value` of `contains`, `not_contains` and `equals` must be text, so quote a number
+or `yes`/`no` in YAML, and a `regex` value must be a pattern that compiles. A scenario
+file that breaks either rule is refused by name when it loads, and nothing runs.
 
 ### Tool-use assertions
 

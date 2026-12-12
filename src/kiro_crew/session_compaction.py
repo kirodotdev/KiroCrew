@@ -79,6 +79,13 @@ COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS = "waiting_for_subagents"
 #: succeed, so the session was restarted": the session is not recycled on this
 #: outcome, the cooldown is armed and the next threshold reading retries.
 COMPACT_OUTCOME_CANCELLED = "cancelled"
+#: The compaction ran but freed too little and the reading stayed critical, so
+#: ``_reset_still_critical`` reset the session with its conversation cleared: the
+#: successor's replay is suppressed and its next turn starts without the history.
+#: Sent with ``success=True`` (the session has headroom again). Separate from
+#: ``compacted`` because no summary is kept, and from ``recycled`` because no
+#: excerpt of the transcript is replayed.
+COMPACT_OUTCOME_RESET = "reset"
 
 #: Why a compaction started, the ``trigger`` label on ``kirocrew.context.compactions``.
 #: ``threshold``: context use crossed the session's auto-compact threshold.
@@ -343,6 +350,7 @@ class CompactionCoordinator:
         if session:
             session.prompt_count += 1
             self._record_floor(key, session, provider, pct)
+        self._observe_for_upkeep(key, provider, pct)
 
         # Only the proactive threshold may yield to an admitted human answer.
         # Keep the critical ceiling, unknown readings, pending verdicts and
@@ -372,6 +380,21 @@ class CompactionCoordinator:
             elif pct > 0:
                 self._deps.logger.info("Session %s context at %.0f%%", key, pct)
         return pct
+
+    def _observe_for_upkeep(self, key: str, provider: LLMProvider, pct: float) -> None:
+        """Hand the turn's reading to the pinned-memory upkeep reminder; never raises."""
+        try:
+            from kiro_crew import pinned_memory_upkeep
+
+            known = pct > 0 and not self._deps.context_pct_is_unknown(provider)
+            pinned_memory_upkeep.observe(
+                key,
+                pct if known else None,
+                self.effective_autocompact_pct(key),
+                self._deps.context_warn_margin_pct,
+            )
+        except Exception:
+            self._deps.logger.debug("pinned memory upkeep: reading not kept", exc_info=True)
 
     def _record_floor(self, key: str, session: Any, provider: LLMProvider, pct: float) -> None:
         """Pin a session that started with no history to its first confirmed reading.
@@ -655,6 +678,16 @@ class CompactionCoordinator:
         if session is not None:
             session.needs_context_reinjection = True
             session_compaction_mark.persist(self._owner._session_map, folded)
+
+    async def _persist_reinjection_mark(self, key: str) -> None:
+        """Write the session map's copy of a mark the caller armed on its own session.
+
+        For the arms that set the in-memory flag on the session they hold, so a
+        replacement registered under *key* is not looked up and armed instead.
+        """
+        session_map = self._owner._session_map
+        session_compaction_mark.persist(session_map, self._owner._fold_key(key))
+        await session_compaction_mark.aflush(session_map, key)
 
     def consume_needs_reinjection(self, key: str) -> bool:
         """Consume the one-shot post-compaction reinjection flag.
@@ -1055,6 +1088,7 @@ class CompactionCoordinator:
                             # and the next turn's pre-turn drain drops the late
                             # frames only after that turn's prompt was built.
                             claude_session.needs_context_reinjection = True
+                            await self._persist_reinjection_mark(key)
                     else:
                         self._deps.logger.exception("Compact failed for %s", key)
                     self.state.cooldown_until[key] = (
@@ -1076,7 +1110,9 @@ class CompactionCoordinator:
                         expect=claude_session,
                     )
                 self._deps.logger.info("Compacted session %s (context overflow)", key)
-                await owner._fire_compact_callback(key, pct, success=True)
+                await owner._fire_compact_callback(
+                    key, pct, success=True, outcome=COMPACT_OUTCOME_RESET if did_reset else None
+                )
                 return "reset" if did_reset else "ok"
 
             if session is None:
@@ -1230,17 +1266,21 @@ class CompactionCoordinator:
             await asyncio.sleep(min(remaining, self._deps.cotenant_poll_secs))
         return not (stopped is not None and stopped())
 
-    async def _restart_held(self, key: str, session: Any, pct: float) -> str:
+    async def _restart_held(
+        self, key: str, session: Any, pct: float, *, uncompactable: bool = False
+    ) -> str:
         """Start the successor first and hand it the held session's queue, then recycle.
 
         The queued messages land in its real queue, behind its lease until their drain
         is scheduled. If it cannot start, the old session keeps its queue and key.
         Taken even with an empty queue: a message can still queue during the teardown.
+        Both restarts come here: a failed compaction and a backend that has none
+        (*uncompactable*, threaded to ``_recycle_held`` for the outcome label).
         """
         owner = self._owner
         if owner._sessions.get(key) is not session:
             # Superseded by another teardown: its queue was discarded there.
-            await owner._recycle_held(key, session, pct)
+            await owner._recycle_held(key, session, pct, uncompactable=uncompactable)
             return "recycled"
         owner._recycling[key] = session  # get_or_create builds past a recycling entry
         dropped_sid = owner._session_map.mapped_sid(key)
@@ -1260,9 +1300,15 @@ class CompactionCoordinator:
             self.state.cooldown_until[key] = (
                 time.monotonic() + self._deps.compact_failure_cooldown_secs
             )
-            await owner._fire_compact_callback(key, pct, success=False)
-            # Nothing else drains the kept queue; no await follows, so it reads it
-            # once the old lease is released.
+            # On a backend that cannot compact the notice must not offer ``/compact``.
+            await owner._fire_compact_callback(
+                key,
+                pct,
+                success=False,
+                outcome=COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE if uncompactable else None,
+            )
+            # Nothing else drains the kept queue. A woken drain's turn waits for the
+            # old lease, which the caller releases.
             self._wake_drains(key)
             return "failed"
         finally:
@@ -1283,7 +1329,7 @@ class CompactionCoordinator:
                     session.queue.remove(entry)
                 successor.queue.extendleft(reversed(live))
             # The successor holds the key now, so this records no end of its own.
-            await owner._recycle_held(key, session, pct)
+            await owner._recycle_held(key, session, pct, uncompactable=uncompactable)
         finally:
             # Even when the teardown raises, the handed-off queue needs its drain.
             self._wake_drains(key)
@@ -1327,9 +1373,10 @@ class CompactionCoordinator:
         until the harness window ends the conversation, so this takes the outcome
         ``_compact_in_place`` reaches on failure without first spending its timeout.
 
-        Turn exclusion is acquired as in ``_compact_in_place``: ``_recycle_held``
-        shuts the provider down under any queued turn. A held turn answers ``busy``,
-        a deferral with no cooldown and no failure callback.
+        Turn exclusion is acquired as in ``_compact_in_place``: the restart shuts the
+        provider down under any queued turn. A held turn answers ``busy``, a deferral
+        with no cooldown and no failure callback. The restart is ``_restart_held``'s,
+        so the messages queued behind this session go to its successor.
         """
         timeout = self._deps.compact_wait_timeout_secs()
         try:
@@ -1353,15 +1400,19 @@ class CompactionCoordinator:
                 # parent and respawned its successor, so this restart is stale, and
                 # the sub-agents it would stop are the user's live work.
                 return await self._settle_cancelled(key, pct)
-            await self._owner._recycle_held(key, session, pct, uncompactable=True)
+            return await self._restart_held(key, session, pct, uncompactable=True)
         finally:
             # Release ONLY a permit this task still owns. A hard Stop during the
             # wait popped the session and handed its permit to a woken claimant;
             # a second release here would raise in that claimant's own release.
-            if not self._owner.absorb_orphaned_release(key):
+            # The Stop's record says so, or, once the successor claim in
+            # ``_restart_held`` has adopted that record, the ``turn_owner`` it cleared.
+            if (
+                not self._owner.absorb_orphaned_release(key)
+                and session.turn_owner is asyncio.current_task()
+            ):
                 session.semaphore.release()
                 session.turn_owner = None
-        return "recycled"
 
     async def _compact_in_place(self, key: str, session: Any, pct: float) -> str:
         """Run native ``/compact`` while excluding turns on this session.
@@ -1482,8 +1533,10 @@ class CompactionCoordinator:
                     # No status: the harness can still finish this /compact, and the
                     # next turn's pre-turn drain drops the late frames only after
                     # that turn's prompt was built. Both arms below can keep this
-                    # session; a restart that replaces it discards the flag with it.
+                    # session; a restart that replaces it discards the flag with it,
+                    # and its fresh claim drops the persisted copy.
                     session.needs_context_reinjection = True
+                    await self._persist_reinjection_mark(key)
                 if (
                     _harness_managed_backend(session.provider) is not None
                     and self._owner._sessions.get(key) is session
@@ -1524,8 +1577,13 @@ class CompactionCoordinator:
             # the permit to a woken claimant (``_wake_turn_waiters``); releasing it
             # again would raise ``ValueError`` on that claimant's release.
             # ``locked()`` cannot tell the cases apart, so the ``reset`` record
-            # decides. The recycle path writes no record, so its release goes through.
-            if not self._owner.absorb_orphaned_release(key):
+            # decides, or, once the successor claim in ``_restart_held`` has adopted
+            # it, the ``turn_owner`` the reset cleared. The recycle path writes no
+            # record and leaves ``turn_owner``, so its release goes through.
+            if (
+                not self._owner.absorb_orphaned_release(key)
+                and session.turn_owner is asyncio.current_task()
+            ):
                 session.semaphore.release()
                 session.turn_owner = None
 
@@ -1540,7 +1598,9 @@ class CompactionCoordinator:
             did_reset = await self._owner._reset_still_critical(
                 key, pct, session.provider.context_usage_pct(), expect=session
             )
-        await self._owner._fire_compact_callback(key, pct, success=True)
+        await self._owner._fire_compact_callback(
+            key, pct, success=True, outcome=COMPACT_OUTCOME_RESET if did_reset else None
+        )
         return "reset" if did_reset else "ok"
 
     def _settle_compact_cooldown(self, key: str, provider: LLMProvider, pct_before: float) -> bool:
@@ -1675,8 +1735,9 @@ class CompactionCoordinator:
         """Mark reinjection and invoke the compact callback, swallowing errors.
 
         *outcome* names the verdict when the caller knows something this method
-        cannot derive from the recycling marker -- today only a user-cancelled
-        compaction. Left ``None`` on every other path, where the marker decides.
+        cannot derive from the recycling marker: a user-cancelled compaction, the
+        still-critical reset, and an uncompactable restart whose successor did not
+        start. Left ``None`` on every other path, where the marker decides.
 
         The counter's ``trigger`` label is the one the in-flight compaction
         recorded, which is ``threshold`` unless it said otherwise.

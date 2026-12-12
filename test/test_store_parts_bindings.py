@@ -105,7 +105,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "add_entity": ("function", "fc113ff01d75", "entity_graph"),
     "add_entity_aliases": ("function", "dc8cff7ac442", "entity_graph"),
     "add_entity_relation": ("function", "dd9f11760b73", "entity_graph"),
-    "add_item": ("function", "97f1ab4d6091", "item_rows"),
+    "add_item": ("function", "288481ecd0c6", "item_rows"),
     "add_mention": ("function", "123c2662e807", "entity_graph"),
     "add_source": ("function", "a571982a4ff8", "source_rows"),
     "add_source_location": ("function", "4cf2da4b899d", "item_ownership"),
@@ -245,9 +245,7 @@ def _members() -> dict[str, object]:
     return {name: value for name, value in vars(KnowledgeStore).items() if name not in skip}
 
 
-# --------------------------------------------------------------------------- #
 # The member inventory and the binding.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("name", sorted(_MEMBERS))
@@ -327,9 +325,7 @@ def test_no_bound_function_needs_its_class_body(owner: str) -> None:
     assert [c for fn in functions for c in _class_only_constructs(fn)] == []
 
 
-# --------------------------------------------------------------------------- #
 # Owners never import the facade, and import each other in one direction.
-# --------------------------------------------------------------------------- #
 
 
 def _runtime_imports(tree: ast.Module, package: str = _PACKAGE) -> set[str]:
@@ -435,9 +431,7 @@ def test_nothing_else_in_src_imports_an_owner() -> None:
     assert _owner_importers(src, frozenset(store_module._STORE_OWNERS)) == []
 
 
-# --------------------------------------------------------------------------- #
 # Owner docstrings name their fields; owners log under the store's logger.
-# --------------------------------------------------------------------------- #
 
 #: The fields ``KnowledgeStore.__init__`` sets: the instance state the owners share.
 _FIELDS = frozenset("""
@@ -542,9 +536,7 @@ def test_a_bundle_rejection_renders_under_the_facade_path() -> None:
     assert text == "kiro_crew.knowledge.store.KnowledgeBundleError: bad\n"
 
 
-# --------------------------------------------------------------------------- #
 # The facade keeps every name the one-module file bound.
-# --------------------------------------------------------------------------- #
 
 
 def test_every_base_module_name_still_resolves_on_the_facade() -> None:
@@ -566,32 +558,44 @@ def test_a_module_name_an_owner_binds_is_the_same_object_on_the_facade(owner: st
     assert [name for name in shared if getattr(store_module, name) is not vars(module)[name]] == []
 
 
-# --------------------------------------------------------------------------- #
 # No name a test patches through the facade is read by an owner.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:
-    """The root conftest, ``test/`` and the builtin apps' test modules and conftests."""
+    """The root conftest, ``test/``, and the test modules and conftests of the builtin apps
+    and the crew image."""
     files = [_REPO_ROOT / "conftest.py", *sorted(_TEST_ROOT.rglob("*.py"))]
-    builtins_root = _REPO_ROOT / "src" / "kiro_crew" / "apps" / "builtins"
-    for path in sorted(builtins_root.rglob("*.py")):
-        rel = path.relative_to(builtins_root).as_posix()
-        if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
-            files.append(path)
+    for tree in (("apps", "builtins"), ("crew_image",)):
+        tree_root = _REPO_ROOT.joinpath("src", "kiro_crew", *tree)
+        for path in sorted(tree_root.rglob("*.py")):
+            rel = path.relative_to(tree_root).as_posix()
+            if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
+                files.append(path)
     return files
 
 
 def _facade_spellings(src: Path) -> dict[str, str]:
     """The facade's own name, and every src module's module-level binding of it
-    (``kiro_crew.cli.knowledge_store``): a patch through either reaches the facade."""
+    (``kiro_crew.cli.knowledge_store``): a patch through either reaches the facade. A
+    module-level ``if TYPE_CHECKING:`` import counts too, since a mirrored facade serves
+    the names it declares there at run time through a lazy owner."""
     spellings = {_FACADE: _FACADE}
     for path in sorted(src.rglob("*.py")):
         text = path.read_text(encoding="utf-8", errors="replace")
         if "knowledge" not in text or "store" not in text:
             continue
         module = ".".join(path.relative_to(src).with_suffix("").parts)
-        for node in ast.parse(text).body:
+        nodes: list[ast.stmt] = []
+        for top in ast.parse(text).body:
+            if (
+                isinstance(top, ast.If)
+                and isinstance(top.test, ast.Name)
+                and top.test.id == "TYPE_CHECKING"
+            ):
+                nodes.extend(top.body)
+            else:
+                nodes.append(top)
+        for node in nodes:
             if isinstance(node, ast.ImportFrom) and node.module and not node.level:
                 for alias in node.names:
                     if f"{node.module}.{alias.name}" == _FACADE and module != _FACADE:
@@ -636,6 +640,25 @@ def _owner_reads() -> dict[str, set[str]]:
 
 def _reach_gaps(patched: set[str], reads: dict[str, set[str]]) -> list[str]:
     return sorted(f"{owner}.{name}" for owner, names in reads.items() for name in patched & names)
+
+
+def test_the_spelling_scan_reads_a_type_checking_block(tmp_path: Path) -> None:
+    pkg = tmp_path / "kiro_crew"
+    pkg.mkdir()
+    (pkg / "lazy.py").write_text(
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n"
+        "    from kiro_crew.knowledge import store as knowledge_store\n",
+        encoding="utf-8",
+    )
+    (pkg / "other.py").write_text(
+        "def f():\n    from kiro_crew.knowledge import store as knowledge_store\n",
+        encoding="utf-8",
+    )
+    assert _facade_spellings(tmp_path) == {
+        _FACADE: _FACADE,
+        "kiro_crew.lazy.knowledge_store": _FACADE,
+    }
 
 
 def test_the_spellings_include_each_src_binding_of_the_facade() -> None:

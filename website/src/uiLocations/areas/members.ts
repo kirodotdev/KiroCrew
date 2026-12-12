@@ -94,7 +94,7 @@ export const LOCATIONS = {
   // drawer in over the open chat, and closes it again.
   'members.back': {
     kind: 'button',
-    label: { from: 'attr', attr: 'aria-label' },
+    label: { from: 'attr', attr: 'title', key: 'pages.membersPage.toggle_roster' },
     terms: {
       en: ['back to the crewmate list', 'all my crewmates', 'crewmate roster', 'back to the Bot list', 'all my Bots', 'Bot roster'],
       'zh-CN': ['所有队友', '队友名单'],
@@ -205,7 +205,7 @@ export const LOCATIONS = {
   'members.profile-tab': {
     kind: 'tab',
     terms: {
-      en: ["my crewmate's profile", 'what my crewmate is about', "the crewmate's memory and workspace", "my Bot's profile", 'what my Bot is about', "the Bot's memory and workspace"],
+      en: ["my crewmate's profile", 'what my crewmate is about', "the crewmate's memory and workspace", "my Bot's profile", 'what my Bot is about', "the Bot's memory and workspace", 'workspace in a bot chat on its profile card', 'project in a bot chat on its profile card'],
       'zh-CN': ['队友资料', '队友简介', '队友的记忆和工作区'],
     },
     placements: [{
@@ -267,8 +267,8 @@ export const LOCATIONS = {
   },
   // That tab's per-bot switch (BotSessionListSwitches): lists this one bot's
   // sessions in the user's Sessions list. Its label carries the bot's name, so
-  // it is described rather than quoted; the global switch beside it is the
-  // Settings row `setting:chat.show-all-bots-in-my-sessions`.
+  // it is described rather than quoted; the global switch is only the Settings
+  // row `setting:chat.show-every-bot-s-sessions-in-sessions`.
   'members.bot-sessions-switch': {
     kind: 'toggle',
     label: { from: 'description', attr: 'label', key: 'uiLocations.description.members_bot_sessions_switch' },
@@ -293,11 +293,22 @@ export const LOCATIONS = {
   // model, the dashboard lock). The card opens from the header pill
   // (`members.edit`) on Sessions, so a guide walks: choose the crewmate, open
   // its card, its Profile tab, here.
+  // A bot's own chat draws no effort control and no context meter
+  // (CrewComposer): its page here holds the Reasoning effort row and the
+  // threshold at which its chats are summarized. Each term that answers for
+  // those is the question it answers plus two content words ("... in a bot
+  // chat on its profile card"; "settings", "page" and "its" are question
+  // words and count for nothing): find_ui answers any question that shares
+  // 60% of a term's words, so a term of four words also answers a question
+  // with one of them swapped ("telegram bot context window") or a question
+  // about the bot elsewhere ("which slack workspace is my bot in"), while the
+  // question itself shares 3 of 5 or 4 of 6. `members.permissions` and
+  // `members.profile-tab` carry terms built the same way.
   'members.settings': {
     kind: 'button',
     label: { from: 'attr', attr: 'aria-label' },
     terms: {
-      en: ['crewmate settings', 'my crewmate\'s model', 'change the crewmate\'s model', 'lock the dashboard layout', 'Bot settings', 'my Bot\'s model', 'change the Bot\'s model'],
+      en: ['crewmate settings', 'my crewmate\'s model', 'change the crewmate\'s model', 'lock the dashboard layout', 'Bot settings', 'my Bot\'s model', 'change the Bot\'s model', 'reasoning effort in a bot chat on its profile card', 'change the bot crewmate\'s own effort', 'context window in a bot chat on its profile card'],
       'zh-CN': ['队友设置', '队友的模型', '锁定仪表板布局'],
       ja: ['クルーメイトの設定'],
       ko: ['크루메이트 설정'],
@@ -323,7 +334,7 @@ export const LOCATIONS = {
     kind: 'button',
     label: { from: 'attr', attr: 'aria-label' },
     terms: {
-      en: ['crewmate permissions', 'what a crewmate may do', 'Bot permissions', 'what a Bot may do'],
+      en: ['crewmate permissions', 'what a crewmate may do', 'Bot permissions', 'what a Bot may do', 'approval mode in a bot chat on its profile card', 'change the bot crewmate\'s own approval mode'],
       'zh-CN': ['队友权限', '队友能做什么'],
       ja: ['クルーメイトの権限'],
       ko: ['크루메이트 권한'],
@@ -400,13 +411,15 @@ export const LOCATIONS = {
     placements: [{ ...ON_TAB, entry: 'content', requires: [{ kind: 'condition', id: 'crewmate_editor_open' }] }],
   },
   // The model field on the editor's General section: the crewmate's default
-  // model.
+  // model. "over" is a third content word: find_ui needs the shared content
+  // words to be 60% of all the content words either side has, so "switch a bot
+  // to auto" would also answer "bot auto reply".
   'agents.model': {
     kind: 'field',
     label: { from: 'attr', attr: 'aria-label' },
     terms: {
-      en: ["change a crewmate's model", "crewmate's default model", 'which model a crewmate uses', "change an agent's model", "change a Bot's model", "Bot's default model", 'which model a Bot uses'],
-      'zh-CN': ['给队友换模型', '队友的默认模型', '修改队友模型', '换代理的模型'],
+      en: ["change a crewmate's model", "crewmate's default model", 'which model a crewmate uses', "change an agent's model", "change a Bot's model", "Bot's default model", 'which model a Bot uses', 'switch a bot over to auto'],
+      'zh-CN': ['给队友换模型', '队友的默认模型', '修改队友模型', '换代理的模型', '把 Bot 切换到自动'],
     },
     placements: [{ surface: 'capabilities', parent: 'agents.section-model', entry: 'tab' }],
   },

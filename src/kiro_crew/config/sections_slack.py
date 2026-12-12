@@ -610,6 +610,14 @@ class ChannelConfig:
             "<name> or empty this key.",
         ),
     )
+    show_thinking: bool | None = field(
+        default=None,
+        metadata=_meta(
+            "Show Thinking",
+            "Post the model's thinking as a thread reply in this channel. true or false "
+            "wins over slack.show_thinking here; unset follows it.",
+        ),
+    )
 
     @classmethod
     def from_dict(cls, data: dict) -> ChannelConfig:
@@ -629,6 +637,8 @@ class ChannelConfig:
             # A mark that names another agent is stale (the agent was changed by
             # another writer since): the agent is the owner's, so the mark is dropped.
             shared_agent=shared_agent if shared_agent and shared_agent == agent else "",
+            # Not a boolean reads as unset, so the channel follows slack.show_thinking.
+            show_thinking=show if isinstance(show := section.get("show_thinking"), bool) else None,
         )
 
 

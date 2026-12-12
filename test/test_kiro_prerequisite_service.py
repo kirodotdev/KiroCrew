@@ -264,9 +264,7 @@ def _member(cls: type, name: str) -> tuple[str, object]:
     return type(raw).__name__, None
 
 
-# --------------------------------------------------------------------------- #
 # The facade
-# --------------------------------------------------------------------------- #
 
 
 def test_the_facade_serves_a_mirror_over_every_sibling_owner() -> None:
@@ -331,9 +329,7 @@ def test_every_served_import_is_named_for_type_checkers() -> None:
     assert sorted(named - served_imports) == []
 
 
-# --------------------------------------------------------------------------- #
 # The class
-# --------------------------------------------------------------------------- #
 
 
 def test_the_class_keeps_every_base_member_with_its_kind_and_signature() -> None:
@@ -421,9 +417,7 @@ def test_the_class_body_check_finds_each_shape() -> None:
     ]
 
 
-# --------------------------------------------------------------------------- #
 # Who imports an owner
-# --------------------------------------------------------------------------- #
 
 
 def _owner_importers(sources: Iterable[tuple[Path, str]], root: Path) -> set[str]:
@@ -461,9 +455,7 @@ def test_the_owner_import_scan_finds_an_outside_importer(tmp_path: Path) -> None
     }
 
 
-# --------------------------------------------------------------------------- #
 # The config-set hints in the owner snapshot
-# --------------------------------------------------------------------------- #
 
 
 def _assume_ready_service(tmp_path: Path) -> KiroPrerequisiteService:

@@ -367,9 +367,7 @@ async def test_each_coarse_frame_is_serialized_once_per_fan_out(state, monkeypat
     assert all(ws.types() == ["chat_phase"] for ws in sockets)
 
 
-# --------------------------------------------------------------------------- #
 # The real ``/api/ws`` handler: caps parsing, ``chunk_watch`` and its ack
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture

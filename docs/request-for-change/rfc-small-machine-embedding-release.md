@@ -3,8 +3,8 @@ title: Small machines release the embedding model sooner, and nothing waits for 
 status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-13
-last-audited: 2026-11-19
-audited-at: fc89562d69
+last-audited: 2026-12-08
+audited-at: 06f8576bda
 doc-pr: null
 implementation-prs: [37128]
 tracking-issues: [26319, 37556]
@@ -17,14 +17,16 @@ superseded-by: []
 Status: implemented. The repository owner asked for this change in the conductor chat on
 2026-11-13 and accepted this document on 2026-11-14. It is implemented by
 [#37128](https://github.com/kirodotdev/KiroCrew/pull/37128). Section 2.6 holds the
-Windows rows, measured on a real 16 GiB machine, and the macOS rows, which are simulated
-on a 24 GB Mac. Runs on a real Mac and a real Linux machine with 16 GB or less, and the
-channel row on Windows, are deferred to
-[#37556](https://github.com/kirodotdev/KiroCrew/issues/37556) (Limit 2). This document
+rows. Its first half is what #37128 measured: Windows on a real 16 GiB machine, and
+macOS simulated on a 24 GB Mac. Its second half was taken later for
+[#37556](https://github.com/kirodotdev/KiroCrew/issues/37556), on real machines with
+8 GiB and nothing patched: a Mac, four Linux machines, and the channel row on Windows
+(Limit 2). This document
 landed first because it changes a shipped default (`memory.embedding_idle_evict_secs`),
 and the First Principles lane reads that decision off the base branch. The code
 references of sections 1 to 2.5 were read at `911bde870d`, before the implementation;
-section 2.6 was measured at `52a3af8267a3`, a commit of #37128.
+the first half of section 2.6 was measured at `52a3af8267a3`, a commit of #37128, and
+the second half at `06f8576bdaa0` (macOS) and on the 0.14.3 release (Linux, Windows).
 
 ## 1. Problem
 
@@ -144,7 +146,7 @@ queued, while inference holds the lock, and while a load is running. These refus
 come with [#36612](https://github.com/kirodotdev/KiroCrew/pull/36612); the
 implementation of this RFC builds on them and changes none of them.
 
-### 2.6 Measured on Windows, macOS and a larger Linux machine
+### 2.6 Measured on Windows, macOS and Linux
 
 Windows and macOS each ran two packaged builds, n = 3, one gateway at a time: "before" is the
 merge-base `e5d20ea7417e`, "after" is the implementation at `52a3af8267a3`. The later
@@ -192,7 +194,7 @@ read from a logging-only line added to every build in the table.
 The middle column shows the macOS memory reading returns the machine's real size
 and a larger Mac is unchanged. The last column shows the small path behaves as it does
 on Linux once the machine counts as small. It does not show a real small Mac counting
-as small (Limit 2).
+as small; the real Mac further down does.
 
 The dashboard send with no focus frame can still wait (Limit 5): its load starts at
 the send, and on this Mac the dashboard's own build started before the load finished.
@@ -202,13 +204,101 @@ build answered `small_memory_host()` false, resolved `"auto"` and a missing valu
 3600 s, kept a stored 1800, 3600 and 0, showed no report row, and ran `keep_warm` 0
 times across 3 gateways and 6 dashboard sends.
 
+**Real machines with 8 GiB, nothing patched.** The rows from here on were taken for
+[#37556](https://github.com/kirodotdev/KiroCrew/issues/37556). The load-wait line of 2.4
+is not in a shipped build, so they report what an unpatched gateway logs at `INFO`: the
+`Loaded embedding model` and `Unloaded the embedding model` lines, and the `memory=` part
+of the build's `Context timings [build_session_context]` line ("memory part"). The
+channel is the gateway's Telegram channel on a loopback stand-in, as in 2.4. Unless a row
+says otherwise the instance was not signed in to Kiro, so each turn ran admission,
+session start and the session-start context build and stopped at the model call.
+
+**macOS: a real Mac with 8 GB.** MacBook Neo, Apple A18 Pro, `hw.memsize` 8,192 MiB,
+macOS 27.2.1, `main` at `06f8576bdaa0` from a source checkout, n = 3 unless shown. The
+machine was in daily use and swapping (5.9 to 11.4 GB of swap in use).
+
+| Row | Result |
+|---|---|
+| `host_total_mib()`; `small_memory_host()` | 8,192; true |
+| `"auto"`: unload line after the last use | 599, 599, 600 s |
+| Gateway footprint before the unload, and after | 1,078, 1,072, 1,071 MB, then 320, 313, 340 MB |
+| Gateway RSS through the same runs | 31 to 134 MiB before and after: most of the process was compressed or swapped |
+| New dashboard chat opened in the UI, model unloaded: the model loads | at the open, 3 of 3 (1.4 to 2.5 s, finished about 9 s before the send) |
+| That chat's memory part; with the model loaded throughout | 560, 701, 644 ms; 560, 532, 669 ms |
+| New channel conversation, model unloaded: the model loads | at admission, 4 of 4 (1.6 to 1.8 s, finished about 4 s before the build) |
+| That conversation's memory part; with the model loaded | 820, 762, 1,297, 900 ms; 650, 665, 597 ms |
+| Signed in, channel: memory part unloaded; loaded | 1,020, 787, 861, 1,396 ms; 838, 684, 761 ms |
+| Signed in, channel: message received to first reply text, unloaded; loaded | 10.1 (first turn after the sign-in), 5.0, 6.1, 5.9 s; 5.0, 4.9, 4.7 s |
+| Signed in, dashboard: memory part unloaded; loaded | 638, 973 and 6 ms; 799, 798, 1,019 ms |
+| Stored 3600: the model 666 s after the last use | still loaded (footprint 1,079 MB) |
+| Then switched to `"auto"` | unload line about 112 s later; footprint 379 MB |
+| Stored 3600: report row of 2.2 | shown |
+
+**Linux: four real machines with 8 GiB.** Cloud virtual machines with 2 CPUs and no
+swap, Kiro Crew 0.14.3 from the one-line installer. On Amazon Linux and Debian the rows
+are from a gateway that had been restarted once (Limit 7), except the stored-3600 rows,
+which are from the first process. "After the last use" counts from the build's
+`Context timings` line. Memory is the gateway's `VmRSS` and `RssAnon`.
+
+| Row | Amazon Linux 2023 | Ubuntu 24.04 | Debian 12 | Rocky Linux 9.9 |
+|---|---|---|---|---|
+| `host_total_mib()`; `small_memory_host()` | 7,819; true | 7,816; true | 7,851; true | 7,559; true |
+| `"auto"`: unload line after the last use | 598 s (n = 1) | 599, 598, 598 s | 599, 598, 599 s | 598, 599, 598 s |
+| `VmRSS`, `RssAnon` just after a use | 1,267, 620 MiB | about 1,260, 610 to 617 | 1,244 to 1,257, 606 | 1,246 to 1,287, 607 to 649 |
+| From 120 s idle to the unload | 663, 621 MiB | 653 to 660, 610 to 617 | 650 to 682, 616 to 648 | 648 to 683, 613 to 649 |
+| After the unload | 309, 266 MiB | 315 to 318, 272 to 275 | 304 to 315, 270 to 280 | 300 to 302, 266 to 267 |
+| New channel conversation, model unloaded: the model loads | at admission, 3 of 3 | at admission, 3 of 3 | at admission, 3 of 3 | at admission, 3 of 3 |
+| That conversation's memory part | 1,690, 1,679, 1,664 ms | 1,609, 1,630, 1,642 ms | 1,548, 1,551, 1,606 ms | 1,570, 1,576, 1,580 ms |
+| The same with the model loaded | 1,725, 1,830, 1,758 ms | 1,617, 1,651, 1,635 ms | 1,576, 1,578, 1,867 ms | 1,677, 1,609, 1,727 ms |
+| Stored 3600: unload lines 670 to 682 s after the last use | 0 | 0 | 0 | 0 |
+| Then switched to `"auto"`: the unload line follows after | 98 s | 102 s | 96 s | 101 s |
+
+On Linux the release has two steps. After 120 s idle the gateway logs `Embedding model
+idle for 120 s: gave back its weight pages` and `RssFile` falls by about 600 MiB,
+whatever `memory.embedding_idle_evict_secs` holds. The unload then frees 340 to 380 MiB
+of `RssAnon`. A stored 3600 therefore keeps the model loaded at about half its size
+(`VmRSS` 638 to 682 MiB at 670 s).
+
+**Windows: the channel row, on a real machine with 8 GiB.** One Windows Server 2025
+cloud virtual machine (7,974 MiB reported, 2 CPUs), Kiro Crew 0.14.3 from the signed
+desktop installer, the gateway run from the bundled shim with no desktop window and
+started from a scheduled task. "Normal" is task priority 4; "background" is the Task
+Scheduler default, priority 7, which gives the process low I/O priority and memory
+priority 2.
+
+| Row | Normal priority | Background priority |
+|---|---|---|
+| `host_total_mib()`; `small_memory_host()` | 7,974; true | |
+| `"auto"`: unload line after the last use | 597, 643, 644 s | 626, 642, 640 s |
+| Gateway working set before the unload, and after | 1,243, 1,243, 1,244 MiB, then 307, 311, 311 MiB | 59, 69, 79 MiB, then 62, 64, 79 MiB (already trimmed) |
+| Gateway private bytes before the unload, and after | 731, 733, 733 MiB, then 289, 293, 291 MiB | 732, 733, 735 MiB, then 289, 291, 295 MiB |
+| New channel conversation, model unloaded: the model loads | at admission, 6 of 6 (1.3 to 1.4 s, finished 8 to 12 s before the session starts) | at admission, 9 of 9 (1.4 to 1.8 s, finished 9 to 12 s before the session starts) |
+| That conversation's memory part | 2,188, 2,500, 2,469, 2,188, 2,313 and 14,172 ms | 10,578, 11,297, 11,860, 2,750, 2,594, 2,282, 11,281, 11,359, 12,172 ms |
+| The same with the model loaded | 2,031, 1,906, 2,500, 2,219, 2,453, 2,453 ms | 1,922 to 4,453 ms (n = 9) |
+| Stored 3600: unload lines 670 s after the last use | 0 | 0 |
+| Then switched to `"auto"`: the unload line follows after | 90 s | 88 s |
+
+What the real machines add to the rows above:
+
+- The size rule and the 600 s release hold on every machine, unpatched.
+- On Linux a new conversation's build takes the same time with or without the reload,
+  as the simulated macOS row said it would.
+- On the Mac the channel build ran 0.1 to 0.65 s longer after a reload, and the reply
+  came about a second later. On Windows the build ran 10.6 to 14.2 s in 1 of 6 samples
+  at normal priority and 6 of 9 at background priority. In every one of those samples
+  the load had finished seconds before the build (Limit 6).
+- Every test conversation of the Linux and Windows runs left its agent runtime
+  running, ten or more per machine, and that is what used the memory there
+  ([#49716](https://github.com/kirodotdev/KiroCrew/issues/49716)).
+
 ## 3. Guarantees
 
 1. A machine that is not small behaves exactly as today, for every stored value, and
    runs no early load.
 2. A stored number is always honoured; only `"auto"` (or no value) picks by size.
 3. No dashboard turn and no channel message waits for a reload that the early load
-   could have started first. A dashboard send with no earlier signal is Limit 5.
+   could have started first. A dashboard send with no earlier signal is Limit 5. Off
+   Linux a build can still be slow after the load has finished; that is Limit 6.
 4. The model is never unloaded while an embed, a sweep or a load is in flight or queued.
 5. Vectors are byte-identical: only when the model is resident changes.
 
@@ -220,17 +310,18 @@ times across 3 gateways and 6 dashboard sends.
    2.2 s warm), and a new conversation then waits for the rest. That happens today
    after an hour idle; a 10-minute timer makes it more likely only if the page cache
    drops the file within those minutes.
-2. Only Windows ran on a real machine with 16 GiB or less: there (2.6)
-   `small_memory_host()` answers true unpatched. The Linux rows of 2.4 come from a
-   host with more than 16 GiB running a prototype build whose admission early load
-   was always on; they measure the early load, not the size rule. The macOS rows of
-   2.6 are simulated: a 24 GB Mac with the total-memory reading set to 16,384 MiB,
-   because no Mac with 16 GB or less was available. A run on a real Mac with 16 GB or
-   less is deferred and tracked in
-   [#37556](https://github.com/kirodotdev/KiroCrew/issues/37556), together with the
-   size rule on a real small Linux machine and the channel row on Windows, which the
-   Windows run did not take. Deferring the missing rows with a tracking issue is one
-   of the two options the reviewer of #37128 offered on 2026-11-15.
+2. The first half of 2.6 has one real small machine, the Windows one. The Linux rows
+   of 2.4 come from a host with more than 16 GiB running a prototype build whose
+   admission early load was always on; they measure the early load, not the size rule.
+   The first macOS table of 2.6 is simulated: a 24 GB Mac with the total-memory reading
+   set to 16,384 MiB. The second half of 2.6 closes
+   [#37556](https://github.com/kirodotdev/KiroCrew/issues/37556) with real machines of
+   8 GiB on all three platforms, nothing patched. What it leaves unmeasured: a
+   before-and-after comparison on a real small Mac (the simulated table stays as that
+   comparison, and Limit 5 still rests on it), the dashboard rows on Linux, and a
+   signed-in reply on Linux and Windows. An unpatched build cannot report the load wait
+   of 2.4, so the real-machine rows give the memory part of the build, which includes
+   the embed itself.
 3. The early load also fires on a follow-up, which does not need it, so a busy channel
    keeps the model loaded. That costs some of the memory saving, never time.
 4. Unattended turns (cron, heartbeat, conductor workers) get no early signal. Their
@@ -242,6 +333,25 @@ times across 3 gateways and 6 dashboard sends.
    (memory part under 1 ms before; under 1, 15 and under 1 ms after), so the row shows
    no change there; why the two platforms differ was not measured. The dashboard UI
    sends the focus frame whenever a chat opens.
+6. Off Linux a build can be slow after a reload although the load finished first. On
+   Windows the load line adds about 285 MiB to the gateway, and its working set grows
+   by about 650 MiB more during the build's first embed, with about 168,000 page
+   faults. While the system still holds the model file's pages that costs nothing
+   measurable. When it has dropped them, 593 to 606 MB is read from disk inside the
+   build: 10.6 to 14.2 s on the 8 GiB Windows machine, in 1 of 6 samples at normal
+   priority and 6 of 9 with the gateway at background priority (2.6). On the 8 GB Mac
+   the channel build ran 0.1 to 0.65 s longer after a reload. On the four Linux
+   machines it did not. Why the platforms differ was not traced. `embeddings_rest.py`
+   has a Linux-only helper that maps weight pages back in, but it runs after the
+   120 s idle rest of a model that is still loaded, not after a load. Tracked in
+   [#49717](https://github.com/kirodotdev/KiroCrew/issues/49717).
+7. A gateway that starts before the model file exists, as the first start after an
+   install does, ranks session-start memory by keyword although the download finishes
+   within seconds. The session-start reads do not bind the store's embed function. In
+   the signed-in run the first completed turn did, and the next conversation embedded
+   again. Until then the builds embed nothing (a memory part of 1 to 27 ms), yet
+   admission still loads the model. Tracked in
+   [#49718](https://github.com/kirodotdev/KiroCrew/issues/49718).
 
 ## 5. Rollback
 

@@ -226,8 +226,9 @@ def test_the_refusal_names_the_rule_and_the_argv_match():
 
 def test_every_argv_rule_is_a_catalog_row():
     from kiro_crew.security import argv_rules
+    from kiro_crew.security.denied_rules_catalog import PIN_ONLY_DENIED_RULES
 
-    ids = {r.id for r in security.BUILTIN_DENIED_RULES}
+    ids = {r.id for r in (*security.BUILTIN_DENIED_RULES, *PIN_ONLY_DENIED_RULES)}
     assert argv_rules.ARGV_RULE_BY_ID, "no argv rule is registered"
     assert set(argv_rules.ARGV_RULE_BY_ID) <= ids
     # A predicate whose id has no catalog row would be dropped from enforcement.

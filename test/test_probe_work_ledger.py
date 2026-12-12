@@ -72,10 +72,14 @@ class TestActionableEvents:
             "retire",
             "destroy",
             "ask",
+            "release",
         }
         assert not lw.is_actionable_event("steer", "done")
         # ``retire`` is written during the conductor's own read, which shows it.
         assert not lw.is_actionable_event("retire", "done")
+        # ``release`` (a deleted worker's item left unbound) arms no new wake: the
+        # conductor reads the unbound item on its next patrol.
+        assert not lw.is_actionable_event("release", "done")
 
     def test_the_waking_set_is_a_subset_of_the_stores_worker_statuses(self):
         """A status the store refuses could never reach the gate."""
@@ -1789,3 +1793,29 @@ def test_a_bot_conductor_gets_the_same_once_per_reason_filter(monkeypatch, condu
     clock.advance(60)
     work_ledger.apply_worker_report(conductor, item, status="progress", summary="p2")
     assert briefs() == [], "a second progress is neither a repeat wake nor a new stall"
+
+
+def test_last_activity_reads_the_newest_event_on_disk(monkeypatch):
+    """The patrol backstop's measure, read from a real ledger: create, report, close.
+
+    Every item write stamps its event, so each one moves the answer, a closed item's
+    close included. No ledger answers ``None``.
+    """
+    from datetime import datetime
+
+    from kiro_crew.probes import work_ledger as probe
+
+    stamp = {"now": "2029-12-31T00:00:00+00:00"}
+    monkeypatch.setattr(work_ledger, "_now_iso", lambda: stamp["now"])
+    assert probe.last_activity_ts(CONDUCTOR) is None
+    _open_ledger()
+    first = _create()
+    assert probe.last_activity_ts(CONDUCTOR) == datetime.fromisoformat(stamp["now"]).timestamp()
+
+    stamp["now"] = "2030-01-01T00:00:00+00:00"
+    _report(first, "progress")
+    assert probe.last_activity_ts(CONDUCTOR) == datetime.fromisoformat(stamp["now"]).timestamp()
+
+    stamp["now"] = "2030-01-02T00:00:00+00:00"
+    work_ledger.apply_conductor_action(CONDUCTOR, "close", item_id=first, state="abandoned")
+    assert probe.last_activity_ts(CONDUCTOR) == datetime.fromisoformat(stamp["now"]).timestamp()

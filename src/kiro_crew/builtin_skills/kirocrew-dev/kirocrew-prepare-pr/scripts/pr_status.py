@@ -118,6 +118,8 @@ _review_contract = _verdict._review_contract
 _green_age = _load_sibling("green_age.py", "_prepare_pr_green_age")
 # argv[0] resolution and the batch-launcher guard every runner below applies.
 _tool_argv = _load_sibling("_tool_argv.py", "_prepare_pr_status_tool_argv")
+# A timed run that a launcher's child cannot hold past its timeout on Windows.
+_bounded_run = _load_sibling("_bounded_run.py", "_prepare_pr_status_bounded_run")
 REVIEWED_STAMP_RE = _review_contract.REVIEWED_STAMP_RE
 BLOCK_MERGE_RE = _review_contract.BLOCK_MERGE_RE
 DEFAULT_MARKER_AUTHORS = _review_contract.DEFAULT_MARKER_AUTHORS
@@ -1083,7 +1085,7 @@ def bounded_run(args, timeout=_GATE_CALL_TIMEOUT_SECS):
     if refused:
         return refused
     try:
-        p = subprocess.run(
+        p = _bounded_run.run(
             argv,
             capture_output=True,
             text=True,

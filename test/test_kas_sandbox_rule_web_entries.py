@@ -312,6 +312,8 @@ def _kas_runtime(monkeypatch, policy: str):
     rt, _, _ = _make_runtime()
     rt._can_load_session = True
     rt._acp_backend = ACP_BACKEND_KAS
+    # The start id the runtime read at spawn; a record without one is refused.
+    rt._start_time = "start-1"
     sent: list[tuple[str, dict]] = []
     users = {"name": "their-server", "command": "/usr/bin/true", "args": [], "env": []}
     crew = [_element("kirocrew-core", "tok-chat"), _element("kirocrew-cron", "tok-chat")]

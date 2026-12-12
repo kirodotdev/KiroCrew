@@ -1,5 +1,5 @@
-"""The notification feed (list, delete, clear, ack, unack, ack-all) and the
-per-channel notification settings.
+"""The notification feed (list, delete, clear, ack, unack, ack-all), the
+per-channel notification settings and the gateway's Do Not Disturb.
 """
 
 from __future__ import annotations
@@ -349,3 +349,58 @@ async def api_notification_channel_settings(request: web.Request) -> web.Respons
         return web.json_response({"error": str(exc)}, status=400)
     state.broadcast_ws("notification_channel_settings", {"channel": channel, "settings": entry})
     return web.json_response({"ok": True, "channel": channel, "settings": entry})
+
+
+async def api_notification_dnd_get(request: web.Request) -> web.Response:
+    """GET /api/notifications/dnd — ``{"until": epoch seconds | null, "manual": bool}``.
+
+    ``until`` is the end of a timed Do Not Disturb, null when it is off (including
+    once its end time has passed) or manual; ``manual`` is true while it is on
+    until someone turns it off. Readable like ``GET /api/notifications/channels``.
+    """
+    state: DashboardState = request.app["state"]
+    return web.json_response(state.notification_dnd.view())
+
+
+async def api_notification_dnd_put(request: web.Request) -> web.Response:
+    """PUT /api/notifications/dnd — start or end the gateway's Do Not Disturb.
+
+    Body: ``{"until": epoch seconds}`` (timed), ``{"until": null}`` (off) or
+    ``{"manual": true}`` (on until turned off). Any other body, both keys at
+    once included, and an end time that is not a number, is not in the future or
+    is too far ahead, is refused with 400 ``invalid_until``. Gated like the
+    channel settings write: the owner or a teammate, never another session.
+    """
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+    from kiro_crew.notifications.dnd import DndError
+
+    denied = await require_owner_for_dashboard_caller(request, "notifications.dnd")
+    if denied is not None:
+        return denied
+    state: DashboardState = request.app["state"]
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid JSON body", "code": "invalid_json"}, status=400)
+    keys = set(body) if isinstance(body, dict) else None
+    if not (keys == {"until"} or (keys == {"manual"} and body["manual"] is True)):
+        return web.json_response(
+            {
+                "error": 'body must be {"until": epoch seconds}, {"until": null} or {"manual": true}',
+                "code": "invalid_until",
+            },
+            status=400,
+        )
+    dnd = state.notification_dnd
+    try:
+        # Both setters persist via atomic_write (blocking file I/O): keep them off the loop.
+        if keys == {"manual"}:
+            await asyncio.to_thread(dnd.set_manual)
+        else:
+            await asyncio.to_thread(dnd.set, body["until"])
+    except DndError as exc:
+        return web.json_response({"error": str(exc), "code": "invalid_until"}, status=400)
+    # Read on the loop, not the setter's snapshot: an overlapping PUT may have stored since.
+    view = dnd.view()
+    state.broadcast_ws("notification_dnd", view)
+    return web.json_response(view)

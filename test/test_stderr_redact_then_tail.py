@@ -329,16 +329,7 @@ class TestHookLastErrorAnchor:
 # ── structural pins ─────────────────────────────────────────────────────────
 
 
-#: Ops Mission Control's GitHub Issues adapter is named by path, not imported: core tests
-#: do not import a built-in app, and its behavioural straddle and tail cases run in that
-#: app's own ``tests/``. The row leaves with the file.
-_OMC_GITHUB_ISSUES = (
-    Path(__file__).resolve().parents[1]
-    / "src/kiro_crew/apps/builtins/ops_mission_control/backend/providers/github_issues.py"
-)
-
 _CONVERTED_MODULES = (
-    _OMC_GITHUB_ISSUES,
     Path(gateway_service.__file__),
     Path(cli_setup.__file__),
     Path(env_mod.__file__),

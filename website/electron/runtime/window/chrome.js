@@ -452,6 +452,44 @@ function createWindowChrome({
     });
   }
 
+  // Re-push the stored size after every native theme change.
+  //
+  // A theme change makes Chromium rebuild each view's web preferences from the
+  // `webPreferences` captured when the window was built, so a window built
+  // before the user's last pick drops back to the older size, and no load event
+  // follows to cure it. `updated` fires on a `themeSource` change and on an OS
+  // light/dark switch, and fires more than once per change, so the applies are
+  // coalesced: one turn later, one apply for however many events arrived, and an
+  // event during an apply queues exactly one more after it rather than a second
+  // apply running beside it.
+  let themeReapplyPending = false;
+  let themeReapplyRunning = false;
+
+  async function drainThemeReapply() {
+    try {
+      while (themeReapplyPending) {
+        themeReapplyPending = false;
+        await applyFontSizeEverywhere(getFontSize());
+      }
+    } finally {
+      themeReapplyRunning = false;
+    }
+  }
+
+  function scheduleThemeReapply() {
+    themeReapplyPending = true;
+    if (themeReapplyRunning) return;
+    themeReapplyRunning = true;
+    // One turn later, so the events of a single change share one apply.
+    setImmediate(() => { void drainThemeReapply(); });
+  }
+
+  // Test doubles across the shell's suites pass a plain `nativeTheme` object
+  // with no event API; Electron's own always has one.
+  if (nativeTheme && typeof nativeTheme.on === "function") {
+    nativeTheme.on("updated", scheduleThemeReapply);
+  }
+
   function setFontSize(px) {
     if (!isSupportedTextSize(px)) return getFontSize();
     fontSizeCache = px;

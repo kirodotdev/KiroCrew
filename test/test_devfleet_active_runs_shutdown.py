@@ -273,7 +273,6 @@ async def test_old_code_without_admission_guard_escapes_cleanup():
     cleanup_may_proceed.set()
     await cleanup_coro
 
-    # Cleanup missed the escaped run.
     assert (
         rid_escaped in runtime._ACTIVE_RUNS
     ), "Expected old code to leave the escaped run in _ACTIVE_RUNS (the bug)"

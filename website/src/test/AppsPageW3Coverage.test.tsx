@@ -55,8 +55,8 @@ vi.mock('../api/client', () => ({
 vi.mock('../hooks/useTheme', () => ({ useTheme: () => ({ theme: 'dark' }) }))
 
 // The Library tiles' overflow menu is a Radix DropdownMenu, which happy-dom
-// cannot drive — swap in the repo's stateful mock (FileExplorerPageCoverage
-// pattern): Trigger click toggles, items render inline as role="menuitem".
+// cannot drive — swap in the repo's stateful mock: Trigger click toggles,
+// items render inline as role="menuitem".
 vi.mock('@radix-ui/react-dropdown-menu', async () => await import('./__mocks__/@radix-ui/react-dropdown-menu'))
 
 vi.mock('../components/AppIcon', () => ({
@@ -284,11 +284,45 @@ describe('AppsPage — Discover navigation', () => {
     expect(await screen.findByText('Install from Path')).toBeInTheDocument()
   })
 
+  it('orders All apps by usage by default, and a search by name', async () => {
+    // agent-worlds and papyrus carry usage scores (agent-worlds higher); the
+    // other rows have none. Five rows fit on the first screen, so there are no
+    // explore picks and the order below holds for any seed.
+    const scoredRow = (name: string, displayName: string) => ({
+      name, displayName, author: 'kirocrew', description: 'A scored app.', version: '1.0.0',
+      tags: ['demo'], installed: false, updateAvailable: false, provenance: 'official',
+    })
+    listRegistry.mockResolvedValue({
+      apps: [...REGISTRY_APPS, builtinServerRow('pets', 'Pets'),
+        scoredRow('papyrus', 'Papyrus'), scoredRow('agent-worlds', 'Agent Worlds')],
+      // The published usage scores ride on the listing. `secretary` is scored
+      // too, but its row comes from an added registry, so the score is ignored.
+      usageScores: { 'agent-worlds': 0.08, papyrus: 0.03, secretary: 0.9 },
+    })
+    renderPage()
+    await catalogReady()
+    await browseRow('Agent Worlds')
+    const listed = () => screen.getAllByRole('button', { name: /^View details for / })
+      .slice(-5).map(b => b.getAttribute('aria-label')?.replace('View details for ', ''))
+    expect(listed()).toEqual(['Agent Worlds', 'Papyrus', 'Oncall Radar', 'Pets', 'Secretary'])
+    fireEvent.change(screen.getByLabelText('Search apps'), { target: { value: 'a' } })
+    await waitFor(() => expect(listed()).toEqual(['Agent Worlds', 'Oncall Radar', 'Papyrus', 'Pets', 'Secretary']))
+  })
+
+  it('keeps name order under Recommended when the listing carries no usage scores', async () => {
+    renderPage()
+    await catalogReady()
+    await browseRow('Oncall Radar')
+    const listed = screen.getAllByRole('button', { name: /^View details for / })
+      .slice(-3).map(b => b.getAttribute('aria-label')?.replace('View details for ', ''))
+    expect(listed).toEqual(['Oncall Radar', 'Pets', 'Secretary'])
+  })
+
   it('sorting by category regroups the list without dropping rows', async () => {
     renderPage()
     await catalogReady()
     const sort = screen.getByRole('group', { name: 'Sort apps' })
-    expect(within(sort).getByRole('option', { name: 'Name' })).toHaveAttribute('aria-selected', 'true')
+    expect(within(sort).getByRole('option', { name: 'Recommended' })).toHaveAttribute('aria-selected', 'true')
     fireEvent.click(within(sort).getByRole('option', { name: 'Category' }))
     await waitFor(() =>
       expect(within(sort).getByRole('option', { name: 'Category' })).toHaveAttribute('aria-selected', 'true'))

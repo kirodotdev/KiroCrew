@@ -427,7 +427,7 @@ whisper.cpp NPU backend as "Requires Windows". Vendor stacks increasingly ship a
 local server that speaks the OpenAI-compatible API, so Kiro Crew should be a
 client of that API and not an integrator of the SDKs.
 
-- **Provider.** `openai_compat` for each workload that has a standard route:
+- **Provider.** `openai_compatible` for each workload that has a standard route:
   - Knowledge extraction: `/v1/chat/completions` with a capped JSON schema.
   - Speech-to-text: `/v1/audio/transcriptions` for finals. A server that offers
     a realtime route can also take partials.
@@ -443,16 +443,19 @@ client of that API and not an integrator of the SDKs.
     falls back to the in-process engine for that request.
   - Knowledge extraction: there is no in-process engine. The only other path
     is the ACP harness, which sends the chunk to a cloud model, the thing a
-    user who chose a local endpoint chose to avoid. So a failed or timed-out
-    request is recorded as a failed extraction
-    ([#19789](https://github.com/kirodotdev/KiroCrew/pull/19789)), which a
-    folder source retries on later sweeps within a bounded budget, and is
-    never sent to the harness. Once the endpoint has failed, the rest of that
-    batch does not call it again.
+    user who chose a local endpoint chose to avoid. So an unusable endpoint
+    fails the ingest job, stores nothing, and is never sent to the harness.
+    Once the endpoint has failed, the rest of that batch does not call it
+    again.
 
   Either way, a failure ends within one request timeout, is reported in status,
   and is never retried in a tight loop.
-- The extraction half is already implemented on a branch (Phase 4).
+- The extraction half has its own design document,
+  [rfc-knowledge-extraction-endpoint](rfc-knowledge-extraction-endpoint.md),
+  which is the one to accept or decline for that workload. It keeps the address
+  in owner-written vault entries, not in `config.json`, and requires `https`
+  for a non-loopback host. Where the two documents differ on extraction, that
+  one holds.
 
 ### 4.4 The battery policy
 
@@ -550,13 +553,15 @@ a Metal build, and the fallback loader of §4.2.
 *Blocked on* open question 3 (distribution).
 
 **Phase 4 -- local endpoint providers.** First knowledge extraction
-(`knowledge.extraction_provider = openai_compat`, loopback guard, SEL audit,
-schema-capped replies), then STT finals over `/v1/audio/transcriptions`.
+(`knowledge.extraction_provider = openai_compatible`, loopback guard, SEL audit,
+schema-capped replies; phased in
+[rfc-knowledge-extraction-endpoint](rfc-knowledge-extraction-endpoint.md)),
+then STT finals over `/v1/audio/transcriptions`.
 
 *Exit criteria:*
 - A non-loopback URL is refused without `*_allow_remote`, and audited.
 - A stopped endpoint costs at most one request timeout per unit of work. For
-  extraction (a batch), the chunks are recorded as failed, and nothing
+  extraction (a batch), the ingest job fails with the reason, and nothing
   reaches the ACP harness. For an STT final, the request falls back
   to the in-process engine.
 - Existing ACP extraction is byte-for-byte the default.

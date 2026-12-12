@@ -324,6 +324,7 @@ def spawn(
     failover_from: str | None = None,
     label: str = "",
     isolate: str = "",
+    require: "tuple[str, ...] | list[str]" = (),
     _execution_context: dict | None = None,
     _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
     _parent_project_dirs: "list[str] | None" = None,
@@ -336,6 +337,7 @@ def spawn(
     _depth: int | None = None,
     _root_session_key: str | None = None,
     _card_turn: bool = False,
+    _first_run_key: str | None = None,
 ) -> SubagentInfo | None:
     result = self._admission.spawn_impl(
         task,
@@ -376,6 +378,7 @@ def spawn(
         failover_from=failover_from,
         label=label,
         isolate=isolate,
+        require=require,
         _execution_context=_execution_context,
         _parent_spawn_policy=_parent_spawn_policy,
         _parent_project_dirs=_parent_project_dirs,
@@ -388,6 +391,7 @@ def spawn(
         _depth=_depth,
         _root_session_key=_root_session_key,
         _card_turn=_card_turn,
+        _first_run_key=_first_run_key,
     )
     assert not isinstance(result, PreparedSpawn)
     # Every synchronous gate return (started, queued, or refused) receives
@@ -511,7 +515,23 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
     ``spawn`` start the run with ``_store_accepted=True`` -- the SQLite
     lock wait never blocks the loop, and the caller is still acked only
     once the row exists. Without a durable store this is plain ``spawn``.
+
+    The same holds for the run's folder. A start that ``spawn`` confirmed
+    hands its ``state.json`` write to a worker thread (``_log_spawned``), and
+    this call answers only once that write has landed and its outcome is on
+    the record: the caller reads a seeded run, or ``memory_unavailable`` on
+    ``info.error``.
     """
+    info = await self._spawn_async_start(task, **kwargs)
+    if info is not None:
+        await self._await_spawn_record(info)
+    return info
+
+
+async def _spawn_async_start(
+    self: SubagentManager, task: str, **kwargs: Any
+) -> SubagentInfo | None:
+    """:func:`spawn_async` up to the started (or queued, or refused) run."""
     # Snapshot loop-owned policy inputs before reading a missing durable
     # carrier. The admission gate below still runs on-loop after the await.
     if (
@@ -663,6 +683,13 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
             prevalidated=bool(kwargs.get("_agent_prevalidated")),
             conversation_key=str(kwargs.get("conversation_key") or ""),
         )
+    conversation = str(kwargs.get("conversation_key") or "")
+    if kwargs.get("_first_run_key") is None and kwargs.get("cwd") and conversation:
+        from kiro_crew.session_work_dir import first_run_key
+
+        # The run records a follow-up's run directory is derived from
+        # (``conversation_run_dir``), read off the loop for the gate below.
+        kwargs["_first_run_key"] = await asyncio.to_thread(first_run_key, conversation)
     # The memory read's re-entry re-runs the policy gates and the agent
     # check; the parent's declaration and the agent answer read off the
     # loop above are handed to it too, so neither scans the agents
@@ -674,6 +701,7 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
         "_parent_spawn_policy": kwargs.get("_parent_spawn_policy"),
         "_parent_held_spawn": kwargs.get("_parent_held_spawn"),
         "_agent_check": kwargs.get("_agent_check"),
+        "_first_run_key": kwargs.get("_first_run_key"),
         "_child_registration": False,
     }
     prepared: Any = (
@@ -765,6 +793,7 @@ async def _spawn_async_accepted(
         _window_hint=window_hint,
         _child_registration=False,  # the W3 branch runs awaited, below
         _agent_check=kwargs.get("_agent_check"),
+        _first_run_key=kwargs.get("_first_run_key"),
         _parent_held_spawn=kwargs.get("_parent_held_spawn"),
     )
     # The read's re-entry re-runs the policy gates on this committed row

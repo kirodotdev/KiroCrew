@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, platform_compat_metrics
 
 
 def test_large_linux_heap_is_trimmed(monkeypatch) -> None:
@@ -110,6 +110,8 @@ async def test_maintainer_owns_its_cadence(monkeypatch) -> None:
     maintainer = platform_compat.HeapTrimMaintainer(
         clock=lambda: now[0],
         trim=lambda: trims.append(True) or 123,
+        # One core busy the whole time: never quiet, so only the cadence trims.
+        cpu_clock=lambda: now[0],
     )
 
     now[0] = platform_compat.HEAP_TRIM_INTERVAL_SECONDS - 1
@@ -120,6 +122,58 @@ async def test_maintainer_owns_its_cadence(monkeypatch) -> None:
     now[0] = 2 * platform_compat.HEAP_TRIM_INTERVAL_SECONDS
     assert await maintainer.maybe_trim() == 123
     assert trims == [True, True]
+
+
+@pytest.mark.asyncio
+async def test_maintainer_trims_once_when_quiet_after_work(monkeypatch) -> None:
+    monkeypatch.setattr(platform_compat, "IS_LINUX", True)
+    now = [0.0]
+    cpu = [0.0]
+    idle: list[bool] = []
+
+    async def inline_to_thread(fn):
+        return fn()
+
+    monkeypatch.setattr(platform_compat.asyncio, "to_thread", inline_to_thread)
+    maintainer = platform_compat.HeapTrimMaintainer(
+        clock=lambda: now[0],
+        trim=lambda: pytest.fail("the cadence trim is not due yet"),
+        idle_trim=lambda: idle.append(True) or 7,
+        cpu_clock=lambda: cpu[0],
+    )
+    quiet = platform_compat_metrics.HEAP_TRIM_IDLE_SECONDS
+
+    async def tick(secs: float, cores: float) -> int:
+        now[0] += secs
+        cpu[0] += secs * cores
+        return await maintainer.maybe_trim()
+
+    # Busy ticks never trim, however long they last.
+    for _ in range(10):
+        assert await tick(5, 1.0) == 0
+    # Quiet, but not yet for long enough.
+    assert await tick(quiet - 1, 0.0) == 0
+    assert await tick(1, 0.0) == 7
+    # Still quiet: the trim is not repeated.
+    assert await tick(quiet * 2, 0.0) == 0
+    # Work, then quiet again: one more.
+    assert await tick(5, 1.0) == 0
+    assert await tick(quiet, 0.0) == 7
+    assert idle == [True, True]
+
+
+def test_idle_trim_uses_the_lower_rss_floor(monkeypatch) -> None:
+    monkeypatch.setattr(platform_compat, "IS_LINUX", True)
+    seen: list[int] = []
+
+    def fake(*, threshold: int) -> int:
+        seen.append(threshold)
+        return 0
+
+    monkeypatch.setattr(platform_compat_metrics, "trim_heap_if_needed", fake)
+    platform_compat_metrics._idle_heap_trim()
+    assert seen == [platform_compat_metrics.HEAP_TRIM_IDLE_RSS_THRESHOLD_BYTES]
+    assert seen[0] < platform_compat.HEAP_TRIM_RSS_THRESHOLD_BYTES
 
 
 @pytest.mark.asyncio

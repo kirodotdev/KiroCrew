@@ -33,6 +33,7 @@ from kiro_crew.security import (  # noqa: F401 - pinned by test_prompts_handler_
     redact_credentials,
     redact_exfiltration_urls,
 )
+from kiro_crew.user_json import wide_bom_reason
 
 from ._shared import _read_session_key
 
@@ -136,7 +137,9 @@ def _extract_sop_description(path: Path) -> str:
     # Strict decode: a file that is not UTF-8 has no description we can trust,
     # and replacement characters would put mojibake in the list. ``utf-8-sig``
     # is still strict; it drops a leading byte-order mark so the column-0
-    # frontmatter fence of a file saved "UTF-8 with BOM" is still seen.
+    # frontmatter fence of a file saved "UTF-8 with BOM" is still seen. A file
+    # saved as UTF-16 or UTF-32 is not decoded: its row says so and how to fix it
+    # (``user_json.wide_bom_reason``), the line the @mention refusal gives.
     try:
         canonical = validate_file_path(str(path))
         if canonical is None:
@@ -148,7 +151,7 @@ def _extract_sop_description(path: Path) -> str:
         if raw is None:
             _audit_unread("api_prompts", "prompt", "error", {"path": str(path)})
             return ""
-        return _description_from_text(raw.decode("utf-8-sig"))
+        return wide_bom_reason(raw) or _description_from_text(raw.decode("utf-8-sig"))
     except (OSError, UnicodeDecodeError):
         return ""
 
@@ -185,8 +188,9 @@ def _gated_sop_description(path: Path, root_real: Path) -> str:
     withheld read is SEL-recorded — an entry listing with no description is
     otherwise byte-identical to a prompt that simply has none, so a planted alias
     would leave the operator nothing to find. Strict decode, so a file that is not
-    UTF-8 yields no description rather than mojibake; that one is NOT recorded,
-    being a property of bytes the gate already admitted.
+    UTF-8 yields no description rather than mojibake, and one saved as UTF-16 or
+    UTF-32 yields the re-save reason; neither is recorded, being a property of
+    bytes the gate already admitted.
 
     ``allow_truncate`` rather than a byte cap, for the reason
     :func:`_extract_sop_description` gives: a description is frontmatter or a
@@ -200,7 +204,7 @@ def _gated_sop_description(path: Path, root_real: Path) -> str:
         _audit_unread("api_prompts", "prompt", "error", {"path": str(path)})
         return ""
     try:
-        return _description_from_text(raw.decode("utf-8-sig"))
+        return wide_bom_reason(raw) or _description_from_text(raw.decode("utf-8-sig"))
     except UnicodeDecodeError:
         return ""
 

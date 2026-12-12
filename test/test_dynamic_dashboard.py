@@ -80,9 +80,7 @@ def deep_array(levels: int) -> list[Any]:
     return outer
 
 
-# -------------------------------------------------------------------------- #
 # the type rule, which lives in two places on purpose
-# -------------------------------------------------------------------------- #
 
 
 #: One table, both implementations. Each row is ``(declared, value, holds)``.
@@ -129,9 +127,7 @@ class TestTheTypeRule:
             assert dashboard_agentic.type_holds(declared, sample) is True
 
 
-# -------------------------------------------------------------------------- #
 # part 6: what a write may say, and what a refusal teaches
-# -------------------------------------------------------------------------- #
 
 
 class TestTheAgenticWrite:
@@ -465,9 +461,7 @@ class TestTheCorrectionEntry:
         assert produced <= classified, sorted(produced - classified)
 
 
-# -------------------------------------------------------------------------- #
 # part 2: the two folds
-# -------------------------------------------------------------------------- #
 
 
 class TestTheAgenticFold:
@@ -721,9 +715,7 @@ class TestTheMistakeBookFold:
         assert REFUSED in eager._WAKE_TYPES
 
 
-# -------------------------------------------------------------------------- #
 # part 3: the data channel
-# -------------------------------------------------------------------------- #
 
 
 class TestTheFoldScope:
@@ -971,9 +963,7 @@ class TestTheFeed:
         assert made.read(manifest()).missing == ["open_items", "risk_note", "entries"]
 
 
-# -------------------------------------------------------------------------- #
 # the seam to the registry
-# -------------------------------------------------------------------------- #
 
 
 class TestTheInstanceSeam:

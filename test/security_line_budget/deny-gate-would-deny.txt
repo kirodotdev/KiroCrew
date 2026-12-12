@@ -1,0 +1,2 @@
++31
+would_deny in deny_gate: is_denied's decision with the audit emitters muted through one context variable, plus its three facade export lines. A caller that only classifies a denial it already enforced reads the decision without writing a second deny_event row for the same denial; a muted deny exception still builds the log, so it is granted only if the log can be built.

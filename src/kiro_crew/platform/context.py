@@ -45,6 +45,7 @@ if TYPE_CHECKING:  # avoid import cycles — config.loader imports heavy modules
         CloudInstancePolicyProvider,
         CredentialPolicy,
         DashboardContributor,
+        DecisionModelRegistry,
         DeniedRuleProvider,
         EmbeddingSource,
         ExternalAccessPolicy,
@@ -371,6 +372,10 @@ class PlatformContext:
     # The edition's checks behind ``kirocrew acceptance-check``. v1 addition (no
     # CONTRACT_VERSION bump).
     acceptance_checks: "AcceptanceCheckProvider"
+    # Decision models the edition adds to the Decision model list. ADD-only: an
+    # id colliding with a built-in model fails boot. Read by
+    # ``kiro_crew.decision_models``. v1 addition (no CONTRACT_VERSION bump).
+    decision_models: "DecisionModelRegistry"
 
     # ── bundled feature apps ──
     feature_apps: "Tuple[FeatureApp, ...]"  # [RESERVED] — see RESERVED_SLOTS
@@ -450,6 +455,11 @@ _ACTIVE: Optional[PlatformContext] = None
 # forget to bump it.
 _GOVERNANCE_GENERATION = 0
 _GENERATION_LOCK = threading.Lock()
+
+# The context the lazy default in :func:`current_context` installed, while it is still
+# the active one. Written only by :func:`_install`, which clears it on every declared
+# install, so it never outlives the context it names.
+_LAZY_DEFAULT: Optional[PlatformContext] = None  # process-cache-ok: reset_context clears it
 
 # Callbacks run on every DECLARED install of ``_ACTIVE`` (every one except the silent
 # lazy default -- see ``register_ceiling_install_hook``), so a consumer that must
@@ -576,11 +586,12 @@ def _install(ctx: Optional[PlatformContext], *, notify: bool = True) -> None:
     ``notify=False`` is for the lazy default alone; see
     :func:`register_ceiling_install_hook` for why that one install is silent.
     """
-    global _ACTIVE, _GOVERNANCE_GENERATION
+    global _ACTIVE, _GOVERNANCE_GENERATION, _LAZY_DEFAULT
     if notify:
         _notify_ceiling_invalidating()
     with _GENERATION_LOCK:
         _ACTIVE = ctx
+        _LAZY_DEFAULT = None if notify else ctx
         _GOVERNANCE_GENERATION += 1
     if notify:
         _notify_ceiling_installed(ctx)
@@ -601,13 +612,18 @@ def governance_generation() -> int:
         return _GOVERNANCE_GENERATION
 
 
+def is_lazy_default(ctx: PlatformContext) -> bool:
+    """Is *ctx* the standalone default :func:`current_context` built, still installed?"""
+    return ctx is _LAZY_DEFAULT
+
+
 def set_context(ctx: PlatformContext) -> None:
     """Install the process-global active context (called once at boot).
 
     Also called after boot by ``policy_distribution.apply_ceiling`` when a
     centrally-fetched policy replaces the ceiling mid-session, and by
     ``bootstrap.resolve_context_unbooted`` when it recomposes the context it
-    installed after a policy file changed.
+    installed, or a cache-only standalone default, after a policy file changed.
     """
     _install(ctx)
 
@@ -707,6 +723,18 @@ PEEK_CALLERS: "dict[str, str]" = {
         "NARROW what is selectable, never route audio anywhere. It must peek: the STT "
         "half runs inside KiroCrewConfig.load(), and current_context() with nothing "
         "installed loads config, which would re-enter that load."
+    ),
+    "decision_models.py::registered": (
+        "no-context answer is 'no registered decision models', which is the "
+        "standalone answer: the built-in Decision model list. An edition:// address "
+        "then names no entry, and the gate never sends to one. That answer is used "
+        "for the list and for an entry's own address only. The rule that keeps a "
+        "hand-written address off an entry's host does not peek: "
+        "decision_models._claimed reads the entries through current_context() and "
+        "stops the address when that read fails, because 'no entries' there would "
+        "send to a host an entry claims. The peek stays for the entry's own address: "
+        "the gate asks on every decision that names one, and current_context() with "
+        "nothing installed loads config on each call on a host that is not standalone."
     ),
     "edition_locks.py::policy_permits": (
         "no-context answer is to fall through to current_context() and the full "

@@ -237,12 +237,20 @@ self.addEventListener('fetch', e => {
   // mode === 'navigate', so the offline fallback would serve the SPA shell
   // (/index.html) INTO the widget frame instead of the document.
   if (url.pathname.startsWith('/sandbox-doc/')) return
+  // A relayed remote pane and its documents. Each response carries its own
+  // opaque CSP sandbox; the cached hub shell served as a navigation fallback
+  // would carry none and run on the hub's own origin under a pane URL.
+  if (url.pathname.startsWith('/instance-pane/') || url.pathname.startsWith('/instance-doc/')) return
   // Standalone app-window documents. These are full top-level applications,
   // not SPA routes: serving the cached dashboard shell into a frameless overlay
   // can create an always-on-top, full-display dashboard with no close controls.
   // Leave navigation and failures to the browser. Electron app-window hosts
   // already fail closed on 4xx/5xx and transport errors.
   if (url.pathname.startsWith('/app-windows/')) return
+  // A guide link opened as an address. The gateway starts its guide only for a
+  // navigation the browser marks as the person's own (`Sec-Fetch-User: ?1`),
+  // and a worker's re-fetch carries no such mark, so the browser fetches it.
+  if (url.pathname.startsWith('/go/')) return
   // App backends (e.g. /apps/dev-fleet/api/*)
   if (url.pathname.startsWith('/apps/')) return
   // Vite content-hashed assets — the immutable HTTP cache still owns them, so

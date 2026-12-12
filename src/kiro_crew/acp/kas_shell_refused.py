@@ -10,22 +10,24 @@ session-start line here names the agent and its file
 or runs for such a file (:func:`shell_refused_mark`,
 :func:`keys_say_shell_refused`).
 
-shortcut: only the file the chat's own agent was read from is looked at. A Bot's
-worker, whose rules are layered from its Bot's files, an app's own agent and a
-spec that is a link get no line; name the layer's file, or the link's target,
-when one of those is reported.
+Three more surfaces get their own line. A spec read through a link names the
+link and the file it points to. An enabled app's own copy of an agent names the
+app and its registered file. A Bot's worker
+(:func:`worker_shell_refused_notice`) names the Bot's own file when the rule sits
+there, and says the Bot's next task uses a change, since a Bot has one chat.
+
+shortcut: a worker whose rule comes from a layer other than its Bot's own file
+gets no line; name that layer when one is reported.
 """
 
 from __future__ import annotations
 
 import json
-import logging
+import stat
 from pathlib import Path
 from typing import Any
 
 from kiro_crew.acp.kas_permissions import projection_accepts
-
-logger = logging.getLogger(__name__)
 
 #: The field a session-start deny record carries when the agent's own rules
 #: refuse every shell command (``kas_agents.spec_keys_without_carrier``).
@@ -65,51 +67,103 @@ def refusing_rule(permissions: Any) -> dict[str, Any] | None:
     return next((rule for rule in covering if rule.get("match")), covering[0] if covering else None)
 
 
-def _spec_file(agent: str, spec_dir: Path, rule: dict[str, Any]) -> Path | None:
-    """The file in *spec_dir* that holds *rule* for a session of *agent*, or ``None``.
-
-    The spec was read before this lookup, and the lookup skips a linked spec the
-    reader follows, so it can answer another file of that name. The file it
-    answers is therefore named only when its document is the one the session's
-    reader returns for *agent* and its own block holds *rule*: a different
-    document is never named, whatever rules it carries. A spec that cannot be
-    named gets no line.
-    """
-    # Call-time: the agent package imports the config loader, which sits above
-    # this module, and ``kas_agents`` imports this module.
-    from kiro_crew.acp.kas_agents import load_agent_spec
-    from kiro_crew.agent import session_agent_spec_path
-    from kiro_crew.agent_discovery import read_agent_spec_strict
-
+def _is_regular_file(path: Path) -> bool:
+    """One lstat of *path*: a regular file, not a link and not gone."""
     try:
-        path = session_agent_spec_path(agent, agents_dir=spec_dir)
-        if path is None:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except OSError:
+        return False
+
+
+def _link_target(path: Path) -> Path | None:
+    """The regular file the link *path* points to, or ``None``.
+
+    ``None`` when *path* is not a link, or its target is gone or is not a regular
+    file, so the line never answers another file.
+    """
+    try:
+        if not stat.S_ISLNK(path.lstat().st_mode):
             return None
-        held = read_agent_spec_strict(path, operation="kas_shell_refused_notice", source="unknown")
-        if held != load_agent_spec(spec_dir, agent):
-            return None
-    except Exception:  # noqa: BLE001 - a file that cannot be named gets no line
-        logger.debug("no agent file to name for %r in %s", agent, spec_dir, exc_info=True)
+        target = path.resolve(strict=True)
+    except (OSError, RuntimeError):
         return None
-    block = held.get("permissions") if isinstance(held, dict) else None
-    rules = block.get("rules") if isinstance(block, dict) else None
-    return path if isinstance(rules, list) and rule in rules else None
+    return target if _is_regular_file(target) else None
 
 
-def shell_refused_notice(agent: str, spec: dict[str, Any], spec_dir: Path) -> str:
+def _step(rule: dict[str, Any], then: str) -> str:
+    """The line's second sentence: what to change in the rule, then *then*."""
+    if rule.get("match"):
+        return f"Replace * there with the commands to refuse, {then}."
+    return f"Add the commands to refuse to that rule, {then}."
+
+
+def _what(rule: dict[str, Any]) -> str:
+    return "matches *" if rule.get("match") else "has no match list"
+
+
+def _app_file(agent: str, path: Path | None) -> tuple[str, Path] | None:
+    """``(the app's name, its registered file)`` when the spec read is an enabled
+    app's own copy of *agent*, else ``None``.
+
+    *path* is the file the read took, or ``None`` for a session bound to the app's
+    registered spec. A person's own file of the same agent name is not the app's,
+    so it keeps the plain line. Asked only once a refusing rule was found, so an
+    ordinary start walks no app.
+
+    shortcut: a bound session is named after the first enabled app that declares
+    *agent*; two apps declaring one agent name could name the other app. Read the
+    binding's own app when that is reported.
+    """
+    from kiro_crew.apps.agent_launch import registered_spec_path
+    from kiro_crew.apps.manager import owning_app_for_agent
+
+    owner = owning_app_for_agent(agent)
+    if owner is None or not owner.enabled:
+        return None
+    registered = registered_spec_path(owner.app, agent)
+    if path is not None and path.name != registered.name:
+        return None
+    return (owner.label or owner.app), (path if path is not None else registered)
+
+
+def _app_line(agent: str, app: str, path: Path, rule: dict[str, Any]) -> str:
+    return (
+        f"ℹ Agent {agent} from the app {app} refuses every shell command: the shell "
+        f"deny rule in {path} {_what(rule)}. " + _step(rule, "then start a new chat")
+    )
+
+
+def shell_refused_notice(agent: str, spec: dict[str, Any], path: Path | None) -> str:
     """The session-start line for a spec whose own rules refuse every shell command, else ``""``.
 
-    *spec* is the spec as read from *spec_dir*. The line names the file a person
-    can open, so a spec whose file cannot be named gets none. The upgrade
-    sentence is added only for a ``*`` in a file kiro-cli's upgrade stamped
-    (``kiroUpgrade``).
+    *spec* is the spec as read from *path*, the file its read took
+    (``kas_agents.load_agent_spec``'s *read_from*), or ``None`` when it was not
+    read from one file (an app's registered spec a session is bound to). An
+    enabled app's own copy of the agent gets a line that names the app and its
+    registered file (:func:`_app_file`). A link names the link and the regular
+    file it points to. Otherwise
+    the line names the file, so a spec whose file cannot be named gets none. For a
+    plain file, the upgrade sentence is added only for a ``*`` in a file kiro-cli's
+    upgrade stamped (``kiroUpgrade``).
     """
     rule = refusing_rule(spec.get("permissions"))
     if rule is None:
         return ""
-    path = _spec_file(agent, spec_dir, rule)
+    app = _app_file(agent, path)
+    if app is not None:
+        # Registration keeps a person's edit to the app's file across refreshes
+        # (``bridges_agents._preserve_user_agent_edits``), so the step holds there too.
+        return _app_line(agent, app[0], app[1], rule)
     if path is None:
         return ""
+    if not _is_regular_file(path):
+        target = _link_target(path)
+        if target is None:
+            return ""
+        return (
+            f"ℹ Agent {agent} refuses every shell command: the shell deny rule in "
+            f"{target}, linked from {path}, {_what(rule)}. " + _step(rule, "then start a new chat")
+        )
     if not rule.get("match"):
         return (
             f"ℹ Agent {agent} refuses every shell command. Its file {path} has a shell "
@@ -125,6 +179,61 @@ def shell_refused_notice(agent: str, spec: dict[str, Any], spec_dir: Path) -> st
             "deniedCommands entry. Replace * with the commands to refuse."
         )
     return line
+
+
+def _bot_file(session_key: str) -> tuple[str, str] | None:
+    """``(the Bot's id, its own file's agent name)`` for the worker session
+    *session_key*, or ``None``.
+
+    Read from the session's execution record, as the worker merge reads it
+    (``mate_worker.worker_session_spec``). Any read that fails names nothing.
+    """
+    from kiro_crew.execution_context import read_session_execution
+    from kiro_crew.mate_worker import _worker_scope_key, mate_file_for_member
+
+    try:
+        execution = read_session_execution(_worker_scope_key(session_key))
+        member_id = getattr(execution, "member_id", None) if execution is not None else None
+        name = mate_file_for_member(member_id) if member_id else ""
+    except Exception:  # noqa: BLE001 - an informational line never fails a start
+        return None
+    if not name:
+        return None
+    return str(member_id), name
+
+
+def worker_shell_refused_notice(spec: dict[str, Any], session_key: str) -> str:
+    """The session-start line for a Bot's worker whose merged *spec* refuses every
+    shell command, else ``""``.
+
+    The line names the Bot's own file only when that file holds the rule itself;
+    a rule from anywhere else in the merge names no file, so it gets no line.
+    """
+    if refusing_rule(spec.get("permissions")) is None:
+        return ""
+    found = _bot_file(session_key)
+    if found is None:
+        return ""
+    bot, name = found
+    from kiro_crew.acp.kas_agents import load_agent_spec
+    from kiro_crew.config import paths as paths_mod
+
+    read_from: list[Path] = []
+    try:
+        # The read the worker merge makes, so the file named is the one it used.
+        own = load_agent_spec(paths_mod.mate_agents_dir(), name, read_from=read_from)
+    except Exception:  # noqa: BLE001 - an informational line never fails a start
+        return ""
+    path = read_from[0] if read_from else None
+    if path is None or not _is_regular_file(path):
+        return ""
+    rule = refusing_rule(own.get("permissions")) if isinstance(own, dict) else None
+    if rule is None:
+        return ""
+    return (
+        f"ℹ The worker of bot {bot} refuses every shell command: the shell deny rule "
+        f"in {path} {_what(rule)}. " + _step(rule, "and the bot's next task uses the change")
+    )
 
 
 def shell_refused_mark(permissions: Any) -> dict[str, bool]:
@@ -147,4 +256,5 @@ __all__ = [
     "refusing_rule",
     "shell_refused_mark",
     "shell_refused_notice",
+    "worker_shell_refused_notice",
 ]

@@ -286,15 +286,19 @@ _SESSION_AGENTS: dict[str, list[dict[str, Any]]] = {}
 #: ``sess_<uuid>`` id and creates ``<dir>/<id>/``, every ``session/prompt``
 #: builds the request a model would see -- the whole conversation so far, not
 #: just the new prompt -- and appends it to ``<dir>/<id>/messages.jsonl`` and to
-#: the append-only ``<dir>/requests.jsonl``, and ``_kiro/session/delete`` removes
-#: ``<dir>/<id>/`` (KAS's delete drops the record; kiro-cli's terminate does not,
-#: so terminate leaves it). Tests read ``requests.jsonl`` to see what each turn
+#: the append-only ``<dir>/requests.jsonl`` (each line names the serving process
+#: by ``process``, an id no later process reuses, beside its ``pid``), and
+#: ``_kiro/session/delete`` removes ``<dir>/<id>/`` (KAS's delete drops the
+#: record; kiro-cli's terminate does not, so terminate leaves it). Tests read ``requests.jsonl`` to see what each turn
 #: would have sent and the directory to see which records outlived their session.
 NATIVE_STORE_ENV = "KIROCREW_FAKE_ACP_STORE_DIR"
 NATIVE_REQUEST_LOG = "requests.jsonl"
 _NATIVE_SID_RE = re.compile(r"^sess_[0-9a-f-]{36}$")
 #: The conversation each session has had, by session id, for the request above.
 _HISTORY: dict[str, list[str]] = {}
+#: An id unique to this process, written on each request line. Unlike the pid,
+#: no later process carries the same value.
+_PROCESS_ID = uuid.uuid4().hex
 
 
 def _native_store() -> str:
@@ -325,6 +329,7 @@ def _native_prompt(store: str, session_id: str, text: str) -> None:
         {
             "sid": session_id,
             "pid": os.getpid(),
+            "process": _PROCESS_ID,
             "turn": len(history),
             "cwd": (_SESSIONS.get(session_id) or ([], ""))[1],
             "request_chars": len(request),

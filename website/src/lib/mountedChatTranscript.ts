@@ -12,6 +12,8 @@
  * asks, so a panel the app reveals or hides later is counted as it is then.
  */
 
+import { registerModuleStateReset } from './moduleStateReset'
+
 const holds = new Set<{ el: Element | null }>()
 
 /** Whether *el* can be seen. Before the root element exists the transcript
@@ -35,3 +37,9 @@ export function isChatTranscriptMounted(): boolean {
   for (const hold of holds) if (isRendered(hold.el)) return true
   return false
 }
+
+/** Test seam: no transcript holds the mount, as at load. */
+export function __resetMountedChatTranscriptForTests(): void {
+  holds.clear()
+}
+registerModuleStateReset(__resetMountedChatTranscriptForTests)

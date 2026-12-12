@@ -197,7 +197,12 @@ second time.
 **Stop.** A stop raises `SideState.is_stopping`, which the busy gate treats as a
 turn in flight, cancels the provider turn and waits for it for at most 5 s
 (`_STOP_CLEANUP_TIMEOUT`), then appends a terminal `(side response stopped)` error
-row. The queue is held, not drained, until the next submit. The panel's Stop
+row. What streamed before the stop is stored first and broadcast as its own final
+frame, with the interrupted turn's credential pass, by the turn as it unwinds or
+by the stop itself when the wait runs out (`SideState.keep_streamed`), so a
+restored panel draws the stopped turn as the live one did; a cancel the stop did
+not make (a shutdown) stores nothing. The queue is held, not drained, until the
+next submit. The panel's Stop
 control (`SideChat`) calls this route; `website/src/test/SideChat.stop.test.tsx`
 pins it.
 
@@ -553,7 +558,8 @@ Six prompt constants, two lifted from the upstream protocol:
 
 Eight aiohttp route handlers (`api_side_state`, `api_side_open`, `api_side_turn`,
 `api_side_stop`, `api_side_queue_cancel`, `api_side_queue_edit`, `api_side_close`,
-`api_side_tools`) + the `_run_side_turn` background driver.
+`api_side_tools`) + the `_run_side_turn` background driver. A side-queue
+edit's body is read and checked in `dashboard/handlers/side_queue_body.py`.
 `_run_side_turn` resolves the slot's agent, confines the side session for the
 selected harness — on kiro-cli it publishes the derived read-only spec (below)
 and binds the session to that derived agent, on claude it requests the session
@@ -719,7 +725,7 @@ refused (`test_side_readonly_kas.py`). deepseek joins without the derived
 spec doing any work: every deepseek session runs Crew's verified gate plugin,
 which turns each harness `allow` into `ask` and keeps only the harness's own
 denies, so every call raises `session/request_permission` (captured on dsh
-0.2.0-rc.2, `acp_frames/deepseek/side-read-only-live.jsonl`). Its tool_call
+0.2.2-rc.5, `acp_frames/deepseek/side-read-only-live.jsonl`). Its tool_call
 frame names the dispatched tool in `title` with `kind: other`, and on a
 `READ_ONLY` turn alone `read`, `grep` and `glob` are read under `fs_read`,
 `grep` and `glob` (`acp/_dispatch.build_permission_event`,
@@ -806,7 +812,7 @@ session confined (`ClaudeAcpClient._claude_session_meta`):
 
 In `default` mode Claude Code runs Read, Grep and Glob inside the work dir
 without asking; the `ask` rules above override that, so each such call reaches
-the gate and gets an SEL row (captured on claude-agent-acp 0.107.0,
+the gate and gets an SEL row (captured on claude-agent-acp 0.113.0,
 `test/fixtures/acp_frames/claude/side-read-ask-live.jsonl` and
 `side-read-no-ask-live.jsonl`). A call under a denied path is refused
 by claude before it asks. A call that reaches the gate is proven read-only by `harness_builtin_tool`: the kiro-cli
@@ -849,7 +855,7 @@ with what works: "Read-only" when lookups run, "No lookups" when they do not.
 agent spec either, and its pre-approval store is `permission.yaml` in its
 config directory: in the `approve` mode Crew seeds, goose runs a tool listed
 under `user.always_allow` without a permission request, so the gate never sees
-it (measured on goose 1.50.1: with `shell` listed, a `touch` ran unasked).
+it (measured on goose 1.61.1: with `shell` listed, a `touch` ran unasked).
 `_run_side_turn` (and `_run_thread_turn`) request the base agent's session with
 `side_read_only`, and the goose launch (`acp/harness/goose.GooseLaunch`) then:
 

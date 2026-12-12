@@ -71,7 +71,6 @@ import os
 import posixpath
 import re
 import secrets
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -82,14 +81,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 EXIT_OK = 0
 EXIT_ENV = 2
 EXIT_PARITY = 40
-
-#: Where this skill lives in the Kiro Crew repository. The copy that runs is
-#: often an installed one outside any checkout, so this is the path the base
-#: commit's copy is looked up under when parity fails.
-SKILL_REPO_PARTS = ("src", "kiro_crew", "builtin_skills", "kirocrew-dev", "kirocrew-prepare-pr")
-SKILL_REPO_DIR = posixpath.join(*SKILL_REPO_PARTS)
-#: This script, relative to the repository root, as path components.
-_SCRIPT_PARTS = SKILL_REPO_PARTS + ("scripts", "local_review.py")
 
 
 class ParityError(Exception):
@@ -157,10 +148,18 @@ _base_ref = _load_sibling("_lr_base_ref", "_base_ref.py")
 _tool_argv = _load_sibling("_lr_tool_argv", "_tool_argv.py")
 # The base-side reads of one review, through one git process.
 _base_files = _load_sibling("_lr_base_files", "_review_base_files.py")
-# Quoting for the spawn lines printed for PowerShell and cmd.exe.
+# The printed commands: the base commit's copy, and their quoting for each shell.
 _quoting = _load_sibling("_lr_quoting", "_review_quoting.py")
+#: Where this skill lives in the Kiro Crew repository, the path the base commit's copy
+#: is looked up under when parity fails.
+SKILL_REPO_PARTS = _quoting.SKILL_REPO_PARTS
+SKILL_REPO_DIR = posixpath.join(*SKILL_REPO_PARTS)
+#: This script, relative to the repository root, as path components.
+_SCRIPT_PARTS = SKILL_REPO_PARTS + ("scripts", "local_review.py")
 # Which model each review lane runs on: its pin, its tier, or an operator's choice.
 _models = _load_sibling("_lr_models", "_review_models.py")
+# A timed run that a launcher's child cannot hold past its timeout on Windows.
+_bounded_run = _load_sibling("_lr_bounded_run", "_bounded_run.py")
 
 
 def _show_base(worktree: str, base_sha: str, relpath: str, base: Any = None) -> tuple[int, str, str]:
@@ -754,7 +753,8 @@ def collect_intent(worktree: str, no_description: str) -> tuple[str, str]:
         if title:
             body = (payload.get("body") or "").strip() or no_description
             return "Title: {}\n\nDescription:\n{}".format(title, body), "pull request"
-    rc, out, _ = run(["git", "log", "-1", "--pretty=%B"], cwd=worktree)
+    # Under log.showSignature a signed commit's verification lines print first.
+    rc, out, _ = run(["git", "log", "-1", "--no-show-signature", "--pretty=%B"], cwd=worktree)
     message = out.strip()
     if not message:
         return "", "unavailable"
@@ -846,8 +846,12 @@ def list_served_models() -> Optional[list[str]]:
     if refused:
         return None
     try:
-        proc = subprocess.run(
-            argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        proc = _bounded_run.run(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=_LIST_MODELS_TIMEOUT_SECS,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -1433,6 +1437,7 @@ def assemble(
     resolved: Optional[dict[str, str]] = None,
     served: Any = SERVED_NOT_CHECKED,
     lane_models: Optional[dict[str, str]] = None,
+    rerun: Optional[tuple[str, list[str]]] = None,
 ) -> dict[str, Any]:
     """Assemble every reviewer brief the profile declares. Raises ParityError.
 
@@ -1447,12 +1452,15 @@ def assemble(
     ``lane_models`` names the model an operator runs a lane on instead
     (``--lane-model``). :data:`MODEL_INHERITED` briefs every lane on the
     dispatching chat's own model. Left out, the pins are passed on as before.
+
+    ``rerun`` is the ``(script, arguments)`` a refusal of the running profile prints to
+    run from the base commit's copy. Left out, the refusal names resolve_profile.py.
     """
     # One reader for this review's base-side files: it starts git at its first read
     # and is closed here however the assembly ends.
     with _base_files.BaseFiles(run, _tool_argv.resolve, worktree) as base:
         return _assemble(
-            worktree, base_ref, out_dir, stage_dir, resolved, base, served, lane_models or {}
+            worktree, base_ref, out_dir, stage_dir, resolved, base, served, lane_models or {}, rerun
         )
 
 
@@ -1465,6 +1473,7 @@ def _assemble(
     base: Any,
     served: Any,
     lane_models: dict[str, str],
+    rerun: Optional[tuple[str, list[str]]],
 ) -> dict[str, Any]:
     resolve_profile = _load_sibling("_lr_resolve_profile", "resolve_profile.py")
     # The ref the profile is READ from is settled BEFORE any profile value is
@@ -1474,7 +1483,7 @@ def _assemble(
     profile_ref = base_ref or resolve_profile.default_base_ref(worktree) or _base_ref.ORIGIN_MAIN
     profile_ref = _base_ref.base_revision(profile_ref, lambda a: run(["git", *a], cwd=worktree)[0])
     try:
-        profile = resolve_profile.resolve(worktree, base_ref=profile_ref)
+        profile = resolve_profile.resolve(worktree, base_ref=profile_ref, rerun=rerun)
     except (EnvironmentError, ParityError):
         raise
     except Exception as exc:
@@ -1757,24 +1766,8 @@ def _pr_number(worktree: str) -> Optional[str]:
     return None if number is None else str(number)
 
 
-def _shell_lines(commands: list[list[str]], windows: bool) -> list[str]:
-    """Indented lines that run ``commands`` in order, under a label per Windows shell.
-
-    PowerShell reads a line that opens with a quoted path as a string, so its lines
-    put the call operator before single-quoted words. cmd.exe gets every word
-    double-quoted, and no lines when a word holds ``%`` or ``!``, which it expands
-    even inside quotes, or a ``"``, which would end the quoting. The quoting follows
-    the launcher hints in ``kiro_prerequisite_status.py``, which this stdlib-only
-    script cannot import.
-    """
-    if not windows:
-        return ["    " + shlex.join(command) for command in commands]
-    lines = ["In PowerShell:"]
-    lines += ["    & " + " ".join(map(_quoting.powershell_quoted, command)) for command in commands]
-    if not any(ch in word for command in commands for word in command for ch in '%!"'):
-        lines.append("In cmd.exe:")
-        lines += ["    " + " ".join(map(_quoting.cmd_quoted, command)) for command in commands]
-    return lines
+# One layout for every printed command, shared with resolve_profile.py's refusal.
+_shell_lines = _quoting.shell_lines
 
 
 def _read_text(path: str) -> Optional[str]:
@@ -1816,21 +1809,9 @@ def stale_copy_hint(worktree: str, base_sha: str, base_ref: str) -> Optional[lis
     checkout_copy = os.path.join(worktree, *_SCRIPT_PARTS)
     if os.path.exists(checkout_copy) and os.path.samefile(running, checkout_copy):
         return None
-    # Never the checkout's copy, even when it matches the base: it loads its
-    # sibling scripts and bundled profile from the branch, so the branch would
-    # choose its own reviewers. A detached worktree of the base supplies all of
-    # them from the base commit. Its directory is created here, empty, private
-    # and unpredictable (mkdtemp), because a fixed name under a shared temp dir
-    # lets another local user plant the code the printed command then runs.
-    # `git worktree add` accepts an existing empty directory; --lock keeps a prune off it.
-    detached = tempfile.mkdtemp(prefix="kirocrew-prepare-pr-base-")
-    commands = [
-        ["git", "-C", worktree, "worktree", "add", "--lock", "--detach", detached, base_sha],
-        [sys.executable, os.path.join(detached, *_SCRIPT_PARTS),
-         "--worktree", worktree, "--base", base_ref],
-        ["git", "-C", worktree, "worktree", "unlock", detached],
-        ["git", "-C", worktree, "worktree", "remove", detached],
-    ]
+    commands = _quoting.base_copy_commands(
+        worktree, base_sha, _SCRIPT_PARTS[-1], ["--worktree", worktree, "--base", base_ref]
+    )
     return [
         "The local_review.py running here ({}) is not the base commit's copy "
         "({} at {}). The workflows come from the base commit, so a copy from "
@@ -1903,6 +1884,15 @@ def main(argv: Optional[list[str]] = None) -> int:
             return EXIT_ENV
         worktree = out.strip()
     worktree = os.path.abspath(worktree)
+    # A refusal of the running profile prints this run's options, in usage order, for the base copy.
+    options = ["--worktree", worktree] + (["--base", args.base] if args.base else [])
+    for flag, path in (("--out-dir", args.out_dir), ("--stage-dir", args.stage_dir)):
+        options += [flag, os.path.abspath(path)] if path else []
+    options += ["--json"] if args.json else []
+    options += ["--served-models", args.served_models] if args.served_models is not None else []
+    options += ["--model-inherited"] if args.model_inherited else []
+    options += [arg for value in args.lane_model for arg in ("--lane-model", value)]
+    rerun = (_SCRIPT_PARTS[-1], options)
 
     # Unique by default for both directories: a fixed name under the shared
     # temp dir lets two concurrent runs write the same brief filenames, and a
@@ -1926,7 +1916,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             served = [m.strip() for m in args.served_models.split(",") if m.strip()]
         else:
             served = list_served_models()
-        summary = assemble(worktree, args.base, out_dir, stage_dir, resolved, served, lane_models)
+        summary = assemble(
+            worktree, args.base, out_dir, stage_dir, resolved, served, lane_models, rerun
+        )
     except ParityError as exc:
         err("PARITY FAILURE: {}".format(exc))
         hint = None

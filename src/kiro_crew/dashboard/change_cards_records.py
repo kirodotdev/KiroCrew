@@ -91,6 +91,7 @@ _PRIVATE_KEYS = frozenset(
         "undo_evidence",
         "inflight",
         "reported_status",
+        "reported_outcome",
         "dismissed",
         "finished_at",
         "context",

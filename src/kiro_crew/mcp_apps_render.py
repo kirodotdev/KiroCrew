@@ -1147,6 +1147,7 @@ async def handle_tool_result(
     row_ids: Sequence[str] = (),
     persist_rows: Callable[[], Awaitable[Any]] | None = None,
     spool_id: str | None = None,
+    sub_agent: str = "",
 ) -> ToolResultRender:
     """Interception seam for the ``EVENT_TOOL_RESULT`` handler.
 
@@ -1190,6 +1191,10 @@ async def handle_tool_result(
     into the result text. It takes the place of the marker search; the record
     then goes through the same binding check, claim and broadcast, and any
     marker in *text* is still stripped.
+
+    ``sub_agent`` names the sub-agent whose call produced the app, for a caller
+    rendering one in its parent chat; the frame's header shows it. Already
+    redacted by the caller, it rides the frame only when set.
 
     Returns a ``ToolResultRender``: the transcript text, and whether the record's
     one render is spent for this row -- by THIS call when it took the claim, and
@@ -1338,6 +1343,7 @@ async def handle_tool_result(
                     "structured_content": red_structured,
                     "tool_input": red_input,
                     "result_content": red_result,
+                    **({"sub_agent": sub_agent} if sub_agent else {}),
                 },
             )
         else:

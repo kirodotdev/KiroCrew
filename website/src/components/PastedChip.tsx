@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, memo, useId } from 'react'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { OverlayPortal } from './overlayRoot'
 import { AnimatePresence, motion } from 'framer-motion'
 import { ChevronRight } from 'lucide-react'
@@ -45,18 +46,25 @@ function PastedChip({ block }: { block: PasteBlock }) {
   // moved the chip would leave it floating detached from it — dismiss instead.
   usePreviewScrollDismiss(anchor !== null, () => btnRef.current, () => setAnchor(null))
 
-  // Escape keydown + pointerdown-outside dismiss the preview (mirrors McpInfoButton).
+  // Escape dismisses the preview through the Escape stack (issue #25202), so
+  // one press closes only the preview and not also a layer under it.
+  useEscapeLayer(anchor !== null, e => {
+    if (e.isComposing) return 'yield'
+    setAnchor(null)
+    if (openTimer.current) { clearTimeout(openTimer.current); openTimer.current = null }
+    return 'take'
+  }, ESCAPE_PRIORITY.flyout)
+
+  // A pointerdown outside dismisses the preview (mirrors McpInfoButton).
   useEffect(() => {
     if (!anchor) return
-    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') { setAnchor(null); if (openTimer.current) { clearTimeout(openTimer.current); openTimer.current = null } } }
     const onPointerDown = (e: PointerEvent) => {
       if (btnRef.current?.contains(e.target as Node)) return
       setAnchor(null)
       if (openTimer.current) { clearTimeout(openTimer.current); openTimer.current = null }
     }
-    document.addEventListener('keydown', onKeyDown)
     document.addEventListener('pointerdown', onPointerDown)
-    return () => { document.removeEventListener('keydown', onKeyDown); document.removeEventListener('pointerdown', onPointerDown) }
+    return () => document.removeEventListener('pointerdown', onPointerDown)
   }, [anchor])
 
   const scheduleOpen = () => {

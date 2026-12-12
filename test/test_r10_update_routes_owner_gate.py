@@ -3,7 +3,8 @@
 ``POST /api/restart``, ``POST /api/update/auto`` and ``POST /api/update/channel``
 each restart the gateway or change what it installs next, so each is refused
 for every caller but the dashboard owner -- the same gate ``POST /api/update``
-carries.
+carries. ``GET /api/restart`` names the work a restart would cut, so it keeps
+the same gate, and it restarts nothing for anyone.
 
 Every row drives the REAL handler through aiohttp with a middleware that plants
 the caller's claims, and stubs only the side effect, recording whether it ran.
@@ -82,7 +83,9 @@ def _stub_channel(monkeypatch: pytest.MonkeyPatch, reached: list[str]) -> None:
     monkeypatch.setattr(updates, "_do_update_check", _noop_check)
     monkeypatch.setattr(updates, "_invalidate_update_check", lambda ch: None)
     monkeypatch.setattr(
-        updates, "KiroCrewConfig", SimpleNamespace(load=lambda: SimpleNamespace(auto_update=True))
+        updates,
+        "KiroCrewConfig",
+        SimpleNamespace(load=lambda: SimpleNamespace(overnight_update=True)),
     )
 
 
@@ -92,6 +95,20 @@ _ROUTES: dict[str, tuple[str, str, dict[str, object] | None, Callable]] = {
     "auto": ("/api/update/auto", "api_update_auto", {"enabled": False}, _stub_auto),
     "channel": ("/api/update/channel", "api_update_channel", {"channel": "nightly"}, _stub_channel),
 }
+
+
+def _app(claims: dict[str, str]) -> web.Application:
+    """An app whose middleware plants *claims* on every request."""
+
+    @web.middleware
+    async def _claims(request: web.Request, handler: Callable) -> web.StreamResponse:
+        for key, value in claims.items():
+            request[key] = value
+        return await handler(request)
+
+    app = web.Application(middlewares=[_claims])
+    app["state"] = _state()
+    return app
 
 
 @pytest.mark.parametrize("caller", sorted(_CALLERS))
@@ -104,14 +121,7 @@ async def test_route_is_owner_only(
     reached: list[str] = []
     stub(monkeypatch, reached)
 
-    @web.middleware
-    async def _claims(request: web.Request, handler: Callable) -> web.StreamResponse:
-        for key, value in claims.items():
-            request[key] = value
-        return await handler(request)
-
-    app = web.Application(middlewares=[_claims])
-    app["state"] = _state()
+    app = _app(claims)
     app.router.add_post(path, getattr(updates, handler_name))
     async with TestClient(TestServer(app)) as client:
         resp = await client.post(path, json=body)
@@ -123,3 +133,20 @@ async def test_route_is_owner_only(
         assert reached, f"owner control: the {route} side effect never ran"
     else:
         assert reached == [], f"{caller} reached the {route} side effect: {reached}"
+
+
+@pytest.mark.parametrize("caller", sorted(_CALLERS))
+async def test_the_restart_census_is_owner_only_and_restarts_nothing(caller: str) -> None:
+    claims, expected = _CALLERS[caller]
+    app = _app(claims)
+    app.router.add_get("/api/restart", updates.api_gateway_restart_census)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get("/api/restart")
+        answer = await resp.json()
+
+    assert resp.status == expected, f"{caller}: {resp.status} {answer}"
+    if expected == 200:
+        assert answer == {"ok": True, "busy": 0}
+    # No restart task was started, so none can run later.
+    assert app["state"]._gateway_restart_task is None
+    assert app["state"]._background_tasks == set()

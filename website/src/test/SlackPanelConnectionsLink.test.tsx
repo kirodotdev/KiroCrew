@@ -56,7 +56,7 @@ describe('SlackPanel → Connections Slack card link', () => {
 
   it('is absent while the Connections gallery is off', async () => {
     const { queryClient } = mount({ connections_ui: false })
-    await screen.findByText(/Talk to your agents from Slack over Socket Mode/)
+    await screen.findByText('Get your credentials')
     // Assert only once the flag has actually been read: an unread config also hides the link.
     await waitFor(() => expect(queryClient.getQueryData(['kirocrewConfig'])).toEqual({ connections_ui: false }))
     expect(screen.queryByTestId('slack-connections-link')).toBeNull()

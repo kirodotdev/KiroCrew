@@ -40,7 +40,7 @@ def fresh_cache():
 def test_empty_when_no_builtin_ships_grants(monkeypatch, fresh_cache) -> None:
     from kiro_crew.apps import builtins
 
-    monkeypatch.setattr(builtins, "BUILTIN_NAMES", ["auto_improvement", "code_review_sage"])
+    monkeypatch.setattr(builtins, "BUILTIN_NAMES", ["auto_improvement", "ops_mission_control"])
     assert seam.builtin_host_grants() == ()
     assert seam.build_rlimit_apps() == frozenset()
     assert seam.backend_env_names() == ()

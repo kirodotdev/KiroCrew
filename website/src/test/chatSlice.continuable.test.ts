@@ -378,12 +378,18 @@ describe('selectTurnInterrupted', () => {
     expect(selectContinuable(s)).toBe(false)
   })
 
-  it('is true with a restored message queued behind an interrupted turn', () => {
-    // A restored queue entry (meta.restored===true) on an interrupted slot:
+  it.each(['restored', 'withdrawable'])('is true with a %s message queued behind an interrupted turn', (flag) => {
+    // A restored queue entry, or a sign-in put-back, on an interrupted slot:
     // both selectors return true and Resume is offered.
-    const s = state({ messages: [msg('user', 'a'), msg('error', 'boom'), msg('queued', 'next', { restored: true })] })
+    const s = state({ messages: [msg('user', 'a'), msg('error', 'boom'), msg('queued', 'next', { [flag]: true })] })
     expect(selectTurnInterrupted(s)).toBe(true)
     expect(selectContinuable(s)).toBe(true)
+  })
+
+  it.each([[true, true], [false, false]])('a put-back head (%s) lets Resume past a plain card behind it: %s', (head, want) => {
+    const [held, plain] = [msg('queued', 'held', { withdrawable: true }), msg('queued', 'next')]
+    const s = state({ messages: [msg('user', 'a'), msg('error', 'boom'), ...(head ? [held, plain] : [plain, held])] })
+    expect(selectContinuable(s)).toBe(want)
   })
 
   it('reads the pane slot, not the active one, for a restored queue behind an interrupted turn', () => {

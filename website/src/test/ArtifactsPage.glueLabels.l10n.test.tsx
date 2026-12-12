@@ -107,16 +107,12 @@ describe('artifacts page glued labels', () => {
     expect((ko.pages.artifactsPage as Record<string, string>).on_provider).toBe('{{provider}}에서')
   })
 
-  // The same bare "by" glued before a name, on the skill browser's author line
-  // and on an Issue Radar linked ref's actor.
-  it('names the skill author and the ref actor inside one sentence too', () => {
+  // The same bare "by" glued before a name, on the skill browser's author line.
+  it('names the skill author inside one sentence too', () => {
     for (const cat of [en, de, es, ko]) {
       const skill = cat.components.skillBrowserModal as Record<string, string>
-      const ref = cat.apps.issueRadar.components.issueDetail as Record<string, string>
       expect(skill.by_author).toContain('{{author}}')
-      expect(ref.by_actor).toContain('{{actor}}')
       expect(skill.by).toBeUndefined()
-      expect(ref.by).toBeUndefined()
     }
     expect((de.components.skillBrowserModal as Record<string, string>).by_author).toBe('Von {{author}}')
   })

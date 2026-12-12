@@ -26,9 +26,7 @@ from test_telegram import _dispatcher, _dm
 
 from kiro_crew.telegram.commands import COMMAND_SPEC, bot_command_payload, parse_command
 
-# ---------------------------------------------------------------------------
 # The command surface
-# ---------------------------------------------------------------------------
 
 
 class TestCommandSurface:

@@ -378,10 +378,22 @@ async def handle_agent_tool(request: web.Request) -> web.Response:
         if bad_name is not None:
             return bad_name
     refusal = await agent_pod_api.enabled_refusal()
+    asked = ""
+    if refusal is not None:
+        # An install enabled before the grant existed: ask the owner on the
+        # dashboard (``grant_card``). Only the owner's own yes writes the grant.
+        from kiro_crew.apps.builtins.dev_fleet import grant_card
+
+        asked = await grant_card.ask_owner_for_grant(request)
+        if asked == "granted":
+            refusal = await agent_pod_api.enabled_refusal()
     if refusal is not None:
         worktree = args.get("worktree")
         target = f" {worktree!r}" if isinstance(worktree, str) else ""
-        text = _pod_failure(_client_view(refusal), f"{_VERBS[tool]}{target}") or ""
+        view = _client_view(refusal)
+        if asked == "asked":
+            view["error"] = grant_card.ASKED_TEXT
+        text = _pod_failure(view, f"{_VERBS[tool]}{target}") or ""
         return web.json_response(_answer(text))
     return web.json_response(await verb(args))
 

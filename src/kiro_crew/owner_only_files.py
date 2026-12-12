@@ -971,7 +971,7 @@ STARTUP_SWEEP_STORES: tuple[str, ...] = (
     "members",
     "artifacts",
     "cron-history",
-    "crons.json",
+    "cron-store",
     # Memory, knowledge and research.
     "memory.db*",
     "memory_index.db*",

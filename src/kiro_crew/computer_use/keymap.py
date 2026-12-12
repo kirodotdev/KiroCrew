@@ -268,6 +268,10 @@ class KeySpec:
     ``"shift" in spec.modifiers`` and cannot forget a second flag. A provenance field
     would also break the equality above, since two specs that produce the same
     keystroke must compare equal.
+
+    The folded ``key`` of a shifted glyph is its US base key (``@`` is ``2``, ``I``
+    is ``i``), the keystroke only on a US layout. A platform that reads the live
+    layout takes the glyph itself from :func:`shifted_glyph`.
     """
 
     key: str
@@ -310,6 +314,23 @@ def parse_spec(spec: str) -> KeySpec:
         # platform table reads ``modifiers`` alone and cannot forget a second flag.
         names.add(canonical_modifier("shift"))
     return KeySpec(key=resolved, modifiers=frozenset(names))
+
+
+def shifted_glyph(spec: str) -> str | None:
+    """The shifted glyph *spec*'s key token names (the ``@`` of ``ctrl+@``), or None.
+
+    A shifted glyph is a key token whose Shift :func:`parse_spec` implies: one of
+    :data:`SHIFTED_CHARS` or an uppercase letter. None for every other key token, a
+    written ``shift+2`` included: that names the ``2`` key. :func:`parse_spec` folds
+    ``@`` into Shift and ``2``, which types ``"`` on a UK layout, and ``I`` into
+    Shift and ``i``, which types a dotted capital on a Turkish one, so a driver that
+    looks keys up in the live layout presses this glyph instead. Raises
+    :class:`KeyParseError` only for a spec :func:`parse_spec` refuses too, through
+    the same tokenizer.
+    """
+    key = _tokenize(spec)[-1]
+    resolved, implied = _resolve_name(key)
+    return key if resolved is not None and implied else None
 
 
 def _resolve_name(key: str) -> tuple[str | None, bool]:

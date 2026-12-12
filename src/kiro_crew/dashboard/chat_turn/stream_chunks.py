@@ -10,6 +10,7 @@ from dataclasses import replace as _event_with_text
 from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.chat_utils import chunk_generation, open_construct_at_end
+from kiro_crew.dashboard.live_thinking import note_live_thinking
 from kiro_crew.messaging.alternation_echo import could_be_echo, echo_prefix_len, is_echo
 
 if TYPE_CHECKING:
@@ -52,8 +53,7 @@ async def _on_text_chunk(
     if in_tool_group:
         _open_construct = open_construct_at_end(turn.assistant_text)
         if turn.assistant_text and _open_construct:
-            _deferred_cut_text = turn.assistant_text
-            turn._deferred_cut_text = _deferred_cut_text
+            turn._deferred_cut_text = turn.assistant_text
             logger.debug(
                 "segment cut deferred on %s — %s still open",
                 slot.key,
@@ -148,12 +148,19 @@ async def _on_text_chunk(
         _echo_held.clear()
         _echo_end = echo_prefix_len(_echo_text)
         if _echo_end:
-            # The placeholder, then the model's own words in the same segment.
+            # The placeholder, then the rest of the segment. The rest can open with
+            # the placeholder too (a filler held for a person's steer, then the reply
+            # to that steer): every whole one goes, and what is left goes through
+            # this hold again, as it can still open like one.
             await _drop_echo(turn)
             _echo_rest = _echo_text[_echo_end:].lstrip()
-            _echo_replay = (
-                [(_event_with_text(event, text=_echo_rest), released)] if _echo_rest else []
-            )
+            while _echo_end := echo_prefix_len(_echo_rest):
+                _echo_rest = _echo_rest[_echo_end:].lstrip()
+            if _echo_rest:
+                await _on_text_chunk(
+                    turn, _event_with_text(event, text=_echo_rest), released=released
+                )
+            return None
         for _echo_ev, _echo_rel in _echo_replay:
             await _on_text_chunk(turn, _echo_ev, released=_echo_rel, echo_checked=True)
         return None
@@ -322,14 +329,15 @@ async def _on_thinking_chunk(turn: _ChatTurn, event) -> None:
             "chat_thinking",
             {"slot": slot.key, "content": wire},
         )
+        note_live_thinking(slot, wire)
     # Deliberately NOT a turn-emit: do not flip _turn_emitted here.
-    # Thinking is ephemeral, broadcast-only (never persisted to
+    # Thinking is ephemeral, kept only for this turn (never persisted to
     # slot.messages and never an irreversible side effect), so a
     # thinking-only turn that then hits a transient backend 5xx is
     # still safe — and worth — retrying. The only cost of a retry is
     # a cosmetic re-stream of reasoning the user already saw; no
     # answer text is doubled and no tool re-runs. If thinking ever
-    # starts being persisted/accumulated, this must become a
+    # starts being persisted, this must become a
     # turn-emit (set _turn_emitted = True) to avoid a double-emit —
     # pinned by TestRunChatTransientRetry.test_transient_after_thinking_only_retries.
     # It IS model activity though: the backend demonstrably serves

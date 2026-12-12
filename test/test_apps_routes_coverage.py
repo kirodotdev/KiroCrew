@@ -383,7 +383,7 @@ async def test_list_apps_overwrites_the_trust_repository(
         assert resp.status == 200
         [entry] = await resp.json()
 
-    assert entry["trustRepository"] == "https://clone.example.test/Owner/App"
+    assert entry["trustRepository"] == "https://clone.example.test/Owner/App.git"
 
 
 @pytest.mark.asyncio
@@ -417,7 +417,7 @@ async def test_list_apps_never_returns_embedded_clone_credentials(
     [entry] = json.loads(raw)
     assert entry["sourceUrl"] == "HTTPS://Clone.Example.test/Owner/App.git/"
     assert entry["manifest"]["repo"] == "https://Clone.Example.test/Owner/App"
-    assert entry["trustRepository"] == "https://clone.example.test/Owner/App"
+    assert entry["trustRepository"] == "https://clone.example.test/Owner/App.git"
 
 
 @pytest.mark.asyncio
@@ -473,7 +473,7 @@ async def test_get_app_overwrites_the_trust_repository(
         assert resp.status == 200
         entry = await resp.json()
 
-    assert entry["trustRepository"] == "https://clone.example.test/Owner/App"
+    assert entry["trustRepository"] == "https://clone.example.test/Owner/App.git"
 
 
 @pytest.mark.asyncio
@@ -482,7 +482,7 @@ async def test_list_apps_resolves_legacy_registry_trust_repository(
 ) -> None:
     """A pre-provenance registry install must show the current clone target."""
     _setup_env(tmp_path, monkeypatch)
-    clone_target = "https://clone.example.test/Owner/legacy-app"
+    clone_target = "https://clone.example.test/Owner/legacy-app.git"
     monkeypatch.setattr(
         routes_mod,
         "list_apps",
@@ -497,7 +497,7 @@ async def test_list_apps_resolves_legacy_registry_trust_repository(
     monkeypatch.setattr(routes_mod, "list_app_processes", lambda: [])
     monkeypatch.setattr(
         "kiro_crew.apps.registry.get_registry_app",
-        lambda name: {"name": name, "gitUrl": f"{clone_target}.git"},
+        lambda name: {"name": name, "gitUrl": clone_target},
     )
 
     async with TestClient(TestServer(_make_app())) as client:

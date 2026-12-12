@@ -56,7 +56,8 @@ jobs:
   # ── Stage 0: the review diff, built where there is nothing to reach ──────────
   # The diff `generate`'s model reads comes from .github/scripts/review_diff.py,
   # which omits the body of a whole-file deletion off the security-relevant
-  # paths. That is a Python program, and `generate` holds the Bedrock credential
+  # paths and of a locale catalog hunk that removes lines and adds none. That
+  # is a Python program, and `generate` holds the Bedrock credential
   # and runs none, so it is built HERE and crosses to `generate` as an artifact.
   # This job holds `contents: read` and nothing else: no `id-token`, so no AWS
   # assume is possible, and no write scope. It runs the builder's BASE commit

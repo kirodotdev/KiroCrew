@@ -132,8 +132,11 @@ def triggers(lineage: str) -> dict[str, str]:
 def _installed(db: sqlite3.Connection) -> dict[str, str]:
     return dict(
         db.execute(
-            "SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND name LIKE ?",
-            (_TRIGGER_PREFIX + "%",),
+            # Exact prefix, not LIKE: ``_`` in the prefix would match any character
+            # and take in a trigger this module did not create.
+            "SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' "
+            "AND substr(name, 1, ?) = ?",
+            (len(_TRIGGER_PREFIX), _TRIGGER_PREFIX),
         )
     )
 

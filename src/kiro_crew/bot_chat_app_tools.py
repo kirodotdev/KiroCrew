@@ -696,8 +696,8 @@ def check_and_filter_projection(
     For each ``<app>:<server>`` alias:
     * If the sidecar has no entry for this alias, it was not part of this session's
       projection; it is stripped (fail-closed: an unrecorded app server cannot mount).
-    * If the generation in the sidecar differs from :data:`_APP_REVOKE_GEN`, the entry
-      is stripped (revocation raced the projection).
+    * If the generation in the sidecar differs from the app's current one in
+      :data:`_APP_GENERATIONS`, the entry is stripped (revocation raced the projection).
     * If :func:`_app_reaches` says the app lacks execution admission, the entry is
       stripped.
 

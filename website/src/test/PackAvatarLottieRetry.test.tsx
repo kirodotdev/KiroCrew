@@ -3,7 +3,7 @@
  * the page: the avatar that hit it falls back, and the next mount imports the
  * player again and draws it.
  */
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -43,7 +43,9 @@ it('imports the player again after a failed load, so the next avatar draws its a
   // The chain: meta read -> whole-pack read -> the first import rejects ->
   // LottieLoadFailed reports -> the avatar swaps in its fallback.
   await screen.findByTestId('ghost', undefined, namedCeiling('FIRST_LOAD_FAILS_TO_FALLBACK', 5000))
-  expect(first).toHaveBeenCalledTimes(1)
+  // `onError` fires from the effect after the commit that drew the ghost, so
+  // wait for that report itself rather than reading it the moment the ghost shows.
+  await waitFor(() => expect(first).toHaveBeenCalledTimes(1), namedCeiling('FIRST_LOAD_REPORTS_ERROR', 5000))
   cleanup()
 
   const second = vi.fn()

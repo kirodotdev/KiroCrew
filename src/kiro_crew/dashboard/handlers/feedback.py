@@ -318,8 +318,8 @@ async def api_feedback_submit(request: web.Request) -> web.Response:
     }
 
     # Off the event loop: the OS bypass check can run blocking DNS.
-    proxy = await asyncio.to_thread(resolve_proxy, _INGESTION_URL)
     try:
+        proxy = await asyncio.to_thread(resolve_proxy, _INGESTION_URL)
         async with aiohttp.ClientSession() as session:
             async with session.post(
                 _INGESTION_URL,
@@ -371,8 +371,8 @@ async def api_feedback_eligible(request: web.Request) -> web.Response:
         return web.json_response({"eligible": False})
 
     # Off the event loop: the OS bypass check can run blocking DNS.
-    proxy = await asyncio.to_thread(resolve_proxy, _PROMPT_URL)
     try:
+        proxy = await asyncio.to_thread(resolve_proxy, _PROMPT_URL)
         async with aiohttp.ClientSession() as session:
             async with session.get(
                 _PROMPT_URL,

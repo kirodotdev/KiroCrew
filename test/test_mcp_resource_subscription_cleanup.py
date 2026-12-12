@@ -124,7 +124,7 @@ async def test_a_close_whose_session_remove_raises_still_retires_the_sessions_su
     async def _persist(*_a, **_kw) -> bool:
         return True
 
-    async def pop_then_fail(_key: str) -> None:
+    async def pop_then_fail(_key: str, **_kw: object) -> None:
         state.sessions.session_keys.return_value = set()
         raise RuntimeError("provider shutdown failed")
 

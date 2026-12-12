@@ -3,7 +3,7 @@
  * choices, what each pick saves, which screen follows, and how failed reads
  * and saves show.
  */
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AcpBackendProbe } from '../api/client'
 import FirstRunHarnessSetup from '../components/FirstRunHarnessSetup'
@@ -40,6 +40,14 @@ vi.mock('../components/settingRef/useConfigSchema', () => ({
 vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api, ApiError } from '../api/client'
+import { CONFIG_UNREADABLE_URL, FILE_PENDING_REVIEW_URL } from '../api/apiError'
+const unreadable = () => new ApiError(500, 'failed to read config file', JSON.stringify({ error: 'failed to read config file', code: 'config_unreadable' }))
+const CONFIG = '/data/kirocrew/config.json'
+const unreadableAt = () => new ApiError(500, 'failed to read config file', JSON.stringify({
+  error: 'failed to read config file', code: 'config_unreadable', path: CONFIG, line: 4, column: 3, reason: 'Expecting property name enclosed in double quotes',
+}))
+const unreadablePath = () => new ApiError(500, 'failed to read config file', JSON.stringify({ error: 'failed to read config file', code: 'config_unreadable', path: CONFIG }))
+const pendingReview = () => new ApiError(409, 'settings file changed', JSON.stringify({ error: 'settings file changed', code: 'file_pending_review' }))
 
 const WAIT = { timeout: 10_000 }
 const signedOut = { authenticated: false, provider: null, identity: null, transport: 'loopback' as const }
@@ -257,6 +265,68 @@ describe('FirstRunHarnessSetup', () => {
     await waitFor(() => expect(screen.getByRole('radio', { name: /Kiro CLI/ })).toBeChecked(), WAIT)
     expect((await screen.findAllByText(/cli\.kiro\.dev\/install/, {}, WAIT)).length).toBeGreaterThan(0)
     expect(screen.getByTestId('harness-setup-continue')).toBeDisabled()
+  })
+
+  // Harness setup is drawn before the app (FirstRunSignInHold hides the app
+  // while it shows), so a new tab would open this step again: no in-app link.
+  it.each([
+    ['config_unreadable', unreadable, "Failed to save. config.json can't be read."],
+    // The gateway names the file and where it stops parsing: the bell note that
+    // says so can't be opened from this screen, so the sentence carries it.
+    ['config_unreadable (at a position)', unreadableAt, `Failed to save. ${CONFIG} has a JSON error at line 4, column 3 (Expecting property name enclosed in double quotes). Fix it, then try again.`],
+    ['config_unreadable (path only)', unreadablePath, `Failed to save. Kiro Crew can't read ${CONFIG}. Fix it, then try again.`],
+    // "Set up later" is on this screen and opens the app without the save, so the
+    // way to the review names it.
+    ['file_pending_review', pendingReview, 'Failed to save. This settings file was changed outside Kiro Crew. Press Set up later, review the change in Settings → Security, then try again.'],
+  ] as const)('a %s refusal of Continue says why, with no link the setup step would cover', async (_code, refusal, sentence) => {
+    backends(kiroInstalled, strands)
+    vi.mocked(api.patchConfig).mockRejectedValueOnce(refusal())
+    renderWithProviders(
+      <FirstRunHarnessSetup status={status({ installed: true, authenticated: true })} onDone={vi.fn()} />,
+      { outsideApp: true },
+    )
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    expect(await screen.findByRole('radio', { name: /Kiro CLI/ }, WAIT)).toBeChecked()
+    fireEvent.click(screen.getByTestId('harness-setup-continue'))
+    const notice = await screen.findByTestId('harness-setup-save-error', {}, WAIT)
+    expect(notice).toHaveTextContent(sentence)
+    expect(notice).not.toHaveTextContent("Couldn't save Kiro CLI")
+    expect(notice.querySelector(`a[href="${CONFIG_UNREADABLE_URL}"], a[href="${FILE_PENDING_REVIEW_URL}"]`)).toBeNull()
+    // Continue stays the retry, and the control the sentence names is on the screen.
+    expect(screen.getByTestId('harness-setup-continue')).toBeEnabled()
+    expect(screen.getByTestId('harness-setup-later')).toHaveTextContent('Set up later')
+  })
+
+  // The notice renders at the end of the panel's scroll region: on a short
+  // window it lands under the footer's fold, so it is brought into view once per
+  // failure. The person can close it; Continue stays the retry.
+  it('brings a refused save\u2019s notice into view, and closing it keeps Continue', async () => {
+    const scrolled: Element[] = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    try {
+      backends(kiroInstalled, strands)
+      vi.mocked(api.patchConfig).mockRejectedValueOnce(unreadableAt())
+      renderWithProviders(
+        <FirstRunHarnessSetup status={status({ installed: true, authenticated: true })} onDone={vi.fn()} />,
+        { outsideApp: true },
+      )
+      fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+      expect(await screen.findByRole('radio', { name: /Kiro CLI/ }, WAIT)).toBeChecked()
+      fireEvent.click(screen.getByTestId('harness-setup-continue'))
+      const notice = await screen.findByTestId('harness-setup-save-error', {}, WAIT)
+      await waitFor(() => expect(scrolled.some(el => el.contains(notice))).toBe(true), WAIT)
+      expect(scrolled).toHaveLength(1)
+      // Clear space below it: the scroll stops 48px short of the region's lower
+      // edge, past the 32px fade, instead of with the notice under the fade.
+      expect(scrolled[0]).toHaveClass('scroll-mb-12')
+
+      fireEvent.click(within(notice).getByRole('button', { name: /dismiss|close/i }))
+      await waitFor(() => expect(screen.queryByTestId('harness-setup-save-error')).toBeNull(), WAIT)
+      expect(screen.getByTestId('harness-setup-continue')).toBeEnabled()
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
   })
 
   it('says Couldn\'t save for a Kiro CLI pick whose second key a first-run setup 503 never wrote', async () => {
