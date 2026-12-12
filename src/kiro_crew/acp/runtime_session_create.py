@@ -18,7 +18,7 @@ Instance fields written: ``_entitlement_probe_attempt_at``, ``_entitlement_probe
 Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``, ``_agent_version``,
 ``_crew_agent``, ``_dead``, ``_entitlement_probe_lock``, ``_expect_mcp_reports``,
 ``_fold_mcp_frame``, ``_hold_project_servers``, ``_host_sends_mcp_init``, ``_initialized``,
-``_kas_telemetry_sent``,
+``_kas_telemetry_sent``, ``_learn_unprojected_agent``,
 ``_mcp_gateway_overlay``, ``_member_context``, ``_model``, ``_open_mcp_report``,
 ``_pending_init_notifications``,
 ``_pid``, ``_pool_lookup``, ``_process``, ``_record_tree_in_background``,
@@ -1199,7 +1199,8 @@ def _collect_late_start(
                 prereg_clients=prereg_clients,
             )
             # A declining (or raising) adopter answers False and the
-            # collector performs the one teardown.
+            # collector performs the one teardown, unless a refusal arm in
+            # the tail above already closed the session.
             # This owner is type-checked before the class that binds it, so mypy checks
             # the closure on its own and loses the ``late_adopter is not None`` narrowing.
             return bool(await late_adopter(handle))  # type: ignore[misc]
@@ -1476,7 +1477,16 @@ async def _finish_create_session(
     if refusal:
         await self.terminate_session(session_id)
         raise AcpRuntimeError(refusal)
-    if mode_agent and mode_wire and self._mode_available(mode_wire, resp):
+    if (
+        mode_agent
+        and mode_wire
+        and (
+            self._mode_available(mode_wire, resp)
+            # The reader's framing hides an agent whose spec postdates the
+            # adopted views; one fresh preparation tells that from a missing one.
+            or await self._learn_unprojected_agent(mode_agent)
+        )
+    ):
         # Measured BEFORE the request goes out, which is the only moment the
         # answer is unambiguous: everything queued right now initialized
         # under the pre-switch mode. Reading it after set_mode returns would
