@@ -811,6 +811,15 @@ class CronHistoryStore:
             records = sorted(by_run.values(), key=_finished_at)
             for row in records:
                 row.pop("trace", None)
+        else:
+            # The all-jobs callers look each row's job up by its job_id, so a row
+            # whose id is set to something other than a string (a hand edit) is
+            # left out, as the job-filtered branch above leaves it out.
+            records = [
+                row
+                for row in records
+                if all(isinstance(row.get(key), (str, type(None))) for key in ("job_id", "run_id"))
+            ]
         total = len(records)
         records.reverse()
         return records[offset : offset + limit], total

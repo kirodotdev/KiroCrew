@@ -12,6 +12,7 @@ import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from . import hashing as _hashing
 from . import pinned as _pinned
@@ -30,7 +31,7 @@ _CONTAINER_OWNED_MCP = frozenset(
 
 @dataclass
 class Candidate:
-    kind: str  # "skills" | "mcp"
+    kind: Literal["skills", "mcp"]
     id: str
     #: sha256 of the candidate's content; the pin the review records and the
     #: build re-checks. Empty only for a blocked candidate that was never read.

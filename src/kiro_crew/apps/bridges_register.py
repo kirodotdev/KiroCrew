@@ -70,6 +70,9 @@ class RegistrationResult:
     crons: list[str] = field(default_factory=list)
     mcp_servers: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    #: One line per declared skill registration did not link for a reason a retry
+    #: does not fix. Not part of ``to_dict``: a route answers these as ``warnings``.
+    left_out: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -261,7 +264,9 @@ def register_app(
 
     unchecked_skills: list[str] = []
     try:
-        result.skills = _register_skills(app_name, manifest, app_root, unchecked_skills)
+        result.skills = _register_skills(
+            app_name, manifest, app_root, unchecked_skills, result.left_out
+        )
     except Exception as exc:
         result.errors.append(f"skill registration failed: {exc}")
     if unchecked_skills:
@@ -354,8 +359,8 @@ def reconcile_enabled_app_resources(app_name: str) -> RegistrationResult:
     the caller to log.
     """
     # Prune stale resources a manifest UPGRADE removed, BEFORE re-registering.
-    # This runs ONLY here, on the off-loop boot reconcile: register_app no
-    # longer prunes (it is also called on the event loop, where the directory
+    # This runs ONLY here, on the off-loop boot reconcile: register_app does
+    # not prune (it is also called on the event loop, where the directory
     # walk + lock would stall chat/heartbeat), and this is the one path that
     # re-registers without a preceding deregister_app(), so a dropped agent or
     # MCP server would otherwise stay registered and callable.

@@ -34,6 +34,7 @@ from kiro_crew.acp.client import (
     catalog_row_would_drop,
 )
 from kiro_crew.acp.command_refused import AcpCommandRefused
+from kiro_crew.acp.kas_start_late_answer import AcpAnswerSuperseded
 from kiro_crew.acp.launch_tuning import switch_launch_model, switch_launch_tuning
 from kiro_crew.acp.session_handle import (
     _READ_PATH_PROBE_DEADLINE_SECS,
@@ -1163,6 +1164,9 @@ async def _apply_initial_effort(self: AcpProvider, *, client: Any = None) -> Non
             written = await self._set_effort_config_option(level)
         else:
             written = await self._set_effort_config_option(level, client=client)
+    except AcpAnswerSuperseded as exc:
+        logger.info("ACP initial effort %s %s; the later write stands", level, exc)
+        return
     except Exception:
         logger.warning(
             "ACP initial effort apply failed (backend=%s model=%s effort=%s)",

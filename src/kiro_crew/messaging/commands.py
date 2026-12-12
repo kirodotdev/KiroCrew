@@ -49,7 +49,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_CONTEXT_RECYCLE,
@@ -99,6 +99,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only, no runtime import edge
     from kiro_crew.taskrunner import TaskRunner
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 
 # ── /stop (hard cancel) ──────────────────────────────────────────────────────
@@ -343,6 +345,17 @@ def is_channel_owner(
             return False
         named = next(iter(roster))
     return named in {v for v in map(_norm, identities) if v}
+
+
+def channel_owner(allowed: Iterable[_T], *, owner: object) -> _T | None:
+    """The allow-listed identity :func:`is_channel_owner` names, or ``None``.
+
+    For a surface that keeps the owner as one id (session resume): the owner
+    setting picks among the admitted identities and never admits anyone, so a
+    named owner who is not on *allowed* leaves nobody.
+    """
+    roster = list(allowed)
+    return next((a for a in roster if is_channel_owner((a,), owner=owner, allowed=roster)), None)
 
 
 async def run_yolo_command(

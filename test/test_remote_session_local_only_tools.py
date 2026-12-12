@@ -11,6 +11,7 @@ import json
 from dataclasses import replace
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 from kiro_crew import hooks, mcp_core
 from kiro_crew import session_environment as se
@@ -369,7 +370,8 @@ def _workspace_call(tool, session_key="chat-remote", kind="read", **params):
         attached = se.session_attached_remotely(session_key)
         event = _permission_event(tool, kind, params, remote=attached)
         call = ToolCall.from_event(event)
-        return hooks.HookManager().on_tool_call(
+        # Every built-in rule ships off; the owner turned them on.
+        return manager_with_builtins_on().on_tool_call(
             event.title, session_key=session_key, **call.kwargs()
         )
     finally:
@@ -483,7 +485,7 @@ read_slack_history read_slack_profile register_hook reset_conversation resource_
 resource_subscribe resource_subscriptions resource_unsubscribe route_crew
 search_chat_history select_crew send_message send_notification session_ledger_read
 session_ledger_record skill_discover skill_fetch skill_search spawn_continue spawn_list
-spawn_release spawn_run spawn_status spawn_steer spawn_sub_agents suggest_followup
+spawn_release spawn_run spawn_status spawn_steer spawn_stop spawn_sub_agents suggest_followup
 update_message wait workflow_author workflow_cancel workflow_library_list workflow_list
 workflow_result workflow_status request_server propose_hook
 """.split())

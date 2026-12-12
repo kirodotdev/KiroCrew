@@ -494,6 +494,13 @@ mounted, and nothing writes `disabled` on your behalf — that key is your choic
 a counter that flipped it would be indistinguishable from you having switched the
 server off by hand.
 
+A row with a failure on record also shows when the server last failed and the error
+that check saved (left out when the row already shows the same error). When the error
+has a shape Kiro Crew knows, a one-line fix hint follows: install the command or fix
+its `PATH`, check the key or token the server was refused with (HTTP 401 or 403), add
+the environment variable it names, or check that it starts on this computer after a
+timeout. One successful check clears the record, and these lines go with it.
+
 To clear one: fix the underlying problem. If the fix changes how the server starts
 (its command, arguments, environment or URL, as an update to a new version path
 does), nothing else is needed: the next check tries the new setup, and one success

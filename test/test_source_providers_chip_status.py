@@ -14,6 +14,7 @@ from source_providers_helpers import _no_visibility_refresh_side_task  # noqa: F
 from source_providers_helpers import _app
 
 from kiro_crew.dashboard.handlers import source_providers as source
+from kiro_crew.dashboard.source_providers.cache import _CacheEntry
 from kiro_crew.testing.wait import async_wait_until
 
 
@@ -302,7 +303,7 @@ async def test_chip_refresh_drops_stale_full_payload_and_emits_delta(monkeypatch
     source._check_cache.clear()
     source._check_inflight.clear()
     source._status_delta_sinks.clear()
-    source._CACHE[url] = (source.time.monotonic(), 10, {"state": "OPEN"})
+    source._CACHE[url] = _CacheEntry(source.time.monotonic(), 10, {"state": "OPEN"})
     sink = MagicMock()
     source.register_status_delta_sink(sink)
     monkeypatch.setattr(
@@ -334,7 +335,7 @@ async def test_chip_refresh_without_change_keeps_full_payload(monkeypatch) -> No
     source._check_cache.clear()
     source._check_inflight.clear()
     source._check_cache[url] = (source.time.monotonic(), {"ci": "passed", "state": "open"})
-    source._CACHE[url] = (source.time.monotonic(), 10, {"state": "OPEN"})
+    source._CACHE[url] = _CacheEntry(source.time.monotonic(), 10, {"state": "OPEN"})
     monkeypatch.setattr(
         source,
         "_fetch_check_status",
@@ -869,7 +870,7 @@ async def test_chip_refresh_damps_projection_flap(monkeypatch) -> None:
     try:
         for _ in range(source._CHECK_FLAP_DAMP_THRESHOLD + 2):
             source._check_cache[url] = (source.time.monotonic(), {"state": "closed"})
-            source._CACHE[url] = (source.time.monotonic(), 10, {"state": "closed"})
+            source._CACHE[url] = _CacheEntry(source.time.monotonic(), 10, {"state": "closed"})
             source._check_inflight.discard(url)
             await source._refresh_check_status(url)
 
@@ -916,7 +917,7 @@ async def test_chip_refresh_defers_to_concurrent_full_payload_write(monkeypatch)
     source._status_delta_sinks.clear()
     # Pre-await snapshot the chip refresh will capture.
     source._check_cache[url] = (source.time.monotonic(), {"ci": "running", "state": "open"})
-    source._CACHE[url] = (source.time.monotonic(), 10, {"state": "OPEN"})
+    source._CACHE[url] = _CacheEntry(source.time.monotonic(), 10, {"state": "OPEN"})
     sink = MagicMock()
     source.register_status_delta_sink(sink)
 

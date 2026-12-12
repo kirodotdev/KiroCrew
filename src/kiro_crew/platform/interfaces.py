@@ -157,6 +157,34 @@ class GatewayLifecycleProvider(Protocol):
         """
         ...
 
+    def overnight_target(self) -> str:
+        """The version a restart now would bring in through this edition's launcher, or "".
+
+        Read by the overnight update (``kiro_crew.update_overnight``) off the event
+        loop. Answer a version only when ``restart_launcher()`` really starts it;
+        never install anything here. "" leaves the decision to the core (a staged
+        managed venv build). An error reads as "".
+        """
+        ...
+
+    def overnight_supported(self) -> bool:
+        """True when this edition's own restart path can bring an update in overnight here.
+
+        Read off the event loop for the Update overnight switch: where it is
+        True the switch stays usable even when the core's own effect is only to
+        notify (a policy provider). Cheap; installs nothing. An error reads as False.
+        """
+        ...
+
+    def overnight_busy(self) -> str:
+        """A reason the gateway is not idle that its own census cannot see, or "".
+
+        For work outside the gateway (a terminal chat, say); while it is non-empty
+        the overnight update keeps its short grace going, then restarts anyway.
+        An error reads as "". It is called on the event loop, so it must not block.
+        """
+        ...
+
 
 class AgentRuntime(Protocol):
     """The agent runtime: managed MCP servers, first-run setup, repositories worked in place."""
@@ -218,7 +246,10 @@ class AgentRuntime(Protocol):
         branch ``<prefix><slug>/<worker>/<repo>``, removed when that worker's
         session is closed. The folders above the last name are made for it and
         belong to the edition's layout (a build workspace root, for example). Any
-        other answer is ``None`` with a warning. Asked off the event loop. Read
+        other answer is ``None`` with a warning. ``make_run_worktree``
+        (``spawn_run`` ``isolate: "worktree"``) asks it too and refuses a
+        repository it lays out, since the run's folder beside the checkout has no
+        such layout. Asked off the event loop. Read
         through ``safe_context_call``: a runtime without it, or one that raises,
         answers ``None``. v1 addition (no ``CONTRACT_VERSION`` bump).
         """
@@ -952,12 +983,13 @@ class DeniedRuleProvider(Protocol):
     """
 
     def denied_rules(self) -> List["DeniedCommandRule"]:
-        """Extra denied-command rules the edition contributes, DISABLEABLE.
+        """Extra denied-command rules the edition contributes, TOGGLEABLE.
 
         WIRED: ``hooks.resolve_effective_denied_regexes`` unions these into the
         rule list it hands ``security.compute_effective_denied``, so each rule is
-        subject to the SAME opt-out resolution as a built-in — an operator can
-        disable one by id, or clear the lot with ``disable_all``, through the
+        subject to the SAME resolution as a built-in — it ships off, an operator
+        turns one on by id (``enabled_ids``), and ``disabled_ids`` / ``disable_all``
+        still turn it off, through the
         existing ``denied_commands.json`` keystone and the existing
         ``/api/security/denied-commands`` endpoints. ``handlers/security`` lists
         them in the Settings panel (tagged ``source="edition"``) and accepts a
@@ -972,22 +1004,19 @@ class DeniedRuleProvider(Protocol):
 
         SCOPE — the surfaces these rules reach, and the one they do not.  They
         are enforced wherever the *effective* denied set is resolved from the
-        keystone opt-out state: the agent tool gate (``hooks.on_tool_call``) and
+        keystone state: the agent tool gate (``hooks.on_tool_call``) and
         the cron/MCP gate (``mcp_cron`` via
         ``effective_denied_regexes_from_config``).  They deliberately do NOT
-        reach ``computer_use.policy.check_text_input``, which calls
-        ``is_denied`` with ``denied_regexes=None`` to fail closed to the BUILT-IN
-        catalogue alone — that surface ignores opt-out state on purpose (typing
-        into somebody else's window is not the same decision as running a command
-        under the tool gate), and honouring an edition contribution there without
-        its opt-out would make the seam mean two different things on two
-        surfaces.  An edition needing a rule enforced on the computer-use
+        reach ``computer_use.policy.check_input_target``, which judges typed text
+        against the BUILT-IN catalogue rows the owner turned on and the pins in
+        force, and none of the owner's own patterns, so an edition contribution
+        there would make the seam mean two different things on two surfaces.  An edition needing a rule enforced on the computer-use
         surface must express it as an un-weakenable
         ``SecurityOverlay.extra_deny_patterns`` glob instead.
 
         IDENTITY: ``id`` is the opt-out key and the SEL ``rule_id``, so it MUST be
-        namespaced by the edition (``<edition>-<slug>``). ``disabled_ids`` is one
-        flat set: a rule whose id collides with a built-in id is SKIPPED with a
+        namespaced by the edition (``<edition>-<slug>``). ``enabled_ids`` and
+        ``disabled_ids`` are flat sets: a rule whose id collides with a built-in id is SKIPPED with a
         warning (the built-in wins), because a collision would make one rule's
         toggle silently move the other.
 

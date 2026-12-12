@@ -443,7 +443,7 @@ export function recollapsePastes(content: string, blocks: PasteBlock[], from = 0
  * refreshSlot after chat_done replaces the optimistic message.
  */
 export function mergePreservedPastes<M extends { role: string; content: string; meta?: Record<string, unknown> }>(
-  existing: M[],
+  existing: readonly M[],
   incoming: M[],
 ): M[] {
   type PreservedEntry = { content: string; pastes: PasteBlock[]; expanded: string; files: string[] | null; mid: string }

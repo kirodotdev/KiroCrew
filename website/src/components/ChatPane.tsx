@@ -117,6 +117,7 @@ import { slotRowByKey } from '../store/slotIndex'
 import { isChatPageSurface } from '../utils/channelOrigin'
 import { useMarkTranscriptShown } from '../hooks/useAckCronNotesInView'
 import { platformShortcut } from '../utils/platform'
+import { showsSubagentWork } from '../pages/chat/sessionLane'
 
 export type { PaneLeading } from './ChatPaneProps'
 // Side Chat runs the same upload flow under a key of its own.
@@ -465,7 +466,7 @@ export default function ChatPane({
   // keep resolving one moment from one seam.
   const liveActivity = useSlotActivity(crewmate ? slotKey : '', {
     running: crewmateLive,
-    delegatedOnly: (!!paneSlot?.subagents_running || paneQueued) && !paneSlot?.running,
+    delegatedOnly: (showsSubagentWork(paneSlot) || paneQueued) && !paneSlot?.running,
     stopping: !!paneSlot?.stopping,
   })
   // The host declares the conversation surface; only the gateway decides

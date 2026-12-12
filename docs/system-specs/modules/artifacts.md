@@ -99,8 +99,9 @@ and never fetches one for it. The model card also needs the crew log on: with
 Every number on that card comes from the session's own crew log. `build_crew_main` in
 `kiro_crew.crew_main_contract` folds four renders -- `status`, `work`, `usage`,
 `approvals` -- into `CrewMainDerived`, every value a finished string. Absence is
-three-state in words: a missing key reads `not recorded`, a fold that could not be read
-reads `could not be read`. No value is a percentage, and every count states its
+three-state in words: a missing key reads `not recorded`, as does a credit total that no
+source reported (an unmetered provider writes no `credits`), and a fold that could not be
+read reads `could not be read`. No value is a percentage, and every count states its
 denominator where one exists.
 
 The model designs the card's layout but writes no number. It receives
@@ -541,7 +542,7 @@ doc stored as `widget` renders as raw inner HTML).
 | `artifact_update` | Modify content/name/description/tags; bumps version on content change. `clear_tags: true` removes every tag (the tool sends `tags: []`), because a client that drops empty lists never delivers `tags: []` itself; it is refused beside a non-empty `tags` |
 | `artifact_list` | List artifacts (filter by `tag`, `kind`, name `q`) |
 | `artifact_versions` | List version numbers for a slug |
-| `artifact_revert` | Revert the live state to a prior version; writes that version's content as a fresh snapshot tagged `reverted`, so the activity timeline shows the rollback |
+| `artifact_revert` | Revert the live state to a prior version; writes that version's content as a fresh snapshot tagged `reverted`, so the activity timeline shows the rollback. A version whose read set `content_redacted` is not written back, as on the page: the reply is an error that says nothing was written |
 | `artifact_delete` | Permanent delete (artifact + all versions) |
 | `artifact_folder_list` | List the folder tree (id, name, parent_id, path, item_count) |
 | `artifact_folder_create` | Create a folder; `parent` = id or path (mkdir -p) |
@@ -600,7 +601,7 @@ with a message before any request, and a given N always reads that version.
 | `PATCH` | `/api/artifacts/{slug}/pin` | Star/unstar — body `{pinned: bool}` (strictly boolean; non-booleans rejected). Metadata-only, no version bump |
 | `PATCH` | `/api/artifacts/{slug}/relocate` | Point a file-backed artifact at a validated `source_path`; dashboard HTTP surface only (the `artifact_move` MCP tool moves folders instead) |
 | `GET` | `/api/artifacts/session-docs` | Virtual, read-only list of non-code documents produced across chat sessions (the "All" firehose). `?session=<slot>` scopes to one session. Creates nothing; each entry carries `saved` (pinned) + `slug`. Registered before the `/{slug}` dynamic route |
-| `POST` | `/api/artifacts/materialize` | Turn a recorded chat document into a real, pinned file-backed artifact — body `{path}`. The path MUST be a document recorded in chat `file_changes` (authorization allowlist); the read goes through `hooks.safe_read_file_bytes` (is_sensitive_path + `O_NOFOLLOW` + `MAX_FILE_BYTES` cap). Idempotent by `source_path` |
+| `POST` | `/api/artifacts/materialize` | Turn a recorded chat document into a real, pinned file-backed artifact — body `{path}`. The path MUST be a document recorded in chat `file_changes` (authorization allowlist); the read goes through `hooks.safe_read_file_bytes_with_identity(..., canonical_gate=True)` (the sensitive-path gate + `O_NOFOLLOW` + the opened file's inode in the allowlist + `MAX_FILE_BYTES` cap), on the artifact store's worker, so a resolver stall cannot refuse a healthy document ([security: `is_sensitive_resolved_path`](security.md)). Idempotent by `source_path` |
 | `GET` | `/api/artifacts/{slug}/versions` | `{slug, versions: [int]}` |
 | `GET` | `/api/artifacts/{slug}/docx` | A `markdown` or `text` artifact as a Word file attachment (`artifact_docx.build`), the live text or `?version=N`; the text is the detail route's redacted text. Coded errors: `bad_version` and `bad_slug` and `unsupported_kind` 400, `not_found` 404, `too_large` 413, `read_failed` 500. The redaction and the build run off the event loop. Same headers as `/api/artifact-downloads/{id}` |
 | `GET` | `/api/artifacts/{slug}/versions/{n}` | Specific version content |
@@ -859,6 +860,30 @@ shows its tag chips with no add or remove, since a tag change sends the whole li
 The read sets those two flags the way it sets `content_redacted`: only when masking
 changed the stored value. The type control sends only the kind, so it stays
 (`ArtifactDetailPage.maskedEdit.test.tsx`).
+
+### Edition artifact actions (`registerArtifactActions`)
+
+An edition adds its own actions to every library entry and to the viewer through
+`registerArtifactActions` (`website/src/components/library/artifactActions.tsx`),
+called from its `extensions.tsx`. A contribution supplies `menuItems` (rendered as
+`DropdownMenuItem`s), `detail` (a line under the entry's name, or in the viewer
+header's status row), or both; each is handed the artifact and the surface
+(`list` or `viewer`) and renders inside its own ErrorBoundary, so a throwing
+contribution loses only itself.
+
+- With menu items registered, an entry with no menu of its own (a Home row, a
+  Home card) gets a "More actions" menu, and an entry with a bare pop-out button
+  (an All artifacts table row, a library card) moves the pop-out into that menu
+  beside the contributed items. A library card that already has a menu gets the
+  items in it.
+- The viewer's More menu lists the items except while editing, since an action
+  acts on the saved artifact.
+- A canvas artifact opens the canvas viewer, which has no header, so it shows no
+  contributed menu items and no detail line.
+- The core registers nothing. With no contribution every surface renders what it
+  did before the seam (`artifactActions.stock.test.tsx`); `artifactActions.test.tsx`
+  covers a build that registers some. The seam only draws: an action goes through
+  the edition's own routes, which authorize the caller.
 
 ### Publish panel (`PublishHub`) — reading a publish outcome
 
@@ -1660,8 +1685,12 @@ The save then runs a page written as `view.html` once, offline
 `member_dashboard_fields.verify_package_page`) and returns the outcome as the reply's
 `verification` block: `passed`, `failed` with each error's message and its line and
 column in the agent's own `view.html`, `timed_out` when the run hit its limit, or
-`skipped` with the reason. **The page is not given the record.** The check runs before the
-page is applied, so a page that is not live never receives a value: the read `LivePage.arm` builds for the tab is taken inside the
+`skipped` with the reason. A `subscribe` callback that throws counts as a script error
+too: the frame catches a callback's throw so the page's other callbacks still run, and
+hands it to a hook only the check installs before the page
+(`dashboard_frame.CALLBACK_THREW_HOOK`), which reports it as a script error (a thrown
+`Error` with the line it was thrown on); the tab installs no hook.
+**The page is not given the record.** The check runs before the page is applied, so a page that is not live never receives a value: the read `LivePage.arm` builds for the tab is taken inside the
 gateway only to be copied (`dashboard_synth.synthesize`), and the browser is handed the
 copy alone. The copy keeps the record's shape -- the fields the package declares, list
 lengths, nulls and absent fields, each value's type, a string's length and the kinds of its
@@ -1747,13 +1776,21 @@ in light and dark and preserve the intended design. A decorative surface can
 remain when it carries no text. A defined custom property is not an error.
 The host stylesheet retains its scheme-aware fallbacks. The colour checks read
 at most `MAX_THEME_RULES` (400) CSS rules and 16 selectors per rule, and a page
-past that bound is told the check stopped (`THEME_CUT_SHORT`).
+past that bound is told the check stopped (`THEME_CUT_SHORT`). Every check reads
+`theme.css` and each `<style>` element with its `/* ... */` comments replaced by
+white space, as a browser does: a `/*` inside a quoted string or an unquoted
+`url()` is text, and an unclosed comment ends with its own sheet.
 A type check (`font_warnings`, carried in `theme_warnings`) adds a soft line,
 worded as a pairing rule, when the page sets more than two distinct font
 families (a role variable and its generic families count as one: sans, serif
 or mono) or names a typeface instead of a role variable or a generic family;
 an `@font-face` that loads an inline `data:` font counts as the family it
-names. The frame's base styles carry three type role variables built only from
+names. A theme token counts as a family only when its name holds `font` and no
+other font property as a word of the name (size, weight, style, spacing and the
+like); a value that opens as a number or a numeric function, or carries a size,
+is read as the `font` shorthand, whose families follow the size (a length or a
+numeric function), so a `--font-size-lg: 1.25rem` type scale is not read as a
+typeface. The frame's base styles carry three type role variables built only from
 CSS generic families, never a named typeface: `--font-sans: system-ui,
 sans-serif` (the body default), `--font-serif: ui-serif, serif` and
 `--font-mono: ui-monospace, monospace`.
@@ -1928,7 +1965,7 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   text and one resolved `color`, so any JSON Canvas reader (Obsidian) opens the
   board. What JSON Canvas has no field for rides along as added fields: `shape`,
   `swatch` (the named colour), `hex`, `fill`, `weight`, `border`, `borderColor`,
-  `borderHex`, `shadow`, `ink`, `inkHex`, `fontSize`, `bold`, `italic`, `underline`, `strike`, `align`, `locked`
+  `borderHex`, `shadow`, `ink`, `inkHex`, `fontSize`, `bold`, `italic`, `underline`, `strike`, `align`, `valign` (only `"top"`, on rectangles, ellipses and diamonds), `locked`
   on nodes, and `swatch`, `line`, `dashed`, `route` on edges. Array order is
   stacking order, back to front. `shadow` is a boolean on shapes and stickies only:
   unset (a board saved before the option) keeps the drop shadow, `false` is off
@@ -2472,8 +2509,14 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   pointer entered the asking frame and the pointer is still over it, so a page
   link clicked just after opening the page or its tab opens on the first click;
   a sibling frame's reported input still refuses it. Otherwise it does not open: an "Open <host>" button
-  (`FrameLinkChip`), with the full URL as its title, appears at the frame's top
-  right corner and takes focus, and the person's click on it opens the link.
+  (`FrameLinkChip`), with the full URL as its title, appears just above the
+  frame's top right corner (below the frame when there is no room above, inside
+  its top right corner when there is room on neither side), one layer above the
+  frame and every box holding it, and takes focus, and the person's click on it
+  opens the link. A link that would open in this window reads "Open chat" for a
+  chat and "Open <page>" for any other dashboard page, named by its rail label,
+  Customize tab or Search Everywhere title ("Open Schedule"), or "Open page" when
+  none names it, with no new-window icon.
   It has no timer, so a slow reader does not lose it. It goes on the next click
   or key elsewhere, on a scroll that moves the frame (a chat transcript
   scrolling beside it does not count), on a resize, or on Escape. So a page that focuses its own frame cannot open a web URL or a new tab on a click

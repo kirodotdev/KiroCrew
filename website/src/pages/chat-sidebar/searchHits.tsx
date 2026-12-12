@@ -15,7 +15,7 @@ import type { ChatFolder } from '../../types'
 import { i18nT } from '../../i18n/t'
 import { cardLineClass, useSessionCardLines } from './cardLines'
 import { isPeerRow } from './rowIdentity'
-import type { SessionSearchScan } from './search'
+import type { SessionSearchScan, SessionSemanticCoverage } from './search'
 import { searchScanNoteText, type SearchScope } from './searchScope'
 import type { Slot } from './types'
 
@@ -29,6 +29,9 @@ export interface SidebarSearchView {
   snippetOf: (slot: Slot) => string | undefined
   /** The spans of that snippet the query matched, when the gateway sent them. */
   marksOf: (slot: Slot) => ReadonlyArray<readonly [number, number]> | undefined
+  /** Whether this row's hit was found by meaning, so its snippet is the matched
+   *  passage, need not hold the query's words, and is drawn without a highlight. */
+  isRelated: (slot: Slot) => boolean
   /** The row's folder, as its path, or undefined when it is not filed. */
   folderLabelOf: (slot: Slot) => string | undefined
 }
@@ -42,11 +45,13 @@ export function makeSidebarSearchView(
   folderOf: Readonly<Record<string, string>>,
   folderPaths: ReadonlyMap<string, string>,
   marks?: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>>,
+  related?: ReadonlySet<string>,
 ): SidebarSearchView {
   return {
     query: query.trim(),
     snippetOf: slot => (isPeerRow(slot) ? undefined : snippets?.get(slot.key)),
     marksOf: slot => (isPeerRow(slot) ? undefined : marks?.get(slot.key)),
+    isRelated: slot => !isPeerRow(slot) && !!related?.has(slot.key),
     folderLabelOf: slot => {
       if (isPeerRow(slot)) return undefined
       const id = folderOf[slot.key]
@@ -72,12 +77,50 @@ export function SearchHitTail({ slot, tail, preview, dot }: {
   const lines = useSessionCardLines()
   const snippet = search?.snippetOf(slot)
   if (!search || !snippet || tail !== preview) return <>{tail}</>
+  const related = search.isRelated(slot)
   return (
     <div className={`${ROW_STATUS_CLS} text-muted flex items-center gap-1.5 min-w-0${lines.preview > 1 ? ' !items-start' : ''}`}>
       {dot}
+      {related && <RelatedLabel />}
       <span className={`${cardLineClass(lines.preview)} min-w-0`} data-session-search-snippet>
-        <Highlighted text={snippet} indices={snippetIndices(search.query, snippet, search.marksOf(slot))} />
+        {/* A meaning row's passage need not hold the query, so a highlight would
+            mark stray letters; it is drawn plain. */}
+        {related ? snippet : <Highlighted text={snippet} indices={snippetIndices(search.query, snippet, search.marksOf(slot))} />}
       </span>
+    </div>
+  )
+}
+
+/** The "Related" chip on a row the search found by meaning rather than by the
+ *  words typed (RFC session semantic search 8.2). Text, so it reads the same in a
+ *  screen reader and with no colour. *passage*, the matched text, joins the hint in
+ *  its tooltip where the row has no line to show it on, and is read out after the
+ *  label, since a tooltip on a span no one can focus reaches no screen reader. */
+export function RelatedLabel({ passage }: { passage?: string } = {}) {
+  const hint = i18nT('pages.chatSidebar.search_related_hint')
+  return (
+    <span
+      className="shrink-0 inline-flex items-center rounded px-1 text-[10px] font-medium text-muted bg-bg-hover"
+      title={passage ? `${hint}\n${passage}` : hint}
+      data-testid="session-search-related"
+    >
+      {i18nT('pages.chatSidebar.search_related')}
+      {passage && <span className="sr-only" data-testid="session-search-related-passage">{`: ${passage}`}</span>}
+    </span>
+  )
+}
+
+/** "Meaning search is still indexing some sessions.", while the meaning index
+ *  behind a search is still being built, so a missing hit can still arrive. */
+export function SemanticCoverageNote({ semantic, className, testId }: {
+  semantic: SessionSemanticCoverage | null
+  className?: string
+  testId: string
+}) {
+  if (!semantic) return null
+  return (
+    <div className={className} data-testid={testId}>
+      {i18nT('pages.chatSidebar.search_meaning_indexing')}
     </div>
   )
 }
@@ -203,13 +246,14 @@ export function SearchPendingLine() {
 
 /** The line above the search results: how many rows matched, a way to drop the
  *  filters that may be hiding more (the query stays), and why the list may be short. */
-export function SearchResultsHeader({ count, filtersOn, onClearFilters, failed, scan, scope }: {
+export function SearchResultsHeader({ count, filtersOn, onClearFilters, failed, scan, scope, semantic = null }: {
   count: number
   filtersOn: boolean
   onClearFilters: () => void
   failed: boolean
   scan: SessionSearchScan | null
   scope: SearchScope
+  semantic?: SessionSemanticCoverage | null
 }) {
   return (
     <div className="px-3 pt-1 pb-2 text-[11px] text-muted select-none" data-testid="sidebar-search-header">
@@ -237,6 +281,7 @@ export function SearchResultsHeader({ count, filtersOn, onClearFilters, failed, 
           {searchScanNoteText(scope, scan)}
         </div>
       )}
+      {!failed && <SemanticCoverageNote semantic={semantic} className="mt-1" testId="sidebar-search-semantic-note" />}
     </div>
   )
 }

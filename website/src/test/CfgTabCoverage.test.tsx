@@ -89,7 +89,7 @@ const CFG = {
   },
   session: { timeout_secs: 3600, pool_size: 2, pool_agent: '', pool_ttl_secs: 600 },
   memory: { embedding_provider: 'inherited-embedder' },
-  auto_update: true,
+  overnight_update: true,
 }
 
 /** Clone so a per-test tweak never leaks into the shared fixture. */
@@ -586,18 +586,35 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
 
   it('flips a boolean row and patches the negated value', async () => {
     const updated = clone()
-    updated.auto_update = false
+    updated.overnight_update = false
     seed(CFG, updated)
 
     await renderTab()
-    const toggle = toggleFor('Auto Update')
+    const toggle = toggleFor('Update overnight')
     expect(toggle).toHaveTextContent('on')
 
     fireEvent.click(toggle)
     expect(toggle).toHaveTextContent('off')
     await waitFor(() => {
-      expect(vi.mocked(api).patchConfig).toHaveBeenCalledWith('auto_update', false)
+      expect(vi.mocked(api).patchConfig).toHaveBeenCalledWith('overnight_update', false)
     })
+  })
+
+  it('tells the desktop app when the overnight switch is saved here', async () => {
+    const setAutoDownload = vi.fn(() => Promise.resolve({ ok: true }))
+    const prior = (window as unknown as { updateAPI?: unknown }).updateAPI
+    ;(window as unknown as { updateAPI?: unknown }).updateAPI = { setAutoDownload }
+    try {
+      const updated = clone()
+      updated.overnight_update = false
+      seed(CFG, updated)
+
+      await renderTab()
+      fireEvent.click(toggleFor('Update overnight'))
+      await waitFor(() => expect(setAutoDownload).toHaveBeenCalledWith(false))
+    } finally {
+      ;(window as unknown as { updateAPI?: unknown }).updateAPI = prior
+    }
   })
 
   it('surfaces a failed patch in the card that hosts the save banner', async () => {
@@ -796,7 +813,7 @@ describe('KiroCrewCfgTab — subagent settings', () => {
 
     // A patch elsewhere on the page replaces the cached config; the subagent
     // block must follow the server, discarding the uncommitted 150.
-    fireEvent.click(toggleFor('Auto Update'))
+    fireEvent.click(toggleFor('Update overnight'))
     await waitFor(() => expect(num('Max Turns per Subagent').value).toBe('42'))
     expect(saveBtn()).toBeDisabled()
   })
@@ -805,13 +822,13 @@ describe('KiroCrewCfgTab — subagent settings', () => {
     // A harness switch or warm-pool edit on the same tab replaces the cached
     // config with a new object whose subagent values are unchanged.
     const updated = clone()
-    updated.auto_update = false
+    updated.overnight_update = false
     seed(CFG, updated)
 
     const { container } = await renderBoth()
     fireEvent.change(num('Max Turns per Subagent'), { target: { value: '150' } })
-    fireEvent.click(toggleFor('Auto Update'))
-    await waitFor(() => expect(vi.mocked(api).patchConfig).toHaveBeenCalledWith('auto_update', false))
+    fireEvent.click(toggleFor('Update overnight'))
+    await waitFor(() => expect(vi.mocked(api).patchConfig).toHaveBeenCalledWith('overnight_update', false))
     // useDirtyTrack ticks once the saved config is back in the cache, i.e. the
     // same render that hands both cards the new config object.
     await waitFor(() => expect(container.querySelector('.text-ok')).not.toBeNull())

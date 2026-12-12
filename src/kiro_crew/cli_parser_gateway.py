@@ -422,6 +422,69 @@ def register_logs_parser(sub: _Commands) -> None:
     )
 
 
+def register_grants_parser(sub: _Commands) -> None:
+    """``kirocrew grants``: answer an app's grant request from a terminal (``cli_grants``)."""
+    from kiro_crew.cli_grants import MEMORY_SETTINGS
+
+    # No flag abbreviations here or on a verb: the deny floor reads these words, and an
+    # accepted ``--po`` for ``--port`` is one more spelling it would have to know.
+    grants = cli_help.add_command(sub, "grants", allow_abbrev=False)
+    grants.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="Dashboard port (default: resolved from KIROCREW_PORT env or dashboard.url config)",
+    )
+    verbs = grants.add_subparsers(dest="grants_command", metavar="<command>", required=True)
+    listed = verbs.add_parser(
+        "requests", help="List the grant requests that wait for an answer", allow_abbrev=False
+    )
+    listed.add_argument("--json", action="store_true", help="Print JSON instead of a table")
+    shown = verbs.add_parser(
+        "show", help="Show one grant request: who asks, and for what", allow_abbrev=False
+    )
+    shown.add_argument("request_id", help="The request's id (greq_...)")
+    shown.add_argument("--json", action="store_true", help="Print JSON instead of text")
+    approve = verbs.add_parser(
+        "approve",
+        help="Approve one request; asks you to type the code the app shows",
+        description=(
+            "Approve one grant request. It shows the request, then asks you to type the "
+            "code the app shows on its own screen. It needs an interactive terminal and "
+            "does not run from an agent session. With no --scope it gives every scope the "
+            "app asked for except bots:chat; with no --bot it gives no Bot."
+        ),
+        allow_abbrev=False,
+    )
+    approve.add_argument("request_id", help="The request's id (greq_...)")
+    approve.add_argument(
+        "--scope",
+        action="append",
+        metavar="SCOPE",
+        help="Give this scope; repeat it. Named once, only the named scopes are given",
+    )
+    approve.add_argument(
+        "--bot", action="append", metavar="BOT", help="Give this Bot; repeat it (default: none)"
+    )
+    approve.add_argument(
+        "--memory",
+        choices=MEMORY_SETTINGS,
+        help="What a Bot's turn for this app does with the Bot's memory (default: read)",
+    )
+    approve.add_argument(
+        "--no-chat-titles", action="store_true", help="Hide chat titles from the chat list"
+    )
+    approve.add_argument(
+        "--entitlement",
+        action="append",
+        metavar="NAME",
+        help="Give this entitlement; repeat it (default: none)",
+    )
+    deny = verbs.add_parser("deny", help="Deny one request", allow_abbrev=False)
+    deny.add_argument("request_id", help="The request's id (greq_...)")
+    deny.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
+
+
 def register_token_parser(sub: _Commands) -> None:
     token_parser = cli_help.add_command(sub, "token")
 
@@ -528,6 +591,7 @@ Reads this install's usage store directly; no running gateway is needed.
 Examples:
   kirocrew usage                     # spend per day, last 7 days
   kirocrew usage --by model          # the same window, one row per model
+  kirocrew usage --by effort         # one row per reasoning effort the turns asked for
   kirocrew usage --since 2026-11-01  # from that local day through today
   kirocrew usage --days 1 --json     # today, as one JSON document
 """,
@@ -548,7 +612,7 @@ Examples:
     )
     usage_parser.add_argument(
         "--by",
-        choices=("model", "agent", "channel", "session"),
+        choices=("model", "agent", "channel", "session", "effort"),
         default=None,
         help="Group the window's totals by this field instead of by day",
     )

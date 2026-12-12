@@ -619,6 +619,13 @@ def _branch_conditions(stmt: ast.stmt) -> list[ast.AST]:
         expr = getattr(stmt, attr, None)
         if isinstance(expr, ast.AST):
             out.append(expr)
+    # A match guard and an except type are evaluated once their branch is reached.
+    for case in getattr(stmt, "cases", None) or []:
+        if case.guard is not None:
+            out.append(case.guard)
+    for handler in getattr(stmt, "handlers", None) or []:
+        if handler.type is not None:
+            out.append(handler.type)
     return out
 
 

@@ -476,6 +476,11 @@ class _PumpMixin(ManagerComponent):
                 params.get("_parent_live_agent") or ""
             )
             held = tuple(await asyncio.to_thread(held_spawn_limits, parent, agent))
+            from kiro_crew.session_work_dir import first_run_key
+
+            # A follow-up's first-run key (``conversation_run_dir``), read off the loop too.
+            key = str(params.get("conversation_key") or "")
+            first_key = await asyncio.to_thread(first_run_key, key) if params.get("cwd") else None
             # Neither the queued entry nor the durable row carries a policy
             # (``queue_params`` never stores one, ``taskq_build_record`` drops
             # the key); the filter keeps a params dict that somehow holds one
@@ -502,6 +507,7 @@ class _PumpMixin(ManagerComponent):
                 _parent_spawn_policy=policy,
                 _parent_held_spawn=held,
                 _agent_check=agent_check,
+                _first_run_key=first_key,
                 _from_queue=True,
                 _stop_before_claim=store is not None,
                 _child_registration=store is None,
@@ -557,6 +563,7 @@ class _PumpMixin(ManagerComponent):
                 _parent_spawn_policy=policy,
                 _parent_held_spawn=held,
                 _agent_check=agent_check,
+                _first_run_key=first_key,
                 _from_queue=True,
                 _claimed=claimed,
                 _child_registration=False,

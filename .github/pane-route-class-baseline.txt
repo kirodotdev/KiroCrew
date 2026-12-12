@@ -599,6 +599,7 @@ PUT /api/apps/{name}/config
 PUT /api/deploy/config
 PUT /api/deploy/profiles/{name}
 PUT /api/gateway/live-target/removal-lease
+PUT /api/lessons/trigger
 PUT /api/mcp/servers/{name}
 PUT /api/members/{slug}/goals/key-results
 PUT /api/members/{slug}/goals/long-term

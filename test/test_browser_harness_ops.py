@@ -1142,7 +1142,8 @@ def test_navigate_judges_the_url_the_page_landed_on_not_only_the_one_asked_for(
     out = run(ops.run_op("navigate", {"url": "https://public.example/r"}, _gated_ctx(fake, gate)))
     assert out["ok"] is False and out["code"] == "redirect_refused"
     assert "127.0.0.1:5173" in out["error"] and "about:blank" in out["error"]
-    assert seen == ["http://127.0.0.1:5173/admin"]
+    # Judged before opening (the URL asked for) and again where it landed.
+    assert seen == ["https://public.example/r", "http://127.0.0.1:5173/admin"]
     assert fake.calls[-1] == ("goto", {"url": "about:blank"}), "the landed page is left"
     assert "consoleMessages" not in fake.page_methods(), "nothing more is read off that page"
     # The same gate lets a public landing through untouched.

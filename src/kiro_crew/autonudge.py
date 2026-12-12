@@ -115,6 +115,8 @@ from kiro_crew.autonudge_service.model import (  # noqa: F401 -- re-exported
     SESSION_START_FAILURE_REASON,
     STOP_SENTINEL_REASON,
     STRUCTURAL_TERMINAL_REASON,
+    UNVERIFIED_ROW_HOLD_DETAIL,
+    UNVERIFIED_ROW_REASON,
     AutoNudgeStaleBaseline,
     AutoNudgeStoreUnvetted,
     MonitorUpdateConflict,

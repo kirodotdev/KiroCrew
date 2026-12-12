@@ -206,6 +206,13 @@ async def new_conversation(
     self.reclaim()
     # Best-effort teardown of the old session on the shared process so its
     # context doesn't linger (RSS growth). Never let cleanup mask success.
+    if self.backend == ACP_BACKEND_KAS:
+        # KAS's teardown verb deletes the record, and that delete reads the engine's
+        # whole session store first: on a large store it outlasts the teardown bound,
+        # on the process this provider's next turn runs on. The old session is closed
+        # instead and its delete goes to the ``released_sessions`` sweep, due at once
+        # (``_release_ending``; an incognito or temporary one is still deleted here).
+        old.defer_record_delete = True
     _destroy_failed = False
     try:
         await old.destroy()

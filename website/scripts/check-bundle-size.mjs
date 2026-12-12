@@ -110,6 +110,13 @@ export const CHUNK_BUDGETS = {
   'emacs-lisp': 810 * KB, // measured 772 KB
   cpp: 806 * KB, // measured 767 KB
 
+  // @silurus/ooxml's prebuilt presentation engine (0.91.1), reached ONLY
+  // through officeDeckRender.ts's lazy `import()` when a deck opens in the file
+  // panel; it is not on the first load. The name and size are the vendor's and
+  // change only with an ooxml upgrade -- re-measure and rename this entry then,
+  // the same contract as the mermaid entry below.
+  'presentation-CEIzNIP1': 700 * KB, // measured 663 KB
+
   // The oniguruma regex engine WASM payload backing those grammars
   // (PR #4072); a single prebuilt binary, loaded on demand.
   wasm: 640 * KB, // measured 608 KB

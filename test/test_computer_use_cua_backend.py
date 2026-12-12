@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.computer_use import floors, screencast
+from kiro_crew.computer_use import floors, screencast, windows_desktop
 from kiro_crew.computer_use.driver_runtime import session as session_mod
 from kiro_crew.computer_use.driver_runtime.backend import CuaBackend, is_secure_element
 from kiro_crew.computer_use.driver_runtime.pin import OS_LINUX, OS_MACOS, OS_WINDOWS
@@ -510,6 +510,25 @@ class TestSessionGate:
         backend, fake = _backend(session=lambda: wayland)
         result = backend.list_apps()
         assert not result.ok and "X server" in result.text and fake.calls == []
+
+    @pytest.mark.parametrize(
+        ("session", "reason"),
+        [
+            pytest.param(0, windows_desktop.SESSION0_REASON, id="session0"),
+            pytest.param(None, windows_desktop.UNREADABLE_REASON, id="unreadable"),
+        ],
+    )
+    def test_a_windows_session_with_no_desktop_refuses_with_the_native_reason(
+        self, monkeypatch: pytest.MonkeyPatch, session: "int | None", reason: str
+    ) -> None:
+        # The same fact and sentence as the built-in driver, refused in ``_call``.
+        monkeypatch.setattr(windows_desktop, "session_id", lambda: session)
+        backend, fake = _backend(OS_WINDOWS, session=session_mod.detect_windows)
+        result = backend.list_apps()
+        assert not result.ok and fake.calls == []
+        assert result.text == (
+            f"computer use is not supported on this platform (windows): {reason}"
+        )
 
 
 class TestLaunch:

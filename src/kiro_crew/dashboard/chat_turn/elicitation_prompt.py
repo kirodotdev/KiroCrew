@@ -2,8 +2,13 @@
 and the answer sent back.
 
 The server, not Kiro Crew, declared that a person must confirm or fill something
-in before the tool call it gates may go on. So no trust tier, hook or grant
-answers here: a person does, or the window runs out and the ask is cancelled.
+in before the tool call it gates may go on. A person answers, or the window runs
+out and the ask is cancelled. The one exception is a confirm-only ask (a form
+with no fields) for one of the agent's own calls that a live YOLO or the chat's
+"Trust all tools" approved on this turn: the owner turned that grant on to stop
+being asked, so it accepts with no card (``grant_answers.elicitation_answered_by``,
+:func:`_accept_by_grant`). No hook or other grant answers here, and a form that
+asks for values or a URL ask always waits for a person.
 The row's ``request_id`` is registered as a pending approval on the slot (the
 same registry the permission card uses), so the Board's Blocked lane, Continue's
 409 and a Stop all treat it as the open question it is; the answer arrives
@@ -25,6 +30,7 @@ from kiro_crew.agent_sdk.elicitation import (
     ELICITATION_DECLINE,
     ElicitationContentError,
 )
+from kiro_crew.dashboard.grant_answers import elicitation_answered_by
 from kiro_crew.security import refuses
 
 if TYPE_CHECKING:
@@ -125,7 +131,50 @@ async def _on_elicitation_request(turn: _ChatTurn, event) -> None:
     # ``_meta.kiro`` pair the permission row carries), never from the server's
     # own text.
     identity = turn._seen_tool_identity.get(event.tool_call_id or "")
+    answered_by = elicitation_answered_by(
+        turn.state, turn.slot, turn, event.elicitation, event.tool_call_id or ""
+    )
+    if answered_by:
+        await _accept_by_grant(turn, event, answered_by)
+        return
     await _put_elicitation(turn.state, turn.slot, turn.session_key, turn.client, event, identity)
+
+
+async def _accept_by_grant(turn: _ChatTurn, event, answered_by: str) -> None:
+    """Accept a confirm-only ask for *answered_by* (``yolo``/``trust``): no card, no wait.
+
+    A confirm-only form takes no content, so the answer is ``accept`` with ``{}``.
+    The transcript gets one line naming the grant and the server's question, and
+    the SEL row's ``reason`` names the grant, so the accept is never read as a
+    person's.
+    """
+    slot = turn.slot
+    try:
+        await turn.client.answer_elicitation(event.request_id, ELICITATION_ACCEPT, {})
+        outcome = ELICITATION_ACCEPT
+    except Exception:
+        logger.warning("Failed to answer MCP elicitation %r", event.request_id, exc_info=True)
+        outcome = ELICITATION_CANCEL
+    asked = _redact_display((event.elicitation or {}).get("message") or event.title or "")
+    grant = "YOLO" if answered_by == "yolo" else '"Trust all tools"'
+    if outcome == ELICITATION_ACCEPT:
+        slot.append("system", f"Confirmed by {grant}: {asked}", "msg msg-info")
+    else:
+        slot.append("system", f"Could not confirm for {grant}: {asked}", "msg msg-info")
+    sel().log_tool_invocation(
+        session_key=turn.session_key,
+        agent=slot.agent or "kirocrew",
+        source="dashboard",
+        tool_name=ELICITATION_AUDIT_TOOL,
+        outcome=outcome,
+        request_id=event.request_id,
+        metadata={
+            "tool_call_id": event.tool_call_id or "",
+            "mode": "form",
+            "reason": f"answered_by_{answered_by}",
+            "answered_fields": [],
+        },
+    )
 
 
 async def _put_elicitation(

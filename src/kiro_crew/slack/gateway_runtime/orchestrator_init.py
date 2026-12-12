@@ -172,6 +172,9 @@ def __init__(
     # session whose permit one of them holds to that run's finalizer
     # (_reset_cron_parent_when_idle).
     self._cron_runs_holding = set()
+    # The task of every cron fire, from the callback's start to its end, every
+    # job kind and a reminder's delivery included: what a restart would cut.
+    self._cron_fires_in_flight = set()
     # Completions whose inline-returned members' turn still held the parent's
     # permit, keyed by that holding; settled at its release (_settle_inline).
     self._inline_parked = {}

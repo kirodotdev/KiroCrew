@@ -39,7 +39,7 @@ class _CountingTurn:
         self.turns = 0
 
     @contextlib.asynccontextmanager
-    async def __call__(self, sessions, *, task):
+    async def __call__(self, sessions, *, task, fresh_conversation=False):
         self.turns += 1
         yield _Client()
 

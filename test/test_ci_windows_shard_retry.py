@@ -269,8 +269,8 @@ def test_every_step_that_loads_the_plugin_is_given_the_changed_files(jobs) -> No
 
 
 def test_no_invocation_that_measures_coverage_loads_the_plugin(jobs) -> None:
-    # The retry pass drops the coverage options, so a shard that feeds the
-    # coverage gate would lose the retried tests' lines from it.
+    # A shard that feeds the coverage gate does not load the plugin: wiring one
+    # to it is a workflow change this pin holds back until it is made on purpose.
     loading = _loading_steps(jobs)
     assert loading
     for name, step in loading:

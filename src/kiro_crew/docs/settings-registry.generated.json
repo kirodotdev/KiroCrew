@@ -2,14 +2,6 @@
   "$comment": "AUTO-GENERATED from the dashboard settings panels by website/scripts/gen-settings-registry.mjs — DO NOT EDIT. How to use a route: settings-deeplink.md (same directory).",
   "settings": [
     {
-      "id": "about.install-app-updates-automatically",
-      "label": "Install app updates automatically",
-      "tab": "about",
-      "route": "/settings/about?highlight=about.install-app-updates-automatically",
-      "description": "Downloads in the background and installs when you quit the app.",
-      "guidable": true
-    },
-    {
       "id": "about.release-notes",
       "label": "Release notes",
       "tab": "about",
@@ -42,12 +34,12 @@
       "guidable": true
     },
     {
-      "id": "about.update-the-gateway-automatically",
-      "label": "Update the gateway automatically",
+      "id": "about.update-overnight",
+      "label": "Update overnight",
       "tab": "about",
-      "route": "/settings/about?highlight=key%3Aauto_update",
-      "hint": "Downloads updates. They take effect when you restart Kiro Crew.",
-      "configKey": "auto_update",
+      "route": "/settings/about?highlight=key%3Aovernight_update",
+      "hint": "When an update is ready, Kiro Crew restarts onto it shortly after midnight in your time zone. Chats that were running pick up where they stopped, and every chat keeps its settings. When off, updates wait for you to restart.",
+      "configKey": "overnight_update",
       "guidable": true
     },
     {
@@ -1205,11 +1197,11 @@
       "guidable": true
     },
     {
-      "id": "chat.open-sidebar-sessions-in-a-session-tab",
-      "label": "Open Sidebar Sessions in a Session Tab",
+      "id": "chat.open-sessions-in-their-own-tab",
+      "label": "Open Sessions in Their Own Tab",
       "tab": "chat",
-      "route": "/settings/chat/sessions?highlight=chat.open-sidebar-sessions-in-a-session-tab",
-      "hint": "A click opens the session in its own session tab instead of replacing the active tab's session.",
+      "route": "/settings/chat/sessions?highlight=chat.open-sessions-in-their-own-tab",
+      "hint": "A session you open from the sidebar, or a new chat, opens in its own tab instead of replacing the active tab's session.",
       "guidable": true
     },
     {
@@ -1654,7 +1646,8 @@
       "label": "Title Instructions",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.title_instructions",
-      "hint": "How an auto title should read, for example “Start with the repo name, then a verb”. A title written as a sentence is not used. A title over 12 words is not used either (24 characters in Chinese, Japanese or Thai, and 40 in Slack or Telegram). A title you renamed never changes.",
+      "description": "A title is not used when it is a sentence or runs past 12 words (24 characters in Chinese, Japanese or Thai, or 40 in Slack and Telegram), and it is cut at 80 characters.",
+      "hint": "How an auto title should read, for example “Start with the repo name, then a verb”.",
       "configKey": "dashboard.title_instructions",
       "guidable": true
     },
@@ -1747,6 +1740,15 @@
       "tab": "computer-use",
       "route": "/settings/computer-use?highlight=computer-use.enable-computer-use",
       "hint": "Lets the agent read desktop app windows and use their controls. An agent cannot turn it on.",
+      "guidable": false
+    },
+    {
+      "id": "computer-use.keep-the-screen-awake-while-computer-use-runs",
+      "label": "Keep the screen awake while Computer Use runs",
+      "tab": "computer-use",
+      "route": "/settings/computer-use?highlight=computer-use.keep-the-screen-awake-while-computer-use-runs",
+      "description": "Also stops the screen saver and screen lock from starting, including one your organization sets on a Mac.",
+      "hint": "Keeps the display on while the agent drives your desktop, and for up to five minutes after its last action.",
       "guidable": false
     },
     {
@@ -1990,6 +1992,14 @@
       "guidable": true
     },
     {
+      "id": "developer.let-installed-apps-chat-with-your-bots",
+      "label": "Let installed Apps chat with your Bots",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.let-installed-apps-chat-with-your-bots",
+      "hint": "Apps can use only the Bots you tick on each App's page. Turn this switch off to stop every App's access at once.",
+      "guidable": true
+    },
+    {
       "id": "developer.mark-out-of-date-dashboard-fields",
       "label": "Mark out-of-date Dashboard fields",
       "tab": "developer",
@@ -2112,6 +2122,13 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Adecisions.nudge_wake.provider",
       "configKey": "decisions.nudge_wake.provider",
+      "guidable": true
+    },
+    {
+      "id": "developer.worker-guidance-for-conductor-chats",
+      "label": "Worker guidance for conductor chats",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.worker-guidance-for-conductor-chats",
       "guidable": true
     },
     {
@@ -2245,6 +2262,14 @@
       "tab": "display",
       "route": "/settings/display/terminal?highlight=display.font-size",
       "hint": "Text size in the built-in terminal, measured in pixels.",
+      "guidable": true
+    },
+    {
+      "id": "display.keep-the-roster-open-on-the-bots-page",
+      "label": "Keep the roster open on the Bots page",
+      "tab": "display",
+      "route": "/settings/display/dock?highlight=display.keep-the-roster-open-on-the-bots-page",
+      "hint": "Opens the Bots page with the roster beside the chat, in every tab and window of this browser. Closing the roster hides it until you open the Bots page again. This setting does not apply on a phone.",
       "guidable": true
     },
     {
@@ -2761,6 +2786,15 @@
       "guidable": false
     },
     {
+      "id": "security.let-the-agent-s-browser-reach-your-local-network",
+      "label": "Let the agent’s browser reach your local network",
+      "tab": "security",
+      "route": "/settings/security/browser?highlight=key%3Abrowser.local_network_access",
+      "description": "Turn this off if the agent browses sites you don’t trust. Internal sites that load data from your network will then stop loading.",
+      "configKey": "browser.local_network_access",
+      "guidable": false
+    },
+    {
       "id": "security.live-security-posture",
       "label": "Live Security Posture",
       "tab": "security",
@@ -2916,6 +2950,13 @@
       "hint": "On: every generated skill waits in the pending queue until you approve it. Off: new text-only skills can publish automatically. Skills with scripts, and updates to an existing skill, always wait for approval unless automatic refinement is on.",
       "configKey": "skills.approval_required",
       "guidable": false
+    },
+    {
+      "id": "voice.auto-speak-only-replies-to-dictated-messages",
+      "label": "Auto-speak only replies to dictated messages",
+      "tab": "voice",
+      "route": "/settings/voice?highlight=voice.auto-speak-only-replies-to-dictated-messages",
+      "guidable": true
     },
     {
       "id": "voice.auto-speak-responses",

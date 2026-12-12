@@ -20,13 +20,14 @@
  * headless Linux box, which a browser behind an `ssh -L` tunnel still reaches as
  * direct-local): there every click could only copy the path.
  *
- * The in-app items ("Open in side panel", "Show folder in side panel") render
- * whenever the host passes the matching handler, in every deployment, as their
- * own group above the native rows. They act on the viewer's own screen, so they
- * are the menu's one action that works whether or not the browser shares a
- * machine with the gateway, including an `ssh -L` tunnel that `directLocal`
- * cannot tell apart from a local browser. They need no locality gate and do not
- * change the native rows' gates.
+ * The in-app items ("Open in side panel", "Pop out to window", "Show folder in
+ * side panel") render whenever the host passes the matching handler, in every
+ * deployment, as their own group above the native rows. "Pop out to window" also
+ * needs a side-panel host above (`FilePopoutHost`). They act on the viewer's own
+ * screen, so they are the menu's one action that works whether or not the
+ * browser shares a machine with the gateway, including an `ssh -L` tunnel that
+ * `directLocal` cannot tell apart from a local browser. They need no locality
+ * gate and do not change the native rows' gates.
  *
  * The reveal label is platform-aware — it reuses the same gatewayPlatform-driven
  * wording MarkdownPanel's overflow menu uses, so the two menus name the identical
@@ -59,6 +60,7 @@ import { api, ApiError } from '../api/client'
 import { copyToClipboard } from '../utils/clipboard'
 import { canOpenFileInEditor, openFileInEditor } from '../lib/electron'
 import { parentDir } from '../utils/parentDir'
+import { useFilePopout } from './filePopoutContext'
 import { i18nT } from '../i18n/t'
 
 /** What the wrapped path is on disk. Directories cannot be "opened".
@@ -358,6 +360,18 @@ function FilePathMenuItems({ filePath, kind, onFileOpen, onFolderOpen }: FilePat
   const containingFolder = !isDir && onFolderOpen ? parentDir(filePath) : null
   const openInPanelLabel = i18nT('components.filePathMenu.open_in_side_panel')
   const openFolderLabel = i18nT('components.filePathMenu.show_folder_in_side_panel')
+  // The side panel's own "Pop out to window", one click sooner: for a file the
+  // host can also open in its panel, under a side-panel host (FilePopoutHost).
+  // Its label and its disabled title are the panel row's own strings, and like
+  // that row it waits while the chat's panel holds unsaved edits for this file:
+  // the window reads the file from disk. shortcut: a cited `:line` is dropped,
+  // since the pop-out window opens a file with no line; pass it once the window
+  // takes one.
+  const popoutHost = useFilePopout(filePath)
+  const popout = !isDir && onFileOpen ? popoutHost : null
+  const popoutUnsaved = !!popout?.unsaved
+  const popoutLabel = i18nT('components.markdownPanel.pop_out_to_window')
+  const popoutReason = i18nT('components.markdownPanel.save_or_discard_changes_first')
 
   // Copy path's whole acknowledgment is the glyph flipping to a tick and back
   // (see useCopyAck, shared with the Office card). The Copy item keeps the menu
@@ -413,6 +427,22 @@ function FilePathMenuItems({ filePath, kind, onFileOpen, onFolderOpen }: FilePat
         >
           <PanelRight size={14} className="lucide-inline" aria-hidden="true" />
           {openInPanelLabel}
+        </ContextMenuItem>
+      )}
+      {popout && (
+        <ContextMenuItem
+          onSelect={popout.open}
+          disabled={popoutUnsaved}
+          title={popoutUnsaved ? popoutReason : undefined}
+          aria-label={popoutLabel}
+        >
+          <ExternalLink size={14} className="lucide-inline" aria-hidden="true" />
+          {popoutLabel}
+          {/* Inline as well: a disabled Radix item takes no pointer events, so
+              its `title` never shows on hover. */}
+          {popoutUnsaved && (
+            <span className="ml-auto pl-3 text-[10px] text-muted">{popoutReason}</span>
+          )}
         </ContextMenuItem>
       )}
       {containingFolder && onFolderOpen && (

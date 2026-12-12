@@ -1597,11 +1597,8 @@ class AdmissionService:
         assert self._store is not None
         prior_cancel = live.work.reason is ReasonCode.CANCELLED_BY_USER
         target = S.CANCELLED if prior_cancel else S.UNKNOWN_OUTCOME
-        try:
-            # The terminal write clears the payload, so it is read first.
-            payload = await self._store.tasks.run(self._store.payload_sync, live.work.work_id)
-        except Exception:  # noqa: BLE001 -- the note then carries no prompt
-            payload = None
+        # The terminal write clears the payload, so it is read first.
+        payload = await _settle.reconcile_payload(self._store, live.work.work_id)
         try:
             live.work = await self._store.advance(
                 live.work,

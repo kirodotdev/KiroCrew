@@ -1534,7 +1534,7 @@ async def screen_approval(transport: Any, event: Any) -> str | None:
         )
     if reason is None:
         return None
-    from kiro_crew.deny_notice import steer_refusal_notice
+    from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
 
     try:
         await steer_refusal_notice(
@@ -1542,6 +1542,8 @@ async def screen_approval(transport: Any, event: Any) -> str | None:
             str(getattr(event, "title", "") or ""),
             reason,
             cause=cause_for(reason),
+            # The reject that follows is reject() below, which sends this reason.
+            reason_sent=bool(host_reject_kwargs(event, reason, cause=cause_for(reason))),
         )
     except asyncio.CancelledError:
         # A cancel here skips the caller's reject, and an unanswered permission

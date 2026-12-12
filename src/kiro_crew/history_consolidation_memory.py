@@ -116,6 +116,9 @@ def _semantic_snapshot_in_pages(
 
     A page whose rows do not move the cursor ends the walk, so a store that
     ignores ``after_key`` returns its rows once rather than looping.
+
+    Each row carries only the columns the pass reads (``consolidation_columns``),
+    so the walk does not copy every stored embedding just to drop it.
     """
     rows: list[dict] = []
     # ``""`` rather than no cursor, so the FIRST page takes the key-index plan too
@@ -123,7 +126,9 @@ def _semantic_snapshot_in_pages(
     # validates it, so ``key > ''`` leaves no row out.
     cursor = ""
     while True:
-        batch = vector_store.get_all_semantic(limit=page, after_key=cursor)
+        batch = vector_store.get_all_semantic(
+            limit=page, after_key=cursor, consolidation_columns=True
+        )
         fresh = [r for r in batch if str(r.get("key", "")) > cursor]
         rows.extend(fresh)
         if len(batch) < page or not fresh:

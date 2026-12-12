@@ -48,6 +48,20 @@ describe('UpdatePill', () => {
     expect(pill()).toBeInTheDocument()
   })
 
+  it('a container below its minimum version lights it when a pullable image reaches the floor', async () => {
+    const required = { update_available: null, update_required: true, update_image_version: '2.0.0', update_image_command: 'docker pull x:2.0.0', update_min_version: '1.5.0' }
+    await mount({ status: required })
+    expect(pill()).toBeInTheDocument()
+  })
+
+  it('a container image below the floor, or with no pull command, does not light it', async () => {
+    const r = await mount({ status: { update_available: null, update_required: true, update_image_version: '1.0.0', update_image_command: 'docker pull x:1.0.0', update_min_version: '1.5.0' } })
+    expect(pill()).not.toBeInTheDocument()
+    r.unmount()
+    await mount({ status: { update_available: null, update_required: true, update_image_version: '2.0.0' } })
+    expect(pill()).not.toBeInTheDocument()
+  })
+
   it('a gateway that only waits for a restart lights it, even with no newer build on offer', async () => {
     await mount({ status: { update_available: false, update_restart_ready: true } })
     expect(pill()).toBeInTheDocument()

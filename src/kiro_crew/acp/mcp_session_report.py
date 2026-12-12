@@ -68,6 +68,7 @@ from kiro_crew.acp.types import (
     EVENT_MCP_SERVER_INITIALIZED,
     METHOD_KAS_MCP_STATUS,
     METHOD_KAS_TOOLS_CHANGED,
+    METHOD_MCP_GOVERNANCE_DISABLED,
     JsonRpcMessage,
 )
 from kiro_crew.agent_sdk.mcp_problems import MCP_STATUS_CAP
@@ -122,12 +123,23 @@ NOT_MOUNTED_REASON = "check the server's command, then start a new session"
 #: Why Kiro Crew did not hand a server of the agent's spec to a session: the reason
 #: codes :meth:`McpSessionReport.record_withheld` keeps, one per drop point of the KAS
 #: projection (``kas_agents_mcp_servers._project_mcp_servers`` and the worker stub
-#: withdrawal, ``harness.kas_spec_projection.withdrawn_worker_stubs``).
+#: withdrawal, ``harness.kas_spec_projection.withdrawn_worker_stubs``) and of the
+#: session array an array harness is handed (``session_mcp.session_mcp_servers``
+#: *withheld_out*, the codex mirror's per-tool withhold, and the claude mirror's
+#: whole-array withhold).
 WITHHELD_REGISTRY = "registry"
 WITHHELD_SWITCHED_OFF = "switched_off"
 WITHHELD_FEATURE_OFF = "feature_off"
 WITHHELD_INSECURE_URL = "insecure_url"
 WITHHELD_STUB_WITHDRAWN = "stub_withdrawn"
+#: The spec entry declares neither a ``command`` nor a ``url``.
+WITHHELD_NO_TRANSPORT = "no_transport"
+#: A tool of the server is switched off, and this harness has no way to refuse one
+#: tool, so the whole server is withheld.
+WITHHELD_TOOL_LIMIT = "tool_limit"
+#: Kiro Crew does not govern the session's ``.claude/settings.local.json``, so the
+#: claude mirror withholds the whole array.
+WITHHELD_SETTINGS_UNGOVERNED = "settings_ungoverned"
 WITHHELD_REASONS = frozenset(
     {
         WITHHELD_REGISTRY,
@@ -135,6 +147,9 @@ WITHHELD_REASONS = frozenset(
         WITHHELD_FEATURE_OFF,
         WITHHELD_INSECURE_URL,
         WITHHELD_STUB_WITHDRAWN,
+        WITHHELD_NO_TRANSPORT,
+        WITHHELD_TOOL_LIMIT,
+        WITHHELD_SETTINGS_UNGOVERNED,
     }
 )
 
@@ -816,6 +831,9 @@ class McpSessionReport:
     #: snapshots list them (:data:`REGISTRY_FILTER_FIELDS`). They never report, so
     #: without this they would read as still connecting for the whole session.
     registry_dropped: tuple[str, ...] = ()
+    #: True once kiro-cli said it turned MCP off for this session
+    #: (:data:`METHOD_MCP_GOVERNANCE_DISABLED`): no declared server will report.
+    governance_off: bool = False
     #: Called with no argument each time a frame the transport folded in changed
     #: this report (:meth:`fold_frame`), so a reader can publish the new state at
     #: once instead of polling for it. Set by the session's provider
@@ -910,6 +928,9 @@ class McpSessionReport:
     #: How many withhold decisions :meth:`record_withheld` did not keep: past the
     #: bound, or a name or code it refused. Its own count, never in :attr:`left_out`.
     withheld_omitted: int = 0
+    #: Whether a ``registry`` withhold waits for the host's first report
+    #: (:meth:`record_withheld` *wait_for_host*).
+    _withheld_waits: bool = True
     #: Servers a tokenless probe found asking for a sign-in, not connected since: a
     #: ``failed`` entry for one reads as awaiting authorization (:meth:`set_unauthorized`).
     _unauthorized: frozenset[str] = frozenset()
@@ -952,6 +973,7 @@ class McpSessionReport:
         self.switched_off = ()
         self.secret_withheld = ()
         self.registry_dropped = ()
+        self.governance_off = False
         self._snapshot_at = 0
         self._heard = False
         self.left_to_turn, self.left_omitted = (), 0
@@ -973,6 +995,7 @@ class McpSessionReport:
         self._reload_pending = ()
         self._withheld = {}
         self.withheld_omitted = 0
+        self._withheld_waits = True
         self._unauthorized = frozenset()
 
     @property
@@ -1089,7 +1112,9 @@ class McpSessionReport:
         )
         self.secret_withheld, _ = self._keep("secret_withheld", _clean(withheld))
 
-    def record_withheld(self, withheld: Iterable[tuple[Any, Any]]) -> None:
+    def record_withheld(
+        self, withheld: Iterable[tuple[Any, Any]], *, wait_for_host: bool = True
+    ) -> None:
         """Record the servers Kiro Crew decided not to hand this session, with why.
 
         *withheld* is the projection's ``(server, reason code)`` pairs
@@ -1100,6 +1125,12 @@ class McpSessionReport:
         not kept: a reader matches the spec's own name, and a name spelled another
         way would name no server of it. Every decision not kept is counted in
         :attr:`withheld_omitted`, so a reader knows the record is not whole.
+
+        *wait_for_host* holds a ``registry`` record back until the host has reported
+        anything (:meth:`withheld`). True for KAS, which may still start that server
+        from a route Kiro Crew does not see. False for a harness that is handed only
+        the session array (claude, codex), where nothing else can start it and the
+        host may send no status frame at all.
         """
         codes: dict[str, str] = {}
         refused = 0
@@ -1114,6 +1145,7 @@ class McpSessionReport:
         kept, more = keep(codes, _STATUS_CAP)
         self._withheld = {name: codes[name] for name in kept}
         self.withheld_omitted = refused + more
+        self._withheld_waits = wait_for_host
 
     def withheld(self) -> dict[str, str]:
         """``{server: reason code}`` for each recorded withhold the host has not contradicted.
@@ -1123,7 +1155,8 @@ class McpSessionReport:
         a registry drop), is left out, and so is one a config write put in
         ``reload_pending``. A registry withhold is left out until the host has
         reported anything (``_heard``): KAS may still run that name from a route
-        Kiro Crew does not see, and its first frames say so.
+        Kiro Crew does not see, and its first frames say so. A record made with
+        ``wait_for_host=False`` does not wait.
         """
         if not self._withheld:
             return {}
@@ -1136,7 +1169,8 @@ class McpSessionReport:
         return {
             name: code
             for name, code in self._withheld.items()
-            if name not in seen and (code != WITHHELD_REGISTRY or self._heard)
+            if name not in seen
+            and (code != WITHHELD_REGISTRY or self._heard or not self._withheld_waits)
         }
 
     def declared_unreported(self) -> tuple[str, ...]:
@@ -1144,8 +1178,8 @@ class McpSessionReport:
         return self.unreported(self.declared)
 
     def unreported(self, names: tuple[str, ...]) -> tuple[str, ...]:
-        """*names* with no ready, failed or awaiting-authorization report yet, in order."""
-        reported = {*self._ready, *self._failed, *self._awaiting_auth}
+        """*names* with no ready, failed, awaiting-authorization or disabled report yet, in order."""
+        reported = {*self._ready, *self._failed, *self._awaiting_auth, *self._host_disabled}
         return tuple(name for name in names if name not in reported)
 
     def declared_never_reported(self) -> tuple[str, ...]:
@@ -1161,7 +1195,7 @@ class McpSessionReport:
         return tuple(missing)
 
     def declared_not_ready(self) -> tuple[str, ...]:
-        """Declared servers this session cannot use: failed, awaiting auth or unreported.
+        """Declared servers this session cannot use: failed, awaiting auth, disabled or unreported.
 
         Servers past the cap are not tracked, so nothing can say they are ready:
         they are counted as one trailing entry rather than read as fine.
@@ -1365,9 +1399,8 @@ class McpSessionReport:
         return changed
 
     def has_reported(self, name: Any) -> bool:
-        """True when *name* is in any bucket: it sent a frame of its own."""
-        clean = sanitize_sink_text(str(name or ""), _NAME_CAP)
-        return any(clean in b for b in (self._ready, self._failed, self._awaiting_auth))
+        """True when the report holds a settled state for *name* (see :meth:`unreported`)."""
+        return not self.unreported((sanitize_sink_text(str(name or ""), _NAME_CAP),))
 
     def server_claim(self, name: str) -> str:
         """Whether this session holds the server *name*, as far as the report can tell.
@@ -1390,8 +1423,10 @@ class McpSessionReport:
 
         Each lands in the FAILED bucket with :data:`NOT_MOUNTED_REASON`, so every
         reader of that bucket (the MCP panel, :meth:`problem_summary`) shows it
-        with no new field. A server that already reported, in any bucket, is
-        left alone: its own frame is better evidence than the broker's silence.
+        with no new field. A server that already reported (:meth:`has_reported`)
+        is left alone: its own frame is better evidence than the broker's silence.
+        The finding lands outside any frame, after a reader may already follow
+        the report, so a change is announced through :attr:`on_change` here.
         Returns the names recorded.
         """
         recorded: list[str] = []
@@ -1401,10 +1436,12 @@ class McpSessionReport:
             name = sanitize_sink_text(raw, _NAME_CAP)
             if not name or name in recorded:
                 continue
-            if any(name in b for b in (self._ready, self._failed, self._awaiting_auth)):
+            if self.has_reported(name):
                 continue
             if self._record(_ACTION_INIT_FAILURE, name, NOT_MOUNTED_REASON):
                 recorded.append(name)
+        if recorded:
+            self._announce()
         return recorded
 
     def record_sign_in_asked(self, names: Any) -> list[str]:
@@ -1499,6 +1536,10 @@ class McpSessionReport:
         if not owned:
             return False
         self._folds += 1
+        if msg.is_method(METHOD_MCP_GOVERNANCE_DISABLED):
+            changed = not self.governance_off
+            self.governance_off = True
+            return changed
         if msg.is_method(METHOD_KAS_MCP_STATUS):
             snapshot = read_status_snapshot(
                 msg.params,
@@ -1532,7 +1573,7 @@ class McpSessionReport:
             for name, status, needs_sign_in, error in snapshot.servers:
                 if needs_sign_in or (status == "failed" and name in self._unauthorized):
                     action = _ACTION_OAUTH
-                elif status in ("failed", "disabled"):
+                elif status == "failed":
                     action = _ACTION_INIT_FAILURE
                 elif status == "connected":
                     action = _ACTION_INITIALIZED
@@ -1541,7 +1582,13 @@ class McpSessionReport:
                     self._forget_sign_in_suspected(name)
                     # A reconnect is pending, not the old connection or failure. A
                     # server awaiting sign-in stays: its consent link is still open.
-                    for bucket in (self._ready, self._failed):
+                    # A disabled one is switched off, not failed: ``_host_disabled``
+                    # holds it (``not_ready``'s ``disabled``), so it leaves every bucket.
+                    leaves: tuple[list[str], ...] = (self._ready, self._failed)
+                    if status == "disabled":
+                        leaves = (*leaves, self._awaiting_auth)
+                        self._start_timed_out.discard(name)
+                    for bucket in leaves:
                         if name in bucket:
                             bucket.remove(name)
                             changed = True

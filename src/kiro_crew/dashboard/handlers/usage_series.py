@@ -122,7 +122,7 @@ MAX_FIELD_CHARS = 256
 OTHER_KEY = "__other__"
 UNATTRIBUTED_KEY = "__unattributed__"
 
-_ROW_FIELDS = {"channel": "channel", "agent": "agent", "model": "model"}
+_ROW_FIELDS = {"channel": "channel", "agent": "agent", "model": "model", "effort": "effort"}
 #: The four token counts a row's ``tokens`` sums, as the daily token chart does.
 _TOKEN_FIELDS = ("input", "output", "cache_create", "cache_read")
 
@@ -149,6 +149,9 @@ class _Row:
     #: Input + output + cache-create + cache-read: the per-turn figure the Usage
     #: page's daily token chart sums. ``build_series`` ignores it.
     tokens: int = 0
+    #: The reasoning effort the turn asked for (:func:`_effort_of`); ``""`` when
+    #: the row names none in a level's shape. Only ``build_report`` reads it.
+    effort: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,6 +193,22 @@ def _credits_of(obj: dict[str, Any], field: str = "credits") -> float:
     return value if math.isfinite(value) else 0.0
 
 
+def _effort_of(obj: dict[str, Any]) -> str:
+    """The row's ``reasoning_effort`` when it has the shape of a level, else ``""``.
+
+    The writers store only levels the gateway knew at the time, and a level it
+    learned from an engine is not in a fresh CLI process's set, so the read
+    checks the same shape the persistence layer checks a level read back from
+    disk against. Anything else (a hand-edited row) lands in the unattributed
+    bucket rather than being printed raw. Imported here, not at module scope:
+    the module is the dashboard's persistence layer.
+    """
+    from kiro_crew.dashboard.chat_persistence import _SAFE_EFFORT_RE
+
+    value = obj.get("reasoning_effort")
+    return value if isinstance(value, str) and _SAFE_EFFORT_RE.fullmatch(value) else ""
+
+
 def _row_from(obj: dict[str, Any]) -> _Row | None:
     if obj.get("_type") != "tokens":
         return None
@@ -218,6 +237,7 @@ def _row_from(obj: dict[str, Any]) -> _Row | None:
         credits=_credits_of(obj),
         cost=_credits_of(obj, "cost"),
         tokens=sum(int(_credits_of(obj, field)) for field in _TOKEN_FIELDS),
+        effort=_effort_of(obj),
     )
 
 
@@ -495,8 +515,8 @@ def build_report(
     """Aggregate ``rows`` into the ``kirocrew usage`` report. Pure.
 
     ``by=None`` answers one row per day of the dense local-day axis, oldest
-    first and zero-filled; a dimension (``model``, ``agent``, ``channel`` or
-    ``session``) answers one row per bucket, credits descending then key, with
+    first and zero-filled; a dimension (``model``, ``agent``, ``channel``,
+    ``session`` or ``effort``, the level the turn asked for) answers one row per bucket, credits descending then key, with
     no top-N fold. ``dropped`` and ``complete_from`` are the scan's; the report
     discloses them only when they can reach its own window.
     """

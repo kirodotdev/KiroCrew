@@ -184,6 +184,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "get_job": ("function", False, "04e3cc96a38d", "store_sync"),
     "get_job_async": ("function", True, "1d4cbf067060", "store_sync"),
     "is_running": ("function", False, "3da177de389d", "run_registry"),
+    "claimed_run_count": ("function", False, "fa6cfecd5574", "run_registry"),
     "list_jobs": ("function", False, "767f787d6393", "store_sync"),
     "list_jobs_async": ("function", True, "767f787d6393", "store_sync"),
     "owner_keys_async": ("function", True, "67a56d539800", "job_ownership"),

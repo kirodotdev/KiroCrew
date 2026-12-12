@@ -83,7 +83,9 @@ def _should_use_session_sharing_impl(self: RunEventCoordinator, info: SubagentIn
         info._placement_reason = "a member run"
         return False
     try:
-        cfg = KiroCrewConfig.load()
+        from kiro_crew.config import load_memo
+
+        cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
         if not cfg.agent.session_sharing:
             info._placement_reason = "agent.session_sharing is off"
             return False

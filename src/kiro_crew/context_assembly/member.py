@@ -363,10 +363,15 @@ def member_soul(member: str, *, member_is_id: bool) -> tuple[str, bool]:
     if not member:
         return "", False
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.config import load_memo
     from kiro_crew.members import read_member_soul
 
     try:
-        slug, name, _crew = _resolve_member(ctx.KiroCrewConfig.load(), member, strict=member_is_id)
+        slug, name, _crew = _resolve_member(
+            load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
+            member,
+            strict=member_is_id,
+        )
     except (ctx.MemberSlugError, ValueError):
         return "", False
     text, voice = read_member_soul(slug, name)
@@ -452,9 +457,10 @@ def build_member_section(
     which chat paths already run off-loop.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.config import load_memo
 
     try:
-        cfg = ctx.KiroCrewConfig.load()
+        cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
         slug, member, crew = _resolve_member(cfg, member, strict=strict)
     except (ctx.MemberSlugError, ValueError):
         if strict:

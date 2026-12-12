@@ -24,9 +24,11 @@ from pathlib import PureWindowsPath
 # the tag fields leave the length cap to ``normalize_tag`` on the NFC form, so
 # the name is not referenced below but stays exported.
 from kiro_crew.artifact_store.rules import ALLOWED_KINDS as _ARTIFACT_KINDS
+from kiro_crew.artifact_store.rules import MAX_DESCRIPTION_LEN as ARTIFACT_DESCRIPTION_MAX
+from kiro_crew.artifact_store.rules import MAX_NAME_LEN as ARTIFACT_NAME_MAX
 from kiro_crew.artifact_store.rules import MAX_TAG_LEN as ARTIFACT_TAG_MAX  # noqa: F401
 from kiro_crew.artifact_store.rules import normalize_tag as _normalize_artifact_tag
-from kiro_crew.constants import ARTIFACT_MAX_CONTENT_BYTES, AWS_PROFILE_NAME_RE, MAX_SHORT_STRING
+from kiro_crew.constants import ARTIFACT_MAX_CONTENT_BYTES, AWS_PROFILE_NAME_RE
 from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema, ValidationError
 
 #: Raw code-point bound on a tag argument, enforced by the field pass before
@@ -276,12 +278,12 @@ ARTIFACT_SAVE_SCHEMA = ToolSchema(
     custom_validator=_validate_artifact_save,
     tool_name="artifact_save",
     fields=[
-        FieldSpec("name", str, required=True, max_len=MAX_SHORT_STRING),
+        FieldSpec("name", str, required=True, max_len=ARTIFACT_NAME_MAX),
         FieldSpec("content", str, required=True, max_len=ARTIFACT_CONTENT_MAX),
         FieldSpec("slug", str, max_len=80, pattern=_ARTIFACT_SLUG_RE),
         FieldSpec("kind", str, max_len=20, pattern=_ARTIFACT_KIND_RE),
         FieldSpec("source", str, max_len=20, pattern=_ARTIFACT_SOURCE_RE),
-        FieldSpec("description", str, max_len=2_000),
+        FieldSpec("description", str, max_len=ARTIFACT_DESCRIPTION_MAX),
         FieldSpec(
             "tags",
             list,
@@ -316,8 +318,8 @@ ARTIFACT_UPDATE_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("slug", str, required=True, max_len=80, pattern=_ARTIFACT_SLUG_RE),
         FieldSpec("content", str, max_len=ARTIFACT_CONTENT_MAX),
-        FieldSpec("name", str, max_len=200),
-        FieldSpec("description", str, max_len=2_000),
+        FieldSpec("name", str, max_len=ARTIFACT_NAME_MAX),
+        FieldSpec("description", str, max_len=ARTIFACT_DESCRIPTION_MAX),
         FieldSpec(
             "tags",
             list,

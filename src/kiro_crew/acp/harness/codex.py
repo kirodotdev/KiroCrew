@@ -168,6 +168,7 @@ from kiro_crew.acp.harness.base import (
     SpawnContext,
     SpawnPlan,
     TeardownPolicy,
+    bound_config_mcp_names,
 )
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
@@ -177,11 +178,13 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_RESUME,
     METHOD_SESSION_UPDATE,
 )
+from kiro_crew.agent_sdk import codex_transcripts
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_PLAN_CHECKLIST
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files
 from kiro_crew.atomic_write import read_bytes_with_retry
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
-from kiro_crew.providers.mirrors.codex import drop_unadvertised_transports
+from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+from kiro_crew.providers.mirrors.codex import codex_name, drop_unadvertised_transports
 from kiro_crew.sandbox import detect_backend, wrap_argv, wrap_argv_async
 
 __all__ = ["PROTOCOL_VERSION_CODEX", "CodexHarness"]
@@ -237,16 +240,15 @@ def _log_skipped_config(config_file: Path, reason: str, exc: Exception) -> None:
     )
 
 
-def _read_codex_mcp_disable_overrides(config_file: Path) -> dict[str, dict[str, Any]]:
-    """Return one ``enabled = false`` entry per ``mcp_servers`` server, or ``{}``.
+def _read_codex_config(config_file: Path) -> dict[str, Any]:
+    """One parsed ``config.toml``, or ``{}``.
 
-    Each entry also carries a placeholder for the transport key the server
-    uses (``command`` or ``url``), so it still parses if the server is gone
-    from ``config.toml`` by the time codex reads it. A server with neither key
-    is left out: codex already rejects it without this override. Parsed with
-    stdlib ``tomllib``, in config.toml order. A missing, unreadable or
-    malformed file yields ``{}``, so the caller injects no override; an
-    unreadable or malformed one is also logged once (:func:`_log_skipped_config`).
+    Parsed with stdlib ``tomllib``, in file order. A missing, unreadable or
+    malformed file yields ``{}``; an unreadable or malformed one is also logged
+    once (:func:`_log_skipped_config`). Nesting too deep for the parser counts
+    as malformed, so a project file a cloned repository ships cannot fail the
+    spawn that reads it.
+
     Decoded as ``utf-8-sig``, since codex accepts a file saved with a UTF-8
     BOM (PowerShell 5.1's ``Out-File -Encoding utf8`` writes one) and a kept
     U+FEFF would fail the parse; read through :func:`read_bytes_with_retry`,
@@ -266,17 +268,43 @@ def _read_codex_mcp_disable_overrides(config_file: Path) -> dict[str, dict[str, 
         _log_skipped_config(config_file, "unreadable", exc)
         return {}
     try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
+        return tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, RecursionError) as exc:
         _log_skipped_config(config_file, "toml_invalid", exc)
         return {}
-    servers = data.get("mcp_servers", {})
+
+
+def _codex_mcp_tables(config: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """The ``mcp_servers`` tables of one parsed config, by name, in file order; an
+    entry that is not a table is left out."""
+    servers = config.get("mcp_servers", {})
     if not isinstance(servers, dict):
         return {}
+    return {name: entry for name, entry in servers.items() if isinstance(entry, dict)}
+
+
+def _read_codex_mcp_servers(config_file: Path) -> dict[str, dict[str, Any]]:
+    """The ``mcp_servers`` tables of one ``config.toml``, by name, or ``{}``.
+
+    Read through :func:`_read_codex_config`. Blocking file I/O: call it through
+    ``asyncio.to_thread``.
+    """
+    return _codex_mcp_tables(_read_codex_config(config_file))
+
+
+def _read_codex_mcp_disable_overrides(config_file: Path) -> dict[str, dict[str, Any]]:
+    """Return one ``enabled = false`` entry per ``mcp_servers`` server, or ``{}``.
+
+    Each entry also carries a placeholder for the transport key the server
+    uses (``command`` or ``url``), so it still parses if the server is gone
+    from ``config.toml`` by the time codex reads it. A server with neither key
+    is left out: codex already rejects it without this override. Read through
+    :func:`_read_codex_mcp_servers`, so a missing, unreadable or malformed file
+    yields ``{}`` and the caller injects no override. Blocking file I/O: call it
+    through ``asyncio.to_thread``.
+    """
     overrides: dict[str, dict[str, Any]] = {}
-    for name, entry in servers.items():
-        if not isinstance(entry, dict):
-            continue
+    for name, entry in _read_codex_mcp_servers(config_file).items():
         if "command" in entry:
             overrides[name] = {"enabled": False, "command": _DISABLED_STDIO_COMMAND}
         elif "url" in entry:
@@ -326,6 +354,152 @@ def _read_codex_helper_disable_overrides(
     for config_file in (codex_home / "config.toml", *_codex_project_config_files(work_dir)):
         overrides.update(_read_codex_mcp_disable_overrides(config_file))
     return overrides
+
+
+def _codex_trust_key(path: Path) -> str:
+    """*path* spelled as a trust key is compared: resolved, case-folded where the OS is."""
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        path = path.resolve()
+    return os.path.normcase(str(path))
+
+
+def _codex_main_checkout(project_root: Path) -> Path | None:
+    """The repository root codex checks trust against for *project_root*, or ``None``.
+
+    *project_root* itself when its ``.git`` is a directory; for a linked worktree
+    (a ``.git`` file whose ``gitdir:`` names ``<common>/worktrees/<name>``) the
+    main checkout, the parent of the ``commondir`` that admin folder names. codex
+    reads these files without running git, and so does this. Blocking.
+    """
+    dot_git = project_root / ".git"
+    try:
+        if dot_git.is_dir():
+            return project_root
+        line = dot_git.read_text(encoding="utf-8").strip()
+        if not line.startswith("gitdir:"):
+            return None
+        admin = (project_root / line[len("gitdir:") :].strip()).resolve()
+        if admin.parent.name != "worktrees":
+            return None
+        common = (admin / (admin / "commondir").read_text(encoding="utf-8").strip()).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return common.parent
+
+
+def _codex_loaded_project_layers(
+    user_config: Mapping[str, Any], project_files: list[Path]
+) -> list[Path]:
+    """The project layers among *project_files* (root first) that codex loads.
+
+    codex loads a project ``.codex/`` layer only for a trusted project: one whose
+    own folder, project root or repository root (:func:`_codex_main_checkout`) has
+    ``trust_level = "trusted"`` under the user config's ``[projects]``. codex-acp
+    marks each session's own folder trusted, so the cwd's layer always loads.
+    """
+    if not project_files:
+        return []
+    projects = user_config.get("projects")
+    trusted = {
+        _codex_trust_key(Path(key))
+        for key, entry in (projects.items() if isinstance(projects, dict) else ())
+        if isinstance(entry, dict) and entry.get("trust_level") == "trusted"
+    }
+    root = project_files[0].parent.parent
+    trusted.add(_codex_trust_key(project_files[-1].parent.parent))
+    shared = [root, _codex_main_checkout(root)]
+    return [
+        config_file
+        for config_file in project_files
+        if any(
+            folder is not None and _codex_trust_key(folder) in trusted
+            for folder in (config_file.parent.parent, *shared)
+        )
+    ]
+
+
+def _codex_started_mcp_servers(
+    codex_home: Path, work_dir: str | Path | None, codex_config: str | None
+) -> tuple[str, ...]:
+    """Names of the servers codex starts from its own config for a session.
+
+    The user ``config.toml``, then each project layer codex loads
+    (:func:`_codex_loaded_project_layers`), then the ``mcp_servers`` table of the
+    ``CODEX_CONFIG`` the child gets, merged by name key by key as codex merges
+    them. A server whose merged ``enabled`` is false is left out, so a project
+    layer's ``enabled = false`` alone switches the user's entry off and a
+    helper's disable override names none; so is one with neither a ``command``
+    nor a ``url``, which codex does not start, and one named for a Kiro Crew
+    server (``KIROCREW_BIN_MCP_SERVERS``), whose place the session's own element
+    of that name takes. Names only: no command, URL or environment value leaves
+    here. Blocking file I/O: call it through ``asyncio.to_thread``.
+    """
+    user_config = _read_codex_config(codex_home / "config.toml")
+    layers = [_codex_mcp_tables(user_config)]
+    for config_file in _codex_loaded_project_layers(
+        user_config, _codex_project_config_files(work_dir)
+    ):
+        layers.append(_read_codex_mcp_servers(config_file))
+    parsed: Any = None
+    if codex_config:
+        with contextlib.suppress(ValueError, RecursionError):
+            parsed = json.loads(codex_config)
+    if isinstance(parsed, dict):
+        layers.append(_codex_mcp_tables(parsed))
+    merged: dict[str, dict[str, Any]] = {}
+    for layer in layers:
+        for name, entry in layer.items():
+            merged[name] = {**merged.get(name, {}), **entry}
+    return tuple(
+        name
+        for name, entry in merged.items()
+        if entry.get("enabled", True) is not False
+        and ("command" in entry or "url" in entry)
+        and name not in KIROCREW_BIN_MCP_SERVERS
+    )
+
+
+def drop_config_transport_clashes(
+    servers: list[dict[str, Any]], env_overrides: Mapping[str, str] | None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(kept, left_out)``: *servers* split on each element whose name the user's
+    codex ``config.toml`` defines with the other transport, unless Kiro Crew serves
+    that server itself.
+
+    codex merges a session element into the ``config.toml`` entry of the same
+    name key by key. A stdio element over a ``url`` entry, or an http one over a
+    ``command`` entry, gives one entry with both keys, and codex then fails the
+    whole session start (``url is not supported for stdio``). Crew asks codex-acp
+    to keep same-name elements (``DISABLE_MCP_CONFIG_FILTERING``), so such an
+    element is left out here. A Kiro Crew server (``KIROCREW_BIN_MCP_SERVERS``) is
+    always kept, so no entry of the file takes its name's place. A project's
+    ``.codex/config.toml`` is not read. Read at every session start, as codex
+    reads its config. *env_overrides* is the runtime's ``extra_env``
+    (:func:`~kiro_crew.agent_sdk.codex_transcripts.codex_home`). Blocking.
+    """
+    root = codex_transcripts.codex_home(env_overrides)
+    if root is None or not servers:
+        return servers, []
+    configured = _read_codex_mcp_disable_overrides(root / "config.toml")
+    kept: list[dict[str, Any]] = []
+    left_out: list[dict[str, Any]] = []
+    for element in servers:
+        name = codex_name(str(element.get("name") or ""))
+        key = "command" if str(element.get("type") or "stdio") == "stdio" else "url"
+        entry = configured.get(name)
+        if entry is None or key in entry or name in KIROCREW_BIN_MCP_SERVERS:
+            kept.append(element)
+            continue
+        left_out.append(element)
+        logger.warning(
+            "codex session MCP: not mounting server %r -- codex's config.toml defines it "
+            "with %r and this element has %r, which codex would merge into one entry and "
+            "refuse, failing the whole session. Rename one of them to mount both",
+            name,
+            "url" if key == "command" else "command",
+            key,
+        )
+    return kept, left_out
 
 
 def _spawn_spec_is_toolless(agent: str, work_dir: str | Path | None) -> bool:
@@ -723,6 +897,10 @@ class CodexHarness(MembershipHarness):
     #: disables; ``None`` otherwise.
     _helper_spawn: tuple[Path, str | Path | None] | None = None
 
+    #: ``(home, work_dir)`` of the most recent spawn, helper or not, from which
+    #: :meth:`apply_spawn_env` reads :attr:`config_mcp_server_names`.
+    _spawn_dirs: tuple[Path, str | Path | None] | None = None
+
     backend = ACP_BACKEND_CODEX
 
     #: Core-only RSS ceiling, in MB, measured over ``rss_depth`` below.
@@ -861,7 +1039,8 @@ class CodexHarness(MembershipHarness):
         # config.toml servers beneath the overrides, so such a session starts
         # them too. Any other spec that mounts anything gets no override, so
         # codex starts the config.toml servers beside the servers Crew mounts.
-        self._helper_spawn = (ctx.home, ctx.work_dir) if is_helper else None
+        self._spawn_dirs = (ctx.home, ctx.work_dir)
+        self._helper_spawn = self._spawn_dirs if is_helper else None
 
         return SpawnPlan(
             argv=list(argv),
@@ -993,6 +1172,20 @@ class CodexHarness(MembershipHarness):
                 config["mcp_servers"] = overrides
         if config and not operator_config:
             env["CODEX_CONFIG"] = json.dumps(config, separators=(",", ":"))
+        # The servers this child starts from codex's own config, for the Sessions
+        # tab, read against the CODEX_CONFIG it really gets: none for a helper the
+        # override reached, all of them where an operator table skipped it. Known
+        # residual: codex-acp 2.7.x and older drop the override for a helper that
+        # mounts servers, so such a runtime starts servers this names as none.
+        if self._spawn_dirs is not None:
+            home, work_dir = self._spawn_dirs
+            self.config_mcp_server_names, self.config_mcp_servers_unnamed = bound_config_mcp_names(
+                _codex_started_mcp_servers(
+                    Path(env.get(_CODEX_HOME_ENV) or str(home / ".codex")),
+                    work_dir,
+                    env.get("CODEX_CONFIG"),
+                )
+            )
 
     @property
     def verifies_agent_activation(self) -> bool:

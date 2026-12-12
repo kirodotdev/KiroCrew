@@ -30,7 +30,8 @@ Four families make up the floor:
 Each family lives in an owner module beside this one, and this module is the
 import path of every name they define: ``argv_floor_git`` holds release
 detection, ``argv_floor_self`` the subcommand floors and the credential-mint
-predicates, ``argv_floor_self_service`` the service-manager self floor,
+predicates, ``argv_floor_self_subcommand`` one predicate per privileged subcommand,
+``argv_floor_self_service`` the service-manager self floor,
 ``argv_floor_ssh`` the ssh self-target floor, ``argv_floor_ssh_gate`` the
 gate that decides whether a line can run an ssh verb, ``argv_floor_ssh_bodies`` that
 floor's reading of substitution bodies, and
@@ -74,8 +75,10 @@ logger = logging.getLogger(__name__)
 # in the owner modules below, and a write through this module (a patch) reaches every
 # module holding the name (:mod:`kiro_crew._facade_mirror`). Owners never import this
 # module. New work goes to the owner of its family:
+#   ``argv_floor_self_python`` -- which Python programs on stdin only store or print
 #   ``argv_floor_self`` -- the product's own subcommand floors and the credential-mint
 #   predicates
+#   ``argv_floor_self_subcommand`` -- one floor predicate per privileged CLI subcommand
 #   ``argv_floor_self_service`` -- systemctl or launchctl taking the gateway's own service down
 #   ``argv_floor_hosts`` -- the names and addresses the ssh floor counts as this host
 #   ``argv_floor_ssh_gate`` -- the gate that decides whether a line can run an ssh verb
@@ -85,6 +88,7 @@ logger = logging.getLogger(__name__)
 #   floors resolve a variable reference with
 #   ``argv_floor_ssh_words`` -- the separator unmask and the word helpers the git/tar floor reads
 #   ``argv_floor_ssh_options`` -- the ssh-family option grammar and option-value readers
+#   ``argv_floor_ssh_written`` -- the words as written the ssh floor gives its nested readings
 #   ``argv_floor_ssh`` -- the ssh self-target floor
 #   ``argv_floor_ssh_bodies`` -- the ssh floor's reading of substitution bodies
 #   ``argv_floor_tar`` -- the tar grammar the git/tar floor reads a tar argv with
@@ -96,7 +100,9 @@ logger = logging.getLogger(__name__)
 #   ``argv_floor_git`` -- release detection and the protected-branch push target
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
+    "kiro_crew.security.argv_floor_self_python",
     "kiro_crew.security.argv_floor_self",
+    "kiro_crew.security.argv_floor_self_subcommand",
     "kiro_crew.security.argv_floor_self_service",
     "kiro_crew.security.argv_floor_hosts",
     "kiro_crew.security.argv_floor_ssh_gate",
@@ -104,6 +110,7 @@ _OWNERS = (
     "kiro_crew.security.argv_floor_ssh_assign",
     "kiro_crew.security.argv_floor_ssh_words",
     "kiro_crew.security.argv_floor_ssh_options",
+    "kiro_crew.security.argv_floor_ssh_written",
     "kiro_crew.security.argv_floor_ssh",
     "kiro_crew.security.argv_floor_ssh_bodies",
     "kiro_crew.security.argv_floor_tar",
@@ -318,47 +325,29 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ENV_ASSIGN_PREFIX_RE,
         _HEREDOC_DATA_PROGRAMS,
         _HEREDOC_OPENER_RE,
-        _PYTHON_ACCEPTED_NAMES,
-        _PYTHON_BODY_NODE_CAP,
-        _PYTHON_INERT_CALL_NAMES,
-        _PYTHON_INERT_CTORS,
         _PYTHON_INERT_OPTIONS,
-        _PYTHON_WRITE_METHODS,
         _RAW_ASSIGNMENT_RE,
-        _SELF_CLOUD_DESTRUCTIVE_VERBS,
         _SELF_FLOOR_MACHINERY_RE,
         _SELF_FLOOR_NAME_HINT_RE,
         _SELF_FLOOR_QUOTE_JUNK_RE,
         _SELF_IMPORT_RE,
         _SELF_MODULE_SPELLINGS,
+        _TIMEOUT_DURATION_RE,
         _VALUE_REWRITE_RE,
         _any_decorated_heredoc_tag,
-        _assign_target_rebinds,
-        _ast_arg_is_constant,
-        _ast_call_is_inert,
-        _ast_expr_is_inert,
         _bare_kill_raw_bodies,
         _echo_output_words,
         _echo_placements,
         _for_list_directory_globs,
         _heredoc_data_view,
-        _import_rebinds_accepted_name,
         _is_credential_mint,
         _is_dev_mode_out_of_root_confirm,
         _is_kill_by_name_program,
         _is_plain_cd,
         _is_plain_path,
-        _is_self_cloud_destructive,
-        _is_self_cron_remove,
-        _is_self_gateway_restart,
         _is_self_kill,
         _is_self_module_flag,
         _is_self_module_invocation,
-        _is_self_restart,
-        _is_self_service_uninstall,
-        _is_self_skills_authority_retire,
-        _is_self_stop,
-        _is_self_update,
         _is_stored_script,
         _kill_prefix_keeps_anchor,
         _lines_read_as_typed,
@@ -366,7 +355,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _operands_lead_with,
         _powershell_assignment,
         _powershell_tokens,
-        _python_body_is_data,
+        _python_stdin_program,
         _quoted_assignment_scripts,
         _self_cli_operands,
         _self_floor_can_fire,
@@ -380,6 +369,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SelfModuleScan,
         _shell_payload_sources,
         _static_substitution_output,
+    )
+    from kiro_crew.security.argv_floor_self_python import (  # noqa: F401
+        _PYTHON_ACCEPTED_NAMES,
+        _PYTHON_BODY_NODE_CAP,
+        _PYTHON_INERT_CALL_NAMES,
+        _PYTHON_INERT_CTORS,
+        _PYTHON_WRITE_METHODS,
+        _assign_target_rebinds,
+        _ast_arg_is_constant,
+        _ast_call_is_inert,
+        _ast_expr_is_inert,
+        _import_rebinds_accepted_name,
+        _python_body_is_data,
     )
     from kiro_crew.security.argv_floor_self_service import (  # noqa: F401
         _AMBIGUOUS_SHORTS,
@@ -405,7 +407,23 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _systemctl_reading,
         _systemctl_takes_gateway_down,
     )
+    from kiro_crew.security.argv_floor_self_subcommand import (  # noqa: F401
+        _SELF_CLOUD_DESTRUCTIVE_VERBS,
+        _SELF_GRANTS_OWNER_VERBS,
+        _grants_words_reach_owner_verb,
+        _is_self_cloud_destructive,
+        _is_self_cron_remove,
+        _is_self_gateway_restart,
+        _is_self_grants_approve,
+        _is_self_restart,
+        _is_self_service_uninstall,
+        _is_self_skills_authority_retire,
+        _is_self_stop,
+        _is_self_update,
+    )
     from kiro_crew.security.argv_floor_ssh import (  # noqa: F401
+        _ARITH_OPERAND_RE,
+        _ARITH_SIDE_BY_SIDE_RE,
         _BINARY_COPY_VERBS,
         _CALL_ASSIGNMENT_RE,
         _ECHO_WORDS_MET,
@@ -416,11 +434,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _HEREDOC_RESET,
         _MAIN_READING,
         _MAX_SSH_READING_DEPTH,
+        _PLAIN_ARITH_CHARS,
         _WHOLE_ECHO,
         _bind_positional_parameters,
+        _body_stored_in_file,
         _bounded_ssh_reading,
         _escaped,
         _executed_value_forms,
+        _expanded_dollar_offsets,
         _frame_verb_choices,
         _FrameEnvironment,
         _function_call_binds_self,
@@ -429,12 +450,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mask_quoted_separators,
         _may_name_ssh_verb,
         _open_frame_could_run_git_tar,
+        _plain_arithmetic_end,
         _plain_case_pattern_indices,
         _plain_case_patterns,
         _plain_case_word,
         _routing_option_key_value_targets_self,
         _routing_option_value_targets_self,
         _splice_static_substitutions,
+        _squeeze_plain_arithmetic,
         _ssh_family_verb,
         _ssh_family_verbs,
         _ssh_floor_source_text,
@@ -442,6 +465,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ssh_reading_depth,
         _ssh_to_self_union,
         _ssh_verb_basename,
+        _unsubstituted,
     )
     from kiro_crew.security.argv_floor_ssh_assign import (  # noqa: F401
         _FLAT_ARG_RE,
@@ -521,6 +545,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mask_sq_apostrophes,
         _unmask_separators,
     )
+    from kiro_crew.security.argv_floor_ssh_written import (  # noqa: F401
+        _resolves_no_option_word,
+        _shells_read_alike,
+        _written_bodies,
+        _written_nested,
+        _written_scripts,
+    )
     from kiro_crew.security.argv_floor_tar import (  # noqa: F401
         _GLOB_WORDS,
         _RAW_COMMAND,
@@ -545,6 +576,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     from kiro_crew.atomic_write import on_event_loop as _event_loop_running  # noqa: F401
     from kiro_crew.security import argv_rules as _argv_rules  # noqa: F401
+    from kiro_crew.security import shell_commands as _shell_commands  # noqa: F401
     from kiro_crew.security import shell_normalizer as _shell_normalizer  # noqa: F401
     from kiro_crew.security.call_views import substitution_budget  # noqa: F401
     from kiro_crew.security.denied_rules import (  # noqa: F401

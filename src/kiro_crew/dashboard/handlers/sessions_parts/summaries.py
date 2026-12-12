@@ -29,7 +29,12 @@ from kiro_crew.history import (
     transcript_lock_stems,
     transcript_withholds_derivation,
 )
-from kiro_crew.label_guard import PROSE_OPENERS, is_verdict_reply, looks_like_prose
+from kiro_crew.label_guard import (
+    PROSE_OPENERS,
+    TITLE_WRAP_CHARS,
+    is_verdict_reply,
+    looks_like_prose,
+)
 from kiro_crew.llm_helpers import run_bg_oneliner
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -203,7 +208,7 @@ async def _summarize_one(state: DashboardState, key: str, *, owner_app: str = ""
     # First line only: the prompt asks for ONE line, and a verdict followed by
     # an explanation ("SKIP\n\nThe topic is unclear.") must reduce to the bare
     # verdict rather than pass the checks below as a five-word "summary".
-    summary = text.strip().split("\n", 1)[0].strip().strip('"').strip("'").strip(".")
+    summary = text.strip().split("\n", 1)[0].strip().strip(TITLE_WRAP_CHARS).strip()
     if not summary or is_verdict_reply(summary, ("SKIP",)):
         return ""
     summary, _ = redact_exfiltration_urls(summary)

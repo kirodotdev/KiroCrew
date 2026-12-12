@@ -43,6 +43,7 @@ def persist_usage_row(
         # initialising (dashboard/file_api/channel_upload.py imports is_tracked_channel
         # from it), so a module-scope import raises ImportError under the
         # suite's import order.
+        from kiro_crew.dashboard.chat_persistence import get_reasoning_effort_values
         from kiro_crew.dashboard.handlers.usage import (
             persist_token_record_async,
             read_context_tokens,
@@ -55,6 +56,7 @@ def persist_usage_row(
         )
 
         _used, _window = read_context_tokens(client)
+        _effort = getattr(info, "reasoning_effort", "") or ""
         _usage_row = ns.asyncio.ensure_future(
             persist_token_record_async(
                 session_key,
@@ -95,6 +97,14 @@ def persist_usage_row(
                 elapsed_ms=int((ns.time.monotonic() - row_t0[0]) * 1000),
                 model_source=client,
                 trigger="subagent",
+                # The level this spawn asked for, as the run record keeps it,
+                # and only a level this gateway knows: it arrives as the
+                # caller's text, bounded in length alone, where a chat's level
+                # passed the same set before its slot kept it. A level from the
+                # role pin or a default is not on the record, so the row names
+                # none. The pin the spawn asked for stays off the row: it is
+                # the caller's text too, which the run's frames redact.
+                reasoning_effort=_effort if _effort in get_reasoning_effort_values() else "",
             )
         )
         coordinator._manager._report_tasks.add(_usage_row)

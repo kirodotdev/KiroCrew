@@ -269,8 +269,7 @@ paths:
         request from an app credential that is too large to be kept is 413 `payload_too_large`. (6) A grant that
         ends has the turns it is running stopped: when the owner revokes it, when the app gives it up, and when it
         is revoked because an authorization code or a rotated-out refresh token came back. A turn the stop cuts
-        short reads `cancelled`; one that ends first keeps its own status, and a stop is not forced on a session
-        that is compacting.'
+        short reads `cancelled`; one that ends first keeps its own status.'
       requestBody:
         required: true
         content:
@@ -1433,6 +1432,7 @@ paths:
               - notice
               - bot.reply
               - bot.turn.completed
+              - chat.turn.completed
               example: |
                 id: 43
                 event: approval.requested
@@ -1462,6 +1462,7 @@ paths:
       - conversations:read
       - instance:read
       - bots:wake
+      - chats:list
       x-crew-phase: 1a
       x-crew-status: available
       x-crew-available-to:
@@ -1478,7 +1479,8 @@ paths:
       x-crew-stability: preview
       description: 'Filtered by the scopes held: conversations:read receives events of this grant''s conversations;
         instance:read receives instance-level notices sent to this grant that belong to no conversation; bots:wake
-        receives the Bot events of the turns this grant woke. A credential receives each class it holds a scope
+        receives the Bot events of the turns this grant woke; chats:list receives chat.turn.completed for the chats
+        GET /v1/crew/chats lists to this grant. A credential receives each class it holds a scope
         for; with none of them, 403 insufficient_scope. With Accept: text/event-stream the answer is SSE: each message''s
         id: is the seq and event: is the type, and a comment line every 15 seconds keeps an idle connection alive.
         Otherwise the answer is paged JSON. An event is stored before it is sent; a slow client is disconnected
@@ -1493,9 +1495,12 @@ paths:
         `wait`, and as SSE, with `since` and `Last-Event-ID`, and the events turn.started, message.created,
         approval.requested, approval.decided and turn.completed, to the machine owner and to a local app
         credential, each for the conversations it started itself (an app: the ones its grant opened; any other
-        conversation is 404); and the instance stream, in both forms, to the machine owner alone, with
-        the events conversation.created, conversation.deleted and grant.revoked. Not served yet: an app''s own
-        instance stream; the `bot` parameter is not read; the other event types are not sent; the event
+        conversation is 404); and the instance stream, in both forms: to the machine owner, with
+        the events conversation.created, conversation.deleted, grant.revoked and chat.turn.completed; to a local
+        app credential whose grant holds chats:list, its own grant''s stream, with chat.turn.completed for the
+        chats GET /v1/crew/chats lists to it, as the chat turn event delivery amendments, 2026-12-11, accepted by
+        maintainer rayrayxu on 2026-12-12, say. Not served yet: the other instance events on an app''s own instance stream; the `bot` parameter is
+        not read; the other event types are not sent; the event
         retention setting and the instance ceiling on concurrent streams are not built. Amendments, 2026-11-27,
         accepted by a maintainer on 2026-12-02, except item (4), which stays proposed: (1) A conversation''s
         `seq` counts the events the gateway wrote for that conversation, from 1, whichever engine session each turn ran on. (2) A conversation''s events are
@@ -1605,7 +1610,38 @@ paths:
         built. (2) A `wait` request of an app credential checks the credential again before it answers. A
         grant revoked, expired or paused while it waited gets the 401 or 403 it would get now, and no events.
         (3) A conversation stream needs conversations:read: a credential without it is 403 insufficient_scope
-        there, whatever other scope it holds.'
+        there, whatever other scope it holds. Chat turn event delivery amendments, 2026-12-11, accepted by
+        maintainer rayrayxu on 2026-12-12; they
+        replace the 2026-12-04 instance stream amendment (1) where it says the instance stream is served to the
+        machine owner alone: (1) An app credential reads its own grant''s instance stream with no `conversation`
+        when its grant holds chats:list. The stream is numbered for that grant alone. A credential that does not
+        hold chats:list is answered 403 insufficient_scope there, whatever other scope it holds. (2)
+        chat.turn.completed is written to the stream of every grant that may list the chat when the turn ends,
+        and to the machine owner''s stream. A grant that is paused when the turn ends is not sent it; after a
+        resume, the app reads GET /v1/crew/chats. (3) `data.turn` is the turn''s number in the chat''s own log.
+        It increases with each turn of a chat and is not consecutive: a turn that wrote more rows moves it
+        further, so a client does no arithmetic on it. A turn that regenerates an earlier reply carries the
+        number of the turn it repeats. (4) A turn of POST /v1/responses or POST /v1/chat/completions sends
+        turn.completed on its conversation stream and never chat.turn.completed. (5) Two kinds of stop can leave a
+        turn''s event unwritten, and in both the readers are told. A gateway that stops without its shutdown
+        step, after it opened a reader''s instance stream, leaves that stream broken for the gateway that starts
+        next; the gateway opens the owner''s stream and that of every grant that may list chats soon after it
+        starts, a grant''s when the grant is made, and each stream before it writes a turn''s event there. A
+        shutdown that cannot write a queued event within its wait (at most 1 second) leaves the same streams
+        broken. In both cases, from the first read after
+        the restart, a cursor older than the stop is answered 410 resync_required, until the reader reads GET
+        /v1/crew/chats again and continues from `latest_seq`. So a turn that ended just before such a stop,
+        whose event was never written, is not missed. A turn that ends after the shutdown step began counts as
+        one the shutdown cut off (item 5 of the chat turn events amendment): its event may be missing, and a
+        client reads GET /v1/crew/chats again when its stream reconnects. (6) While the gateway cannot read its
+        grant record, a grant''s instance stream is not written and the grant is not told: a turn that ends then
+        reaches the owner''s stream alone. Once the record can be read again, an app that needs certainty reads
+        GET /v1/crew/chats. (7) The gateway checks that a chat is still open when its turn ends, and then writes
+        the event. A chat closed between that check and the write can still be named by that one event, so a
+        client ignores a chat.turn.completed whose `chat` is not in its latest read of GET /v1/crew/chats, or
+        reads the list again. (8) A grant''s instance stream is deleted after the grant is revoked, and after an
+        expired grant is dropped from the grant record, which happens when the gateway next writes that record or
+        starts. The grant''s credential is refused from then on, so no reader can read the stream again.'
   /v1/crew/approvals:
     get:
       operationId: get_v1_crew_approvals

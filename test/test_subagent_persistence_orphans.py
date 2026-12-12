@@ -10,18 +10,21 @@ only while ``pid_recorded_at`` says it is still the run's. Also covers the orpha
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from redaction_structured_cases import github_classic
 from subagent_persistence_helpers import (  # noqa: F401 -- the fixture is requested by name
     agent_root_fixture,
+    proc_inode_built_late,
 )
 
 from kiro_crew.subagent_persistence import create_agent_folder
 
 # ``SubagentManager.spawn`` refuses -- registering no task -- while the host
 # looks short of memory, which is the runner's state, not this test's input.
-pytestmark = pytest.mark.usefixtures("healthy_host_memory")
+# Every test here builds a manager, whose task queue stays open until it is closed.
+pytestmark = pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
 
 
 # ── Slice 7: Orphan reconciliation on startup ────────────────────────
@@ -346,6 +349,36 @@ class TestOrphanReconciliation:
         mock_kill.assert_not_called()
         ts = json.loads((agent_root / "recycled1" / "tombstone.json").read_text(encoding="utf-8"))
         assert ts["cause"] == "gateway_restart"
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(not Path("/proc/self/stat").is_file(), reason="reads /proc")
+    async def test_a_proc_entry_first_looked_up_late_is_still_the_runs_process(self, agent_root):
+        """The start-time check reads the process's start, not its /proc inode's ctime."""
+        import subprocess
+        import sys
+        import time
+        from unittest.mock import MagicMock, patch
+
+        from kiro_crew import platform_compat
+        from kiro_crew.subagent import SubagentManager
+        from kiro_crew.subagent_persistence import update_state
+
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+        try:
+            manager = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock())
+            create_agent_folder("late-inode", task="stuck task")
+            update_state("late-inode", pid=child.pid, pid_recorded_at=time.time())
+
+            with (
+                proc_inode_built_late(child.pid),
+                patch.object(platform_compat, "kill_pid") as kill,
+            ):
+                await manager._reconcile_orphans()
+
+            assert [c.args[0] for c in kill.call_args_list] == [child.pid]
+        finally:
+            child.kill()
+            child.wait(timeout=30)
 
     @pytest.mark.asyncio
     async def test_reconcile_uses_pid_recorded_at(self, agent_root):

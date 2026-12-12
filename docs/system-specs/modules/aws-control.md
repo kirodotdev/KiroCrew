@@ -361,9 +361,11 @@ crumbs, the folder-scoped write controls (Upload, New folder) and the grid/list
 toggle are all withdrawn together: results span the whole section and always
 render as a table, so a write would land in a folder the reader cannot see and
 the toggle would visibly do nothing. The section's drop zone goes inert rather
-than absent — it still swallows a dropped OS file (the page's only
-`dragover`/`drop` `preventDefault`, without which the browser navigates the
-tab to the file) but uploads nothing. A refinement keeps the previous query's
+than absent — it still swallows a dropped OS file but uploads nothing. Off the
+zone, the dashboard shell's `usePreventFileDropNavigation` guard (mounted once
+in `App` and in the desktop window host) cancels any file drag's
+`dragenter`/`dragover`/`drop`, leaving only a drag over a file input to the
+browser, so a dropped file never navigates the tab. A refinement keeps the previous query's
 rows on screen (`keepPreviousData`) and marks them busy with a "Searching…"
 line while the new walk runs, so stale rows are never read as the new answer.
 Each hit carries the same overflow menu as a file row (Download, Rename, Share)
@@ -584,7 +586,8 @@ separately-derived set.
 
 `costs.fetch_month_costs` calls Cost Explorer for the requested linked account
 and groups results by service. `routes._handle_costs` serves a fresh local cache
-without a new consent check; a stale cache is returned with its stale state when
+(fetched less than 24 hours ago and in the current UTC month, `costs.is_fresh`,
+since the bill is month-to-date) without a new consent check; a stale cache is returned with its stale state when
 Cost Explorer consent is absent or a refresh fails. This keeps the Bill view
 available without misrepresenting a cached value as fresh.
 
@@ -1313,6 +1316,13 @@ loop -- waits out one account's upload up to `_STATE_LOCK_TIMEOUT_SECS`. That is
 the cross-account stall this module already removed from the status read, one layer
 down. The predicate is written so that only this one proven shape skips the lock
 and any other caller holds it, because the exposure it prevents has no recovery.
+
+The backup settings writes (the nightly toggles, retention, Layer B and the label)
+and the nightly loop's state writes run on the app's own bounded pool
+(`backend/state_pool.py`). It is built through the backend SDK's `blocking_pool`
+when the app starts and shut down without waiting when it stops, so a long wait
+for the backup state never holds the gateway's shared pool. Each write keeps its
+result, its errors and its wait.
 
 `_upload_lock` takes ONLY the sidecar file lock, deliberately not `_run_lock` --
 the same shape `_delete_under_the_retention_gate` composes, and for the same

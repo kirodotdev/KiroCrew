@@ -1376,6 +1376,13 @@ _RUNTIME_PATH_MODULES = tuple(
 #: :func:`test_every_runtime_path_identity_test_is_declared`.
 _DECLARED_IDENTITY_TESTS: dict[tuple[str, str], str] = {
     (
+        "src/kiro_crew/acp/runtime_session_setup.py",
+        "registry_record_waits",
+    ): "codex is the one array harness whose own config's MCP servers Crew switches "
+    "off (``acp.harness.codex``), so nothing but the session array can start a "
+    "withheld server there and a registry withhold need not wait for a host frame; "
+    "no capability table records which harness ignores its own MCP config",
+    (
         "src/kiro_crew/acp/session_handle_tool_silence.py",
         "note_kas_subtask_frame",
     ): "Positive KAS gate (H5): only KAS streams a native sub-agent on its parent's own "
@@ -1577,6 +1584,10 @@ _DECLARED_IDENTITY_TESTS: dict[tuple[str, str], str] = {
     ): "KAS emits its own notification discriminants. The positive gate restores those "
     "displays without touching the kiro parser, and returns None for anything not "
     "KAS-specific so shared frames still fall through (H5).",
+    ("src/kiro_crew/acp/session_handle_kas.py", "_observed_turn_boundary"): "An observed turn "
+    "(a KAS workflow step's engine turn) ends on KAS's own ``turn_start``/``turn_end`` kinds, "
+    "which ``kas_wire.turn_boundary`` parses. No other harness emits them or runs an engine turn "
+    "Crew did not start, so every other host answers None rather than read a shape it never sent.",
 }
 
 
@@ -1658,7 +1669,9 @@ def test_the_model_select_fold_matches_the_advertised_selection_table(backend):
 
 
 @pytest.mark.parametrize("backend", sorted(ACP_BACKENDS_KNOWN))
-def test_the_session_mcp_array_is_mirror_built_for_exactly_the_mirrored_hosts(backend):
+def test_the_session_mcp_array_is_mirror_built_for_exactly_the_mirrored_hosts(
+    backend, tmp_path, monkeypatch
+):
     """H6: the runtime builds its array through a projection iff the host has a mirror.
 
     Read from the mirror registry rather than from a backend name, so a host added to
@@ -1685,6 +1698,7 @@ def test_the_session_mcp_array_is_mirror_built_for_exactly_the_mirrored_hosts(ba
             projected.append(kwargs)
             return SessionProjection(params={"mcpServers": [{"name": "projected"}]})
 
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))  # codex reads its config.toml here
     rt = _runtime_for(backend)
     with (
         patch.object(

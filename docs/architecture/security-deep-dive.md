@@ -692,13 +692,26 @@ kept across an exit the user did not choose"). There are deliberately no per-sur
 different lifetime depending on which surface enabled it is unpredictable for the
 operator without buying any security.
 
+The duration is the one limit on a live grant's reach. On an owner-sent dashboard
+turn, YOLO and an owner-set "Trust all tools" answer deny-rule override cards and
+confirm-only MCP asks with no card and no count limit, except for the maintainer's
+held set; a new limit beyond what the decision names (a held rule id in a
+category it already holds, or a scope check that closes a leak to a caller it
+does not name, is within it) needs a decision entry that supersedes
+[2026-12-08](../decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md)
+([security](../system-specs/modules/security.md), "What YOLO and Trust may not
+gain"; AUTOSDE rule `yolo-and-trust-stay-unbound`).
+
 The duration is resolved from live config at activation time, so a value saved in
 Settings applies to the next activation without a restart. A 5-minute grace
 window after expiry allows renewal instead of a fresh activation.
 
 The one non-expiring grant is `agent.dangerously_skip_permissions` in
 operator-owned config: a standing instruction, deliberately config-file-only with
-no dashboard toggle, re-established and re-audited on every startup. An
+no dashboard toggle to turn it on, re-established and re-audited on every startup.
+Settings > Security's YOLO card can end it (Turn off, `POST /api/chat/yolo-off`)
+until the next start, as a Normal pick in a chat does; its Turn on starts only the
+ad-hoc grant, for the duration saved on the same card. An
 enterprise policy can deny it via the `yolo_duration` scope's `permanent` member,
 which downgrades it to the ordinary ad-hoc duration.
 

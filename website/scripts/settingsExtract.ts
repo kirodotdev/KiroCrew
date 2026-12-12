@@ -141,6 +141,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'TouchLayoutSetting.tsx': 'general',
   // Session colors and session cards, mounted at the foot of Chat > Sessions.
   'SessionColorsSettings.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The Bots page's keep-the-roster-open switch, mounted by DisplayPanel's Sidebar page.
+  'KeepBotsRosterOpenSetting.tsx': { tab: 'display', params: { sub: 'dock' } },
   'BrowserPanel.tsx': 'browser',
   // The Browser tab's sections (RFC browser-live-harness section 8), each mounted
   // by BrowserPanel: the live-view and Advanced controls, and the Preview tab's
@@ -161,6 +163,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'SecurityPanelTrust.tsx': 'security',
   'SecurityPanelRedaction.tsx': 'security',
   'SecurityPanelSafetySwitches.tsx': 'security',
+  'SecurityPanelBrowser.tsx': 'security',
   'SecurityPanelSshAgent.tsx': 'security',
   'SecurityPanelLayers.tsx': 'security',
   'SecurityPanelGovernance.tsx': 'security',
@@ -399,7 +402,7 @@ const PRIMITIVE_MAP: Record<string, SettingPrimitiveType> = {
   // prop, `data-setting-label` on its frame, 'input' to every registry reader.
   LinkPatternsEditor: 'input',
   // Prompt-instructions editor: the same composite contract, a text box with
-  // Save and Reset to default.
+  // Save and Fill with default text.
   PromptInstructionsEditor: 'input',
 }
 

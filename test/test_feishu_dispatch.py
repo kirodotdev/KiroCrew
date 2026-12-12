@@ -1088,12 +1088,43 @@ class TestStopCommand:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("outcome", "reply"),
-        [("error", "⚠ 停止失败，请重试。"), ("no_turn", "ℹ 当前没有正在生成的回复。")],
+        [("error", "⚠ 停止失败，请重试。")],
     )
     async def test_stop_reports_the_returned_cancel_outcome(self, outcome, reply) -> None:
         provider = CancellableProvider(outcome)
         sessions = FakeSessions(provider)
         sessions._busy = True
+        client = FakeClient()
+        d = _dispatcher(sessions, FakeCtx(), client)
+
+        await d.handle_message(_inbound("/stop"))
+
+        assert client.replies == [("msg1", reply)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("still_held", "reply"),
+        [
+            # A turn still building its prompt holds the session with no provider
+            # turn; the recorded Stop ends it before the prompt goes out.
+            (True, "⏹ 正在停止当前回复…"),
+            # The turn finished during the cancel and gave the session back.
+            (False, "ℹ 当前没有正在生成的回复。"),
+        ],
+    )
+    async def test_stop_on_a_no_turn_cancel_follows_whether_the_session_is_still_held(
+        self, still_held, reply
+    ) -> None:
+        provider = CancellableProvider("no_turn")
+        sessions = FakeSessions(provider)
+        sessions._busy = True
+
+        async def cancel(wait_ack_timeout: float = 0.0) -> str:
+            provider.cancels.append(wait_ack_timeout)
+            sessions._busy = still_held
+            return "no_turn"
+
+        provider.cancel = cancel
         client = FakeClient()
         d = _dispatcher(sessions, FakeCtx(), client)
 

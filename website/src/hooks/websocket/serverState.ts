@@ -149,6 +149,9 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   // value to mint a new key. This also covers external/CLI config writes.
   { queryKey: ['resolved-model'] },
   { queryKey: ['agent-resolved-model'] },
+  // A failed chat Connect card's status row follows the agent backend and the
+  // MCP sign-in by Kiro Crew preview; every refresh frame re-reads it (`ConnectionNoSignInNotice`).
+  { queryKey: ['connections-status', 'crew-sign-in-row'] },
   ...ARTIFACT_TARGETS,
   MCP_SERVERS_TARGET,
 ]

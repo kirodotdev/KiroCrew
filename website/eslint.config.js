@@ -430,6 +430,11 @@ export default [
           // components/chat/warmBriefWaiting.css (imported by WarmBriefWaiting.tsx,
           // outside index.css's @source graph): the catch-up's waiting cards.
           'wb-wait-*',
+          // pages/settings/approvalFlow/approvalFlow.css (imported by
+          // SecurityPanelApprovalFlow.tsx, outside index.css's @source graph): the
+          // "How approvals work" figure's scope. Its drawing is sanitized SVG
+          // markup, so the classes inside it never pass through className.
+          'pa-figure',
         ],
       }],
       'shadcn/require-static-classes': 'error',

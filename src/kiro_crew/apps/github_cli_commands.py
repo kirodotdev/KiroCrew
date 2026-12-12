@@ -7,7 +7,9 @@ through its shell (the stale pending review it deletes and the pending review it
 creates), and the matcher that holds a call to it. Nothing here names an app: a command is a shape (``GET repos/{owner}/{repo}/pulls/{number}``),
 and an app declares the shapes it runs in ``permissions.githubCli``. A shape the
 catalog does not hold cannot be declared, so a new one is a change here, reviewed like
-any other widening.
+any other widening. Three writes on an app's own pull requests (open one, mark it ready,
+re-request review) do not come from the copies; they run only after the check in
+:mod:`kiro_crew.apps.github_cli_ownership` against the branch prefix the app declares.
 
 A command fixes, for one ``gh`` invocation:
 
@@ -227,16 +229,35 @@ def match(args: Sequence[str], allowed: Iterable[str]) -> GhMatch | None:
     return None
 
 
-def declared_commands(value: Any) -> list[str]:
-    """The catalog ids in a raw ``permissions.githubCli`` value, each once, in catalog order.
+#: The one ``permissions.githubCli`` entry that is not a command: ``branches <prefix>*``,
+#: the branch prefix the app owns, which the pull request writes are held to
+#: (``github_cli_ownership``). One to four lowercase segments of letters, digits, ``_``
+#: and ``-``, each ending in ``/``, so the prefix holds no ``.`` and no case to fold.
+#: A first segment naming a git ref folder (``refs/``, ``heads/``, ``tags/``) is refused,
+#: so a prefix can never stand for a full ref name.
+_BRANCH_PREFIX_ENTRY = re.compile(
+    r"branches ((?!(?:refs|heads|tags)/)(?:[a-z0-9][a-z0-9_-]{0,62}/){1,4})\*"
+)
 
-    Anything but a list declares nothing, and an unknown entry is dropped, so a malformed
-    value grants less, never more.
+
+def branch_prefix_of(entry: object) -> str:
+    """The prefix a ``branches <prefix>*`` entry names, ``""`` for any other value."""
+    found = _BRANCH_PREFIX_ENTRY.fullmatch(entry) if isinstance(entry, str) else None
+    return found.group(1) if found else ""
+
+
+def declared_commands(value: Any) -> list[str]:
+    """The entries a raw ``permissions.githubCli`` value declares.
+
+    The catalog ids, each once, in catalog order, then the branch prefix entry when the
+    value names exactly one; two or more name none. Anything but a list declares nothing,
+    and an unknown entry is dropped, so a malformed value grants less, never more.
     """
     if not isinstance(value, list):
         return []
     wanted = {e for e in value if isinstance(e, str)}
-    return [c for c in COMMAND_IDS if c in wanted]
+    prefixes = sorted(e for e in wanted if branch_prefix_of(e))
+    return [c for c in COMMAND_IDS if c in wanted] + (prefixes if len(prefixes) == 1 else [])
 
 
 def _declared(permissions: Any) -> list[str]:
@@ -424,6 +445,10 @@ _ENABLE_AUTO_MERGE = (
 _DISABLE_AUTO_MERGE = (
     "mutation($pr:ID!){ disablePullRequestAutoMerge(input:{pullRequestId:$pr}){  "
     "pullRequest{ number autoMergeRequest{ enabledAt } } } }"
+)
+_MARK_READY = (
+    "mutation($pr:ID!){ markPullRequestReadyForReview(input:{pullRequestId:$pr}){  "
+    "pullRequest{ number isDraft } } }"
 )
 _RECENT_RUN_JQ = (
     '.workflow_runs[] | {id: .id, name: (.name // .display_title // "workflow"), status: '
@@ -773,6 +798,16 @@ _CATALOG: tuple[GhCommand, ...] = (
         typed=f"pr={_OPAQUE}",
         writes=True,
     ),
+    # Writes on the app's own pull requests only: the gateway checks each call against
+    # the app's declared branch prefix before it runs (``github_cli_ownership``).
+    _api_write("repos/{owner}/{repo}/pulls", "POST", stdin=True),
+    _graphql(
+        "mutation markPullRequestReadyForReview",
+        raw="query=" + re.escape(_MARK_READY),
+        typed=f"pr={_OPAQUE}",
+        writes=True,
+    ),
+    _api_write("repos/{owner}/{repo}/pulls/{number}/requested_reviewers", "POST", stdin=True),
 )
 
 #: Every command, by id.
@@ -790,6 +825,7 @@ __all__ = [
     "MAX_ARG_CHARS",
     "GhCommand",
     "GhMatch",
+    "branch_prefix_of",
     "declared_commands",
     "github_cli_grant_entries",
     "github_cli_grant_row",

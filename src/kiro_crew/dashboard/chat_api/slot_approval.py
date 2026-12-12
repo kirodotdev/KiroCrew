@@ -399,6 +399,7 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         request_app=request_app,
         cron_creator=cron_creator,
         audit_caller=audit_caller,
+        owner_set=not request_app and not cron_creator and not _shared_crew_teammate(request),
     )
 
 
@@ -413,6 +414,7 @@ async def apply_approval_mode(
     audit_caller: Callable[[str], str],
     still_live: Callable[[], bool] | None = None,
     cascade_may_raise: bool = True,
+    owner_set: bool = False,
 ) -> web.Response:
     """Apply an approval mode to ONE resolved slot (or every slot when ``slot`` is None).
 
@@ -432,6 +434,10 @@ async def apply_approval_mode(
     change that only takes a grant away from *slot* (a Slack Code channel
     lowering one of its workers): *slot*'s tie to the caller may be unverified,
     so its children are never raised on its behalf.
+
+    *owner_set* is True only for the machine owner's own dashboard request: a
+    ``trust`` it sets marks ``_trust_owner_set``; every other caller's leaves it
+    False.
     """
     # Every caller reaches the mutation through here, so the session-mode policy is
     # checked here too, not only in ``api_chat_mode``.
@@ -581,6 +587,7 @@ async def apply_approval_mode(
             for _sharing in state._slots.values():
                 if effective_session_key(_sharing) == _granted_key:
                     _sharing._trust = True
+                    _sharing._trust_owner_set = owner_set
                     _sharing._trust_card_scoped = False
             state.sessions.set_approval_policy(_granted_key, "auto")
             linked_ch = getattr(slot, "_slack_channel", None)
@@ -598,6 +605,7 @@ async def apply_approval_mode(
         else:
             for s in state._slots.values():
                 s._trust = True
+                s._trust_owner_set = owner_set
                 s._trust_card_scoped = False
                 state.sessions.set_approval_policy(effective_session_key(s), "auto")
             if mgr:
@@ -799,17 +807,29 @@ async def apply_approval_mode(
         state, [slot] if slot is not None and mode != "yolo" else list(state._slots.values())
     )
 
+    await finish_approval_change(state)
+    return web.json_response({"ok": True, "mode": mode})
+
+
+async def finish_approval_change(state: DashboardState) -> None:
+    """The closing steps every approval change runs once its grants are written.
+
+    Re-derives each session's approval policy from what its slots hold, waits
+    for the kept-grant records to reach the disk (a refusal raises the not-saved
+    safety notice), then pushes the slot list. Shared by :func:`apply_approval_mode`
+    and the YOLO card's turn-off (``handlers/yolo_off.py``).
+    """
     # Propagate trust/yolo to session approval policies so subagents inherit.
     #
-    # Keyed by ``effective_session_key`` — the SAME derivation every grant above
-    # and the approval-card grants in ``api_chat_slot_approve`` use — because a
+    # Keyed by ``effective_session_key`` — the SAME derivation every grant a mode change
+    # writes and the approval-card grants in ``api_chat_slot_approve`` use — because a
     # grant and its revoke must address one key. A channel-surfaced or cron-born
     # slot runs its turns under ``linked_session_key``, which is what
     # ``messaging.approval.TextApprovalDecider.trusted()`` reads, so keying by
     # the slot name writes a session nobody consults and leaves the live one
     # holding whatever it was last granted: an un-revokable auto-approve.
-    # Safe as a per-slot write ONLY because both branches above apply their change
-    # to every slot sharing a session, so two slots addressing one key always agree
+    # Safe as a per-slot write ONLY because every caller applies its change to
+    # every slot sharing a session, so two slots addressing one key always agree
     # by the time this runs and iteration order cannot pick a winner.
     for slot in state._slots.values():
         yolo = safety_override().is_active() and state.yolo_reaches(slot)
@@ -823,7 +843,6 @@ async def apply_approval_mode(
             "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED
         )
     state.push_slots_update()
-    return web.json_response({"ok": True, "mode": mode})
 
 
 def _strict_native_owner(
@@ -935,6 +954,7 @@ def _apply_inherited_postures(
         targets = [s for s in state._slots.values() if effective_session_key(s) == key]
         for _target in targets:
             _target._trust = change.posture == "trust"
+            _target._trust_owner_set = False
             _target._trust_card_scoped = False
             _target._trust_reads = change.posture == "trust_reads"
             _target._posture_inherited = True
@@ -1430,6 +1450,11 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
             return _deny_trust_pattern(name, request_id, original_action, "pattern_underivable")
         else:
             owner._trust = True
+            owner._trust_owner_set = (
+                not request_app
+                and request.get("internal_auth") is not True
+                and not _shared_crew_teammate(request)
+            )
             # A person chose this slot's mode: its creator's changes stop reaching it.
             owner._posture_inherited = False
             # A conductor card's "Trust this worker" trusts that worker and the

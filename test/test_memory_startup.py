@@ -1319,15 +1319,13 @@ class _HeldGraphBuild:
         return None
 
 
-def _graph_loop(env, monkeypatch, cached, tied=True):
+def _graph_loop(env, monkeypatch, cached):
     """A gateway whose paced memory loop runs one pass per call, with the
-    embedding repair and Dreaming stubbed out and build children faked. *tied*:
-    whether the build child is tied to the gateway (False: the plain child)."""
+    embedding repair and Dreaming stubbed out and build children faked."""
     from pathlib import Path
 
-    from kiro_crew import memory_dream, memory_graph_files, memory_graph_service
+    from kiro_crew import memory_dream, memory_graph_service
 
-    monkeypatch.setattr(memory_graph_files, "child_tied_to_gateway", lambda: tied)
     gateway = _gateway(monkeypatch)
     gateway._memory_startup.complete()
     gateway.vector_memory = env.tiers[""]
@@ -1418,9 +1416,8 @@ async def test_the_memory_loop_starts_one_graph_build_per_pass_the_store_written
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tied", [True, False], ids=["tied", "untied"])
 async def test_the_memory_loop_builds_a_bot_store_nothing_opened_without_opening_it(
-    env, monkeypatch, tied
+    env, monkeypatch
 ):
     tier = env.tiers["member-alice"]
     assert tier.set_semantic("user.pet", "a cat", 0.9, "user_explicit") is None
@@ -1430,12 +1427,11 @@ async def test_the_memory_loop_builds_a_bot_store_nothing_opened_without_opening
 
     monkeypatch.setattr("kiro_crew.context._build_store_vectors", no_open)
     monkeypatch.setattr("kiro_crew.context._open_store_vectors", no_open)
-    gateway, one_pass, started, _asked, _re = _graph_loop(env, monkeypatch, (), tied)
+    gateway, one_pass, started, _asked, _re = _graph_loop(env, monkeypatch, ())
     try:
         await one_pass()
         await one_pass()
-        # Untied, the build waits for the first open.
-        assert started == ([_db_of(tier)] if tied else [])
+        assert started == [_db_of(tier)]
     finally:
         await asyncio.to_thread(gateway._stop_memory_startup)
 
@@ -1579,33 +1575,26 @@ async def test_the_memory_loop_skips_a_store_whose_recovery_failed(env, monkeypa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tied", [True, False], ids=["tied", "untied"])
-async def test_the_memory_loop_builds_before_the_first_open_only_when_tied(env, monkeypatch, tied):
+async def test_the_memory_loop_builds_before_the_first_open(env, monkeypatch):
     tier = env.tiers[""]
     assert tier.set_semantic("user.pet", "a cat", 0.9, "user_explicit") is None
-    gateway, one_pass, started, asked, _re = _graph_loop(env, monkeypatch, (), tied)
+    gateway, one_pass, started, asked, _re = _graph_loop(env, monkeypatch, ())
     try:
         await one_pass()
         await one_pass()
-        if tied:
-            assert asked == ["entries", "entries"] and started == [_db_of(tier)]
-        else:
-            # Untied, the build waits for the first open.
-            assert asked == [] and started == []
-            assert sorted(_db_of(tier).parent.glob("*graph_layout*")) == []
+        assert asked == ["entries", "entries"] and started == [_db_of(tier)]
     finally:
         await asyncio.to_thread(gateway._stop_memory_startup)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tied", [True, False], ids=["tied", "untied"])
-async def test_the_stop_ends_a_build_only_when_tied(env, monkeypatch, tied):
+async def test_the_stop_ends_a_build(env, monkeypatch):
     from kiro_crew import memory_graph_service
 
     tier = env.tiers[""]
     assert tier.set_semantic("user.pet", "a cat", 0.9, "user_explicit") is None
-    gateway, _one_pass, started, _asked, _re = _graph_loop(env, monkeypatch, (), tied)
-    # A first open starts the build on every platform.
+    gateway, _one_pass, started, _asked, _re = _graph_loop(env, monkeypatch, ())
+    # A first open starts the build.
     graph = memory_graph_service.graph_for(_db_of(tier))
     assert graph.refresh(tier) == memory_graph_service.STATUS_BUILDING
     build = graph._build
@@ -1613,7 +1602,6 @@ async def test_the_stop_ends_a_build_only_when_tied(env, monkeypatch, tied):
 
     await asyncio.to_thread(gateway._stop_memory_startup)
 
-    # Untied, the plain child finishes its one build.
-    assert build.proc.killed is tied
-    assert build.out.exists() is not tied
+    assert build.proc.killed
+    assert not build.out.exists()
     memory_graph_service.forget_graphs()

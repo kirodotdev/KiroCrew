@@ -34,6 +34,16 @@ vi.mock('../hooks/useGatewayPlatform', () => ({
   useGatewayPlatform: () => platformEnv.value,
 }))
 
+// The browser renderer (@silurus/ooxml: WASM + canvas) cannot run in jsdom.
+// Each test that reaches it sets what it answers; the default throws, which is
+// the "browser cannot draw this deck" fallback every other deck test relies on.
+const deckRender = vi.hoisted(() => ({ impl: null as null | ((bytes: ArrayBuffer, legacy: boolean) => Promise<unknown>) }))
+vi.mock('../components/officeDeckRender', () => ({
+  renderDeckInBrowser: (bytes: ArrayBuffer, legacy: boolean) =>
+    deckRender.impl ? deckRender.impl(bytes, legacy) : Promise.reject(new Error('no canvas in jsdom')),
+}))
+beforeEach(() => { deckRender.impl = null })
+
 // Only `revealPath` is stubbed: the other viewers in this file talk to the
 // server through `fetch`, so a partial mock keeps their paths real.
 vi.mock('../api/client', async (importOriginal) => {
@@ -287,6 +297,59 @@ describe('OfficeViewer', () => {
     expect(degrade).toHaveTextContent(/looks like a credential/)
     expect(degrade).not.toHaveTextContent(/LibreOffice/)
     expect(screen.queryByTestId('office-slides-ask-install')).toBeNull()
+    expect(screen.queryByTestId('office-slides')).toBeNull()
+  })
+
+  it('draws a .ppt in the browser first and never asks the gateway to render it', async () => {
+    const legacyFlags: boolean[] = []
+    deckRender.impl = async (_bytes, legacy) => {
+      legacyFlags.push(legacy)
+      return {
+        count: 2, truncated: false,
+        slides: [1, 2].map(n => ({ n, width: 1280, height: 720, blob: new Blob([`png-${n}`], { type: 'image/png' }) })),
+      }
+    }
+    const made: string[] = []
+    const revoked: string[] = []
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => { const u = `blob:test/${made.length + 1}`; made.push(u); return u })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(u => { revoked.push(u) })
+    globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/file-office-deck')) {
+        return Promise.resolve({ ok: true, status: 200, arrayBuffer: () => Promise.resolve(new ArrayBuffer(8)) } as unknown as Response)
+      }
+      return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) } as unknown as Response)
+    }) as unknown as typeof fetch
+    const view = renderWithQuery(<OfficeViewer filePath="/home/user/decks/old.ppt" />)
+    // Awaits the deck fetch, the lazy import of officeDeckRender, the query
+    // publishing its result and the object-URL effect: past the 1 s default on
+    // a loaded worker, so the deadline is explicit.
+    await waitFor(() => {
+      expect(screen.getByRole('img', { name: 'Slide 1 of 2' })).toHaveAttribute('src', 'blob:test/1')
+    }, { timeout: 10_000 })
+    expect(legacyFlags).toEqual([true])
+    const calls = (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map(c => String(c[0]))
+    expect(calls.some(u => u.includes('/api/file-office-slides'))).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Next slide' }))
+    expect(screen.getByRole('img', { name: 'Slide 2 of 2' })).toHaveAttribute('src', 'blob:test/2')
+    // The object URLs live as long as the pager: closing it releases them.
+    view.unmount()
+    expect(revoked).toEqual(expect.arrayContaining(made))
+  })
+
+  it('shows the redacted outline when the gateway refuses the deck bytes', async () => {
+    deckRender.impl = () => { throw new Error('must not draw a refused deck') }
+    stubByUrl({
+      '/api/file-office-deck': { ok: false, status: 403, body: { code: 'content_redacted' } },
+      '/api/file-office-preview': { body: { text: 'redacted', truncated: false, slides: [{ index: 1, text: '[REDACTED]' }] } },
+    })
+    renderWithQuery(<OfficeViewer filePath="/home/user/decks/leaky.pptx" />)
+    // Awaits the deck fetch, its refusal, the query result and the outline fetch.
+    await waitFor(() => {
+      expect(screen.getByTestId('office-slides-degrade')).toHaveTextContent(/credential/i)
+    }, { timeout: 10_000 })
+    const calls = (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map(c => String(c[0]))
+    expect(calls.some(u => u.includes('/api/file-office-slides'))).toBe(false)
     expect(screen.queryByTestId('office-slides')).toBeNull()
   })
 

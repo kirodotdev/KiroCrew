@@ -137,9 +137,22 @@ _NOTIFY_ONLY_MESSAGE_ONLY = (
     "A reminder (notify_only) delivers its message as written: it cannot also "
     "run a script, a command or several agents."
 )
+# ``silent`` leaves notifying to the agent's own ``send_message``; a reminder runs
+# no agent, so a silent one would reach nobody while its run reads as a success.
+_NOTIFY_ONLY_NOT_SILENT = (
+    "A reminder (notify_only) is delivered as written, and silent turns that "
+    "delivery off: it has no agent turn to notify instead. Leave silent off, or "
+    "make it a message job without notify_only and let the agent decide when to "
+    "notify."
+)
 _NEW_CHAT_PER_RUN_AGENT_ONLY = (
     "A new chat per run applies to a single-agent (message) job: a script, "
     "command or multi-agent job never opens a chat tab."
+)
+
+_APP_JOB_RENAME_REFUSED = (
+    "This schedule belongs to an app, which names it: renaming it would cut it off "
+    "from the chats it opened. Change the name in the app instead."
 )
 
 # Table-driven string-field caps for the persistence chokepoint. Every
@@ -312,29 +325,43 @@ def validate_create_timeouts(
     ``timeout`` must be within 0..86400 and ``timeout_secs`` within 1..86400
     (the same ranges :func:`apply_job_update` applies). On a command or script
     job ``timeout_secs`` must also cover the subprocess timeout (``timeout``,
-    else 30s for a script and 300s for a command) plus the cleanup allowance.
+    else 30s for a script and 300s for a command) plus the cleanup allowance;
+    an omitted ``timeout_secs`` is held to that as the default budget the job
+    will run under, as :func:`apply_job_update` holds a stored one.
     Raises ``ValueError``.
     """
     if timeout:
         _check_timeout_range(whole_seconds("timeout", timeout))
     if timeout_secs:
         _check_timeout_secs_range(whole_seconds("timeout_secs", timeout_secs))
-    if timeout_secs and (command or script):
-        if timeout:
-            _eff_sub = int(timeout)
-        elif script:
-            _eff_sub = 30
-        else:
-            _eff_sub = 300
-        if int(timeout_secs) < _eff_sub + _SUBPROC_CLEANUP_ALLOWANCE_SECS:
-            raise ValueError(
-                "timeout_secs (wake budget) must cover the command/script "
-                f"subprocess timeout plus cleanup: need >= "
-                f"{_eff_sub + _SUBPROC_CLEANUP_ALLOWANCE_SECS}, got {timeout_secs}. "
-                "A shorter wake budget cancels only the executor future — "
-                "the subprocess keeps running while the next wake launches "
-                "a duplicate."
-            )
+    if command or script:
+        # ``0`` is the default budget, which a run is held to all the same.
+        from kiro_crew import cron as seams  # the facade holds the patched names
+
+        check_wake_budget_covers(
+            int(timeout_secs) if timeout_secs else seams._JOB_TIMEOUT_SECS,
+            int(timeout) if timeout else 0,
+            script=bool(script),
+        )
+
+
+def check_wake_budget_covers(timeout_secs: int, timeout: int, *, script: bool) -> None:
+    """Refuse a command/script job whose wake budget cannot cover its subprocess.
+
+    *timeout_secs* is the budget the job runs under and *timeout* its subprocess
+    bound (``0`` is the per-kind default: 30s for a script, 300s for a command).
+    The one spelling of the rule for create, update and the CLI. Raises
+    ``ValueError``.
+    """
+    need = (timeout or (30 if script else 300)) + _SUBPROC_CLEANUP_ALLOWANCE_SECS
+    if timeout_secs < need:
+        raise ValueError(
+            "timeout_secs (wake budget) must cover the command/script "
+            f"subprocess timeout plus cleanup: need >= {need}, got {timeout_secs}. "
+            "A shorter wake budget cancels only the executor future — "
+            "the subprocess keeps running while the next wake launches "
+            "a duplicate."
+        )
 
 
 def _stored_timezone(timezone: str) -> str:
@@ -461,6 +488,8 @@ def build_job(
         raise ValueError(_PROJECT_PATH_AGENT_ONLY)
     if notify_only and (command or script or agent_sequence_dispatches(agent_sequence or [])):
         raise ValueError(_NOTIFY_ONLY_MESSAGE_ONLY)
+    if notify_only and silent:
+        raise ValueError(_NOTIFY_ONLY_NOT_SILENT)
     project_path = resolve_project_path(project_path)
     validate_create_timeouts(timeout, timeout_secs, command=command, script=script)
     _auto_pause = (
@@ -555,6 +584,11 @@ def apply_job_update(
     as the caller ran it before taking the store lock, so the filesystem probe
     stays outside that lock; ``None`` resolves it here.
     """
+    # An app's job is named by its app (``app.json``), and the chats it opens record
+    # that name (``identity.app_cron_creator``), so a rename would cut it off from them.
+    new_name = kwargs.get("name")
+    if new_name and new_name != job.name and str(job.created_by or "").startswith("app:"):
+        raise ValueError(_APP_JOB_RENAME_REFUSED)
     # Validate approval_mode if provided
     if "approval_mode" in kwargs:
         valid_approval_modes = ("", "auto")
@@ -598,6 +632,8 @@ def apply_job_update(
         job.command or job.script or agent_sequence_dispatches(job.agent_sequence)
     ):
         raise ValueError(_NEW_CHAT_PER_RUN_AGENT_ONLY)
+    if bool(kwargs.get("silent")) and job.notify_only is True:
+        raise ValueError(_NOTIFY_ONLY_NOT_SILENT)
     if "on_tab_close" in kwargs:
         validate_on_tab_close(kwargs["on_tab_close"])
     if (
@@ -725,24 +761,12 @@ def apply_job_update(
     # the wake deadline cancels only the executor future, so a
     # shorter budget leaves the subprocess running while later
     # wakes launch duplicates.
-    if job.command or job.script:
-        _eff_secs = _tsecs if _tsecs is not None else job.timeout_secs
-        _eff_sub_new = _tsub if _tsub is not None else job.timeout
-        if _eff_sub_new:
-            _eff_sub = int(_eff_sub_new)
-        elif job.script:
-            _eff_sub = 30
-        else:
-            _eff_sub = 300
-        if (_tsecs is not None or _tsub is not None) and _eff_secs < (
-            _eff_sub + _SUBPROC_CLEANUP_ALLOWANCE_SECS
-        ):
-            raise ValueError(
-                "timeout_secs (wake budget) must cover the "
-                "command/script subprocess timeout plus cleanup: "
-                f"need >= {_eff_sub + _SUBPROC_CLEANUP_ALLOWANCE_SECS}, "
-                f"got {_eff_secs}"
-            )
+    if (job.command or job.script) and (_tsecs is not None or _tsub is not None):
+        check_wake_budget_covers(
+            _tsecs if _tsecs is not None else job.timeout_secs,
+            int(_tsub if _tsub is not None else job.timeout or 0),
+            script=bool(job.script),
+        )
     # Resolved before the first assignment so a refused directory leaves the
     # job untouched. ``""`` clears it (back to today's cwd).
     _project_path: str | None = None
@@ -794,6 +818,11 @@ def apply_job_update(
         job.target_id = kwargs["target_id"] or ""
     if "approval_mode" in kwargs:
         job.approval_mode = kwargs["approval_mode"] or ""
+        from kiro_crew.cron_service.auto_vouch import STRIPPED_NOTE
+
+        # The owner turned auto back on: the "auto was turned off" note is answered.
+        if job.approval_mode == "auto" and job.last_error == STRIPPED_NOTE:
+            job.last_error = None
     if "silent" in kwargs:
         job.silent = bool(kwargs["silent"])
     if "header" in kwargs:
@@ -947,8 +976,11 @@ def cron_job_auto_permitted() -> bool:
 
 
 def effective_job_approval_mode(approval_mode: str) -> str:
-    """The mode a job fires with: its own, minus an ``auto`` the policy now denies."""
-    if approval_mode == "auto" and not cron_job_auto_permitted():
+    """The mode a job fires with: its own, minus an ``auto`` the policy now denies,
+    or one the host cannot check against its approval record (``auto_vouch``)."""
+    from kiro_crew.cron_service.auto_vouch import auto_withheld
+
+    if approval_mode == "auto" and (not cron_job_auto_permitted() or auto_withheld()):
         return ""
     return approval_mode
 

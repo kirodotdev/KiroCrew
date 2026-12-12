@@ -16,6 +16,8 @@
  * re-decided here.
  */
 
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 /**
  * A react-query key, pinned locally rather than imported.
  *
@@ -80,6 +82,12 @@ export function resolveCacheRetention(trustedAppId: string | null): CacheRetenti
 
 /** appIds already reported as double-prefixing, so the console stays useful. */
 const doublePrefixLogged = new Set<string>()
+
+/** Test seam: no double prefix logged yet, as at load. */
+function __resetDoublePrefixLogForTests(): void {
+  doublePrefixLogged.clear()
+}
+registerModuleStateReset(__resetDoublePrefixLogForTests)
 
 /**
  * The key a query under this app's namespace gets: `[appId, ...key]`.

@@ -21,8 +21,6 @@ if TYPE_CHECKING:
         SlotCloseError,
         SlotRegistry,
         _ChatSlot,
-        _close_managed,
-        _conductor_line,
         _history_key_for,
         _persist_handover_tail,
         _replacement_shares_transcript,
@@ -31,6 +29,7 @@ if TYPE_CHECKING:
         _teardown_drain_basis,
         _unblock_pending_waits,
         body_int,
+        close_as_person,
         close_in_flight,
         cron_creator_admission,
         cron_slot_creator,
@@ -281,8 +280,15 @@ async def _restore_slot_nudge_loop(
     """
     if loop is None:
         return
+    from kiro_crew.autonudge_service.model import MonitorUpdateConflict, is_structured_monitor_loop
+    from kiro_crew.probes import WORK_LEDGER
+
     monitor = getattr(loop, "monitor", None)
-    if monitor is not None:
+    # shortcut: a trust-record loop (self_armed, a default patrol, re-armed at its next bind) or an
+    # approval-held one keeps the old path: a re-add carries neither. A gated prompt loop has a
+    # monitor but was removed like a prompt loop, so only a structured monitor goes here.
+    as_before = loop.self_armed is True or loop.default_patrol is True or loop.approval_stalled
+    if monitor is not None and (as_before or is_structured_monitor_loop(loop)):
         if (
             not loop.active
             and monitor.outcome is not None
@@ -307,6 +313,14 @@ async def _restore_slot_nudge_loop(
         return
     if not loop.active:
         return
+    # Gate and watch are configuration, replayed whole like the banner below. Create-only:
+    # a row the slot holds now (a rolled-back removal, a newer arm) stands, by add()'s rules.
+    replay: dict = {}
+    if not as_before:
+        replay = {"gate": loop.gate, "judge": dict(loop.judge) or None, "replace_existing": False}
+        if monitor is not None:
+            replay["watch"] = WORK_LEDGER if monitor.kind == WORK_LEDGER else ""
+            replay["creation_surface"] = monitor.creation_surface
     try:
         from kiro_crew import autonudge  # circular: autonudge -> dashboard.chat -> chat_handlers
         from kiro_crew.autonudge_service.model import runtime_elapsed
@@ -344,7 +358,10 @@ async def _restore_slot_nudge_loop(
             # good.
             banner=loop.banner,
             admission_check=admission_check,
+            **replay,
         )
+    except MonitorUpdateConflict:
+        logger.info("autonudge loop restore skipped: slot %s holds a loop", loop.slot_key)
     except Exception:
         # Same wedged disk that failed the persist most likely fails this write
         # too. The 500 already tells the caller the close did not happen; the
@@ -470,6 +487,7 @@ async def close_slot(
     pre_pop_check: Callable[[], None] | None = None,
     hand_back: bool = True,
     release_worktrees: bool = True,
+    closed_by_self: bool = False,
 ) -> None:
     """Close a slot while releasing its admission fence on every aborted path.
 
@@ -503,7 +521,13 @@ async def close_slot(
         # delete must be able to strip this object while it is out of ``_slots``.
         with close_in_flight(state, name, slot):
             try:
-                await _close_slot(state, slot, name, pre_pop_check=check_then_reserve_cleanup)
+                await _close_slot(
+                    state,
+                    slot,
+                    name,
+                    pre_pop_check=check_then_reserve_cleanup,
+                    closed_by_self=closed_by_self,
+                )
             finally:
                 if state.get_slot(name) is slot:
                     slot.cancel_close()
@@ -624,6 +648,7 @@ async def _close_slot(
     name: str,
     *,
     pre_pop_check: Callable[[], None] | None = None,
+    closed_by_self: bool = False,
 ) -> None:
     """Close (archive) one live slot the way the tab ✕ does: tombstone it, retire
     its auto-nudge loop, notify its owning app, persist it as closed, and tear
@@ -663,6 +688,10 @@ async def _close_slot(
     retired nudge loop is restored, an app notification is taken back) and
     re-raises, exactly like the persist-failure path. The human ✕ path passes
     ``None`` — the person owns the tab and closes it unconditionally.
+
+    ``closed_by_self`` (``close_target`` only, when the caller closes its own
+    slot) adds ``by: self`` to the ``session/closed`` edge, so the turn this close
+    cancels reads as the one that asked for it, not as cut-off work.
     """
     from kiro_crew.dashboard.warm_task_brief import cancel_warm_task_brief
 
@@ -1276,7 +1305,10 @@ async def _close_slot(
 
                     await crew_log_emit.awaiting_commit(
                         lambda on_settled: crew_log_emit.on_session_closed(
-                            close_sid, END_REASON_REMOVED, on_settled=on_settled
+                            close_sid,
+                            END_REASON_REMOVED,
+                            on_settled=on_settled,
+                            by_self=closed_by_self,
                         ),
                         what=f"session/closed(removed) for {close_sid}",
                     )
@@ -1296,7 +1328,9 @@ async def _close_slot(
     try:
         if _slot_still_ours(state, name, slot):
             await _timed_close_stage(
-                name, "session teardown", state.sessions.remove(_history_key_for(name))
+                name,
+                "session teardown",
+                state.sessions.remove(_history_key_for(name), forget_unused_start=True),
             )
             # Stop the archived session's remote workspace and keep it for retention:
             # background, best effort, a no-op without one. Inside the identity check,
@@ -1376,10 +1410,6 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
         # The creator read awaits: the slot it judged is the one closed below.
         return slot_not_found()
 
-    # Read while the slot is still live, with no await before the close: its stamps
-    # need it in the slot table, and the tree membership must be the one it closes.
-    line = None if request_app else _conductor_line(state, name)
-
     expected = request.query.get("incarnation", "")
     if expected and slot._dashboard_card_identity != expected:
         return web.json_response(
@@ -1395,13 +1425,15 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
                 "the slot was rebound to another session", code="owner_only", status=403
             )
 
+    check = _still_own_session if request.get(OWN_SESSION_KEY) else None
     try:
-        await close_slot(
-            state,
-            slot,
-            name,
-            pre_pop_check=_still_own_session if request.get(OWN_SESSION_KEY) else None,
-        )
+        if request_app:
+            # An app's close takes only its own slot, never the sessions it manages.
+            await close_slot(state, slot, name, pre_pop_check=check)
+            closed: list[str] = []
+            failed: list[str] = []
+        else:
+            closed, failed = await close_as_person(state, slot, name, pre_pop_check=check)
     except SlotCloseError as exc:
         if exc.status == 403:
             return web.json_response({"error": exc.message, "code": exc.code}, status=403)
@@ -1413,12 +1445,6 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
         if exc.status == 409:
             return web.json_response({"error": exc.message, "code": exc.code}, status=409)
         return web.json_response({"error": exc.message, "code": exc.code}, status=500)
-    if not request_app:
-        # The person's own close, which a cron job set to start fresh reopens empty.
-        from kiro_crew.dashboard.cron_inject import note_cron_tab_closed_by_person
-
-        await note_cron_tab_closed_by_person(state, slot)
-    closed, failed = await _close_managed(state, name, line) if line else ([], [])
     if not closed and not failed:
         return web.json_response({"ok": True})
     return web.json_response({"ok": True, "closed_workers": closed, "failed_workers": failed})
@@ -1645,10 +1671,9 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
             rows_before = removed.total_messages
             handover_attempted = False
             try:
-                # Order is unchanged and load-bearing: the cancel above, then the
-                # flush, then the save. What the guard adds is failure handling, and
-                # the flush shares the save's ``except`` arm rather than logging and
-                # falling through. ``_deferred_notes`` has a durable copy in the
+                # Order is load-bearing: the cancel above, then the flush, then
+                # the save. The flush shares the save's ``except`` arm rather than
+                # logging and falling through. ``_deferred_notes`` has a durable copy in the
                 # slot's metadata line, so a note put back by a partial flush is
                 # not held ONLY by this popped object — a restart replays the
                 # persisted hold. The restore below still
@@ -1658,8 +1683,7 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
                 # restart and reported as success. Sharing the arm restores the
                 # slot with its notes still held and reports the key in ``failed``
                 # instead.
-                # Gated on the hold, because that is the condition the sync load it
-                # replaced sat behind: ``flush_deferred_notes`` returns 0 on an
+                # Gated on the hold: ``flush_deferred_notes`` returns 0 on an
                 # empty hold before it loads anything. An empty hold has nothing to
                 # flush, so loading would read a whole idle restored tab's
                 # transcript for no delivery, and a read that raises would land in
@@ -1908,7 +1932,7 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
             continue
         # Session cleanup is best-effort — history is already written.
         try:
-            await state.sessions.remove(_history_key_for(name))
+            await state.sessions.remove(_history_key_for(name), forget_unused_start=True)
         except Exception:
             logger.warning("Cleanup: session remove failed for %s", name, exc_info=True)
         else:

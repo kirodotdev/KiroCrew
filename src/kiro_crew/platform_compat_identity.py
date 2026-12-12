@@ -847,10 +847,18 @@ def process_command_line(pid: int) -> str:
             )
             return out.strip()
         if IS_WINDOWS:
+            # Every ``""`` below writes one line saying why. Imported here, not at the
+            # top: the facade exports every top-level binding of this owner, and
+            # ``test_the_static_shape_of_the_facade`` pins that export set, so even a
+            # module binding fails it.
+            from kiro_crew import process_command_line_log
+
+            started = time.monotonic()
             # Query WMI for the exact PID's command line. PowerShell is always
             # present on supported Windows; -NoProfile keeps it fast.
             powershell_bin = trusted_system_bin("powershell")
             if powershell_bin is None:
+                process_command_line_log.log_unread(pid, "no_powershell", started)
                 return ""
             # A command line is arbitrary user text (an install path under a
             # non-ASCII account name is the common case), and PowerShell is one
@@ -865,22 +873,31 @@ def process_command_line(pid: int) -> str:
             # unrepresentable character away (cp950 turns "é" into "e"), and the
             # callers below compare the result to decide whether a listening PID
             # is our own gateway -- a corrupted string fails that check quietly.
-            out = subprocess.check_output(
-                [
-                    powershell_bin,
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
-                    f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}')"
-                    ".CommandLine",
-                ],
-                stderr=subprocess.DEVNULL,
-                timeout=10,
-                creationflags=_SUBPROCESS_NO_WINDOW,
-                **UTF8_TEXT,
-            )
-            return out.strip()
+            try:
+                out = subprocess.check_output(
+                    [
+                        powershell_bin,
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+                        f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}')"
+                        ".CommandLine",
+                    ],
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                    creationflags=_SUBPROCESS_NO_WINDOW,
+                    **UTF8_TEXT,
+                )
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                reason = process_command_line_log.unread_reason(exc)
+                process_command_line_log.log_unread(pid, reason, started, exc)
+                return ""
+            result = out.strip()
+            if not result:
+                # A process that has gone, or one this account may not read.
+                process_command_line_log.log_unread(pid, "empty_output", started)
+            return result
     except (OSError, subprocess.SubprocessError, ValueError):
         return ""
     return ""
