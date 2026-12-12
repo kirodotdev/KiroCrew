@@ -4680,8 +4680,17 @@ stdout while no request waits. Design record:
   pending holds each frame of the kind that starts a turn, the start frame
   included, instead of handling it. When that reader returns, the held frames
   go back to the front of `_buffer` in arrival order, so the turn still starts
-  on its first frame and the hand-off stands. A request from the agent is held
-  in the same list, so a permission request keeps its place among the chunks
+  on its first frame and the hand-off stands. A reader that claims stdout
+  between turns with no hand-off pending (an effort or model write's
+  `session/set_config_option` wait) stops the idle reader, so it holds the
+  same way from the first frame that starts a turn: a turn the agent starts
+  while it reads goes back to `_buffer`, and the restarted idle reader hands it
+  off. Not inside a prompt, whose turn reads those frames as its own, nor in a
+  nested claim or a session's own start, nor in a wait that closes or replaces
+  the session (`session/close` and the session-start methods, as in a
+  fresh-conversation reset): between turns such a wait starts no hold of its
+  own and keeps its own handling (`_claiming_stdout`). A request from
+  the agent is held in the same list, so a permission request keeps its place among the chunks
   around it, and so is the autonomous `usage_update` that closes the turn, so
   the turn still ends on it; a response is never held. Every other frame gets that reader's own handling: a request wait
   still files a `usage_update` or `session_info_update` in
@@ -7380,8 +7389,11 @@ A dropped frame can be the reply to an awaited request -- a `session/new` or
 `session/load` reply lists every agent in `~/.kiro/agents` with its description
 and `welcomeMessage`, so an agent package with very large welcomeMessage text
 pushes it over the limit. The drain therefore keeps the line's first
-`_OVERSIZE_HEAD_BYTES` (never parsed as a frame), and when that head is a reply
-envelope (no `"method"`) whose numeric `id` is a pending awaited request, that
+`_OVERSIZE_HEAD_BYTES` and its last `_OVERSIZE_TAIL_BYTES` (neither parsed as a
+frame). The envelope `id` is read from the head or, for a result-first or
+error-first frame, from the line's closing `,"id":N}`: kiro-cli writes a reply
+as `{"jsonrpc":"2.0","result":{...},"id":N}`. When the frame is a reply envelope
+(no `"method"`) whose numeric `id` is a pending awaited request, that
 request fails at once with `AcpFrameTooLarge`, naming the frame's size and the
 limit. It is not `transient`, and the `session/new` and `session/load` arms tag it
 `session_start_failed`, so a self-driving caller counts it and backs off as it
@@ -7397,7 +7409,7 @@ structured `errorKind` reader) and `frame_is_unknown_session` (the ACP SDK's
 unknown-session answer, read for the `session_unknown` tag) live in the same module,
 which keeps `transport_errors.py` under the file-line cap. Without the `AcpFrameTooLarge` fast-fail the caller would instead time out much
 later under an unrelated name (a `session/new` timeout reads as slow MCP
-servers). A frame whose head names no
+servers). A frame whose head or tail names no
 pending request keeps the timeout path, and the warning still lists the ids in
 flight.
 
