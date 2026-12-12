@@ -180,6 +180,36 @@ class TestLinuxDisableEnable:
             assert svc_linux.disable() == (["sudo systemctl stop kirocrew"], [], False)
         assert ["sudo", "systemctl", "stop", _UNIT] in run.calls
 
+    def test_a_stop_that_times_out_but_ends_the_process_still_counts_as_a_stop(self) -> None:
+        """systemd kills a gateway whose shutdown passes TimeoutStopSec and then
+        reports the stop job as failed; the unit is down, so the caller must
+        keep the user-stop mark. The error line stays."""
+        run = _fake_systemctl(system=_RUNNING, user=None)
+        timed_out = subprocess.CompletedProcess([], 1, "", "stop job timed out")
+
+        def stop_then_fail(argv, *a, **k):
+            result = run(argv, *a, **k)
+            return timed_out if "stop" in argv else result
+
+        with _linux(stop_then_fail):
+            assert svc_linux.disable() == (["sudo systemctl stop kirocrew"], [], True)
+
+    def test_a_masked_user_unit_beside_a_loaded_system_unit_does_not_fail_enable(self) -> None:
+        """`service install` tells the operator to mask a user unit that competes
+        with the system unit; enable must not call that mask a refusal, nor
+        tell them to unmask it."""
+        run = _fake_systemctl(system=_DEAD, user=_DEAD, user_load="masked")
+        with _linux(run):
+            assert svc_linux.enable() == ([], [])
+        assert ["sudo", "systemctl", "start", _UNIT] in run.calls
+        assert not any("--user" in c and ("enable" in c or "start" in c) for c in run.calls)
+
+    def test_a_masked_user_unit_is_still_refused_when_no_other_unit_is_loaded(self) -> None:
+        run = _fake_systemctl(system=None, user=_DEAD, user_load="masked")
+        with _linux(run):
+            (line,), _ = svc_linux.enable()
+        assert "systemctl --user unmask kirocrew" in line
+
     def test_a_root_shell_beside_a_user_unit_is_not_told_nothing_is_installed(
         self, monkeypatch
     ) -> None:

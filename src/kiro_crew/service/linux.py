@@ -297,7 +297,8 @@ def _set_boot_start(
     not ``loaded`` (``masked``, its file deleted) cannot take the verbs and is
     reported there with its state; a stopped one is reported with its load
     state (``masked``: unmask first), except that ``disable`` leaves a stopped
-    masked unit alone, since it already cannot start. ``disable`` never runs
+    masked unit alone, since it already cannot start, and so does ``enable``
+    when the other scope holds our loaded unit (the mask is deliberate). ``disable`` never runs
     on a LINKED unit (:func:`_link_entry`): ``systemctl disable`` would remove
     the link and so uninstall it; the line says what to remove by hand
     instead. After ``enable`` + ``start`` the unit must stay up for the settle
@@ -361,6 +362,11 @@ def _set_boot_start(
                     tell()
                 if res.returncode != 0:
                     lines += [f"{spelled} {left} {SERVICE_NAME}" for left in verbs[i:]]
+                    if verb == "stop" and state.running and not _unit_state(user=user).running:
+                        # systemd killed the process but reported the stop as
+                        # failed (a shutdown past TimeoutStopSec): the gateway
+                        # is down, so the caller keeps the user-stop mark.
+                        ran = True
                     break
             else:
                 # A disable "ran a stop" only when the unit had a process to
@@ -385,8 +391,15 @@ def _set_boot_start(
             # Stopped but not loaded (masked, or a unit file that does not
             # parse): the unit is there, so never read as "not installed".
             found = True
-            if state.load == "masked" and verbs[0] == "disable":
-                continue  # a stopped masked unit already cannot start
+            if state.load == "masked" and (
+                verbs[0] == "disable"
+                or any(o is not state and o.load == "loaded" and o.ours for o in states)
+            ):
+                # A stopped masked unit already cannot start. For ``enable`` the
+                # mask is what ``user_unit_cleanup`` tells the operator to set
+                # when the other scope holds the live unit: unmasking it would
+                # bring the competing unit back, so it is not a refusal.
+                continue
             fix = (
                 f"run `{spelled} unmask {SERVICE_NAME}` first"
                 if state.load == "masked"
