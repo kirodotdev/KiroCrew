@@ -1,0 +1,2 @@
++1
+The row #51373 ("seal the connections tool-alias record read-only") needed: it grew paths_lists.py by one line (3 added, 2 removed), a longer comment on the write-protected connections-tool-aliases.json entry that names the sandbox's read-only seal (sandbox._CREW_READONLY_LEAVES) beside the file-edit refusal.
