@@ -25,8 +25,9 @@ override _EDITION_ENV := $(strip $(KIROCREW_BUILD_EDITION))
 ifneq ($(origin EDITION),command line)
 override EDITION := $(if $(_EDITION_ENV),$(_EDITION_ENV),oss)
 endif
-# Exact string equality; findstring has no % wildcard, unlike filter.
-override _edition_eq = $(and $(findstring $(1),$(2)),$(findstring $(2),$(1)))
+# Exact string equality; findstring has no % wildcard and keeps spaces, unlike
+# filter, which matches word by word.
+override _str_eq = $(and $(findstring $(1),$(2)),$(findstring $(2),$(1)))
 VENV := .venv
 PIP := $(VENV)/bin/pip
 # Build the venv under a umask that masks group/other WRITE so bin/kirocrew is
@@ -104,14 +105,18 @@ backend:
 	    echo "  → recreating $(VENV) (existing tree is group/world-writable)"; rm -rf $(VENV); fi; \
 	  test -x $(VENV)/bin/python || { $(TIGHT_UMASK) && "$$PY" -m venv $(VENV); }
 	$(TIGHT_UMASK) && $(PIP) install --upgrade pip setuptools wheel
-	# --prefer-binary: on hosts below the modern manylinux baseline (e.g. Amazon
-	# Linux 2, glibc 2.26) the newest release of a compiled dep may ship only a
-	# manylinux_2_28 wheel + an sdist. Without this flag pip picks the newest
-	# version and builds the sdist from source, which fails (no toolchain / old
-	# GCC / missing -dev headers). --prefer-binary makes pip take an older
-	# prebuilt wheel instead. No-op where the newest deps already have a usable
-	# wheel (macOS, AL2023).
-	$(TIGHT_UMASK) && KIROCREW_SKIP_FRONTEND=1 $(PIP) install --prefer-binary -e ".[dev]"
+	# Dependencies from prebuilt wheels only, as in install.sh. On hosts below the
+	# modern manylinux baseline (e.g. Amazon Linux 2, glibc 2.26) the newest
+	# release of a compiled dep may ship only a manylinux_2_28 wheel + an sdist,
+	# and building that sdist fails (old GCC, missing -dev headers).
+	# --prefer-binary is not enough: it keeps the newest release of a pure-Python
+	# parent and then builds the compiled dep that release requires (pdfplumber
+	# 0.11.11 needs Pillow>=13, which has no glibc 2.26 wheel). --only-binary
+	# makes pip step the parent back too. The local tree is still built. No-op
+	# where the newest deps already have a usable wheel (macOS, AL2023).
+	# KIROCREW_ALLOW_SOURCE_BUILDS=1 lets pip compile on a host with the toolchain;
+	# only the exact value 1 counts, as in install.sh.
+	$(TIGHT_UMASK) && KIROCREW_SKIP_FRONTEND=1 $(PIP) install $(if $(call _str_eq,1,$(KIROCREW_ALLOW_SOURCE_BUILDS)),--prefer-binary,--only-binary :all:) -e ".[dev]"
 	# CI parity: also install the PEP 735 dev dependency-group (pins
 	# jsonschema so the config-validation guard tests actually run).
 	# `dev-base` always; the rest of `dev` (usearch) only from prebuilt wheels.
@@ -147,7 +152,7 @@ wheel: check-edition frontend backend
 # setup.py checks the value again, so a direct `python -m build` or
 # build-desktop.sh run is covered too.
 check-edition:
-	$(if $(and $(_EDITION_ENV),$(if $(call _edition_eq,$(_EDITION_ENV),$(EDITION)),,x)),$(error EDITION '$(EDITION)' conflicts with KIROCREW_BUILD_EDITION '$(_EDITION_ENV)'; set one, or set both the same))
+	$(if $(and $(_EDITION_ENV),$(if $(call _str_eq,$(_EDITION_ENV),$(EDITION)),,x)),$(error EDITION '$(EDITION)' conflicts with KIROCREW_BUILD_EDITION '$(_EDITION_ENV)'; set one, or set both the same))
 	$(if $(and $(filter 1,$(words $(EDITION))),$(filter $(EDITIONS),$(EDITION))),,$(error unknown EDITION '$(EDITION)' (want one of: $(EDITIONS))))
 	@echo "edition: $(EDITION)"
 
