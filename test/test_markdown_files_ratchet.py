@@ -67,7 +67,7 @@ MARKDOWN_PER_DIR: dict[str, int] = {
     "website/electron": 1,
     "website/src/apps/mochi": 1,
     "website/src/i18n": 1,
-    "website/src/i18n/style": 12,
+    "website/src/i18n/style": 13,
 }
 
 _EXEMPT_PREFIXES = ("evals/tasks/cases/",)

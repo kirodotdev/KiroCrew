@@ -234,6 +234,7 @@ PREFERRED_LANGUAGES: dict[str, str] = {
     "tr": "Turkish",
     "ko": "Korean",
     "it": "Italian",
+    "uk": "Ukrainian",
 }
 
 
