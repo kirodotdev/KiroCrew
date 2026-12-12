@@ -99,7 +99,7 @@ compose `.env` and restarting updates the stored copy.
 Four channels are unavailable in the stock image. **Microsoft Teams** needs
 `PyJWT[crypto]==2.15.0` (the `teams` extra), **Feishu** needs
 `lark-oapi>=1.4,<2` (the `feishu` extra), and **WhatsApp** needs
-`neonize==0.4.3.post0` (the `whatsapp` extra). The Dockerfile installs the bare
+`neonize==0.12.4` (the `whatsapp` extra). The Dockerfile installs the bare
 wheel, so use a custom image that installs the required distribution before
 enabling one of those transports. See the setup guidance in their packaged
 integration docs, including
