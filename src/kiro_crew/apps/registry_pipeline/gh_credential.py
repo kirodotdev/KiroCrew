@@ -25,6 +25,7 @@ import subprocess as _subprocess
 from urllib.parse import urlsplit as _urlsplit
 
 from kiro_crew import github_runner as _github_runner
+from kiro_crew import platform_compat
 from kiro_crew.apps.registry_pipeline import _FACADE
 from kiro_crew.apps.registry_pipeline.git_targets import (
     _FETCH_CAUSE_GH_MISSING,
@@ -181,6 +182,7 @@ def _gh_credential_env(env: dict[str, str], gh_path: str) -> dict[str, str]:
     ``credential.helper=!<gh> auth git-credential``. git runs a ``!`` helper
     through ``sh -c``; the string is fixed text and *gh_path*, a validated absolute
     path quoted with :func:`shlex.quote`, so no repository or user value is in it.
+    On Windows a third entry, ``http.sslBackend=schannel``, follows them.
     Raises ``ValueError`` for a path that is not absolute.
     """
     if not gh_path or not os.path.isabs(gh_path):
@@ -194,10 +196,16 @@ def _gh_credential_env(env: dict[str, str], gh_path: str) -> dict[str, str]:
     except ValueError:
         count = 0
     count = max(count, 0)
-    pairs = (
+    pairs = [
         ("credential.helper", ""),
         ("credential.helper", f"!{_shlex.quote(gh_path)} auth git-credential"),
-    )
+    ]
+    if platform_compat.IS_WINDOWS:
+        # Git for Windows' system file selects schannel, and git applies its
+        # best-effort revocation mode only when the backend is set in config;
+        # without it an unreachable revocation endpoint fails the handshake. The
+        # key picks a TLS library and names no program, so the masking holds.
+        pairs.append(("http.sslBackend", "schannel"))
     for key, value in pairs:
         out[f"GIT_CONFIG_KEY_{count}"] = key
         out[f"GIT_CONFIG_VALUE_{count}"] = value
