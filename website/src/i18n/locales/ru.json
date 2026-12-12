@@ -8990,6 +8990,7 @@
     "chatSteering": {
       "heading": "Steering в этом чате",
       "intro": "Файлы steering — это правила, которым следует агент. Вот что {{productName}} ожидает передать в этот чат.",
+      "no_project": "Steering проекта не загружается: у этого чата нет проекта.",
       "empty": "К этому чату не применяется ни один файл steering.",
       "source_global": "Глобальный",
       "source_project": "Проект",

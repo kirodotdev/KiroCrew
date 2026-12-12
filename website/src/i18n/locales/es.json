@@ -8821,6 +8821,7 @@
     "chatSteering": {
       "heading": "Steering en este chat",
       "intro": "Los archivos de steering son reglas que sigue el agente. Esto es lo que {{productName}} espera que reciba este chat.",
+      "no_project": "El steering del proyecto no se carga: este chat no tiene proyecto.",
       "empty": "Ningún archivo de steering se aplica a este chat.",
       "source_global": "Global",
       "source_project": "Proyecto",
