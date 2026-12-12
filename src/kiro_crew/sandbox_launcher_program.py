@@ -170,6 +170,11 @@ class Launch:
         self.operator_readonly_dirs = plan.get("operator_readonly_dirs", [])
         self.operator_writable_dirs = plan.get("operator_writable_dirs", [])
         self.sensitive_files = plan["sensitive_files"]
+        #: Session-bus socket names to mask (:func:`mask_sensitive_files`). Absent from
+        #: the payload on a host with none.
+        self.bus_sockets = plan.get("bus_sockets", [])
+        #: Whether this spawn keeps the caller's bus address (the gateway's pod CLI).
+        self.keep_session_bus = bool(plan.get("keep_session_bus", 0))
         self.fail_closed_file_masks = plan["fail_closed_file_masks"]
         self.alias_credential_ids = plan["alias_credential_ids"]
         #: The directory to enter after the seals and before exec, or "" for none.
@@ -864,6 +869,7 @@ from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
     _hold_seal_parent,
     _hold_sealed_mount,
     _make_sealed_mount_points,
+    _mask_bus_sockets,
     _mask_order,
     _mask_spelling,
     _mount_id_of,

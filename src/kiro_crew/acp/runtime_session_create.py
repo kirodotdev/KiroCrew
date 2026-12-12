@@ -322,7 +322,9 @@ async def create_session(
     ``bg_runtime_start=True`` (only the shared ``_bg`` runtime's one-liner
     starts) takes the permit from the loop's separate one-permit ``_bg`` gate
     instead, so those starts never hold or queue for a user's permit
-    (``runtime_start.bg_runtime_session_start_gate``).
+    (``runtime_start.bg_runtime_session_start_gate``). It also marks the handle
+    ``crew_background``: nothing resumes a one-liner, so its teardown deletes the
+    host's record (``AcpSessionHandle._cleanup_transcript``).
 
     ``kas_memory_mode`` is the KAS local-memory mode this session states for
     itself (:mod:`kiro_crew.acp.kas_memory`), and ``""`` states none. ``None``
@@ -1079,6 +1081,8 @@ async def create_session(
         if harness_state is not None:
             # What the host's own setup decided that the handle enforces.
             self._harness.bind_session_handle(harness_state, handle)
+        if bg_runtime_start:
+            handle.crew_background = True
         return handle
     except BaseException:
         if session_id in self._unclaimed_new_sessions:

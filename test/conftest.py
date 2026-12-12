@@ -617,6 +617,7 @@ from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and
     _forget_scope_stops,
     _forget_slice_memory_high_restore,
     _forget_slice_reclaim_episode,
+    _hide_host_session_bus_from_plans,
     _pin_scope_oom_policy_answer,
 )
 from conftest_resets_sandbox_git_control import (  # noqa: E402,F401 -- bound for pytest and importers

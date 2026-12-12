@@ -94,7 +94,9 @@ async def test_every_registered_route_is_labelled_or_baselined(
         }
     live = _without_implied_head(registered)
 
-    missing = _unlabelled(live, set(_read_baseline()), route_access.ROUTES)
+    # A built-in labels its own in-gateway routes, so the core table names no app.
+    labels = {**route_access.ROUTES, **route_access.builtin_labels()}
+    missing = _unlabelled(live, set(_read_baseline()), labels)
     assert missing == [], (
         "routes with no entry in kiro_crew.dashboard.route_access.ROUTES "
         "(add one; the baseline only shrinks, see "
@@ -103,7 +105,7 @@ async def test_every_registered_route_is_labelled_or_baselined(
     )
 
     # A label whose key matches no route labels nothing: a typo, or a route that moved.
-    orphans = sorted(set(route_access.ROUTES) - live, key=_order)
+    orphans = sorted(set(labels) - live, key=_order)
     assert orphans == [], "ROUTES entries that name no registered route:\n" + "\n".join(
         f"{method} {path}" for method, path in orphans
     )
@@ -136,7 +138,8 @@ def test_baseline_rows_are_well_formed_sorted_and_unique() -> None:
 
 def test_a_labelled_route_has_no_baseline_row() -> None:
     """A route that gains a label leaves the baseline in the same change."""
-    stale = [r for r in _read_baseline() if r in route_access.ROUTES]
+    labelled = {**route_access.ROUTES, **route_access.builtin_labels()}
+    stale = [r for r in _read_baseline() if r in labelled]
     assert stale == [], "delete these baseline rows, the routes are labelled:\n" + "\n".join(
         f"{method} {path}" for method, path in stale
     )
@@ -144,6 +147,12 @@ def test_a_labelled_route_has_no_baseline_row() -> None:
 
 def test_every_label_is_a_well_formed_action_name_and_a_known_tier() -> None:
     assert _malformed(route_access.ROUTES) == []
+    assert _malformed(route_access.builtin_labels()) == []
+
+
+def test_a_builtin_label_is_not_also_in_the_core_table() -> None:
+    """One owner per label: a built-in's own route stays out of the core table."""
+    assert not set(route_access.builtin_labels()) & set(route_access.ROUTES)
 
 
 def test_a_malformed_action_name_or_an_unknown_tier_is_reported() -> None:

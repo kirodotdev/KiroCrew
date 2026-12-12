@@ -156,6 +156,7 @@ def nfkc_candidates(text: str) -> Iterator[tuple[int, int]]:
         pos = view.find("eyJ", end)
 
 
+@functools.lru_cache(maxsize=4096)
 def _is_token_char(c: str) -> bool:
     return c in _TOKEN_CHARS or (not c.isascii() and folds_to_token_char(c))
 

@@ -452,6 +452,8 @@ class AcpSessionHandle:
         # Set by ``new_conversation`` on KAS: end with the release and leave the
         # delete, due at once, to the ``released_sessions`` sweep.
         self.defer_record_delete = False
+        # Crew's own ``_bg`` one-liner (``create_session(bg_runtime_start=True)``).
+        self.crew_background = False
         # The release ``destroy()`` started, kept so a second ``destroy()`` waits for
         # it instead of releasing again (``_release_ending``).
         self._release_task: asyncio.Future[None] | None = None
