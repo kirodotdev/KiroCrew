@@ -761,6 +761,7 @@ def read_config_document() -> ConfigDocument:
     _clamp_security_bounds(data)
     # The builders report a clamped value again for each disk read, as validation does.
     _sections._REPORTED_CLAMPS.clear()
+    _sections._WARNED_AGENT_FIELDS.clear()
     # Cache under the PRE-read fingerprint and generation. A mid-read
     # write either changes the fingerprint or advances the generation;
     # both paths force the next load to re-read. The base shadow rides
