@@ -802,6 +802,8 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
             return refusal
         return _crew_list_sessions(crew, limit, session_key)
 
+    from kiro_crew.cron_service.identity import is_stateless_cron_run_key
+
     cl = _listing_log()
     list_ws: str | None = None if all_workspaces else mcp_core._caller_workspace(cl, session_key)
 
@@ -814,6 +816,10 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
             continue
         if mcp_core._history_is_incognito(meta):
             continue  # incognito/temporary never surface
+        if is_stateless_cron_run_key(key) and meta.get("cron_run") != "tab":
+            # One fire of a stateless cron job is not a conversation: session
+            # search leaves it out too (``history_search._searchable``).
+            continue
         if list_ws is not None:
             # list_sessions() rows omit `workspace`, so scope off the full
             # metadata line (mirrors search_chat_history). Runs in the MCP
