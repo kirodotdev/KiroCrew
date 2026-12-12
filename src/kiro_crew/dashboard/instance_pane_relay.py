@@ -25,7 +25,7 @@ import hashlib
 import logging
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from aiohttp import web
 
@@ -35,6 +35,7 @@ from kiro_crew.dashboard.handlers_instances_gate import (
     _guard,
     _manager_unavailable_response,
 )
+from kiro_crew.dashboard.instance_pane_bounds import CapabilityBounds
 from kiro_crew.dashboard.instance_pane_doc_capability import DocCapabilityStore
 from kiro_crew.dashboard.instance_pane_store_slot import PANE_STORE_SLOT_KEY
 from kiro_crew.dashboard.origin import is_entry_request
@@ -86,6 +87,9 @@ class PaneCapability:
     minted_at: float
     expires_at: float
     hard_expires_at: float
+    #: The request rate and open-socket count this capability may spend, kept for
+    #: its whole life: a renewal extends the entry in place and keeps them.
+    bounds: CapabilityBounds = field(default_factory=CapabilityBounds)
 
     def is_live(self, now: float) -> bool:
         """Whether the capability has neither lapsed nor hit its hard cap."""
