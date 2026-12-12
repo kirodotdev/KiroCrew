@@ -47,6 +47,12 @@ def _home_of(env: dict[str, str]) -> Path:
     """The data home a gateway started with *env* resolves, as ``config_dir()`` does."""
     override = env.get("KIROCREW_HOME", "")
     if override:
+        # A leading "~" stays as typed in the definition and config_dir() expands it
+        # against the service's own HOME, never the caller's. shortcut: "~user" is not
+        # expanded and is refused as unreadable, upgrade if an installer ever writes it.
+        home_env = env.get("HOME", "")
+        if (override == "~" or override.startswith("~/")) and home_env.startswith("/"):
+            override = home_env.rstrip("/") + override[1:]
         if not override.startswith("/"):
             raise _Unreadable(f"KIROCREW_HOME={override} is not an absolute path")
         resolved = Path(override).resolve()
