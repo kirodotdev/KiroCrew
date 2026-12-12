@@ -99,6 +99,10 @@ MAX_RUN_TIMEOUT_SECS = 6 * 3600
 # short enough that a wide fan-out of failures can't bloat the run record.
 MAX_AGENT_ERROR_CHARS = 500
 
+# Cap on a run's own failure text (a script's exception, an authoring failure):
+# it is stored on the run, listed with it and sent back into the chat.
+MAX_RUN_ERROR_CHARS = 2000
+
 # Bounds on the ceiling error text (see ``_ceiling_error_text``). A run can fan
 # out over many agent calls with script-supplied (unbounded) labels; name only
 # the first few, truncate each label, and backstop the whole text at
@@ -195,7 +199,26 @@ def describe_agent_error(exc: BaseException) -> str:
     """
     # Redacting the whole text costs more than cutting first, but it is one
     # exception message, not a stream.
-    return _redact_then_cut(f"{type(exc).__name__}: {exc}".strip(), MAX_AGENT_ERROR_CHARS)
+    try:
+        text = f"{type(exc).__name__}: {exc}"
+    except Exception:  # noqa: BLE001 - a message that cannot be printed
+        text = f"{type(exc).__name__}: <unprintable>"
+    return _redact_then_cut(text.strip(), MAX_AGENT_ERROR_CHARS)
+
+
+def describe_run_error(exc: BaseException) -> str:
+    """``repr(exc)`` redacted, then cut to ``MAX_RUN_ERROR_CHARS``.
+
+    A script builds its own exception, so its ``repr`` can be any size, can hold
+    a secret, and can raise (an int past the interpreter's digit limit, a nested
+    value past the recursion limit); the type name stands in for a ``repr`` that
+    raises.
+    """
+    try:
+        text = repr(exc)
+    except Exception:  # noqa: BLE001 - any repr failure gets the same stand-in
+        text = f"{type(exc).__name__}(<unprintable>)"
+    return _redact_then_cut(text, MAX_RUN_ERROR_CHARS)
 
 
 def _fallback_label(prompt: str) -> str:
@@ -1342,9 +1365,10 @@ class WorkflowRunner:
                 emit(stream.run_cancelled(now, reason="cancelled"))
                 return RunResult(run_id, ok=False, result=None, events=events, error="cancelled")
             except Exception as exc:  # noqa: BLE001 - authoring failure → failed run
-                emit(stream.run_failed(now, error=f"authoring error: {exc!r}", where="author"))
+                shown = describe_run_error(exc)
+                emit(stream.run_failed(now, error=f"authoring error: {shown}", where="author"))
                 return RunResult(
-                    run_id, ok=False, result=None, events=events, error=f"authoring: {exc!r}"
+                    run_id, ok=False, result=None, events=events, error=f"authoring: {shown}"
                 )
             if not authored.get("ok"):
                 errs = "; ".join(authored.get("errors", []) or ["could not author a valid script"])
@@ -1663,7 +1687,8 @@ class WorkflowRunner:
             if isinstance(exc, GeneratorExit):
                 raise
             await _pre_terminal()
-            emit(stream.run_failed(now, error=repr(exc), where="exec"))
+            shown = describe_run_error(exc)
+            emit(stream.run_failed(now, error=shown, where="exec"))
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise
             return RunResult(
@@ -1671,7 +1696,7 @@ class WorkflowRunner:
                 ok=False,
                 result=None,
                 events=events,
-                error=repr(exc),
+                error=shown,
                 agent_results=dict(ctx.agent_results),
                 agent_errors=dict(ctx.agent_errors),
                 source=source,
