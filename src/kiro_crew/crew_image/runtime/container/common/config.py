@@ -455,7 +455,7 @@ class Settings:
 
     @property
     def archive_dir(self) -> Path:
-        return self.data_home / "sessions" / "archive"
+        return self.sessions_dir / "archive"
 
     @property
     def artifacts_dir(self) -> Path:
