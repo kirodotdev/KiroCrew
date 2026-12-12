@@ -539,6 +539,28 @@ def test_type_by_ref_focuses_then_inserts_and_submits(fake: FakeBrowser) -> None
     ]
 
 
+@pytest.mark.parametrize(
+    ("op", "args"),
+    [
+        ("type", {"ref": "e1", "text": "123456"}),
+        ("paste", {"ref": "e1", "text": "123456"}),
+        ("fill", {"ref": "e1", "text": "123456"}),
+        # The page's paste handler moved focus into the code box; the text lands there.
+        ("paste", {"text": "123456"}),
+    ],
+)
+def test_text_that_lands_in_a_field_the_walker_names_secret_says_so(
+    fake: FakeBrowser, op: str, args: dict[str, Any]
+) -> None:
+    """An OTP or token field, empty when focused: the turn replay keeps the length only."""
+    field = {"focused": True, "password": False, "tag": "input", "secretish": "ref" in args}
+    fake.page["focus"] = {"ok": True, "focused": True, "activeTag": "input"}
+    fake.page["activeField"] = lambda: dict(field)
+    fake.page["paste"] = lambda *_a: field.update(secretish=True) or {"ok": True, "handled": False}
+    out = run(ops.run_op(op, args, fake.ctx()))
+    assert out["ok"] is True and out.get("secret") is True
+
+
 def test_type_clears_a_rich_editor_selection_before_inserting(fake: FakeBrowser) -> None:
     # Word on the web keeps only as many inserted characters as the selection
     # held, so the selection is deleted first and the text goes in at a caret.
