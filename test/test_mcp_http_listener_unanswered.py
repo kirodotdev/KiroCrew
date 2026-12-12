@@ -33,12 +33,12 @@ class _Unanswered(socket.socket):
 
 
 @pytest.fixture(autouse=True)
-def _listen_state_unanswered(monkeypatch: pytest.MonkeyPatch):
+def _listen_state_unanswered(_floor_monkeypatch: pytest.MonkeyPatch):
     module = types.SimpleNamespace(
         **{name: getattr(socket, name) for name in dir(socket) if not name.startswith("__")}
     )
     module.socket = _Unanswered
-    monkeypatch.setattr(http_listener, "socket", module)
+    _floor_monkeypatch.setattr(http_listener, "socket", module)
     yield
     release()
 
@@ -147,6 +147,7 @@ def test_a_udp_socket_is_not_adopted() -> None:
 
 def test_a_tcp_socket_not_bound_to_loopback_is_not_adopted() -> None:
     # Bound to every interface but never listening, so nothing is reachable on it.
+    # nosemgrep: python.lang.security.audit.network.bind.avoid-bind-to-all-interfaces -- the address under test; the socket never listens and is closed in the finally
     wide = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     wide.bind(("0.0.0.0", 0))
     try:
