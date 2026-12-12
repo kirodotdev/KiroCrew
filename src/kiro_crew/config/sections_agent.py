@@ -31,12 +31,15 @@ from kiro_crew.config.sections_agent_fields import (
     KAS_MACHINE_TOKEN_PATH_DEFAULT,
     KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP,
     OPTIMIZER_INSTRUCTIONS_HELP,
+    TOOL_SEARCH_DIRECT_TOOLS_HELP,
+    TOOL_SEARCH_HELP,
     YOLO_UNTIL_SHUTDOWN,
     coerce_model_context_tokens,
     coerce_optimizer_instructions,
     coerce_refusal_fallback_model,
     coerce_role_efforts,
     coerce_role_models,
+    coerce_tool_search_direct_tools,
     normalize_agent_model,
 )
 from kiro_crew.config.sections_defaults import DEFAULT_MODEL
@@ -921,29 +924,7 @@ class AgentConfig:
     )
     tool_search: bool = field(
         default=True,
-        metadata=_meta(
-            "MCP Tool Search",
-            "Load MCP tool specs on demand (search-and-call) instead of sending "
-            "every tool definition each turn, keeping the context window clear "
-            "when many MCP servers are configured. kiro-cli applies it through the "
-            "agent overlay; KAS receives it in the ACP initialize request, enabled "
-            "only when the spawn agent's spec grants the tool_search loader. "
-            "Deferral only starts once the specs cross tool_search_min_pct or "
-            "tool_search_min_tokens; disabling reverts to sending full tool "
-            "specs. Crew's servers defer only when the spawn runs the pinned "
-            "kiro-cli install or its kiro-cli-chat, and both are >= 2.27.0, or "
-            "runs a KIROCREW_KIRO_BIN override or a kiro-cli found only on PATH "
-            "that is itself >= 2.27.0 (and, when named kiro-cli on macOS or "
-            "Linux, >= 3.0.0); a PATH install is checked inside the sandbox, "
-            "which Windows lacks. Any other executable, an older or unknown "
-            "version keeps them resident, and so does every spawn after a "
-            "request is refused for a changed tool list, until restart. "
-            "On Kiro Crew's own KAS engine bundle they always defer: that engine "
-            "keeps its tools array fixed when a tool loads. To override the "
-            "never-defer list, set "
-            "ASBX_KIRO_MANDATORY_MCPS (comma-separated server names) in the "
-            "gateway's environment. No effect on any other ACP backend.",
-        ),
+        metadata=_meta("MCP Tool Search", TOOL_SEARCH_HELP),
     )
     tool_search_min_pct: int = field(
         default=5,
@@ -966,6 +947,10 @@ class AgentConfig:
             "0 with tool_search_min_pct 0 defers always. Matches the kiro-cli "
             "default.",
         ),
+    )
+    tool_search_direct_tools: dict[str, list[str]] = field(
+        default_factory=dict,
+        metadata=_meta("Tool Search direct tools", TOOL_SEARCH_DIRECT_TOOLS_HELP),
     )
     session_sharing: bool = field(
         default=True,
@@ -1917,6 +1902,9 @@ class AgentConfig:
         # The Strands map has the same shape and the same split: type here, names
         # at spawn (``acp.harness.strands``).
         self.strands_env = coerce_deepseek_env(self.strands_env)
+        self.tool_search_direct_tools = coerce_tool_search_direct_tools(
+            self.tool_search_direct_tools
+        )
         self.child_env_defaults = coerce_child_env_defaults(self.child_env_defaults)
         self.env = coerce_agent_env(self.env)
         # Same defensive coercion for the throttle-fallback model: normalize to
