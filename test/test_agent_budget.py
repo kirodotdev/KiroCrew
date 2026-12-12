@@ -369,3 +369,26 @@ async def test_a_claim_reset_and_claimed_again_is_released_by_one_release(monkey
         assert AGENT_BUDGET.in_use == 0
     finally:
         await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_off_a_claim_reset_and_claimed_again_takes_no_budget_count(monkeypatch):
+    """With the Runtime Fabric off a session claim takes no agent-budget count, as on
+    main, and a reset of a held session ends none."""
+    monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC")
+    monkeypatch.setattr(AGENT_BUDGET, "_read_free", lambda: 4)
+    monkeypatch.setattr(AGENT_BUDGET, "_floor", 0)
+    cfg = KiroCrewConfig()
+    cfg.session.timeout_secs = 2
+    mgr = SessionManager(cfg, provider_factory=_provider_factory([]))
+    key = "wf-pool:run1:0"
+    try:
+        await mgr.get_or_create(key)
+        assert not AGENT_BUDGET.holds(key)
+        await mgr.reset(key)
+        await mgr.get_or_create(key)
+        mgr.release(key)
+        assert not AGENT_BUDGET.holds(key)
+        assert AGENT_BUDGET.in_use == 0
+    finally:
+        await mgr.close_all()
