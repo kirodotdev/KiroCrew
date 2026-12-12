@@ -20,6 +20,7 @@ import hmac as _hmac
 import logging
 from typing import TYPE_CHECKING
 
+from kiro_crew import artifacts_source_link as _source_link
 from kiro_crew import milestones
 from kiro_crew.artifact_store import dashboard_package as _dashboard
 from kiro_crew.artifact_store import records as _records
@@ -658,7 +659,10 @@ def update(
         if snapshot and not changed_content:
             # A copy owns its bytes: re-reading the original here would
             # overwrite the user's edits with the source file's content.
-            if art.source_path and not art.source_copy_only:
+            # A pending mirror means the file still holds the text this save
+            # replaced: snapshot the store's copy and retry the mirror with it.
+            mirror_pending = art.source_mirror_pending and not art.source_copy_only
+            if art.source_path and not art.source_copy_only and not mirror_pending:
                 live = self._try_read_source_path(art.source_path, art.source_root)
                 if live is not None:
                     art.content = live
@@ -667,13 +671,15 @@ def update(
                     # the fallback must not look like it captured live state.
                     art.source_missing = True
                     art.content = self._read_text(self._artifact_dir(slug) / "current.html")
+            elif mirror_pending:
+                art.content = _source_link.pending_save_text(self, slug)
             else:
                 art.content = self._read_text(self._artifact_dir(slug) / "current.html")
             changed_content = True  # treat as a change for the snapshot path
             # This content came FROM disk, so never mirror it back: the live read
             # is bounded at MAX_CONTENT_BYTES, so a larger source yields a PREFIX,
             # and writing that back would truncate the user's file.
-            snapshot_derived = True
+            snapshot_derived = not mirror_pending
 
         if changed_content:
             # Update the live state: current.html, plus source_path for file-backed
@@ -699,33 +705,17 @@ def update(
             prev = self._artifact_dir(slug) / "current.html"
             if content is not None:
                 art.content_token = self._rotate_content_token_locked(slug)
+            prior = (
+                _source_link.pending_save_text(self, slug) if art.source_mirror_pending else None
+            )
             self._write_text(prev, live_content)
             # Never mirror back for a copy — editing it must not rewrite
             # the user's original file — and never for content this call
             # just READ off that same file (see snapshot_derived above).
+            # The outcome (written, pending on a busy file, or demoted to a copy
+            # on a refusal) is persisted below with the rest of the metadata.
             if art.source_path and not art.source_copy_only and not snapshot_derived:
-                if not self._try_write_source_path(art.source_path, live_content, art.source_root):
-                    # The mirror was REFUSED (read-only file, a concurrent save
-                    # that would have been clobbered, ownership we may not
-                    # reassign, a source too large to roll back, a path no
-                    # longer inside its authorizing root...). The user's edit is
-                    # already in current.html, but while this artifact still
-                    # claims to be a live pointer the next read prefers the
-                    # SOURCE -- which would serve the old text back and report
-                    # itself clean, silently discarding the edit.
-                    #
-                    # So the artifact takes ownership of its own copy. It keeps
-                    # source_path as provenance and stops pretending the file
-                    # tracks it. Persisted below with the rest of the metadata,
-                    # so the demotion survives a restart rather than being
-                    # re-attempted and re-lost on every save.
-                    logger.warning(
-                        "artifact %s could not mirror to %s; keeping the artifact's own "
-                        "copy authoritative (source_copy_only)",
-                        slug,
-                        art.source_path,
-                    )
-                    art.source_copy_only = True
+                _source_link.mirror_to_source(self, art, live_content, prior)
             # Re-validate comment anchors: a thread whose quoted text is gone is
             # flagged orphaned, and restored if the text comes back (e.g. a revert).
             # Every content write passes through here.
