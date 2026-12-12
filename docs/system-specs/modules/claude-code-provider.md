@@ -571,7 +571,7 @@ record, not a gate. Only the literal value
 `auto` resolves, a backend that seeds no settings file resolves to nothing, and with
 no opt-in no `defaultMode` is written at all. Such a session starts in the mode the
 user's own settings name or, when none names one, in the adapter's own default, which
-on claude-agent-acp 0.113.0 is `auto` when the session's model offers it and `default`
+on claude-agent-acp 0.115.0 is `auto` when the session's model offers it and `default`
 otherwise (a resumed one in the mode its transcript was left in), and
 by default keeps it unless it takes the exclusion path or is a Side Chat.
 `KIROCREW_CC_PIN_INHERITED_MODE` (`resolve_cc_pin_inherited_mode`, off by default)
@@ -1285,7 +1285,7 @@ again, so the pin reads no spec or settings file on the event loop. A session th
 requested no mode has a seed that names no `defaultMode`, so a new one starts in the
 mode the user's own settings name (a `~/.claude` `defaultMode: auto`, for example) or,
 when none names one, in the adapter's own default (`auto` when the session's model
-offers it, on claude-agent-acp 0.113.0). A
+offers it, on claude-agent-acp 0.115.0). A
 loaded one starts in the mode its transcript was left in, whatever was requested. The
 same read-back moves `auto`, `bypassPermissions` or an unreported mode to `default` and
 keeps every other mode, except that a reported mode that is the one Crew requested (the
@@ -1371,7 +1371,7 @@ is **not implemented here** — see the known gap below.
 Claude Code runs a subagent for its Agent (Task) tool inside the session's own
 process. `AcpClient` declares `clientCapabilities.subagents` on this backend
 (`client_native_children.CLAUDE_CLIENT_CAPABILITIES`), so claude-agent-acp
-(measured on 0.94.0, 0.107.0 and 0.113.0) sends the child form. On 0.113.0 the turn
+(measured on 0.94.0, 0.107.0, 0.113.0 and 0.115.0) sends the child form. From 0.113.0 the turn
 that starts a child does not wait for it: Claude Code starts the child in the
 background, the prompt's answer comes first, and the child's frames and its end
 arrive after, read as an agent-started turn
@@ -1907,7 +1907,7 @@ it), or the session is stopped before its first prompt; it is not mode-pinned,
 because it has nothing a mode could approve. This is why claude is in
 `ACP_BACKENDS_HONOR_ZERO_TOOL_BAN` although its routing is not enforced, and why the
 knowledge pool runs on claude instead of falling back to kiro-cli. Measured on
-claude-agent-acp 0.113.0, the installers' pin: `test/fixtures/acp_frames/claude/zero-tools-refused-live.jsonl`
+claude-agent-acp 0.115.0, the installers' pin: `test/fixtures/acp_frames/claude/zero-tools-refused-live.jsonl`
 (a project allow rule for Bash, Write and WebFetch in force; no `tool_call`, no
 permission request, nothing on disk).
 
@@ -1946,7 +1946,7 @@ to its not-started state, so both callers take their kill-and-respawn fallback. 
 context crosses either reset.
 
 Membership rests on a live capture (`acp_frames/claude/new-conversation-live.jsonl`,
-claude-agent-acp 0.113.0): two `session/new` on one process, then `session/close` for
+claude-agent-acp 0.115.0): two `session/new` on one process, then `session/close` for
 the first answered `{}`, after which the first id answered `Resource not found` and the
 second still answered. Each session runs its own Claude Code process under the
 adapter, and the closed one's had exited. Every other backend on its own `AcpClient`
@@ -2022,7 +2022,7 @@ user's real `~/.claude`. Project-scope `settings.local.json` outranks it for
 with no request a `defaultMode` there that approves on its own (`auto`,
 `bypassPermissions`) is the mode the session starts in and, by default, keeps. With no
 `defaultMode` in any of them, the session starts in the adapter's own default, which on
-claude-agent-acp 0.113.0 is `auto` when the session's model offers it.
+claude-agent-acp 0.115.0 is `auto` when the session's model offers it.
 `KIROCREW_CC_PIN_INHERITED_MODE` closes that mode half of the gap: with it on, a
 session that carries Crew's tools and requested no mode is moved to `default` before
 its first prompt, on an adapter at or above `CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION`
@@ -2087,7 +2087,7 @@ clears the adapter's flag layer, which hands effort back to the CLI's own per-mo
 resolution. That is what a cold start with no slot level runs, so `clear_effort`
 writes `default` (`EFFORT_CONFIG_OPTION_CLEAR_VALUES`) instead of asking the
 dashboard to reset the session. `test/fixtures/acp_frames/claude/effort-clear-live.jsonl`
-is the evidence: `high` and then `default` written on one 0.113.0 session, each read
+is the evidence: `high` and then `default` written on one 0.115.0 session, each read
 back. A session that did not advertise `default`, or refused the write, keeps the
 reset, with the slot's level put back first. So does a session with an inherited
 level (`agent.reasoning_effort`, a crew pin or a role effort, handed over by the

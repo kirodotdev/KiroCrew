@@ -7,7 +7,7 @@ run's agents become native cards, a background shell or Monitor task's end a not
 and a turn's first API retry a warning row.
 
 ``raw-sdk-workflow.jsonl`` and ``raw-sdk-background-shell.jsonl`` are real
-claude-agent-acp 0.113.0 frames over Claude Code 2.1.331 (their headers say what was
+claude-agent-acp 0.115.0 frames over Claude Code 2.1.333 (their headers say what was
 normalized). The ``api_retry`` frames follow the SDK's own ``SDKAPIRetryMessage``
 (``@anthropic-ai/claude-agent-sdk`` 0.3.323 ``sdk.d.ts``): no recorded run retried.
 
@@ -90,7 +90,7 @@ SHELL = CORPUS / "claude" / "raw-sdk-background-shell.jsonl"
 WORKFLOW_SESSION = "claude-session-raw-sdk-workflow"
 SHELL_SESSION = "claude-session-raw-sdk-shell"
 SESSION = "claude-session-raw-sdk"
-TASK = "wy57uompy"
+TASK = "wpanz68j5"
 #: A card is the run's task id and the agent's ``agentId``.
 CARD_A = f"{TASK}:a03ccb341194641db"
 #: Agent b was first reported queued, before it had an ``agentId``.

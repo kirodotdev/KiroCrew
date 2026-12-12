@@ -438,7 +438,7 @@ X_FEATURE_SETS: dict[str, frozenset[str] | None] = {
     # verb is captured live, the same id answered before and 'not found' after.
     "ACP_BACKENDS_SESSION_EVICTION": None,
     "ACP_BACKENDS_CREW_OAUTH_BRIDGE": None,
-    # claude-agent-acp 0.113.0: a second session/new and a session/close on one
+    # claude-agent-acp 0.115.0: a second session/new and a session/close on one
     # process; the closed id answers 'Resource not found', the new one still answers.
     "ACP_BACKENDS_CLIENT_NEW_CONVERSATION": None,
     # KAS 0.66.70: the settings channel's neverDefer flips the probe tool's
@@ -462,11 +462,11 @@ X_FEATURE_SETS: dict[str, frozenset[str] | None] = {
     # Strands CLI 0.2.3: a second process with a changed --mcp-config loads the
     # same session; the added server's tool is offered, a withdrawn one's is not.
     "ACP_BACKENDS_MCP_RELAUNCH_RELOAD": None,
-    # claude-agent-acp 0.113.0: a `/compact` prompt run as the SDK's own command
+    # claude-agent-acp 0.115.0: a `/compact` prompt run as the SDK's own command
     # inside session/prompt.
     "ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS": None,
     "ACP_BACKENDS_NATIVE_WORKFLOWS": None,
-    # claude-agent-acp 0.113.0: session/new with _meta.claudeCode.emitRawSDKMessages, then
+    # claude-agent-acp 0.115.0: session/new with _meta.claudeCode.emitRawSDKMessages, then
     # the _claude/sdkMessage task_* frames of a background shell and a Workflow run
     # (acp_frames/claude/raw-sdk-tasks-live.jsonl).
     "ACP_BACKENDS_RAW_SDK_TASKS": None,

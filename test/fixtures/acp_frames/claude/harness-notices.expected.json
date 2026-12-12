@@ -92,18 +92,6 @@
     "action": "update",
     "events": [],
     "frame": "session/update",
-    "session_update": "current_mode_update"
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "config_option_update"
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
     "harness_notice": {
       "description": "build watcher.",
       "kind": "adapter",

@@ -8072,7 +8072,7 @@ with no server name whose title is `mcp__<server>__<tool>` (claude sends no
 `_meta.kiro`, so its MCP calls carry only that title) gets the same three
 spellings from `mcp_title_to_ref`, the last-`__` split the governance ceilings
 use: a server named `npm__playwright` serving `click` reads back correctly, a
-tool name holding `__` does not. claude-agent-acp 0.113.0 titles the call
+tool name holding `__` does not. claude-agent-acp 0.115.0 titles the call
 `<server>: <tool>` (0.107.0 wrote the `mcp__` name), so the gate also carries the
 `mcp__<server>__<tool>` name the call's `tool_call` frame stated
 (`ToolCall.stated_mcp_name`, read from the permission event's `harness_tool_id`,

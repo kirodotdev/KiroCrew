@@ -4,7 +4,7 @@
     "frame": "_claude/sdkMessage",
     "params": {
       "message": {
-        "claude_code_version": "2.1.331",
+        "claude_code_version": "2.1.333",
         "mcp_servers": [
           {
             "name": "lab-user",
@@ -34,7 +34,7 @@
       {
         "kind": "tool_call",
         "title": "lab-user: lab_echo",
-        "tool_call_id": "toolu_0003",
+        "tool_call_id": "toolu_0002",
         "tool_kind": "other",
         "wire_title": "lab-user: lab_echo"
       }
@@ -59,7 +59,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_0003",
+        "tool_call_id": "toolu_0002",
         "tool_final": true,
         "tool_status": "completed"
       }

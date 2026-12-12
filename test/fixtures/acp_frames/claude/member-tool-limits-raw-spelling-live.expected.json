@@ -39,7 +39,7 @@
         "title": {}
       }
     },
-    "agent_version": "0.113.0",
+    "agent_version": "0.115.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -487,8 +487,8 @@
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      70928,
-      100,
+      64291,
+      10,
       0,
       0
     ],

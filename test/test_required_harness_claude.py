@@ -37,12 +37,12 @@ BOUNDED = {
     "mcpServers": {"probe": {"command": "probe-server"}},
 }
 STRICT = {"strictMcpConfig": True, "tools": ["ToolSearch"]}
-PICK = rh.StartableRequiredPick("claude", ROUTE_DEFAULT, ("tools_allowlist",), "0.113.0")
+PICK = rh.StartableRequiredPick("claude", ROUTE_DEFAULT, ("tools_allowlist",), "0.115.0")
 FRAMES = Path(__file__).resolve().parent / "fixtures" / "acp_frames" / "claude"
 PINNED = "/lab/adapter/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude"
 
 
-def _check(*, version="0.113.0", options=None, servers=("probe",), spec=None, claude_code=PINNED):
+def _check(*, version="0.115.0", options=None, servers=("probe",), spec=None, claude_code=PINNED):
     rh.check_claude_session(
         PICK,
         agent_version=version,
@@ -66,7 +66,7 @@ def _refused(code: str, **kw) -> rh.RequiredHarnessUnavailable:
 class TestCheckClaudeSession:
     def test_a_bounded_envelope_on_a_tested_adapter_passes(self):
         _check()
-        _check(version="0.113.9")
+        _check(version="0.115.9")
 
     def test_a_session_with_no_pinned_claude_code_build_refuses(self):
         exc = _refused(rh.NO_ENFORCING_HARNESS, claude_code="")
@@ -75,7 +75,7 @@ class TestCheckClaudeSession:
     def test_a_narrower_tools_option_passes(self):
         _check(options={"strictMcpConfig": True, "tools": []})
 
-    @pytest.mark.parametrize("version", ["0.114.1", "0.114.0", "0.112.0", "", "wrapper"])
+    @pytest.mark.parametrize("version", ["0.116.1", "0.116.0", "0.114.0", "", "wrapper"])
     def test_a_handshake_version_outside_the_range_refuses(self, version):
         exc = _refused(rh.NO_ENFORCING_HARNESS, version=version)
         assert "default" in exc.reasons
@@ -114,7 +114,7 @@ class TestCheckClaudeSession:
         with pytest.raises(rh.RequiredHarnessUnavailable) as raised:
             rh.check_claude_session(
                 PICK,
-                agent_version="0.113.0",
+                agent_version="0.115.0",
                 options=STRICT,
                 mcp_server_names=["probe"],
                 spec=None,
@@ -180,7 +180,7 @@ def test_the_pooled_child_capture_would_be_refused():
 # ── the claude client's envelope ────────────────────────────────────────────────
 
 
-def _client(*, options, version="0.113.0", read=True, spec=BOUNDED, key=KEY, pinned=PINNED):
+def _client(*, options, version="0.115.0", read=True, spec=BOUNDED, key=KEY, pinned=PINNED):
     meta = {"claudeCode": {"options": dict(options)}}
     return SimpleNamespace(
         _spec_zero_tools=False,
@@ -220,7 +220,7 @@ class TestTheEnvelopeSeam:
 
     def test_a_marked_session_on_an_untested_adapter_is_stopped(self):
         rh.note_session_pick(KEY, PICK)
-        client = _client(options=STRICT, version="0.114.1")
+        client = _client(options=STRICT, version="0.116.1")
         with pytest.raises(AcpRuntimeError, match=r"^no_enforcing_harness"):
             ccs._harness_session_meta(client, [{"name": "probe"}])
 
@@ -229,7 +229,7 @@ class TestTheEnvelopeSeam:
         client = _client(options=STRICT, version="", read=False)
         with pytest.raises(AcpRuntimeError, match=r"^no_enforcing_harness"):
             ccs._harness_session_meta(client, [{"name": "probe"}])
-        client._claude_adapter_disk_version = "0.113.0"
+        client._claude_adapter_disk_version = "0.115.0"
         ccs._harness_session_meta(client, [{"name": "probe"}])
 
     def test_a_marked_session_no_launch_pinned_is_stopped(self):
@@ -320,7 +320,7 @@ def _adapter(root: Path, *, sdk=SDK, native_version=SDK, native=True, exe="claud
         json.dumps(
             {
                 "name": "@agentclientprotocol/claude-agent-acp",
-                "version": "0.113.0",
+                "version": "0.115.0",
                 "dependencies": {"@anthropic-ai/claude-agent-sdk": sdk},
             }
         )

@@ -343,7 +343,7 @@ ACP_BACKENDS_SESSION_EVICTION = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS, AC
 #
 # Each member is in on a live capture of two ``session/new`` on one process, then
 # "not found" for the ended id while the second still answers: claude-agent-acp
-# 0.113.0 ``test/fixtures/acp_frames/claude/new-conversation-live.jsonl``
+# 0.115.0 ``test/fixtures/acp_frames/claude/new-conversation-live.jsonl``
 # (``session/close`` -> {}, then set_mode -> -32002 Resource not found, and the
 # first session's Claude Code process had exited); kiro-cli 2.36.0
 # ``test/fixtures/acp_frames/kiro/new-conversation-live.jsonl``
