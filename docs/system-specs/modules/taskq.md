@@ -1190,8 +1190,10 @@ volume ROOT's drive type (`platform_compat.path_volume_is_remote`, which reports
 a UNC path and a mapped network drive alike as remote and asks about the root
 alone, so a disconnected drive costs no SMB round trip). A network mount gets
 `journal_mode=DELETE` and a warning in `TaskStore.warnings`. `sqlite_wal.enable_wal`
-asks the same detector for the other WAL stores (memory-skills-hooks, "No WAL on a
-network filesystem").
+asks the same detector for the other WAL stores, which move a file out of WAL on a
+positive network answer only (memory-skills-hooks, "No WAL on a network
+filesystem"). The detector reports the three answers; each caller decides the
+journal mode for each.
 
 **WAL needs a POSITIVE local answer; `None` is not `False`.** The detector has
 three answers and every failure gives the third — an unreadable `/proc/mounts`, a
