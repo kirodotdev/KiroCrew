@@ -543,8 +543,11 @@ picker); the delete refusal's `references` list is masked the same way. It
 adds two fields. `read_only` is `null` for a template the user owns, or names why it
 cannot be edited or deleted here: `package` (the package rewrites the file on
 its next install), `runtime` (`OWNED_KIRO_AGENT_FILES`, refreshed by the
-runtime — and any row with no spec file beneath the agents directory, such as
-an edition catalog row whose `filename` is empty or foreign: the runtime
+runtime, and a spec Kiro Crew generates for its own use,
+`is_internal_agent_spec`, such as a side turn's `<agent>--readonly`, rewritten
+on its next publication, so the definition PATCH and the delete refuse it with
+`409 template_read_only` — and any row with no spec file beneath the agents
+directory, such as an edition catalog row whose `filename` is empty or foreign: the runtime
 supplies it and no action here has a file to write, so it is never offered an
 edit or delete that could only answer 404), `markdown` (a JSON round-trip would lose fields), `private_copy`
 (it belongs to one crew's pane, where reset and publish keep its lineage
@@ -854,7 +857,9 @@ copy**) so the four states read apart at a glance, carries the reason
 once and **Duplicate to edit** beside it; a read-only prompt renders as a
 visibly locked dashed block (padlock, `<pre>`), never a disabled textarea that
 looks like a normal editor; creating (`POST /api/agents/templates`,
-blank or a lineage-free copy of any installed template) refuses a name an
+blank or a lineage-free copy of any installed template; a copy of a spec
+Kiro Crew generates for its own use drops its owner marker, so it is the
+user's own template) refuses a name an
 installed spec or a crew binding already resolves, and answers `409
 ambiguous_template_name` when two files declare the name — for the SOURCE
 too: the pre-lock probe only chooses a path, and under the spec lock the
