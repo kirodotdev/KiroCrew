@@ -412,6 +412,33 @@ def test_a_worker_of_a_live_conductor_is_resumed(monkeypatch) -> None:
     assert resumed == [worker.key] * 2
 
 
+@pytest.mark.parametrize("stopped", [False, True], ids=["no-stop", "stop"])
+def test_a_stop_before_the_real_dispatch_sends_nothing(monkeypatch, stopped) -> None:
+    """The real ``_resume`` with a picked entry: a Stop that drops the entry after the
+    resume's reads and before ``continue_slot_turn`` dispatches (its
+    ``prepare_dispatch``) sends nothing and files no trace; with no Stop it is sent."""
+    from kiro_crew.dashboard import chat_handlers as ch
+
+    _bound_item()
+    worker = _Slot(WORKER.split(":")[-1])
+    slots = {"w": worker, "c": _Slot(CONDUCTOR.split(":")[-1])}
+    resumed, filed = _resume_harness(monkeypatch, slots)
+    rec = wr._Recovery(SimpleNamespace(_slots=slots))
+    picked = (float("inf"), "restart", "")
+    rec.due["w"] = picked
+
+    async def dispatch(state, slot, *, prepare_dispatch=None, **_kw):
+        if stopped:
+            rec.due.pop("w")  # what ``stop_waits`` does to a due entry
+        await prepare_dispatch()
+        resumed.append(slot.key)
+
+    monkeypatch.setattr(ch, "continue_slot_turn", dispatch)
+    asyncio.run(rec._resume("w", "restart", "", picked))
+    assert resumed == ([] if stopped else [worker.key])
+    assert filed == [] and "w" not in rec.due
+
+
 def test_after_the_update_boots_own_resume_the_recovery_starts_no_second_turn(
     monkeypatch,
 ) -> None:
