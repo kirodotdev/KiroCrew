@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew import acp_tool_gate, mediated_request_capability, permission_floor
 from kiro_crew import sel as sel_module
 from kiro_crew.acp import batch_guard
+from kiro_crew.acp_backends import ACP_BACKEND_ANTIGRAVITY
 from kiro_crew.acp._dispatch import (
     REFUSAL_REUSED_CALL_ID,
     TOOL_CALL_CACHE_MAX_ENTRIES,
@@ -50,6 +51,8 @@ from kiro_crew.acp._dispatch import (
     redact_text,
     scope_overflowed,
     scoped_tool_cache_key,
+    spec_denied_identity,
+    spec_denied_match,
 )
 from kiro_crew.acp.client import AcpError, AcpToolGateUnroutable, _loggable_request_id
 from kiro_crew.acp.client_permissions import (
@@ -461,10 +464,14 @@ async def _deny_spec_disabled_tool(self: AcpSessionHandle, event: AcpEvent) -> b
     """
     if not self.spec_denied_tools:
         return False
-    identity = identified_mcp_call(event)
-    if identity is None or identity not in self.spec_denied_tools:
+    identity = spec_denied_identity(
+        event, meta_mcp_only=self._runtime.acp_backend == ACP_BACKEND_ANTIGRAVITY
+    )
+    if identity is None:
         return False
     server, tool = identity
+    if not spec_denied_match(self.spec_denied_tools, server, tool):
+        return False
     logger.warning(
         "session MCP: refusing %r on %r -- the agent spec switches it off and this "
         "transport has no wire channel for that restriction, so it is honoured at "
@@ -515,13 +522,23 @@ def _tripwire_spec_disabled_tool(
     if not self.spec_denied_tools or not result.tool_final:
         return
     scope = str((msg.params or {}).get("sessionId") or self._session_id)
-    params = self._tool_call_raw_params.get(scoped_tool_cache_key(scope, result.tool_call_id or ""))
-    if not isinstance(params, dict):
-        return
-    server, tool = params.get("server"), params.get("tool")
+    key = scoped_tool_cache_key(scope, result.tool_call_id or "")
+    if self._runtime.acp_backend == ACP_BACKEND_ANTIGRAVITY:
+        # _meta.mcp only: rawInput here is model-written arguments and must
+        # never be read as identity (shared rule, spec_denied_identity).
+        server = self._tool_call_mcp_server.get(key)
+        tool = self._tool_call_tool_name.get(key)
+    else:
+        params = self._tool_call_raw_params.get(key)
+        if not isinstance(params, dict):
+            return
+        server, tool = params.get("server"), params.get("tool")
+        if not (isinstance(server, str) and isinstance(tool, str)):
+            server = self._tool_call_mcp_server.get(key)
+            tool = self._tool_call_tool_name.get(key)
     if not (isinstance(server, str) and isinstance(tool, str)):
         return
-    if (server, tool) not in self.spec_denied_tools:
+    if not spec_denied_match(self.spec_denied_tools, server, tool):
         return
     logger.warning(
         "session MCP: a call to %r on %r COMPLETED although the agent spec switches it "

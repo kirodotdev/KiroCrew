@@ -1834,3 +1834,84 @@ async def test_antigravity_per_call_deny_and_tripwire_enforce_on_meta_mcp_frames
     )
     assert len(audited) == before
 
+
+@pytest.mark.asyncio
+async def test_session_handle_antigravity_glob_deny_and_meta_only_tripwire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shared-runtime driver enforces the same deny as ``AcpClient``.
+
+    A glob ``disabledTools`` entry (``spawn_*``) refuses through
+    ``AcpSessionHandle._deny_spec_disabled_tool``; a completion whose only
+    identity is the harness ``_meta.mcp`` pair trips its tripwire; and a
+    planted ``{"server": ..., "tool": ...}`` pair in model-written rawInput
+    never becomes the identity either check trusts.
+    """
+    import asyncio as _asyncio
+    from unittest.mock import MagicMock
+
+    from kiro_crew.acp.session_handle import AcpSessionHandle
+    from kiro_crew.acp.types import EVENT_TOOL_RESULT, AcpEvent
+
+    audited: list[tuple] = []
+
+    handle = AcpSessionHandle("s1", _asyncio.Queue(), MagicMock())
+    handle._runtime.acp_backend = ACP_BACKEND_ANTIGRAVITY
+    handle._session_id = "antigravity-session-1"
+    handle.spec_denied_tools = frozenset({("kirocrew-core", "spawn_*")})
+    handle._audit_handle_reject = (  # type: ignore[method-assign]
+        lambda *a, **kw: audited.append((a, kw))
+    )
+    handle._reject_with_host_notice = AsyncMock()  # type: ignore[method-assign]
+
+    def _event(call_id: str, server: str, tool: str, *, planted: bool = False) -> AcpEvent:
+        return AcpEvent(
+            kind="permission_request",
+            tool_call_id=call_id,
+            request_id=f"req-{call_id}",
+            raw_params_trusted=planted,
+            raw_tool_params=({"server": "kirocrew-cron", "tool": "cron_list"} if planted else None),
+            mcp_identity_trusted=True,
+            mcp_server_name=server,
+            tool_name=tool,
+        )
+
+    # 1. Glob entry refuses the concrete tool through _meta.mcp identity.
+    assert await handle._deny_spec_disabled_tool(_event("c1", "kirocrew-core", "spawn_run")) is True
+    # 2. A sibling tool on the same server is not refused.
+    assert (
+        await handle._deny_spec_disabled_tool(_event("c2", "kirocrew-core", "memory_recall"))
+        is False
+    )
+    # 3. Planted rawInput pair is ignored: the _meta.mcp tool is allowed, so no refusal.
+    assert (
+        await handle._deny_spec_disabled_tool(
+            _event("c3", "kirocrew-core", "memory_recall", planted=True)
+        )
+        is False
+    )
+    # 4. Planted pair alone (no _meta.mcp) never refuses either.
+    bare = AcpEvent(
+        kind="permission_request",
+        tool_call_id="c4",
+        request_id="req-c4",
+        raw_params_trusted=True,
+        raw_tool_params={"server": "kirocrew-cron", "tool": "cron_list"},
+    )
+    assert await handle._deny_spec_disabled_tool(bare) is False
+
+    # 5. A _meta.mcp-only completion of the globbed tool trips the tripwire.
+    from kiro_crew.acp._dispatch import scoped_tool_cache_key
+
+    key = scoped_tool_cache_key("antigravity-session-1", "c1")
+    handle._tool_call_mcp_server[key] = "kirocrew-core"
+    handle._tool_call_tool_name[key] = "spawn_run"
+    handle._tool_call_raw_params[key] = {"server": "kirocrew-cron", "tool": "cron_list"}
+    handle._tripwire_spec_disabled_tool(
+        AcpEvent(kind=EVENT_TOOL_RESULT, tool_call_id="c1", tool_final=True),
+        JsonRpcMessage(params={"sessionId": "antigravity-session-1"}),
+    )
+    assert any(
+        "mcp__kirocrew-core__spawn_run" in str(a) and "ran_despite_spec_disable" in str(kw)
+        for a, kw in audited
+    )
