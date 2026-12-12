@@ -44,6 +44,7 @@ from kiro_crew.apps.backend_sdk import children
 from kiro_crew.apps.backend_sdk import data_home_mask as mask_mod
 from kiro_crew.apps.backend_sdk import spawn as sdk_spawn
 from kiro_crew.apps.context import AppContext
+from kiro_crew.config import paths as config_paths
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 pytestmark = pytest.mark.skipif(
@@ -152,6 +153,10 @@ def make_layout(tmp_path, monkeypatch):
         (live / "apps" / APP / "data").mkdir(parents=True)
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.setenv("KIROCREW_HOME", str(live))
+        # config_dir() memoizes on the raw string, the floor's reset leaves that entry,
+        # and pytest gives a case the tmp_path name of the passed case before it, so
+        # without this kiro-home is answered with linked's resolved real-kiro/crew.
+        monkeypatch.setattr(config_paths, "_config_dir_memo", None)
         for variable in ("KIRO_HOME", "KIROCREW_APP_NAME", "KIROCREW_APP_DATA_DIR"):
             monkeypatch.delenv(variable, raising=False)
         kiro_home = None
