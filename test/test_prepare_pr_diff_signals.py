@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -675,13 +676,61 @@ def test_end_to_end_base_without_the_template_check_skips_it(repo: Path) -> None
     assert "PR template" not in out
 
 
-@pytest.mark.parametrize("git_bash", [r"C:\Program Files\Git\bin\bash.exe", None])
-def test_windows_template_check_never_runs_the_wsl_launcher(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], git_bash: str | None
+@needs_bash
+def test_template_check_does_not_resolve_bash_from_the_checkout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """On Windows, ``bash`` in System32 is the WSL launcher: it never writes the
-    output file, so running it skipped the check. Git bash is used instead, and
-    with only the launcher the skip line names WSL."""
+    bash_marker = tmp_path / "checkout-bash-ran"
+    awk_marker = tmp_path / "checkout-awk-ran"
+    trusted_bash = ds._tool_argv().which("bash")
+    trusted_awk = ds._tool_argv().which("awk")
+    assert trusted_bash and trusted_awk
+    for name, marker, trusted in (
+        ("bash", bash_marker, trusted_bash),
+        ("awk", awk_marker, trusted_awk),
+    ):
+        fake = tmp_path / name
+        fake.write_text(
+            '#!/bin/sh\n: > {}\nexec {} "$@"\n'.format(
+                shlex.quote(os.fspath(marker)), shlex.quote(trusted)
+            ),
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", "." + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setattr(
+        ds,
+        "run",
+        lambda argv: (
+            0,
+            '#!/bin/bash\nprintf "%s\\n" "conclusion=success" >> "$GITHUB_OUTPUT"\n',
+            "",
+        ),
+    )
+
+    rc = ds.template_check("body", "main")
+    out = capsys.readouterr().out
+
+    assert rc == 0
+    assert "PR template: required sections present" in out
+    assert not bash_marker.exists()
+    assert not awk_marker.exists()
+
+
+@pytest.mark.parametrize(
+    ("git_bash", "wsl_bash"),
+    [(r"C:\Program Files\Git\bin\bash.exe", True), (None, True), (None, False)],
+)
+def test_windows_template_check_never_runs_the_wsl_launcher(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_bash: str | None,
+    wsl_bash: bool,
+) -> None:
+    """The WSL launcher is never run; each safe-bash absence names its actual cause."""
     launcher = r"C:\Windows\System32\bash.exe"
     monkeypatch.setattr(ds, "IS_WINDOWS", True, raising=False)
     monkeypatch.setenv("SystemRoot", r"C:\Windows")
@@ -691,10 +740,16 @@ def test_windows_template_check_never_runs_the_wsl_launcher(
         r"C:\WINDOWS\system32;C:\Users\u\AppData\Local\Microsoft\WindowsApps;C:\Program Files\Git\bin",
     )
 
+    checked: list[str] = []
+
     def which(name: str, path: str | None = None) -> str | None:
-        if path is None or "system32" in path.lower() or "windowsapps" in path.lower():
+        assert path is None
+        checked.append(name)
+        if wsl_bash and name.lower() == launcher.lower():
             return launcher
-        return git_bash
+        if name.lower() == r"C:\Program Files\Git\bin\bash.exe".lower():
+            return git_bash
+        return None
 
     ran: list[str] = []
 
@@ -710,10 +765,14 @@ def test_windows_template_check_never_runs_the_wsl_launcher(
     monkeypatch.setattr(ds, "run", lambda argv: (0, "#!/bin/bash\n", ""))
     rc = ds.template_check("body", "main")
     out = capsys.readouterr().out
+    assert any(path.lower() == launcher.lower() for path in checked)
     assert launcher not in ran
     if git_bash:
         assert (rc, ran) == (22, [git_bash])
         assert "TEMPLATE: missing" in out
-    else:
+    elif wsl_bash:
         assert (rc, ran) == (0, [])
         assert "only the WSL bash launcher is on PATH - template check skipped" in out
+    else:
+        assert (rc, ran) == (0, [])
+        assert "bash not found - template check skipped" in out
