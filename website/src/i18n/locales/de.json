@@ -13206,7 +13206,7 @@
         "kas_subagents_desc": "In KAS-Chats führt der Standard-Agent kurze Sub-Agents innerhalb seines Durchlaufs aus. Aus laufen Sub-Agents als eigene Sitzungen im Subagenten-Panel.",
         "runtime_fabric": "Runtime Fabric",
         "runtime_fabric_desc": "An: automatische Sitzungen, etwa die Worker eines Conductors, Cron-Läufe und Sub-Agents, teilen sich wenige Agent-Engines, ebenso die Dashboard-Chats, mit Grenzen und Standardwerten, die dafür bemessen sind. Aus: Jeder Chat behält wie bisher einen eigenen Prozess. Wirkt nach einem Neustart von {{productName}}.",
-        "runtime_fabric_desc_summary": "Viele automatische Sitzungen teilen sich wenige Agent-Engines. Aus behält einen Prozess pro Chat. Wirkt nach einem Neustart.",
+        "runtime_fabric_desc_summary": "Wirkt nach einem Neustart.",
         "pod_host_sign_in": "Dev-Fleet-Testmaschinen die Anmeldung dieses Computers nutzen lassen",
         "pod_host_sign_in_desc": "Deine langfristige Anmeldung bleibt auf diesem Computer. Testrechner, die die Kiro CLI nutzen oder eine eigene Anmeldung haben, melden sich weiter selbst an. Dev Fleet nutzt nie eine Firmenanmeldung.",
         "pod_host_sign_in_desc_summary": "Dev-Fleet-Testrechner ohne eigene Anmeldung melden sich in deinem Namen an. Die Chats dieser Rechner zählen zu deinem Tarif.",

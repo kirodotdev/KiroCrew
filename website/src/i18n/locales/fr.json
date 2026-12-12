@@ -13542,7 +13542,7 @@
         "kas_subagents_desc": "Dans les chats KAS, l’agent par défaut exécute de courts sous-agents dans son tour. Désactivé, les sous-agents tournent dans des sessions à part, dans le panneau Sous-agents.",
         "runtime_fabric": "Runtime Fabric",
         "runtime_fabric_desc": "Activé : les sessions automatiques, comme les workers d'un conducteur, les exécutions cron et les sous-agents, partagent quelques moteurs d'agent, tout comme les chats du tableau de bord, avec des limites et des valeurs par défaut prévues pour cela. Désactivé : chaque chat garde son propre processus, comme avant. Prend effet après le redémarrage de {{productName}}.",
-        "runtime_fabric_desc_summary": "De nombreuses sessions automatiques partagent quelques moteurs d'agent. Désactivé garde un processus par chat. Prend effet après un redémarrage.",
+        "runtime_fabric_desc_summary": "Prend effet après un redémarrage.",
         "pod_host_sign_in": "Laisser les machines de test Dev Fleet utiliser la connexion de cet ordinateur",
         "pod_host_sign_in_desc": "Ta connexion longue durée reste sur cet ordinateur. Les machines de test qui utilisent la Kiro CLI ou ont leur propre connexion continuent à se connecter seules. Dev Fleet n’utilise jamais une connexion d’entreprise.",
         "pod_host_sign_in_desc_summary": "Les machines de test Dev Fleet se connectent en ton nom, sauf si elles ont leur propre connexion. Leurs chats comptent dans ton forfait.",

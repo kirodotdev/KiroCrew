@@ -51,6 +51,17 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+describe('Runtime Fabric row', () => {
+  it('keeps only the restart note on the row; how it works stays in the tip', async () => {
+    mockConfig()
+    renderSection()
+    const row = await waitFor(() => screen.getByRole('switch', { name: /Runtime Fabric/i }))
+    const ids = (row.getAttribute('aria-describedby') ?? '').split(' ').filter(Boolean)
+    const shown = ids.map(id => document.getElementById(id)?.textContent?.trim() ?? '')
+    expect(shown).toEqual(['Takes effect after a restart.'])
+  })
+})
+
 describe('ACP runtime sharing per-harness switches', () => {
   it('are hidden while the preview is off', async () => {
     mockConfig()

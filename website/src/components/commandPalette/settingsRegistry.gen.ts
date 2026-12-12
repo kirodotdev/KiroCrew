@@ -3073,7 +3073,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.runtime-fabric",
     "label": "Runtime Fabric",
     "labelKey": "pages.developer.featurePreviewsTab.runtime_fabric",
-    "description": "Many automated sessions share a few agent engines. Off keeps one process per chat. Takes effect after a restart.",
+    "description": "Takes effect after a restart.",
     "hint": "On: automated sessions, such as a conductor's workers, cron runs and sub-agents, share a few agent engines, and so do dashboard chats, with limits and defaults sized for that. Off: each chat keeps one process of its own, as before. Takes effect after you restart Kiro Crew.",
     "tab": "developer",
     "type": "toggle",
