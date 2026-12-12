@@ -895,8 +895,8 @@ def _broker_only_spec_mounts(
     # Every server with a switched-off tool, control plane included: pi has no
     # per-call deny, so the whole server is withheld. Not gated on
     # ``_withhold_is_the_only_deny_channel``, which answers a narrower question
-    # (and False for pi, whose ``PerToolDeny`` is None) and would leave the
-    # narrowed server mounted whole.
+    # (whether a member mount may re-add a withheld server) from the registry's
+    # declaration; this withhold holds whatever that declaration says.
     narrowed = frozenset(server for server, _tool in projection.disabled_tools)
     identity = control_plane_identity_env(
         self._session_key or "",

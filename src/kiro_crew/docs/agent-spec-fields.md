@@ -528,8 +528,8 @@ call.
 How far a per-tool MCP restriction survives is declared separately, as
 `per_tool_deny` on the projection record (`registry.py`, `PerToolDeny`):
 `settings-file` on `claude`, `opencode` and `mimocode`, `per-call` on `codex`, and
-`whole-server` on `goose`, `deepseek`, `copilot`, `strands` and
-`antigravity`. This declaration tells you which form to expect before a session
+`whole-server` on `goose`, `deepseek`, `copilot`, `strands`, `antigravity` and
+`pi`. This declaration tells you which form to expect before a session
 runs; it is not itself the enforcement.
 
 ### What this means for a spec author
@@ -547,13 +547,13 @@ is the part worth knowing before you switch:
   server widens to that server's siblings on every mirrored harness. If that matters,
   the restriction has to be `disabledTools`, not a narrow `tools` ref.
 - **A per-tool restriction can cost the whole server on `goose`, `deepseek`,
-  `codex`, `copilot`, `strands` and `antigravity`.**
+  `codex`, `copilot`, `strands`, `antigravity` and `pi`.**
   `per_tool_deny` on the projection record says which of three forms you get
   BEFORE a session runs. `settings-file` on `claude`, `opencode` and `mimocode` keeps the
   server mounted and the harness refuses the tool; on `opencode`, a lower config
   source that already names the tool can outrank Crew's rule, and that server is
-  withheld. `whole-server` on `goose`, `deepseek`, `copilot`, `strands` and
-  `antigravity` drops the server. `per-call` on `codex` keeps the control
+  withheld. `whole-server` on `goose`, `deepseek`, `copilot`, `strands`,
+  `antigravity` and `pi` drops the server. `per-call` on `codex` keeps the control
   plane mounted and refuses its tool calls; a narrowed third-party server is
   withheld whole because codex can approve a `readOnlyHint` tool internally.
 - **A whole-server exclusion travels as the server's absence.** An

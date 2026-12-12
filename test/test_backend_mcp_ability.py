@@ -569,7 +569,9 @@ def test_a_kind_with_no_mirror_carries_no_per_concern_ruling() -> None:
         expected = ("auto_approve", "hooks") if broker_only else ()
         assert ability.withheld == expected, backend
         assert ability.no_channel == (), backend
-        assert ability.per_tool_deny == "", backend
+        # A broker-only launch still narrows what it hands over, so it declares a reach.
+        reach = PerToolDeny.WHOLE_SERVER.value if broker_only else ""
+        assert ability.per_tool_deny == reach, backend
 
 
 def test_the_card_render_order_is_the_servers() -> None:

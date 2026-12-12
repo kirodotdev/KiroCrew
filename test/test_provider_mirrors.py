@@ -806,9 +806,10 @@ class TestPerToolDenyIsDeclaredAndTrue:
         assert "narrowed" not in names(codex)
 
     def test_a_settled_non_mirror_kind_may_not_declare_it(self):
-        """Only a mirror can answer, so only a mirror may claim to.
+        """Only a kind whose launch narrows the array can answer, so only it may claim to.
 
-        A ``native`` backend reads the spec itself and an ``external`` projection's
+        A mirror and a ``broker-only`` launch narrow what they hand the harness. A
+        ``native`` backend reads the spec itself and an ``external`` projection's
         answer belongs with its own module when it moves here, so a value on either
         would be a claim this record cannot stand behind.
         """
