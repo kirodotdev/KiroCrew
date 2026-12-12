@@ -80,7 +80,6 @@ import re
 import shlex
 import subprocess
 import sys
-import tempfile
 import threading
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -751,19 +750,7 @@ def installed_package_origin(target_py: Path) -> str | None:
     and this probe would otherwise raise ``OSError`` out of a request handler. The
     callers read ``None`` as "cannot be shown to serve this checkout" and refuse,
     which is the right answer to an unrunnable interpreter as well.
-
-    It also records whether this process can write the venv's ``site-packages``
-    (:func:`venv_site_packages_unwritable`), for :func:`venv_not_mapped_to` to
-    answer from memory: every caller runs this off its event loop already, and asks
-    that one on it.
     """
-    venv = Path(os.path.abspath(target_py)).parent.parent
-    refusal = venv_site_packages_unwritable(venv)
-    with _WRITE_REFUSALS_LOCK:
-        if refusal is None:
-            _WRITE_REFUSALS.pop(_venv_key(venv), None)
-        else:
-            _WRITE_REFUSALS[_venv_key(venv)] = refusal
     probe = (
         "import importlib.util as u, os;"
         "s=u.find_spec('kiro_crew');"
@@ -789,13 +776,6 @@ def venv_not_mapped_to(origin: str | None, repo: Path) -> str | None:
 
     The test is whether that venv imports this project from inside *repo*. An
     unreadable answer refuses too -- unproven is not the same as safe.
-
-    A mapped venv is refused too when this process could not write
-    ``<repo>/.venv``'s ``site-packages`` at the last
-    :func:`installed_package_origin` probe of that venv, the call that produced
-    *origin*. Every caller asks this before its fetch, merge or install starts, so
-    a sync that could only stop at its pip step stops before it has changed
-    anything. The answer is read from memory, so this makes no write of its own.
     """
     if origin is None:
         return (
@@ -811,58 +791,6 @@ def venv_not_mapped_to(origin: str | None, repo: Path) -> str | None:
             f"which is outside {Path(repo).resolve()}, so a dependency install "
             "would change a runtime this sync does not own"
         )
-    venv = Path(os.path.abspath(project_venv_python(repo))).parent.parent
-    with _WRITE_REFUSALS_LOCK:
-        return _WRITE_REFUSALS.get(_venv_key(venv))
-
-
-#: Per venv directory, why this process could not write its ``site-packages`` at
-#: the last :func:`installed_package_origin` probe of it. A venv this process can
-#: write has no entry.
-_WRITE_REFUSALS: dict[str, str] = {}
-_WRITE_REFUSALS_LOCK = threading.Lock()
-
-
-def _venv_key(venv: Path) -> str:
-    return os.path.normcase(str(venv))
-
-
-def _venv_site_packages_dirs(venv: Path) -> list[Path]:
-    """The ``site-packages`` directories present in *venv*, POSIX and Windows layouts."""
-    found = [*venv.glob("lib/python*/site-packages"), venv / "Lib" / "site-packages"]
-    return [path for path in found if path.is_dir()]
-
-
-def venv_site_packages_unwritable(venv: Path) -> str | None:
-    """Why this process cannot install into the venv at *venv*, if it cannot.
-
-    The sandbox keeps the gateway's own ``site-packages`` read-only to every
-    sandboxed child, so a sync run from a sandboxed process into the venv the
-    gateway runs from would fetch and merge, then fail at pip. This asks the
-    filesystem directly: it creates and removes one empty file in each
-    ``site-packages`` of the venv, which is the write pip would make first. A
-    process outside the sandbox (the gateway's own updater, the operator's
-    terminal) writes it and gets ``None``. So does a path that is no venv: the
-    caller's own checks own that case. It touches the filesystem, so call it off
-    any event loop.
-    """
-    for site_dir in _venv_site_packages_dirs(venv):
-        try:
-            fd, probe = tempfile.mkstemp(prefix=".kirocrew-write-probe-", dir=site_dir)
-        except OSError as exc:
-            return (
-                f"this process cannot write the target venv's {site_dir} "
-                f"({exc.strerror or exc}). When Kiro Crew runs from that venv, the "
-                "sandbox keeps it read-only to sandboxed steps, so the install would "
-                "stop after the merge. Update it from your own terminal "
-                "(pip install -e . in the checkout) or with the gateway's own "
-                "updater instead"
-            )
-        os.close(fd)
-        try:
-            os.unlink(probe)
-        except OSError:
-            pass
     return None
 
 

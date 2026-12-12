@@ -743,15 +743,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         live_target_pointer_unfitness,
     )
     from kiro_crew.sandbox_startup_seals import (  # noqa: F401
-        _LAUNCHER_NAME,
-        _ensure_enabled_user_site,
-        _existing_pth_files,
-        _gateway_site_dirs,
         _resolved_gateway_site_targets,
-        _resolved_site_package_dir_targets,
-        _resolved_startup_surface_targets,
-        site_package_dir_targets_for,
-        startup_surface_targets_for,
     )
     from kiro_crew.sandbox_tiers import (  # noqa: F401
         _AGENT_DENIED_ENV_KEYS,

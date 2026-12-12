@@ -3222,7 +3222,7 @@ with coverage unproven, so that pass reclaims no directory. The rest is carved i
 job: `sandbox_leaves` names the crew-home leaves and the data-home prefixes and holds each
 leaf's `HIDDEN` / `READONLY` / `VISIBLE` disposition, with the leaves a foreign child is
 withheld or may read (`crew_host_runtime_leaves`); `sandbox_startup_seals` the gateway's
-start-up-surface files, its ``site-packages`` directories and its `gateway-site` prefix;
+`gateway-site` provisioning prefix;
 `sandbox_tiers` each tier's mask lists and carve-outs (the install-root, kiro-agents and
 app-backend targets), the environment
 scrubs, and the configured mode with the governance-floor clamp; `sandbox_precreate` the
@@ -3357,19 +3357,6 @@ one inside an existing app `data/`, so its seal is not vacuous. Only the app's o
 Tightening only: no read+write row, mask or core disposition reads a declaration, so
 `test_sandbox_governance_mask.py`'s pin is unchanged.
 
-The gateway's own start-up files are read-only to every sandboxed child, in every tier,
-on both launchers. These are the files the gateway's interpreter loads at start-up: the
-whole `site-packages` directory (carried on `PlanHost.sealed_site_dir_targets` from
-`sandbox_startup_seals._resolved_site_package_dir_targets`, so every file in it, present or new,
-is covered), plus the venv `pyvenv.cfg`, the `bin` entry script, and the
-`~/.local/bin/kirocrew` command (and its target when it is a symlink; carried on `PlanHost.startup_surface_targets` from
-`_resolved_startup_surface_targets`). Each target is resolved per process and listed only
-where it exists now, in both spellings. The legitimate writer of all of them is the
-installer or the gateway's own updater, which runs in the gateway process and is never
-wrapped, so the seal costs it nothing. They ride the same read-only floor as the
-install-root seal: not liftable by `extra_visible_dirs`, and an operator write exception
-that holds the venv is refused for holding them.
-
 The `memory-index` (usearch) and FAISS accelerators are optional wheels the gateway
 imports in its own process, provisioned on demand in a download, verify and promote split
 that keeps the writer of every gateway-imported directory the gateway itself. A sandboxed
@@ -3395,31 +3382,29 @@ and the reset before a download empties the directory one streamed entry at a ti
 through no-follow directory descriptors (`reset_staging_dir`), never entering a link,
 and refuses with an error once it passes `MAX_STAGING_ENTRIES` entries or
 `MAX_STAGING_DEPTH` levels, so the step reports the staging area unusable instead. `gateway-site` is sealed read-only to every sandboxed
-child exactly as the `site-packages` directories are (carried on
-`PlanHost.sealed_site_dir_targets` from `_resolved_gateway_site_targets` beside
-`_resolved_site_package_dir_targets`), so the only writer of a directory the gateway imports
-from is the gateway. "Provisioning runs sandboxed" still holds: the download is the
-sandboxed step, and when no sandbox backend exists it is skipped, not run unsandboxed.
-Editable and from-source installs import their code from a source tree the gateway
-process (never wrapped) keeps writing; their venv's `site-packages` is read-only to
-sandboxed children like any other, so a sandboxed reinstall into that venv is refused.
-An update has the gateway's own updater, which runs unwrapped, do it instead. The
-start-up repair of a missing console script (`install_repair._check_console_script`) has
-no such fallback: it runs `dep_sync --repair-missing-package` at `strict`, so on a gateway
-that runs from the checkout's own venv the reinstall fails at pip's first write, and on
-each start the gateway reports a failed reinstall and prints the pip command to run from the operator's own terminal (`<venv python> -m pip install -e <checkout>`), because the `kirocrew` command cannot start without the entry script that is missing. For Dev
-Fleet and the `venv_sync` hook the refusal comes before anything runs: `dep_sync.venv_not_mapped_to`, which Dev Fleet Pull + Build and the
-App SDK's `venv_sync` hook ask before their fetch, merge or pip step, also answers a
-sentence when this process could not create a file in `<repo>/.venv`'s `site-packages`
-(`venv_site_packages_unwritable`, one probe file created and removed, run inside
-`installed_package_origin`, which every caller already runs off its event loop, and
-answered from memory), so the sync stops with the supported route instead of failing at
-pip after the merge
-(`test/test_dep_sync_unwritable_venv.py`,
-`test_sync_refuses_a_read_only_gateway_venv_before_fetch`). A registry install's Python build step
-keeps its existing verdict (refused on the desktop app's bundled interpreter, run by pip
-elsewhere); on a gateway venv the sandboxed pip now fails at its first write to
-`site-packages`, and the install reports that failure.
+child, in every tier, on both launchers (carried on `PlanHost.sealed_site_dir_targets`
+from `_resolved_gateway_site_targets`; not liftable by `extra_visible_dirs`, and an operator
+write exception that holds it is refused), so the only writer of the prefix is the
+gateway. The gateway's own `site-packages`, `pyvenv.cfg`, `bin` entry script and
+`~/.local/bin/kirocrew` are NOT sealed: Dev Fleet Pull + Build on a self-hosted checkout,
+the start-up repair of a missing console script and `pip install` into the venv keep
+writing them, as they do on main. The promote step also records the sha256 of every file
+it unpacked in `<data home>/gateway-site/<cache tag>.manifest.json` (beside the prefix,
+never on `sys.path`; bytecode caches are ignored). At start
+(`sandbox_site_prefix.ensure_gateway_site_on_path`) the gateway re-hashes the prefix
+against that manifest; a changed, added or missing file, or a prefix with files and no
+manifest, means the prefix is NOT put on `sys.path`, a warning is logged and a
+`gateway_site_tamper` row (outcome `denied`) goes to the security log, so the
+accelerator reads as unavailable and recall uses the exact scan. A later Enable promotes the
+pinned wheels again and clears the prefix first when it did not match, which is the
+repair. "Provisioning runs sandboxed" still holds: the download is the sandboxed step, and
+when no sandbox backend exists it is skipped, not run unsandboxed. A registry install's
+Python build step keeps its existing verdict (refused on the desktop app's bundled
+interpreter, run by pip elsewhere); on a gateway venv it still writes `site-packages`
+as on main. Because a package in `site-packages` comes earlier on `sys.path` than
+`gateway-site`, a sandboxed `pip install` cannot replace what the gateway imports from the
+verified prefix; it can only add a package earlier on the path, as it could before this
+change (`test/test_sandbox_site_prefix_seal.py`).
 
 Hides credential paths from kiro-cli subprocess tree using platform-native isolation:
 

@@ -248,13 +248,13 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: the module count rose by that one file, which imports only ``ast``. The other servers had
 #: room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 530,
+    "mcp-core": 531,
     "mcp-cron": 388,
     "mcp-guide": 382,
     "mcp-mate": 386,
     "mcp-work": 382,
     "mcp-panel": 457,
-    "mcp-dashboard": 384,
+    "mcp-dashboard": 385,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

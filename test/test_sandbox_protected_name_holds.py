@@ -76,28 +76,12 @@ def _plain_gateway_checkout(_floor_monkeypatch):
     _floor_monkeypatch.setattr(gc, "resolved_git_control_layout", lambda: layout)
 
 
-#: The gateway interpreter layout ``_plain_gateway_venv`` pins.
-_VENV = "/srv/venv"
-_VENV_SITE = _VENV + "/lib/python3.12/site-packages"
-
-
 @pytest.fixture(autouse=True)
 def _plain_gateway_venv(_floor_monkeypatch):
-    """Pin the gateway's start-up files, site-packages and provisioning prefix.
+    """Pin the gateway's provisioning prefix.
 
-    The live values follow the interpreter that runs the tests (a tool-cache Python in
-    CI, a uv venv under ``$HOME`` on a developer host), so the population would differ
-    by host. The provisioning prefix stays under the active crew home, where the
-    resolver puts it.
+    The provisioning prefix stays under the active crew home, where the resolver puts it.
     """
-    startup = (
-        _VENV + "/pyvenv.cfg",
-        _VENV + "/bin/kirocrew",
-        _VENV + "/bin/python",
-        _VENV_SITE + "/kirocrew.pth",
-    )
-    _floor_monkeypatch.setattr(sandbox, "_resolved_startup_surface_targets", lambda: startup)
-    _floor_monkeypatch.setattr(sandbox, "_resolved_site_package_dir_targets", lambda: (_VENV_SITE,))
     gateway_site = os.path.join(str(config_dir()), "gateway-site")
     _floor_monkeypatch.setattr(sandbox, "_resolved_gateway_site_targets", lambda: (gateway_site,))
 
@@ -391,15 +375,6 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             "/srv/checkout/.git/config.worktree",
             "/srv/checkout/.git/hooks",
             "/srv/checkout/.git/info",
-            # The gateway's start-up files and site-packages, as ``_plain_gateway_venv``
-            # pins them: the interpreter must read the real ``bin``, venv root and
-            # site-packages, so a stand-in over any parent would break the child's own
-            # Python, and the installer keeps writing their siblings.
-            "/srv/venv/bin/kirocrew",
-            "/srv/venv/bin/python",
-            "/srv/venv/lib/python3.12/site-packages",
-            "/srv/venv/lib/python3.12/site-packages/kirocrew.pth",
-            "/srv/venv/pyvenv.cfg",
         }
     )
 

@@ -272,13 +272,8 @@ async def _check_console_script(self: GatewayOrchestrator) -> None:
     venv_py, script, dep_sync_path = probed
 
     # Local import: this body runs on the gateway facade's globals.
-    import shlex
-
     from kiro_crew.platform.update_provider import _start_installer
 
-    # The entry script is what ``kirocrew`` (and the PATH link to it) runs, so
-    # ``kirocrew update`` cannot be the recovery here. This command can.
-    manual = f"{shlex.quote(str(venv_py))} -m pip install -e {shlex.quote(proj)}"
     logger.warning("kirocrew console script missing/not executable at %s — reinstalling", script)
     print("👻 Repairing kirocrew install (console script missing)…")
     # Run the stdlib-only module by absolute file path: the target venv may
@@ -295,12 +290,8 @@ async def _check_console_script(self: GatewayOrchestrator) -> None:
     # kernel resource ceiling. ``mode="strict"`` hides the credential dirs
     # AND ``.ssh`` while the untrusted interpreter runs -- the tightest
     # tier, chosen because the child executes bytes we do not trust. It
-    # leaves the project writable and the network open (pip must reach the
-    # index). The venv is writable only when the gateway does not run from
-    # it: the gateway's own site-packages is read-only to every sandboxed
-    # child, so there pip fails at its first write, this reports a failed
-    # reinstall and the operator runs the printed pip command from their own
-    # terminal (``kirocrew update`` cannot start without the entry script);
+    # still leaves the project and its venv writable (pip must rewrite the
+    # entry point) and the network open (pip must reach the index);
     # ``scrub_env`` is mode-independent, so ``PIP_INDEX_URL`` / proxy / SSL
     # vars survive. ``strip_python_env`` stops an inherited PYTHONPATH from
     # satisfying the child's import probe from outside the venv. No
@@ -327,7 +318,7 @@ async def _check_console_script(self: GatewayOrchestrator) -> None:
         # of a silent no-op, leaving the pre-existing manual path. The typed
         # ``kind``/``detail`` are logged rather than an inferred English
         # guess: this PR exists to make this failure class diagnosable.
-        print(f"❌ kirocrew reinstall skipped (no sandbox available) — run: {manual}")
+        print("❌ kirocrew reinstall skipped (no sandbox available) — run: kirocrew update")
         logger.error(
             "Console-script repair skipped: sandbox unavailable (kind=%s): %s — "
             "refusing to run the project venv interpreter unsandboxed",
@@ -356,7 +347,7 @@ async def _check_console_script(self: GatewayOrchestrator) -> None:
         except (TimeoutError, asyncio.TimeoutError):
             await self._kill_startup_child(proc)
             await self._reap_startup_child(proc)
-            print(f"❌ kirocrew reinstall timed out — run manually: {manual}")
+            print("❌ kirocrew reinstall timed out — run manually: kirocrew update")
             logger.error(
                 "Console-script reinstall timed out after %.0fs",
                 self._DEP_INSTALL_TIMEOUT_SECS,
@@ -376,7 +367,7 @@ async def _check_console_script(self: GatewayOrchestrator) -> None:
         )
         detail, _ = redact_exfiltration_urls(detail)
         detail, _ = redact_credentials(detail)
-        print(f"❌ kirocrew reinstall failed — run manually: {manual}")
+        print("❌ kirocrew reinstall failed — run manually: kirocrew update")
         logger.error("Console-script reinstall failed: %s", detail[:500])
     else:
         print("✅ kirocrew console script restored")

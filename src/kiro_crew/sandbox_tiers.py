@@ -93,13 +93,11 @@ def install_root_targets_for(package_dir: str) -> list[str]:
     holds the gateway's own sources and its served static assets (``static/dist`` with
     the precompressed ``.br``/``.gz`` siblings). The surrounding ``site-packages`` and
     the rest of the environment (its ``bin`` scripts, ``pyvenv.cfg``, other
-    distributions, ``.pth`` files) are sealed read-only for the child by
-    :mod:`kiro_crew.sandbox_startup_seals`: the whole ``site-packages`` directory,
-    ``pyvenv.cfg``, the ``bin`` entry script and the ``~/.local/bin`` launcher.
-    Provisioned accelerators are unpacked by the gateway into its own prefix
-    (:mod:`kiro_crew.sandbox_site_prefix`), also read-only to children. An app's Python
-    build step that installs into the gateway's own ``site-packages`` therefore fails
-    at pip's first write. This seal covers the package directory only.
+    distributions, ``.pth`` files) stay writable to the child: sandboxed provisioning
+    steps (an optional extra, an app's Python build) install into that same
+    ``site-packages``, so sealing it would break them. A child can therefore still
+    change what the interpreter loads at start-up through those paths; this seal covers
+    the package directory only.
 
     An editable or from-source checkout (``pip install -e``, ``install.sh``, a Dev Fleet
     worktree) imports from a source tree, never directly from such a directory, and returns

@@ -938,7 +938,7 @@ def _bundled_pip_wheel_or_none() -> str:
 
     ``""`` when pip already imports or no wheel ships. pip runs straight from that
     wheel on ``PYTHONPATH``, the way ``ensurepip`` itself does, so nothing is written
-    into the interpreter's ``site-packages`` (read-only to the sandboxed download).
+    into the interpreter's ``site-packages``: the download stays one pinned wheel fetch.
     """
     try:
         import pip  # noqa: F401

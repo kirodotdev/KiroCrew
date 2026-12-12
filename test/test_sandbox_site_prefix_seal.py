@@ -37,10 +37,8 @@ from kiro_crew.testing.links import make_dir_link
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths only")
 
 HOME = "/srv/u"
-SITE_A = "/opt/kirocrew/venv/lib/python3.12/site-packages"
-SITE_B = "/srv/u/.local/lib/python3.12/site-packages"
 GATEWAY_SITE = "/srv/u/.kiro/crew/gateway-site"
-SITE_DIRS = (SITE_A, SITE_B, GATEWAY_SITE)
+SITE_DIRS = (GATEWAY_SITE,)
 
 
 def _host(**overrides: object) -> PlanHost:
@@ -60,26 +58,6 @@ def _host(**overrides: object) -> PlanHost:
 # --------------------------------------------------------------------------- #
 # What the resolvers name.
 # --------------------------------------------------------------------------- #
-
-
-def test_the_resolver_normalizes_and_dedupes_site_dirs() -> None:
-    out = sandbox_startup_seals.site_package_dir_targets_for((SITE_A, SITE_A + "/", "", SITE_B))
-    assert out == [os.path.normpath(SITE_A), os.path.normpath(SITE_B)]
-
-
-@pytest.mark.parametrize("enabled", [True, False, None])
-def test_the_user_site_is_listed_only_when_the_interpreter_enables_it(
-    monkeypatch: pytest.MonkeyPatch, enabled: object
-) -> None:
-    import site
-
-    user_site = "/home/u/.local/lib/python3.12/site-packages"
-    monkeypatch.setattr(site, "getsitepackages", lambda: [SITE_A])
-    monkeypatch.setattr(site, "getusersitepackages", lambda: user_site)
-    monkeypatch.setattr(site, "ENABLE_USER_SITE", enabled)
-    out = sandbox_startup_seals._gateway_site_dirs()
-    expected = [SITE_A, user_site] if enabled is True else [SITE_A]
-    assert out == [os.path.normpath(p) for p in expected]
 
 
 def test_the_gateway_site_resolver_names_the_prefix_both_spellings(
@@ -118,22 +96,6 @@ def test_the_gateway_site_resolver_creates_an_absent_root_and_names_it(
     assert str(home / "gateway-site") in out
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-def test_an_enabled_user_site_is_created_so_it_can_be_sealed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool
-) -> None:
-    import site
-
-    user_site = tmp_path / "u" / "lib" / "site-packages"
-    monkeypatch.setattr(site, "getusersitepackages", lambda: str(user_site))
-    monkeypatch.setattr(site, "ENABLE_USER_SITE", enabled)
-    # The suite pins the function to a no-op (it would touch the real HOME); the real
-    # one runs here against the tmp path above.
-    ensure = sandbox_startup_seals._ensure_enabled_user_site
-    getattr(ensure, "__wrapped__", ensure)()
-    assert user_site.is_dir() is enabled
-
-
 # --------------------------------------------------------------------------- #
 # Both gateway-import directories are read-only on both launchers, at every tier.
 # --------------------------------------------------------------------------- #
@@ -163,26 +125,23 @@ def test_an_operator_write_exception_cannot_reopen_a_gateway_import_dir() -> Non
         assert site_dir not in plan.writable, site_dir
 
 
-VENV = "/opt/kirocrew/venv"
-
-
 def _dir_probe(path: str) -> CarveoutProbe:
     return CarveoutProbe(raw=path, lexical=path, canonical=path, is_dir=True)
 
 
 @_POSIX_ONLY
 @pytest.mark.parametrize("backend", [BACKEND_NAMESPACE, BACKEND_SEATBELT])
-@pytest.mark.parametrize("exception", [VENV, VENV + "/lib", SITE_A])
-def test_an_operator_write_exception_holding_the_gateway_venv_is_refused(
+@pytest.mark.parametrize("exception", [GATEWAY_SITE, "/srv/u/.kiro/crew"])
+def test_an_operator_write_exception_holding_the_gateway_site_is_refused(
     backend: str, exception: str
 ) -> None:
-    """An operator's read-only ``/opt`` with a write exception over the gateway venv.
+    """An operator's read-only ``/srv`` with a write exception over the gateway prefix.
 
-    The exception holds (or is) the sealed site-packages, so the plan refuses it with a
+    The exception holds (or is) the sealed prefix, so the plan refuses it with a
     logged refusal and grants no write access there; the seal stays.
     """
     host = _host(
-        operator_readonly_probes=(_dir_probe("/opt"),),
+        operator_readonly_probes=(_dir_probe("/srv"),),
         operator_exception_probes=(_dir_probe(exception),),
     )
     plan = plan_confinement(SandboxRequest(tier="standard", backend=backend), host)
@@ -190,19 +149,19 @@ def test_an_operator_write_exception_holding_the_gateway_venv_is_refused(
     refused = [r for r in plan.refusals if r.args and r.args[0] == exception]
     assert len(refused) == 1, plan.refusals
     assert "sandbox_readonly_exceptions" in refused[0].message
-    assert SITE_A in plan.readonly
+    assert GATEWAY_SITE in plan.readonly
 
 
 @_POSIX_ONLY
-def test_an_operator_write_exception_beside_the_gateway_venv_is_kept() -> None:
+def test_an_operator_write_exception_beside_the_gateway_site_is_kept() -> None:
     """The control: an exception that does not hold a gateway import dir is applied."""
     host = _host(
-        operator_readonly_probes=(_dir_probe("/opt"),),
-        operator_exception_probes=(_dir_probe("/opt/data"),),
+        operator_readonly_probes=(_dir_probe("/srv"),),
+        operator_exception_probes=(_dir_probe("/srv/data"),),
     )
     plan = plan_confinement(SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE), host)
-    assert plan.operator_writable == ("/opt/data",)
-    assert not [r for r in plan.refusals if r.args and r.args[0] == "/opt/data"]
+    assert plan.operator_writable == ("/srv/data",)
+    assert not [r for r in plan.refusals if r.args and r.args[0] == "/srv/data"]
 
 
 # --------------------------------------------------------------------------- #
@@ -708,3 +667,141 @@ async def test_memory_index_install_downloads_into_staging_not_the_gateway_path(
     # The staging directory is not the gateway import prefix and is not on sys.path.
     assert str(home / "gateway-site") not in argv, argv
     assert staging not in sys.path
+
+
+# --------------------------------------------------------------------------- #
+# Tampering with the promoted files is detected at start-up and the prefix is refused.
+# --------------------------------------------------------------------------- #
+
+
+def _promoted_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Promote one pinned fake wheel into ``<tmp>/home/gateway-site/<tag>`` and return it."""
+    from kiro_crew import provisioning_wheels as pw
+    from kiro_crew import sandbox_site_prefix
+    from kiro_crew.config import paths
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(paths, "data_home", lambda: home)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    fn = "fakepkg-1.0-py3-none-any.whl"
+    data = _make_wheel(staging / fn)
+    _pin(monkeypatch, fn, hashlib.sha256(data).hexdigest())
+    dest = sandbox_site_prefix.gateway_site_dir()
+    pw.promote_staged_wheels(staging, dest, expected_dist="fakepkg")
+    return dest
+
+
+def test_an_untouched_promoted_prefix_is_put_on_the_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import sandbox_site_prefix
+
+    saved = list(sys.path)
+    try:
+        dest = _promoted_prefix(tmp_path, monkeypatch)
+        assert sandbox_site_prefix.tampered_files(dest) == []
+        sys.path[:] = [p for p in sys.path if p != str(dest)]
+        sandbox_site_prefix.ensure_gateway_site_on_path()
+        assert str(dest) in sys.path
+    finally:
+        sys.path[:] = saved
+
+
+@pytest.mark.parametrize("change", ["edit", "add", "delete"])
+def test_a_changed_promoted_file_is_refused_and_logged_at_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from kiro_crew import sandbox_site_prefix
+
+    logged: list[dict] = []
+
+    class _Sel:
+        def log_api_access(self, **kw: object) -> None:
+            logged.append(kw)
+
+    import kiro_crew.sel as sel_module
+
+    monkeypatch.setattr(sel_module, "sel", lambda: _Sel())
+    saved = list(sys.path)
+    try:
+        dest = _promoted_prefix(tmp_path, monkeypatch)
+        if change == "edit":
+            (dest / "fakepkg" / "__init__.py").write_text("VALUE = 8\n", encoding="utf-8")
+        elif change == "add":
+            (dest / "fakepkg" / "evil.py").write_text("x = 1\n", encoding="utf-8")
+        else:
+            (dest / "fakepkg" / "__init__.py").unlink()
+        sys.path[:] = [p for p in sys.path if p != str(dest)]
+        sandbox_site_prefix.ensure_gateway_site_on_path()
+        assert str(dest) not in sys.path
+    finally:
+        sys.path[:] = saved
+    assert [row["operation"] for row in logged] == ["gateway_site_tamper"]
+    assert logged[0]["outcome"] == "denied"
+
+
+def test_bytecode_written_beside_promoted_sources_is_not_tampering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import sandbox_site_prefix
+
+    dest = _promoted_prefix(tmp_path, monkeypatch)
+    cache = dest / "fakepkg" / "__pycache__"
+    cache.mkdir()
+    (cache / "__init__.cpython-312.pyc").write_bytes(b"\0")
+    assert sandbox_site_prefix.tampered_files(dest) == []
+
+
+def test_a_new_verified_promote_repairs_a_tampered_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import provisioning_wheels as pw
+    from kiro_crew import sandbox_site_prefix
+
+    saved = list(sys.path)
+    try:
+        dest = _promoted_prefix(tmp_path, monkeypatch)
+        (dest / "fakepkg" / "__init__.py").write_text("VALUE = 8\n", encoding="utf-8")
+        assert sandbox_site_prefix.tampered_files(dest)
+        staging = tmp_path / "staging2"
+        staging.mkdir()
+        fn = "fakepkg-1.0-py3-none-any.whl"
+        _pin(monkeypatch, fn, hashlib.sha256(_make_wheel(staging / fn)).hexdigest())
+        pw.promote_staged_wheels(staging, dest, expected_dist="fakepkg")
+        assert (dest / "fakepkg" / "__init__.py").read_text(encoding="utf-8") == "VALUE = 7\n"
+        assert sandbox_site_prefix.tampered_files(dest) == []
+    finally:
+        sys.path[:] = saved
+
+
+# --------------------------------------------------------------------------- #
+# The seal does not cover the gateway's own venv: the writes the installer-adjacent
+# steps need stay in the plan's writable set.
+# --------------------------------------------------------------------------- #
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("backend", [BACKEND_NAMESPACE, BACKEND_SEATBELT])
+@pytest.mark.parametrize("tier", ["standard", "cc", "strict"])
+def test_the_gateway_venv_stays_writable_for_pip_pull_build_and_script_repair(
+    tier: str, backend: str
+) -> None:
+    """Dev Fleet Pull + Build, console-script repair and ``pip install`` into the venv.
+
+    All three write ``<venv>/lib/pythonX/site-packages``, ``<venv>/bin`` and
+    ``<venv>/pyvenv.cfg``'s siblings. None of them is in the sealed set, so the plan
+    keeps them as writable as on main.
+    """
+    venv = "/opt/kirocrew/venv"
+    paths = (
+        venv + "/lib/python3.12/site-packages",
+        venv + "/lib/python3.12/site-packages/kirocrew.pth",
+        venv + "/bin/kirocrew",
+        venv + "/pyvenv.cfg",
+        HOME + "/.local/bin/kirocrew",
+    )
+    plan = plan_confinement(SandboxRequest(tier=tier, backend=backend), _host())
+    for path in paths:
+        assert path not in plan.readonly, (tier, backend, path)

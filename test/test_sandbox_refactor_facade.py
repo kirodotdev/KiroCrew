@@ -164,12 +164,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _CREW_SANDBOX_VISIBLE_LEAVES _crew_home_entries _CREW_HIDDEN_DIRS _CREW_READONLY_TARGETS
         _CREW_CHILD_WITHHELD_LEAVES _CREW_CHILD_READABLE_LEAVES crew_host_runtime_leaves
         """.split()),
-    "kiro_crew.sandbox_startup_seals": tuple("""
-        _LAUNCHER_NAME startup_surface_targets_for _existing_pth_files
-        _resolved_startup_surface_targets
-        site_package_dir_targets_for _resolved_site_package_dir_targets
-        _resolved_gateway_site_targets _gateway_site_dirs _ensure_enabled_user_site
-        """.split()),
+    "kiro_crew.sandbox_startup_seals": ("_resolved_gateway_site_targets",),
     "kiro_crew.sandbox_tiers": tuple("""
         _resolved_kiro_agents_targets _resolved_mate_ledger_targets
         _PACKAGED_INSTALL_DIR_NAMES install_root_targets_for
