@@ -33,7 +33,7 @@ def _no_full_chat_lapse_timers():
 
 @per_test_guard
 def _forget_chat_turn_event_writes():
-    """Start and end each test with no chat-turn completion write held (``crew_api_chat_turn_events``).
+    """Start and end each test with no chat-turn completion write or held end (``crew_api_chat_turn_events``).
 
     A turn that reaches ``_end_turn_tail`` leaves its write task in these module sets
     until it finishes. A task an earlier test left belongs to that test's closed loop, so
@@ -47,6 +47,7 @@ def _forget_chat_turn_event_writes():
             module._PENDING_WRITES.clear()
             module._OPEN_TASKS.clear()
             module._NEWEST.clear()
+            module._DETACHED_ENDS.clear()
 
     clear()
     try:
