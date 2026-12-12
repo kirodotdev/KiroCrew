@@ -58,7 +58,7 @@ from kiro_crew.constants import (
     DENY_CAUSE_SURFACE_POLICY,
     STEER_NOTICE_BOUND_SECS,
 )
-from kiro_crew.deny_notice import steer_refusal_notice
+from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.messaging import session_trust
 from kiro_crew.messaging.alternation_echo import could_be_echo, drop_echo, echo_prefix_len, is_echo
@@ -107,6 +107,7 @@ from kiro_crew.tool_call_title import derive_tool_call_title
 from kiro_crew.tool_gate_busy import TOOL_GATE_BUSY_REASON
 from kiro_crew.tracing import steps as trace_steps
 from kiro_crew.tracing import surfaces as trace_surfaces
+from kiro_crew.wrapper_chain import effective_agent
 
 logger = logging.getLogger(__name__)
 
@@ -236,6 +237,17 @@ def _is_fault_terminal(stop_reason: str) -> bool:
     refusal, and the ``error:`` family the ACP layer synthesises. A clean
     ``end_turn`` (or an absent reason) is not one."""
     return stop_reason == STOP_REASON_REFUSAL or stop_reason.startswith(_ERROR_STOP_PREFIX)
+
+
+def _is_error_terminal(stop_reason: str) -> bool:
+    """The ``error:`` family the ACP layer synthesises, bar a failed compaction.
+
+    A failed compaction is left out because the ACP compaction-status path has
+    already told the user, so a second notice would repeat it.
+    """
+    return stop_reason.startswith(_ERROR_STOP_PREFIX) and stop_reason != (
+        STOP_REASON_COMPACTION_FAILED
+    )
 
 
 def empty_turn_notice(
@@ -606,10 +618,11 @@ class TurnDriver:
         its return value is ignored, and an exception it raises is logged and
         swallowed, so a broken observer can never change or end the turn.
     hook_agent:
-        The agent the session runs, whose spec's own ``hooks`` Crew fires on a
-        backend whose harness never receives them
-        (:mod:`kiro_crew.messaging.tool_hooks`). ``""`` reads the agent the
-        session recorded.
+        The agent the channel resolved for this turn, whose spec's own ``hooks``
+        Crew fires on a backend whose harness never receives them
+        (:mod:`kiro_crew.messaging.tool_hooks`). The agent the provider's session
+        was started with wins when it names one, and a KAS batch's recorded
+        agent wins over both.
     is_new_session:
         This attempt opened a new session, so ``AgentSpawn`` hooks fire.
     """
@@ -760,6 +773,11 @@ class TurnDriver:
         # or a reasoning chunk. Decides between the two end-of-turn notices; a
         # replayed message would re-run what these already did.
         productive = False
+        # True while every text chunk this turn was an adapter control notice
+        # (claude's "Compacting..."). The filters and the redactor below may
+        # hold text across chunks, so a released chunk is a notice only while
+        # nothing else was fed.
+        notices_only = True
         # Protocol framing runs BEFORE credential redaction. A steering marker
         # may split at any byte boundary; parsing it first ensures neither its
         # UUID nor its internal summary is ever committed to a renderer. The
@@ -799,6 +817,9 @@ class TurnDriver:
         tail_fed_at = 0
         pending_steer_events = 0
         unmatched_marker_events = 0
+        # The last compaction status this turn was ``started``, and its notice
+        # went out: the end that follows it is the same compaction.
+        compaction_started = False
         # Monotonic start of this turn, compared with the provider's stamp of
         # its last steer write (``last_steer_monotonic``, 0.0 when the provider
         # has none) to tell whether a steer entered THIS turn.
@@ -934,12 +955,19 @@ class TurnDriver:
                 accumulated += head
                 self.partial_text = accumulated
                 await self.renderer.dispatch(
-                    OutputEvent(kind=TEXT_CHUNK, text=head, continues_segment=True)
+                    OutputEvent(
+                        kind=TEXT_CHUNK,
+                        text=head,
+                        continues_segment=True,
+                        control_notice=notices_only,
+                    )
                 )
             if safe:
                 accumulated += safe
                 self.partial_text = accumulated
-                await self.renderer.dispatch(OutputEvent(kind=TEXT_CHUNK, text=safe))
+                await self.renderer.dispatch(
+                    OutputEvent(kind=TEXT_CHUNK, text=safe, control_notice=notices_only)
+                )
 
         async def settle_echo_hold() -> None:
             """End the placeholder hold: drop the whole placeholder, emit anything else.
@@ -950,7 +978,10 @@ class TurnDriver:
             nonlocal echo_held
             held, echo_held = echo_held, ""
             if not is_echo(held):
-                await emit_text(held)
+                # A placeholder and the start of another that never ended: the
+                # start is the text.
+                cut = echo_prefix_len(held)
+                await emit_text(held[cut:].lstrip() if cut else held)
 
         def steer_entered_turn() -> bool:
             try:
@@ -996,13 +1027,23 @@ class TurnDriver:
                             continue
                     if not fed_raw:
                         held = echo_held + payload
+                        # Whole placeholders before the last one are done with: the
+                        # hold stays at the size of one, however many it opens with.
+                        start, cut = 0, echo_prefix_len(held)
+                        while cut and (more := echo_prefix_len(held, start + cut)):
+                            start, cut = start + cut, more
+                        held = held[start:]
                         if could_be_echo(held):
                             echo_held = held
                             continue
-                        echo_held = ""
                         # The placeholder, then the model's own words after it.
-                        cut = echo_prefix_len(held)
                         payload = held[cut:].lstrip() if cut else held
+                        if cut and payload and could_be_echo(payload):
+                            # The placeholder, then the start of another one: held
+                            # until it ends or stops matching.
+                            echo_held = held
+                            continue
+                        echo_held = ""
                     await emit_text(payload)
                     continue
                 # An inline steer marker is a consumption echo: a steer is in
@@ -1024,7 +1065,7 @@ class TurnDriver:
         # check refuses, or a turn the closing gate refuses, has still fired it.
         hooks = await ChannelTurnHooks.prepare(
             self.provider,
-            self.hook_agent,
+            effective_agent(self.provider) or self.hook_agent,
             self.script_hooks or ScriptHookTurn(self.audit_session_key, message, store_hooks=False),
             admits_tools=not self.deny_all_tools,
         )
@@ -1070,6 +1111,10 @@ class TurnDriver:
                     logger.debug("driver: event tap failed; the turn goes on", exc_info=True)
             kind = event.kind
             if kind == EVENT_TEXT_CHUNK:
+                # Compared against True: an event type without the flag, or a
+                # stand-in that auto-creates it, is the model's text.
+                if event.text and getattr(event, "control_notice", False) is not True:
+                    notices_only = False
                 filtered = quoted_marker_filter.feed(compaction_filter.feed(event.text or ""))
                 if filtered:
                     await dispatch_frames(steering_filter.feed(filtered))
@@ -1265,14 +1310,19 @@ class TurnDriver:
                     )
                     # The SURFACE refuses every tool for this sender; nothing
                     # about the call was judged, so no remediation is offered.
+                    _why = (
+                        "this channel denies every tool call for a sender other "
+                        "than its operator; no tool runs on this turn"
+                    )
+                    reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
                     await self._steer_host_deny(
                         event,
-                        "this channel denies every tool call for a sender other "
-                        "than its operator; no tool runs on this turn",
+                        _why,
                         cause=DENY_CAUSE_SURFACE_POLICY,
                         audited=True,
+                        reason_sent=bool(reject_kwargs),
                     )
-                    await self.provider.reject_tool(event.request_id)
+                    await self.provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
                 # PreToolUse security gate — sensitive-path keystone +
                 # governance ceiling + deny-list. Runs FIRST, before the
@@ -1296,6 +1346,11 @@ class TurnDriver:
                             if _gate == _GATE_UNJUDGED
                             else "reason=hook_deny"
                         )
+                        # The gate rule that refused, as the other surfaces'
+                        # rows record it (``build_tool_gate``'s ``last_deny_rule``).
+                        _rule = getattr(self.tool_gate, "last_deny_rule", "")
+                        if _gate == "deny" and _rule:
+                            _audit_reason += f" rule_id={_rule}"
                         sel().log_api_access(
                             caller="turn_driver",
                             operation="tool_permission",
@@ -1318,13 +1373,15 @@ class TurnDriver:
                                 getattr(self.tool_gate, "last_deny_reason", "")
                                 or "blocked by the PreToolUse security gate"
                             )
+                        reject_kwargs = host_reject_kwargs(event, _deny_reason)
                         await self._steer_host_deny(
                             event,
                             _deny_reason,
                             cause=DENY_CAUSE_POLICY,
                             audited=True,
+                            reason_sent=bool(reject_kwargs),
                         )
-                        await self.provider.reject_tool(event.request_id)
+                        await self.provider.reject_tool(event.request_id, **reject_kwargs)
                         continue
                 # PreToolUse script hooks: the Hooks page's on every backend, with
                 # the agent spec's own where Crew runs them
@@ -1343,10 +1400,15 @@ class TurnDriver:
                             f"mode={self.approval_mode} reason=pre_tool_hook"
                         ),
                     )
+                    reject_kwargs = host_reject_kwargs(event, _hook_refusal)
                     await self._steer_host_deny(
-                        event, _hook_refusal, cause=DENY_CAUSE_POLICY, audited=True
+                        event,
+                        _hook_refusal,
+                        cause=DENY_CAUSE_POLICY,
+                        audited=True,
+                        reason_sent=bool(reject_kwargs),
                     )
-                    await self.provider.reject_tool(event.request_id)
+                    await self.provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
                 from kiro_crew.mate_held_rules import held_for
                 from kiro_crew.person_ask import held_phrases
@@ -1506,8 +1568,8 @@ class TurnDriver:
                     # is unanswered the turn is provably in flight, so a
                     # host-caused denial (an expired prompt) can be explained
                     # to the model in-band instead of arriving as "User denied".
-                    await self._steer_deny_cause(event)
-                    await self.provider.reject_tool(event.request_id)
+                    reject_kwargs = await self._steer_deny_cause(event)
+                    await self.provider.reject_tool(event.request_id, **reject_kwargs)
                 sel().log_api_access(
                     caller="turn_driver",
                     operation="tool_permission",
@@ -1519,9 +1581,15 @@ class TurnDriver:
                 # Before the dispatch, so a renderer that raises cannot lose it.
                 if event.text == "completed":
                     self.compaction_completed = True
-                await self.renderer.dispatch(
-                    OutputEvent(kind=COMPACTION, context_usage_pct=event.context_usage_pct)
-                )
+                # One COMPACTION per compaction: a backend reports a start and
+                # then its end, and Telegram and Discord post a notice for each
+                # COMPACTION. An end with no start before it keeps its notice.
+                same_compaction = compaction_started and event.text in ("completed", "failed")
+                compaction_started = event.text == "started"
+                if not same_compaction:
+                    await self.renderer.dispatch(
+                        OutputEvent(kind=COMPACTION, context_usage_pct=event.context_usage_pct)
+                    )
             elif kind == EVENT_COMPLETE:
                 # Exposed for the dispatcher's post-turn bookkeeping: a
                 # COMPACTION_FAILED terminal is synthetic (the backend never
@@ -1591,6 +1659,23 @@ class TurnDriver:
                         OutputEvent(kind=TEXT_CHUNK, text=separator + STEP_LIMIT_TURN_NOTICE)
                     )
                     accumulated += separator + STEP_LIMIT_TURN_NOTICE
+                elif _is_error_terminal(event.stop_reason or "") and accumulated.strip():
+                    # An ``error:`` terminal after text: what streamed is the start
+                    # of an answer the turn never finished, and the textless verdict
+                    # above is owed only when nothing streamed. It is the textless
+                    # verdict of a turn that did work, so it never says resend.
+                    # The renderer may word it for its users; the returned text
+                    # keeps the driver's sentence, as the textless verdict does.
+                    self.empty_turn_notice = ""
+                    notice = empty_turn_notice(
+                        "", completed=True, stop_reason=event.stop_reason or "", productive=True
+                    )
+                    await self.renderer.dispatch(
+                        OutputEvent(
+                            kind=TEXT_CHUNK, text="\n\n" + self.renderer.localize_notice(notice)
+                        )
+                    )
+                    accumulated += "\n\n" + notice
                 await self.renderer.dispatch(
                     OutputEvent(
                         kind=DONE, stop_reason=event.stop_reason, notice=self.empty_turn_notice
@@ -1648,7 +1733,7 @@ class TurnDriver:
                 ),
             )
 
-    async def _steer_deny_cause(self, event: Any) -> None:
+    async def _steer_deny_cause(self, event: Any) -> dict[str, str]:
         """Explain a host-caused denial to the model before the reject goes out.
 
         Reads the decider's ``last_deny_cause`` (see :data:`ApprovalDecider`).
@@ -1659,6 +1744,11 @@ class TurnDriver:
         model cannot act on. Best-effort and bounded through
         :func:`kiro_crew.deny_notice.steer_refusal_notice`; a failure there
         never blocks the reject that follows.
+
+        Returns the ``reject_tool`` keyword arguments for that reject: Crew's own
+        reason (:func:`~kiro_crew.deny_notice.host_reject_kwargs`) for a host
+        cause on a request that takes one, else ``{}``, so a human's Deny stays
+        the bare reject.
 
         Cancellation mid-steer (turn teardown) must still answer the wire: a
         stranded ``session/request_permission`` blocks the subprocess forever and
@@ -1671,12 +1761,13 @@ class TurnDriver:
         """
         cause = getattr(self.decider, "last_deny_cause", "") if self.decider is not None else ""
         if cause not in (DENY_CAUSE_APPROVAL_TIMEOUT, DENY_CAUSE_APPROVAL_UNDELIVERABLE):
-            return
+            return {}
         reason = (
             "the tool-approval prompt went unanswered until its window closed"
             if cause == DENY_CAUSE_APPROVAL_TIMEOUT
             else "the tool-approval prompt could not be delivered to the channel"
         )
+        reject_kwargs = host_reject_kwargs(event, reason, cause=cause)
         await self._steer_host_deny(
             event,
             reason,
@@ -1685,9 +1776,13 @@ class TurnDriver:
             # cancellation here would skip that row, so the orphan reject
             # writes it.
             audited=False,
+            reason_sent=bool(reject_kwargs),
         )
+        return reject_kwargs
 
-    async def _steer_host_deny(self, event: Any, reason: str, *, cause: str, audited: bool) -> None:
+    async def _steer_host_deny(
+        self, event: Any, reason: str, *, cause: str, audited: bool, reason_sent: bool = False
+    ) -> None:
         """Tell the model, in-band, that the HOST denied this call -- not the person.
 
         The one steer spelling for every host deny in this driver, awaited
@@ -1719,7 +1814,9 @@ class TurnDriver:
         rejection that reached the wire but not the SEL trail is a gap in a
         security control. In the first case it must not: the ledger is
         append-only, and a decision already on it would gain a second row
-        nothing reconciles.
+        nothing reconciles. *reason_sent* is True when the caller's reject carries
+        :func:`~kiro_crew.deny_notice.host_reject_kwargs`'s reason (see
+        :func:`~kiro_crew.deny_notice.build_refusal_steer_notice`).
         """
         try:
             await steer_refusal_notice(
@@ -1728,6 +1825,7 @@ class TurnDriver:
                 _redact(reason),
                 cause=cause,
                 bound_secs=STEER_NOTICE_BOUND_SECS,
+                reason_sent=reason_sent,
             )
         except asyncio.CancelledError:
             reject = asyncio.ensure_future(self.provider.reject_tool(event.request_id))

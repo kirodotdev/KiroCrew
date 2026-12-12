@@ -1,6 +1,10 @@
 import { forwardRef, memo, useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { WrapText } from 'lucide-react'
 import { PierreEditor, type PierreEditorHandle } from '../../pierre'
 import SegmentedControl from '../../components/SegmentedControl'
+import ErrorNotice from '../../components/ErrorNotice'
+import { useCodeBlockWrap } from '../../components/codeBlockProse'
+import { HOVER_NONE_ACTION_BTN_CLS } from '../../utils/touchActions'
 import { contentHash } from '../../lib/contentHash'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { i18nT } from '../../i18n/t'
@@ -29,6 +33,10 @@ function splitFor(draft: string, gen: number): Split {
 
 const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta'])
 
+/** Module constant: the editor rebuilds its render options when this object's
+ *  identity changes, so it must be the same one on every wrapped render. */
+const WRAP_OPTIONS = { overflow: 'wrap' as const }
+
 /**
  * Edit & resend for a draft that holds code: each top-level code fence is a
  * code editor between text boxes for the prose, and a Code view | Plain text
@@ -38,6 +46,9 @@ const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta'])
  * Keys: text boxes keep the host field's keys (`renderTextField`). In code,
  * Enter and Tab are the editor's, Esc never cancels, and Esc then Tab moves
  * focus out. Cmd/Ctrl+Enter sends from anywhere in the bubble.
+ *
+ * Long lines: each code editor follows the chat's one wrap choice, the one the
+ * code blocks in the transcript follow, and its header carries the same switch.
  */
 export interface EditResendCodeViewHandle {
   /** Return focus to the field last focused in the code view. */
@@ -168,6 +179,7 @@ const CodePartEditor = memo(function CodePartEditor({ part, index, onEdit, focus
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const escapedRef = useRef(false)
   const focusedRef = useRef(false)
+  const wrap = useCodeBlockWrap(part.lang)
 
   // The seed is the split's text; later keystrokes stay in the editor and
   // reach the draft through `onChange`.
@@ -195,15 +207,34 @@ const CodePartEditor = memo(function CodePartEditor({ part, index, onEdit, focus
 
   return (
     <div className="code-block rounded-xl border border-border bg-bg-elevated overflow-hidden" data-testid="edit-code-part">
-      <div className="px-3 py-1 border-b border-border">
+      <div className="flex items-center gap-1.5 px-3 py-1 border-b border-border">
         <span className="text-muted text-[13px] font-mono">{part.lang || i18nT('components.codeBlock.code_label')}</span>
+        <button
+          type="button"
+          data-testid="edit-code-wrap-toggle"
+          className={`p-1 rounded cursor-pointer transition-colors ${HOVER_NONE_ACTION_BTN_CLS} ${
+            wrap.isWrapped ? 'text-text bg-bg-hover' : 'text-muted hover:text-text hover:bg-bg-hover'
+          }`}
+          onClick={wrap.toggle}
+          title={wrap.isWrapped ? i18nT('components.codeBlock.unwrap') : i18nT('components.codeBlock.wrap')}
+          aria-label={i18nT('components.codeBlock.wrap')}
+          aria-pressed={wrap.isWrapped}
+        >
+          <WrapText size={13} />
+        </button>
       </div>
+      {/* No hand-off: the editor below holds the unsent edit, which starting a
+          turn with the agent could discard. Dismissable, as the code block's
+          notice is. */}
+      {wrap.saveFailed && (
+        <ErrorNotice variant="inline" className="px-3 py-1" message={i18nT('components.codeBlock.wrap_not_saved')} onDismiss={wrap.dismissSaveFailed} />
+      )}
       <div
         role="region"
         aria-label={part.lang ? i18nT('components.codeBlock.code_region', { lang: part.lang }) : i18nT('components.codeBlock.code_label')}
         onKeyDownCapture={onKeyDownCapture}
       >
-        <PierreEditor ref={handleRef} file={file} langHint={part.lang} onChange={onChange} className="max-h-[480px]" />
+        <PierreEditor ref={handleRef} file={file} langHint={part.lang} options={wrap.isWrapped ? WRAP_OPTIONS : undefined} onChange={onChange} className="max-h-[480px]" />
       </div>
     </div>
   )

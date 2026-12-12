@@ -406,6 +406,64 @@ def test_restore_rename_failure_rolls_back_and_can_be_retried(env, monkeypatch):
     assert read_value(path) == "PostgreSQL"
 
 
+def test_a_restore_that_cannot_stop_its_copies_keeps_the_journal_pending(env, monkeypatch):
+    """Row 2: stopping a restored memory's copies is part of activation. If it fails,
+    the pending journal stays and the store stays closed, so a running copy the
+    snapshot brought back never resumes unasked; a retry stops it."""
+    from kiro_crew import memory_copy_job
+
+    path = env.paths["alice"]
+    running = memory_copy_job.start(
+        env.tiers["alice"],
+        source="member-bob",
+        target="member-alice",
+        action_id="press-r1",
+        request_digest="d",
+        plan=memory_copy_job.named_plan(None, [], 1, memory_copy_job._now()),
+        entries=[["fact", "project.database"]],
+        epoch=memory_copy_job.store_epoch(env.tiers["alice"]),
+    )
+    assert running["phase"] == "running"
+    epoch = running["store_epoch"]
+    backup = memory_backup.backup_store(path)
+    memory_backup.restore_from_backup(backup, "member-alice")
+    env.tiers["alice"].close()
+    pending = backup.parent / member_backup.PENDING
+    calls: list[int] = []
+    original = memory_copy_job.hold_file
+
+    def fail_once(db_path, reason):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("injected: cannot stop the restored copies")
+        return original(db_path, reason)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(memory_copy_job, "hold_file", fail_once)
+        with pytest.raises(memory_backup.MemoryBackupFailed):
+            memory_backup.apply_pending_member_restores()
+        assert pending.exists()  # journal kept, so the store stays closed and retryable
+        # The store stays closed after a failed activation, so nothing advanced it. Open to
+        # read it, then close: a held store would make the retry refuse (store in use).
+        tier = open_member_database(path, member_id="alice", store_id="member-alice")
+        try:
+            job = memory_copy_job.get(tier, running["job_id"])
+        finally:
+            tier.close()
+        assert job["phase"] == "running" and job["reason"] is None  # not yet stopped, not resumed
+    # A retry completes activation and stops the restored copies.
+    assert "member-alice" in memory_backup.apply_pending_member_restores()
+    assert not pending.exists()
+    tier = open_member_database(path, member_id="alice", store_id="member-alice")
+    try:
+        job = memory_copy_job.get(tier, running["job_id"], lambda source: None)
+    finally:
+        tier.close()
+    assert (job["state"], job["reason"]) == ("ended", "restored")
+    # A new copy epoch; the restored copy copied nothing, so it offers no Undo.
+    assert job["store_epoch"] != epoch and job["actions"] == []
+
+
 def test_pending_restore_refuses_an_open_v2_generation(env):
     path = env.paths["alice"]
     backup = memory_backup.backup_store(path)

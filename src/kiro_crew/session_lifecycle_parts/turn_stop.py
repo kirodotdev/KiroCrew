@@ -172,11 +172,13 @@ def retire_turn_permit(self: SessionLifecycleService, key: str, session: Any) ->
     holds the popped permit, the holder is recorded first, so its late
     key-only release is absorbed rather than landing on a successor, and the
     permit is then released once so the claimants parked on it wake, find the
-    session gone and re-enter the claim. A permit nobody holds, or one already
-    handed to a claimant that has not run yet, is left alone: releasing it
-    again would over-release the semaphore.
+    session gone and re-enter the claim. That release ends the holding, so it
+    clears ``turn_owner`` as every release does. A permit nobody holds, or one
+    already handed to a claimant that has not run yet, is left alone: releasing
+    it again would over-release the semaphore.
     """
     if self._orphan_turn_holder(key, session):
+        session.turn_owner = None
         self._wake_turn_waiters(session)
 
 

@@ -30,6 +30,7 @@ import { usePlainDiff } from '../hooks/usePlainDiff'
 import { lazyRetry } from '../components/lazyRetry'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 // No hand-off: the chat composer and the open file editors beside these views
 // may hold unsaved drafts.
@@ -131,6 +132,11 @@ const WARM_SWAP_DEADLINE_MS = 2500
  *  Bounded: cleared wholesale past a cap rather than LRU-tracked -- keys
  *  are content hashes of surfaces the reader actually saw this session. */
 const warmSwapHeights = new Map<string, number>()
+/** Test seam: no painted height remembered, as at load. */
+function __resetWarmSwapHeightsForTests(): void {
+  warmSwapHeights.clear()
+}
+registerModuleStateReset(__resetWarmSwapHeightsForTests)
 const WARM_SWAP_DONE_CAP = 2000
 
 /** Cheap stable id for swap memory: length-anchored FNV-1a over a prefix.

@@ -172,10 +172,10 @@ async def shutdown(self: AcpProvider) -> None:
             finally:
                 try:
                     if self.is_kas_backend:
-                        # The ``_client.shutdown()`` above already ended a non-persistent
-                        # session with ``_kiro/session/delete`` (the handle's ``destroy``),
-                        # so a second delete would only leave a ``released_sessions``
-                        # entry for a record the engine does not hold.
+                        # The ``_client.shutdown()`` above already deleted a non-persistent
+                        # session's record or left its delete to ``released_sessions``
+                        # (``AcpSessionProvider._shutdown_session``), so a second delete
+                        # would only send the same verb again.
                         pass
                     elif self.memory_mode != "persistent" and session_id:
                         await self.cleanup_session(session_id)
@@ -186,6 +186,11 @@ async def shutdown(self: AcpProvider) -> None:
                         await self._reclaim_work_dir()
         raised = False
     finally:
+        # A required run's mark ends with this provider, the holder ``get_or_create``
+        # marked its start with (``required_harness.session_start_mark``).
+        from kiro_crew import required_harness
+
+        required_harness.release_picks_held_by(self)
         try:
             _settle_shutdown_confirmation(self, inner, session_id, raised=raised, held=held)
         except Exception:  # noqa: BLE001 - never mask the shutdown's own outcome

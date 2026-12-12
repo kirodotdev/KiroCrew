@@ -622,14 +622,12 @@ def _backend_policy_label(backend: str) -> str:
 def _doctor_agent_auth() -> None:
     """One sign-in row per selectable harness, projected from its declaration.
 
-    Replaces four per-provider answers that could disagree: an inline
-    ``kiro-cli whoami`` row, a Claude report with no auth line at all, no codex
-    row whatsoever, and a KAS block asserting in prose whose token it used. Each
-    was a separate edit, so a harness that became selectable without one was
-    simply silent here -- which is how a signed-out harness could read as ready.
-    Now the row comes from ``agent_sdk.host_auth``, the same declaration the
+    Every row comes from ``agent_sdk.host_auth``, the same declaration the
     credential floor and ``GET /api/acp-backends`` read, so doctor cannot say
-    something the panel contradicts.
+    something the panel contradicts. The loop covers every selectable harness and
+    reads each one's remedy, signed-out message and store label from its
+    declaration, so a harness that becomes selectable gets a row with no edit
+    here, and a signed-out one cannot read as ready by being left out.
 
     Iterates ``acp_backends.selectable_backend_values()`` -- the sorted form of
     ``selectable_backends()``, which is already this module's neighbourhood via
@@ -770,7 +768,7 @@ def _doctor_agent_auth() -> None:
                 if backend == kas_backend and kas_bundle_route:
                     # No second store to mention: the bundle has no kiro-cli owner.
                     continue
-                if host_probed and host_signed_in is True:
+                if host_signed_in is True:
                     # Both stores hold a sign-in, and they can be DIFFERENT
                     # accounts (the usage reader's identity checks exist for
                     # exactly that). Reported, not adjudicated: the relay uses the

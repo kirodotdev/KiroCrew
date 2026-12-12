@@ -182,6 +182,7 @@ def _is_fd_prefix(raw: str) -> bool:
     return raw[:1] == "{" and raw[-1:] == "}" and name.isidentifier() and name.isascii()
 
 
+@once_per_call(fresh=list)
 def read_commands(
     command: str,
     track: bool = True,

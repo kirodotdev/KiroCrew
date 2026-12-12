@@ -18,7 +18,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from typing import Any, TypeVar
+from typing import Any, NamedTuple, TypeVar
 from urllib.parse import quote
 
 from kiro_crew.dashboard.source_providers import (
@@ -96,8 +96,16 @@ _DIRECT_FETCH_WAIT_SECS = 20.0
 # pull-request figures. TTL and entry count are shared with the PR cache.
 _ISSUE_CACHE_MAX_BYTES = 16 * 1024 * 1024
 _ISSUE_FETCH_RESERVATION_BYTES = 16 * 1024 * 1024
-# url -> (stored_at, serialized_size_bytes, normalized_payload)
-_CACHE: dict[str, tuple[float, int, dict[str, Any]]] = {}
+
+
+class _CacheEntry(NamedTuple):
+    stored_at: float
+    size_bytes: int  # serialized
+    payload: dict[str, Any]  # normalized
+
+
+# url -> its cached payload
+_CACHE: dict[str, _CacheEntry] = {}
 _CACHE_LOCK = LoopBoundLock()
 _FULL_FETCH_INFLIGHT: dict[str, asyncio.Task[dict[str, Any]]] = {}
 _FULL_FETCH_TASKS: dict[str, set[asyncio.Task[dict[str, Any]]]] = {}
@@ -109,7 +117,7 @@ _CHECKS_FETCH_INFLIGHT: dict[str, asyncio.Task[list[dict[str, Any]]]] = {}
 # (_invalidate_pull_request_cache) must not evict issue payloads it knows
 # nothing about. No generation map is needed -- this phase never mutates an
 # issue, so there is no post-mutation write to order against.
-_ISSUE_CACHE: dict[str, tuple[float, int, dict[str, Any]]] = {}
+_ISSUE_CACHE: dict[str, _CacheEntry] = {}
 _ISSUE_CACHE_LOCK = LoopBoundLock()
 _ISSUE_FETCH_INFLIGHT: dict[str, asyncio.Task[dict[str, Any]]] = {}
 _ISSUE_FETCH_TASKS: dict[str, set[asyncio.Task[dict[str, Any]]]] = {}
@@ -373,12 +381,12 @@ async def _fetch_pull_request_uncached(
             if now - stored_at >= _full_payload_ttl(payload)
         ]:
             del _CACHE[key]
-        _CACHE[ref.url] = (now, payload_size, data)
+        _CACHE[ref.url] = _CacheEntry(now, payload_size, data)
         while (
             len(_CACHE) > _CACHE_MAX_ENTRIES
-            or sum(entry[1] for entry in _CACHE.values()) > _CACHE_MAX_BYTES
+            or sum(entry.size_bytes for entry in _CACHE.values()) > _CACHE_MAX_BYTES
         ):
-            del _CACHE[min(_CACHE, key=lambda key: _CACHE[key][0])]
+            del _CACHE[min(_CACHE, key=lambda key: _CACHE[key].stored_at)]
         # One provider read, both surfaces: project this payload onto the chip
         # cache so the sidebar cannot keep rendering an older lifecycle than the
         # detail panel it was just fetched for. Kept INSIDE the lock, in the same
@@ -573,7 +581,7 @@ def _revalidation_applies(ref: SourceRef) -> bool:
 
 
 async def _revalidate_pull_request(
-    ref: SourceRef, generation: int, cached: tuple[float, int, dict[str, Any]]
+    ref: SourceRef, generation: int, cached: _CacheEntry
 ) -> dict[str, Any]:
     """Serve the expired ``cached`` payload if the probes say it is current,
     else fall through to the full read. Runs under the same inflight slot and
@@ -601,7 +609,7 @@ async def _revalidate_pull_request(
                 _FULL_FETCH_GENERATIONS.get(ref.url, 0) == generation
                 and _CACHE.get(ref.url) is cached
             ):
-                _CACHE[ref.url] = (time.monotonic(), size, payload)
+                _CACHE[ref.url] = _CacheEntry(time.monotonic(), size, payload)
         return payload
     fresh = await _fetch_pull_request_uncached(ref, generation)
     # Only now does the cache hold a payload at least as new as the validators
@@ -625,14 +633,16 @@ async def fetch_pull_request(raw_url: str, *, refresh: bool = False) -> dict[str
             cached = _CACHE.get(ref.url)
             revalidate = cached is not None and not refresh and _revalidation_applies(ref)
             if cached and not refresh:
-                age = time.monotonic() - cached[0]
+                age = time.monotonic() - cached.stored_at
                 # Inside the open TTL every provider serves the entry as is. Past
                 # it, a github.com entry is REVALIDATED below whatever its
                 # lifecycle (the probe is one rate-limit-free request); a
                 # provider with no conditional read keeps serving a finished
                 # payload on its lifecycle clock instead.
-                if age < _CACHE_TTL_SECS or (not revalidate and age < _full_payload_ttl(cached[2])):
-                    return cached[2]
+                if age < _CACHE_TTL_SECS or (
+                    not revalidate and age < _full_payload_ttl(cached.payload)
+                ):
+                    return cached.payload
             task = _FULL_FETCH_INFLIGHT.get(ref.url)
             if task is not None:
                 break
@@ -717,12 +727,12 @@ async def _fetch_issue_uncached(ref: SourceRef) -> dict[str, Any]:
             if now - stored_at >= _CACHE_TTL_SECS
         ]:
             del _ISSUE_CACHE[key]
-        _ISSUE_CACHE[ref.url] = (now, payload_size, data)
+        _ISSUE_CACHE[ref.url] = _CacheEntry(now, payload_size, data)
         while (
             len(_ISSUE_CACHE) > _CACHE_MAX_ENTRIES
-            or sum(entry[1] for entry in _ISSUE_CACHE.values()) > _ISSUE_CACHE_MAX_BYTES
+            or sum(entry.size_bytes for entry in _ISSUE_CACHE.values()) > _ISSUE_CACHE_MAX_BYTES
         ):
-            del _ISSUE_CACHE[min(_ISSUE_CACHE, key=lambda key: _ISSUE_CACHE[key][0])]
+            del _ISSUE_CACHE[min(_ISSUE_CACHE, key=lambda key: _ISSUE_CACHE[key].stored_at)]
     return data
 
 
@@ -743,8 +753,8 @@ async def fetch_issue(raw_url: str, *, refresh: bool = False) -> dict[str, Any]:
         async with _ISSUE_CACHE_LOCK:
             _prune_fetch_state_from_other_loops(asyncio.get_running_loop())
             cached = _ISSUE_CACHE.get(ref.url)
-            if not refresh and cached and time.monotonic() - cached[0] < _CACHE_TTL_SECS:
-                return cached[2]
+            if not refresh and cached and time.monotonic() - cached.stored_at < _CACHE_TTL_SECS:
+                return cached.payload
             task = _ISSUE_FETCH_INFLIGHT.get(ref.url)
             if task is not None:
                 break
@@ -770,7 +780,8 @@ async def fetch_issue(raw_url: str, *, refresh: bool = False) -> dict[str, Any]:
             raise _capacity_exhausted_error()
     # Shield the shared fetch so one disconnected browser cannot cancel work
     # still awaited by another request for the same URL.
-    return await asyncio.shield(task)
+    with runner._cli_needed_notice(ref.provider, "issues"):
+        return await asyncio.shield(task)
 
 
 # A GitHub username/org login: alphanumeric or single hyphens, 1-39 chars. Used
@@ -859,13 +870,14 @@ async def fetch_app_contributors(url: str, *, refresh: bool = False) -> list[dic
             task.add_done_callback(lambda done: _finish_inflight(_contributors_inflight, key, done))
     # Shield the shared fetch so one disconnected browser cannot cancel work
     # another concurrent view is still awaiting for the same repo.
-    return await asyncio.shield(task)
+    with runner._cli_needed_notice(ref.provider, "contributors"):
+        return await asyncio.shield(task)
 
 
-# Issue search (``POST /api/source/issues``): key -> (stored_at, bytes, payload).
+# Issue search (``POST /api/source/issues``), by query key.
 # ``issue_search`` validates and fetches; the redaction, byte cap and cache that
 # every other source read gets live here with theirs.
-_SEARCH_CACHE: dict[str, tuple[float, int, dict[str, Any]]] = {}
+_SEARCH_CACHE: dict[str, _CacheEntry] = {}
 _SEARCH_CACHE_MAX_BYTES = 8 * 1024 * 1024
 
 
@@ -888,8 +900,8 @@ async def search_issues(
     returned.
     """
     cached = _SEARCH_CACHE.get(key)
-    if not refresh and cached and time.monotonic() - cached[0] < _CACHE_TTL_SECS:
-        return cached[2]
+    if not refresh and cached and time.monotonic() - cached.stored_at < _CACHE_TTL_SECS:
+        return cached.payload
     # shortcut: concurrent identical searches each read the provider (no
     # in-flight sharing like fetch_issue); add it if list reads get hot.
     rows = sanitize._redact_provider_data(await fetch())
@@ -903,14 +915,16 @@ async def search_issues(
     if size > sanitize._MAX_PAYLOAD_BYTES:
         raise SourceProviderError("provider issue list was too large")
     now = time.monotonic()
-    for stale in [k for k, entry in _SEARCH_CACHE.items() if now - entry[0] >= _CACHE_TTL_SECS]:
+    for stale in [
+        k for k, entry in _SEARCH_CACHE.items() if now - entry.stored_at >= _CACHE_TTL_SECS
+    ]:
         del _SEARCH_CACHE[stale]
-    _SEARCH_CACHE[key] = (now, size, data)
+    _SEARCH_CACHE[key] = _CacheEntry(now, size, data)
     while (
         len(_SEARCH_CACHE) > _CACHE_MAX_ENTRIES
-        or sum(entry[1] for entry in _SEARCH_CACHE.values()) > _SEARCH_CACHE_MAX_BYTES
+        or sum(entry.size_bytes for entry in _SEARCH_CACHE.values()) > _SEARCH_CACHE_MAX_BYTES
     ):
-        del _SEARCH_CACHE[min(_SEARCH_CACHE, key=lambda k: _SEARCH_CACHE[k][0])]
+        del _SEARCH_CACHE[min(_SEARCH_CACHE, key=lambda k: _SEARCH_CACHE[k].stored_at)]
     return data
 
 

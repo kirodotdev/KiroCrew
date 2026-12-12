@@ -681,6 +681,19 @@ def run(
         if not save_state(path, state):
             persist_ok = False
 
+    # The state as loaded, serialized the way ``save_state`` serializes it. An
+    # empty load also stands for a missing or unreadable file, so it never
+    # matches and that tick writes as before.
+    loaded = json.dumps(state) if state else ""
+
+    def persist_if_changed() -> None:
+        # Only for the exits that hold no window. Skipping there is safe because
+        # the next ``load_state`` returns this same state either way. An exit
+        # that holds a window calls ``persist`` instead: its write also tells
+        # ``persist_ok`` whether the window can be remembered.
+        if json.dumps(state) != loaded:
+            persist()
+
     tick = probe.observe(ctx)
 
     if not tick.fetch_ok:
@@ -852,7 +865,7 @@ def run(
                 alerted[key] = now
             persist()
             raise Report(with_warning(body(list(fresh_wakes.values()))))
-        persist()
+        persist_if_changed()
         raise Skip(tick.detail or f"{tick.pending} pending")
 
     # Prune before extending: an anomaly that CLEARED while the window was
@@ -918,33 +931,30 @@ def run(
         # start stamp behind, or the NEXT anomaly would inherit this window's
         # age and could fire without any settling time of its own.
         _install_window(state, window)
-        persist()
+        persist_if_changed()
         raise Skip(tick.detail or f"{tick.pending} pending")
 
     converged = tick.pending == 0
     ages = {key: now - float(row["opened_at"]) for key, row in window.items()}
     oldest = max(ages.values(), default=0.0)
-    # The cap is an ABSOLUTE wall, and it stays a WINDOW-level one that flushes
-    # everything. It must not be gated behind the floor -- written as
-    # `age >= floor and (converged or age >= cap)` it was, a caller passing a
+    # The cap is an ABSOLUTE wall, and a WINDOW-level one that flushes
+    # everything. It is not gated behind the floor: gated as
+    # `age >= floor and (converged or age >= cap)`, a caller passing a
     # floor above the cap (legal, both finite and positive) plus a pending count
-    # that never drains meant the cap could never be reached first, and the
+    # that never drains could never reach the cap first, and the
     # guarantee it exists to make -- a delayed wake rather than a dropped one --
-    # was quietly void for those values.
+    # would be void for those values.
     #
-    # Making the cap per entry too was tried and reverted: withholding an
+    # The cap is not per entry: withholding an
     # unconverged neighbour from a cap wake turns ONE flush into one wake per
     # entry for a subject whose ``pending`` never drains, which is the per-wake
     # cost this window exists to remove and the opposite of what the payload rule
-    # below is for. So the cap's PAYLOAD is what it always was: everything.
+    # below is for. So the cap's PAYLOAD is everything.
     #
-    # Its CLOCK does move, and the one scenario is worth naming. Base measured
-    # the cap from a window stamp deliberately retained across a partial fire;
-    # this reads the oldest SURVIVING entry, so a partial fire that delivers the
+    # Its CLOCK is the oldest SURVIVING entry, so a partial fire that delivers the
     # entry which opened the window defers the cap wake by that entry's head
-    # start. Keeping the delivered entry's stamp alive just to preserve the old
-    # instant would rebuild the very conflation this change removes -- a later
-    # joiner would then flush on a clock it never spent. What the cap actually
+    # start. Keeping the delivered entry's stamp alive would make
+    # a later joiner flush on a clock it never spent. What the cap actually
     # promises is a bound, and the bound survives per entry: ``oldest`` is never
     # below any single entry's age, so no entry outlives the cap measured from
     # its own arrival. The shift is therefore always toward a LATER wake, never

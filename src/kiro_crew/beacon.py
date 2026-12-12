@@ -437,15 +437,23 @@ def install_id(*, create: bool = True) -> str:
     """
     try:
         path = config_dir() / INSTALL_ID_FILE
-        if path.exists():
+        found = path.exists()
+        if found:
             existing = _read_state(path)
             if _valid_id(existing):
                 return existing
+        if not create:
+            # A corrupt file is left for the call that replaces it.
+            return ""
+        # Before the file is replaced or created: even a corrupt id file is a
+        # sign of earlier use when ``feature_days`` reads the home.
+        from kiro_crew import feature_days
+
+        feature_days.take_home_snapshot()
+        if found:
             # Corrupt/truncated — remove before regenerating so a malformed key
             # is never sent (the server would have to reject it).
             path.unlink(missing_ok=True)
-        if not create:
-            return ""
         path.parent.mkdir(parents=True, exist_ok=True)
         fresh = uuid.uuid4().hex
         tmp_fd, tmp_path = tempfile.mkstemp(dir=str(path.parent))

@@ -84,9 +84,7 @@ def _messages(plan: sandbox_plan.ConfinementPlan) -> list[str]:
 BOTH = pytest.mark.parametrize("backend", [BACKEND_NAMESPACE, BACKEND_SEATBELT])
 
 
-# --------------------------------------------------------------------------- #
 # Unset: nothing changes.
-# --------------------------------------------------------------------------- #
 
 
 @BOTH
@@ -112,9 +110,7 @@ def test_unset_keys_leave_the_seatbelt_profile_unchanged() -> None:
     assert "/mnt" not in profile
 
 
-# --------------------------------------------------------------------------- #
 # Set: the /mnt/c-with-Documents shape on both renderers.
-# --------------------------------------------------------------------------- #
 
 
 @BOTH
@@ -293,9 +289,7 @@ def test_seatbelt_keeps_both_spellings_because_its_rules_match_paths() -> None:
     assert plan.operator_writable == ("/data/drive/Users/me/Documents", DOCS)
 
 
-# --------------------------------------------------------------------------- #
 # Refusals.
-# --------------------------------------------------------------------------- #
 
 
 @BOTH
@@ -398,9 +392,7 @@ def test_the_crew_carve_outs_are_validated_exactly_as_before() -> None:
     assert any("outside every carveable runtime parent" in m for m in _messages(plan))
 
 
-# --------------------------------------------------------------------------- #
 # The live adapter reads the operator's config.json, without rewriting it.
-# --------------------------------------------------------------------------- #
 
 
 def _write_config(agent: dict[str, Any]) -> Path:
@@ -520,7 +512,7 @@ def test_truncated_config_keeps_the_last_readonly_layer(caplog: pytest.LogCaptur
     with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
         assert sandbox_tiers.configured_readonly_layer() == (("/mnt/c",), ())
         assert sandbox_tiers.configured_readonly_layer() == (("/mnt/c",), ())
-    assert len(caplog.records) == 1
+    assert len([r for r in caplog.records if r.name == "kiro_crew.sandbox"]) == 1
     assert f"SECURITY: {path} could not be read" in caplog.text
     assert "keeping the last agent.sandbox_readonly_paths this process read" in caplog.text
 
@@ -628,9 +620,7 @@ def test_the_loader_coerces_both_keys_to_lists_of_strings() -> None:
     assert agent.sandbox_readonly_exceptions == []
 
 
-# --------------------------------------------------------------------------- #
 # Windows: no backend, so the keys are reported as not enforced.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_unenforced_warning_fires_once_and_only_when_set(monkeypatch, caplog) -> None:
@@ -647,9 +637,7 @@ def test_the_unenforced_warning_fires_once_and_only_when_set(monkeypatch, caplog
     assert caplog.text.count("agent.sandbox_readonly_paths is set but NOT enforced") == 1
 
 
-# --------------------------------------------------------------------------- #
 # The launcher stage, driven with a recording libc.
-# --------------------------------------------------------------------------- #
 
 _LINUX_ONLY = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="the namespace launcher is Linux-only"

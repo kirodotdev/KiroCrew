@@ -494,6 +494,13 @@ mounted, and nothing writes `disabled` on your behalf — that key is your choic
 a counter that flipped it would be indistinguishable from you having switched the
 server off by hand.
 
+A row with a failure on record also shows when the server last failed and the error
+that check saved (left out when the row already shows the same error). When the error
+has a shape Kiro Crew knows, a one-line fix hint follows: install the command or fix
+its `PATH`, check the key or token the server was refused with (HTTP 401 or 403), add
+the environment variable it names, or check that it starts on this computer after a
+timeout. One successful check clears the record, and these lines go with it.
+
 To clear one: fix the underlying problem. If the fix changes how the server starts
 (its command, arguments, environment or URL, as an update to a new version path
 does), nothing else is needed: the next check tries the new setup, and one success
@@ -561,7 +568,7 @@ changes, Details names the folders added and removed. A row's state is one of:
 | State | Meaning |
 |---|---|
 | **shared** | All new chats use one copy |
-| **direct** | Each chat launches its own MCP server. A row with Share on also reads **direct** while the switch at the top is off, when its env names a vault secret, or when it needs a setting each chat keeps. The server's [MCP Apps](mcp-apps.md) need Share on, whatever the switch at the top says; with Share off they show as plain text |
+| **direct** | Each chat launches its own MCP server. A row with Share on also reads **direct** while the switch at the top is off, when its env names a vault secret, or when it needs a setting each chat keeps. On kiro-cli the server's [MCP Apps](mcp-apps.md) need Share on, whatever the switch at the top says; with Share off they show as plain text. On KAS the engine renders them with Share off too |
 | **Can't share** | It has no stdio pipe, it hands out credentials, or its command cannot be approved here, such as when too many agents start it with different settings (the row names the limit and the way back) |
 | **Paused · command changed** | Its command or settings changed since you approved it, so it runs inside each chat until you press **Approve update** |
 | **Paused · not approved yet** | It was added in a config file and never approved here; **Share across chats** shares it |

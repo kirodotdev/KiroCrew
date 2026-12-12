@@ -70,16 +70,10 @@ class CodeSettingsError(ValueError):
         self.status = status
 
 
-def _overlay_read(*keys: str) -> tuple[str, object]:
-    """``(state, value)``: does ``config.local.json`` set the key at *keys*
-    (``"slack", "code_channel_dispatch"`` for ``slack.code_channel_dispatch``)?
-
-    *state* is ``"pinned"``, ``"absent"`` or ``"unreadable"``; *value* is what the
-    overlay sets when pinned, else ``None``.
-
-    Not ``overlay_pins``, which answers "not pinned" for a file it cannot read:
-    a save must not take an unreadable overlay -- which may hold the value that
-    wins -- for one that does not set the key.
+def _overlay_doc() -> tuple[str, object]:
+    """``config.local.json`` parsed: ``("pinned", <document>)``, or
+    ``("absent", None)`` / ``("unreadable", None)``. :func:`_overlay_lookup`
+    answers any number of keys from one such read.
 
     Read as the load reads it (``read_endorsed_config_text``), with no
     ``exists()`` check first, as ``overlay_entry`` does: where the sandbox seals
@@ -99,6 +93,14 @@ def _overlay_read(*keys: str) -> tuple[str, object]:
         return "absent", None
     except (OSError, ValueError):
         return "unreadable", None
+    return "pinned", node
+
+
+def _overlay_lookup(doc: tuple[str, object], *keys: str) -> tuple[str, object]:
+    """:func:`_overlay_read` for *keys*, answered from the :func:`_overlay_doc` read *doc*."""
+    state, node = doc
+    if state != "pinned":
+        return state, None
     for key in keys:
         if not isinstance(node, dict):
             return "unreadable", None
@@ -106,6 +108,21 @@ def _overlay_read(*keys: str) -> tuple[str, object]:
             return "absent", None
         node = node[key]
     return "pinned", node
+
+
+def _overlay_read(*keys: str) -> tuple[str, object]:
+    """``(state, value)``: does ``config.local.json`` set the key at *keys*
+    (``"slack", "code_channel_dispatch"`` for ``slack.code_channel_dispatch``)?
+
+    *state* is ``"pinned"``, ``"absent"`` or ``"unreadable"``; *value* is what the
+    overlay sets when pinned, else ``None``. Reads the file now, for a save or a
+    decision made at this moment.
+
+    Not ``overlay_pins``, which answers "not pinned" for a file it cannot read:
+    a save must not take an unreadable overlay -- which may hold the value that
+    wins -- for one that does not set the key.
+    """
+    return _overlay_lookup(_overlay_doc(), *keys)
 
 
 def _overlay_state(*keys: str) -> str:
@@ -160,12 +177,6 @@ def _overlay_display_path() -> str:
     return HOME_PREFIXES[1] + str(rel) if os.name == "nt" else HOME_PREFIXES[0] + rel.as_posix()
 
 
-def _dispatch_overlay_pins() -> bool:
-    """Whether ``config.local.json`` may set ``slack.code_channel_dispatch`` (an
-    unreadable overlay counts: what it holds is unknown)."""
-    return _dispatch_overlay_state() != "absent"
-
-
 def dispatch_follows_enable(stored: Mapping[str, Any]) -> bool:
     """Whether a save that turns Code channels on in *stored* (the ``slack``
     section of ``config.json``) also turns helper agents on.
@@ -178,12 +189,13 @@ def dispatch_follows_enable(stored: Mapping[str, Any]) -> bool:
     return stored.get(slack_manifest.CODE_CHANNELS) is not True and DISPATCH_KEY not in stored
 
 
-def _dispatch_on_enable() -> bool:
+def _dispatch_on_enable(overlay_state: str) -> bool:
     """:func:`dispatch_follows_enable` on the files as they are now, for the
-    card; ``False`` (helpers stay as shown) when either file cannot be read."""
+    card; ``False`` (helpers stay as shown) when either file cannot be read.
+    *overlay_state* is ``slack.code_channel_dispatch``'s state in ``config.local.json``."""
     from kiro_crew.config.loader import config_path, read_config_for_update
 
-    if _dispatch_overlay_state() != "absent":
+    if overlay_state != "absent":
         return False
     try:
         data = read_config_for_update(config_path())
@@ -326,8 +338,12 @@ async def code_settings_view(cfg: Any, state: Any) -> dict[str, Any]:
 
     defaults = slack_features.code_channel_defaults(cfg)
     conductor_agent = slack_features.code_channel_conductor_agent(cfg)
-    unreadable = bool(conductor_agent) and await asyncio.to_thread(conductor_overlay_unreadable)
-    if unreadable:
+    # One read of ``config.local.json`` answers every overlay field below: the
+    # Channels list polls this view.
+    overlay = await asyncio.to_thread(_overlay_doc)
+    dispatch_overlay = _overlay_lookup(overlay, "slack", DISPATCH_KEY)[0]
+    conductor_overlay = _overlay_lookup(overlay, "slack", CONDUCTOR_MODE_KEY)[0]
+    if conductor_agent and conductor_overlay == "unreadable":
         # The rule the bind applies: unknown reads as off.
         conductor_agent = None
     # ``agent.default_agent`` as a new code channel resolves it (a removed spec
@@ -388,13 +404,13 @@ async def code_settings_view(cfg: Any, state: Any) -> dict[str, Any]:
         DISPATCH_KEY: getattr(getattr(cfg, "slack", None), DISPATCH_KEY, False) is True,
         # Turning Code channels on now would also turn helper agents on (nothing
         # stored, no overlay), so the card can show that before the save.
-        f"{DISPATCH_KEY}_on_enable": await asyncio.to_thread(_dispatch_on_enable),
+        f"{DISPATCH_KEY}_on_enable": await asyncio.to_thread(_dispatch_on_enable, dispatch_overlay),
         # ``config.local.json`` sets it: a save writes the base file, which the
         # overlay wins over, so the card disables the toggle and the PUT refuses.
-        f"{DISPATCH_KEY}_overlay": await asyncio.to_thread(_dispatch_overlay_pins),
+        f"{DISPATCH_KEY}_overlay": dispatch_overlay != "absent",
         # Which: "pinned" (the value shown is the one it sets) or "unreadable"
         # (what it sets is unknown), so the card never states a value it cannot know.
-        f"{DISPATCH_KEY}_overlay_state": await asyncio.to_thread(_dispatch_overlay_state),
+        f"{DISPATCH_KEY}_overlay_state": dispatch_overlay,
         # Where that file is, home shown as ``~``, so the card can name it.
         f"{DISPATCH_KEY}_overlay_path": _overlay_display_path(),
         # Whether Connections offers the Slack card, which is the only way to
@@ -419,7 +435,7 @@ async def code_settings_view(cfg: Any, state: Any) -> dict[str, Any]:
         # ``config.local.json`` sets the switch ("pinned"), may (``"unreadable"``),
         # or does not (``"absent"``): the page disables it unless absent, and the
         # PUT refuses a change, as for the dispatch switch.
-        f"{CONDUCTOR_MODE_KEY}_overlay_state": await asyncio.to_thread(_conductor_overlay_state),
+        f"{CONDUCTOR_MODE_KEY}_overlay_state": conductor_overlay,
         "code_channel_effective": {
             "folder": _folder_view(folders, folder),
             "agent": resolved.agent,

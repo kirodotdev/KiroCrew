@@ -98,3 +98,38 @@ def trusted_agents_withheld(
         ):
             out.append(f"{tool}.trustedAgents")
     return out
+
+
+def refuses_agent(entry: dict[str, Any], name: str) -> bool:
+    """Whether projected *entry* denies its sub-agent tool starting agent *name*.
+
+    A ``deny`` whose capability KAS expands to ``subagent``
+    (``kas_permissions.META_CAPABILITY_EXPANSION``: ``subagent``, ``builtin``,
+    ``all``) and whose ``match`` covers *name* while its ``exclude`` does not, both
+    read as KAS compiles them (``kas_skill_scope._rule_matches`` and
+    ``_cedar_like``: ``*`` is any run, every other character is itself, an absent or
+    empty ``match`` is every name). KAS resolves the most restrictive matching
+    rule, so one such deny decides.
+    """
+    from kiro_crew.acp.kas_permissions import META_CAPABILITY_EXPANSION
+    from kiro_crew.acp.kas_skill_scope import _cedar_like, _rule_matches
+
+    held = entry.get("permissions")
+    rules = held.get("rules") if isinstance(held, dict) else None
+    for rule in rules if isinstance(rules, list) else ():
+        if not isinstance(rule, dict) or rule.get("effect") != "deny":
+            continue
+        capability = rule.get("capability")
+        if not isinstance(capability, str):
+            continue
+        if "subagent" not in META_CAPABILITY_EXPANSION.get(capability, (capability,)):
+            continue
+        match = rule.get("match")
+        listed = [p for p in match if isinstance(p, str)] if isinstance(match, list) else []
+        exclude = rule.get("exclude")
+        spared = [p for p in exclude if isinstance(p, str)] if isinstance(exclude, list) else []
+        if any(_rule_matches(name, p) for p in listed or ["*"]) and not any(
+            _cedar_like(name, p) for p in spared
+        ):
+            return True
+    return False

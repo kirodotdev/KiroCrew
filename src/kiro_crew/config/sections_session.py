@@ -580,17 +580,29 @@ class KiroCrewAgentConfig:
             "open approval or question.",
         ),
     )
-    # On by default: the sessions this Bot's thread opens are listed in its side
-    # panel and in the person's own session list too. Off leaves them out of the
-    # person's list (``crew_mode.list_view`` and the dashboard's ``crewModeView``).
-    # While ``dashboard.show_bot_sessions_in_list`` is on, every Bot's are listed
-    # and this switch does not apply.
+    # Off by default: the sessions this Bot's thread opens are listed in its side
+    # panel only. On lists them in the person's own session list too
+    # (``crew_mode.list_view`` and the dashboard's ``crewModeView``). While
+    # ``dashboard.show_bot_sessions_in_list`` is on, every Bot's are listed and this
+    # switch does not apply.
     show_sessions_in_list: bool = field(
-        default=True,
+        default=False,
         metadata=_meta(
-            "Show in my Sessions list",
-            "List the sessions this bot opens in your Sessions list. Show all "
-            "bots in my Sessions lists every bot's, whatever this says.",
+            "Show this bot's sessions in Sessions",
+            "Sessions this bot opens for its work also show on the Sessions page, "
+            "in its folder. While Show every bot's sessions in Sessions is on in "
+            "Settings, every bot's show there, whatever this says.",
+        ),
+    )
+    starters: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Conversation starters",
+            "Up to four short prompts shown as buttons on this Bot's empty chat; a "
+            "press sends the prompt as the person's first message. Each is one line of "
+            "at most 120 characters. A value that is too long, repeated or not text is "
+            "left out with a warning, and the rest are kept; a credential-shaped one is "
+            "left out of a save and never shown. Empty by default, which shows nothing.",
         ),
     )
     # Per-agent watchdog window overrides. The global ``watchdog.tool_stall_*``
@@ -799,17 +811,6 @@ class SessionEnvironmentsConfig:
             "credential is stored.",
         ),
     )
-    kiro_cloud_profiles: list[dict[str, Any]] = field(
-        default_factory=list,
-        metadata=_meta(
-            "Kiro Cloud Sessions Profiles",
-            "Named Kiro Cloud Sessions profiles (at most 20), each {id, name, "
-            "repositories}. The session runs in a Kiro Cloud Sessions sandbox through "
-            "Kiro Agent, without Kiro Crew's tools, MCP servers or governance gate; the "
-            "gateway's Kiro sign-in authenticates.",
-        ),
-    )
-
     default_profile: str = field(
         default="",
         metadata=_meta(
@@ -838,7 +839,6 @@ class SessionEnvironmentsConfig:
         from kiro_crew.config.session_environments import (
             load_boxd_profiles,
             load_default_profile,
-            load_kiro_cloud_profiles,
             load_session_environments,
             load_sprites_profiles,
             load_stop_on_shutdown,
@@ -852,7 +852,6 @@ class SessionEnvironmentsConfig:
             profiles=[SessionEnvironmentProfileConfig(**p) for p in profiles],
             sprites_profiles=load_sprites_profiles(section),
             boxd_profiles=load_boxd_profiles(section),
-            kiro_cloud_profiles=load_kiro_cloud_profiles(section),
             default_profile=load_default_profile(section),
             stop_on_shutdown=load_stop_on_shutdown(section),
         )

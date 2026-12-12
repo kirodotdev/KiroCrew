@@ -1,8 +1,8 @@
 """What a tool call from a local grant's session may do on the gateway.
 
 Such a call arrives as an internal request whose ``request["app"]`` is the grant's
-claim (``token_auth_callers.derive_caller_app``). No route creates such a session yet,
-so each test puts the claim where the middleware would.
+claim (``token_auth_callers.derive_caller_app``). Each test puts the claim where the
+middleware would.
 """
 
 from __future__ import annotations

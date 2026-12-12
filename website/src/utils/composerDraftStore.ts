@@ -1,4 +1,6 @@
 import { safeSetSessionItem } from './safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { registerDraftKey } from '../lib/paneDraftMirror'
 
 /**
  * Where a comment composer's typed-but-unsent text lives between teardowns the
@@ -71,6 +73,8 @@ function parse(raw: string | null): Slots {
 }
 
 export function composerDraftStoreFor(key: string): ComposerDraftStore {
+  // A relayed pane mirrors this draft to its host (paneDraftMirror).
+  registerDraftKey('session', key)
   // Storage seeds what this tab has not yet written; the snapshot's slots win
   // over it and its tombstones remove from it.
   const load = (): Slots => {
@@ -129,3 +133,4 @@ export function __resetComposerDraftsForTests(): void {
   composerDraftMemory.clear()
   pendingPosts.clear()
 }
+registerModuleStateReset(__resetComposerDraftsForTests)

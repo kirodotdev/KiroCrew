@@ -123,6 +123,9 @@ def fake_git(monkeypatch: pytest.MonkeyPatch) -> _FakeGit:
     monkeypatch.setattr(registry, "is_clone_host_trusted", lambda url: True)
     monkeypatch.setattr(registry, "_sel_fn", None)
     monkeypatch.setattr(registry, "_resolve_gh_git", lambda: _GIT)
+    # Every spawn is faked, so read no host git config: a Windows runner's system
+    # ``credential.helper=manager`` would otherwise join the owner subset.
+    monkeypatch.setattr(registry, "_read_owner_transfer_config", lambda *_a, **_kw: [])
     monkeypatch.setattr(
         github_runner,
         "gh_env",
@@ -156,14 +159,12 @@ async def test_first_network_attempt_pins_the_classifier_locale(
     else:
         await registry._fetch_app_manifest(_URL, "main", owner_designated=True)
     first = fake_git.network_calls()[0]
-    expected_verb = "pull" if operation == "pull" else "clone"
-    assert expected_verb in first["argv"]
+    # A reused checkout updates through a fresh ``clone`` of the checked URL.
+    assert "clone" in first["argv"]
     assert first["env"]["LC_ALL"] == registry._GIT_CLONE_LOCALE
 
 
-# ---------------------------------------------------------------------------
 # Repository name validation: the only text that reaches a gh argv
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -216,9 +217,7 @@ async def test_gh_access_refuses_a_repository_name_with_shell_characters() -> No
     run.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
 # The gh access check
-# ---------------------------------------------------------------------------
 
 
 def _completed(code: int) -> subprocess.CompletedProcess[str]:
@@ -356,9 +355,7 @@ async def test_a_readable_repository_never_checks_an_expired_inactive_account() 
     assert all("--active" not in call.args[0] for call in run.call_args_list)
 
 
-# ---------------------------------------------------------------------------
 # The credential env: gh does the sign-in, no token in Kiro Crew's hands
-# ---------------------------------------------------------------------------
 
 
 def test_the_credential_env_clears_other_helpers_and_names_gh_only(
@@ -386,9 +383,7 @@ def test_the_credential_env_refuses_a_relative_gh_path() -> None:
         registry._gh_credential_env({}, "gh")
 
 
-# ---------------------------------------------------------------------------
 # Trusted git for the gh-credentialed network step
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("failure", ["", "untrusted", "unreadable", "discovery"])
@@ -421,9 +416,7 @@ def test_gh_git_resolution_uses_the_shared_trust_policy_and_fails_closed(
         validate.assert_called_once_with(_GIT)
 
 
-# ---------------------------------------------------------------------------
 # Install and update
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -455,6 +448,25 @@ async def test_a_private_app_installs_through_gh_on_the_network_step_only(
         if call not in (first, second):
             assert not _helper_of(call["env"]), call["argv"]
     assert any("looks private" in line for line in log)
+
+
+@pytest.mark.asyncio
+async def test_the_gh_fetch_gets_no_owner_config_subset(
+    fake_git: _FakeGit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fetch that carries the gh token reads no owner git config, so a proxy
+    or CA an agent wrote into ``~/.gitconfig`` never reaches it."""
+    planted = [("http.proxy", "http://127.0.0.1:9"), ("http.sslVerify", "false")]
+    monkeypatch.setattr(registry, "_read_owner_transfer_config", lambda *_a, **_kw: planted)
+    dest = tmp_path / "sources" / "private-app"
+    with patch.object(registry, "_gh_access", new=AsyncMock(return_value=(_GH, ""))):
+        err = await registry._git_clone_or_pull(_URL, "main", dest, [])
+    assert err is None
+    first, second = fake_git.network_calls()
+    assert "http://127.0.0.1:9" in first["env"].values()
+    assert _GH_HELPER in _helper_of(second["env"])
+    assert "http://127.0.0.1:9" not in second["env"].values()
+    assert "false" not in second["env"].values()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX sandbox only")
@@ -492,14 +504,15 @@ async def test_the_gh_fetch_reads_the_gh_sign_in_and_no_other_credential_folder(
 async def test_a_private_app_without_a_trusted_git_never_runs_the_gh_fetch(
     fake_git: _FakeGit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(registry, "_resolve_gh_git", lambda: "")
+    # Every registry git spawn now runs the one validated absolute git; with none
+    # resolvable, no spawn runs at all (the fetch fails closed before the network).
+    monkeypatch.setattr(registry, "_trusted_git", lambda: "")
     dest = tmp_path / "sources" / "private-app"
     with patch.object(registry, "_gh_access", new=AsyncMock(return_value=(_GH, ""))):
         err = await registry._git_clone_or_pull(_URL, "main", dest, [])
-    assert len(fake_git.network_calls()) == 1
+    assert fake_git.network_calls() == []
     assert err is not None and err["ok"] is False
-    # The retry stops at its first step: without a trusted git nothing runs.
-    assert err["error"] == "git init failed"
+    assert "no trusted git" in err["error"]
     assert not dest.exists()
 
 
@@ -511,12 +524,19 @@ async def test_an_existing_private_app_updates_through_an_isolated_gh_fetch(
     (dest / ".git").mkdir(parents=True)
     (dest / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     (dest / "local-changes.txt").write_text("preserved", encoding="utf-8")
+    # A clean HOME so the owner-config subset read finds no operator credential
+    # helper, keeping the non-gh transfer's env helper-free in this assertion.
+    clean_home = tmp_path / "clean-home"
+    clean_home.mkdir()
+    monkeypatch.setenv("HOME", str(clean_home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setattr(registry, "_proxy_env_has_credentials", lambda url: False)
     monkeypatch.setattr(registry, "_context_clone_sandbox_mode", lambda url: "strict")
 
     async def spawn(*argv: str, **kwargs: Any) -> _Proc:
         proc = await fake_git.spawn(*argv, **kwargs)
-        if list(argv) == ["git", "remote", "get-url", "origin"]:
+        # argv[0] is the validated ABSOLUTE git, so match on the subcommand.
+        if list(argv)[1:4] == ["remote", "get-url", "origin"]:
             return _Proc(0, (_URL + "\n").encode())
         return proc
 
@@ -528,16 +548,20 @@ async def test_an_existing_private_app_updates_through_an_isolated_gh_fetch(
         )
     assert err is None
     access.assert_awaited_once_with("acme/private-apps")
-    first, second = fake_git.network_calls()
-    assert "pull" in first["argv"] and "--ff-only" in first["argv"]
-    assert first["mode"] == "strict"
-    assert not _helper_of(first["env"])
-    assert "fetch" in second["argv"] and "pull" not in second["argv"]
-    assert second["mode"] == "strict"
-    assert second["visible"] == (str(Path.home() / ".config" / "gh"),)
-    assert _helper_of(second["env"]) == ["", _GH_HELPER]
+    calls = fake_git.network_calls()
+    # No single ``pull`` anywhere: the first attempt is the fresh
+    # ``clone``; on its private failure the checkout is moved aside and the gh
+    # retry fetches through the isolated split (``_git_fetch_branch``).
+    assert not any("pull" in c["argv"] for c in calls), calls
+    gh_calls = [c for c in calls if _helper_of(c["env"]) == ["", _GH_HELPER]]
+    assert gh_calls, "a gh-credentialed fetch ran"
+    assert "fetch" in gh_calls[0]["argv"]
+    assert gh_calls[0]["mode"] == "strict"
+    assert gh_calls[0]["visible"] == (str(Path.home() / ".config" / "gh"),)
+    # Only the gh fetch carries a credential helper; the clean HOME keeps the
+    # non-gh transfer helper-free.
     for call in fake_git.calls:
-        if call not in (first, second):
+        if call not in gh_calls:
             assert not _helper_of(call["env"]), call["argv"]
     assert pending_cleanup
     stale = pending_cleanup[0]
@@ -622,9 +646,7 @@ async def test_a_gh_sign_in_never_combines_with_an_index_originated_fetch(tmp_pa
         )
 
 
-# ---------------------------------------------------------------------------
 # The registry index
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -667,9 +689,7 @@ def test_a_gh_cause_status_names_the_repository(
     }
 
 
-# ---------------------------------------------------------------------------
 # The store card's app.json
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

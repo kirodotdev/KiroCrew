@@ -182,9 +182,7 @@ def _corpus_patched_names(module: ModuleType):
         return module._corpus_patched_names()
 
 
-# --------------------------------------------------------------------------- #
 # Discovery
-# --------------------------------------------------------------------------- #
 
 
 def test_every_opt_in_parses_and_names_only_known_checks() -> None:
@@ -204,9 +202,7 @@ def test_every_opted_in_module_runs_in_its_own_xdist_group() -> None:
     assert sorted(stem for stem, opt in _OPTED_IN.items() if opt.group is None) == []
 
 
-# --------------------------------------------------------------------------- #
 # The patch scan
-# --------------------------------------------------------------------------- #
 
 
 @_each("known_seams")
@@ -267,9 +263,7 @@ def test_the_test_tree_walk_reaches_every_collected_tree(stem: str) -> None:
     assert len(walked) > 1000
 
 
-# --------------------------------------------------------------------------- #
 # Reach: a patch through the facade lands on every module holding the name
-# --------------------------------------------------------------------------- #
 
 
 @_each("reach_routing")
@@ -330,9 +324,7 @@ def test_the_reach_rule_flags_an_unbound_reader_and_an_unrouted_name(stem: str) 
     ]
 
 
-# --------------------------------------------------------------------------- #
 # The family's shape: owners, layering, one home per name
-# --------------------------------------------------------------------------- #
 
 
 @_each("owner_layering")
@@ -429,9 +421,7 @@ def test_every_base_module_name_resolves_through_the_facade(stem: str) -> None:
         ), name
 
 
-# --------------------------------------------------------------------------- #
 # Logging: the family logs under the facade's name
-# --------------------------------------------------------------------------- #
 
 
 @_each("owners_log_as_facade")
@@ -460,9 +450,7 @@ def test_the_owners_log_under_the_facade_name(stem: str) -> None:
     assert all(vars(m)["logger"] is logging.getLogger(module.FACADE) for m in holders)
 
 
-# --------------------------------------------------------------------------- #
 # The per-file scanners can fail
-# --------------------------------------------------------------------------- #
 
 
 @_each("logger_scan_can_fail")

@@ -221,6 +221,12 @@ class TestSourceRefLabel:
         ref = source.parse_source_url("https://acme.atlassian.net/browse/PROJ-123")
         assert source.source_ref_label(ref) == "PROJ-123"
 
+    def test_linear_label_is_the_team_key_and_number(self) -> None:
+        """Linear numbers its issues per team, so ``ENG-3`` is the identifier and a
+        bare ``#3`` names a different issue in every other team of the workspace."""
+        ref = source.parse_source_url("https://linear.app/acme/issue/ENG-3/fix-the-login")
+        assert source.source_ref_label(ref) == "ENG-3"
+
     def test_unknown_provider_borrows_no_vendor_punctuation(self) -> None:
         """A provider this build does not know gets ``#``, the most widely shared
         convention -- never ``!``, which would assert it is GitLab. Constructed

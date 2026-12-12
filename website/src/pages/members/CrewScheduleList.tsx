@@ -2,6 +2,7 @@ import { AlarmClock, ChevronRight, ExternalLink, Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { CronJob } from '../../types'
 import { isAutoPaused as autoPaused, isHealthSignal } from '../../appRunState'
+import { isCancelledByUser } from '../../utils/cronCancelled'
 import { fmtDateTimeNumeric, fmtDuration } from '../../i18n/format'
 import { timeAgo } from '../../utils/timeAgo'
 import { cn } from '../../lib/utils'
@@ -34,6 +35,7 @@ function lastRunFailed(job: CronJob): boolean {
     && job.last_status !== 'ok'
     && job.last_status !== 'success'
     && job.last_status !== 'pending'
+    && !isCancelledByUser(job)
 }
 
 /** Whether a paused Bot skips *job*, one this list already attributes to it: it

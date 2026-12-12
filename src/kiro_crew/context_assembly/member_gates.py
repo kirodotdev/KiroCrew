@@ -119,6 +119,7 @@ def _build_member_section(
     desk_withheld: bool = False,
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
+    soul_override: tuple[str, bool] | None = None,
 ) -> str:
     """Assemble the four-layer identity for a member's bound execution.
 
@@ -131,6 +132,7 @@ def _build_member_section(
         desk_withheld=desk_withheld,
         dispatch_mounted=dispatch_mounted,
         briefing_out=briefing_out,
+        soul_override=soul_override,
     )
 
 
@@ -157,6 +159,8 @@ def _build_v2_essentials(
     provider_type: str | None = None,
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
+    loads_project_memory: bool = False,
+    soul_override: tuple[str, bool] | None = None,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
 
@@ -173,6 +177,7 @@ def _build_v2_essentials(
         blocks_reads=blocks_reads,
         context_groups=context_groups,
         profile_overrides=profile_overrides,
+        soul_override=soul_override,
         native_documents=native_documents,
         native_envelope_out=native_envelope_out,
         execution_template=execution_template,
@@ -184,4 +189,5 @@ def _build_v2_essentials(
         provider_type=provider_type,
         dispatch_mounted=dispatch_mounted,
         briefing_out=briefing_out,
+        loads_project_memory=loads_project_memory,
     )

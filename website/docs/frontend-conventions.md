@@ -221,12 +221,17 @@ paragraph becomes one short `description` sentence with the full paragraph as th
 `SettingsSection` takes one for its introduction, drawn beside the heading instead
 of as a paragraph above the first card. An error is neither: it renders through
 `ErrorNotice` (`AUTOSDE.yaml`, `errors-use-error-notice`), never behind a tip.
+Most prose needs neither prop: run the questions in
+[UI copy: show, don't describe](#ui-copy-show-dont-describe) first.
 
 `InfoTip` is accessible by construction — keyboard focusable, named by a short
 generic phrase, described by the tip text (the open tooltip, or `title` while it
 is closed), pinnable by tap for touch — so a surface outside Settings reaches
 for the same component rather than a bare `title` attribute or a hand-rolled
 hover.
+
+A disabled `IconButton` (`disabled` or `aria-disabled`) shows no `InstantTip`
+hint, and a hint that is open when it turns disabled closes.
 
 `InstantTip` does not show its hint on a touch tap: the mouse events a browser
 replays for a tap are ignored, because a hint appearing mid-tap can cost the click
@@ -244,6 +249,91 @@ mouseleave and closes on blur, Escape, an anchor-moving scroll or a
 capture-phase pointerdown outside its anchor; a held outcome keeps its hold.
 Only the read-only Conductor mode bolt (`CrewModeMarks`) uses it, and it changes
 nothing for `openOnTap` consumers.
+
+### UI copy: show, don't describe
+
+An agent that writes a screen tends to explain it. It adds a subtitle under each
+heading, a paragraph under each toggle and a status line that repeats what the
+control shows. A reader has to read past that prose before they can act.
+
+**The rule: a line of copy stays on the screen only if a user would make a real
+mistake without it.** The label and the control carry the meaning, with their
+state, the heading and the placement. An explanation that a reader wants once
+goes into the row's `hint` (an `InfoTip`). Delete everything else.
+
+These questions apply to helper text: a `description`, a `hint`, a subtitle, a
+caption, an empty-state line and a status line. A label stays, and question 2
+only makes it say more.
+
+**First, find what must stay visible.** Never move these into a tip, never mute
+them and never delete them to meet a cap:
+
+- an error and the step that fixes it (it renders through `ErrorNotice`)
+- each consequence the reader must know before acting: a cost, data that
+  leaves the machine, a required restart, an action that cannot be undone
+- a lock the reader cannot change, with who controls it when the control
+  does not already show that
+- copy that a recorded decision in `docs/decisions/` pins
+
+Show each consequence that applies. Use one short sentence when it can carry
+all of them.
+
+**Then ask these questions, in order, for the rest:**
+
+1. **Does the heading, tab, page title or placement already say it?** Delete it.
+   A subtitle that restates its heading or lists the controls below it goes.
+   A warning that applies to a whole section stays, once, beside its heading.
+2. **Does it describe what the feature is or does?** Make the label say it, as a
+   verb and an object, or move it to `hint`. A paragraph that sells or
+   introduces the feature is deleted, not moved.
+3. **Does it repeat the control's state?** Delete it when the toggle, badge or
+   icon already shows the same fact to every reader, screen readers included.
+4. **Does it describe internals?** Delete it. Where a value is stored, what
+   syncs, what runs in the background, a config key and a process name are not
+   the reader's concern. Data that leaves the machine is a consequence and
+   stays.
+5. **Does it reassure, or explain how to undo with the same control?** Delete it.
+   A toggle that turns a thing off also turns it back on. See
+   [No reassurance lines](i18n-catalog.md#no-reassurance-lines).
+6. **Does it tell the reader how to turn something on elsewhere?** Put the
+   button or link that does it there instead. When the control lives outside
+   this product, keep the shortest directions that work.
+7. **Does it say a thing is empty, missing or unavailable?** Delete it when the
+   screen already shows that. Keep it only when the reader would otherwise try
+   and fail, in one short line.
+8. **Is it more than one sentence of optional detail?** A row shows at most one
+   visible sentence beyond what must stay visible. The rest goes into `hint`,
+   which holds one or two sentences.
+
+If nothing is left, leave the slot empty. An empty `description` is better than
+a filler sentence.
+
+The layout follows the same rule:
+
+- **One job, one control.** A surface does not offer two controls for one job.
+  A second surface can duplicate one that is still reachable. Delete the
+  second one, but first check that no function goes with it.
+- **One concept, one tip.** When the same explanation appears in two places,
+  for example a settings row and a dialog, both use one catalog key.
+- **A button label fits on one line** at the narrowest supported width. Shorten
+  the label, but keep its object ("Delete local copy", not "Delete"). If the
+  short label still does not fit, change the layout.
+- **A status line must be true where it shows.** Show when a check ran
+  ("Last checked 5 min ago") only on a surface whose result it describes.
+
+`src/i18n/uiCopyLength.test.ts` fails when an English catalog value is longer
+than 40 words and is not in `src/i18n/uiCopyLength.baseline.json`. The baseline
+lists the values that were already longer, and it only shrinks. Delete a key
+from the baseline when its value is gone or is 40 words or fewer. Never add a
+key. When an edit renames a baselined key, bring that value under the cap. Move
+optional background to a doc, and keep what must stay visible on the screen.
+Text that goes to an agent instead of a reader is exempt: a schedule preset's
+message, a key that ends in `_prompt` and a `uiLocations` description. The test
+exempts every key under `utils.schedulePresets.` and `uiLocations.`. The rest
+of this list is checked in review. `ui-copy-shows-not-describes` in
+`website/AUTOSDE.yaml` is a blocking rule for the code-review lanes, and the UX
+Review lane (`.github/workflows/ux-review.yml`, lens 2) checks it on every UI
+pull request.
 
 ### The markdown renderer
 
@@ -562,8 +652,9 @@ coverage from a z-index.
 A dialog rendered inside the App root rather than portalled to the body level
 shares the shell's stacking context, so it uses the `z-[65]` band: above the chat
 chrome (at most `z-[63]`) and below the `z-[100]` shell takeover layer, which a tie
-would otherwise cover by document order. `src/components/AppRootDialogZIndex.test.tsx`
-pins it. `Modal`'s own `z-[100]` is correct because it portals.
+would otherwise cover by document order. `src/components/MobileConnectModal.test.tsx`
+pins it for the phone-connection dialog. `Modal`'s own `z-[100]` is correct
+because it portals.
 
 When you add an overlay that must appear above a dialog:
 
@@ -640,6 +731,15 @@ copy. The allowlist admits `aria-*` and `data-*` attributes wholesale with one
 exception: `data-message-*`, in any casing or dash spelling (the key is compared
 with dashes stripped), is reserved for the transcript's own hooks and is dropped
 from content before that allow.
+
+`class` is admitted too, minus the tokens that would lift content out of its
+message box over the rest of the dashboard: `fixed`, `sticky`, `absolute`, any
+`z-*`, an arbitrary `[position:…]` or `[z-index:…]`, and the product's own
+`position: fixed` classes (`FIXED_PRODUCT_CLASSES`). Variants (`md:`, `[&>*]:`)
+and important marks (`!`) are judged on their base. Every other token is kept,
+so content still styles itself, in normal flow. `markdownPositionClasses.test.tsx`
+fails when a stylesheet under `website/src` adds a `position: fixed` rule whose
+selector names no dropped class.
 
 The shared markdown pass `remarkVerbatimUnknownTags` preserves unknown single
 tags as inert source text, including their case, bare attributes and quoted `>`
@@ -723,7 +823,7 @@ alone. That fallback states the failure through an inline `ErrorNotice` beside
 a chip that copies the on-disk path. The notice offers no agent hand-off: the
 renderer also previews unsaved drafts (the Meetings app's note Preview), and the
 navigation would unmount one. Every surface that
-provides `BasePathCtx` gets this (the file preview, the file explorer); outside
+provides `BasePathCtx` gets this (the file preview); outside
 them (chat, artifacts) a leading-slash path stays absolute only.
 
 To SHOW a gateway path's file name, use `pathBasename` (and
@@ -884,13 +984,35 @@ than a counterexample: `sseStatus` replaces `state.status` as a whole object tha
 several panels subscribe to entirely. Converting it is worthwhile but is its own
 change: its consumers need narrowing first, or the merge buys nothing.
 
-Two habits belong to the same concern:
+Four habits belong to the same concern:
 
 - **Subscribe narrowly.** A selector returning a whole map re-renders its
   component on any write to any member; pass `shallowEqual` when the component
-  only reads members out of it, as the sidebar does for `slotStatusDetail`.
+  only reads members out of it, as the sidebar does for `slotStatusDetail`, or
+  select what the component draws, as the `spawn_run` card does with its wave's
+  counts (the sub-agent map moves on every streamed sub-agent chunk).
+  Subscribe in the component that draws the value, not in the container that
+  hosts it: a container's render re-renders every child it keeps mounted (the
+  side panel's activity views and launcher badges hold the sub-agent map and
+  tool log, not the panel).
+  A component that reads only a few fields of each member selects the map with
+  an equality over exactly those fields, so a streamed frame that moves nothing
+  else does not wake it (the side panel's Dashboard does this for sub-agents and
+  workflow runs, and types its input as a `Pick` over the same field list, so a
+  new read outside it fails to compile).
+  A hook a page calls subscribes the whole page: read what a menu draws in the
+  menu, as the artifact page's "Send to a session" submenu does.
 - **Don't re-rank a list on mid-turn activity.** An ordering key should move on
   settled events only, or rows swap under the pointer while several sessions work.
+- **Derive per message, not per frame.** A derivation over the whole transcript
+  that reads message text (the navigation links, the turn list, the Web Preview
+  signal, the plan task id, the edit-run index) keeps each message's own result
+  per message object through `perMessage` (`src/utils/perMessage.ts`), so a
+  streamed frame reads only the message it replaced. Store rows are
+  replaced, never edited in place, so a changed message is scanned again.
+- **Pass a memoized row only what it reads.** A row behind `memo` re-renders
+  whenever any prop changes, so a host value the row ignores is not passed at
+  all.
 
 ## Animations
 
@@ -914,6 +1036,7 @@ Two habits belong to the same concern:
 - Do NOT add a new CSS `@keyframes`. The existing ones in the `src/styles/`
   partials back specific low-level effects (skeleton pulse, caret blink,
   indeterminate progress); a new component animation goes through Framer Motion.
+  `src/test/cssKeyframesRatchet.test.ts` holds every file to its current count.
 - **Hover PAINTS; it never moves or resizes.** A hover state may change colour,
   border, brightness or shadow, but not `scale` or `translate` — growing a row
   under the cursor nudges its neighbours and reads as a layout change rather
@@ -967,7 +1090,7 @@ files own it:
   enforces it; content revealed from a JS `onMouseEnter` or focus handler follows
   the same rule through `hooks/useTouchReplay.ts`: spread its `pointerProps` on
   the anchor and return early while `fromTouch()` is true, as `useNavTip`,
-  `useHoverIntent`, `RefLink` and `MarkdownToc` do), and
+  `useHoverIntent` and `MarkdownToc` do), and
   emits the iOS safe-area utilities (`p-safe`, `p-safe-or-*`, `top-safe-offset-*`, …) as
   `@utility` blocks; `--safe-area-x` in `src/styles/design-tokens.css` is the wider
   side inset, for a width taken from the viewport. Adding a utility for a new token means adding one
@@ -1235,7 +1358,7 @@ A builtin page still renders while its app is off, and the app's proxied API
 Throw `toApiError` from the page's fetch helpers so the code survives, test it
 with `isAppNotEnabledError` (`src/api/apiError.ts`), and show the disabled-app
 copy (`components.appHost.this_app_is_disabled`) with a way to Apps instead of
-the call's error. File Explorer and Workflows do this.
+the call's error. Workflows does this.
 
 ## Crew capability drafts
 

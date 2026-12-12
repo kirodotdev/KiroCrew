@@ -16,8 +16,7 @@ The strict idiom is a ``*_for_update`` reader where only a
 MISSING file reads as empty and any other read error propagates, so the mutation
 is abandoned (``mcp_quarantine._load_for_update``,
 ``config.loader_document.read_config_for_update``,
-``aws_control`` ``backup_parts.state._read_state_for_update``,
-``ops_mission_control`` ``ledger.read_entries_for_update``). This test stops new
+``aws_control`` ``backup_parts.state._read_state_for_update``). This test stops new
 instances of the shape from landing.
 
 What is flagged, found through ``ast``:
@@ -87,9 +86,6 @@ _FOUND_ONLY = (
 _KNOWN: dict[str, str] = {
     "kiro_crew/apps/backend_runtime/pidfile.py::_forget_app_pid": _FOUND_ONLY,
     "kiro_crew/apps/backend_runtime/pidfile.py::_forget_app_pid_if": _FOUND_ONLY,
-    "kiro_crew/apps/builtins/ops_mission_control/backend/ledger_index.py::import_pending": (
-        "union write: an empty base re-checks ids on the next import (see _read_cursor)"
-    ),
     "kiro_crew/apps/dependency_ledger.py::record_uninstall": _FOUND_ONLY,
     "kiro_crew/apps/dev_mode.py::remove_dev_app": _FOUND_ONLY,
     "kiro_crew/autonudge_selfarm.py::forget_self_arm": _FOUND_ONLY,
@@ -394,13 +390,11 @@ def test_every_known_site_still_matches() -> None:
 def test_the_scan_still_sees_the_real_lenient_readers() -> None:
     modules, _ = _src_scan()
     for module, reader in (
-        ("kiro_crew.apps.builtins.ops_mission_control.backend.ledger", "read_entries"),
         ("kiro_crew.aws_consent", "_read_all"),
         ("kiro_crew.mate_tool_access", "_read"),
     ):
         assert reader in modules[module].readers, f"the scan no longer sees {module}.{reader}"
     for module, reader in (
-        ("kiro_crew.apps.builtins.ops_mission_control.backend.ledger", "read_entries_for_update"),
         (
             "kiro_crew.apps.builtins.aws_control.backend.backup_parts.state",
             "_read_state_for_update",

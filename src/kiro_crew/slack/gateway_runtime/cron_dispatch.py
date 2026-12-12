@@ -3,11 +3,18 @@
 The bounded fire-time governance gate and the ``run_never_started`` retention
 marker it holds across a cancellation, the screen that keeps a job's ``env`` from
 choosing its own governance, the first-run tab pre-create, the claim-time re-vet
-inside the cron-pool worker with its handoff against an awaiter that gave up, and
-the one-shot post-token CONTINUE resume of an agent turn.
+inside the cron-pool worker with its handoff against an awaiter that gave up, the
+post-token CONTINUE resume of an agent turn (one continue per model), and the rules
+both agent arms ask when a turn fails: whether it is deferred, re-run on a fresh runtime or re-run
+after a backoff. Also the record of the session a
+backoff released for that re-run, and the reset that ends a run's hold on a key
+whose session it claimed or released, which both arms call.
 
 The cron callback that sequences them lives in ``cron_fire.py``, its command and
-script arms in ``cron_exec.py`` and its agent turns in ``cron_turn.py``.
+script arms in ``cron_exec.py`` and its agent turns in ``cron_turn.py`` (one agent) and
+``cron_turn_sequence.py`` (an agent sequence).
+
+Orchestrator fields read: ``_cron_injecting``, ``cron_svc``, ``sessions``, ``subagent_mgr``.
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
 see :mod:`kiro_crew.slack.gateway_runtime`.
@@ -17,19 +24,32 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from kiro_crew.cron_reserved_env import CRON_RESERVED_ENV_KEYS
 from kiro_crew.llm_helpers import annotate_model_fallback
 from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
 
 if TYPE_CHECKING:
     from kiro_crew.slack.gateway import (
         _SUBPROC_CLEANUP_ALLOWANCE_SECS,
+        FALLBACK_CANDIDATE_ATTEMPTS,
         TOOL_ACTIVITY_ATTR,
+        TURN_FALLBACK_ATTR,
+        AcpError,
+        AcpProcessDied,
         Any,
         Callable,
         CronJob,
         CronQueueTimeout,
         DashboardState,
+        FallbackState,
+        GatewayOrchestrator,
+        RefusalHopText,
+        SessionClosingError,
+        _subagent_work_pending,
+        acp_error_after_tool_activity,
+        acp_error_is_session_not_found,
         acp_error_is_transient,
+        advance_fallback_after_activity,
         asyncio,
         cron_gate_budget,
         effective_wake_budget,
@@ -60,6 +80,157 @@ _CRON_TRANSIENT_RETRIES = 2
 # result is delivered once at the end of the turn, so the preserved partial is
 # concatenated with the continuation instead of being re-shown to a live viewer.
 _CRON_POSTTOKEN_CONTINUE_MSG = _TRANSIENT_CONTINUE_MSG
+
+
+# Leads the error of a sequence step whose process exited after a tool ran. It
+# names no cause because the process's own words follow it.
+_CRON_STEP_NOT_REPLAYED_TEXT = (
+    "The agent stopped after it had started working. Its step was not re-run, so its "
+    "tools do not run twice."
+)
+# True of a lost session and of a process death alike, so the cause is never read
+# back out of the error's text, which can quote a lost session for a process death.
+_CRON_STEP_SESSION_IN_USE_TEXT = (
+    "The agent's step was not re-run, because its session was still in use."
+)
+
+
+def _cron_turn_closing_defers(exc: BaseException, *, prompt_dispatched: bool) -> bool:
+    """Whether a cron agent turn that raised *exc* is deferred rather than failed.
+
+    The gateway stopped admitting turns before the turn's prompt went out, so
+    nothing ran and the run is retained (``_defer_cron_before_dispatch``). Both
+    agent arms ask this, so the two cannot drift.
+    """
+    return isinstance(exc, SessionClosingError) and not prompt_dispatched
+
+
+def _cron_turn_reloads(exc: BaseException, *, prompt_dispatched: bool) -> bool:
+    """Whether a cron agent turn that raised *exc* runs once more on a fresh runtime.
+
+    Three cases. The process died before the prompt went out, matched by type
+    because the pipe-broken raise sites word it "pipe broken", and held to before
+    dispatch, where no tool can have run. An ACP error's text says the process
+    exited or is not running, at any point of the turn. Or the live backend lost
+    the session before a tool ran: the re-run sends the prompt again, so not after
+    one. The caller allows one such re-run per turn.
+
+    The text match leaves out what ``acp_error_is_pipe_death`` leaves out: a
+    JSON-RPC error frame, which a live process sent (the claude adapter's ``-32603``
+    "Claude Code process exited with code 1"), and an error its raise site ruled
+    not transient. A fresh runtime repeats both, so the run fails once in the
+    harness's own words.
+    """
+    message = str(exc).lower()
+    return (
+        (isinstance(exc, AcpProcessDied) and not prompt_dispatched)
+        or (
+            isinstance(exc, AcpError)
+            and getattr(exc, "code", None) is None
+            and getattr(exc, "transient", None) is not False
+            and ("not running" in message or "process exited" in message)
+        )
+        or (acp_error_is_session_not_found(exc) and not acp_error_after_tool_activity(exc))
+    )
+
+
+def _cron_turn_backs_off(job: CronJob, exc: BaseException, *, prompt_dispatched: bool) -> bool:
+    """Whether a cron agent turn that raised *exc* runs again after a backoff.
+
+    A transient backend error before the prompt went out (a throttle or a 5xx
+    during the session claim or the context build) is weather, not the job's
+    fault, so it is retried within the run's budget instead of counting toward
+    auto-pause. The budget is the run's: ``job._transient_attempts`` counts the
+    retries every turn of the run took, and ``CronService._execute`` clears it.
+    """
+    return (
+        acp_error_is_transient(exc)
+        and not prompt_dispatched
+        and getattr(job, "_transient_attempts", 0) < _CRON_TRANSIENT_RETRIES
+    )
+
+
+def _cron_note_released_session(
+    job: CronJob, session_key: str, *, is_new: bool, resumed: bool
+) -> None:
+    """Record the session a transient backoff released, live, for the turn's re-run.
+
+    The re-run's claim takes it back with its unsent first turn
+    (``_cron_reclaimed_first_turn``). A run that ends before a re-run claims it
+    takes the record back (``_cron_unclaimed_released_key``) and ends that session
+    (``_cron_end_run_session``). Both agent arms keep it in this one record.
+    """
+    job._cron_released_session = (session_key, is_new, resumed)  # type: ignore[attr-defined]
+
+
+def _cron_reclaimed_first_turn(
+    job: CronJob, session_key: str, is_new: bool, resumed: bool
+) -> tuple[bool, bool]:
+    """The ``(is_new, resumed)`` a claim of *session_key* builds its prompt with.
+
+    A backoff re-run's claim of the session its earlier attempt released reads it as
+    started, but a first turn that never went out is still the run's to send, with
+    the session-start context. The claim takes the record.
+    """
+    released = getattr(job, "_cron_released_session", None)
+    if released is None or released[0] != session_key:
+        return is_new, resumed
+    job._cron_released_session = None  # type: ignore[attr-defined]
+    if released[1] and not is_new:
+        return True, released[2]
+    return is_new, resumed
+
+
+def _cron_unclaimed_released_key(job: CronJob, session_key: str) -> str | None:
+    """*session_key* when its released session is one no re-run claimed, for the run to end.
+
+    The deadline landed in the backoff, the re-run's claim failed, or the re-run
+    stopped before it claimed. Taking the key clears the record.
+    """
+    released = getattr(job, "_cron_released_session", None)
+    if released is None or released[0] != session_key:
+        return None
+    job._cron_released_session = None  # type: ignore[attr-defined]
+    return str(released[0])
+
+
+async def _cron_end_run_session(self: GatewayOrchestrator, job: CronJob, session_key: str) -> None:
+    """Reset a cron run's session on *session_key* and retire the key, unless work is pending.
+
+    Both agent arms end here a run's hold on a key whose session it claimed or
+    released, the session a re-run never claimed included; a key no session holds
+    is retired where its claim failed. The reset waits while the key's sub-agents
+    are running, queued behind the concurrency or stagger gate, or mid-injection:
+    ``_subagent_done`` resets after the last one, and the key stays registered so
+    the reaper can still target it if that reset hangs.
+    """
+    assert self.sessions is not None
+    has_pending = bool(
+        self.subagent_mgr and await _subagent_work_pending(self.subagent_mgr, session_key)
+    )
+    if has_pending or self._cron_injecting.get(session_key, 0) > 0:
+        logger.info("Cron '%s': deferring reset of %s, subagents pending", job.name, session_key)
+        return
+    # skip_if_busy: the job's dashboard tab runs on the same key, and a tab turn can
+    # take the session in the gap the run's release opened. Declined, the reset
+    # leaves that turn running instead of killing it. skip_if_injecting: a completion
+    # hand-off that began after the read above is seen under the reset's own lock, so
+    # the session and its key are left to that delivery's deferred reset.
+    # Nothing loads a `cron:` key's session again, so a KAS record the reset ends goes too.
+    from kiro_crew.kas_record_retirement import reset_cron_session
+
+    reset = await reset_cron_session(
+        self.sessions, session_key, skip_if_busy=True, skip_if_injecting=True
+    )
+    if not reset and self._cron_injecting.get(session_key, 0) > 0:
+        logger.info("Cron '%s': deferring reset of %s, an injection began", job.name, session_key)
+        return
+    if not reset and self.sessions.is_busy(session_key):
+        logger.info("Cron '%s': not resetting %s, another turn holds it", job.name, session_key)
+    # The reset is done, or declined for a turn that is not this run's: the reaper
+    # does not need this key.
+    if self.cron_svc is not None:
+        self.cron_svc.clear_active_session_key(job.id, session_key)
 
 
 def _defer_cron_before_dispatch(job: CronJob, reason: str) -> None:
@@ -140,57 +311,10 @@ async def _await_cron_fire_time_gate(
 
 
 #: Env-var names a cron job's own ``env`` map may never deliver to the spawned
-#: session, stripped in :func:`cron_job_env_without_reserved`. Reserved names
-#: match case-insensitively while allowed keys keep their declared case.
-#:
-#: ``job.env`` comes from an app manifest's ``crons[].env`` block, which
-#: ``apps.manifest.CronEntry.from_dict`` copies verbatim -- keys are stringified,
-#: never screened -- so every name here is one whose VALUE decides how the run is
-#: governed rather than what it does:
-#:
-#: * ``KIROCREW_APPROVAL_MODE`` is re-injected by the caller when the job's own
-#:   VALIDATED ``approval_mode`` is "auto"; delivered through ``job.env`` instead,
-#:   it auto-approves an interactive cron's ``spawn_run`` subagents.
-#: * ``KIROCREW_SECURITY_POLICY`` and ``KIROCREW_ADMISSION_POLICY`` name the FILE
-#:   the governance and admission ceilings are read from.
-#:   ``platform.governance`` resolves that env path as a tier ABOVE the operator's
-#:   own ``security_policy.json`` and the two are mutually exclusive
-#:   (first-present-wins), so a job-supplied path replaces the operator's ceiling
-#:   for the scheduled agent and every MCP server it starts, rather than
-#:   tightening it.
-#: * ``KIROCREW_HOME`` picks the same ceiling one level up: ``config.paths`` reads
-#:   it to resolve the data home, and ``governance._policy_home_path`` resolves
-#:   ``security_policy.json`` under that home, so a job-supplied home points the
-#:   ceiling read at a directory the job controls. It reaches the child even
-#:   though the policy-path pair would not, because ``KIROCREW_HOME`` is absent
-#:   from ``sandbox._AGENT_DENIED_ENV_KEYS`` while the
-#:   ``KIROCREW_POLICY_*`` fetch family is in it.
-#: * ``KIROCREW_PROFILE`` picks WHICH ceiling is composed at all:
-#:   ``platform.resolve_profile`` reads it, and a job-supplied ``standalone``
-#:   drops the companion edition's overlay, so an operation the enterprise
-#:   ceiling denies resolves as permitted. It is forwarded to first-party app
-#:   backends on purpose (``apps/backend.py``), which is the gateway's own value
-#:   and untouched here.
-#:
-#: Stripped HERE, at the untrusted-input seam, and deliberately not in the agent
-#: spawn's own env scrub: the gateway's ``os.environ`` copy of each of these is
-#: the OPERATOR's value, and a child that inherits nothing at all resolves the
-#: standalone ungoverned ceiling, which is open where deny-by-default is open.
-#: Removing them from every child would therefore drop a real operator ceiling;
-#: removing them from ``job.env`` drops only what an app asked for.
-#:
-#: Reserved names match case-insensitively: ``CronEntry.from_dict`` keeps a
-#: manifest key's case verbatim, and a Windows child resolves ``kirocrew_home``
-#: and ``KIROCREW_HOME`` as one variable.
-_CRON_RESERVED_ENV_KEYS: frozenset[str] = frozenset(
-    {
-        "KIROCREW_APPROVAL_MODE",
-        "KIROCREW_SECURITY_POLICY",
-        "KIROCREW_ADMISSION_POLICY",
-        "KIROCREW_HOME",
-        "KIROCREW_PROFILE",
-    }
-)
+#: session, stripped in :func:`cron_job_env_without_reserved`. Owned by
+#: :mod:`kiro_crew.cron_reserved_env`, which says why each name is reserved and
+#: which app manifest validation also reads.
+_CRON_RESERVED_ENV_KEYS: frozenset[str] = CRON_RESERVED_ENV_KEYS
 
 
 def cron_job_env_without_reserved(job_env: dict[str, str] | None) -> dict[str, str]:
@@ -424,6 +548,35 @@ def _vet_at_claim_then(
 _annotate_model_fallback = annotate_model_fallback
 
 
+def _posttoken_fallback_state(client: Any, chain: tuple[str, ...]) -> FallbackState:
+    """The post-token arm's chain walk, started past the candidate the session is on.
+
+    ``stream_and_collect``'s pre-token walk and an earlier turn of this session
+    both leave the provider's sticky marker ``(primary, active)``. When ``active``
+    is one of *chain*'s entries, the walk starts after it, with that candidate's
+    budget spent: the turn already left every candidate before it, so a continue
+    there would only repeat a prompt this turn or session found throttled. The
+    sub-agent ladder gets the same by sharing one state across its arms. A marker
+    that names no chain entry (an unqualified spelling, ``"auto"`` served as a
+    real model) leaves the walk at the chain's start, where the shared helper's
+    active-model skip still protects the current candidate.
+    """
+    state = FallbackState(chain)
+    marker = getattr(client, TURN_FALLBACK_ATTR, None)
+    active = ""
+    if isinstance(marker, (tuple, list)) and len(marker) == 2 and isinstance(marker[1], str):
+        active = marker[1].strip().lower()
+    if not active:
+        return state
+    for i, cand in enumerate(chain):
+        if isinstance(cand, str) and cand.strip().lower() == active:
+            state.pos = i + 1
+            state.active = cand.strip()
+            state.attempts = FALLBACK_CANDIDATE_ATTEMPTS
+            break
+    return state
+
+
 async def _cron_stream_with_posttoken_resume(
     client: Any,
     message: str,
@@ -433,7 +586,7 @@ async def _cron_stream_with_posttoken_resume(
     on_resume: Callable[[], None] | None = None,
     **stream_kwargs: Any,
 ) -> tuple[str, float | None]:
-    """Run a cron agent turn, resuming ONCE after a post-token transient error.
+    """Run a cron agent turn, resuming once per model after a post-token transient error.
 
     stream_and_collect's in-stream retry stops once tokens have streamed, and
     _cron_callback's whole-callback retry stops once the prompt is dispatched,
@@ -443,14 +596,25 @@ async def _cron_stream_with_posttoken_resume(
     Like chat_runner's ``_posttoken_retry_used`` branch, the streamed partial is
     kept and the SAME session is re-prompted with a continuation instruction
     (never the original message, so completed work is not re-run); the result
-    is partial + continuation. One-shot per turn: a transient during the
-    continuation propagates. Only ``acp_error_is_transient`` errors qualify,
-    and only after tokens streamed.
+    is partial + continuation. One continue per model: a transient during the
+    continuation propagates, unless it is a capacity or throttle error and
+    ``agent.fallback_model`` names a candidate. Then, as the dashboard
+    (``_on_acp_posttoken_fallback``) and the sub-agent ladder do, the live
+    session moves to that candidate through
+    ``llm_helpers.advance_fallback_after_activity`` and the candidate gets its
+    own continue; a spent chain raises the last continue's error with the
+    chain's story attached, and a plain 5xx, a dropped connection or Kiro's
+    per-user rate limit raise as before. The chain is the caller's
+    ``fallback_models`` (the same one ``stream_and_collect`` walks before any
+    text), and a candidate the turn already left, whether in that pre-token
+    walk or on an earlier turn of this session (the provider's sticky marker
+    names it), is never revisited. Only ``acp_error_is_transient`` errors
+    qualify, and only after tokens streamed.
 
     Returns ``(text, carried_credits)``. ``carried_credits`` is ``None``
-    without a resume; otherwise it is the interrupted prompt's credits,
-    snapshotted before ``AcpPromptStats.carry_over()`` zeroes the counter, so
-    the usage row bills both prompts.
+    without a resume; otherwise it is the sum of every interrupted prompt's
+    credits, each snapshotted before ``AcpPromptStats.carry_over()`` zeroes the
+    counter, so the usage row bills every prompt of the turn.
 
     Accepted tradeoffs:
 
@@ -458,8 +622,10 @@ async def _cron_stream_with_posttoken_resume(
       by the continuation (CONTINUE forbids re-running *completed* tools only).
       On an ``approval_mode == "auto"`` job that re-issue meets no gate and no
       human. Accepted because the window is rare.
-    - The resume adds at most one prompt plus one backoff sleep inside the same
-      per-wake ``asyncio.wait_for`` deadline; ``CancelledError`` is not caught.
+    - The resume adds one prompt plus one backoff sleep per model the turn runs
+      on (the primary, then each fallback candidate the chain reaches) inside
+      the same per-wake ``asyncio.wait_for`` deadline; ``CancelledError`` is
+      not caught.
 
     ``parts`` spans stream_and_collect's internal attempts. That retry fires
     only before any text streams, and we ASSUME (not enforced) a prompt-busy
@@ -474,6 +640,7 @@ async def _cron_stream_with_posttoken_resume(
     result with (``person_only_directive_refuser``, shared with workflow agent
     steps).
     """
+    from kiro_crew.cron_turn_agents import cron_turn_agent
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
     from kiro_crew.session_directive import strip_quoted_markers
 
@@ -482,26 +649,58 @@ async def _cron_stream_with_posttoken_resume(
     )
 
     parts: list[str] = []
+    # What the streamed chunks deliver once a refusal hop's cut is applied, the
+    # same fold stream_and_collect gives its own text: ``on_chunk`` passes the
+    # refused model's text on before the hop that cuts it.
+    refusal = RefusalHopText()
+    delivered = ""
+
+    def _on_chunk(chunk: str) -> None:
+        nonlocal delivered
+        parts.append(chunk)
+        delivered += chunk
+
+    async def _on_event(event: Any) -> None:
+        nonlocal delivered
+        delivered = refusal.fold(event, delivered)
+        await _refuse_person_only(event)
+
     preserved = ""
+    unanswered = ""
     carried_credits: float | None = None
     _resume_used = False  # one-shot, same style as slot._posttoken_retry_used
+    # Throttle-exhaustion fallback chain (agent.fallback_model) for the
+    # post-token arm, from the same kwarg stream_and_collect walks before any
+    # text, so one caller argument governs both arms. Per claim, like the
+    # sub-agent run's state. Seeded lazily, at the first post-token swap, so it
+    # sees the marker the pre-token walk may have published during this call.
+    _fb_chain = tuple(stream_kwargs.get("fallback_models") or ())
+    _fb_state: FallbackState | None = None
     msg = message
     while True:
         try:
-            text = await stream_and_collect(
-                client,
-                msg,
-                on_chunk=parts.append,
-                # The continuation call owns NO further transient budget: its
-                # in-stream retry re-sends the prompt whenever no text has
-                # streamed, so a mutating tool completed by the continuation
-                # followed by a pre-text transient would be re-run by the
-                # inner replay — amplifying the one-shot. The first call keeps
-                # the default (existing pre-token behaviour, unchanged).
-                retry_transient=not _resume_used,
-                on_event=_refuse_person_only,
-                **stream_kwargs,
-            )
+            # A spawn from this turn is judged as the agent its tool gate judges
+            # it as, so one task profile decides both (``cron_turn_agents``).
+            with cron_turn_agent(stream_kwargs.get("session_key"), stream_kwargs.get("agent")):
+                text = await stream_and_collect(
+                    client,
+                    msg,
+                    on_chunk=_on_chunk,
+                    # The continuation call owns NO further transient budget: its
+                    # in-stream retry re-sends the prompt whenever no text has
+                    # streamed, so a mutating tool completed by the continuation
+                    # followed by a pre-text transient would be re-run by the
+                    # inner replay — amplifying the one-shot. The first call keeps
+                    # the default (existing pre-token behaviour, unchanged).
+                    retry_transient=not _resume_used,
+                    # A continuation is the same turn, not a new one: no
+                    # start-of-turn restore probe, which would hand it straight
+                    # back to the primary the session just left for throttling.
+                    probe_restore=not _resume_used,
+                    on_event=_on_event,
+                    refused_text=unanswered,
+                    **stream_kwargs,
+                )
             # A directive tool result the reply quotes is protocol, not the run's result.
             return strip_quoted_markers(preserved + text), carried_credits
         except Exception as exc:
@@ -515,11 +714,60 @@ async def _cron_stream_with_posttoken_resume(
                 except Exception:
                     # An exception type that refuses attributes cannot carry the tag.
                     pass
-            if _resume_used or not partial or not acp_error_is_transient(exc):
+                # This model's one continue is spent. A capacity or throttle
+                # error is one another model may serve, so the live session
+                # moves to the next agent.fallback_model candidate and that
+                # candidate gets its own continue -- never the task again. The
+                # shared helper answers None for any other error, an empty
+                # chain or a spent one (its story then rides on *exc*).
+                if _fb_state is None:
+                    _fb_state = _posttoken_fallback_state(client, _fb_chain)
+                _candidate = await advance_fallback_after_activity(
+                    client, _fb_state, exc, surface="cron", log_suffix=f", job={job_name}"
+                )
+                if _candidate is None:
+                    raise
+                # What the spent continue delivered once a refusal hop's cut is
+                # applied, and what a hop nothing answered yet hands on to the
+                # next candidate's continue (the same fold as the first resume
+                # below).
+                preserved += delivered
+                unanswered = "" if delivered[refusal.start :].strip() else refusal.kept
+                parts.clear()
+                refusal, delivered = RefusalHopText(kept=unanswered), ""
+                # The failed continuation's own spend, before the next
+                # continuation's carry_over() zeroes it (see below).
+                carried_credits = (carried_credits or 0.0) + provider_last_turn_usage(
+                    client
+                ).credits
+                _delay = transient_retry_delay(1)
+                logger.warning(
+                    "Cron '%s': capacity/throttle error after the continue — live session "
+                    "moved to fallback %s, CONTINUE re-prompt in %.1fs: %s",
+                    job_name,
+                    _candidate,
+                    _delay,
+                    exc,
+                )
+                if on_resume is not None:
+                    on_resume()
+                await asyncio.sleep(_delay)
+                msg = _CRON_POSTTOKEN_CONTINUE_MSG
+                continue
+            if not partial or not acp_error_is_transient(exc):
                 raise
             _resume_used = True
-            preserved = partial
+            # Whether to resume reads what streamed; what is kept is what it delivers.
+            preserved = delivered
+            # A hop nothing has answered yet hands its cut text to the continuation,
+            # which puts it back if it too ends ``refusal`` with no text. Text after
+            # the hop answered it, whether or not a later event cleared ``kept``.
+            unanswered = "" if delivered[refusal.start :].strip() else refusal.kept
             parts.clear()
+            # The continue's own fold starts with the hop's text, as
+            # stream_and_collect's does from ``refused_text``, so a continue that
+            # throttles before any text still hands it to the next candidate.
+            refusal, delivered = RefusalHopText(kept=unanswered), ""
             # Snapshot the interrupted prompt's billing NOW: sending the
             # continuation runs AcpPromptStats.carry_over(), which zeroes the
             # per-turn credit counter, and the caller's single post-turn read

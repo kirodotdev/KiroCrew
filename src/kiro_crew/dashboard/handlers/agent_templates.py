@@ -54,7 +54,7 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from aiohttp import web
 
@@ -88,6 +88,7 @@ from kiro_crew.cron import (
     cron_store_lock,
     dispatched_agents_from_disk,
 )
+from kiro_crew.dashboard import agent_folders
 from kiro_crew.dashboard.chat_utils import drained_to_thread
 from kiro_crew.dashboard.handlers.agent_templates_unlisted import (
     UNLISTED_UNREADABLE,
@@ -120,10 +121,16 @@ MAX_TEMPLATE_TOOLS = 200
 #: tens of characters; the cap keeps the list's total size bounded by count.
 MAX_TEMPLATE_TOOL_CHARS = 256
 
-#: ``(folder_id, folder_name, default_agent)`` for one chat folder, read from
-#: the folder store on the loop (the roster snapshots it; the delete guard
-#: holds the store lock while it checks, see ``api_agent_template_delete``).
-FolderPin = tuple[str, str, str]
+
+class FolderPin(NamedTuple):
+    """One chat folder's agent pin, read from the folder store on the loop (the
+    roster snapshots it; the delete guard holds the store lock while it checks,
+    see ``api_agent_template_delete``)."""
+
+    folder_id: str
+    folder_name: str
+    default_agent: str
+
 
 #: The spec keys the templates tab may write through the detail PATCH, beyond the
 #: ``model`` and ``skills`` the crew pane already writes. ``resources`` and
@@ -243,7 +250,11 @@ def template_references(
 def _folder_pins_of(folders: list[dict[str, Any]]) -> list[FolderPin]:
     """The agent pins among *folders* (the store's committed list)."""
     return [
-        (str(f.get("id", "")), str(f.get("name", "")), str(f.get("default_agent") or ""))
+        FolderPin(
+            folder_id=str(f.get("id", "")),
+            folder_name=str(f.get("name", "")),
+            default_agent=str(f.get("default_agent") or ""),
+        )
         for f in folders
         if f.get("default_agent")
     ]
@@ -859,7 +870,7 @@ async def api_agent_template_create(request: web.Request) -> web.Response:
     # agent, then let the off-loop rescan bring the authoritative view.
     publish_materialized_agents([name])
     schedule_materialized_agents_refresh()
-    state.push_refresh("agents")
+    await agent_folders.announce_written(state)
     # The owner gate logs only its denials; the successful write of a machine-
     # global spec gets its own operation-labelled line beside the middleware's
     # request-level one.
@@ -1274,7 +1285,7 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
     await asyncio.get_running_loop().run_in_executor(
         discovery_executor(), refresh_materialized_agents
     )
-    state.push_refresh("agents")
+    await agent_folders.announce_written(state)
     sel().log_api_access(
         caller="dashboard",
         operation="agent_templates.delete",

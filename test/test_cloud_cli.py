@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import shutil
+import sys
 
 import pytest
 
@@ -181,25 +183,21 @@ class TestDispatch:
 
 
 class TestResolve:
-    def test_resolve_prefers_args(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "profile, region, want",
+        [
+            pytest.param("cliprof", "eu-west-1", ("cliprof", "eu-west-1"), id="prefers_args"),
+            pytest.param("", "", ("saved", "us-west-2"), id="falls_back_to_config"),
+        ],
+    )
+    def test_resolve(self, monkeypatch, profile, region, want):
         monkeypatch.setattr(
             CloudConfig,
             "load",
             classmethod(lambda cls, *a: CloudConfig(profile="saved", region="us-west-2")),
         )
-        p, r = cli_cloud._resolve(_args(profile="cliprof", region="eu-west-1"))
-        assert p == "cliprof"
-        assert r == "eu-west-1"
-
-    def test_resolve_falls_back_to_config(self, monkeypatch):
-        monkeypatch.setattr(
-            CloudConfig,
-            "load",
-            classmethod(lambda cls, *a: CloudConfig(profile="saved", region="us-west-2")),
-        )
-        p, r = cli_cloud._resolve(_args(profile="", region=""))
-        assert p == "saved"
-        assert r == "us-west-2"
+        p, r = cli_cloud._resolve(_args(profile=profile, region=region))
+        assert (p, r) == want
 
     def test_resolve_tag_uses_last(self, monkeypatch):
         monkeypatch.setattr(
@@ -641,7 +639,12 @@ class TestCloudLogin:
             lambda *a, **k: LoginPrompt(url="https://x/device?user_code=Z", code="Z"),
         )
         monkeypatch.setattr(cli_cloud.login_mod, "resume_login_daemon", lambda *a, **k: None)
-        monkeypatch.setattr(cli_cloud.login_mod, "wait_until_logged_in", lambda *a, **k: False)
+
+        def never(*_a, on_wait, **_k):
+            on_wait(120.0)  # the countdown callback is passed and runs
+            return False
+
+        monkeypatch.setattr(cli_cloud.login_mod, "wait_until_logged_in", never)
         rc = cli_cloud._cloud_login(_args(profile="", region="", tag="kc-1", no_browser=True))
         assert rc == 1
         assert "not detected yet" in capsys.readouterr().out
@@ -814,11 +817,51 @@ class TestDoctor:
         assert out.index("reinstall it from AWS first") < out.index("sudo chown -R root:wheel")
         assert "session-manager-plugin not found" not in out
 
+    @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="POSIX ownership semantics")
+    def test_doctor_names_every_file_and_folder_the_check_refuses(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """One line per refused folder after the reason, so the row does not hide them."""
+        from kiro_crew import github_runner
+        from kiro_crew.deploy import engine
+
+        binary = tmp_path / "pkg" / "session-manager-plugin"
+        binary.parent.mkdir()
+        binary.write_text("#!/bin/sh\n")
+        binary.chmod(0o755)
+        link_dir = tmp_path / "bin"
+        link_dir.mkdir()
+        (link_dir / "session-manager-plugin").symlink_to(binary)
+        empty_bin = tmp_path / "emptybin"
+        empty_bin.mkdir()
+        monkeypatch.setenv("PATH", str(empty_bin))
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
+        monkeypatch.setattr(engine, "_REFUSED_AWS_BIN_DIRS", set())
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        # Every file and folder this test made belongs to "another user" now.
+        uid = binary.stat().st_uid
+        monkeypatch.setattr(os, "geteuid", lambda: uid + 1)
+        monkeypatch.setattr(cli_cloud, "resolve_aws_bin", lambda: sys.executable)
+        monkeypatch.setattr(cli_cloud, "_resolve", lambda _args: ("dev", "us-west-2"))
+        monkeypatch.setattr(
+            cli_cloud.iam,
+            "reachability_check",
+            lambda profile, region: {"reachable": False, "note": ""},
+        )
+
+        assert cli_cloud.handle_cloud(_args(cloud_action="doctor")) == 1
+        out = capsys.readouterr().out
+        assert f"but refused: executable is owned by another user (uid {uid})" in out
+        for folder in (link_dir, binary.parent):
+            owned = f"executable parent is owned by another user (uid {uid})"
+            assert f"Refused: {os.path.realpath(folder)}: {owned}" in out
+
     @pytest.mark.parametrize(
         ("code", "next_step"),
         [
             ("other_owner", "Install a copy with AWS's own installer, then rerun."),
-            ("world_writable", "Fix the file's ownership or permissions"),
+            ("world_writable", "and rerun. Do not make it pass by changing its permissions"),
             ("root_gateway", "Start the gateway from a regular account instead of root"),
             ("strict_policy", "Install it where only root can change the file"),
         ],
@@ -865,6 +908,7 @@ class TestDoctor:
         ("code", "next_step"),
         [
             ("other_owner", "Install a copy with AWS's own installer, then rerun."),
+            ("world_writable", "and rerun. Do not make it pass by changing its permissions"),
             ("root_gateway", "Start the gateway from a regular account instead of root"),
             ("", "Fix the file's ownership or permissions"),
         ],

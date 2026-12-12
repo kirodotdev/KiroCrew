@@ -30,6 +30,7 @@ import {
   MD_UL_CLS,
 } from './markdown/typography'
 import { RadioChipGroup, radioChip } from './RadioChipGroup'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 /* ── extension helpers ── */
 const IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.avif', '.svg', '.ico'])
 const CSV_EXTS = new Set(['.csv', '.tsv'])
@@ -155,6 +156,11 @@ function ViewerBackdrop({ children }: { children?: ReactNode }) {
  * view at fit is the default, so only zoomed views are kept. */
 const IMAGE_ZOOM_MAX = 8
 const imageViews = new Map<string, { w: number; h: number; zoom: number; pan: { x: number; y: number } }>()
+/** Test seam: no zoomed view kept, as at load. */
+function __resetImageViewsForTests(): void {
+  imageViews.clear()
+}
+registerModuleStateReset(__resetImageViewsForTests)
 
 export const ImageViewer = memo(function ImageViewer({ filePath }: { filePath: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
@@ -435,9 +441,15 @@ function JsonNode({ value, depth }: { value: unknown; depth: number }) {
 /* ── JSONL viewer (reuses JsonViewer per line) ── */
 const JSONL_PAGE_SIZE = 100
 
-export const JsonlViewer = memo(function JsonlViewer({ content }: { content: string }) {
+/** `truncated`: `content` is a cut prefix, so a last line with no newline after
+ *  it may be cut and is left out rather than called invalid. */
+export const JsonlViewer = memo(function JsonlViewer({ content, truncated = false }: { content: string; truncated?: boolean }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
-  const lines = useMemo(() => content.split('\n').filter(l => l.trim()), [content])
+  const lines = useMemo(() => {
+    const all = content.split('\n')
+    if (truncated && !content.endsWith('\n')) all.pop()
+    return all.filter(l => l.trim())
+  }, [content, truncated])
   const [visible, setVisible] = useState(JSONL_PAGE_SIZE)
   const containerRef = useRef<HTMLDivElement>(null)
 

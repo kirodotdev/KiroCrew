@@ -633,7 +633,7 @@ def self_test() -> int:
     #
     # Two shapes, because they reach different checks. A filler separated from the
     # brand by a space leaves `token_prefix` empty, so it exercises CONCATENATED,
-    # UNCAPITALISED and the backtick scan but never `inside_url`. Only a filler
+    # UNCAPITALISED and the backtick scan but never `url_spans`. Only a filler
     # GLUED to the brand hands `URL_START` the whole prefix, which is the one
     # place an unbounded host quantifier would go quadratic.
     start = time.monotonic()

@@ -11,10 +11,13 @@
  */
 import {
   useEffect,
+  useMemo,
   useRef,
   useCallback,
   type ReactNode,
+  type RefCallback,
 } from 'react'
+import { appTargetRef } from '../guide/appTargets'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 // The identity layer this module composes with its own scoped-API layer. Kept in
 // a separate file so a surface that needs identity WITHOUT a sandbox — every
@@ -31,6 +34,7 @@ import { AppQueryClientProvider } from './appQueryClient'
 import { useCtx, AppScopedApiProvider, type AppApi, type AppApiError, type AppInfo, type AppUpdate } from './scopedApi'
 import type { SlotPush } from './slotPush'
 import { chatLaunchMemoryMode, chatLaunchOpensDraft, type ChatLaunchMemoryMode } from './chatLaunch'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 // Re-exported as TYPES: the barrel<->vendor-stub parity gate counts value
 // exports, and a type vanishes at runtime, so an app author keeps these names
 // without the stub needing an entry it could not provide.
@@ -83,6 +87,7 @@ const WS_TIER0_EVENTS = new Set(['dashboard', 'refresh', 'update_progress', 'mod
 const WS_SLOT_SCOPED_EVENTS = new Set([
   // Chat content
   'chat_chunk', 'chat_thinking', 'chat_status', 'chat_message', 'chat_done',
+  'chat.turn.completed',
   'chat_segment', 'chat_append', 'chat_message_update', 'chat_variant_switch',
   'chat.side_result', 'chat.thread_reply', 'heartbeat', 'context_usage',
   // Tool / queue
@@ -130,6 +135,7 @@ const WS_GLOBAL_EVENT_TO_SCOPE: Record<string, string> = {
   notification_dismiss: 'notification',
   notifications_clear: 'notification',
   notification_channel_settings: 'notification',
+  notification_dnd: 'notification',
   sessions_restarting: 'sessions',
   // Bare {ts} refresh signal: the session-health verdict moved. Carries no slot,
   // session key or counts, so it rides the same `sessions` declaration.
@@ -238,6 +244,12 @@ export function checkSubscribeAllowed(event: string, allowed: string[]): Subscri
 /** app+event pairs already reported as own-slot-only, to keep the console useful. */
 const ownOnlyLogged = new Set<string>()
 
+/** Test seam: no own-slot-only notice logged yet, as at load. */
+function __resetOwnOnlyLogForTests(): void {
+  ownOnlyLogged.clear()
+}
+registerModuleStateReset(__resetOwnOnlyLogForTests)
+
 export function useAppEvents(event: string, callback: (data: unknown) => void): void {
   const { subscribe, info } = useCtx()
   const cbRef = useRef(callback)
@@ -310,6 +322,18 @@ export function useTheme(): AppTheme {
 /** App metadata. */
 export function useAppInfo(): AppInfo {
   return useCtx().info
+}
+
+/**
+ * Mark a control on this app's page that a guide may point at: put the ref it
+ * returns on the control. *id* is one your manifest declares in
+ * `contributes.guideTargets`; the app name comes from the host, so a page can
+ * mark only its own app's controls. An id that is not one of the grammar's
+ * returns `undefined` and marks nothing (level 80).
+ */
+export function useGuideTarget(id: string): RefCallback<HTMLElement> | undefined {
+  const name = useCtx().info.name
+  return useMemo(() => appTargetRef(name, id), [name, id])
 }
 
 /** Navigate to a KiroCrew route (host-controlled). */
@@ -643,6 +667,8 @@ export function AppApiProvider({
 
 export { useChatSession } from './useChatSession'
 export { default as ChatPanel } from './ChatPanel'
+// What `ChatPanel`'s `onStatus` reports.
+export type { ChatPanelStatus } from './ChatPanel'
 // The marker protocol, so an embedding app can interpret `[OPTIONS:]` /
 // `[STEERING …]` without rendering our transcript components.
 export * from './protocol'
@@ -652,6 +678,7 @@ export type { ChatEmbedHideKey } from './chatEmbedHide'
 // The keys `ChatPanel`'s `hide` prop accepts. The list is a runtime value too, so an
 // app reads it to tell a host that honors a key from an older one.
 export type { ChatPanelHideKey } from './chatEmbedHide'
+export type { ChatEmbedRead } from './ChatEmbed'
 export { default as ChatMessageList } from './ChatMessageList'
 // The dashboard's pull-request panel. An external app's panel reaches only the
 // source endpoints its `permissions.api` declares (see ./PullRequestPanel).
@@ -725,3 +752,6 @@ export { APP_SDK_LEVEL } from './sdkLevel'
 // Keep the routed page running, hidden, while the app is busy (level 16).
 export { useKeepAlive } from './keepAlive'
 export type { KeepAliveStatus } from './keepAlive'
+
+export { useClaimChatLinks } from './chatLinkClaims'
+export type { ChatLinkClaim } from './chatLinkClaims'

@@ -28,9 +28,7 @@ from kiro_crew.messaging import privacy_mode
 from kiro_crew.slack import handler as h
 
 
-# ──────────────────────────────────────────────────────────────────────
 # privacy modifiers
-# ──────────────────────────────────────────────────────────────────────
 class TestSharedPrivacyDelegation:
     """The Slack names are wrappers over ``messaging.privacy_mode``, and the two
     LRU dicts are the SAME objects.
@@ -224,9 +222,7 @@ class TestPrivacyModifiers:
         assert "a" not in h._titled_threads
 
 
-# ──────────────────────────────────────────────────────────────────────
 # maybe_route_linked_thread
-# ──────────────────────────────────────────────────────────────────────
 class TestRouteLinkedThread:
     @pytest.mark.asyncio
     async def test_no_dashboard_state(self, slack):

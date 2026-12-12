@@ -264,8 +264,17 @@ async def _run_eval(args: argparse.Namespace) -> None:
     Exits 1 when a scenario name is unknown (nothing runs), when a session refuses
     the ``--model`` at start (nothing is scored or saved), or when any scenario
     fails or checks nothing (after the report is written); returns normally when
-    every one passes.
+    every one passes. ``capture KEY`` as the first name saves a recorded chat as a
+    scenario instead (``eval.capture``) and exits with that command's code.
     """
+
+    if (getattr(args, "scenarios", None) or [])[:1] == ["capture"] and not getattr(
+        args, "all_scenarios", False
+    ):
+        # `kirocrew eval capture KEY` saves a recorded chat as a scenario file; it runs nothing.
+        from kiro_crew.eval.capture import run_capture
+
+        sys.exit(await asyncio.to_thread(run_capture, args))
 
     scenarios = await asyncio.to_thread(_load_eval_scenarios, args)
     if scenarios is None:
@@ -415,6 +424,7 @@ _EVAL_RUN_ONLY = (
     "json",
     "check",
     "use_operator_credentials",
+    "keep_run_logs",
 )
 #: Scenario flags ``kirocrew eval run`` does not take (dest names).
 _SCENARIO_ONLY = (
@@ -439,7 +449,12 @@ def _eval_run_flag_refusal(args: argparse.Namespace) -> str:
         if stray:
             return f"kirocrew eval run does not take --{stray[0].replace('_', '-')}"
         return ""
-    stray = [n for n in _EVAL_RUN_ONLY if getattr(args, n, None)]
+    stray = [
+        n
+        for n in _EVAL_RUN_ONLY
+        # `capture KEY --out FILE` names the scenario file it writes.
+        if getattr(args, n, None) and not (n == "out" and names[:1] == ["capture"])
+    ]
     if stray:
         return f"--{stray[0].replace('_', '-')} needs kirocrew eval run"
     return ""
@@ -493,6 +508,9 @@ def _run_eval_tasks(args: argparse.Namespace) -> int:
         for arm in arms:
             arm.operator_credentials = True
         print(safe_terminal_line(tasks.OPERATOR_RISK_LINE), file=sys.stderr)
+    keep_logs = bool(getattr(args, "keep_run_logs", False))
+    if keep_logs:
+        print(tasks.KEEP_RUN_LOGS_LINE, file=sys.stderr)
     if not args.eval_home:
         print(
             "Error: --suite tasks needs --eval-home DIR; each run gets a fresh home under it.",
@@ -520,7 +538,15 @@ def _run_eval_tasks(args: argparse.Namespace) -> int:
     mkdirs_owner_only(eval_root)
     out_dir.mkdir(parents=True, exist_ok=True)
     records = tasks.run_batch(
-        cases, arms, args.repeat, eval_root, out_dir, suite_dir, args.model or "", env
+        cases,
+        arms,
+        args.repeat,
+        eval_root,
+        out_dir,
+        suite_dir,
+        args.model or "",
+        env,
+        keep_logs=keep_logs,
     )
     rows = tasks.summarize(records, tasks.requested_runs(cases, args.repeat))
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")

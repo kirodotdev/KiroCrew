@@ -75,7 +75,8 @@ from typing import TYPE_CHECKING, Sequence
 
 from kiro_crew import platform_compat  # noqa: F401
 from kiro_crew import _facade_mirror
-from kiro_crew.computer_use.types import ComputerUseUnsupported
+from kiro_crew.computer_use import windows_desktop
+from kiro_crew.computer_use.types import ComputerUseUnsupported, PartialPointerGesture
 from kiro_crew.computer_use.windows_ffi_com import _libraries, release
 from kiro_crew.computer_use.windows_ffi_window import quantize_point
 
@@ -88,7 +89,8 @@ from kiro_crew.computer_use.windows_ffi_window import quantize_point
 # consequences the callers must honour, both enforced in ``windows_driver``:
 #
 # * the target must be FOCUSED first (``set_element_focus``) and the result must
-#   SAY the focus moved, because the operator's caret really did move;
+#   report the focus take (``DriverResult.took_focus``), because the operator's
+#   caret really did move;
 # * a keystroke is never a fallback for a failed focus. If focus did not land where
 #   the model aimed, the keystrokes would go to whatever the application had
 #   focused — which can be the password field the secure check just refused.
@@ -281,93 +283,199 @@ def _key_event(vk: int, scan: int, flags: int) -> INPUT:
     return record
 
 
-def _send(records: "Sequence[INPUT]") -> int:
-    """Submit records in ONE ``SendInput`` call. Returns how many were accepted.
+def _send(records: "Sequence[INPUT]") -> "tuple[int, int]":
+    """Submit records in ONE ``SendInput`` call. Returns ``(accepted, error)``.
 
     One call rather than a loop per key, and that is required rather than an
     optimization: ``SendInput`` guarantees the batch is not interleaved with other
     threads' input, so a chord cannot have a foreign keystroke land between its
     modifier-down and key-down. A loop offers no such guarantee.
+
+    *accepted* is how many records ``SendInput`` inserted, a prefix of *records*. A
+    short count means Windows refused the rest: a low-level hook that swallows an
+    injected event still lets ``SendInput`` count it. *error* is ``GetLastError`` after
+    a short count and 0 after a full one; the last error is cleared before the call, so
+    it is this call's own. Measured in a locked or disconnected session: 0 inserted,
+    error 5.
     """
     if not records:
-        return 0
+        return 0, 0
     libs = _libraries()
     count = len(records)
     array = (INPUT * count)(*records)
-    return int(libs["user32"].SendInput(count, array, ctypes.sizeof(INPUT)))
+    ctypes.set_last_error(0)  # type: ignore[attr-defined]
+    accepted = int(libs["user32"].SendInput(count, array, ctypes.sizeof(INPUT)))
+    if accepted >= count:
+        return accepted, 0
+    return accepted, int(ctypes.get_last_error())  # type: ignore[attr-defined]
+
+
+#: A gesture whose FIRST batch Windows accepted none of. ``SendInput`` inserts a prefix,
+#: so nothing at all went out: no release follows, because an up for a press that never
+#: went out would release the operator's own physical hold of that key or button. The
+#: cause is read after the refusal (``windows_desktop.refused_input_reason``).
+_ERR_NOTHING_SENT = (
+    "nothing was sent: Windows accepted none of the {gesture}'s input (SendInput "
+    "inserted 0 of {count} records, error {error}), so the pointer did not move and no "
+    "key or button is held. {reason}"
+)
+
+
+def _nothing_sent(gesture: str, count: int, error: int) -> str:
+    """The refusal for a *gesture* whose first batch of *count* records inserted none."""
+    return _ERR_NOTHING_SENT.format(
+        gesture=gesture,
+        count=count,
+        error=error,
+        reason=windows_desktop.refused_input_reason(),
+    )
 
 
 #: How many times a RELEASE batch is retried before giving up. A release is not
-#: optional — see :func:`_send_release` — so it is worth retrying, but not forever:
-#: an unbounded loop against a permanently-blocking hook would spin a pooled worker.
+#: optional (see :func:`_send_release`), so it is worth retrying, but not forever: an
+#: unbounded loop against a ``SendInput`` that keeps refusing would spin a pooled worker.
 _RELEASE_ATTEMPTS = 3
 
+#: A release still rejected after every attempt. ``SendInput`` reaches the whole
+#: desktop, so this is worded as macOS words a ``global`` release it could not post:
+#: the model reads one refusal and the user takes one step on either platform. Only a
+#: control whose press went out is named, and ``{acted}`` says the gesture may have
+#: landed only when its action record (a button-down, the chord's key-down) went out.
+_ERR_RELEASE_REJECTED = (
+    "{held} may still be held: {its} release could not be posted (Windows rejected it "
+    "{attempts} times, error {error}).{acted} Press and release {it} to clear {it}."
+)
+_ACTED = " The {gesture} may have landed."
+_NOT_ACTED = " The {gesture} itself was not sent."
 
-def _send_release(records: "Sequence[INPUT]", *, atomic: bool = False) -> None:
+
+def _listed(names: "Sequence[str]") -> str:
+    """``a``, ``a and b`` or ``a, b and c``."""
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _release_rejected(controls: "Sequence[str]", gesture: str, *, acted: bool, error: int) -> str:
+    """The refusal for a release whose *controls* stayed unreleased during *gesture*.
+
+    *controls* holds one name per unreleased record, ``""`` for a record that holds
+    nothing (the move that aims a drag's release). A list with no name falls back to
+    the generic control rather than raising, because this runs where a press went out
+    and the refusal is the only thing that can say so. *error* is the last attempt's.
+    """
+    named = [f"the {name}" for name in dict.fromkeys(name for name in controls if name)]
+    if not named:
+        named = ["a key or mouse button"]
+    one = len(named) == 1
+    return _ERR_RELEASE_REJECTED.format(
+        held=_listed(named),
+        its="its" if one else "their",
+        it="it" if one else "them",
+        attempts=_RELEASE_ATTEMPTS,
+        error=error,
+        acted=(_ACTED if acted else _NOT_ACTED).format(gesture=gesture),
+    )
+
+
+def _send_release(
+    records: "Sequence[INPUT]",
+    *,
+    controls: "Sequence[str]",
+    gesture: str,
+    acted: bool = True,
+    atomic: bool = False,
+) -> None:
     """Submit RELEASE records, retrying, and raise if any stays unreleased.
 
     **A release is the one batch whose acceptance cannot be assumed.** ``SendInput``
-    returns how many records it accepted and can stop early — a lower-level hook, or
-    UIPI — and it returns NORMALLY, so a discarded count means a modifier or mouse
-    button is left HELD on the operator's own machine. Nothing later un-holds it: a
-    stuck Ctrl alters every keystroke they type next, and a stuck mouse button turns
-    every motion of their hand into a drag, which on a file manager moves their files.
+    returns how many records it accepted and can stop early, and it returns NORMALLY,
+    so a discarded count means a modifier or mouse button is left HELD on the operator's
+    own machine. Nothing later un-holds it: a stuck Ctrl alters every keystroke they
+    type next, and a stuck mouse button turns every motion of their hand into a drag,
+    which on a file manager moves their files. Callers release only what went out: an
+    up for a press that never went out would release the operator's own physical hold.
 
     So the count is checked and the unaccepted records are resubmitted. ``SendInput``
-    accepts a prefix, so by default the retry is exactly ``records[accepted:]`` — resending
+    accepts a prefix, so by default the retry is exactly ``records[accepted:]``; resending
     the whole batch would re-release keys already up, which is harmless but muddies what
     failed. Retrying is worth it here precisely because the alternative is not "the
     action failed" but "the operator's hardware is now wrong".
 
     **``atomic=True`` resends the WHOLE batch instead**, and a drag's release requires it.
-    That batch is ``[move(end), button_up]``: the records are not independent, because the
-    move is what AIMS the release. A tail-only retry after a partial acceptance resends the
-    bare ``button_up``, which carries no coordinate and therefore releases wherever the
-    cursor happens to be by then — the drop lands outside the window
-    ``hwnd_owns_point`` authorized, which is precisely the defect the aimed release exists
-    to prevent. Re-sending the move first is idempotent (a cursor position is state, not an
-    edge), so the only cost is one redundant record.
+    That batch is ``[move(point), button_up]``: the records are not independent, because
+    the move is what AIMS the release. A tail-only retry after a partial acceptance resends
+    the bare ``button_up``, which carries no coordinate and therefore releases wherever the
+    cursor happens to be by then, so the drop lands somewhere the drag never travelled.
+    Re-sending the move first is idempotent (a cursor position is state, not an edge), so
+    the only cost is one redundant record.
 
     Raises :class:`ComputerUseUnsupported` when a record is still unreleased after
     :data:`_RELEASE_ATTEMPTS`. The caller must NOT swallow that: reporting success
     over a stuck modifier is what turns a failed keystroke into corrupted input.
+
+    *controls* names the control each record releases, in the same order (``""`` for
+    a record that releases nothing), and *gesture* names the gesture the release
+    ends. The refusal names only the controls still unreleased, because those are
+    the ones the operator has to press and release. *acted* says whether the gesture's
+    action record went out: then the refusal says the gesture may have landed, so the
+    model checks before repeating it, and otherwise that the gesture itself was not sent.
     """
     batch = list(records)
     pending = batch
+    error = 0
     for _ in range(_RELEASE_ATTEMPTS):
         if not pending:
             return
-        accepted = _send(pending)
+        accepted, error = _send(pending)
         pending = batch if (atomic and accepted < len(pending)) else pending[accepted:]
     if pending:
+        # ``pending`` is always a suffix of ``batch``, so its controls are the last ones.
+        unreleased = list(controls)[len(batch) - len(pending) :]
         raise ComputerUseUnsupported(
-            f"{len(pending)} release record(s) were rejected after {_RELEASE_ATTEMPTS} "
-            "attempts (likely a lower-level hook or UIPI); a key or mouse button may "
-            "still be held — press it physically to clear it"
+            _release_rejected(unreleased, gesture, acted=acted, error=error)
         )
 
 
+#: A chord whose key-down batch went out only in part: ``SendInput`` inserts a prefix
+#: and the key comes last, so some modifiers went down and the key did not.
+_ERR_CHORD_SHORT = (
+    "the key press was only partly delivered (Windows accepted {accepted} of {total} "
+    "key-down records, error {error}): {pressed} went down and {was} released again, and "
+    "key {key!r} itself was not pressed"
+)
+
+
 def send_key_chord(key: str, modifiers: "Sequence[str]") -> None:
-    """Press *key* with *modifiers* held, then release everything.
+    """Press *key* with *modifiers* held, then release everything that went down.
 
     Verified against an instrumented WinForms window that logs every ``KeyDown`` it
     receives: ``a`` arrived as ``key=A``, ``cmd+a`` as ``key=A ctrl=True`` (the
-    intent mapping — see ``keymap.MODIFIER_ALIASES``), ``backspace`` as ``key=Back``,
+    intent mapping, see ``keymap.MODIFIER_ALIASES``), ``backspace`` as ``key=Back``,
     and ``shift+home`` moved the selection to 0..10 read back through ``EM_GETSEL``.
 
     One measured non-result worth recording, so it is not mistaken for a bug here: a
-    WinForms ``TextBox`` does NOT implement Ctrl+A. The chord arrives — the probe logs
-    it — and the selection stays empty, because select-all is not a default binding on
+    WinForms ``TextBox`` does NOT implement Ctrl+A. The chord arrives (the probe logs
+    it) and the selection stays empty, because select-all is not a default binding on
     that control. Whether a chord DOES anything is the target's decision; this function
     is responsible only for delivering the one that was asked for.
 
-    Releases in REVERSE order, and releases even when the key press was rejected:
-    a modifier left down is a stuck Ctrl/Alt on the operator's real keyboard, which
-    affects every subsequent keystroke they type themselves. That is why the release
-    batch is unconditional.
+    **Releases exactly the keys that went down, in REVERSE order.** A modifier left down
+    is a stuck Ctrl/Alt on the operator's real keyboard, which affects every subsequent
+    keystroke they type themselves, so every key whose press went out is released and
+    the release is verified. A key whose press did not go out is not released: its up
+    would release the operator's own physical hold of it. ``SendInput`` inserts a
+    prefix, so the count says which went out:
+
+    * all of them: the whole chord is released, and a rejected release may have
+      followed a key press that landed;
+    * none: nothing is released, and the refusal says nothing was sent and why;
+    * some: only those modifiers are released, and the refusal says the key itself was
+      not pressed, never that the key press may have landed.
+
+    A raise from the press leaves the count unknown, so every key is released as if it
+    went down.
 
     Raises :class:`ComputerUseUnsupported` for a key or modifier with no VK code
-    rather than dropping it — a silently dropped modifier sends a DIFFERENT chord,
+    rather than dropping it: a silently dropped modifier sends a DIFFERENT chord,
     and the whole point of routing through ``keymap.parse_spec`` upstream is that a
     keystroke the caller did not ask for never reaches a live window.
     """
@@ -388,14 +496,43 @@ def send_key_chord(key: str, modifiers: "Sequence[str]") -> None:
     up = [_key_event(vk, 0, flags | KEYEVENTF_KEYUP)] + [
         _key_event(m, 0, KEYEVENTF_KEYUP) for m in reversed(mod_vks)
     ]
+    held = [f"key {key!r}"] + [f"{name} key" for name in reversed(modifiers)]
     try:
-        _send(down)
-    finally:
-        # Unconditional AND verified: a modifier left held would alter every keystroke
-        # the OPERATOR types next, so it is not enough to submit the release — the
-        # release batch can itself be truncated, and ``_send_release`` retries the
-        # unaccepted tail and raises rather than letting that pass silently.
-        _send_release(up)
+        accepted, error = _send(down)
+    except Exception:
+        _send_release(up, controls=held, gesture="key press")
+        raise
+    if accepted == 0:
+        raise ComputerUseUnsupported(_nothing_sent("key press", len(down), error))
+    if accepted >= len(down):
+        # Verified, not merely submitted: the release batch can itself be truncated,
+        # and ``_send_release`` retries the unaccepted tail and raises rather than
+        # letting a held modifier pass silently.
+        _send_release(up, controls=held, gesture="key press")
+        return
+    # The first ``accepted`` modifiers went down and the key did not. ``up`` and ``held``
+    # list the modifiers last and reversed, so their last ``accepted`` entries are
+    # exactly those modifiers' releases, in reverse order.
+    _send_release(up[-accepted:], controls=held[-accepted:], gesture="key press", acted=False)
+    pressed = [f"the {name} key" for name in modifiers[:accepted]]
+    raise ComputerUseUnsupported(
+        _ERR_CHORD_SHORT.format(
+            accepted=accepted,
+            total=len(down),
+            error=error,
+            pressed=_listed(pressed),
+            was="was" if accepted == 1 else "were",
+            key=key,
+        )
+    )
+
+
+#: Typing whose batch Windows accepted none of: no record went out, so nothing was typed
+#: and no key is held. The cause is read after the refusal, as for a gesture.
+_ERR_TEXT_NONE = (
+    "none of the {total} characters were accepted by the system input queue, so nothing "
+    "was typed and no key is held. {reason}"
+)
 
 
 def send_text(text: str) -> int:
@@ -408,6 +545,13 @@ def send_text(text: str) -> int:
 
     Surrogate pairs are submitted as two records, which is how a non-BMP character
     (an emoji) has to cross this API.
+
+    **Nothing went out is decided on the RECORD count, here, as the click, drag and
+    chord decide it**, and raises :class:`ComputerUseUnsupported` saying nothing was
+    typed and why Windows refused it. A count of whole characters cannot decide it: a
+    batch whose first key-down alone went out counts 0 characters, yet that key-down may
+    still type its character (``TranslateMessage`` turns it into a ``WM_CHAR``), and so
+    may the first half of a surrogate pair. That returns 0, a partial value.
     """
     if not text:
         return 0
@@ -416,7 +560,11 @@ def send_text(text: str) -> int:
         for code in _utf16_units(char):
             records.append(_key_event(0, code, KEYEVENTF_UNICODE))
             records.append(_key_event(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
-    accepted = _send(records)
+    accepted = _send(records)[0]
+    if accepted == 0:
+        raise ComputerUseUnsupported(
+            _ERR_TEXT_NONE.format(total=len(text), reason=windows_desktop.refused_input_reason())
+        )
     if accepted == len(records):
         return len(text)
     # A SHORT accept, reported in CHARACTERS the caller would recognise. Dividing the
@@ -427,7 +575,8 @@ def send_text(text: str) -> int:
     # partial write is reported as complete.
     #
     # So walk the same records back and count only the characters whose units ALL
-    # landed. A character half-written is not written.
+    # landed. A character half-written is not counted, and the caller's text says the
+    # field may hold a partial value, which covers it.
     sent_chars = 0
     consumed = 0
     for char in text:
@@ -453,8 +602,10 @@ def _utf16_units(char: str) -> "list[int]":
 # coordinate click here IS a pointer warp. That is why:
 #
 # * ``policy.resolve_click_method`` must never resolve ``auto`` onto ``global``, and
-#   the Windows driver refuses ``auto`` + coordinates outright rather than picking
-#   the only method that could serve it;
+#   nothing here serves ``auto`` + coordinates: a left single or double click is
+#   pressed by element on the control a UIA hit test finds on top at the point
+#   (``point_hit_windows``), and any other is refused rather than routed to the only
+#   method that could serve it;
 # * the driver runs ``apps_windows.hwnd_owns_point`` before every call here. A
 #   global event lands on whatever owns the pixel, so an authorized app's grant
 #   does not authorize the coordinate.
@@ -514,6 +665,11 @@ def _virtual_screen() -> "tuple[int, int, int, int]":
     )
 
 
+def virtual_screen() -> "tuple[int, int, int, int]":
+    """:func:`_virtual_screen`, for a caller outside this module; the same scope rule holds."""
+    return _virtual_screen()
+
+
 def _normalized(x: float, y: float) -> "tuple[int, int]":
     """Screen pixels -> ``SendInput``'s 0..65535 absolute space.
 
@@ -567,11 +723,26 @@ def _move_to(x: float, y: float) -> INPUT:
     )
 
 
+#: A click whose batch went out only in part, after its first press went out: that
+#: press's up went out in the batch or was released after it, so no button is held.
+_ERR_CLICK_PRESSED = (
+    "the click was only partly delivered (Windows accepted {accepted} of {total} input "
+    "records, error {error}): the {button} mouse button was pressed and released at the "
+    "point, so the click may have landed"
+)
+#: A click whose batch went out up to its move only.
+_ERR_CLICK_NOT_PRESSED = (
+    "the click was only partly delivered (Windows accepted {accepted} of {total} input "
+    "records, error {error}): the pointer moved to the point, but the {button} mouse "
+    "button was not pressed, so nothing was clicked"
+)
+
+
 def post_mouse_click(x: float, y: float, *, button: str, count: int) -> None:
     """Move the REAL cursor to the point and click it *count* times.
 
     The move and the button events go in ONE ``SendInput`` batch so no other
-    thread's input can interleave between them — without that, a click can land at
+    thread's input can interleave between them; without that, a click can land at
     wherever the pointer was moved to next rather than where it was aimed.
 
     Raises for an unknown button rather than defaulting to left: substituting a
@@ -579,42 +750,71 @@ def post_mouse_click(x: float, y: float, *, button: str, count: int) -> None:
     would have opened a menu), which is the same reason ``keymap`` refuses an
     unknown modifier.
 
-    **A TRUNCATED batch is released, not ignored.** ``SendInput`` returns how many
-    records it accepted and can stop early — a lower-level hook rejecting the
-    injection, or ``UIPI`` blocking it mid-batch — so a batch cut between a
-    button-down and its button-up leaves the operator's real mouse button PHYSICALLY
-    HELD. Nothing later un-holds it: every subsequent motion of their own hand becomes
-    a drag, which on a file manager or a canvas moves or destroys their data. So the
-    count is checked, any accepted-but-unreleased button is released, and the caller is
-    told the click failed rather than being allowed to read silence as success. This is
-    the mouse twin of ``send_key_chord``'s unconditional reverse release.
+    **A SHORT batch is reported, and released only after a press that went out.**
+    ``SendInput`` returns how many records it inserted, a prefix of the batch, and it
+    returns NORMALLY, so nothing raises. A batch cut between a button-down and its
+    button-up leaves the operator's real mouse button PHYSICALLY HELD, and nothing later
+    un-holds it: every subsequent motion of their own hand becomes a drag, which on a
+    file manager or a canvas moves or destroys their data. So the count is checked, the
+    button is released when the last record that went out is a press, and the caller is
+    told the click failed rather than being allowed to read silence as success. A count
+    that ends on the move or on an up holds nothing, so no up is sent: an up for a press
+    that never went out would release the operator's own hold of that button.
+
+    * Nothing inserted raises :class:`ComputerUseUnsupported` saying nothing was sent,
+      the pointer did not move and why Windows refused it.
+    * Anything else short raises :class:`PartialPointerGesture` with ``pointer_moved``
+      True, because the move is record 0; a rejected release raises it with the
+      release's own held-button message.
+
+    A raise from the batch leaves the count unknown, so the button is released as if it
+    went down.
     """
     flags = _MOUSE_FLAGS.get(button)
     if flags is None:
         raise ComputerUseUnsupported(f"unknown mouse button {button!r}")
     down, up = flags
+    held = (f"{button} mouse button",)
     records = [_move_to(x, y)]
     for _ in range(max(1, count)):
         records.append(_mouse_event(down))
         records.append(_mouse_event(up))
     try:
-        accepted = _send(records)
+        accepted, error = _send(records)
     except Exception:
-        # The batch may have been partly applied before the failure, so the release
-        # runs on this path too — for the same reason as the truncation path below.
-        _send_release([_mouse_event(up)])
+        _send_release([_mouse_event(up)], controls=held, gesture="click")
         raise
-    if accepted < len(records):
-        # A press is at an ODD index (0 is the move) and its release at the next even
-        # one, so an odd accepted count means the last thing delivered was a DOWN.
-        # Release unconditionally rather than only then: an extra up on an already-up
-        # button is a no-op, while a missed one is a stuck button.
-        _send_release([_mouse_event(up)])
-        raise ComputerUseUnsupported(
-            f"the click was only partly delivered ({accepted} of {len(records)} input "
-            "records accepted, likely a lower-level hook or UIPI); the button was "
-            "released so the pointer is not stuck"
-        )
+    if accepted >= len(records):
+        return
+    if accepted == 0:
+        raise ComputerUseUnsupported(_nothing_sent("click", len(records), error))
+    # A press is at an ODD index (0 is the move) and its release at the next even one,
+    # so an even count ends on a press whose up did not go out: that button is held.
+    if accepted % 2 == 0:
+        try:
+            _send_release([_mouse_event(up)], controls=held, gesture="click")
+        except ComputerUseUnsupported as exc:
+            raise PartialPointerGesture(str(exc), pointer_moved=True) from exc
+    text = _ERR_CLICK_PRESSED if accepted >= 2 else _ERR_CLICK_NOT_PRESSED
+    raise PartialPointerGesture(
+        text.format(accepted=accepted, total=len(records), error=error, button=button),
+        pointer_moved=True,
+    )
+
+
+#: A drag whose first batch went out up to its move only: the button never went down.
+_ERR_DRAG_NOT_PRESSED = (
+    "the drag was only partly delivered (Windows accepted {accepted} of {total} input "
+    "records, error {error}): the pointer moved to the start, but the {button} mouse "
+    "button was not pressed, so nothing was dragged"
+)
+#: A drag whose travel Windows refused after its press went out: it stopped there, and
+#: the button was released where the pointer last was.
+_ERR_DRAG_SHORT = (
+    "the drag was only partly delivered: Windows refused the move to point {refused} of "
+    "the {total}-point path (error {error}), so the {button} mouse button was released at "
+    "({x}, {y}), the last point the pointer reached, and the drop may have landed there"
+)
 
 
 def post_mouse_drag(
@@ -624,11 +824,11 @@ def post_mouse_drag(
     button: str,
     points: "Sequence[tuple[float, float]] | None" = None,
 ) -> None:
-    """Press at *start*, travel through *points*, release at the end — REAL cursor.
+    """Press at *start*, travel through *points*, release at the end, with the REAL cursor.
 
     *points* is the whole path including both endpoints; ``None`` means the
     two-point form ``(start, end)``. ``start`` and ``end`` are still taken
-    separately, and are what the press and release are aimed at, so a caller that
+    separately, and are what the press and the release are aimed at, so a caller that
     passes a path cannot accidentally press somewhere the confinement check did not
     authorize.
 
@@ -637,41 +837,48 @@ def post_mouse_drag(
     opposite of what :func:`_send`'s docstring asks for, so the measurement is worth
     stating: 65 move records in one batch drew a visibly corner-y polyline, while the
     same 65 points as 65 separate calls drew a smooth curve. A ``WH_MOUSE_LL`` hook
-    counted 65 of 65 events reaching the queue in BOTH shapes, so nothing is dropped
-    — Windows synthesizes ``WM_MOUSEMOVE`` from queue *state* when the target's
-    message pump asks, rather than queueing one message per injected event, so a
-    single batch mutates the cursor position many times before the target samples it
-    even once. Separate calls yield between them, which is what lets the pump observe
-    the intermediate positions. An inter-call *sleep* was measured to add nothing (0ms,
-    2ms and 8ms drew identically), so there is none: it would only cost wall-clock
-    while the operator's mouse button is held.
+    counted 65 of 65 events reaching the queue in BOTH shapes, so nothing is dropped:
+    Windows synthesizes ``WM_MOUSEMOVE`` from queue *state* when the target's message
+    pump asks, rather than queueing one message per injected event, so a single batch
+    mutates the cursor position many times before the target samples it even once.
+    Separate calls yield between them, which is what lets the pump observe the
+    intermediate positions. An inter-call *sleep* was measured to add nothing (0ms, 2ms
+    and 8ms drew identically), so there is none: it would only cost wall-clock while the
+    operator's mouse button is held.
 
     **The press and the release are each AIMED, in one batch with their own move.** The
-    press is ``[move(start), down]`` and the release is ``[move(end), up]``, and the
-    aimed release is not decoration: a bare ``up`` record carries no coordinate, so it
-    releases wherever the cursor happens to be when the OS processes it. With the path
-    now submitted as N separate calls there are N yield points where the old single
-    batch had one, so a foreign mouse move — the operator's own hand, another injector —
-    can land between the last path point and the release. Since a release is where a
-    DROP lands, and ``start``/``end`` are the two points ``hwnd_owns_point``
-    authorized, re-aiming immediately before the ``up`` is what keeps the drop inside
-    the window that was checked. It costs one extra record.
+    press is ``[move(start), down]`` and the release is ``[move(point), up]``, where the
+    point is the last one the pointer reached: ``end`` when the whole path went out. A
+    bare ``up`` record carries no coordinate, so it releases wherever the cursor happens
+    to be when the OS processes it, and with the path submitted as N separate calls there
+    are N yield points where a foreign mouse move (the operator's own hand, another
+    injector) can land before the release. A release is where a DROP lands, and every
+    path point is one ``hwnd_owns_point`` authorized, so re-aiming immediately before the
+    ``up`` keeps the drop on the path that was checked and adds no motion the travel did
+    not make. It costs one extra record.
 
-    The release is submitted even if the press or any move was rejected, for the same
-    reason the keyboard releases unconditionally: a mouse button left down is a stuck
-    button on the operator's real mouse, and every subsequent motion of their own hand
-    becomes a drag, which on a file manager moves their files. The ``finally`` covers
-    an exception; the accepted counts cover the quieter case of a ``SendInput``
-    truncated mid-way (a lower-level hook, or UIPI), which returns NORMALLY. Both end
-    with the button released, and a short delivery is reported rather than passed off
-    as done — a drag that pressed and moved but never released is exactly the
-    stuck-button state, and reporting success would leave the caller believing the drop
-    landed.
+    **The button is released once its press went out, and only then.** A mouse button
+    left down is a stuck button on the operator's real mouse, and every subsequent motion
+    of their own hand becomes a drag, which on a file manager moves their files. An up
+    for a press that never went out would instead release the operator's own physical
+    hold of that button. ``SendInput`` inserts a prefix and returns NORMALLY, so the
+    counts decide:
 
-    The release batch is built BEFORE the travel loop, so the ``finally`` cannot fail
-    while constructing it: ``_move_to`` normalizes against the virtual screen and can
-    raise, and a release that raised on the way to being sent would leave the button
-    held — the one outcome this whole discipline exists to prevent.
+    * the press batch inserted nothing: nothing is released, and
+      :class:`ComputerUseUnsupported` says nothing was sent, the pointer did not move and
+      why Windows refused it;
+    * the press batch inserted its move only: nothing is released, and
+      :class:`PartialPointerGesture` says the button was never pressed;
+    * the press went out: the travel stops at the first move Windows refuses, the
+      release runs in a ``finally`` aimed at the last point that went out, and a short
+      travel raises :class:`PartialPointerGesture` naming that point. A travel point or
+      a release that refuses raises it too, carrying that refusal's message.
+
+    Every :class:`PartialPointerGesture` here has ``pointer_moved`` True: the press
+    batch's move went out. A raise from the press batch leaves its count unknown, so the
+    button is released as if it went down. The press's move is built BEFORE anything is
+    sent, and the release reuses a move record already sent, so building the release
+    cannot fail once a press went out.
     """
     flags = _MOUSE_FLAGS.get(button)
     if flags is None:
@@ -683,45 +890,62 @@ def post_mouse_drag(
     # path whose own ends drifted by a float epsilon must not move them.
     path[0], path[-1] = start, end
 
-    # Built BEFORE the travel, so the ``finally`` below cannot fail while CONSTRUCTING
-    # the release: ``_move_to`` normalizes against the virtual screen and raises on a
-    # zero extent, and a release that raised on its way to being sent would leave the
-    # button held — the one outcome the whole release discipline exists to prevent.
-    release = [_move_to(*path[-1]), _mouse_event(up)]
-
+    # The last move record that went out, which aims the release. Built before anything
+    # is sent: ``_move_to`` normalizes against the virtual screen and raises on a zero
+    # extent, and nothing is held yet.
+    aim = _move_to(*path[0])
+    button_up = _mouse_event(up)
+    # The aiming move holds nothing, so only the button is named if the release fails.
+    held = ("", f"{button} mouse button")
     # The aim and the press in one batch (see _send: nothing may interleave between
     # them), then one call per remaining point, then the aimed release.
-    submitted = 0
-    accepted = 0
+    press = [aim, _mouse_event(down)]
     try:
-        first = [_move_to(*path[0]), _mouse_event(down)]
-        submitted += len(first)
-        accepted += _send(first)
-        for point in path[1:]:
-            submitted += 1
-            accepted += _send([_move_to(*point)])
-    finally:
-        # Unconditional AND verified: ``_send_release`` retries the unaccepted tail
-        # and RAISES rather than letting a held button pass silently. A failed release
-        # raising from ``finally`` replaces whatever the travel raised, and that
-        # precedence is deliberate — a held button is worse than a failed drag and is
-        # the condition the operator has to act on.
-        #
-        # AIMED at ``end``, not a bare ``up``: a button-up record carries no coordinate,
-        # so it releases wherever the cursor is when the OS processes it. The path now
-        # goes out as N separate calls, so there are N yield points where a foreign
-        # mouse move can land — and a release is where a DROP lands, at a point
-        # ``hwnd_owns_point`` authorized.
-        #
-        # ``atomic`` because the two records are not independent: the move is what aims the
-        # up. A tail-only retry after a partial acceptance would resend the bare ``up`` and
-        # give back exactly the unaimed release this batch exists to prevent.
-        _send_release(release, atomic=True)
-    if accepted < submitted:
-        raise ComputerUseUnsupported(
-            f"the drag was only partly delivered ({accepted} of {submitted} input "
-            "records accepted, likely a lower-level hook or UIPI); the button was "
-            "released so the pointer is not stuck"
+        accepted, error = _send(press)
+    except Exception:
+        _send_release([aim, button_up], controls=held, gesture="drag", atomic=True)
+        raise
+    if accepted == 0:
+        raise ComputerUseUnsupported(_nothing_sent("drag", len(press), error))
+    if accepted < len(press):
+        raise PartialPointerGesture(
+            _ERR_DRAG_NOT_PRESSED.format(
+                accepted=accepted, total=len(press), error=error, button=button
+            ),
+            pointer_moved=True,
+        )
+    reached = 0
+    try:
+        try:
+            for index in range(1, len(path)):
+                move = _move_to(*path[index])
+                sent, error = _send([move])
+                if sent < 1:
+                    break
+                aim, reached = move, index
+        finally:
+            # A failed release raising from ``finally`` replaces whatever the travel
+            # raised, and that precedence is deliberate: a held button is worse than a
+            # failed drag and is the condition the operator has to act on.
+            #
+            # ``atomic`` because the two records are not independent: the move is what
+            # aims the up. A tail-only retry after a partial acceptance would resend the
+            # bare ``up`` and give back exactly the unaimed release this batch prevents.
+            _send_release([aim, button_up], controls=held, gesture="drag", atomic=True)
+    except ComputerUseUnsupported as exc:
+        raise PartialPointerGesture(str(exc), pointer_moved=True) from exc
+    if reached < len(path) - 1:
+        x, y = path[reached]
+        raise PartialPointerGesture(
+            _ERR_DRAG_SHORT.format(
+                refused=reached + 2,
+                total=len(path),
+                error=error,
+                button=button,
+                x=int(x),
+                y=int(y),
+            ),
+            pointer_moved=True,
         )
 
 
@@ -819,6 +1043,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         RECT,
         RPC_E_CHANGED_MODE,
         S_OK,
+        UIA_E_ELEMENTNOTENABLED,
         VARIANT,
         VT_ARRAY,
         VT_ARRAY_R8,
@@ -852,10 +1077,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         UIA_ExpandCollapsePatternId,
         UIA_HasKeyboardFocusPropertyId,
         UIA_InvokePatternId,
+        UIA_IsControlElementPropertyId,
         UIA_IsEnabledPropertyId,
         UIA_IsExpandCollapsePatternAvailablePropertyId,
         UIA_IsInvokePatternAvailablePropertyId,
         UIA_IsPasswordPropertyId,
+        UIA_IsScrollPatternAvailablePropertyId,
         UIA_IsSelectionItemPatternAvailablePropertyId,
         UIA_IsTogglePatternAvailablePropertyId,
         UIA_LegacyIAccessiblePatternId,
@@ -878,11 +1105,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _guid,
         _libs,
         _libs_lock,
+        _thread_client,
         _thread_state,
         _VariantUnion,
         add_ref,
         automation,
         available,
+        held_automation,
         libraries,
         logger,
         owned,
@@ -914,6 +1143,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         pattern_action,
         prop_value_ex,
         scroll_element,
+        scroll_percent,
         select_element,
         set_element_focus,
         set_element_value,
@@ -923,9 +1153,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.computer_use.windows_ffi_window import (  # noqa: F401
         DWMWA_CLOAKED,
+        ERROR_INSUFFICIENT_BUFFER,
+        IMAGE_PATH_CHARS,
+        IMAGE_PATH_MAX_CHARS,
         MDT_EFFECTIVE_DPI,
         MONITOR_DEFAULTTONEAREST,
         _exe_name,
+        _image_path,
         dpi_awareness_scope,
         root_window_at_point,
         window_bounds,

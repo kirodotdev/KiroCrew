@@ -448,7 +448,9 @@ class SensitiveAgentSpecPathError(ValueError):
 SensitiveAgentSpecPathError.__module__ = "kiro_crew.agent_discovery"
 
 
-def read_agent_spec_strict(path: Path, *, operation: str, source: str) -> Any:
+def read_agent_spec_strict(
+    path: Path, *, operation: str, source: str, as_written: bool = False
+) -> Any:
     """Read one spec through the same hardened gate, keeping the failure class.
 
     :func:`_read_agent_spec` folds every refusal into ``None`` because a
@@ -474,7 +476,8 @@ def read_agent_spec_strict(path: Path, *, operation: str, source: str) -> Any:
       is a ``ValueError``), or a document that does not parse.
 
     Returns the parsed document; a non-object is the caller's to reject, as
-    the two forms' parsers leave it.
+    the two forms' parsers leave it. *as_written* is passed to the parser
+    (:func:`kiro_crew.agent_spec_format.parse_agent_spec_text`).
     """
     if path.name.startswith("._"):
         raise ValueError(f"{path} is an AppleDouble sidecar, not an agent spec")
@@ -512,7 +515,7 @@ def read_agent_spec_strict(path: Path, *, operation: str, source: str) -> Any:
         raise ValueError(f"{path}: {exc}") from exc
     except _SpecReadRefused as exc:
         raise OSError(errno.EACCES, "agent spec could not be read", str(path)) from exc
-    return parse_agent_spec_bytes(raw, path)
+    return parse_agent_spec_bytes(raw, path, as_written=as_written)
 
 
 # The fence probe's head: a UTF-8 BOM (3 bytes) plus the longest opening fence

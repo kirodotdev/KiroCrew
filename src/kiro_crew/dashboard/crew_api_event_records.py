@@ -155,7 +155,7 @@ def _checked(raw: Any, conversation_id: str, after: int) -> dict[str, Any]:
 def _number_named(text: bytes) -> int:
     try:
         line = json.loads(text)
-        number = line[_GAP] if _GAP in line else line["seq"]
+        number = _number(line)
     except (ValueError, RecursionError, KeyError, TypeError):
         return 0
     return number if _is_int(number) else 0
@@ -208,8 +208,8 @@ class EventLog:
     _promised: set[str] = field(default_factory=set)
     #: The newest number and the size of each stream file as this process last wrote it.
     _ends: dict[str, tuple[int, int]] = field(default_factory=dict)
-    #: How many requests are held open for an event now; the route counts them.
-    waits: int = 0
+    #: How many requests each caller holds open for an event now; the route counts them.
+    waits: dict[str, int] = field(default_factory=dict)
     #: What ends at the next event of a conversation, by conversation. Event-loop only.
     _waiting: dict[str, set[asyncio.Future[None]]] = field(default_factory=dict)
     _loop: asyncio.AbstractEventLoop | None = None
@@ -232,6 +232,10 @@ class EventLog:
         return self._dir() / (conversation_id + _OPEN)
 
     # ── the records ─────────────────────────────────────────────────────────
+
+    def _believe(self, raw: Any, key: str, after: int) -> dict[str, Any]:
+        """A stored line of the stream *key*, or ``ValueError``."""
+        return _checked(raw, key, after)
 
     def _write(self, path: Path, text: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -327,7 +331,7 @@ class EventLog:
                 raise ValueError("the stream is longer than one is written")
             for text in raw[: raw.rfind(b"\n") + 1].decode("utf-8").splitlines():
                 after = _number(lines[-1]) if lines else 0
-                lines.append(_checked(json.loads(text), conversation_id, after))
+                lines.append(self._believe(json.loads(text), conversation_id, after))
         except (ValueError, RecursionError):
             lost = [{_GAP: _highest_number_named(path) + 1}]
             logger.warning(
@@ -437,41 +441,49 @@ class EventLog:
         so does a process that dies before the turn's end is written (:meth:`_promise`).
         """
         with RETENTION_LOCK:
-            written = False
             if kind == TURN_STARTED:
                 self._turns[conversation_id] = self._turns.get(conversation_id, 0) + 1
-            try:
-                # Before the promise: an open marker of a process that died counts.
-                broken = self._broken(conversation_id)
-                self._promise(conversation_id)
-                event = {
+            written = self._put(
+                conversation_id,
+                {
                     "event_id": "evt_" + uuid.uuid4().hex,
                     "type": kind,
                     "conversation": conversation_id,
                     "response": response_id,
                     "created_at": int(self.clock()),
                     "data": data,
-                }
-                if broken or not self._append(conversation_id, event):
-                    lines = self._lines(conversation_id)
-                    if broken:
-                        lines = self._mended(lines)
-                    seq = (_number(lines[-1]) if lines else 0) + 1
-                    self._store(conversation_id, [*lines, {"seq": seq, **event}])
-                written = True
-                if broken:
-                    self._unbreak(conversation_id)
-            except (OSError, ValueError) as exc:
-                logger.warning(
-                    "Crew API event %s of %s was not written: %s",
-                    kind,
-                    conversation_id,
-                    type(exc).__name__,
-                )
-                self._break(conversation_id)
+                },
+            )
             if kind == TURN_COMPLETED:
                 self._turn_ended(conversation_id, written)
         self._wake(conversation_id)
+
+    def _put(self, key: str, event: dict[str, Any]) -> bool:
+        """Write *event*, numbered one above the newest line, to the stream *key*;
+        whether it was written. Never raises: an event that cannot be written leaves
+        the stream broken. The caller holds ``RETENTION_LOCK``."""
+        try:
+            # Before the promise: an open marker of a process that died counts.
+            broken = self._broken(key)
+            self._promise(key)
+            if broken or not self._append(key, event):
+                lines = self._lines(key)
+                if broken:
+                    lines = self._mended(lines)
+                seq = (_number(lines[-1]) if lines else 0) + 1
+                self._store(key, [*lines, {"seq": seq, **event}])
+            if broken:
+                self._unbreak(key)
+        except (OSError, ValueError) as exc:
+            logger.warning(
+                "Crew API event %s of %s was not written: %s",
+                event["type"],
+                key,
+                type(exc).__name__,
+            )
+            self._break(key)
+            return False
+        return True
 
     def lost(self, conversation_id: str) -> None:
         """An event of the conversation could not be stored: mark its stream broken,
@@ -592,6 +604,11 @@ class EventLog:
         except RuntimeError:
             # The loop is closed: nobody is waiting.
             pass
+
+    @property
+    def closed(self) -> bool:
+        """Whether the gateway is stopping: no wait lasts, and an open stream ends."""
+        return self._closed
 
     def close(self) -> None:
         """End every wait, and let none begin: the gateway is stopping."""

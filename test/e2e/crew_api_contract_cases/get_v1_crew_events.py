@@ -1,10 +1,10 @@
-"""``GET /v1/crew/events``: one conversation's event stream, as paged JSON."""
+"""``GET /v1/crew/events``: one conversation's event stream and the instance stream, as paged JSON."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from e2e.crew_api_contract_spec import APP, OWNER, Case
+from e2e.crew_api_contract_spec import APP, APP_WITH_BOTS, OWNER, Case
 
 
 def _is_one_turn_from_start_to_end(body: Any) -> None:
@@ -25,6 +25,18 @@ def _names_where_to_resync(body: Any) -> None:
     error = body["error"]
     assert error["type"] == "resync_required_error", body
     assert error["latest_seq"] >= error["oldest_seq"] >= 1, body
+
+
+def _is_the_instance_stream(body: Any) -> None:
+    # The query's own turn made at least one conversation.
+    assert body["latest_seq"] >= 1 and body["has_more"] is False, body
+    for event in body["events"]:
+        assert event["type"] in ("conversation.created", "conversation.deleted", "grant.revoked")
+        assert event["response"] is None, body
+
+
+def _is_an_empty_stream(body: Any) -> None:
+    assert (body["events"], body["latest_seq"], body["has_more"]) == ([], 0, False), body
 
 
 def _of_a_turn(**query: str) -> Any:
@@ -62,16 +74,41 @@ CASES = [
         query={"conversation": "conv_" + "0" * 32, "since": "0"},
     ),
     Case(
-        "the instance stream is not served yet",
+        "the owner reads the instance stream",
         OWNER,
-        422,
-        "capability_unavailable",
+        200,
+        # A turn that starts its own conversation writes conversation.created.
+        query=lambda gateway: (
+            {"since": "0", "limit": "1000"} if gateway.conversation_with_a_turn() else {}
+        ),
+        check=_is_the_instance_stream,
     ),
     Case(
-        "an app is refused while the route serves the owner alone",
+        "an app reads the stream of a conversation its grant opened",
+        APP,
+        200,
+        query=lambda gateway: {"conversation": gateway.app_conversation(), "since": "0"},
+        check=_is_an_empty_stream,
+    ),
+    Case(
+        "the owner's conversation has no stream for an app",
+        APP,
+        404,
+        "not_found",
+        query=_of_a_turn(since="0", wait="30"),
+    ),
+    Case(
+        "an app is refused the instance stream",
         APP,
         403,
         "owner_only",
+        query={"since": "0", "wait": "30"},
+    ),
+    Case(
+        "an app without conversations:read is refused",
+        APP_WITH_BOTS,
+        403,
+        "insufficient_scope",
         query={"conversation": "conv_" + "0" * 32, "since": "0", "wait": "30"},
     ),
 ]

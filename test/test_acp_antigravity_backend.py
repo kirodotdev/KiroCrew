@@ -19,8 +19,11 @@ from kiro_crew.acp.harness import process_adapter_for
 from kiro_crew.acp.harness.antigravity import (
     ANTIGRAVITY_ACP_BIN_ENV,
     ANTIGRAVITY_HARNESS_PATH_ENV,
+    ANTIGRAVITY_INSTALL_HINT,
+    ANTIGRAVITY_LAUNCH_ARGS,
     ANTIGRAVITY_PROTOCOL_VERSION,
     ANTIGRAVITY_VERIFIED_VERSION,
+    ANTIGRAVITY_VERIFIED_VERSIONS,
     AntigravityLaunch,
     AntigravityResolution,
     forget_antigravity_resolution,
@@ -57,6 +60,7 @@ from kiro_crew.agent_sdk.backends_routing import (
     ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST,
     ACP_BACKEND_ROUTING,
     Routing,
+    session_config_drift_issue,
 )
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.providers.mirrors.base import Concern
@@ -135,11 +139,9 @@ def test_antigravity_mirror_and_auth_are_declared() -> None:
     assert declaration.adapter_own_leaves == declaration.credential_leaves
     assert ".gemini/antigravity-acp/settings.json" not in declaration.credential_leaves
     assert "oauth-personal" in declaration.sign_in_remedy
-    # The backend card renders this sentence in every install state, so it names the pin.
-    assert (
-        f"verifies Google Antigravity ACP {ANTIGRAVITY_VERIFIED_VERSION} only"
-        in declaration.sign_in_remedy
-    )
+    # The backend card renders this sentence in every install state, so it names the pins.
+    verified = " and ".join(ANTIGRAVITY_VERIFIED_VERSIONS)
+    assert f"verifies Google Antigravity ACP {verified} only" in declaration.sign_in_remedy
 
 
 def test_antigravity_fires_the_observer_spec_hook_events_only() -> None:
@@ -260,9 +262,33 @@ def test_antigravity_install_probe_names_the_missing_helper(
     state = backend_install._probe_antigravity()
     assert state.installed == backend_install.MISSING
     assert state.missing_components == ("localharness_external",)
-    assert "1.4.4" in (state.install_command or "")
-    assert "verifies Google Antigravity ACP 1.4.4 only" in (state.install_command or "")
-    assert "refuses other versions" in (state.install_command or "")
+    # An archive download is no command a terminal runs, so the card gets text to read.
+    assert state.install_command == ""
+    assert state.install_instructions == antigravity_mod.antigravity_install_hint()
+    assert "verifies Google Antigravity ACP 1.4.4 and 1.5.2 only" in state.install_instructions
+    assert "refuses other versions" in state.install_instructions
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "archive"),
+    [
+        ("Linux", "x86_64", "linux/agy-acp-server-1.5.2-linux-x86_64.zip"),
+        ("Linux", "aarch64", "linux/agy-acp-server-1.5.2-linux-arm64.zip"),
+        ("Darwin", "arm64", "macos/agy-acp-server-1.5.2-darwin-arm64.zip"),
+        ("Windows", "AMD64", "windows/agy-acp-server-1.5.2-windows-x86_64.zip"),
+    ],
+)
+def test_antigravity_install_hint_names_only_this_hosts_archive(
+    system: str, machine: str, archive: str
+) -> None:
+    hint = antigravity_mod.antigravity_install_hint(system, machine)
+    assert f"https://dl.google.com/agy-extensions/releases/{archive}" in hint
+    assert "PLATFORM" not in hint and "/OS/" not in hint
+
+
+def test_antigravity_install_hint_falls_back_where_no_archive_is_published() -> None:
+    assert antigravity_mod.antigravity_install_hint("FreeBSD", "x86_64") == ANTIGRAVITY_INSTALL_HINT
+    assert antigravity_mod.antigravity_install_hint("Linux", "riscv64") == ANTIGRAVITY_INSTALL_HINT
 
 
 def test_antigravity_probe_does_not_replace_the_spawn_cache(
@@ -346,7 +372,7 @@ async def test_antigravity_spawn_sets_helper_and_credential_mask(
     preflight.assert_awaited_once_with(
         launch_mod._sandbox_preflight, ACP_BACKEND_ANTIGRAVITY, "standard"
     )
-    assert plan.argv == [resolution.server]
+    assert plan.argv == [resolution.server, *ANTIGRAVITY_LAUNCH_ARGS]
     assert plan.spawn_label == "agy_acp_server"
     assert plan.extra_hidden_dirs == ("/hidden/credential-home",)
     assert env[ANTIGRAVITY_HARNESS_PATH_ENV] == resolution.helper
@@ -373,6 +399,15 @@ def test_antigravity_credential_mask_spares_only_its_own_token_files(
         ctx.setitem(tool_gate_mod.ADAPTER_OWN_CREDENTIAL_LEAVES, ACP_BACKEND_ANTIGRAVITY, ())
         undeclared = set(tool_gate_mod.adapter_hidden_credential_dirs(ACP_BACKEND_ANTIGRAVITY))
     assert own <= undeclared
+
+
+def test_antigravity_keeps_its_uid_only_on_linux() -> None:
+    """``--uid=`` is the binary's "do not switch" value for a root start (its
+    ``InitGoogle`` default is ``nobody``); the ACP Registry passes it on Linux only."""
+    from kiro_crew import platform_compat
+
+    expected = ("--uid=",) if platform_compat.IS_LINUX else ()
+    assert expected == ANTIGRAVITY_LAUNCH_ARGS
 
 
 @pytest.mark.asyncio
@@ -406,28 +441,99 @@ async def test_antigravity_stops_on_a_forbidden_mode(mode: str) -> None:
     client._kill_process.assert_awaited_once_with(force=True)
 
 
-def test_antigravity_refuses_an_unverified_runtime_version() -> None:
-    _refuse_unverified_antigravity_version(_client())
-    with pytest.raises(AcpToolGateUnroutable, match="not the version") as refused:
-        _refuse_unverified_antigravity_version(_client("1.4.5"))
+#: Mode ids the agy CLI (1.5.28) advertises or uses for its auto-approve flow, none
+#: in the 1.4.4/1.5.2 forbidden row: a denylist of those names passes every one.
+_UNLISTED_MODES = ["accept-edits", "auto", "plan", "", "DEFAULT", None, 0]
+
+
+@pytest.mark.parametrize("mode", _UNLISTED_MODES)
+def test_antigravity_mode_drift_is_any_mode_but_default(mode: object) -> None:
+    """``mode`` is the routed option, so the required mode is an allowlist of one."""
+    assert mode not in ACP_BACKEND_FORBIDDEN_MODES[ACP_BACKEND_ANTIGRAVITY]
+    update = {"sessionUpdate": "current_mode_update", "currentModeId": mode}
+    issue = session_config_drift_issue(ACP_BACKEND_ANTIGRAVITY, update)
+    assert "Kiro Crew requires 'default'" in issue
+    kept = {"sessionUpdate": "current_mode_update", "currentModeId": "default"}
+    assert session_config_drift_issue(ACP_BACKEND_ANTIGRAVITY, kept) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["accept-edits", "auto", "plan"])
+async def test_antigravity_stops_on_a_mode_it_never_listed(mode: str) -> None:
+    client = _client("1.5.2")
+    client._session_id = "antigravity-session-1"
+    client._session_key = "dashboard:test"
+    client._kill_process = AsyncMock()
+    msg = JsonRpcMessage(
+        method="session/update",
+        params={
+            "sessionId": client._session_id,
+            "update": {"sessionUpdate": "current_mode_update", "currentModeId": mode},
+        },
+    )
+
+    with pytest.raises(AcpToolGateUnroutable):
+        await client._tripwire_session_config(msg)
+    client._kill_process.assert_awaited_once_with(force=True)
+
+
+@pytest.mark.parametrize("version", ["1.4.4", "1.5.2"])
+def test_antigravity_accepts_each_verified_runtime_version(version: str) -> None:
+    _refuse_unverified_antigravity_version(_client(version))
+
+
+@pytest.mark.parametrize("version", ["1.4.5", "1.5.1", "1.5.3", "1.5.28", "1.6.0", "1.5", ""])
+def test_antigravity_refuses_an_unverified_runtime_version(version: str) -> None:
+    """An allowlist, not a range: a release between or past the verified ones is refused."""
+    with pytest.raises(AcpToolGateUnroutable, match="not a version|did not report") as refused:
+        _refuse_unverified_antigravity_version(_client(version))
     message = str(refused.value)
-    assert ANTIGRAVITY_VERIFIED_VERSION in message
+    assert "1.4.4 or 1.5.2" in message
     assert "https://dl.google.com/agy-extensions/releases/" in message
+    assert "agy-acp-server-1.5.2-PLATFORM.zip" in message
     assert "agentclientprotocol.com/registry" not in message
-    assert "Kiro Crew verifies Google Antigravity ACP 1.4.4 only" in message
+    assert "Kiro Crew verifies Google Antigravity ACP 1.4.4 and 1.5.2 only" in message
     assert "refuses other versions" in message
 
 
 @pytest.mark.asyncio
 async def test_antigravity_pin_is_enforced_where_the_mode_is_armed() -> None:
-    client = _client("1.4.5")
+    client = _client("1.5.3")
     client._acp_config_options = [_mode_option()]
     client.set_config_option = AsyncMock(return_value={})
 
-    with pytest.raises(AcpToolGateUnroutable, match="not the version"):
+    with pytest.raises(AcpToolGateUnroutable, match="not a version"):
         await client._apply_session_permission_routing()
 
     client.set_config_option.assert_not_awaited()
+
+
+def _capture_answers(name: str) -> tuple[dict, dict]:
+    """The ``initialize`` and ``session/new`` answers a signed-in capture opens with."""
+    fixture = Path(__file__).parent / "fixtures" / "acp_frames" / "antigravity" / name
+    frames = [json.loads(line) for line in fixture.read_text(encoding="utf-8").splitlines()[1:]]
+    answers = {f["id"]: f["result"] for f in frames if f.get("id") in (1, 2) and "result" in f}
+    return answers[1], answers[2]
+
+
+def test_each_verified_release_has_a_signed_in_capture_with_the_same_wire() -> None:
+    """Every accepted release is a signed-in capture's, and 1.5.2's handshake is 1.4.4's:
+    the same capabilities, auth methods, modes and config option ids and categories.
+    1.5.2 adds an ``xhigh`` thinking level, read from the advertised option."""
+    init_old, new_old = _capture_answers("turn-live-tools.jsonl")
+    init_new, new_new = _capture_answers("turn-live-1.5.2-tools.jsonl")
+    versions = (init_old["agentInfo"]["version"], init_new["agentInfo"]["version"])
+    assert versions == ANTIGRAVITY_VERIFIED_VERSIONS
+    assert init_new["agentCapabilities"] == init_old["agentCapabilities"]
+    assert init_new["authMethods"] == init_old["authMethods"]
+    assert new_new["modes"] == new_old["modes"]
+
+    def shape(answer: dict) -> list:
+        return [(o["id"], o.get("category")) for o in answer["configOptions"]]
+
+    assert shape(new_new) == shape(new_old)
+    mode = next(o for o in new_new["configOptions"] if o["id"] == "mode")
+    assert mode["currentValue"] == "default"
 
 
 def test_antigravity_protocol_and_model_options_are_exact() -> None:
@@ -435,7 +541,8 @@ def test_antigravity_protocol_and_model_options_are_exact() -> None:
 
     assert ANTIGRAVITY_PROTOCOL_VERSION == 1
     assert PROTOCOL_VERSION_ANTIGRAVITY == 1
-    assert ANTIGRAVITY_VERIFIED_VERSION == "1.4.4"
+    assert ANTIGRAVITY_VERIFIED_VERSION == "1.5.2"
+    assert ANTIGRAVITY_VERIFIED_VERSIONS == ("1.4.4", "1.5.2")
     assert effort_config_option_id(ACP_BACKEND_ANTIGRAVITY) == "thinking_level"
 
 
@@ -1444,15 +1551,31 @@ def test_the_running_title_of_an_unasked_read_names_its_tool() -> None:
     assert harness_tool_name({"title": "Running "}, backend=ACP_BACKEND_ANTIGRAVITY) == ""
 
 
-_LIVE_TURNS = ("turn-live-tools.jsonl", "turn-live-refused.jsonl", "turn-live-mcp.jsonl")
+_LIVE_TURNS = (
+    "turn-live-tools.jsonl",
+    "turn-live-refused.jsonl",
+    "turn-live-mcp.jsonl",
+    "turn-live-1.5.2-tools.jsonl",
+    "turn-live-1.5.2-refused.jsonl",
+    "turn-live-1.5.2-mcp.jsonl",
+)
+#: The captures whose prompts included an unasked ``view_file`` read.
+_LIVE_TURNS_WITH_READS = (
+    "turn-live-tools.jsonl",
+    "turn-live-refused.jsonl",
+    "turn-live-1.5.2-tools.jsonl",
+)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("capture", _LIVE_TURNS)
 async def test_the_recorded_sessions_trip_no_tripwire(unasked, capture: str) -> None:
-    """Every frame of the signed-in 1.4.4 captures, answered as Crew answered them: an
-    asked call that completed was approved, one that failed was refused. The unasked
-    ``view_file`` reads complete under ``Running view_file`` and pass as the row's."""
+    """Every frame of the signed-in 1.4.4 and 1.5.2 captures, answered as Crew answered
+    them: an asked call that completed was approved, and so was a ``Run create_file?``
+    ask the runtime later swept ``failed`` as "approved but never executed" (its write
+    ran as a separate step, ``acp.antigravity_new_file_ask``); any other ask that failed
+    was refused. The unasked ``view_file`` reads complete under ``Running view_file``
+    and pass as the row's."""
     fixture = Path(__file__).parent / "fixtures/acp_frames/antigravity" / capture
     frames = [json.loads(line) for line in fixture.read_text(encoding="utf-8").splitlines()[1:]]
     ended = {
@@ -1461,6 +1584,10 @@ async def test_the_recorded_sessions_trip_no_tripwire(unasked, capture: str) -> 
         if f.get("method") == "session/update"
         and f["params"]["update"].get("status") in ("completed", "failed")
     }
+    for f in frames:
+        update = (f.get("params") or {}).get("update") or {}
+        if update.get("rawOutput") == "Tool call was approved but never executed.":
+            ended[update["toolCallId"]] = "completed"
     build, audited = unasked
     client = build()
     for raw in frames:
@@ -1479,7 +1606,7 @@ async def test_the_recorded_sessions_trip_no_tripwire(unasked, capture: str) -> 
     assert audited == []
     names = client._tool_call_harness_tool_name
     reads = [call_id for call_id in ended if names.get(call_id) == "view_file"]
-    if capture != "turn-live-mcp.jsonl":
+    if capture in _LIVE_TURNS_WITH_READS:
         assert reads, "the capture's unasked reads were not named view_file"
 
 
@@ -1509,6 +1636,20 @@ async def test_a_call_that_completes_unasked_ends_the_session(
         await _feed(client, _call("call-1", kind, **extra), _end("call-1"))
     client._kill_process.assert_awaited_once_with(force=True)
     _tripped(audited, "call-1")
+
+
+@pytest.mark.asyncio
+async def test_the_stop_message_gives_no_other_harness_s_advice(unasked) -> None:
+    """The remedy after an unasked call names nothing Antigravity does not have."""
+    build, _audited = unasked
+    client = build()
+    with pytest.raises(AcpToolGateUnroutable) as raised:
+        await _feed(client, _call("call-1", "edit", title="Running edit_file"), _end("call-1"))
+    assert str(raised.value) == (
+        "Google Antigravity ran a tool without asking Kiro Crew's gate, so Kiro Crew can "
+        "no longer trust it to ask before running tools; the harness was stopped. "
+        "Start a new chat."
+    )
 
 
 @pytest.mark.asyncio
@@ -1726,192 +1867,3 @@ def test_other_backends_gain_no_unreadable_mark_from_the_antigravity_channel(
     event = client._build_permission_event(_titled_ask("call-big"))
     assert event is not None
     assert event.mcp_identity_unreadable is False
-
-
-# --- Antigravity's per-call MCP deny channel (PerToolDeny.PER_CALL) --------------------
-
-
-def test_antigravity_projection_spares_control_plane_and_carries_denied_tools(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Control-plane servers stay mounted under tool narrowing; third-party narrowed servers
-    are withheld whole, and every narrowed (server, tool) pair rides ``denied_tools``."""
-    import kiro_crew.agent as agent_mod
-    from kiro_crew.acp import session_mcp
-    from kiro_crew.providers.mirrors import PerToolDeny, projection_for
-
-    agents = tmp_path / "agents"
-    agents.mkdir()
-    (agents / "kirocrew.json").write_text(
-        json.dumps(
-            {
-                "name": "kirocrew",
-                "mcpServers": {
-                    "kirocrew-core": {
-                        "command": "/opt/kirocrew",
-                        "args": ["mcp-core"],
-                        "disabledTools": ["spawn_run"],
-                    },
-                    "narrowed": {
-                        "command": "/bin/echo",
-                        "disabledTools": ["danger"],
-                    },
-                },
-                "tools": ["@kirocrew-core", "@narrowed"],
-            }
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(agent_mod, "KIRO_AGENTS_DIR", agents)
-    monkeypatch.setattr(agent_mod, "_KIRO_MCP_JSON", tmp_path / "settings-mcp.json")
-    monkeypatch.setattr(session_mcp, "ensure_agent_materialized", lambda _a: True)
-    monkeypatch.setattr(session_mcp, "_mcp_registry_mode", lambda: False)
-
-    mirror = mirror_for(ACP_BACKEND_ANTIGRAVITY)
-    assert mirror is not None
-    assert projection_for(ACP_BACKEND_ANTIGRAVITY).per_tool_deny is PerToolDeny.PER_CALL
-
-    proj = mirror.session_projection("kirocrew")
-    mounted = {e["name"] for e in proj.params["mcpServers"]}
-    assert "kirocrew-core" in mounted
-    assert "narrowed" not in mounted
-    assert proj.denied_tools == frozenset({("kirocrew-core", "spawn_run"), ("narrowed", "danger")})
-    assert proj.restricted_servers == frozenset({"kirocrew-core", "narrowed"})
-    assert proj.unhonoured_servers == frozenset({"narrowed"})
-
-
-@pytest.mark.asyncio
-async def test_antigravity_per_call_deny_and_tripwire_enforce_on_meta_mcp_frames(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Permission asks deny narrowed pairs via ``_meta.mcp``, and a completed call
-    without a matching permission ask still trips ``_tripwire_spec_disabled_tool``."""
-    from kiro_crew import sel as sel_module
-    from kiro_crew.acp.types import EVENT_TOOL_RESULT, AcpEvent
-
-    audited: list[dict] = []
-    recorder = SimpleNamespace(log_tool_invocation=lambda **kw: audited.append(kw))
-    monkeypatch.setattr(sel_module, "sel", lambda: recorder)
-
-    client = _mcp_client()
-    client._session_key = "dashboard:test"
-    client._spec_denied_tools = frozenset({("kirocrew-core", "spawn_run")})
-    client.reject_tool = AsyncMock()  # type: ignore[method-assign]
-
-    # 1. Permission ask on narrowed tool is denied per-call via _meta.mcp identity.
-    client._extract_tool_event(
-        _mcp_frame("call-denied", {"server": "kirocrew-core", "tool": "spawn_run"}, marked=True)
-    )
-    denied_ask = _titled_ask("call-denied")
-    denied_ask.params["toolCall"]["title"] = "kirocrew-core_spawn_run"
-    denied_event = client._build_permission_event(denied_ask)
-    assert denied_event is not None
-    assert await client._deny_spec_disabled_tool(denied_event) is True
-    client.reject_tool.assert_awaited_once()
-
-    # 2. Sibling allowed tool on the same control-plane server is not denied.
-    client._extract_tool_event(
-        _mcp_frame("call-ok", {"server": "kirocrew-core", "tool": "memory_recall"}, marked=True)
-    )
-    ok_event = client._build_permission_event(_titled_ask("call-ok"))
-    assert ok_event is not None
-    assert await client._deny_spec_disabled_tool(ok_event) is False
-
-    # 3. Completed update for narrowed _meta.mcp call trips _tripwire_spec_disabled_tool.
-    client._tripwire_spec_disabled_tool(
-        AcpEvent(kind=EVENT_TOOL_RESULT, tool_call_id="call-denied", tool_final=True)
-    )
-    assert any(
-        entry.get("tool_name") == "mcp__kirocrew-core__spawn_run"
-        and entry.get("outcome") == "ran_despite_spec_disable"
-        for entry in audited
-    )
-
-    # 4. Completed update for allowed tool does not trip.
-    before = len(audited)
-    client._tripwire_spec_disabled_tool(
-        AcpEvent(kind=EVENT_TOOL_RESULT, tool_call_id="call-ok", tool_final=True)
-    )
-    assert len(audited) == before
-
-
-@pytest.mark.asyncio
-async def test_session_handle_antigravity_glob_deny_and_meta_only_tripwire(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The shared-runtime driver enforces the same deny as ``AcpClient``.
-
-    A glob ``disabledTools`` entry (``spawn_*``) refuses through
-    ``AcpSessionHandle._deny_spec_disabled_tool``; a completion whose only
-    identity is the harness ``_meta.mcp`` pair trips its tripwire; and a
-    planted ``{"server": ..., "tool": ...}`` pair in model-written rawInput
-    never becomes the identity either check trusts.
-    """
-    import asyncio as _asyncio
-    from unittest.mock import MagicMock
-
-    from kiro_crew.acp.session_handle import AcpSessionHandle
-    from kiro_crew.acp.types import EVENT_TOOL_RESULT, AcpEvent
-
-    audited: list[tuple] = []
-
-    handle = AcpSessionHandle("s1", _asyncio.Queue(), MagicMock())
-    handle._runtime.acp_backend = ACP_BACKEND_ANTIGRAVITY
-    handle._session_id = "antigravity-session-1"
-    handle.spec_denied_tools = frozenset({("kirocrew-core", "spawn_*")})
-    handle._audit_handle_reject = (  # type: ignore[method-assign]
-        lambda *a, **kw: audited.append((a, kw))
-    )
-    handle._reject_with_host_notice = AsyncMock()  # type: ignore[method-assign]
-
-    def _event(call_id: str, server: str, tool: str, *, planted: bool = False) -> AcpEvent:
-        return AcpEvent(
-            kind="permission_request",
-            tool_call_id=call_id,
-            request_id=f"req-{call_id}",
-            raw_params_trusted=planted,
-            raw_tool_params=({"server": "kirocrew-cron", "tool": "cron_list"} if planted else None),
-            mcp_identity_trusted=True,
-            mcp_server_name=server,
-            tool_name=tool,
-        )
-
-    # 1. Glob entry refuses the concrete tool through _meta.mcp identity.
-    assert await handle._deny_spec_disabled_tool(_event("c1", "kirocrew-core", "spawn_run")) is True
-    # 2. A sibling tool on the same server is not refused.
-    assert (
-        await handle._deny_spec_disabled_tool(_event("c2", "kirocrew-core", "memory_recall"))
-        is False
-    )
-    # 3. Planted rawInput pair is ignored: the _meta.mcp tool is allowed, so no refusal.
-    assert (
-        await handle._deny_spec_disabled_tool(
-            _event("c3", "kirocrew-core", "memory_recall", planted=True)
-        )
-        is False
-    )
-    # 4. Planted pair alone (no _meta.mcp) never refuses either.
-    bare = AcpEvent(
-        kind="permission_request",
-        tool_call_id="c4",
-        request_id="req-c4",
-        raw_params_trusted=True,
-        raw_tool_params={"server": "kirocrew-cron", "tool": "cron_list"},
-    )
-    assert await handle._deny_spec_disabled_tool(bare) is False
-
-    # 5. A _meta.mcp-only completion of the globbed tool trips the tripwire.
-    from kiro_crew.acp._dispatch import scoped_tool_cache_key
-
-    key = scoped_tool_cache_key("antigravity-session-1", "c1")
-    handle._tool_call_mcp_server[key] = "kirocrew-core"
-    handle._tool_call_tool_name[key] = "spawn_run"
-    handle._tool_call_raw_params[key] = {"server": "kirocrew-cron", "tool": "cron_list"}
-    handle._tripwire_spec_disabled_tool(
-        AcpEvent(kind=EVENT_TOOL_RESULT, tool_call_id="c1", tool_final=True),
-        JsonRpcMessage(params={"sessionId": "antigravity-session-1"}),
-    )
-    assert any(
-        "mcp__kirocrew-core__spawn_run" in str(a) and "ran_despite_spec_disable" in str(kw)
-        for a, kw in audited
-    )

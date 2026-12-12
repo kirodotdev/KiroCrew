@@ -29,6 +29,7 @@ from kiro_crew.acp import runtime as acp_runtime
 from kiro_crew.acp import session_mcp
 from kiro_crew.acp.harness.codex import CodexHarness
 from kiro_crew.providers.mirrors.codex import (
+    codex_elements,
     codex_name,
     drop_unadvertised_transports,
 )
@@ -71,6 +72,26 @@ def pump(stream, q):
     q.put(None)
 
 
+def read_until(q, got, rid, deadline):
+    # Collect answers by id until *rid* is in, the adapter stops, or the deadline.
+    while rid not in got:
+        budget = deadline - time.time()
+        if budget <= 0:
+            break
+        try:
+            line = q.get(timeout=budget)
+        except queue.Empty:
+            break
+        if line is None:
+            break
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(msg.get("id"), int):
+            got[msg["id"]] = msg
+
+
 def drive(element):
     p = subprocess.Popen(
         [node, entry], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -87,27 +108,15 @@ def drive(element):
             p.stdin.write(json.dumps(o) + "\n")
             p.stdin.flush()
 
+        got, deadline = {}, time.time() + 90
         send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
               "params": {"protocolVersion": 1, "clientCapabilities": {"fs": {}}}})
+        # One request at a time, as Crew's client sends them: the adapter refuses
+        # session/new until it has answered initialize.
+        read_until(q, got, 1, deadline)
         send({"jsonrpc": "2.0", "id": 2, "method": "session/new",
               "params": {"cwd": os.path.join(root, "work"), "mcpServers": [element]}})
-        got, deadline = {}, time.time() + 90
-        while 2 not in got:
-            budget = deadline - time.time()
-            if budget <= 0:
-                break
-            try:
-                line = q.get(timeout=budget)
-            except queue.Empty:
-                break
-            if line is None:
-                break
-            try:
-                msg = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(msg.get("id"), int):
-                got[msg["id"]] = msg
+        read_until(q, got, 2, deadline)
         if 2 in got and "result" in got[2]:
             # The child MCP server is launched and tools/list is queried after session/new answers.
             for _ in range(120):
@@ -160,11 +169,11 @@ _, bad = drive({"name": "no-command", "args": [], "env": []})
 out["malformed_error"] = bad.get("error")
 out["malformed_ok"] = bool(bad.get("result"))
 
-# FOLD MEASUREMENT. codex registers by name with `insert`, so a collision is
-# observable as a child that never launches. "probe  one" (TWO spaces) folds to
-# "probe__one" under codex's per-character rule and to "probe_one" under a
-# collapsing one -- so pairing it with a literal "probe__one" discriminates them:
-# per-character means one slot and ONE report file, collapsing means two.
+# FOLD MEASUREMENT. The adapter folds each name and refuses a session/new whose
+# folded names clash. "probe  one" (TWO spaces) folds to "probe__one" under codex's
+# per-character rule and to "probe_one" under a collapsing one -- so pairing it
+# with a literal "probe__one" discriminates them: per-character means a clash and
+# a refusal, collapsing means two names, an accepted session and two report files.
 fold_a = os.path.join(root, "fold-a.json")
 fold_b = os.path.join(root, "fold-b.json")
 for path in (fold_a, fold_b):
@@ -188,38 +197,27 @@ try:
         p_fold.stdin.write(json.dumps(o) + "\n")
         p_fold.stdin.flush()
 
-    send_fold({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-               "params": {"protocolVersion": 1, "clientCapabilities": {"fs": {}}}})
-    send_fold({"jsonrpc": "2.0", "id": 2, "method": "session/new",
-               "params": {"cwd": os.path.join(root, "work"), "mcpServers": [
-                   stub_named("probe  one", fold_a), stub_named("probe__one", fold_b)]}})
     got_fold, deadline = {}, time.time() + 90
     q_fold = queue.Queue()
     threading.Thread(target=pump, args=(p_fold.stdout, q_fold), daemon=True).start()
-    while 2 not in got_fold:
-        budget = deadline - time.time()
-        if budget <= 0:
-            break
-        try:
-            line = q_fold.get(timeout=budget)
-        except queue.Empty:
-            break
-        if line is None:
-            break
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(msg.get("id"), int):
-            got_fold[msg["id"]] = msg
-    for _ in range(60):
-        if os.path.exists(fold_a) or os.path.exists(fold_b):
-            break
-        time.sleep(0.25)
-    time.sleep(4)
+    send_fold({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+               "params": {"protocolVersion": 1, "clientCapabilities": {"fs": {}}}})
+    read_until(q_fold, got_fold, 1, deadline)
+    send_fold({"jsonrpc": "2.0", "id": 2, "method": "session/new",
+               "params": {"cwd": os.path.join(root, "work"), "mcpServers": [
+                   stub_named("probe  one", fold_a), stub_named("probe__one", fold_b)]}})
+    read_until(q_fold, got_fold, 2, deadline)
+    if "result" in (got_fold.get(2) or {}):
+        # Accepted: give both children time to launch, so the count is the fold's.
+        for _ in range(60):
+            if os.path.exists(fold_a) or os.path.exists(fold_b):
+                break
+            time.sleep(0.25)
+        time.sleep(4)
 finally:
     reap(p_fold)
 out["fold_session_ok"] = bool((got_fold.get(2) or {}).get("result"))
+out["fold_error"] = (got_fold.get(2) or {}).get("error")
 out["fold_children"] = sorted(
     n for n, pth in (("probe  one", fold_a), ("probe__one", fold_b)) if os.path.exists(pth)
 )
@@ -449,18 +447,21 @@ def test_the_driver_runner_reaps_descendants_on_the_timeout_path(
 
 @pytest.mark.real_adapter
 def test_real_codex_acp_accepts_the_crew_stdio_element():
-    """Anti-drift guard: four undocumented adapter facts the projection depends on.
+    """Anti-drift guard: five undocumented adapter facts the projection depends on.
 
     1. Crew's stdio element (the claude shape) is accepted, though ACP v1 makes stdio the
        untagged fallback of ``serde(tag = "type")``.
     2. The server is launched: the child answers ``initialize`` and ``tools/list``.
     3. ``codex-rs`` runs ``env_clear()``, so ``KIROCREW_SESSION_KEY`` arrives only on the
        element, which is why ``codex_elements`` carries it.
-    4. One bad element fails the whole ``session/new``: a complete ``sse`` element gets
-       ``-32600``; on 2.3.0+ a nonsense type, a headerless ``sse`` and a stdio element with
-       no ``command`` get ``-32602`` (2.2.2 accepted them unwired). So every element Crew
-       lets through must be one the adapter takes. An answer wiring a transport its own
-       ``mcpCapabilities`` denies is never admitted.
+    4. One bad element fails the whole ``session/new``: a complete ``sse`` element is
+       named and refused (``-32602`` on 2.12.1, ``-32600`` on 2.3.0); on 2.3.0+ a nonsense
+       type, a headerless ``sse`` and a stdio element with no ``command`` get ``-32602``
+       (2.2.2 accepted them unwired). So every element Crew lets through must be one the
+       adapter takes. An answer wiring a transport its own ``mcpCapabilities`` denies is
+       never admitted.
+    5. Names fold per character, and on 2.12.1 two names that fold together fail the
+       whole ``session/new`` with ``-32602`` (2.3.0 accepted them and launched one child).
 
     A fake API key in a temp ``CODEX_HOME`` passes the auth check, which runs before
     ``mcpServers`` is read (else every shape answers ``-32000``). ``session/new`` makes no
@@ -521,8 +522,7 @@ def test_real_codex_acp_accepts_the_crew_stdio_element():
         assert "PATH" in child["env"]
         assert "STUB_MCP_REPORT" in child["env"]
 
-        # 4: an element the adapter will not take fails the whole session/new, with
-        # -32600 or -32602 per shape, each pinned exactly so the contract cannot drift.
+        # 4: an element the adapter will not take fails the whole session/new.
         # A complete sse element (with `headers`, as Crew emits) is named and refused.
         assert not measured["sse_ok"] and measured["sse_error"], (
             "codex-acp accepted a schema-complete sse element it advertises it does not "
@@ -560,16 +560,30 @@ def test_real_codex_acp_accepts_the_crew_stdio_element():
         assert measured["mcp_capabilities"]["http"] is True
 
         # 5: the per-character fold `codex_name` reproduces. `"probe  one"` and
-        # `"probe__one"` both register as `probe__one`, so exactly one child launches;
-        # a collapsing fold would launch two.
-        assert measured["fold_session_ok"], "the fold probe's session/new failed\n" + context
-        assert len(measured["fold_children"]) == 1, (
-            "codex-acp no longer folds whitespace per character: two names that this "
-            "rule maps together launched separately, so `codex_name` and the "
-            "control-plane collision argument both need re-deriving.\n"
-            f"children launched: {measured['fold_children']}\n" + context
+        # `"probe__one"` both fold to `probe__one`, and the adapter refuses the whole
+        # session/new over the clash, naming the second element (2.3.0 accepted both
+        # and launched one child). A collapsing fold would see two names and accept.
+        fold_error = measured["fold_error"] or {}
+        assert (
+            not measured["fold_session_ok"]
+            and fold_error.get("code") == -32602
+            and (fold_error.get("data") or {}).get("name") == "probe__one"
+            and not measured["fold_children"]
+        ), (
+            "codex-acp no longer refuses two names that fold together per character, "
+            "so `codex_name` and the control-plane collision argument both need "
+            f"re-deriving: ok={measured['fold_session_ok']!r} error={fold_error!r} "
+            f"children launched: {measured['fold_children']}. "
+            "Re-measure before changing this assertion.\n" + context
         )
         assert codex_name("probe  one") == codex_name("probe__one") == "probe__one"
+        # So Crew must never send such a pair: the projection keeps the first.
+        assert [
+            element["name"]
+            for element in codex_elements(
+                [{"name": "probe  one", "command": "x"}, {"name": "probe__one", "command": "y"}]
+            )
+        ] == ["probe__one"]
         assert (
             drop_unadvertised_transports(
                 [{"name": "remote", "type": "sse", "url": "http://x/sse", "headers": []}],

@@ -14,6 +14,7 @@ import type { ChatSlot, PendingApproval } from '../../types'
 import { approvalTitle } from '../../pages/chat/command-center/model'
 import { ApprovalInputText } from '../ApprovalInputText'
 import { mateRootOf } from '../../lib/crewMode'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** One request's identity: its worker, origin, request id and delivery
  *  (`request_mid` for a native request, `request_instance` for a coordinator
@@ -32,6 +33,11 @@ const rootIn = (slot: ChatSlot, tree: ApprovalTree): string =>
 
 /** When this tab first saw each pending request, so the stack is oldest first. */
 const firstSeen = new Map<string, number>()
+/** Test seam: no request seen yet, as at load. */
+function __resetFirstSeenForTests(): void {
+  firstSeen.clear()
+}
+registerModuleStateReset(__resetFirstSeenForTests)
 
 export interface CrewApprovalRequest {
   worker: string

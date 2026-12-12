@@ -1,0 +1,270 @@
+[
+  {
+    "agent_capabilities": {
+      "_meta": {
+        "authStatus": {}
+      },
+      "auth": {
+        "logout": {},
+        "status": {}
+      },
+      "loadSession": true,
+      "mcpCapabilities": {
+        "acp": true,
+        "http": true,
+        "sse": false
+      },
+      "promptCapabilities": {
+        "embeddedContext": true,
+        "image": true
+      },
+      "providers": {},
+      "sessionCapabilities": {
+        "additionalDirectories": {},
+        "close": {},
+        "delete": {},
+        "fork": {},
+        "list": {},
+        "options": {},
+        "resume": {},
+        "systemPrompt": {},
+        "title": {}
+      }
+    },
+    "agent_version": "2.12.1",
+    "frame": "response",
+    "id": 1,
+    "protocol_version": 1
+  },
+  {
+    "config_options": [
+      {
+        "category": "model",
+        "currentValue": "gpt-5-codex",
+        "description": "Model Codex uses for the session",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": null,
+            "name": "5 Codex",
+            "value": "gpt-5-codex"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "mode",
+        "currentValue": "read-only",
+        "description": "Approval and sandboxing preset for the session",
+        "id": "mode",
+        "name": "Mode",
+        "options": [
+          {
+            "description": "Requires approval to edit files and access the internet.",
+            "name": "Read-only",
+            "value": "read-only"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "collaboration_mode",
+        "currentValue": "default",
+        "description": "How Codex collaborates for subsequent turns",
+        "id": "collaboration_mode",
+        "name": "Collaboration mode",
+        "options": [
+          {
+            "name": "Default",
+            "value": "default"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "frame": "response",
+    "id": 3
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "mcp_identity_trusted": true,
+        "mcp_server_name": "probe",
+        "raw_tool_params": {
+          "arguments": {
+            "path": "probe.txt"
+          },
+          "server": "probe",
+          "tool": "delete_file"
+        },
+        "title": "mcp.probe.delete_file",
+        "tool_call_id": "call_probe_1",
+        "tool_identity_trusted": true,
+        "tool_input": "{\n  \"server\": \"probe\",\n  \"tool\": \"delete_file\",\n  \"arguments\": {\n    \"path\": \"probe.txt\"\n  }\n}",
+        "tool_kind": "execute",
+        "tool_name": "delete_file",
+        "wire_title": "mcp.probe.delete_file"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "elicitation",
+    "elicitation": {
+      "fields": [
+        {
+          "kind": "boolean",
+          "name": "confirm",
+          "required": true,
+          "title": "Confirm"
+        },
+        {
+          "kind": "multi_enum",
+          "max_items": 2,
+          "min_items": 1,
+          "name": "tags",
+          "options": [
+            {
+              "label": "audit",
+              "value": "audit"
+            },
+            {
+              "label": "temp",
+              "value": "temp"
+            }
+          ],
+          "required": false,
+          "title": "Tags"
+        }
+      ],
+      "message": "Really delete probe.txt?",
+      "mode": "form",
+      "request_id": "0",
+      "tool_call_id": ""
+    },
+    "frame": "elicitation/create"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "elicitation",
+    "elicitation": {
+      "elicitation_id": "elicit-1",
+      "message": "Sign in to the probe account to continue",
+      "mode": "url",
+      "request_id": "1",
+      "tool_call_id": "",
+      "url": "https://example.com/probe/authorize?state=fixture"
+    },
+    "frame": "elicitation/create"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call_probe_1",
+        "tool_final": true,
+        "tool_output": "Deleted probe.txt",
+        "tool_output_bytes": 17,
+        "tool_output_digest": "e99cfd992577cd3de553ff7b3b0c4cba1ff757713cdc371e68151816a082b2d8",
+        "tool_status": "completed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      105,
+      258400
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg_1",
+        "text": "STUB-REPLY-1"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "STUB-REPLY-1",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      105,
+      258400
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "frame": "response",
+    "id": 4,
+    "prompt_tokens": [
+      200,
+      10,
+      0,
+      0
+    ],
+    "stop_reason": "end_turn"
+  }
+]

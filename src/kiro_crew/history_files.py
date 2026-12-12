@@ -7,6 +7,8 @@ housekeeping writes use.
 
 from __future__ import annotations
 
+import contextlib
+import fnmatch
 import json
 import logging
 import os
@@ -21,6 +23,7 @@ from kiro_crew.atomic_write import fsync_dir, rename_with_retry
 from kiro_crew.config.loader import KiroCrewConfig, config_dir
 from kiro_crew.messaging.link import canonical_key, is_legacy_slack_key, legacy_key
 from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
+from kiro_crew.platform_compat import remove_with_retry
 
 #: Moved code logs under the facade's own logger name.
 logger = logging.getLogger("kiro_crew.history")
@@ -235,6 +238,10 @@ def _cleanup_old_archives(retention_days: int | None = None, base: Path | None =
     build that expired the transcript archive while the crew log it points into grew
     forever would keep the larger half of the same history indefinitely, and a
     second setting for it would be a second thing to find and turn off.
+
+    Inside the same throttle, and whatever ``session.archive_retention_days``
+    says, it finishes the chat deletes that left staged segments behind
+    (``history_archive_text.finish_staged_archives``).
     """
     global _last_cleanup
 
@@ -252,6 +259,10 @@ def _cleanup_old_archives(retention_days: int | None = None, base: Path | None =
     # without updating the window, so every subsequent archive write would
     # re-run the expensive KiroCrewConfig.load().
     _last_cleanup = now
+    # Not retention but the end of a chat delete, so the setting never turns it off.
+    from kiro_crew.history_archive_text import finish_staged_archives
+
+    finish_staged_archives(_archive_dir(base), now)
     # Resolve retention from config if not given, honoring a config-resolved
     # negative as the disable signal too.
     if retention_days is None:
@@ -429,26 +440,47 @@ def archive_segment_stem(name: str) -> str | None:
     return split[0] if split else None
 
 
-def stage_archive_removal(adir: Path, stem: str) -> list[tuple[Path, Path]]:
-    """Move every archive segment of transcript *stem* aside, for a delete.
+#: Name prefix of the folder :func:`stage_archive_removal` moves a chat's segments into.
+STAGED_ARCHIVE_PREFIX = ".deleting-"
 
-    Each segment is renamed to a name the segment glob and the retention sweep
-    do not match, so no reader serves it as history from here on. Returns the
-    ``(original, staged)`` pairs. A rename that fails moves the earlier ones
-    back and raises, so a refused stage leaves the archive as it was.
+#: The file in a staged folder that names the transcript its delete was for: a JSON
+#: object with that transcript's file name (``transcript``) and its metadata line's
+#: ``created_at`` (``None`` when it has none).
+STAGED_ARCHIVE_OWNER = ".transcript"
+
+
+def stage_archive_removal(
+    adir: Path, stem: str, transcript: Path, created_at: str | None
+) -> list[tuple[Path, Path]]:
+    """Move every archive segment of *stem* aside, for the delete of *transcript*.
+
+    The segments move, under their own names, into one new folder
+    ``.deleting-<pid>-<hex>`` in *adir*, which also records *transcript*'s name
+    and *created_at* (:data:`STAGED_ARCHIVE_OWNER`). The segment glob and the
+    retention sweep do not look inside it, so no reader serves them as history
+    from here on, and a process exit before the delete ends leaves what
+    ``history_archive_text.finish_staged_archives`` needs to finish it.
+    Returns the ``(original, staged)`` pairs. A rename that fails
+    moves the earlier ones back and raises, so a refused stage leaves the
+    archive as it was. So does an archive directory that cannot be listed:
+    :func:`archive_segments_listed` raises where a glob would report no segments.
     """
-    if not adir.exists():
-        return []
     moved: list[tuple[Path, Path]] = []
     try:
-        for segment in archive_segments_of(adir, stem):
-            # Short and independent of the segment's own name, which may already
-            # be near the filesystem's name limit; the pair keeps the original.
-            staged = segment.with_name(f".deleting-{os.getpid()}-{secrets.token_hex(8)}")
+        segments = archive_segments_listed(adir, stem)
+        if not segments:
+            return moved
+        aside = adir / f"{STAGED_ARCHIVE_PREFIX}{os.getpid()}-{secrets.token_hex(8)}"
+        mkdirs_owner_only(aside)
+        owner = aside / STAGED_ARCHIVE_OWNER
+        with open(owner, "x", encoding="utf-8", opener=owner_only_opener) as f:
+            f.write(json.dumps({"transcript": transcript.name, "created_at": created_at}))
+        for segment in segments:
+            staged = aside / segment.name
             try:
                 rename_with_retry(segment, staged)
             except FileNotFoundError:
-                # The retention sweep removed it after the glob: already gone.
+                # The retention sweep removed it after the listing: already gone.
                 continue
             moved.append((segment, staged))
     except OSError:
@@ -459,24 +491,41 @@ def stage_archive_removal(adir: Path, stem: str) -> list[tuple[Path, Path]]:
 
 def restore_staged_archive(moved: list[tuple[Path, Path]]) -> None:
     """Put segments :func:`stage_archive_removal` moved aside back, best effort."""
+    kept: set[Path] = set()
     for original, staged in moved:
         try:
             rename_with_retry(staged, original)
         except OSError:
+            kept.add(staged.parent)
             logger.warning("archive segment left aside at %s", staged, exc_info=True)
+    # A folder still holding a segment stays whole for the sweep to finish.
+    for aside in {staged.parent for _original, staged in moved} - kept:
+        with contextlib.suppress(OSError):
+            (aside / STAGED_ARCHIVE_OWNER).unlink()
+            aside.rmdir()
+
+
+#: Logged with a staged file a delete could not remove: nothing serves it any more.
+STAGED_PURGE_HINT = "Nothing reads it any more; remove it once that process lets go."
 
 
 def purge_staged_archive(moved: list[tuple[Path, Path]]) -> None:
-    """Delete staged segments once their transcript is gone.
+    """Delete the staged segments' folders once their transcript is gone.
 
-    A segment that cannot be removed is an orphan for an operator: its name no
-    longer matches the segment glob, so it is never served as history.
+    Each removal rides out a Windows sharing violation the way the staging
+    rename does, so a file a scanner holds for a moment is still removed. A
+    folder that still cannot be removed is never served as history, and the
+    next ``history_archive_text.finish_staged_archives`` pass removes what is
+    left, since its transcript is gone.
     """
-    for _original, staged in moved:
+    for aside in dict.fromkeys(staged.parent for _original, staged in moved):
         try:
-            staged.unlink(missing_ok=True)
+            # Each file gets its own retry budget, as each segment did when staged alone.
+            for entry in list(aside.iterdir()):
+                remove_with_retry(entry, retry_hint=STAGED_PURGE_HINT)
+            remove_with_retry(aside, retry_hint=STAGED_PURGE_HINT)
         except OSError:
-            logger.warning("staged archive segment %s not removed", staged, exc_info=True)
+            logger.warning("staged archive segments at %s not removed", aside, exc_info=True)
 
 
 def archive_segments_of(adir: Path, stem: str) -> list[Path]:
@@ -496,3 +545,46 @@ def archive_segments_of(adir: Path, stem: str) -> list[Path]:
         if split and len(split[0]) == len(stem):
             kept.append(p)
     return kept
+
+
+def archive_segments_listed(adir: Path, stem: str) -> list[Path]:
+    """The segments of transcript *stem* in *adir*, for a delete: an unreadable folder raises.
+
+    :func:`archive_segments_of` globs, and ``Path.glob`` yields nothing for a
+    directory it cannot list, which a delete would read as "no segments" and
+    report success over the chat's archived text. This lists with
+    ``os.listdir``, so only an absent *adir* is empty and any other ``OSError``
+    reaches the caller. Names are matched by the same rule the glob applies,
+    ``fnmatch.translate`` of ``<stem>__*.jsonl``, case-insensitive exactly where
+    ``Path.glob`` is (``os.path.normcase`` folds case), so a delete takes every
+    segment a reader would serve; then the same last-delimiter owner check.
+    """
+    try:
+        names = os.listdir(adir)
+    except FileNotFoundError:
+        return []
+    flags = 0 if os.path.normcase("Aa") == "Aa" else re.IGNORECASE
+    matcher = re.compile(fnmatch.translate(f"{stem}{ARCHIVE_SEGMENT_DELIMITER}*.jsonl"), flags)
+    kept = []
+    for name in names:
+        if not matcher.match(name):
+            continue
+        split = archive_segment_split(name[: -len(".jsonl")])
+        if split and len(split[0]) == len(stem):
+            kept.append(adir / name)
+    return kept
+
+
+def path_present(path: Path) -> bool:
+    """Whether *path* exists, raising when that cannot be told.
+
+    ``Path.exists`` answers ``False`` for errors other than absence on newer
+    Pythons, and a delete that branches on the answer must not read "could not
+    look" as "not there". Absent (or under a non-directory) is ``False``; any
+    other ``OSError`` raises.
+    """
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True

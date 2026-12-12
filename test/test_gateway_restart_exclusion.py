@@ -17,6 +17,8 @@ one loop:
 * the plain ``POST /api/restart/when-idle`` read names a removal or a cutover's writes as
   ``held_off``, which ``kirocrew stop`` and the CLI's stop and spawn read before they end
   the gateway;
+* ``POST /api/shutdown`` itself is not held off, for a person's Quit and the plain body
+  alike;
 * a hold taken on a loop that has closed holds nothing.
 
 Owning specs: docs/system-specs/modules/learn-cron-dashboard.md (the restart's
@@ -38,9 +40,11 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+import kiro_crew
 import kiro_crew.sel as sel_module
-from kiro_crew import quiescence, restart_pending
+from kiro_crew import kept_grants, quiescence, restart_pending
 from kiro_crew.apps import core_route_grants
+from kiro_crew.dashboard.handlers import core
 from kiro_crew.dashboard.handlers import gateway_cutover as routes
 from kiro_crew.dashboard.handlers import restart_gate, updates_apply
 from kiro_crew.gateway_cutover import cutover, leases, target
@@ -288,6 +292,39 @@ async def test_the_idle_read_names_the_work_a_stop_would_cut(
     assert (held["idle"], held.get("held_off")) == (True, code)
     assert clear["idle"] is True and "held_off" not in clear
     assert not restart_pending.held()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_stop", [True, False])
+@pytest.mark.parametrize("hold", ["removal", "lock"])
+async def test_the_shutdown_route_goes_on_during_a_removal_or_a_cutover(
+    hold: str, user_stop: bool, monkeypatch
+) -> None:
+    """``POST /api/shutdown`` is not held off, for a person's Quit (``user_stop``) and for
+    the plain body alike: a caller that must not cut the work asks ``held_off`` first."""
+    stopped = asyncio.Event()
+    monkeypatch.setattr(kiro_crew, "shutdown_event", stopped)
+    monkeypatch.setattr(core, "_sel", _RecordingSel)
+    monkeypatch.setattr(kept_grants, "mark_user_stop", lambda _source: None)
+    app = web.Application()
+    app.router.add_post("/api/shutdown", core.api_shutdown)
+    app["local_secret"] = "local-secret"
+    async with contextlib.AsyncExitStack() as stack:
+        if hold == "removal":
+            token = cutover.acquire_removal_lease("/wt/rm-me")
+            assert token is not None
+            stack.callback(leases.release_removal_lease, token)
+        else:
+            await stack.enter_async_context(cutover._MAKE_LIVE_LOCK)
+        assert restart_pending.refusal(committed=False) is not None
+        client = await stack.enter_async_context(TestClient(TestServer(app)))
+        resp = await client.post(
+            "/api/shutdown",
+            headers={"X-Local-Secret": "local-secret"},
+            json={"user_stop": True} if user_stop else None,
+        )
+        assert (resp.status, await resp.json()) == (200, {"ok": True, "shutting_down": True})
+        assert await await_until(stopped, what="the shutdown event")
 
 
 @pytest.mark.asyncio

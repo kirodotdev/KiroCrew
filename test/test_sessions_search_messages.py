@@ -188,6 +188,56 @@ async def test_an_app_caller_sees_only_the_sessions_it_owns(tmp_path, monkeypatc
     assert [r["key"] for r in body["results"]] == ["mine"]
 
 
+def _marked(hit: dict) -> list[str]:
+    """The slices of *hit*'s snippet its ``marks`` name, cut the way a page cuts them."""
+    units = hit["snippet"].encode("utf-16-le")
+    return [units[2 * a : 2 * b].decode("utf-16-le") for a, b in hit.get("marks", [])]
+
+
+@pytest.mark.parametrize(
+    "text, query, expected",
+    [
+        # A leading hyphen is literal text for a flag or a negative number, not an exclusion.
+        ("git push --force to main was rejected", "q=--force", ["--force"]),
+        ("the call failed with error -32603 again", "q=-32603", ["-32603"]),
+        # The search fold: a case fold turns ß into ss, so both spellings match.
+        ("wir mögen die STRASSE nicht, Straße", "q=strasse", ["STRASSE", "Straße"]),
+        # Chinese text is matched by characters and pairs, not by the typed run.
+        ("修复了内存问题，另外还有泄漏", "q=内存泄漏", ["内存", "泄漏"]),
+    ],
+)
+async def test_a_hit_names_the_spans_the_query_matched(tmp_path, text, query, expected):
+    log = ConversationLog(base_dir=tmp_path)
+    log.append("alpha", "user", text)
+
+    _, body = await _get(log, query)
+
+    [hit] = body["results"][0]["hits"]
+    assert _marked(hit) == expected
+
+
+async def test_a_forge_reference_is_not_marked_inside_a_longer_number(tmp_path):
+    log = ConversationLog(base_dir=tmp_path)
+    log.append("alpha", "user", "fixed in #4411 but pull/44110 is another one")
+
+    _, body = await _get(log, "q=%234411")
+
+    [hit] = body["results"][0]["hits"]
+    assert _marked(hit) == ["#4411"]
+
+
+async def test_marks_count_utf16_units_after_an_astral_character(tmp_path):
+    log = ConversationLog(base_dir=tmp_path)
+    log.append("alpha", "user", "\U0001f600\U0001f600 then the retry budget")
+
+    _, body = await _get(log, "q=retry")
+
+    [hit] = body["results"][0]["hits"]
+    # Two astral characters are four UTF-16 units, then " then the " is ten more.
+    assert hit.get("marks") == [[14, 19]]
+    assert _marked(hit) == ["retry"]
+
+
 def test_message_hits_skips_non_text_and_excluded_rows():
     messages = [
         {"role": "user", "content": "plum one"},
@@ -208,6 +258,7 @@ def test_message_hits_skips_non_text_and_excluded_rows():
         "index": 5,
         "role": "assistant",
         "snippet": "PLUM two",
+        "marks": [[0, 4]],
         "ts": "t5",
         "mid": "m5",
     }
@@ -395,8 +446,10 @@ async def test_a_word_only_the_rotated_archive_holds_finds_its_message(tmp_path,
     log = ConversationLog(base_dir=tmp_path)
     log.append("alpha", "user", "tamarind is the word only the first message holds")
     for i in range(20):
-        log.append("alpha", "user", f"filler message number {i:02d} with enough text to rotate")
-    log.append("alpha", "user", "jackfruit sits in the newest message")
+        await asyncio.to_thread(
+            log.append, "alpha", "user", f"filler message number {i:02d} with enough text to rotate"
+        )
+    await asyncio.to_thread(log.append, "alpha", "user", "jackfruit sits in the newest message")
     assert list((tmp_path / "archive").glob("alpha__*.jsonl")), "fixture must rotate"
     assert all("tamarind" not in m.get("content", "") for m in log.read_messages("alpha"))
 

@@ -290,7 +290,7 @@ DEFAULT_EFFORT_CONFIG_OPTION_ID = "effort"
 # travels as ``session/set_config_option``, and this set says who decides there is
 # a level to send. A harness in the first and not the second is asked
 # ``model_supports_effort``, which is a NAME test -- it answers True for the
-# Claude and GPT families and False for everything it does not recognise, so on a
+# Claude, GPT and Ergo families and False for everything it does not recognise, so on a
 # harness serving the operator's own model ids it answers False for every ordinary
 # session and the effort control never appears.
 #

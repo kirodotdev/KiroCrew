@@ -13,10 +13,11 @@ Instance fields written: ``_chained_far_end``, ``_chained_hop_identity``,
 ``_chained_hop_port``, ``_chained_ttl``, ``_connect_timeout``, ``_last_error``,
 ``_last_error_code``, ``_max_recovery``, ``_mint_timeout``, ``_peer_sessions``, ``_probe_fails``,
 ``_reconfiguring``, ``_recover_attempts``, ``_recover_since``, ``_recover_backoff_max``,
-``_ssh_compression``, ``_tokens``, ``_tunnel_epoch``, ``_tunnels``.
+``_shut_down``, ``_ssh_compression``, ``_tokens``, ``_tunnel_epoch``, ``_tunnels``.
 
-Instance fields read: ``_allocator``, ``_hop_guard``, ``_lock``, ``_recovery_tasks``,
-``_refresh_tasks``, ``_registry``, ``_remote_updates``, ``_tunnel_factory``.
+Instance fields read: ``_allocator``, ``_hop_guard``, ``_lock``, ``_recovery_by_instance``,
+``_recovery_tasks``, ``_refresh_tasks``, ``_registry``, ``_remote_updates``,
+``_tunnel_factory``.
 """
 
 from __future__ import annotations
@@ -556,8 +557,7 @@ async def connect(
         # serves no dashboard: the mint fails, this method returns an error
         # status, and the forward it already installed is torn down -- so the
         # pane reports a crew that will not answer about a forward that is
-        # fine. This seam is owned elsewhere, so the change here is one
-        # condition.
+        # fine.
         if params.method != "fargate" and not is_headless_provisioner(inst.provisioner_id):
             try:
                 # Already minted above for a chained crew, because its reply is
@@ -863,12 +863,21 @@ async def shutdown(self: SshTunnelManager) -> None:
     """Tear down all tunnels (gateway shutdown). Leaves registry hints intact
     so lazy reconnect can revive the last-active instance next startup."""
     async with self._lock:
+        # Closed FIRST: a child that dies while the stops below run reaches
+        # ``_on_tunnel_exit`` after the cancel loop and the window sweep, and
+        # would otherwise schedule a recovery that runs from the registry row
+        # once this returns. The flag is what that seam, ``_retry_recovery``
+        # and a recovery's own phase 1 read.
+        self._shut_down = True
         # End every generation FIRST, before any await below: cancellation
         # of an in-flight self-heal can be swallowed inside
         # _SshTunnel.stop(), and a survivor that still saw its expected
         # stamp would reinstall a child after this cleanup. With the stamp
         # moved, its gated install and record refuse instead.
-        for instance_id in list(self._tunnels):
+        # A recovery running from the registry row (``_recover_tiers``) has no
+        # tunnel tracked until its rebuild installs one, so the instances with a
+        # recovery in flight are fenced as well.
+        for instance_id in set(self._tunnels) | set(self._recovery_by_instance):
             self._tunnel_epoch[instance_id] = self._tunnel_epoch.get(instance_id, 0) + 1
         # Cancel any in-flight self-heal so it can't resurrect a tunnel
         # after shutdown.
@@ -880,8 +889,8 @@ async def shutdown(self: SshTunnelManager) -> None:
         self._recover_since.clear()
         for instance_id in list(self._refresh_tasks):
             self._cancel_token_refresh(instance_id)
-        ids = list(self._tunnels)
-        for instance_id in ids:
+
+        async def _stop(instance_id: str) -> None:
             tunnel = self._tunnels.get(instance_id)
             self._tokens.pop(instance_id, None)
             self._peer_sessions.pop(instance_id, None)
@@ -892,6 +901,12 @@ async def shutdown(self: SshTunnelManager) -> None:
             # Only once the stop has returned: a shutdown cut mid-stop leaves the
             # tunnel here, so the next shutdown (the gateway's exit path) stops it.
             self._tunnels.pop(instance_id, None)
+
+        ids = list(self._tunnels)
+        # All at once: a forwarder that ignores SIGTERM is killed only after its
+        # stop's 5 s wait, and the restart gives this whole call one 10 s bound,
+        # which stopping them in turn would outrun from the second such one on.
+        await asyncio.gather(*(_stop(instance_id) for instance_id in ids))
         # Every lent hop port goes with the process, so nothing stays bound by a
         # guard whose gateway is gone. The LEASE survives this, and
         # `sync_hop_holds` at the next startup is what re-takes the ports.

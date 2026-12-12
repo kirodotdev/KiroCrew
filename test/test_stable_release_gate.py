@@ -24,6 +24,8 @@ from typing import Iterable
 import pytest
 import yaml
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 pytestmark = pytest.mark.skipif(
     os.name == "nt",
     reason="the gate step runs under bash on ubuntu-latest",
@@ -90,7 +92,8 @@ def _git(repo: Path, *args: str) -> None:
         cwd=repo,
         check=True,
         capture_output=True,
-        text=True, encoding="utf-8",
+        text=True,
+        encoding="utf-8",
         env={
             **os.environ,
             "GIT_AUTHOR_NAME": "gate test",
@@ -98,6 +101,7 @@ def _git(repo: Path, *args: str) -> None:
             "GIT_COMMITTER_NAME": "gate test",
             "GIT_COMMITTER_EMAIL": "gate@example.invalid",
         },
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 

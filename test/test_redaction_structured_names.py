@@ -141,7 +141,9 @@ def test_an_assignment_after_a_word_or_an_opener_is_masked(lead: str) -> None:
         assert redact(text)[0] == text
 
 
-@pytest.mark.parametrize(("lead", "close"), [("{", "}"), ("[", "]"), ("{u=b, ", "}")])
+@pytest.mark.parametrize(
+    ("lead", "close"), [("{", "}"), ("[", "]"), ("{u=b, ", "}"), ("request failed (", ") at 3")]
+)
 def test_an_assignment_inside_closed_brackets_is_masked(lead: str, close: str) -> None:
     value = "FAKEfake0000TESTtest1111"
     assert redact(f"{lead}password={value}{close}")[0] == f"{lead}password={TAG}{close}"

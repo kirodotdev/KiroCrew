@@ -187,15 +187,16 @@ def test_managed_dropin_with_the_key_is_true(tmp_path):
     assert _check(tmp_path / "work", tmp_path / "user", managed) is True
 
 
-def test_managed_dropin_with_a_leading_dot_is_skipped(tmp_path):
+@pytest.mark.parametrize(
+    "dropin",
+    [
+        pytest.param(".hidden.json", id="with_a_leading_dot"),
+        pytest.param("models.txt", id="without_a_json_suffix"),
+    ],
+)
+def test_managed_dropin_is_skipped(tmp_path, dropin):
     managed = _managed(tmp_path)
-    _write(managed / "managed-settings.d" / ".hidden.json", {"availableModels": ["opus"]})
-    assert _check(tmp_path / "work", tmp_path / "user", managed) is False
-
-
-def test_managed_dropin_without_a_json_suffix_is_skipped(tmp_path):
-    managed = _managed(tmp_path)
-    _write(managed / "managed-settings.d" / "models.txt", {"availableModels": ["opus"]})
+    _write(managed / "managed-settings.d" / dropin, {"availableModels": ["opus"]})
     assert _check(tmp_path / "work", tmp_path / "user", managed) is False
 
 

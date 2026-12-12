@@ -19,6 +19,7 @@ import yaml
 from ai_review_workflows_helpers import _bash
 
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _WORKFLOW = _REPO_ROOT / ".github/workflows/ci.yml"
@@ -155,6 +156,7 @@ def _git(repo: Path, *args: str) -> None:
         check=True,
         capture_output=True,
         **UTF8_TEXT,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 

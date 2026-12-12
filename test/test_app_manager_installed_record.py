@@ -31,6 +31,7 @@ from kiro_crew.apps.manager import (
     is_app_enabled,
     list_apps,
     uninstall_app,
+    update_app,
 )
 
 # InstalledApp dataclass
@@ -228,29 +229,17 @@ class TestInstalledApp:
         assert meta.lifecycle == "gateway"
         assert meta.schemaVersion == 2
 
-    def test_migrate_managed_kirocrew_local_source(self):
-        """Old managed='kirocrew' with filesystem source → origin='local'."""
-        meta = InstalledApp.from_dict(
-            {
-                "name": "old",
-                "managed": "kirocrew",
-                "source": "/Users/dev/my-tool",
-            }
-        )
-        assert meta.origin == "local"
-        assert meta.resources == "gateway"
-        assert meta.lifecycle == "gateway"
-
-    def test_migrate_managed_kirocrew_registry_source(self):
-        """Old managed='kirocrew' with registry: source → origin='registry'."""
-        meta = InstalledApp.from_dict(
-            {
-                "name": "old",
-                "managed": "kirocrew",
-                "source": "registry:my-app",
-            }
-        )
-        assert meta.origin == "registry"
+    @pytest.mark.parametrize(
+        "source, origin",
+        [
+            pytest.param("/Users/dev/my-tool", "local", id="local_source"),
+            pytest.param("registry:my-app", "registry", id="registry_source"),
+        ],
+    )
+    def test_migrate_managed_kirocrew_source(self, source, origin):
+        """Old managed='kirocrew' takes its origin from the source's form."""
+        meta = InstalledApp.from_dict({"name": "old", "managed": "kirocrew", "source": source})
+        assert meta.origin == origin
         assert meta.resources == "gateway"
         assert meta.lifecycle == "gateway"
 
@@ -677,6 +666,24 @@ class TestRecordThatIsNotAnObject:
             _read_installed("bad-record")
         assert app_enabled_state("bad-record") is None
 
+    @pytest.mark.parametrize("payload", [[], None, "x", 3])
+    def test_install_and_update_refuse_it_and_leave_it_as_it_is(self, app_home, tmp_path, payload):
+        from kiro_crew.apps.manager_records import InstalledRecordShapeError
+
+        src = _make_app_source(tmp_path, name="bad-record")
+        bad = self._write(app_home, "bad-record", payload)
+        before = bad.read_bytes()
+
+        try:
+            results = (install_app(src), update_app(src, expected_name="bad-record"))
+        except InstalledRecordShapeError as exc:
+            pytest.fail(f"the damaged record escaped as an exception: {exc}")
+        for result in results:
+            assert result.ok is False
+            assert result.to_dict()["code"] == "app_record_damaged"
+            assert "'bad-record' has a damaged installed.json" in result.error
+        assert bad.read_bytes() == before
+
     def test_the_orphan_scan_never_marks_it_for_teardown(self, app_home):
         from kiro_crew.apps.manager_builtins import (
             detect_orphaned_builtins,
@@ -923,13 +930,13 @@ class TestTheGrantsRowReadsTheStoreOnly:
 
 
 class TestTheRowAndItsConsentCheckShareOneManifestRead:
-    """``list_apps``, ``get_app`` and the frame-sources scan read an app's ``app.json`` once.
+    """``list_apps`` and ``get_app`` read an app's ``app.json`` once.
 
     Each hands ``_read_installed`` a reader of the manifest, so the record's consent
     check and the caller share one read, made only after the record is read. Nothing
     is kept between calls: the next call reads every manifest again. The apps here
     declare no grant family, so no grant lookup (``staged_app_grants``) reads the
-    record again.
+    record again. The frame-sources scan reads only an enabled app's manifest.
     """
 
     def _app(self, app_home, name, *, record=None, **manifest):
@@ -974,15 +981,19 @@ class TestTheRowAndItsConsentCheckShareOneManifestRead:
         assert get_app("app-a")["name"] == "app-a"
         assert reads == {"app-a": 1}
 
-    def test_the_frame_sources_scan_reads_each_manifest_once(self, app_home, monkeypatch):
+    def test_the_frame_sources_scan_reads_only_an_enabled_apps_manifest(
+        self, app_home, monkeypatch
+    ):
         from kiro_crew.apps import frame_sources
 
+        # The disabled record does not settle consent on its own, yet the scan reads
+        # only its enabled state, so its manifest is not read.
         self._app(app_home, "on-app")
         self._app(app_home, "off-app", record={"enabled": False})
         reads = self._count_manifest_reads(monkeypatch, app_home)
 
         assert frame_sources._scan() == []
-        assert reads == {"on-app": 1, "off-app": 1}
+        assert reads == {"on-app": 1}
 
     def test_the_record_is_judged_before_the_manifest_is_read(self, app_home, monkeypatch):
         from kiro_crew.apps import frame_sources
@@ -1094,3 +1105,139 @@ class TestTheRowAndItsConsentCheckShareOneManifestRead:
             "2.0.0",
         )
         assert reads == {"app-a": 2}
+
+
+class TestARecordReaderThatUsesNoConsentFlagSkipsTheCheck:
+    """``builtin_owns_installed`` and the frame-sources scan read an app's record only.
+
+    Neither reads ``sessionApprovalConsentPending``, so each reads the record with
+    ``check_consent=False`` and opens no ``app.json`` for the consent check. The
+    owner's disable still applies, and every other field is the one the check reads.
+    """
+
+    _app = TestTheRowAndItsConsentCheckShareOneManifestRead._app
+    _count_manifest_reads = TestTheRowAndItsConsentCheckShareOneManifestRead._count_manifest_reads
+
+    def _ownership(self):
+        return {
+            name: manager.builtin_owns_installed(name)
+            for name in ("shipped", "older", "shadow", "absent")
+        }
+
+    def _owners(self, app_home):
+        self._app(app_home, "shipped", record={"source": "builtin"})
+        self._app(app_home, "older", record={"origin": "builtin"})
+        self._app(app_home, "shadow", record={"source": "/src/shadow", "origin": "local"})
+
+    def test_builtin_ownership_reads_no_manifest(self, app_home, monkeypatch):
+        # None of these records settles consent on its own, so the consent check would
+        # read each manifest; the ownership answer reads only source and origin.
+        self._owners(app_home)
+        reads = self._count_manifest_reads(monkeypatch, app_home)
+
+        owned = self._ownership()
+
+        assert owned == {"shipped": True, "older": True, "shadow": False, "absent": False}
+        assert reads == {}
+
+    def test_builtin_ownership_does_not_depend_on_the_manifest(self, app_home, monkeypatch):
+        # The record alone decides: an app.json whose stat raises, which the consent
+        # check would raise from, does not change the answer, as a missing one does not.
+        self._owners(app_home)
+        real_is_file = Path.is_file
+        apps = app_home / "apps"
+
+        def is_file(path, **kwargs):
+            if path.name == "app.json" and path.parent.parent == apps:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_is_file(path, **kwargs)
+
+        monkeypatch.setattr(Path, "is_file", is_file)
+
+        assert self._ownership() == {
+            "shipped": True,
+            "older": True,
+            "shadow": False,
+            "absent": False,
+        }
+
+    def test_the_first_party_names_read_no_data_home_manifest(self, app_home, monkeypatch):
+        from kiro_crew.apps.execution import builtin_app_names
+
+        manager.register_builtin_apps()
+        records = {
+            path.parent.name: json.loads(path.read_text(encoding="utf-8"))
+            for path in (app_home / "apps").glob("*/installed.json")
+        }
+        registered = {name for name, record in records.items() if record.get("source") == "builtin"}
+        assert registered, "premise: registration installed the built-ins"
+        # Premise: no built-in record settles consent on its own, so the check would read.
+        assert not any(
+            records[name].get("sessionApprovalConsentPending") is True
+            or records[name].get("memberThreadsConsented") is True
+            for name in registered
+        )
+        reads = self._count_manifest_reads(monkeypatch, app_home)
+
+        assert builtin_app_names() == registered
+        assert reads == {}
+
+        # A user record under a shipped name drops out at the next read.
+        user = sorted(registered)[0]
+        record = app_home / "apps" / user / "installed.json"
+        record.write_text(
+            json.dumps({**records[user], "source": "/src/user-copy", "origin": "local"}),
+            encoding="utf-8",
+        )
+        assert builtin_app_names() == registered - {user}
+        assert reads == {}
+
+    def test_an_owner_disabled_app_stays_out_of_the_scan_unread(self, app_home, monkeypatch):
+        from kiro_crew.apps import frame_sources, protected_app_state
+
+        self._app(app_home, "held-off")
+        protected_app_state.set_owner_disabled("held-off", True)
+        reads = self._count_manifest_reads(monkeypatch, app_home)
+
+        assert frame_sources._scan() == []
+        assert reads == {}
+        assert manager._read_installed("held-off", check_consent=False).enabled is False
+
+    def test_only_the_pending_flag_differs_from_a_checked_read(self, app_home):
+        # The stored flag, then the record with the check: declared and never consented,
+        # consented before the member-thread scope, held pending, nothing to consent to.
+        self._app(app_home, "unrecorded", permissions={"sessionApproval": True})
+        self._app(
+            app_home,
+            "scope-added",
+            record={"sessionApprovalConsentPending": False},
+            permissions={"sessionApproval": True, "memberThreads": True},
+        )
+        self._app(
+            app_home,
+            "held",
+            record={"enabled": False, "sessionApprovalConsentPending": True},
+            permissions={"sessionApproval": True},
+        )
+        self._app(app_home, "plain")
+        names = ("unrecorded", "scope-added", "held", "plain")
+
+        checked = {name: _read_installed(name) for name in names}
+        unchecked = {name: _read_installed(name, check_consent=False) for name in names}
+
+        assert {n: r.sessionApprovalConsentPending for n, r in unchecked.items()} == {
+            "unrecorded": False,
+            "scope-added": False,
+            "held": True,
+            "plain": False,
+        }
+        assert {n: r.sessionApprovalConsentPending for n, r in checked.items()} == {
+            "unrecorded": True,
+            "scope-added": True,
+            "held": True,
+            "plain": False,
+        }
+        for name in names:
+            pending = checked[name].sessionApprovalConsentPending
+            unchecked[name].sessionApprovalConsentPending = pending
+        assert unchecked == checked

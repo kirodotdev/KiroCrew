@@ -1099,7 +1099,9 @@ async def kas_switch_off_unserved_auto(handle: AcpSessionHandle) -> None:
         handle._model = intent
 
 
-async def settle_kas_model_select(self: AcpSessionHandle) -> None:
+async def settle_kas_model_select(
+    self: AcpSessionHandle, *, wait_secs: float | None = None
+) -> None:
     """Read a KAS select that came after the session answer, then judge the default.
 
     From engine 0.66.117 ``session/new`` answers without its ``model`` select
@@ -1111,6 +1113,10 @@ async def settle_kas_model_select(self: AcpSessionHandle) -> None:
     frame gets the same handling) until it is in or the bound runs out, and the
     served-default check then runs on it, whether the drain or this wait read
     it. A no-op on other backends and on an engine that answers with the select.
+
+    *wait_secs* replaces the start path's bound (``_KAS_SELECT_WAIT_SECS``) for a
+    caller that can wait longer: the cold model probe, whose session exists only
+    to read that select, waits as long as the engine's own model-list call may take.
     """
     if not self._runtime.acp_backend == ACP_BACKEND_KAS:
         return
@@ -1120,7 +1126,8 @@ async def settle_kas_model_select(self: AcpSessionHandle) -> None:
         return
     # Counted in rounds rather than read off a clock, so the bound holds
     # whatever the drain's own timing does.
-    for _ in range(int(_KAS_SELECT_WAIT_SECS / _KAS_SELECT_POLL_SECS)):
+    bound = _KAS_SELECT_WAIT_SECS if wait_secs is None else wait_secs
+    for _ in range(int(bound / _KAS_SELECT_POLL_SECS)):
         if self._kas_served_ids or not self._runtime.is_alive():
             break
         await self.drain_init(

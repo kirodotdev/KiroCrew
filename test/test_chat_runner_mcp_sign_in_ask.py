@@ -146,6 +146,18 @@ async def test_a_turn_the_person_did_not_write_hands_over_nothing(tmp_path, monk
 
 
 @pytest.mark.asyncio
+async def test_a_turn_whose_text_is_marked_injected_hands_over_nothing(tmp_path, monkeypatch):
+    # A dashboard launch: the person sent it, but software wrote its words.
+    asks = await _asks(
+        tmp_path,
+        monkeypatch,
+        message="Sign in to Notion, then read the release checklist.",
+        _text_injected=True,
+    )
+    assert asks == []
+
+
+@pytest.mark.asyncio
 async def test_a_composed_prompt_hands_over_nothing(tmp_path, monkeypatch):
     # The OpenAI-compatible endpoint flattens system and assistant turns into
     # the prompt, so it is not what the person typed.

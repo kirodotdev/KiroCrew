@@ -18,6 +18,7 @@
 // automatic reload per window per interval, so a misbehaving server can never
 // put the page into a reload loop.
 
+import { runningEntryScript } from './preloadReloadBudget'
 import { reloadKeepingSafe } from './safeReload'
 
 /** Minimum spacing between automatic heal reloads for one tab. */
@@ -72,31 +73,55 @@ export async function healIfStale(deps: {
   return 'healed'
 }
 
+/** Where this page load stands with the dashboard socket: no status frame and
+ *  no probe yet; the boot probe ran before the first status frame; or the
+ *  first status frame has arrived. */
+let bootProbe: 'waiting' | 'before-socket' | 'socket-seen' = 'waiting'
+
+function probeShell(): void {
+  if (bootProbe === 'waiting') bootProbe = 'before-socket'
+  const running = runningEntryScript()
+  void healIfStale({
+    runningEntry: running,
+    fetchShell: () => fetch('/index.html', { cache: 'no-store' }),
+    origin: window.location.origin,
+    now: () => Date.now(),
+    readStamp: () => Number(window.sessionStorage.getItem(STAMP_KEY) ?? 0),
+    writeStamp: (t) => window.sessionStorage.setItem(STAMP_KEY, String(t)),
+    clearSwAndCaches: async () => {
+      try {
+        const regs = await window.navigator.serviceWorker?.getRegistrations?.() ?? []
+        await Promise.all(regs.map((reg) => reg.unregister()))
+      } catch { /* no SW support — nothing to clear */ }
+      try {
+        const keys = await window.caches?.keys?.() ?? []
+        await Promise.all(keys.map((k) => window.caches.delete(k)))
+      } catch { /* CacheStorage unavailable */ }
+    },
+    // A crash-recovery (`?safe=1`) load that heals here must stay safe, or
+    // the healed load reopens the chat that crashed the renderer (#12907).
+    reload: () => reloadKeepingSafe(),
+  })
+}
+
 /** Install the boot probe. Call once from the composition root. */
 export function installStaleShellHeal(): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return
-  window.setTimeout(() => {
-    const running = document.querySelector<HTMLScriptElement>('script[type="module"][src*="/assets/"]')?.src ?? null
-    void healIfStale({
-      runningEntry: running,
-      fetchShell: () => fetch('/index.html', { cache: 'no-store' }),
-      origin: window.location.origin,
-      now: () => Date.now(),
-      readStamp: () => Number(window.sessionStorage.getItem(STAMP_KEY) ?? 0),
-      writeStamp: (t) => window.sessionStorage.setItem(STAMP_KEY, String(t)),
-      clearSwAndCaches: async () => {
-        try {
-          const regs = await window.navigator.serviceWorker?.getRegistrations?.() ?? []
-          await Promise.all(regs.map((reg) => reg.unregister()))
-        } catch { /* no SW support — nothing to clear */ }
-        try {
-          const keys = await window.caches?.keys?.() ?? []
-          await Promise.all(keys.map((k) => window.caches.delete(k)))
-        } catch { /* CacheStorage unavailable */ }
-      },
-      // A crash-recovery (`?safe=1`) load that heals here must stay safe, or
-      // the healed load reopens the chat that crashed the renderer (#12907).
-      reload: () => reloadKeepingSafe(),
-    })
-  }, HEAL_PROBE_DELAY_MS)
+  bootProbe = 'waiting'
+  window.setTimeout(probeShell, HEAL_PROBE_DELAY_MS)
+}
+
+/**
+ * Probe once more on the dashboard socket's first status frame when the boot
+ * probe ran before it. A tab opened while the gateway restarts boots the
+ * service worker's cached shell, the previous build's, and the worker answers
+ * the boot probe's own `/index.html` fetch from that same cache, so the probe
+ * reads "fresh" (with no worker the fetch fails and it skips). The first frame
+ * is also the version baseline, so nothing else compares the two. A boot whose
+ * socket answered before the probe makes no extra request.
+ */
+export function reprobeStaleShellOnFirstFrame(): void {
+  const probedEarly = bootProbe === 'before-socket'
+  bootProbe = 'socket-seen'
+  if (probedEarly) probeShell()
 }

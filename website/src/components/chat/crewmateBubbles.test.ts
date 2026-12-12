@@ -496,3 +496,40 @@ describe('awaitingCrewmateReply', () => {
     expect(awaitingCrewmateReply([sent()], undefined)).toBe(false)
   })
 })
+
+const pinnedRow = (ts: string, status: string): ChatMessage => ({
+  role: 'card', content: 'x', cls: 'msg msg-card', ts,
+  meta: { kind: 'pinned_memory_notice', card: { surface: 'pinned', id: 'p1', slot: 'chat-1', text: 'reply in Chinese', status } },
+})
+
+describe.each(['pinned', 'unpinned'])("a memory the bot %s in its own chat", status => {
+  it('is drawn, as a saved lesson is', () => {
+    const rows = [user(at('2026-12-03T10:00:00Z')), said(at('2026-12-03T10:00:05Z')), pinnedRow(at('2026-12-03T10:00:06Z'), status)]
+    expect(filterCrewmateChat(rows)).toEqual(rows)
+  })
+
+  it('answers a waiting send, as a saved lesson does', () => {
+    const sent: ChatMessage = { ...user(at('2026-12-03T10:00:00Z')), meta: { sendId: 's1' } }
+    expect(awaitingCrewmateReply([sent, pinnedRow(at('2026-12-03T10:00:01Z'), status)], 's1')).toBe(false)
+  })
+})
+
+describe.each(['deleted', 'replaced', 'expired'])("a pinned-memory notice (%s) in a bot's own chat", status => {
+  const pinned = (ts: string): ChatMessage => pinnedRow(ts, status)
+
+  it('is not drawn, like the notice it replaced', () => {
+    const rows = [user(at('2026-12-03T10:00:00Z')), said(at('2026-12-03T10:00:05Z')), pinned(at('2026-12-03T10:00:06Z'))]
+    expect(isCrewmateChatRow(pinned(at('2026-12-03T10:00:06Z')))).toBe(false)
+    expect(filterCrewmateChat(rows)).toEqual(rows.slice(0, 2))
+  })
+
+  it('does not join a run', () => {
+    const rows = [user(at('2026-12-03T10:00:00Z')), said(at('2026-12-03T10:00:05Z')), pinned(at('2026-12-03T10:00:06Z'))]
+    expect(crewmateRunPosition(rows, 1)).toBe('single')
+  })
+
+  it('does not answer a waiting send', () => {
+    const sent: ChatMessage = { ...user(at('2026-12-03T10:00:00Z')), meta: { sendId: 's1' } }
+    expect(awaitingCrewmateReply([sent, pinned(at('2026-12-03T10:00:01Z'))], 's1')).toBe(true)
+  })
+})

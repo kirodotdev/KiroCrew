@@ -9,7 +9,7 @@ import asyncio
 import getpass
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
 
@@ -37,6 +37,9 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     logger,
 )
 from kiro_crew.publish_provider import DEFAULT_PROVIDER, Capability, CommentAnchor, get_provider
+
+if TYPE_CHECKING:
+    from kiro_crew.artifact_store.model import CommentScope
 
 
 # ── Comments ──────────────────────────────────────────────────────────────────
@@ -173,6 +176,19 @@ async def api_artifact_comments(request: web.Request) -> web.Response:
 
     comments = await _run_off_loop(lambda: store.list_comments(slug))
 
+    # A comment an app wrote (``created_by_grant``) is listed only to a caller that
+    # asks with ``?include_app_comments=1``, which also handles its ``from_app``
+    # stamp. Without it the app's comments are left out, so a client from before the
+    # stamp existed (an open tab with an old script) never shows one as a person's,
+    # nor sends one to a chat as the user's feedback.
+    # A reply in a thread whose root is an app's goes with it: left behind, it would
+    # read as a root of its own, open, and a resolved thread would be forwarded again.
+    if request.query.get("include_app_comments", "").lower() not in ("1", "true"):
+        app_roots = {c.id for c in comments if c.created_by_grant}
+        comments = [
+            c for c in comments if not c.created_by_grant and (c.thread_id or c.id) not in app_roots
+        ]
+
     # ── Forwarding filter (comment→chat replay fix) ──
     # Opt-in: `?exclude_resolved=1` drops resolved threads, which is what the
     # forwarding paths want. Without the param the full list comes back, so
@@ -201,6 +217,9 @@ async def api_artifact_comments(request: web.Request) -> web.Response:
             "anchor_orphaned": c.anchor_orphaned,
             "created_at": c.created_at,
             "updated_at": c.updated_at,
+            # Written by an app credential through the Crew API: the app's text, never
+            # the user's. The sidebar labels it and Submit never sends it to a chat.
+            "from_app": bool(c.created_by_grant),
         }
         # comments.json is decoded verbatim, so a hand edit can leave anchor text
         # that is not a string; it is sent as no anchor (quote) or None (context)
@@ -303,7 +322,7 @@ async def api_artifact_post_comment(request: web.Request) -> web.Response:
         id=comment_id,
         origin="local",
         provider=None,
-        scope=scope,
+        scope=cast("CommentScope", scope),
         author=author,
         is_agent=is_agent,
         body=text,

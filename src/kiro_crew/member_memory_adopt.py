@@ -8,6 +8,8 @@ for what may be adopted are in ``docs/system-specs/modules/memory-skills-hooks.m
 
 from __future__ import annotations
 
+import logging
+
 from kiro_crew.memory_stores import (
     DEFAULT_MEMORY_STORE,
     MEMORY_DB_FILE,
@@ -16,6 +18,8 @@ from kiro_crew.memory_stores import (
     memory_store_name_defect,
     memory_store_namespace_lock,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _owner_id_of(record: object) -> str:
@@ -126,6 +130,17 @@ def _adopt_member_store(config, member: str, store: str) -> str:
             f"Memory store {store!r} has a chat thread kept under another name; "
             "nothing was adopted"
         )
+    from kiro_crew import memory_copy_job
+
+    # The delete's own stop of the copies into this store is best effort; this one
+    # is not. A copy or an undo left running there must end before a new bot owns
+    # the store, or it would go on forgetting memories the new bot now has.
+    try:
+        memory_copy_job.hold_file(target / MEMORY_DB_FILE, "bot_deleted")
+    except Exception as exc:  # noqa: BLE001 -- refused, nothing adopted
+        raise UnknownMemoryStore(
+            f"Memory store {store!r} is busy; nothing was adopted, try again"
+        ) from exc
     agent.member_id = owner_id
     agent.memory_store = store
     record.owner_member = member
@@ -164,21 +179,52 @@ def turn_off_kept_check_ins(member_id: str, member: str) -> None:
         member_goals.set_schedules(member_id, member, on)
 
 
-def stamp_former_owner(doc: dict, entry: object, name: str) -> None:
+def stamp_former_owner(doc: dict, entry: object, name: str) -> str | None:
     """Record on the V2 store of the Bot *name* being deleted the name it showed.
 
     Called inside the delete's locked write, before the record goes. The store's
     ``owner_member`` is the config key, which for a Bot named in a non-Latin
     script is a hash; this is the name :func:`ownerless_member_stores` offers
-    the kept memory under.
+    the kept memory under. Returns the kept store, whose copies the caller ends
+    with :func:`stop_copies_of_deleted` once the config write has committed.
     """
     if not isinstance(entry, dict):
-        return
+        return None
     stores = doc.get("memory_stores")
     store = entry.get("memory_store")
     if not isinstance(stores, dict) or not isinstance(store, str):
-        return
+        return None
     record = stores.get(store)
-    if isinstance(record, dict) and record.get("memory_version") == 2:
+    # A store another Bot owns is not this Bot's to keep: its copies run on.
+    if (
+        isinstance(record, dict)
+        and record.get("memory_version") == 2
+        and record.get("owner_member", name) == name
+    ):
         label = entry.get("display_name")
         record["former_owner"] = label if isinstance(label, str) and label else name
+        return store
+    return None
+
+
+def stop_copies_of_deleted(store: str | None) -> None:
+    """End the copies into the kept *store* of a deleted bot. Run after the delete's
+    config write committed (its ``after_write``), never inside it, so a write that
+    fails leaves the bot and its copies as they were.
+
+    (A copy out of it lives in its target and ends there as ``source_unavailable``.)
+
+    The store gets a new copy epoch, so every copy into it ends (Undo stays)
+    even after a new bot adopts the store; the scheduler cannot tell a delete
+    from a later adoption by reading the config. Best effort: when this fails,
+    the scheduler ends the copy as ``target_unavailable`` within its tries,
+    because no living bot binds the store any more.
+    """
+    if not store:
+        return
+    from kiro_crew import memory_copy_job
+
+    try:
+        memory_copy_job.hold_file(_named_store_dir(store) / MEMORY_DB_FILE, "bot_deleted")
+    except Exception:  # noqa: BLE001 - the delete has committed; see above
+        logger.warning("copies into %s could not be ended at the delete", store, exc_info=True)

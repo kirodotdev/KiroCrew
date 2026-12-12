@@ -60,10 +60,13 @@ type SetConfig = (path: string, value: unknown) => void
 /**
  * The sign-in row's status line: how many cookies the last apply set, the
  * provider's own renew hint verbatim when it gave one, or a fixed catalog line.
+ * An apply that set no cookie shows no line: a provider that signs each site as
+ * it opens sets none up front, and "0" would read as a sign-in that did nothing.
  */
 function credentialLine(cred: BrowserCredentialsStatus): string | undefined {
   if (cred.state === 'applied') {
-    return i18nT('pages.settings.browserPanel.credentials_applied', { count: cred.applied ?? 0 })
+    const count = cred.applied ?? 0
+    return count > 0 ? i18nT('pages.settings.browserPanel.credentials_applied', { count }) : undefined
   }
   if (cred.state === 'needs_refresh') {
     const hint = cred.provider_status?.message

@@ -15,7 +15,8 @@ import AgentSpecNotRewrittenNotice from '../../components/AgentSpecNotRewrittenN
 import McpShareRefusedNotice from './McpShareRefusedNotice'
 import McpUnreadableFilesNotice from './McpUnreadableFilesNotice'
 import McpSwitchAllMenu from './McpSwitchAllMenu'
-import { clearStagedChanges, stagedChangesSnapshot, useStagedChangesMemory } from '../../hooks/useMcpStagedChangesMemory'
+import { useMcpProbeRound } from '../../hooks/useMcpProbeRound'
+import { clearStagedChanges, dropSubmittedScopes, dropSubmittedTools, stagedChangesSnapshot, submittedDraft, useStagedChangesMemory, withSubmittedDraft } from '../../hooks/useMcpStagedChangesMemory'
 import { useProvider } from '../../providers'
 import McpBrowserModal from '../../components/McpBrowserModal'
 import { useSetMcpStagedEdits } from '../connections/mcpStagedEditsContext'
@@ -23,6 +24,7 @@ import McpCustomServerModal from '../../components/McpCustomServerModal'
 import type { McpServer, McpApplyChange, McpScopePresence, McpGlobalScope, McpTempRefusal } from '../../types'
 import { useSortableTable } from '../../hooks/useSortableTable'
 import { useScrollEdges } from '../../hooks/useScrollEdges'
+import { useMcpRowHighlight } from './useMcpRowHighlight'
 import { compareText, fmtDateTime, fmtNumber, fmtTime } from '../../i18n/format'
 
 /** Same calendar day as now — the boundary where a bare time stops being honest. */
@@ -33,8 +35,10 @@ import SortableHeader from '../../components/SortableHeader'
 import { connectionProviderForServer, providerOwningRow, vendorPendingProviderForServer } from '../connections/registry'
 import { settingsPath } from '../../components/settingsPath'
 import { connectionsOAuthClientEntryId } from '../../components/commandPalette/settingsManual'
-import McpRowSignIn, { CrewSignInSettingLink, type McpSignInTarget } from './McpRowSignIn'
-import McpToolsPanel from './McpToolsPanel'
+import McpRowSignIn, { type McpSignInTarget } from './McpRowSignIn'
+import { CrewSignInSettingLink } from '../../components/CrewSignInSettingLink'
+import McpToolsPanel, { McpToolsOffCount } from './McpToolsPanel'
+import McpLastFailure from './McpLastFailure'
 import { useConnectionsUiEnabled } from '../../hooks/useConnectionsUi'
 
 import { i18nT } from '../../i18n/t'
@@ -619,7 +623,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     []
   )
 
-  const { data: servers = [], isLoading, isSuccess: serversLoaded, refetch, dataUpdatedAt: serversReadAt } = useQuery<McpServer[]>({
+  const { data: servers = [], isLoading, isSuccess: serversLoaded, isFetching: serversFetching, refetch, dataUpdatedAt: serversReadAt } = useQuery<McpServer[]>({
     queryKey: ['mcp-servers'],
     queryFn: fetchServers,
   })
@@ -706,8 +710,8 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     const currentlyEnabled = !currentlyDisabled
     setPendingTools(prev => {
       const overrides = { ...(prev[serverName] || {}) }
-      if (enabled === currentlyEnabled) {
-        // Matches on-disk — remove override
+      if (enabled === currentlyEnabled && submittedDraft(apply.isPending ? apply.context : undefined)?.pendingTools[serverName]?.[tool] === undefined) {
+        // Matches on-disk and no running Apply writes the other value: remove override
         delete overrides[tool]
       } else {
         overrides[tool] = enabled
@@ -726,8 +730,8 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
       // If the uninstall flag is set, scope toggles are disabled — ignore.
       if (current.uninstall) return prev
       const scopes = { ...(current.scopes || {}) }
-      // If the new value matches the server's ORIGINAL presence, this is a revert.
-      if (newValue === serverPresence[scope]) {
+      // Back to the server's ORIGINAL presence is a revert, unless a running Apply writes the other value.
+      if (newValue === serverPresence[scope] && submittedDraft(apply.isPending ? apply.context : undefined)?.pending[name]?.scopes?.[scope] === undefined) {
         delete scopes[scope]
       } else {
         scopes[scope] = newValue
@@ -801,8 +805,10 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
       // would read as the opposite verdict.
       setApplyMsg(notRewritten ? '' : i18nT('pages.overview.mcpTab.applied_change', { count: r.applied ?? 0 }))
       setSpecNotRewritten(notRewritten)
-      setPending({})
-      setPendingTools({})
+      // Keep what was staged while this Apply ran, and build the next Apply on what it wrote.
+      setPending(prev => dropSubmittedScopes(prev, submitted))
+      setPendingTools(prev => dropSubmittedTools(prev, submitted))
+      queryClient.setQueryData<McpServer[]>(['mcp-servers'], list => list && withSubmittedDraft(list, submitted))
       clearStagedChanges(submitted)
       queryClient.invalidateQueries({ queryKey: ['mcp-servers'] })
       // MCP Management shares this panel (#24920) and reads ['mcpGatewayServers']
@@ -821,10 +827,12 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     setApplyMsg('')
   }
 
+  const probeRound = useMcpProbeRound(queryClient)
   const probe = useMutation({
     mutationFn: () => api.mcpProbe(),
+    onMutate: probeRound.start,
     onSuccess: (data) => {
-      queryClient.setQueryData<McpServer[]>(['mcp-servers'], data)
+      probeRound.writeRound(data)
       // These rows are a fresh check, so a Retry server failure notice that
       // said "the status shown is from the last check" is no longer true.
       // Only a FAILED Retry is reset: resetting one still running would detach
@@ -844,12 +852,10 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
   const resetFailures = useMutation({
     mutationFn: async (name: string) => {
       await api.mcpResetProbeFailures(name)
-      return api.mcpProbeOne(name)
+      const round = probeRound.current()
+      return { row: await api.mcpProbeOne(name), round }
     },
-    onSuccess: (row) => {
-      queryClient.setQueryData<McpServer[]>(['mcp-servers'], prev =>
-        prev?.map(x => (x.name === row.name ? row : x)))
-    },
+    onSuccess: ({ row, round }) => probeRound.writeOne(row, round),
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['mcp-servers'] })
     },
@@ -859,11 +865,9 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
   // row, so the other rows keep the state the user is looking at.
   const testOne = useMutation({
     mutationFn: (name: string) => api.mcpProbeOne(name),
-    onSuccess: (row) => {
-      // The row is fully annotated server-side, so it replaces the old one: a merge
-      // would keep a stale failing badge or sign-in note the response no longer carries.
-      queryClient.setQueryData<McpServer[]>(['mcp-servers'], prev =>
-        prev?.map(x => (x.name === row.name ? row : x)))
+    onMutate: probeRound.current,
+    onSuccess: (row, _name, round) => {
+      probeRound.writeOne(row, round)
       // A fresh check of the row a Retry server failure was about makes that
       // notice untrue; one about another row stays.
       if (resetFailures.isError && resetFailures.variables === row.name) resetFailures.reset()
@@ -874,6 +878,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     () => servers.filter(s => !mcpFilter || (s.name + (s.command || '') + (s.tools || []).join(' ')).toLowerCase().includes(mcpFilter.toLowerCase())),
     [servers, mcpFilter]
   )
+  const { highlighted, rowRef: highlightedRow } = useMcpRowHighlight(servers, serversLoaded && !serversFetching, filtered, setMcpFilter)
   const mcpComparators = useMemo(() => ({
     name: (a: McpServer, b: McpServer) => compareText(a.name, b.name),
     status: (a: McpServer, b: McpServer) => compareText(a.status || '', b.status || ''),
@@ -1101,7 +1106,9 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
             // even rows the `--card-hl` tint (with no hover, as before), odd rows
             // the hover tint. Each server is its own <tbody> hover group, so the
             // server row and its open list wear one stripe and tint together.
-            const zebra = i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/mcprow:bg-bg-hover'
+            // The server a link named wears the accent tint in place of its stripe.
+            const marked = s.name === highlighted
+            const zebra = marked ? 'bg-accent/10' : i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/mcprow:bg-bg-hover'
             const toolsPanelId = `mcp-tools-${encodeURIComponent(s.name)}`
             const commandOrUrl = s.command || s.url
             // The one test for the `N tools` button and the open list it controls,
@@ -1110,7 +1117,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
             const toolsListed = !(s.status === 'error' && s.error) && mcpAuthState(s) !== 'sign_in_required'
               && !(mcpAuthState(s) === 'signed_in' && signInUnsupported) && !!s.tools?.length
             return (<tbody key={s.name} className="group/mcprow">
-              <tr className={`${zebra} transition-colors align-top`} style={{ opacity: pendingUninstall ? 0.5 : 1 }} data-disabled-in-config={disabledInConfig ? 'true' : undefined}>
+              <tr className={`${zebra} transition-colors align-top`} ref={marked ? highlightedRow : undefined} style={{ opacity: pendingUninstall ? 0.5 : 1 }} data-disabled-in-config={disabledInConfig ? 'true' : undefined} data-highlighted={marked ? 'true' : undefined}>
                 <td className={`px-2.5 py-2 border-b border-border text-sm min-w-[180px] ${rowEdge}`} style={dimmedCell}>
                   <div className="flex items-center gap-1.5">
                     <code id={`${toolsPanelId}-name`} className={`font-semibold ${pendingUninstall ? 'line-through' : ''}`}>{s.name}</code>
@@ -1299,6 +1306,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                       </button>
                     </div>
                   )}
+                  <McpLastFailure row={s} />
                   {!!s.probedAt && (                    /* nowrap: the column is narrow enough that "Last probed: 7:47 PM"
                        wraps to three lines and triples every row's height.
                        The title carries the FULL date+time, so the hover earns
@@ -1455,7 +1463,6 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                       <KasSignInUnsupported vendor={vendorPending} />
                     ) : signInTarget ? (
                       <McpRowSignIn target={signInTarget} serverName={s.name} kasChatNote={s.kasChatSignIn} harnessNote={s.harnessSignInUnused} />
-
                     ) : signInNotice ? (
                       signInNotice
                     ) : s.connectionNeedsApp === true && providerOwningRow(s) ? (
@@ -1511,7 +1518,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                       {i18nT('pages.overview.mcpTab.signed_in_no_row_sign_in', { name: s.name })}
                     </span>
                   ) : toolsListed && s.tools ? (<div>
-                    <button type="button" id={`${toolsPanelId}-toggle`} aria-expanded={expandedTools.has(s.name)} aria-controls={expandedTools.has(s.name) ? toolsPanelId : undefined} className="flex items-center gap-1 text-[12px] text-accent hover:text-accent-hover cursor-pointer transition-colors mb-1" onClick={() => setExpandedTools(prev => { const next = new Set(prev); if (next.has(s.name)) next.delete(s.name); else next.add(s.name); return next })}>{i18nT('pages.overview.mcpTab.tools_count', { count: s.tools.length, n: fmtNumber(s.tools.length) })}{!expandedTools.has(s.name) && (s.disabledTools?.length || 0) > 0 && <span className="text-muted ml-1">{i18nT('pages.overview.mcpTab.off_count', { count: s.disabledTools!.length })}</span>}<ChevronRight size={14} className={`transition-transform duration-200 ${expandedTools.has(s.name) ? 'rotate-90' : ''}`} /></button>
+                    <button type="button" id={`${toolsPanelId}-toggle`} aria-expanded={expandedTools.has(s.name)} aria-controls={expandedTools.has(s.name) ? toolsPanelId : undefined} className="flex items-center gap-1 text-[12px] text-accent hover:text-accent-hover cursor-pointer transition-colors mb-1" onClick={() => setExpandedTools(prev => { const next = new Set(prev); if (next.has(s.name)) next.delete(s.name); else next.add(s.name); return next })}>{i18nT('pages.overview.mcpTab.tools_count', { count: s.tools.length, n: fmtNumber(s.tools.length) })}{!expandedTools.has(s.name) && <McpToolsOffCount tools={s.tools} disabledTools={s.disabledTools} />}<ChevronRight size={14} className={`transition-transform duration-200 ${expandedTools.has(s.name) ? 'rotate-90' : ''}`} /></button>
                   </div>) : disabledInConfig || notProbedReason ? null : '—'}
                 </td>
                 {/* Pinned like the header cell, on an OPAQUE `bg-card`. The row
@@ -1521,13 +1528,13 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                     (with no hover, as the row has none there), odd rows the
                     hover tint via the named row group. */}
                 <td className="sticky right-0 bg-card px-2.5 py-2 border-b border-border text-sm text-right whitespace-nowrap">
-                  <div aria-hidden className={`absolute inset-0 -z-10 transition-colors ${i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/mcprow:bg-bg-hover'}`} />
+                  <div aria-hidden className={`absolute inset-0 -z-10 transition-colors ${zebra}`} />
                   {mcpTableEdges.right && <div aria-hidden="true" className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-border" />}
                   {/* The fade must ramp toward the surface it abuts: on a hovered
                       odd row that is the hover tint, not the card (even rows
-                      keep from-card: their `zebra` has no hover tint, so
-                      their surface never changes). */}
-                  {mcpTableEdges.right && <div aria-hidden="true" className={`pointer-events-none absolute right-full top-0 bottom-0 w-6 bg-gradient-to-l from-card to-transparent ${i % 2 === 1 ? '' : 'group-hover/mcprow:from-bg-hover'}`} />}
+                      and a marked row keep from-card: their `zebra` has no
+                      hover tint, so their surface never changes). */}
+                  {mcpTableEdges.right && <div aria-hidden="true" className={`pointer-events-none absolute right-full top-0 bottom-0 w-6 bg-gradient-to-l from-card to-transparent ${marked || i % 2 === 1 ? '' : 'group-hover/mcprow:from-bg-hover'}`} />}
                   {pendingUninstall ? (
                     <Btn onClick={() => revertRow(s.name)}>{i18nT('pages.overview.mcpTab.undo')}</Btn>
                   ) : (

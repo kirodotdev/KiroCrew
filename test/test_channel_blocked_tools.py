@@ -220,6 +220,7 @@ def test_dispatch_tuple_names_the_verbs_that_start_work():
         "spawn_list",
         "spawn_status",
         "spawn_release",
+        "spawn_stop",
         "workflow_status",
         "workflow_result",
         "workflow_list",
@@ -257,7 +258,7 @@ async def test_dispatch_verb_rejected_even_on_trusted_channel(monkeypatch, tool)
     client = _make_client(events)
     steered: list[str] = []
 
-    async def _steer(notice):
+    async def _steer(notice, *, origin: str = "user"):
         steered.append(notice)
         return True
 

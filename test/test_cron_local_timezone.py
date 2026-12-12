@@ -25,6 +25,7 @@ import pytest
 import kiro_crew.cron as cron
 from kiro_crew import host_timezone, platform_compat
 from kiro_crew.cron import CronJob, CronSchedule, CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.testing.wait import await_until
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -325,7 +326,8 @@ class TestTheHostZoneSnapshot:
 
 def _write_store(path, version, jobs) -> None:
     document = {"jobs": jobs} if version is None else {"version": version, "jobs": jobs}
-    (path / "crons.json").write_text(json.dumps(document), encoding="utf-8")
+    (path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (path / _CRONS_FILE).write_text(json.dumps(document), encoding="utf-8")
 
 
 def _record(job_id: str, schedule: dict, **extra) -> dict:
@@ -346,7 +348,7 @@ def _config_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _saved(path) -> dict:
-    return json.loads((path / "crons.json").read_text(encoding="utf-8"))
+    return json.loads((path / _CRONS_FILE).read_text(encoding="utf-8"))
 
 
 class TestTheConfigZoneTheUpgradeReads:
@@ -398,7 +400,7 @@ class TestAStoreFromBeforeLocalKeepsItsJobsOnUtc:
         _write_store(tmp_path, 2, [_record("cron", _CRON)])
         svc = CronService(base_dir=tmp_path)
         added = svc.add_job(name="new", message="m", cron_expr="0 9 * * *")
-        saved = json.loads((tmp_path / "crons.json").read_text(encoding="utf-8"))
+        saved = json.loads((tmp_path / _CRONS_FILE).read_text(encoding="utf-8"))
         assert saved["version"] == 3
         zones = {rec["id"]: rec.get("timezone", "") for rec in saved["jobs"]}
         assert zones == {"cron": "UTC", added.id: ""}
@@ -452,7 +454,7 @@ class TestAStoreFromBeforeLocalKeepsItsJobsOnUtc:
         assert cron.is_due(older, _at(ZoneInfo("UTC"), 2026, 11, 3, 9, 0) + 10)
         assert not cron.is_due(older, _at(SHANGHAI, 2026, 11, 3, 9, 0) + 10)
         svc.add_job(name="new", message="m", cron_expr="0 9 * * *")
-        saved = json.loads((tmp_path / "crons.json").read_text(encoding="utf-8"))
+        saved = json.loads((tmp_path / _CRONS_FILE).read_text(encoding="utf-8"))
         assert saved["version"] == 2
         assert {rec["id"]: rec.get("timezone", "") for rec in saved["jobs"]}["cron"] == ""
 
@@ -500,14 +502,16 @@ class TestAStoreFromBeforeLocalKeepsItsJobsOnUtc:
             for job_id in ("listed", "older", ["x"])
         ]
         document = {"version": 2, "jobs": [_record("cron", _CRON), *broken], key: ["listed"]}
-        (tmp_path / "crons.json").write_text(json.dumps(document), encoding="utf-8")
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps(document), encoding="utf-8")
         CronService(base_dir=tmp_path).enable_job("cron", enabled=False)
         saved = _saved(tmp_path)
         assert saved[key] == ["listed"]
 
         saved["jobs"][1]["name"] = "listed"
         saved["jobs"][2]["name"] = "older"
-        (tmp_path / "crons.json").write_text(json.dumps(saved), encoding="utf-8")
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps(saved), encoding="utf-8")
         monkeypatch.setattr(zone_default_migration, "configured_default_zone", lambda: "")
         zones = {j.id: j.timezone for j in CronService(base_dir=tmp_path).list_jobs(True)}
         assert zones == {"cron": "UTC", "listed": "", "older": "UTC"}
@@ -912,7 +916,8 @@ class TestMergingABackupIntoTheLiveStore:
     def _merge(self, tmp_path, src_doc: dict, dst_doc: dict) -> dict:
         from kiro_crew import snapshot_merge
 
-        src, dst = tmp_path / "backup.json", tmp_path / "crons.json"
+        src, dst = tmp_path / "backup.json", tmp_path / _CRONS_FILE
+        dst.parent.mkdir(parents=True, exist_ok=True)
         src.write_text(json.dumps(src_doc), encoding="utf-8")
         dst.write_text(json.dumps(dst_doc), encoding="utf-8")
         assert snapshot_merge._merge_crons(src, dst)
@@ -938,7 +943,8 @@ class TestMergingABackupIntoTheLiveStore:
             raise zone_default_migration.ConfigZoneUnknown("config.json did not parse")
 
         monkeypatch.setattr(zone_default_migration, "configured_default_zone", _unknown)
-        src, dst = tmp_path / "backup.json", tmp_path / "crons.json"
+        src, dst = tmp_path / "backup.json", tmp_path / _CRONS_FILE
+        dst.parent.mkdir(parents=True, exist_ok=True)
         src.write_text(
             json.dumps({"version": 2, "jobs": [_record("old", _CRON)]}), encoding="utf-8"
         )

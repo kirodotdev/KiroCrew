@@ -379,11 +379,14 @@ export default function ReleasesPanel() {
                 </span>
               )}
             </CardTitle>
-            <p className="mb-3 text-xs text-muted tabular-nums">
-              {current.in_progress
-                ? i18nT('pages.settings.releases.detail_on_prerelease', { version: data!.current_version })
-                : current.date || i18nT('pages.settings.releases.detail_no_date')}
-            </p>
+            {/* No date: draw nothing rather than a line that says so. */}
+            {(current.in_progress || current.date) && (
+              <p className="mb-3 text-xs text-muted tabular-nums">
+                {current.in_progress
+                  ? i18nT('pages.settings.releases.detail_on_prerelease', { version: data!.current_version })
+                  : current.date}
+              </p>
+            )}
             {earlier.length === 0 && missingNotice}
             {/* The archive is read from this install, never the network, so a
                 prerelease build shows it as of its branch point. Said out loud

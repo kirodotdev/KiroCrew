@@ -40,7 +40,10 @@ adaptive cap, SEL rows in the window — arrives through
 :meth:`Recorder.register_source`, registered by the boot wiring. That keeps this
 module free of dashboard imports (it starts on the boot path, where an import
 cycle is fatal) and lets a test drive a full sample with no gateway at all. The
-process-family roster plugs into the same hook.
+process-family roster is not a source, because a family scan costs far more
+than the sample budget (:mod:`kiro_crew.diag.procs` explains the trade). The
+recorder reaches it only through :mod:`kiro_crew.diag.memory_snapshot`, when
+the memory posture turns critical.
 """
 
 from __future__ import annotations
@@ -493,7 +496,6 @@ class Recorder:
         self._running = False
         self._backoff = False
         self._slow_streak = 0
-        self._backoff_warned = False
         self._last_sample_ts: float | None = None
         self._last_cost_ms: float | None = None
         self._samples_written = 0
@@ -554,8 +556,8 @@ class Recorder:
 
         *fn* is called on a worker thread, once per sample, inside its own
         ``try``: a source that raises contributes ``{"error": ...}`` and does not
-        cost the row. This is how gateway state and the process roster reach a
-        module that must not import either.
+        cost the row. This is how gateway state reaches a module that must not
+        import the dashboard.
         """
         if not callable(fn):
             raise TypeError(f"source {name!r} is not callable")
@@ -823,16 +825,14 @@ class Recorder:
             return
         self._backoff = True
         self._interval = max(self._base_interval, BACKOFF_SAMPLE_SECS)
-        if not self._backoff_warned:
-            self._backoff_warned = True
-            logger.warning(
-                "diag recorder: %d consecutive samples over %.0fms (last %.0fms); "
-                "cadence reduced to %.0fs",
-                SAMPLE_SLOW_STREAK,
-                SAMPLE_SLOW_MS,
-                cost_ms,
-                self._interval,
-            )
+        logger.warning(
+            "diag recorder: %d consecutive samples over %.0fms (last %.0fms); "
+            "cadence reduced to %.0fs",
+            SAMPLE_SLOW_STREAK,
+            SAMPLE_SLOW_MS,
+            cost_ms,
+            self._interval,
+        )
 
     # -- events ------------------------------------------------------------
 

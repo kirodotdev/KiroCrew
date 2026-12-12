@@ -16,6 +16,7 @@ import ast
 import contextlib
 import errno
 import io
+import json
 import logging
 import os
 import signal
@@ -44,7 +45,7 @@ from kiro_crew.cli_log_files import boot_log_dir, boot_log_paths, older_boot_log
 from kiro_crew.cli_logging import _chat_console_filter
 from kiro_crew.cli_logging import _fd_is_regular_file as _real_fd_is_regular_file
 from kiro_crew.cli_logging import _rotate_boot_logs, _start_gateway_log_after_lock
-from kiro_crew.config import config_dir, loader_credentials, loader_pipeline
+from kiro_crew.config import KiroCrewConfig, config_dir, loader_credentials, loader_pipeline
 from kiro_crew.dashboard import token_secret
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -1281,9 +1282,8 @@ class TestChatConsoleShowsErrorsOnly:
         assert "kc-warn-record" in self.console.getvalue()
 
 
-class TestDoctorConsoleShowsErrorsOnly:
-    """``kirocrew doctor`` without ``-v`` keeps internal records below ERROR off its
-    terminal, and its last line says how many went only to ``gateway.log``."""
+class _ReportConsole:
+    """A terminal console handler, and one record of each kind a report command sees."""
 
     @pytest.fixture(autouse=True)
     def _console(self, _floor_monkeypatch):
@@ -1303,6 +1303,11 @@ class TestDoctorConsoleShowsErrorsOnly:
         logging.getLogger("kiro_crew.cli_doctor").warning("doctor-warn-record")
         logging.getLogger("kiro_crew.sandbox").warning("SECURITY: sandbox-security-record")
         logging.getLogger("third_party_lib").warning("lib-warn-record")
+
+
+class TestDoctorConsoleShowsErrorsOnly(_ReportConsole):
+    """``kirocrew doctor`` without ``-v`` keeps internal records below ERROR off its
+    terminal, and its last line says how many went only to ``gateway.log``."""
 
     def test_doctor_warnings_reach_the_log_file_only_and_its_last_line_counts_them(self, capsys):
         _setup_cli_logging("doctor", 0)
@@ -1351,6 +1356,66 @@ class TestDoctorConsoleShowsErrorsOnly:
         assert "kc-sandbox-warn" in console
         assert "kc-mcp-warn" in console
         assert capsys.readouterr().out == ""
+
+
+class TestSupersededDefaultsNoticeStaysOffShortLivedTerminals(_ReportConsole):
+    """The stored-defaults notice describes the install, so a short-lived command's
+    terminal does not repeat it on every run; ``-v`` and the gateway still show it."""
+
+    _NOTICE = "still hold a superseded default"
+
+    @pytest.fixture(autouse=True)
+    def _drifted_config(self):
+        from kiro_crew.config import migration
+
+        migration._REPORTED_SUPERSEDED_KEYS.clear()
+        (config_dir() / "config.json").write_text(
+            json.dumps({"agent": {"subagent_spawn_stagger_secs": 2.0}}), encoding="utf-8"
+        )
+        yield
+        migration._REPORTED_SUPERSEDED_KEYS.clear()
+
+    @pytest.mark.parametrize("command", ["update", "status", "doctor", "config"])
+    def test_a_short_lived_command_keeps_it_off_the_terminal(self, command):
+        _setup_cli_logging(command, 0)
+        KiroCrewConfig.load()  # the command's own load, after logging is set up
+        assert self._NOTICE not in self.console.getvalue()
+
+    @pytest.mark.parametrize("command, verbose", [("status", 1), ("gateway", 0)])
+    def test_v_and_the_gateway_still_show_it(self, command, verbose):
+        _setup_cli_logging(command, verbose)
+        KiroCrewConfig.load()
+        assert self._NOTICE in self.console.getvalue()
+
+
+class TestCloudConsoleShowsErrorsOnly(_ReportConsole):
+    """``kirocrew cloud`` without ``-v`` keeps internal records below ERROR off its
+    terminal, and its last line, on stderr, names the file they went to."""
+
+    def test_cloud_warnings_reach_the_log_file_only_and_its_last_line_counts_them(self, capsys):
+        _setup_cli_logging("cloud", 0)
+        self._log_one_of_each()  # doctor's own logger is internal here
+        logging.getLogger("kiro_crew.cloud.ec2").warning("kc-cloud-warn")
+        console = self.console.getvalue()
+        for held in ("kc-sandbox-warn", "kc-mcp-warn", "doctor-warn-record", "kc-cloud-warn"):
+            assert held not in console
+        for shown in ("kc-error-record", "sandbox-security-record", "lib-warn-record"):
+            assert shown in console
+        assert "kc-cloud-warn" in (config_dir() / "gateway.log").read_text(encoding="utf-8")
+        cli_mod.print_cloud_held_back_line()
+        out = capsys.readouterr()
+        assert out.out == ""  # `iam-policy`'s stdout stays a document
+        assert out.err == (
+            f"4 log record(s) went only to {config_dir() / 'gateway.log'}; "
+            "with `kirocrew -v cloud` they also show on the terminal\n"
+        )
+
+    def test_cloud_echoes_every_record_with_v(self, capsys):
+        _setup_cli_logging("cloud", 1)
+        self._log_one_of_each()
+        cli_mod.print_cloud_held_back_line()
+        assert "kc-sandbox-warn" in self.console.getvalue()
+        assert capsys.readouterr().err == ""
 
 
 def _overlay_world_writable() -> None:

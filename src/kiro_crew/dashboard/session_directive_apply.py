@@ -248,6 +248,7 @@ async def apply_session_directive_outcome(
     producer_is_user_facing: bool = False,
     producer_is_self_wake: bool = False,
     producer_is_channel: bool = False,
+    producer_reply_optional: bool = False,
     producer_wake_loop_id: str = "",
     producer_turn_actor: str = "",
 ) -> DirectiveOutcome:
@@ -258,7 +259,9 @@ async def apply_session_directive_outcome(
     ``slot`` is ``None`` for a channel (TurnDriver) caller — see the module
     docstring. ``producer_wake_loop_id`` names the loop whose delivered wake
     this turn is (set with ``producer_is_self_wake`` by ``_fire_dashboard_nudge``);
-    the arming gate reads that row to tell a live wake from a stale one."""
+    the arming gate reads that row to tell a live wake from a stale one.
+    ``producer_reply_optional`` says nobody is owed this turn's reply, which only
+    the quiet end reads."""
     if kind in _DASHBOARD_ONLY_DIRECTIVES and (
         slot is None or not has_dashboard_surface(session_key)
     ):
@@ -436,6 +439,7 @@ async def apply_session_directive_outcome(
                 producer_is_user_facing=producer_is_user_facing,
                 producer_is_self_wake=producer_is_self_wake,
                 producer_is_channel=producer_is_channel,
+                producer_reply_optional=producer_reply_optional,
             )
         else:
             _audit(session_key, kind, "error")

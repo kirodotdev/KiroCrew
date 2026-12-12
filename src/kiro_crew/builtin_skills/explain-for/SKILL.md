@@ -230,7 +230,7 @@ points is overhead, not richness.
   its own "asked why" branch is this skill's Step 3 in miniature; an explanation
   under it follows that branch as the block spells it, and borrows the
   calibration here, never a length licence beyond it.
-  `ultra` and `concise`: keep the register the audience row calls for and spend
+  `concise`: keep the register the audience row calls for and spend
   the words there; the level bounds length, not vocabulary.
 - **Persist what gets forwarded.** An explanation written for a manager, a
   director or a customer usually gets pasted somewhere else. Save it as an

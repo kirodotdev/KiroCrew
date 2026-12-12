@@ -23,6 +23,7 @@ from kiro_crew.dashboard.state import (
     build_refusal_recovery_prompt,
     build_refusal_steer_notice,
 )
+from kiro_crew.security import denied_rules
 
 
 def _builtin_regexes() -> list[str]:
@@ -305,7 +306,7 @@ _REMEDIATION_CATEGORIES = (
 
 
 def _rule_by_id(rule_id: str) -> security.DeniedCommandRule:
-    for rule in security.BUILTIN_DENIED_RULES:
+    for rule in (*security.BUILTIN_DENIED_RULES, *denied_rules.PIN_ONLY_DENIED_RULES):
         if rule.id == rule_id:
             return rule
     raise AssertionError(f"no built-in rule with id {rule_id!r}")
@@ -351,7 +352,7 @@ class TestRuleIdentityRoutesTheRegexTier:
             ("credential-exfil-python-botocore-credentials", dg.DENY_CLASS_AWS_CREDENTIAL),
             ("credential-exfil-export-aws-access", dg.DENY_CLASS_AWS_CREDENTIAL),
             ("credential-exfil-export-aws-secret", dg.DENY_CLASS_AWS_CREDENTIAL),
-            # The three commands whose output is a credential.
+            # Commands whose output is a credential, including the pin-only row.
             ("credential-exfil-aws-configure-export-credentials", dg.DENY_CLASS_AWS_CREDENTIAL),
             ("credential-exfil-aws-configure-get-secret", dg.DENY_CLASS_AWS_CREDENTIAL),
             ("credential-exfil-ada-credentials-print", dg.DENY_CLASS_AWS_CREDENTIAL),
@@ -693,13 +694,13 @@ class TestCatalogCensus:
             "credential-exfil-python-botocore-credentials",
             "credential-exfil-export-aws-access",
             "credential-exfil-export-aws-secret",
-            # Three print a credential the host already holds.
+            # These print a credential the host already holds.
             "credential-exfil-aws-configure-export-credentials",
             "credential-exfil-aws-configure-get-secret",
             "credential-exfil-ada-credentials-print",
             "credential-exfil-aws-handout-helper",
         }
-        for rule in security.BUILTIN_DENIED_RULES:
+        for rule in (*security.BUILTIN_DENIED_RULES, *denied_rules.PIN_ONLY_DENIED_RULES):
             if rule.category != "credential-exfil" or rule.id in moves_nothing:
                 continue
             reason = _rule_tier_reason(rule)
@@ -730,8 +731,9 @@ class TestCatalogCensus:
         turns an entry into a silent no-op -- which for the ten defect rows means
         the wrong guidance quietly returning.
         """
-        ids = {rule.id for rule in security.BUILTIN_DENIED_RULES}
-        categories = {rule.category for rule in security.BUILTIN_DENIED_RULES}
+        rules = (*security.BUILTIN_DENIED_RULES, *denied_rules.PIN_ONLY_DENIED_RULES)
+        ids = {rule.id for rule in rules}
+        categories = {rule.category for rule in rules}
         assert sorted(set(dg._RULE_CLASSES) - ids) == []
         assert sorted(set(dg._CATEGORY_CLASSES) - categories) == []
 

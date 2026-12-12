@@ -6,6 +6,7 @@ import {
 } from '../../../components/ui/dialog'
 import { Btn } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
+import ShownLink from '../../../components/ShownLink'
 import { i18nT } from '../../../i18n/t'
 import { fmtList, fmtNumber } from '../../../i18n/format'
 import { copyToClipboard } from '../../../utils/clipboard'
@@ -86,6 +87,12 @@ export default function ShareMessageModal({ onClose, messageText, prevUserText, 
   // the throw became an unhandled rejection and the button merely un-busied,
   // which read as a press that did nothing.
   const [exportError, setExportError] = useState<string | null>(null)
+  // The composer address, shown when no tab could be pre-opened: the later
+  // open runs after awaits, where a popup blocker refuses it, so the person is
+  // left the address itself, as text to copy: never a link, because any open
+  // of it must re-read the site policy, which the Share on buttons do.
+  // Cleared by the next Share on press; leaves with the dialog.
+  const [intentLink, setIntentLink] = useState<string | null>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
   // Latest permission for the async handlers: a click captures the closure's
   // value at click time, but the answer can change while the export awaits.
@@ -215,7 +222,7 @@ export default function ShareMessageModal({ onClose, messageText, prevUserText, 
     const url = buildIntentUrl(platform, caption)
     const tab = window.open('', '_blank')
     if (tab) tab.opener = null
-    setBusy('intent'); setFeedback(null); setExportError(null)
+    setBusy('intent'); setFeedback(null); setExportError(null); setIntentLink(null)
     try {
       const blob = await exportBlob()
       if (await copyImageWithText(blob, caption)) {
@@ -250,7 +257,10 @@ export default function ShareMessageModal({ onClose, messageText, prevUserText, 
       return
     }
     if (tab) tab.location.href = url
-    else window.open(url, '_blank', 'noopener,noreferrer')
+    else {
+      setIntentLink(url)
+      window.open(url, '_blank', 'noopener,noreferrer')
+    }
   }
 
   return (
@@ -339,6 +349,7 @@ export default function ShareMessageModal({ onClose, messageText, prevUserText, 
                 {siteShown('x') && <Btn disabled={busy !== null || !shareEnabled || sites === null} onClick={() => openIntent('x')} data-testid="share-x">{i18nT('pages.chat.share.share_on_x')}</Btn>}
                 {siteShown('linkedin') && <Btn disabled={busy !== null || !shareEnabled || sites === null} onClick={() => openIntent('linkedin')} data-testid="share-linkedin">{i18nT('pages.chat.share.share_on_linkedin')}</Btn>}
               </div>
+              {intentLink && shareEnabled ? <ShownLink url={intentLink} plain testId="share-intent-url" /> : null}
 
               {/* No hand-off: the caption textarea and the edited card text
                   (question / excerpt) are unsaved local state — a navigation

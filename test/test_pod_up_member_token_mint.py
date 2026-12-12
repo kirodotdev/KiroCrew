@@ -28,15 +28,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 
 from kiro_crew import member_memory_auth as auth
 from kiro_crew import platform_compat as pc
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops
 
 
-# --------------------------------------------------------------------------- #
 # Step 1 -- the differentiator, at the gate that actually refused.
-# --------------------------------------------------------------------------- #
 @pytest.fixture
 def linux_owner_gate(monkeypatch):
     """Drive ``local_owner_bootstrap_allowed`` on a synthetic Linux host.
@@ -80,9 +79,7 @@ def test_a_sandboxed_member_child_is_refused_as_the_local_owner(linux_owner_gate
     assert auth.local_owner_bootstrap_allowed(linux_owner_gate.request_for(300)) is False
 
 
-# --------------------------------------------------------------------------- #
 # Step 2 -- the fix: _pod_up mints in the gateway and boots the child --no-token.
-# --------------------------------------------------------------------------- #
 @pytest.fixture
 def pod_up_stubs(monkeypatch):
     monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
@@ -297,10 +294,8 @@ async def test_pod_up_withholds_token_when_ownership_is_unproven(monkeypatch, po
     assert row["error"] == "ownership unprovable; credential withheld"
 
 
-# --------------------------------------------------------------------------- #
 # The dashboard's buttons run these helpers in the SANDBOXED backend, which the
 # pod refuses exactly as it refuses a member child. There they must not mint.
-# --------------------------------------------------------------------------- #
 @pytest.fixture
 def in_backend(monkeypatch):
     """Mark this process as the backend the way ``server.main`` does."""
@@ -356,9 +351,7 @@ async def test_pod_token_in_the_backend_refuses_without_minting(monkeypatch, in_
     guard.assert_not_awaited()
 
 
-# --------------------------------------------------------------------------- #
 # The `pod up --no-token` CLI switch the gateway relies on.
-# --------------------------------------------------------------------------- #
 class _CfgStub:
     """A PodConfig stand-in exposing only the attributes `_up` reads directly."""
 

@@ -37,6 +37,15 @@ what it was before the flag existed, so an older engine sees no difference.
   (:func:`kiro_crew.kas_registry_loopback.marks_pointers`).
 
 Only a literal ``True`` counts, like ``kas_wire.CAPABILITY_CHECKPOINTS``.
+
+Two more flags are known from the engine's version, since no engine announces
+them (:func:`version_features`, added to :func:`advertised`'s set by the session
+setup): :data:`~kiro_crew.mcp_oauth_projection.OAUTH_MODES_ENTERPRISE` (0.66.109)
+sends ``oauth.mode`` ``browser``, ``enterprise`` or ``auto``, and
+:data:`~kiro_crew.mcp_oauth_projection.OAUTH_CLIENT_CREDENTIALS` (0.66.149) also
+sends ``client-credentials`` and ``oauth.issuer``. The engine's ``mode`` is a
+closed enum, so an older engine would refuse the server's config; with the
+version unknown or older the block goes out without them, as before.
 """
 
 from __future__ import annotations
@@ -48,6 +57,9 @@ from typing import Any
 from kiro_crew.mcp_cleanup import MCP_REGISTRY_TYPE
 from kiro_crew.mcp_oauth_projection import (
     CLIENT_SECRET_KEY,
+    OAUTH_CLIENT_CREDENTIALS,
+    OAUTH_MODE_KEY,
+    OAUTH_MODES_ENTERPRISE,
     OAUTH_SCOPES_KEY,
     names_client_secret,
     sends_with_secret,
@@ -67,6 +79,49 @@ _KNOWN = (MCP_SERVER_OAUTH, MCP_REGISTRY_POINTERS, MCP_OAUTH_CLIENT_SECRET)
 
 #: First engine release that keeps a ``customAgents`` server's ``oauth`` block.
 OAUTH_MIN_ENGINE_VERSION: tuple[int, int, int] = (0, 66, 104)
+
+#: First engine release whose ``oauth.mode`` takes ``browser``, ``enterprise`` and
+#: ``auto`` (Enterprise-Managed Authorization; kiro-agent ``server-config.ts`` at
+#: ``candidate/0.66.109``).
+OAUTH_MODES_ENTERPRISE_MIN_ENGINE_VERSION: tuple[int, int, int] = (0, 66, 109)
+#: First engine release that takes ``oauth.mode: "client-credentials"`` and
+#: ``oauth.issuer`` (``candidate/0.66.149``).
+OAUTH_CLIENT_CREDENTIALS_MIN_ENGINE_VERSION: tuple[int, int, int] = (0, 66, 149)
+
+_VERSION_FEATURES = (
+    (OAUTH_MODES_ENTERPRISE, OAUTH_MODES_ENTERPRISE_MIN_ENGINE_VERSION),
+    (OAUTH_CLIENT_CREDENTIALS, OAUTH_CLIENT_CREDENTIALS_MIN_ENGINE_VERSION),
+)
+
+
+def version_features(version: str | None) -> frozenset[str]:
+    """The wire features no engine announces that an engine at *version* has.
+
+    Each is in the set only for a readable version at or above its release, so an
+    unknown version (a relay whose engine was not found) keeps the projection as
+    it was before the feature: the ``oauth`` block then goes out without ``mode``
+    and ``issuer``, which every engine accepts.
+    """
+    from kiro_crew.mcp_hot_reload import parse_kiro_cli_version  # noqa: PLC0415
+
+    text = version.split("-node", 1)[0] if isinstance(version, str) and version else ""
+    parsed = parse_kiro_cli_version(text) if text else None
+    if parsed is None:
+        return frozenset()
+    return frozenset(flag for flag, floor in _VERSION_FEATURES if parsed >= floor)
+
+
+def harness_version_features(harness: object) -> frozenset[str]:
+    """:func:`version_features` for the engine *harness* last spawned.
+
+    The bundle's version wins when set, else the relay's
+    (``KasHarness.bundle_engine_version``, ``relay_engine_version``); another
+    backend's harness carries neither and gets none.
+    """
+    version = getattr(harness, "bundle_engine_version", "") or getattr(
+        harness, "relay_engine_version", ""
+    )
+    return version_features(version if isinstance(version, str) else None)
 
 
 def engine_discards_oauth(version: str | None) -> bool:
@@ -170,13 +225,16 @@ def carry_oauth(
     name: str,
     logger: logging.Logger,
     prereg_out: dict[str, str] | None = None,
+    features: frozenset[str] = frozenset(),
 ) -> None:
     """Narrow *projected*'s ``oauth`` block to what the engine accepts over ACP.
 
-    Sends what :func:`~kiro_crew.mcp_oauth_projection.wire_oauth` keeps, and moves a nested
-    ``oauth.oauthScopes`` to the entry's own ``oauthScopes``, where it wins over a
-    top-level list exactly as kiro-cli reads it. Everything else in the block is
-    dropped.
+    Sends what :func:`~kiro_crew.mcp_oauth_projection.wire_oauth` keeps for the
+    engine's *features*, and moves a nested ``oauth.oauthScopes`` to the entry's
+    own ``oauthScopes``, where it wins over a top-level list exactly as kiro-cli
+    reads it. Everything else in the block is dropped. A ``mode`` the engine does
+    not take is dropped with one log line naming it: the server then signs in as
+    it did before Crew sent ``mode``.
 
     A block with a ``clientSecret`` names a confidential client. With
     *prereg_out* (the session's own agent on an engine that announced
@@ -202,7 +260,16 @@ def carry_oauth(
             return
         prereg_out[name] = oauth[CLIENT_SECRET_KEY]
         oauth = {k: v for k, v in oauth.items() if k != CLIENT_SECRET_KEY}
-    kept, nested = wire_oauth(oauth)
+    kept, nested = wire_oauth(oauth, features)
+    mode = oauth.get(OAUTH_MODE_KEY)
+    if isinstance(mode, str) and mode and OAUTH_MODE_KEY not in kept:
+        logger.info(
+            "agent %r: MCP server %r: oauth.mode %r is not sent: this engine does not "
+            "take it, or its version is unknown",
+            agent_id,
+            name,
+            mode[:40],
+        )
     if nested is not None:
         projected[OAUTH_SCOPES_KEY] = nested
     elif OAUTH_SCOPES_KEY in projected and wire_scopes(projected[OAUTH_SCOPES_KEY]) is None:

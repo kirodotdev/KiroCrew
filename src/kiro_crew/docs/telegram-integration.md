@@ -176,7 +176,9 @@ Neither weakens the security gate — a denied-by-policy tool is still refused.
 
 Only the owner (the same person `/yolo` names) answers these prompts. A turn
 someone else on `allowed_user_ids` started gets no prompt, so a tool that needs
-approval is denied, and their press on Approve or Trust counts as Deny.
+approval is denied, and their press on Approve or Trust counts as Deny. The same
+holds while the owner's `/yolo` grant is on or the conversation is trusted: neither
+approves a tool for someone else on the list. Teams and Webex follow the same rule.
 
 Answer-choice buttons are tied to the conversation that created them. If you
 start a new conversation, switch agents, or press an old button after that

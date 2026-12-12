@@ -50,6 +50,7 @@ _HOMES: dict[str, str] = {
     "eviction": "kiro_crew.session_allocation_parts.eviction",
     "get_or_create": "kiro_crew.session_allocation_parts.get_or_create",
     "joined_start": "kiro_crew.session_allocation_parts.joined_start",
+    "scratch_ownership": "kiro_crew.session_allocation_parts.scratch_ownership",
 }
 
 #: Member -> (kind, coroutine, signature digest, owner). Frozen at the split: the kind,
@@ -80,7 +81,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_parent_aws_profile": ("function", False, "410e4e9178a1", "companions"),
     "_parent_runtime_kwargs": ("function", False, "f408fa261a2b", "companions"),
     "_reacquire_and_validate": ("function", True, "a7bd750ed9a6", "get_or_create"),
-    "_record_scratch_tree": ("function", True, "d224f00b6cd2", "get_or_create"),
+    "_record_scratch_tree": ("function", True, "6ec3574746fd", "scratch_ownership"),
     "_refuse_if_ending": ("function", False, "4fa619d0b3bc", "facade"),
     "_release_reacquired": ("function", False, "a6707a152144", "get_or_create"),
     "_remember_capability_failure": ("function", False, "6efcfdf79280", "get_or_create"),
@@ -153,6 +154,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "send_refusal": ("function", False, "f1d40e624ae4", "facade"),
     "session_generation": ("function", False, "028659ce42ac", "facade"),
     "session_keys": ("function", False, "602c14087aa8", "facade"),
+    "session_sharing_refusal": ("function", False, "2d09d5ecfcac", "companions"),
     "set_approval_policy": ("function", False, "33c822b68141", "facade"),
     "set_continuable_fallback": ("function", False, "b57343683ce0", "facade"),
     "spawn_in_flight": ("function", False, "4b576121a346", "facade"),

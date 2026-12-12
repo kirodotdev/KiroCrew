@@ -996,7 +996,7 @@ def stop(
         handoff_marker_path(cfg, name).unlink(missing_ok=True)
         pid_record_path(cfg, name).unlink(missing_ok=True)
         return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError, WindowsTaskError) as exc:
         return subprocess.CompletedProcess(
             args=[],
             returncode=1,

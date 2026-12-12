@@ -6,6 +6,8 @@ vectors (numpy-vectorized from the resident scoring set where it fits), then the
 LIKE keyword fallback. The relevance gate reads raw cosine before ranking, MMR
 and the ``limit`` cut. Reads go through the store's locked helpers; the one
 write is the debounced ``last_accessed_at`` touch, taken under ``_db_lock``.
+``patch_episodic_scoring`` keeps the resident scoring set current across an
+episode insert or tombstone instead of dropping it for a rebuild.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_v2
-from kiro_crew.embeddings import PRIORITY_INTERACTIVE
+from kiro_crew.embeddings import PRIORITY_INTERACTIVE, stop_if_abandoned
 from kiro_crew.memory_index import recall_rows as _index_rows
 from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import embedding as _embedding
@@ -28,6 +30,7 @@ from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
 from kiro_crew.vector_memory_runtime.embedding import _RecallQuery
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
     from datetime import datetime
 
     import numpy as np
@@ -56,6 +59,13 @@ _EPISODIC_LONG_TEXT_THRESHOLD = 0.42  # relaxed threshold for long entries
 # numbers are in docs/system-specs/modules/memory-skills-hooks.md.
 _EPISODIC_INSTRUCTED_RELEVANCE_THRESHOLD = 0.515
 _EPISODIC_INSTRUCTED_LONG_TEXT_THRESHOLD = 0.375
+
+# The scored columns of every active embedded episode, the read behind the resident set.
+_EPISODIC_SCORING_SELECT = (
+    "SELECT id, tags, importance, created_at, "
+    "COALESCE(LENGTH(text), 0) AS text_len, embedding "
+    "FROM episodic_memories WHERE is_deleted = 0 AND embedding IS NOT NULL"
+)
 
 
 @dataclass(frozen=True)
@@ -175,6 +185,25 @@ def search_episodic(
     """
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
+    if recall_query is not None and store.algorithm_version == "v2":
+        # The V2 scan takes the store lock only to read its rows and scores them
+        # outside it: holding it for the whole scan made every parallel recall
+        # and every write to this store wait. A space that changes after this
+        # check is caught by the check recall makes again before it answers,
+        # which retries keyword-only.
+        with store._db_lock:
+            store._check_recall_query(recall_query)
+        return store._search_episodic_v2(
+            recall_query.vector,
+            query_text,
+            limit,
+            mmr,
+            tag_filter,
+            relevance_filter,
+            conversation_id=conversation_id,
+            session_affinity=session_affinity,
+            recency_boost=recency_boost,
+        )
     if recall_query is not None:
         # Inference has already finished. Keep the identity check and the
         # local vector/index reads together, never the model wait.
@@ -394,12 +423,17 @@ def search_episodic_v2(
         skip=False,
         instructed=instructed,
     )
-    rows = _index_rows.episode_rows(store, found)
+    stop_if_abandoned(0)
+    # The rows and their eligibility are read under the store lock, so one write
+    # (a bulk forget) lands wholly before or after them; the scoring is not.
+    with store._db_lock:
+        eligible = store._eligible_rows(_index_rows.episode_rows(store, found), "episode")
     query_terms = memory_v2.terms(query_text)
     similarity = store._stored_similarity_scorer(query_embedding)
     now = vm.datetime.now(tz=timezone.utc)
     candidates = []
-    for raw in store._eligible_rows(rows, "episode"):
+    for scanned, raw in enumerate(eligible):
+        stop_if_abandoned(scanned)
         row = dict(raw)
         if tag_filter and not store._matches_tags(row, tag_filter):
             continue
@@ -419,20 +453,27 @@ def search_episodic_v2(
         if created.tzinfo is None:
             created = created.replace(tzinfo=timezone.utc)
         days_old = max(0, (now - created).days)
-        same_session = bool(conversation_id and row.get("conversation_id") == conversation_id)
-        score = memory_v2.rank_score(
-            evidence,
-            importance=row["importance"],
-            same_session=same_session,
-            session_affinity=session_affinity,
-            recency_boost=recency_boost,
-            age_days=float(days_old),
-        )
         row.pop("embedding", None)
-        row.update(score=score, retrieval={**evidence, "age_days": days_old})
+        row["retrieval"] = {**evidence, "age_days": days_old}
         if cosine is not None:
             row["cosine_sim"] = cosine
         candidates.append(row)
+    weights = memory_v2.term_weights(
+        query_terms, (row["retrieval"]["matched_terms"] for row in candidates)
+    )
+    for row in candidates:
+        evidence = row["retrieval"]
+        evidence["weighted_coverage"] = memory_v2.weighted_coverage(
+            weights, evidence["matched_terms"]
+        )
+        row["score"] = memory_v2.rank_score(
+            evidence,
+            importance=row["importance"],
+            same_session=bool(conversation_id and row.get("conversation_id") == conversation_id),
+            session_affinity=session_affinity,
+            recency_boost=recency_boost,
+            age_days=float(evidence["age_days"]),
+        )
     candidates.sort(key=lambda row: (-row["score"], row["id"]))
     _index_rows.shadow_compare(found, "episodic", candidates, "id")
     # No use is noted here: the callers narrow and cap this list, so each notes
@@ -627,11 +668,7 @@ def build_episodic_scoring_set(
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
     with store._db_lock:
-        rows = store.db.execute(
-            "SELECT id, tags, importance, created_at, "
-            "COALESCE(LENGTH(text), 0) AS text_len, embedding "
-            "FROM episodic_memories WHERE is_deleted = 0 AND embedding IS NOT NULL"
-        ).fetchall()
+        rows = store.db.execute(_EPISODIC_SCORING_SELECT).fetchall()
         # This is the population read the resident set exists to pay ONCE per
         # invalidation instead of once per search, so it is credited like the
         # per-call scan it replaces — a store on this tier shows
@@ -657,21 +694,14 @@ def build_episodic_scoring_set(
                 vm._EPISODIC_SCORING_MAX_BYTES,
             )
             return None
-        raw_tags = r["tags"]
-        decoded = json.loads(raw_tags) if isinstance(raw_tags, str) else (raw_tags or [])
+        tags, decay, weight, created, text_len = _scoring_columns(store, r)
         ids.append(r["id"])
         blobs.append(blob)
-        tag_sets.append(frozenset(t.lower() for t in decoded if isinstance(t, str)))
-        # The decay rate is a pure function of the row's tags and the store's
-        # config mapping, which is fixed at construction, so it is resolved
-        # once here instead of per row per search.
-        decay_rates.append(store._decay_rate_for(raw_tags))
-        importance.append(float(r["importance"]))
-        # created_at is always an aware ISO string (the search path already
-        # subtracts it from an aware `now`, so a naive one raises), which
-        # makes .timestamp() exact rather than locale-dependent.
-        created_ts.append(vm.datetime.fromisoformat(r["created_at"]).timestamp())
-        text_lens.append(int(r["text_len"]))
+        tag_sets.append(tags)
+        decay_rates.append(decay)
+        importance.append(weight)
+        created_ts.append(created)
+        text_lens.append(text_len)
 
     matrix = vm.np.frombuffer(b"".join(blobs), dtype=vm.np.float32).reshape(len(blobs), dim)
     return _EpisodicScoringSet(
@@ -685,6 +715,122 @@ def build_episodic_scoring_set(
         text_lens=vm.np.asarray(text_lens, dtype=vm.np.int64),
         generation=store._episodic_scoring_generation,
         data_version=version,
+    )
+
+
+def _scoring_columns(
+    store: VectorMemoryStore, r
+) -> tuple[frozenset[str], float, float, float, int]:
+    """A row's scored columns: tag set, decay rate, importance, creation epoch, text length."""
+    from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+
+    raw_tags = r["tags"]
+    decoded = json.loads(raw_tags) if isinstance(raw_tags, str) else (raw_tags or [])
+    return (
+        frozenset(t.lower() for t in decoded if isinstance(t, str)),
+        # The decay rate is a pure function of the row's tags and the store's
+        # config mapping, which is fixed at construction, so it is resolved
+        # once here instead of per row per search.
+        store._decay_rate_for(raw_tags),
+        float(r["importance"]),
+        # created_at is always an aware ISO string (the search path already
+        # subtracts it from an aware `now`, so a naive one raises), which
+        # makes .timestamp() exact rather than locale-dependent.
+        vm.datetime.fromisoformat(r["created_at"]).timestamp(),
+        int(r["text_len"]),
+    )
+
+
+def patch_episodic_scoring(
+    store: VectorMemoryStore, *, inserted: str | None = None, removed: Collection[str] = ()
+) -> None:
+    """Move the episodic scoring generation and patch the resident set to match.
+
+    For a writer that has just COMMITTED, on this connection, the insert of the
+    episode *inserted* or the tombstoning of the episodes in *removed*: the new
+    row is appended (a rebuild reads it last too, in rowid order) and the removed
+    rows are cut out, so the set holds exactly what a rebuild would read without
+    the population read. Anything else that changes what rows score as (a model
+    or decay-rate change, a restore, a reclaim) still calls
+    ``_invalidate_episodic_scoring`` and the next search rebuilds.
+
+    The patch gives up and leaves the set dropped whenever it cannot be sure: no
+    resident set, one from an older generation, an open transaction, another
+    process's commit since the set was read (``PRAGMA data_version``), the byte
+    budget passed, or anything in the patch raising.
+    """
+    with store._db_lock:
+        resident = store._episodic_scoring
+        previous = store._episodic_scoring_generation
+        store._invalidate_episodic_scoring()
+        if resident is None or resident.generation != previous or store.db.in_transaction:
+            return
+        version = store._sqlite_data_version()
+        if version is None or version != resident.data_version:
+            return
+        try:
+            # The token is this invalidation's, never re-read: a reload that moves
+            # the generation unlocked during the patch must leave the set stale.
+            store._episodic_scoring = _patched_scoring_set(
+                store, resident, inserted, removed, previous + 1
+            )
+        except Exception:  # defensive: a failed patch must only cost a rebuild
+            logger.debug("episodic scoring patch failed; dropping the set", exc_info=True)
+
+
+def _patched_scoring_set(
+    store: VectorMemoryStore,
+    resident: _EpisodicScoringSet,
+    inserted: str | None,
+    removed: Collection[str],
+    generation: int,
+) -> _EpisodicScoringSet | None:
+    from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+
+    np = vm.np
+    ids = resident.ids
+    tag_sets = resident.tag_sets
+    columns = [
+        resident.matrix,
+        resident.decay_rates,
+        resident.importance,
+        resident.created_ts,
+        resident.text_lens,
+    ]
+    # Never edited in place: a search may be ranking from the resident set unlocked.
+    if removed:
+        keep = np.fromiter((mem_id not in removed for mem_id in ids), dtype=bool, count=len(ids))
+        if not keep.all():
+            ids = [mem_id for mem_id, kept in zip(ids, keep) if kept]
+            tag_sets = [tags for tags, kept in zip(tag_sets, keep) if kept]
+            columns = [column[keep] for column in columns]
+    if inserted is not None:
+        if inserted in ids:
+            return None
+        # Called under _db_lock, so this read stays on the connection the
+        # data_version check above was taken on.
+        row = store._fetch_one_locked(f"{_EPISODIC_SCORING_SELECT} AND id = ?", (inserted,))
+        if row is not None and len(row["embedding"]) // 4 == resident.dim:
+            if (len(ids) + 1) * resident.dim * 4 > vm._EPISODIC_SCORING_MAX_BYTES:
+                return None
+            tags, *scored = _scoring_columns(store, row)
+            vector = np.frombuffer(row["embedding"], dtype=np.float32).reshape(1, resident.dim)
+            columns = [np.concatenate([columns[0], vector])] + [
+                np.append(column, value) for column, value in zip(columns[1:], scored)
+            ]
+            ids = ids + [inserted]
+            tag_sets = tag_sets + [tags]
+    return _EpisodicScoringSet(
+        dim=resident.dim,
+        ids=ids,
+        matrix=columns[0],
+        tag_sets=tag_sets,
+        decay_rates=columns[1],
+        importance=columns[2],
+        created_ts=columns[3],
+        text_lens=columns[4],
+        generation=generation,
+        data_version=resident.data_version,
     )
 
 

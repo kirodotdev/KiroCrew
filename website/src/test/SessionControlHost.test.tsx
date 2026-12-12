@@ -12,12 +12,16 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react'
+import { useState } from 'react'
 import { MemoryRouter } from 'react-router-dom'
+import { http, HttpResponse } from 'msw'
+import { server } from '../../integration/mocks/server'
 import SessionControlHost from '../components/SessionControlHost'
 import type { SessionControlContext } from '../components/SessionControlHost'
 import type { ResolvedSessionControl } from '../hooks/useSessionControls'
 import { pressMouse } from './mousePress'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 
 // The registry the loader imports before an app bundle (appBundleImport.ts).
 // These tests are about the host's own UI; the real one costs seconds to load.
@@ -192,20 +196,69 @@ describe('SessionControlHost', () => {
     }
   })
 
-  it('still lets Escape out to the document, so the popover can close', () => {
-    // The isolation above must be narrow: Escape is handled by a document-level
-    // listener, so swallowing it too would trap the user in an open control.
+  it('closes on an Escape pressed inside the control', () => {
+    // The isolation above must be narrow: swallowing Escape too would trap the
+    // user in an open control. The Escape stack answers on document capture,
+    // ahead of the dialog's own key isolation.
+    const { onClose } = renderHost()
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('still lets an Escape it declines out of the dialog', () => {
+    // A press from inside another dialog in front belongs to that dialog, which
+    // may answer on window: the popover neither closes nor consumes it.
     const onWindowKey = vi.fn()
     window.addEventListener('keydown', onWindowKey)
+    const front = document.createElement('div')
+    front.setAttribute('role', 'dialog')
+    const button = document.createElement('button')
+    front.appendChild(button)
     try {
       const { onClose } = renderHost()
-      const dialog = screen.getByRole('dialog')
-      fireEvent.keyDown(dialog, { key: 'Escape' })
+      document.body.appendChild(front)
+      fireEvent.keyDown(button, { key: 'Escape' })
       expect(onWindowKey).toHaveBeenCalled()
-      expect(onClose).toHaveBeenCalled()
+      expect(onClose).not.toHaveBeenCalled()
     } finally {
       window.removeEventListener('keydown', onWindowKey)
+      front.remove()
     }
+  })
+
+  it('leaves a press from inside an open menu in the control to the menu, unconsumed', () => {
+    const { onClose } = renderHost()
+    const menu = document.createElement('div')
+    menu.setAttribute('role', 'menu')
+    const item = document.createElement('button')
+    menu.appendChild(item)
+    screen.getByRole('dialog').appendChild(menu)
+    expect(fireEvent.keyDown(item, { key: 'Escape' })).toBe(true)
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('closes before a layer under it, and the next Escape reaches that layer (#25202)', () => {
+    // Off the stack the popover closed from document bubble, after the stack:
+    // a flyout open under it took the press and the popover stayed open.
+    const log: string[] = []
+    function Flyout() {
+      useEscapeLayer(true, () => { log.push('flyout') }, ESCAPE_PRIORITY.flyout)
+      return null
+    }
+    function Page() {
+      const [open, setOpen] = useState(true)
+      return <>
+        <Flyout />
+        <SessionControlHost control={control} session={session} anchorRect={open ? rect() : null} onClose={() => { log.push('popover'); setOpen(false) }} />
+      </>
+    }
+    render(<Page />, { wrapper: MemoryRouter })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    act(() => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
+    expect(log).toEqual(['popover'])
+    expect(screen.queryByRole('dialog')).toBeNull()
+    act(() => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
+    expect(log).toEqual(['popover', 'flyout'])
   })
 
   it('names the control when its bundle cannot load, and says the chat is fine', async () => {
@@ -226,6 +279,51 @@ describe('SessionControlHost', () => {
         /Cannot find module .*dist\/session-control\.mjs/,
       ),
     )
+  })
+
+  it('names the startup commands when a changed startup approval refuses the bundle', async () => {
+    // The gateway refuses a ui/ file its startup approval no longer covers with
+    // a 409 whose remedy names both commands; the import itself only says it failed.
+    server.use(
+      http.get('*/apps/test-app/ui/dist/session-control.mjs', () =>
+        HttpResponse.json(
+          {
+            code: 'app_startup_approval_required',
+            error: 'ui changed since the startup approval',
+            reason: 'The ui/ file changed since approval or its approval cannot be verified.',
+            remedy:
+              'Run kirocrew app startup test-app to approve the current code, ' +
+              'or kirocrew app startup test-app --revoke.',
+          },
+          { status: 409 },
+        ),
+      ),
+    )
+    renderHost()
+    // Behind React.lazy -> the failed bundle import -> the refusal request.
+    await waitFor(
+      () => expect(screen.getByRole('dialog').textContent).toMatch(/kirocrew app startup test-app --revoke/),
+      { timeout: 5000 },
+    )
+    const text = screen.getByRole('dialog').textContent ?? ''
+    expect(text).toMatch(/Could not load Scope/)
+    expect(text).toMatch(/Run kirocrew app startup test-app to approve/)
+    expect(text).not.toMatch(/Cannot find module/)
+  })
+
+  it('keeps the import error for a 409 that is not a startup-approval refusal', async () => {
+    server.use(
+      http.get('*/apps/test-app/ui/dist/session-control.mjs', () =>
+        HttpResponse.json({ error: 'conflict', remedy: 'something else' }, { status: 409 }),
+      ),
+    )
+    renderHost()
+    // Behind React.lazy -> the failed bundle import -> the refusal request.
+    await waitFor(
+      () => expect(screen.getByRole('dialog').textContent).toMatch(/Cannot find module/),
+      { timeout: 5000 },
+    )
+    expect(screen.getByRole('dialog').textContent).not.toMatch(/something else/)
   })
 
   it('re-imports when the session changes, so state cannot cross chats', async () => {

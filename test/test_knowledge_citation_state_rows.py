@@ -12,15 +12,12 @@ The ``store`` fixture comes from ``knowledge_helpers.py``.
 from __future__ import annotations
 
 import json
-import re
 
 import pytest
-from knowledge_helpers import store_fixture  # noqa: F401
+from knowledge_helpers import counting_state_rows, store_fixture  # noqa: F401
 
 from kiro_crew.knowledge import retrieval as retrieval_mod
 from kiro_crew.knowledge.retrieval import HybridRetriever
-
-_STATE_QUERY = re.compile(r"\bFROM (folder_file_state|artifact_item_state|agent_item_state)\b")
 
 # source_type, the state table, and the row columns beside item_ids.
 _SOURCES = {
@@ -39,44 +36,9 @@ _SOURCES = {
 }
 
 
-class _RowCountingConnection:
-    """Delegates to the store's connection, counting rows the state queries return."""
-
-    def __init__(self, inner):
-        self._inner = inner
-        self.state_rows = 0
-
-    def execute(self, sql, params=()):
-        cursor = self._inner.execute(sql, params)
-        if not _STATE_QUERY.search(sql):
-            return cursor
-        rows = cursor.fetchall()
-        self.state_rows += len(rows)
-        return _Fetched(rows)
-
-    def __getattr__(self, name):
-        return getattr(self._inner, name)
-
-
-class _Fetched:
-    def __init__(self, rows):
-        self._rows = rows
-
-    def fetchall(self):
-        return self._rows
-
-    def __iter__(self):
-        return iter(self._rows)
-
-
 def _search_counting_state_rows(store, query: str, limit: int) -> tuple[int, list[dict]]:
-    inner = store.db
-    counting = _RowCountingConnection(inner)
-    store._thread_local.conn = counting
-    try:
+    with counting_state_rows(store) as counting:
         results = HybridRetriever(store).search(query, limit=limit)
-    finally:
-        store._thread_local.conn = inner
     return counting.state_rows, results
 
 

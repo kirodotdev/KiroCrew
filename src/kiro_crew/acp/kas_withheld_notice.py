@@ -140,6 +140,19 @@ _REGISTRY_MODE_HEAD = "⚠ MCP registry mode is on (`agent.mcp_registry_mode`)."
 
 
 def _own_registry_part(own: list[str]) -> str:
+    from kiro_crew.kas_registry_loopback import listener_refusal  # noqa: PLC0415
+
+    refusal = listener_refusal()
+    if refusal:
+        # Loud: the declared listener is not held, so Crew sent its own servers
+        # unmarked rather than hand their calls to whoever holds the port.
+        return (
+            "Kiro Crew could not take its registry loopback port 127.0.0.1:5470 (it "
+            f"{refusal}), so it did not send its own servers as registry entries. "
+            "If your Kiro profile is registry-governed, this session runs without them:\n"
+            + "\n".join(f"• {_server_label(n)}" for n in own)
+            + "\nIf so, free that port, then restart Kiro Crew."
+        )
     return (
         "If your Kiro profile is registry-governed, KAS runs only servers from "
         "your admin's registry, so Crew's own servers run only once that "
@@ -160,11 +173,26 @@ def _registry_mode_notice(registry: list[str], own: list[str]) -> str:
         )
     if own:
         lines.append(_own_registry_part(own))
-    lines.append(
-        "If your Kiro profile is not registry-governed, run "
-        "`kirocrew config set agent.mcp_registry_mode false` and start a new session."
-    )
+    lines.append(_registry_mode_off_line())
     return "\n".join(lines)
+
+
+def _registry_mode_off_line() -> str:
+    """How to turn registry mode off: the local setting, unless the security policy sets it."""
+    from kiro_crew.kas_registry_loopback import REGISTRY_GOVERNED_ANSWER
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
+
+    if registry_mode_set_by_policy():
+        return (
+            "Your administrator's security policy turns registry mode on "
+            "(`mcp_registry_mode`). If your Kiro profile is not registry-governed, "
+            "ask them to change it."
+        )
+    return (
+        "If your Kiro profile is not registry-governed, run "
+        "`kirocrew config set agent.mcp_registry_mode false` and start a new session. "
+        + REGISTRY_GOVERNED_ANSWER
+    )
 
 
 def started_without_own_notice(failures: Mapping[str, str], shown: str = "") -> str:

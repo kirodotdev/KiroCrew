@@ -2,7 +2,7 @@
  * Overview status-card registry.
  *
  * The Settings → Overview status grid is a fixed row of `StatCard`s (Uptime,
- * Sessions, …) followed by the built-in `TunnelStatus` card. A downstream
+ * Cron Jobs) followed by the built-in `TunnelStatus` card. A downstream
  * edition contributes its own status cards — e.g. a credential-TTL card that
  * polls an edition endpoint — by registering a component here from its entry
  * module, instead of editing OverviewPage.tsx on every upstream sync.

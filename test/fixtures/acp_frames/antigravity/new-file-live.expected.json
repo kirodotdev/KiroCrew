@@ -1,0 +1,186 @@
+[
+  {
+    "agent_capabilities": {
+      "_meta": {
+        "antigravity": {
+          "systemPrompt": {
+            "append": true
+          },
+          "tier": true
+        }
+      },
+      "auth": {
+        "logout": {}
+      },
+      "loadSession": true,
+      "mcpCapabilities": {
+        "http": true,
+        "sse": true
+      },
+      "promptCapabilities": {
+        "audio": true,
+        "embeddedContext": true,
+        "image": true
+      },
+      "sessionCapabilities": {
+        "additionalDirectories": {},
+        "list": {},
+        "resume": {}
+      }
+    },
+    "agent_version": "1.4.4",
+    "frame": "response",
+    "id": 1,
+    "protocol_version": 1
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "diff_path": "<workspace>/newfile.txt",
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "CodeContent": "hello\n",
+          "Description": "Create the file.",
+          "Overwrite": false,
+          "TargetFile": "<workspace>/newfile.txt"
+        },
+        "title": "Run create_file?",
+        "tool_call_id": "call-1",
+        "tool_input": "--- <workspace>/newfile.txt\n+++ <workspace>/newfile.txt\n@@ -0,0 +1 @@\n+hello",
+        "tool_kind": "edit",
+        "wire_title": "Run create_file?"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "id": "deny",
+            "label": "Deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "CodeContent": "hello\n",
+          "Description": "Create the file.",
+          "Overwrite": false,
+          "TargetFile": "<workspace>/newfile.txt"
+        },
+        "shell_classified": true,
+        "title": "Run create_file?",
+        "tool_call_id": "call-1",
+        "tool_input": "--- <workspace>/newfile.txt\n+++ <workspace>/newfile.txt\n@@ -0,0 +1 @@\n+hello",
+        "tool_kind": "edit"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow",
+      "once": "allow",
+      "reject": "deny"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "file_path": "<workspace>/newfile.txt"
+        },
+        "title": "Running edit_file",
+        "tool_call_id": "antigravity-session-1:1",
+        "tool_input": "{\n  \"file_path\": \"<workspace>/newfile.txt\"\n}",
+        "tool_kind": "edit",
+        "wire_title": "Running edit_file"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      15,
+      100000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "antigravity-session-1:1",
+        "tool_final": true,
+        "tool_status": "completed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "Done."
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "Done.",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      15,
+      100000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-1",
+        "tool_status": "failed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "frame": "response",
+    "id": 4,
+    "prompt_tokens": [
+      20,
+      10,
+      0,
+      0
+    ],
+    "stop_reason": "end_turn"
+  }
+]

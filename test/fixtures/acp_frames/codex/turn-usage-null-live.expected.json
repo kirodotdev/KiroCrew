@@ -5,11 +5,12 @@
         "authStatus": {}
       },
       "auth": {
-        "logout": {}
+        "logout": {},
+        "status": {}
       },
       "loadSession": true,
       "mcpCapabilities": {
-        "acp": false,
+        "acp": true,
         "http": true,
         "sse": false
       },
@@ -24,12 +25,13 @@
         "delete": {},
         "fork": {},
         "list": {},
+        "options": {},
         "resume": {},
-        "subagents": {},
-        "systemPrompt": {}
+        "systemPrompt": {},
+        "title": {}
       }
     },
-    "agent_version": "2.3.0",
+    "agent_version": "2.12.1",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -46,7 +48,36 @@
     }
   },
   {
+    "action": "skip",
+    "frame": "auth/status_update",
+    "params": {
+      "accounts": [
+        {
+          "active": true,
+          "description": "stub",
+          "label": "Custom model gateway"
+        }
+      ],
+      "state": "authenticated"
+    }
+  },
+  {
     "config_options": [
+      {
+        "category": "model",
+        "currentValue": "gpt-5-codex",
+        "description": "Model Codex uses for the session",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": null,
+            "name": "5 Codex",
+            "value": "gpt-5-codex"
+          }
+        ],
+        "type": "select"
+      },
       {
         "category": "mode",
         "currentValue": "agent",
@@ -75,21 +106,6 @@
           }
         ],
         "type": "select"
-      },
-      {
-        "category": "model",
-        "currentValue": "gpt-5-codex",
-        "description": "Model Codex uses for the session",
-        "id": "model",
-        "name": "Model",
-        "options": [
-          {
-            "description": null,
-            "name": "5 Codex",
-            "value": "gpt-5-codex"
-          }
-        ],
-        "type": "select"
       }
     ],
     "frame": "response",
@@ -107,7 +123,28 @@
     "session_id": "codex-session-1"
   },
   {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "config_option_update"
+  },
+  {
     "config_options": [
+      {
+        "category": "model",
+        "currentValue": "gpt-5-codex",
+        "description": "Model Codex uses for the session",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": null,
+            "name": "5 Codex",
+            "value": "gpt-5-codex"
+          }
+        ],
+        "type": "select"
+      },
       {
         "category": "mode",
         "currentValue": "read-only",
@@ -136,21 +173,6 @@
           }
         ],
         "type": "select"
-      },
-      {
-        "category": "model",
-        "currentValue": "gpt-5-codex",
-        "description": "Model Codex uses for the session",
-        "id": "model",
-        "name": "Model",
-        "options": [
-          {
-            "description": null,
-            "name": "5 Codex",
-            "value": "gpt-5-codex"
-          }
-        ],
-        "type": "select"
       }
     ],
     "frame": "response",
@@ -173,18 +195,36 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "text_chunk",
-        "text": "unexpected status 503 Service Unavailable: The server is overloaded. Please try again later., url: <model-stub>/v1/responses\n\n"
+        "text": "unexpected status 503 Service Unavailable: stub refuses, url: <model-stub>/v1/responses\n\n"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "unexpected status 503 Service Unavailable: The server is overloaded. Please try again later., url: <model-stub>/v1/responses\n\n",
+      "text": "unexpected status 503 Service Unavailable: stub refuses, url: <model-stub>/v1/responses\n\n",
       "thinking": false
     }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
   },
   {
     "frame": "response",

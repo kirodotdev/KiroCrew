@@ -196,6 +196,19 @@ async def _deliver_cron_agent_result(
                 turn_stats=_turn_stats,
                 stored_line=await stored_cron_line(self.dashboard_state, job.id),
             )
+        if job.target_session_key and not job.hide_in_chat:
+            from kiro_crew.dashboard.cron_inject import post_result_to_target_session
+
+            # Best-effort: the job's own tab and the bell still carry the result.
+            try:
+                if await post_result_to_target_session(self.dashboard_state, job, result_text):
+                    # A note written or held durably reached the chat: a repeat
+                    # result is then suppressed like any delivered one.
+                    self._record_cron_delivery(job, rh)
+            except Exception:
+                logger.warning(
+                    "Cron '%s': posting into the target chat failed", job.name, exc_info=True
+                )
         run_tab = ""
         if job.new_chat_per_run and not job.persistent_session and not job.hide_in_chat:
             # The run's own tab, on the run's own session (``new_chat_per_run``).
@@ -285,6 +298,7 @@ async def _deliver_cron_agent_result(
                 f"{channel_caption}\n\n{result_text}" if channel_caption else result_text,
                 actor_key=session_key,
                 pin=(job.channel_type, job.target_id),
+                markdown=True,
             )
         except Exception:
             # The job SUCCEEDED. Letting a delivery error reach the

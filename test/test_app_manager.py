@@ -639,7 +639,7 @@ class TestUninstall:
         attempts = []
 
         def held_rmtree(path, *args, **kwargs):
-            if str(path) == str(app_root):
+            if platform_compat.strip_extended_length_prefix(str(path)) == str(app_root):
                 attempts.append(path)
                 if releases_after is None or len(attempts) <= releases_after:
                     raise exc_factory(Path(path) / "backend.log")

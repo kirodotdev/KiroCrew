@@ -4,7 +4,8 @@ A script or command cron runs as a blocking subprocess in the cron thread execut
 so cancelling its asyncio task cannot stop it. Each child is registered here by job
 id while it is spawned and while it runs, so ``kill_running_process`` can kill its
 whole process group, and a cancel that arrives during the spawn is kept until the
-spawn settles.
+spawn settles. When a script child has finished, ``_log_run_timings`` logs how long
+each part of its run took.
 
 Part of :mod:`kiro_crew.cron_script`, the import path callers, tests and docs use: it
 reaches every name here, and a patch through it reaches this module too
@@ -289,3 +290,35 @@ def _drain_after_kill(proc: subprocess.Popen, job_id: str | None) -> tuple[Any, 
                 except OSError:
                     pass
     return None
+
+
+#: The script launcher's marks, in the order it takes them (``run_script_sandboxed``).
+_RUN_MARKS = ("imports", "boot", "ready", "body")
+
+
+def _log_run_timings(job_id: str, total: float, marks: Any) -> None:
+    """Log how long each part of a script cron's run took.
+
+    ``marks`` is what the launcher sent with its status: the seconds after it
+    started its clock at each of ``_RUN_MARKS``. The child wrote it, so anything
+    but a float for every mark logs nothing. ``total`` is the parent's own time
+    from the spawn until the child's exit was read; what it holds past the last
+    mark is the process start (a retried spawn, the cgroup scope and sandbox
+    wrappers, the interpreter, the launcher's first stdlib imports) and, after
+    the body, the closing persistence probe and the exit.
+    """
+    if not isinstance(marks, dict) or any(type(marks.get(n)) is not float for n in _RUN_MARKS):
+        return
+    points = [marks[name] for name in _RUN_MARKS]
+    imports, boot, setup, body = (b - a for a, b in zip((0.0, *points), points))
+    logger.info(
+        "Cron script %s child process ran %.2fs: process start and exit %.2fs, imports %.2fs, "
+        "config load and platform boot %.2fs, script setup %.2fs, script body %.2fs",
+        job_id,
+        total,
+        total - points[-1],
+        imports,
+        boot,
+        setup,
+        body,
+    )

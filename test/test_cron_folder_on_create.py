@@ -45,9 +45,7 @@ def folders_on_disk(tmp_path, monkeypatch):
     return home
 
 
-# ---------------------------------------------------------------------------
 # Read-only lookup (shared by CLI and app-cron registration)
-# ---------------------------------------------------------------------------
 
 
 class TestLookupCronFolderId:
@@ -66,7 +64,7 @@ class TestLookupCronFolderId:
         found = lookup_cron_folder_id("Nope")
         assert found.folder_id == ""
         assert found.error is not None and "not found" in found.error
-        # Read-only: the file is untouched.
+        # Nothing was created: the store still holds its two folders.
         assert len(load_cron_folders()) == 2
 
     def test_unknown_ref_is_flagged_missing_so_a_creator_can_act(self, folders_on_disk):
@@ -142,9 +140,7 @@ class TestLookupCronFolderId:
         assert [f["id"] for f in load_cron_folders()] == ["aaaa1111"]
 
 
-# ---------------------------------------------------------------------------
 # MCP resolver (resolve locally, create through the dashboard endpoint)
-# ---------------------------------------------------------------------------
 
 
 class TestMcpResolveCronFolder:
@@ -206,9 +202,7 @@ class TestMcpResolveCronFolder:
         assert err is not None and "pass the folder id" in err
 
 
-# ---------------------------------------------------------------------------
 # Manifest field
-# ---------------------------------------------------------------------------
 
 
 class TestCronEntryFolder:
@@ -254,9 +248,7 @@ class TestCronEntryFolder:
         assert defs[0]["folder"] == "Radar"
 
 
-# ---------------------------------------------------------------------------
 # App-cron registration (resolve existing, degrade to ungrouped on a miss)
-# ---------------------------------------------------------------------------
 
 
 class TestRegistrationFilesJobIntoFolder:
@@ -455,9 +447,7 @@ class TestCreateOrAdoptCronFolder:
         assert (fid, err) == ("bbbb2222", None)
 
 
-# ---------------------------------------------------------------------------
 # Schemas and CLI flag
-# ---------------------------------------------------------------------------
 
 
 class TestSurfacesAcceptFolder:

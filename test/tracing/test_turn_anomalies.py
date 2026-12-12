@@ -146,6 +146,20 @@ def test_a_long_model_silence_mid_turn_is_logged(log):
     assert line["tool_calls"] == 1
 
 
+@pytest.mark.parametrize("idle_secs", [None, 95.0])
+def test_watchdog_end_is_distinct_from_a_slow_normal_end(log, idle_secs):
+    path, clock = log
+    event = _done()
+    event.stale_idle_secs = idle_secs
+    _run(_Source(), clock, [(1, _text()), (95, event)])
+    (line,) = _lines(path)
+    assert line["reasons"] == (
+        ["slow_model_gap"] if idle_secs is None else ["slow_model_gap", "stale_turn_end"]
+    )
+    assert line["stale_idle_secs"] == idle_secs
+    assert line["stop_reason"] == "end_turn"
+
+
 def test_an_error_stop_and_a_raised_stream_are_logged_by_class_name(log):
     path, clock = log
     _run(_Source("a"), clock, [(1, _text()), (1, _done("error: boom"))])
@@ -219,6 +233,9 @@ def test_the_rate_limit_drops_extra_lines_then_counts_them(log):
     lines = _lines(path)
     assert len(lines) == turn_anomalies.RATE_LIMIT_LINES + 2
     assert lines[-1]["suppressed"] == 3
+    # The count is reported once: the next line in the window carries none.
+    turn_anomalies.write(dict(record))
+    assert "suppressed" not in _lines(path)[-1]
 
 
 def _run_breaking_on_complete(source, clock, steps, after_complete):

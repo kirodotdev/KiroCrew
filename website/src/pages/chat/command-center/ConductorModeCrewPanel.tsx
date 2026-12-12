@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowDown, Check, ChevronLeft, ChevronRight, Loader, Loader2, MessageCircleQuestionMark, MessageSquare, Pause, PencilLine, CircleStop, EyeOff, X } from 'lucide-react'
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
-import { CREW_PANEL_VIEW_EVENT, takeCrewPanelView, type CrewPanelView } from './crewPanelView'
+import { CREW_PANEL_VIEW_EVENT, takeCrewPanelView, useCrewPanelView } from './crewPanelView'
 import { useCrewBack, type CrewBack } from '../../../components/crew/useCrewBack'
 import { api } from '../../../api/client'
 import type { CrewWorker, ConductorModeRun } from '../../../types'
@@ -29,6 +29,7 @@ import { closeActivityPanel, pendingQuestionFor } from '../../../store/chatSlice
 import { useAppDispatch, useAppSelector, useAppStore } from '../../../store'
 import { useIsMobile } from '../../../hooks/useIsMobile'
 import { i18nT } from '../../../i18n/t'
+import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 import { CrewStatusDot } from '../../../components/crew/CrewModeMarks'
 import CrewApprovalCards, { crewApprovalRequests } from '../../../components/crew/CrewApprovalCards'
 import { crewRouteNotServed, crewSubDispatcher, crewWorkerGroup, mergeCrewWorkers, searchCrewWorkers } from '../../../lib/crewWorkers'
@@ -38,7 +39,9 @@ import { usePersistedBool } from '../../../hooks/usePersistedBool'
 import { RadioChipGroup, radioChip } from '../../../components/RadioChipGroup'
 import { useCrewMode } from '../../../hooks/usePreviewFlag'
 import { CrewMemberContinue, CrewPauseRow } from './CrewPauseControl'
+import { turnRunning } from '../sessionLane'
 import { conductorModeRunState, type ConductorModeRunState } from '../../../lib/conductorModeRun'
+import { ItemGuidanceChip, WorkerGuidanceChip } from '../../../components/crew/WorkerGuidanceChip'
 
 export interface ConductorModeCounts { total: number; done: number; running: number; approvals: number; questions: number }
 
@@ -55,6 +58,12 @@ export function conductorModeCounts(workers: readonly CrewWorker[], approvals: n
 }
 
 /** Names joined for a sentence, in the active locale ("A, B and C"). */
+/** Whether the lead's own turn runs (the Pause row's "Lead working"): a turn
+ *  waiting in fair admission has not started. */
+export function leadTurnRunning(slots: readonly { key: string; running?: boolean; admission_queued?: boolean }[], root: string): boolean {
+  return turnRunning(slots.find(s => s.key === root))
+}
+
 function joinNames(names: string[]): string {
   return fmtList(names)
 }
@@ -226,12 +235,23 @@ export function crewRowOpen(choices: Readonly<Record<string, boolean>>, n: CrewT
   return choices[n.w.key] ?? (n.depth === 0 || onPath)
 }
 
-/** First sentence of a long text, for one-line headers. */
+/** First sentence of a long text, for one-line headers. Remembered per text:
+ *  the panel asks again for every board item on every live update, and a
+ *  summary rarely changes. Dropped whole past `FIRST_SENTENCE_CACHE_MAX`. */
 export function firstSentence(text: string): string {
-  const t = (text || '').replace(/\s+/g, ' ').trim()
+  const key = text || ''
+  const cached = firstSentenceCache.get(key)
+  if (cached !== undefined) return cached
+  const t = key.replace(/\s+/g, ' ').trim()
   const m = t.match(/^(.+?[.!?。！？])(\s|$)/)
-  return (m ? m[1] : t)
+  const sentence = m ? m[1] : t
+  if (firstSentenceCache.size >= FIRST_SENTENCE_CACHE_MAX) firstSentenceCache.clear()
+  firstSentenceCache.set(key, sentence)
+  return sentence
 }
+const FIRST_SENTENCE_CACHE_MAX = 2000
+const firstSentenceCache = new Map<string, string>()
+registerModuleStateReset(() => firstSentenceCache.clear())
 
 /** "Done when": ONE checkable sentence from the items' acceptance. A single
  *  machine-checkable kind (PRs merged, PR checks, files) names it, with the
@@ -509,6 +529,7 @@ function MilestoneRow({ item, state, waitingOn, now, onOpen, onRemove }: { item:
         {onOpen
           ? <button type="button" onClick={onOpen} data-testid="conductor-mode-milestone-open" className={`block max-w-full text-left text-[13px] font-medium [overflow-wrap:anywhere] hover:underline ${state === 'next' ? 'text-muted' : 'text-text'}`}>{item.title}</button>
           : <span className={`block text-[13px] font-medium [overflow-wrap:anywhere] ${state === 'next' ? 'text-muted' : 'text-text'}`}>{item.title}</span>}
+        <ItemGuidanceChip guidance={item.guidance} />
         <span className={`flex flex-wrap items-baseline gap-x-1 min-w-0 text-[12px] ${state === 'needs_you' ? 'crew-tone-warn' : 'text-muted'}`}>{sub}</span>
         {talk && <DiscussionDetail id={item.item_id} d={talk} />}
       </div>
@@ -891,7 +912,8 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
       onToggle={searching ? undefined : () => toggleRow(n, pathToViewing.has(n.w.key))} onOpen={n.w.remote_crew ? undefined : () => open(n.w)}
       pausedIn={pause?.stopped.includes(n.w.key) ? root : undefined} />
   )
-  const [view, setView] = useState<CrewPanelView>('status')
+  // Kept per root for this browser tab: opening a worker remounts the Board.
+  const [view, setView] = useCrewPanelView(root)
   // A request to show the Workers list (`requestCrewPanelList`): one left before
   // this panel mounted, taken in the effect (a state initializer runs twice under
   // StrictMode and would drop it), and one sent while the panel is on screen.
@@ -909,7 +931,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
     }
     window.addEventListener(CREW_PANEL_VIEW_EVENT, onRequest)
     return () => window.removeEventListener(CREW_PANEL_VIEW_EVENT, onRequest)
-  }, [root, viewing])
+  }, [root, viewing, setView])
   const [doneOpen, setDoneOpen] = useState(false)
   const [droppedOpen, setDroppedOpen] = useState(false)
   // The work ledger through the Crew page's own read (GET /api/crew-board), same key and cadence.
@@ -1079,6 +1101,8 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4" data-testid="conductor-mode-status">
           {/* (1) Overview: the ledger's goal in one line, and what "done" means. */}
           <section data-testid="conductor-mode-overview" className="space-y-0.5">
+            {/* The chat's worker guidance chip; nothing while its preview is off. */}
+            {(!viewing || viewing === root) && <WorkerGuidanceChip conductor={root} />}
             <h3 className="text-[11px] font-semibold uppercase tracking-[1px] text-muted">{i18nT('components.crewMode.conductor_mode_overview')}</h3>
             {runState && <RunLine state={runState} run={board.data?.run} />}
             <p className="text-[14px] font-semibold text-text [overflow-wrap:anywhere]" data-testid="conductor-mode-goal">{goalFull || i18nT('components.crewMode.conductor_mode_goal_none')}</p>
@@ -1157,7 +1181,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
         <div className="relative flex-1 min-h-0 flex flex-col">
         {showSearch && <CrewWorkerSearch query={query} onChange={setQuery} />}
         {/* A paused crew can always be resumed, its root's tab closed or not; only Pause all needs a live root. */}
-        {crewModeOn && (pause || !listed.data?.root_closed) && <CrewPauseRow root={root} paused={pause} running={localWorkers.filter(w => crewWorkerGroup(w) === 'working').length} leadRunning={!!slots.find(s => s.key === root)?.running} needsYou={localWorkers.filter(w => crewWorkerGroup(w) === 'approval').length} />}
+        {crewModeOn && (pause || !listed.data?.root_closed) && <CrewPauseRow root={root} paused={pause} running={localWorkers.filter(w => crewWorkerGroup(w) === 'working').length} leadRunning={leadTurnRunning(slots, root)} needsYou={localWorkers.filter(w => crewWorkerGroup(w) === 'approval').length} />}
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-1.5" data-testid="conductor-mode-list">
           {reopenFailed && <ErrorNotice variant="inline" message={i18nT('commandCenter.worker_reopen_failed')} askAgent />}
           {searching && shown.length === 0 && <p role="status" className="text-sm text-muted" data-testid="crew-search-empty">{i18nT('commandCenter.workers_search_empty', { query: query.trim() })}</p>}

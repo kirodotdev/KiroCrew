@@ -17,7 +17,7 @@
         "resume": {}
       }
     },
-    "agent_version": "1.19.1",
+    "agent_version": "1.19.6",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -32,7 +32,7 @@
           "cwd": "<cwd>"
         },
         "title": "bash",
-        "tool_call_id": "call_wfvrm3ls",
+        "tool_call_id": "call_mdx0lgs0",
         "tool_input": "{\n  \"cwd\": \"<cwd>\"\n}",
         "tool_kind": "execute",
         "wire_title": "bash"
@@ -53,8 +53,8 @@
           "workdir": "null"
         },
         "title": "echo kirocrew-opencode-live",
-        "tool_call_id": "call_wfvrm3ls",
-        "tool_input": "{\n  \"command\": \"echo kirocrew-opencode-live\",\n  \"timeout\": \"null\",\n  \"workdir\": \"null\"\n}",
+        "tool_call_id": "call_mdx0lgs0",
+        "tool_input": "{\n  \"workdir\": \"null\",\n  \"command\": \"echo kirocrew-opencode-live\",\n  \"timeout\": \"null\"\n}",
         "tool_kind": "execute",
         "wire_title": "echo kirocrew-opencode-live"
       }
@@ -67,7 +67,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "call_wfvrm3ls",
+        "tool_call_id": "call_mdx0lgs0",
         "tool_output": "The bash tool was called with invalid arguments: SchemaError(Expected number | undefined, got \"null\"\n  at [\"timeout\"]).\nPlease rewrite the input so it satisfies the expected schema.",
         "tool_output_bytes": 181,
         "tool_output_digest": "d74fcd9914976297027cb8c3497b2b67c9907a54f6a61163b2d4ebe7c2be3641",
@@ -82,8 +82,8 @@
           "workdir": "null"
         },
         "title": "echo kirocrew-opencode-live",
-        "tool_call_id": "call_wfvrm3ls",
-        "tool_input": "{\n  \"command\": \"echo kirocrew-opencode-live\",\n  \"timeout\": \"null\",\n  \"workdir\": \"null\"\n}",
+        "tool_call_id": "call_mdx0lgs0",
+        "tool_input": "{\n  \"workdir\": \"null\",\n  \"command\": \"echo kirocrew-opencode-live\",\n  \"timeout\": \"null\"\n}",
         "tool_kind": "execute",
         "wire_title": "echo kirocrew-opencode-live"
       }
@@ -97,7 +97,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      2399,
+      2369,
       16384
     ],
     "usage_cost": 0.0
@@ -106,9 +106,9 @@
     "frame": "response",
     "id": 3,
     "prompt_tokens": [
-      49,
-      78,
-      2350,
+      137,
+      22,
+      2232,
       0
     ],
     "stop_reason": "end_turn"

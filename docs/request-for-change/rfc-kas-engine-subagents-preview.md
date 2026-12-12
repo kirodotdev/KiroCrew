@@ -63,7 +63,8 @@ Verified on **main**:
    `src/kiro_crew/acp/kas_subagent_targets.py`), for at most
    `MAX_SUBAGENT_TARGETS = 8` pattern matches; with no such list the engine's
    own roster answers. A target whose limits only Kiro Crew's gate applies is
-   not registered (`_GATE_ONLY`, same file).
+   not registered (`_GATE_ONLY`, same file), nor is one with a `preToolUse` hook
+   the session's agent does not carry as the same entry (`kas_target_hooks.py`).
 4. The default agent does not mount that tool: the `tools` list of the
    shipped template (`src/kiro_crew/config/defaults.json`) names neither it
    nor a pattern that covers it. There is no `agent.subagents` key, no
@@ -193,7 +194,7 @@ as a move, and which name a tool call keeps for its hooks). Its body lists them.
 | The person's own agents, user-level and project-level, first 8 in name order | Run | **next** |
 | A person's agent file named `kirocrew-helper` | Never takes the helper's place; that chat keeps Kiro Crew's own sub-agents | **head**: `_HELPER_TAKEN` in `kas_engine_subagents.py` |
 | Kiro Crew's own agents | Refused by name, always | **head**: `deny_own_agents` |
-| An own agent with its own `preToolUse` hooks, a shell or file-write allowlist, or URL-scoped limits | Kept out and refused by name; `spawn_run` runs it with its limits | **head** for hooks, allowlists and blocked web addresses KAS cannot carry as a host deny (`_gate_only_limits` and `_GATE_ONLY` in `kas_subagent_targets.py`, `gate_refused_blocked` in `kas_spec_denies.py`); **next** for the other URL-scoped limits and the by-name refusal |
+| An own agent with its own `preToolUse` hooks (unless the starting agent's file carries each as the same entry, `kas_target_hooks.py`), a shell or file-write allowlist, or URL-scoped limits | Kept out and refused by name; `spawn_run` runs it with its limits | **head** for hooks, allowlists and blocked web addresses KAS cannot carry as a host deny (`_gate_only_limits` and `_GATE_ONLY` in `kas_subagent_targets.py`, `gate_refused_blocked` in `kas_spec_denies.py`); **next** for the other URL-scoped limits and the by-name refusal |
 | An own agent past the eighth | Refused; `spawn_run` runs it | **next** |
 
 The engine's own tool text lists every agent the engine finds, the refused
@@ -280,7 +281,7 @@ Kiro Crew refuse or ask more than kiro-cli v3, never less.
 |---|---|---|---|---|
 | D1 | Kiro Crew's own agents named as a sub-agent | Has no such agents | Refused by name (**head**) | They are built around Kiro Crew's own tools, which a child of these chats does not hold (D2) |
 | D2 | Kiro Crew's own tools in a child of the default agent's chat | Has no such tools | None (**head** for the helper, **next** for own agents) | Each Kiro Crew server is launched with the parent session's identity, so nothing could refuse a session-bound tool for the child alone (**head**: module docstring of `kas_engine_subagent_target.py`) |
-| D3 | An own agent with `preToolUse` hooks, a shell or file-write allowlist, or URL-scoped limits | Has no such rule | Kept out, refused by name (**head**, **next**; §4) | Kiro Crew applies those limits at its own gate, only to the agent a session runs. A child's request would reach the gate without them |
+| D3 | An own agent with `preToolUse` hooks, a shell or file-write allowlist, or URL-scoped limits | Has no such rule | Kept out, refused by name (**head**, **next**; §4) | Kiro Crew applies those limits at its own gate, only to the agent a session runs. A child's request would reach the gate without them. A `preToolUse` hook the starting agent's file carries as the same entry is fired on the child's request too, so it keeps no agent out |
 | D4 | More than 8 own agents | Lists every agent it finds | First 8 in name order; the rest are refused (**next**) | Each registered agent is a whole projection at session start (**main**: the comment on `MAX_SUBAGENT_TARGETS`) |
 | D5 | An own agent's MCP server, inside the turn | The starting chat's grant applies | The grant applies only when both files set the server up the same way; any other server's tool is asked for (**next**) | A server of the same name that launches something else is another server |
 | D6 | The founding chat's grants on a `spawn_run` child (R7) | The founding session's grants apply | They apply with three holds: a grant of commands or paths only in the founding chat's own directory; a founding agent with its own `preToolUse` hook hands grants only to a child whose spec carries the same hook; a server's `autoApprove` verbs need the same server on both sides (**next**) | Each keeps a child from running unasked what its founding chat is asked about or refused |

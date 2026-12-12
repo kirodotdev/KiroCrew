@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_READ_PATH_ARG
 
-#: The argument Claude Code's Read names its one file in (claude-agent-acp 0.107.0
+#: The argument Claude Code's Read names its one file in (claude-agent-acp 0.113.0
 #: ``tool-calls/reporters/read.js``).
 READ_PATH_ARG = "file_path"
 

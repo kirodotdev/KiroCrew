@@ -30,7 +30,7 @@ import { ThemeProvider } from '../hooks/useTheme'
 import chatReducer, { createSlot, switchSlot, endLocalTurn, setQuestionCard, setQuestionDraft, setFolderSuggestion, pendingQuestionFor, resolveQuestionCard } from '../store/chatSlice'
 import dashboardReducer, { markSlotUnread, sseConnected, sseDisconnected, sseSlots, updateSlot } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
-import { PREFILL_STORAGE_KEY } from '../utils/navIntent'
+import { PREFILL_STORAGE_KEY, applyNavIntentInMain } from '../utils/navIntent'
 import { DRAFTS_KEY, saveDrafts, setDraft, __resetForTests as resetDrafts } from '../utils/chatDrafts'
 import { loadFileDrafts, saveFileDrafts } from '../utils/chatFileDrafts'
 import { loadPasteDrafts, savePasteDrafts, __resetForTests as resetPasteDrafts } from '../utils/chatPasteDrafts'
@@ -418,6 +418,21 @@ describe('App SDK chat launch intent', () => {
     expect(createChatSlot).not.toHaveBeenCalled()
   })
 
+  it('sends a launch a pop-out forwarded as context, as it sends one staged here', async () => {
+    // The main window's half of a pop-out's forwarded `chatLaunch`: it re-stages the
+    // launch on this window, and the routed chat sends it like any launch.
+    applyNavIntentInMain(
+      { path: '/chat?sid=chat-other', chatLaunch: { message: PROMPT, slotKey: 'chat-other' } },
+      { navigate: () => {}, switchSlot: () => {}, mayLeave: () => true },
+    )
+    await renderAt('/chat?sid=chat-other', 'Target notes', 'chat-old')
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    expect(sendChat.mock.calls[0][0]).toBe(PROMPT)
+    expect(sendChat.mock.calls[0][1]).toBe('chat-other')
+    // `launchOrigin` is `api.sendChat`'s last argument.
+    expect(sendChat.mock.calls[0][9]).toBe('software')
+  })
+
   it('seeds an existing slot without sending or creating a replacement', async () => {
     launch({ message: PROMPT, slotKey: 'chat-old', autoSend: false })
     const store = await renderAt('/chat?sid=chat-old')
@@ -542,6 +557,9 @@ describe('App SDK chat launch intent', () => {
       await act(async () => { fireEvent.keyDown(composer(), { key: 'Enter' }) })
     }
     await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    // Only the launch's text, which no person typed, goes out as context
+    // (`launchOrigin` is `api.sendChat`'s last argument); the typed send carries none.
+    expect(sendChat.mock.calls[0][9]).toBe(isolated ? 'software' : undefined)
     await act(async () => { await Promise.resolve() })
     if (isolated) {
       expect(answerQuestion).not.toHaveBeenCalled()

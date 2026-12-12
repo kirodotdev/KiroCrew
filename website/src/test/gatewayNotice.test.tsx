@@ -825,3 +825,38 @@ describe('the auto-rejected sub-agent permission row', () => {
     }
   })
 })
+
+describe('the rows for refused or unloadable cloud credentials', () => {
+  // The provider's sentence is English and stays verbatim as the detail; the
+  // card around it is read in the dashboard's language.
+  const DETAIL =
+    'AWS authentication failed · refresh your AWS credentials (SSO sign-in, access keys, API key or proxy token) and retry · if credentials are current, check AWS permissions and model access · API Error: 403 The security token included in the request is expired'
+  afterEach(async () => { await i18next.changeLanguage('en') })
+
+  it.each(['credentials_refused', 'credentials_reload_failed'] as const)('draws %s in Japanese, with the provider text as its detail', async token => {
+    await i18next.changeLanguage('ja')
+    expect(i18next.resolvedLanguage).toBe('ja')
+    const row = msg('error', {
+      content: 'Error: the English fallback',
+      meta: { kind: 'sign_in_required', notice: token, notice_args: { detail: DETAIL } },
+    } as Partial<ChatMessage>)
+    const shown = resolveGatewayNotice(row, [row], 0)
+    expect(shown).toEqual({ card: 'error', text: i18next.t(`pages.chat.gatewayNotice.${token}`, { detail: DETAIL }) })
+    expect(shown?.text).toContain(DETAIL)
+    expect(shown?.text).toContain('認証情報')
+    expect(shown?.text).not.toContain('English fallback')
+  })
+
+  it('reads a give-up row stored before its token in the reader\'s language', async () => {
+    await i18next.changeLanguage('ja')
+    const provider =
+      'API Error: Could not load AWS credentials · Could not load credentials from any providers. Check or refresh your AWS credentials and try again.'
+    const legacy = msg('error', {
+      content: `Error: The agent still could not load its cloud credentials after a restart. Fix them first. The provider said: ${provider} Then send your message again.`,
+    })
+    expect(resolveGatewayNotice(legacy, [legacy], 0)).toEqual({
+      card: 'error',
+      text: i18next.t('pages.chat.gatewayNotice.credentials_reload_failed', { detail: provider }),
+    })
+  })
+})

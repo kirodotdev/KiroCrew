@@ -37,6 +37,7 @@ from dashboard_approval_helpers import (
     _patch_stats,
     _set_stream,
 )
+from denied_builtins_on import manager_with_builtins_on
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import session_control, session_deliver
@@ -54,8 +55,6 @@ from kiro_crew.dashboard.deny_override import (
 from kiro_crew.hooks import (
     HOOK_EVENT_PRE_TOOL_USE,
     TOOL_DENY,
-    HookManager,
-    HooksConfig,
     ToolHookResult,
 )
 from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK, LLMEvent
@@ -187,7 +186,7 @@ class TestIsDeniedWaiver:
 class TestGovernancePinnedNeverWaived:
     def test_gate_drops_pinned_key(self, restore_context, audit_ok):
         _pin_ceiling([_RM_ROOT])
-        mgr = HookManager(HooksConfig())
+        mgr = manager_with_builtins_on()
         result = mgr.on_tool_call(
             "rm -rf /", command="rm -rf /", is_shell=True, deny_waivers=frozenset({_RM_ROOT})
         )
@@ -201,7 +200,7 @@ class TestGovernancePinnedNeverWaived:
         key = "git-publish-push-protected-branch-name"
         _pin_ceiling([_GIT_PUBLISH_FLOOR_BY_ID[key]])
         push = "git " + "push origin main"
-        result = HookManager(HooksConfig()).on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             push, command=push, is_shell=True, deny_waivers=frozenset({key})
         )
         assert result.action == TOOL_DENY
@@ -213,14 +212,14 @@ class TestGovernancePinnedNeverWaived:
             "kiro_crew.security.pinned_builtin_command_ids_for_snapshot",
             lambda: {"local-destructive-rm-rf-root"},
         )
-        result = HookManager(HooksConfig()).on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             "rm -rf /", command="rm -rf /", is_shell=True, deny_waivers=frozenset({_RM_ROOT})
         )
         assert result.action == TOOL_DENY
         assert audit_ok == []
 
     def test_gate_applies_unpinned_key(self, audit_ok):
-        mgr = HookManager(HooksConfig())
+        mgr = manager_with_builtins_on()
         denied = mgr.on_tool_call("rm -rf /", command="rm -rf /", is_shell=True)
         assert denied.action == TOOL_DENY
         waived = mgr.on_tool_call(
@@ -261,7 +260,7 @@ class TestSelfGuardNeverOverridden:
     @pytest.mark.parametrize("command", _SELF_GUARD_COMMANDS)
     def test_the_gate_ignores_the_waiver(self, audit_ok, command):
         key = deny_reason_key(is_denied(command) or "")
-        result = HookManager(HooksConfig()).on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             command, command=command, is_shell=True, deny_waivers=frozenset({key})
         )
         assert (result.action, result.tier) == (TOOL_DENY, "deny-rules")
@@ -1193,7 +1192,7 @@ class TestOverlayNeverWaived:
         assert audit_ok == []
 
     def test_the_gate_drops_an_overlay_waiver(self, overlay_context, audit_ok):
-        mgr = HookManager(HooksConfig())
+        mgr = manager_with_builtins_on()
         denied = mgr.on_tool_call(_OVERLAY_COMMAND, command=_OVERLAY_COMMAND, is_shell=True)
         assert denied.action == TOOL_DENY
         assert deny_reason_key(denied.reason or "") == _OVERLAY_GLOB

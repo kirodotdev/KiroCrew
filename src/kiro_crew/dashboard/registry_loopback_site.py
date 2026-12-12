@@ -23,8 +23,9 @@ child the engine spawned (a shell tool has its own pid), a request relayed by a
 local proxy or tunnel (its peer is the proxy), a shared engine process, a
 session already torn down.
 
-The port is bound only where ``agent.mcp_registry_mode`` is declared (:func:`start`),
-and sessions are marked only while it is held. A child started here is the gateway's
+The port is bound only where ``agent.mcp_registry_mode`` or the security policy's
+``mcp_registry_mode`` declares registry mode (:func:`start`), and sessions are marked
+only while it is held. A child started here is the gateway's
 own, outside the sandbox the engine would have started it in; gatewayd is told which
 session it serves by a claim for the child's pid (:meth:`_Bridge.claim`).
 """
@@ -37,6 +38,8 @@ import json
 import logging
 import os
 import secrets
+import socket
+import weakref
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -52,6 +55,12 @@ from kiro_crew.session_token_sig import verify_session_token
 logger = logging.getLogger(__name__)
 
 SESSION_HEADER = "Mcp-Session-Id"
+#: Peer lookups that may run at once, and how long one may take (macOS runs lsof).
+_ATTEST_CONCURRENCY = 4
+_ATTEST_TIMEOUT_SECS = 3.0
+_ATTEST_SLOTS = asyncio.Semaphore(_ATTEST_CONCURRENCY)
+#: TCP connection -> the engine pid its one lookup found; dropped with the connection.
+_ATTESTED: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
 #: Largest single JSON-RPC line read from a child (tool results can be large).
 _LINE_LIMIT = 32 * 1024 * 1024
 #: Server-initiated messages kept for a GET stream that is not open yet.
@@ -170,6 +179,22 @@ _SWEEPER: asyncio.Task[None] | None = None
 #: The web entries' listener and the port the kernel gave it; 0 until bound.
 _WEB_RUNNER: web.AppRunner | None = None
 _WEB_PORT = 0
+#: Windows only: the rebind that waits out a port the kernel still refuses after
+#: the previous gateway's connections closed (no live holder). None otherwise.
+_REBIND: asyncio.Task[None] | None = None
+_REBIND_EVERY_SECS = 5.0
+
+
+def _bind(host: str, port: int) -> socket.socket:
+    """The dashboard's exclusive listener bind (``server._bind_once``). Blocking.
+
+    ``SO_REUSEADDR`` on POSIX (a live listener still refuses a second bind),
+    ``SO_EXCLUSIVEADDRUSE`` on Windows. Imported here: the site loads only on a
+    governed host, and the facade is the one import an owner module allows.
+    """
+    from kiro_crew.dashboard import server  # noqa: PLC0415
+
+    return server._bind_once(host, port)
 
 
 def _forbidden() -> web.Response:
@@ -190,21 +215,55 @@ def _engine_behind(server: tuple[str, int], peer: tuple[str, int]) -> int | None
     return owner if owner in engines else None
 
 
+async def _lookup(server: tuple[str, int], peer: tuple[str, int]) -> int:
+    """:func:`_engine_behind` off the loop; ``0`` (no process) when it finds none."""
+    pid = await asyncio.get_running_loop().run_in_executor(
+        subprocess_executor(), _engine_behind, server, peer
+    )
+    return pid or 0
+
+
 async def _attest(request: web.Request) -> int | None:
     """The engine pid behind *request*, or None (refuse).
 
-    Off the event loop: the lookup reads the process table and, on macOS, runs ``lsof``.
+    Off the event loop: the lookup reads the process table and, on macOS, runs
+    ``lsof``. Bounded so a local process that opens connections cannot stall the
+    gateway or its shared executor: one lookup per TCP connection (the peer of
+    a connection never changes; the one-session rule is still asked on every
+    request), at most :data:`_ATTEST_CONCURRENCY` at once, each given
+    :data:`_ATTEST_TIMEOUT_SECS` to get a slot and as much again to answer. A
+    connection that gets no slot in time, or a lookup that does not answer in
+    time, is refused; one session's servers connecting together wait their turn.
     """
-    peer = request.transport.get_extra_info("peername") if request.transport else None
-    sock = request.transport.get_extra_info("sockname") if request.transport else None
+    transport = request.transport
+    peer = transport.get_extra_info("peername") if transport else None
+    sock = transport.get_extra_info("sockname") if transport else None
     if not peer or not sock or peer[0] != reg.LOOPBACK_HOST:
         return None
-    return await asyncio.get_running_loop().run_in_executor(
-        subprocess_executor(),
-        _engine_behind,
-        (str(sock[0]), int(sock[1])),
-        (str(peer[0]), int(peer[1])),
+    if transport in _ATTESTED:
+        pid = _ATTESTED[transport]
+        # The engine may have ended or been pruned since: still a recorded engine?
+        return pid if pid in reg.recorded_engines() else None
+    try:
+        await asyncio.wait_for(_ATTEST_SLOTS.acquire(), _ATTEST_TIMEOUT_SECS)
+    except asyncio.TimeoutError:
+        logger.warning("registry loopback: no peer lookup slot came free in time; refusing")
+        return None
+    # The slot is held until the executor work ends, not until this request
+    # gives up on it: a lookup past its time still occupies a worker.
+    work = asyncio.ensure_future(
+        _lookup((str(sock[0]), int(sock[1])), (str(peer[0]), int(peer[1])))
     )
+    work.add_done_callback(lambda _done: _ATTEST_SLOTS.release())
+    try:
+        pid = await asyncio.wait_for(asyncio.shield(work), _ATTEST_TIMEOUT_SECS)
+    except asyncio.TimeoutError:
+        logger.warning("registry loopback: the peer lookup did not answer in time; refusing")
+        return None
+    if not pid:
+        return None
+    _ATTESTED[transport] = pid
+    return pid
 
 
 async def _sse(
@@ -349,8 +408,9 @@ def build_app() -> web.Application:
 async def start() -> bool:
     """Bind the site on ``127.0.0.1:LOOPBACK_PORT``. False, logged, when the port is held.
 
-    The gateway calls this at start only where ``agent.mcp_registry_mode`` is
-    declared. Sessions are marked only while the port is held
+    The gateway calls this at start only where ``agent.mcp_registry_mode`` or the
+    security policy's ``mcp_registry_mode`` declares registry mode. Sessions are
+    marked only while the port is held
     (``kas_registry_loopback.marks_pointers``).
     """
     global _RUNNER, _SWEEPER
@@ -359,22 +419,69 @@ async def start() -> bool:
     runner = web.AppRunner(build_app(), access_log=None)
     await runner.setup()
     try:
-        await web.TCPSite(runner, reg.LOOPBACK_HOST, reg.LOOPBACK_PORT).start()
+        sock = await asyncio.to_thread(_bind, reg.LOOPBACK_HOST, reg.LOOPBACK_PORT)
+        await web.SockSite(runner, sock).start()
     except OSError as exc:
         await runner.cleanup()
-        logger.warning(
-            "registry loopback site: %s:%s is not free (%s); on an MCP-registry account "
-            "KAS sessions start without Crew's servers",
+        pids = await _holders(reg.LOOPBACK_PORT)
+        holder = f"process {', '.join(str(p) for p in pids)}" if pids else "another process"
+        refusal = f"is held by {holder} ({type(exc).__name__})"
+        if platform_compat.IS_WINDOWS and not pids:
+            # No live holder: on Windows the exclusive bind is refused while the
+            # previous gateway's closed connections linger, so retry until they expire.
+            refusal = f"is not free yet ({type(exc).__name__}); Kiro Crew retries it"
+            _rebind_later()
+        # Loud: Crew's servers are not marked, so a governed KAS session starts
+        # without them and names this (kas_withheld_notice.started_without_own_notice).
+        logger.error(
+            "registry loopback site: %s:%s %s; KAS sessions under an MCP registry "
+            "start without Crew's own servers until a restart binds it",
             reg.LOOPBACK_HOST,
             reg.LOOPBACK_PORT,
-            type(exc).__name__,
+            refusal,
         )
+        reg.set_listening(False, refusal)
         return False
     _RUNNER = runner
     if _SWEEPER is None:  # the web entries' listener may have started it
         _SWEEPER = asyncio.create_task(_sweep(), name="registry-loopback-sweep")
     reg.set_listening(True)
     return True
+
+
+async def _holders(port: int) -> list[int]:
+    """The pids listening on *port*, ``[]`` when none or they cannot be read."""
+    try:
+        return list(
+            await asyncio.wait_for(
+                asyncio.get_running_loop().run_in_executor(
+                    subprocess_executor(), platform_compat.find_listening_pids, port
+                ),
+                _ATTEST_TIMEOUT_SECS,
+            )
+        )
+    except Exception:  # noqa: BLE001 - only the wording and the retry depend on it
+        return []
+
+
+def _rebind_later() -> None:
+    """Start the Windows rebind once; it ends when the site binds or the budget runs out."""
+    global _REBIND
+    if _REBIND is None or _REBIND.done():
+        _REBIND = asyncio.create_task(_rebind(), name="registry-loopback-rebind")
+
+
+async def _rebind() -> None:
+    from kiro_crew.dashboard import server  # noqa: PLC0415
+
+    # shortcut: the dashboard's own TIME_WAIT budget (4 min); a host with a longer
+    # TcpTimedWaitDelay still needs a restart after it.
+    tries = max(1, int(server._TIME_WAIT_BUDGET_SECS / _REBIND_EVERY_SECS))
+    for _ in range(tries):
+        await asyncio.sleep(_REBIND_EVERY_SECS)
+        if _RUNNER is not None or await start():
+            return
+    reg.set_listening(False, f"was still not free after {tries * _REBIND_EVERY_SECS:.0f}s")
 
 
 async def web_port() -> int:
@@ -390,7 +497,8 @@ async def web_port() -> int:
     runner = web.AppRunner(build_app(), access_log=None)
     await runner.setup()
     try:
-        await web.TCPSite(runner, reg.LOOPBACK_HOST, 0).start()
+        sock = await asyncio.to_thread(_bind, reg.LOOPBACK_HOST, 0)
+        await web.SockSite(runner, sock).start()
     except OSError as exc:
         await runner.cleanup()
         logger.warning("loopback site: no port to bind for web entries (%s)", type(exc).__name__)
@@ -407,8 +515,11 @@ async def web_port() -> int:
 
 async def stop(_app: web.Application | None = None) -> None:
     """Close both listeners and every child. Also the dashboard app's cleanup hook."""
-    global _RUNNER, _SWEEPER, _WEB_RUNNER, _WEB_PORT
+    global _RUNNER, _SWEEPER, _WEB_RUNNER, _WEB_PORT, _REBIND
     reg.set_listening(False)
+    if _REBIND is not None and _REBIND is not asyncio.current_task():
+        _REBIND.cancel()
+    _REBIND = None
     if _SWEEPER is not None:
         _SWEEPER.cancel()
         _SWEEPER = None

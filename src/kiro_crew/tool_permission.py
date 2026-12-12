@@ -91,6 +91,25 @@ EMPTY: Mapping[str, object] = MappingProxyType({})
 #: The spec-hook floor's reason when the agent spec's hooks cannot be read: a
 #: gate with no verdict blocks.
 SPEC_HOOKS_UNREADABLE = "the agent spec's hooks could not be read"
+#: The same floor's reason when a folder's turned-on ``.kiro/hooks`` files cannot
+#: be read (``TurnSpecHooks.unreadable_reason``).
+PROJECT_HOOK_FILES_UNREADABLE = "the project's .kiro/hooks files could not be read"
+
+
+def project_hook_files_unreadable(path: str = "", reason: str = "") -> str:
+    """:data:`PROJECT_HOOK_FILES_UNREADABLE` naming what did not read and why.
+
+    *path* is relative to the project folder, so nothing outside it is named; a path
+    that is not printable falls back to the plain reason, as does an empty one.
+    """
+    from kiro_crew.project_hooks_consent import CONSENT_RECORD
+
+    if not path or not path.isprintable():
+        return PROJECT_HOOK_FILES_UNREADABLE
+    # Crew's own record of the folder choices is not a file of the project.
+    owner = "Kiro Crew's" if path == CONSENT_RECORD else "the project's"
+    text = f"{owner} {path} could not be read"
+    return f"{text}: {reason}" if reason and reason.isprintable() else text
 
 
 class Evidence(Enum):
@@ -698,7 +717,7 @@ class SpecHooks:
     async def refuse(self, ask: Ask) -> Refusal | None:
         reason: str | None
         if self._spec.unreadable:
-            reason = SPEC_HOOKS_UNREADABLE
+            reason = self._spec.unreadable_reason or SPEC_HOOKS_UNREADABLE
         else:
             event = ask.event
             sid = getattr(getattr(ask.wire, "client", None), "session_id", "")

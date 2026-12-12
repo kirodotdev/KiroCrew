@@ -57,16 +57,18 @@ declares more than the free space where it extracts.
 | Component | Files |
 |-----------|-------|
 | memory | `memory.db`, `memory_index.db`, `workspace/memory/`, `workspace/knowledge/`, `memory_stores/` |
-| crons | `crons.json` |
+| crons | `cron-store/crons.json` (named `crons.json` inside the bundle) |
 | config | `config.json`, `config.local.json`, `session_map.json`, `hooks.json`, `ui-prefs.json` (the dashboard's browser-held settings), `notification_settings.json` (notification mutes and priorities), `mcp.json` (the servers added on the MCP Servers page), `project_dir`, `workspace_dir` |
 | skills | `skills/` directory |
 | crew-teams | `crew-teams/teams.json` (the Bot team list) |
 | workspace | `workspace/`, `plan_memory/` directories |
 | notifications | `notifications.jsonl` |
+| dashboard | `folders.json` (sidebar folders), `tags.json` (the tag list), `tag_boards.json`, `recent_projects.json` — a merge installs each only where this install has none |
 | security | `telemetry_salt` |
 | artifacts | `artifacts/` directory — `--mode replace` only (folder assignments not captured yet) |
 | uploads | `uploads/` directory — `--mode replace` only |
 | members | `members/` directory: each Bot's `briefing.md` and Dashboard tab — `--mode replace` only |
+| app-data | each installed app's `apps/<name>/data/` folder (its items, settings and records; not the app's code) — an app the target has not installed keeps its folder until it is. A data folder holding files Kiro Crew hides from its agents (AWS Control's, a folder with an app's declared credential files) is not carried and a restore leaves it as it is; copy it by hand |
 | named-workspaces | named workspace folders at `workspace-<name>/` in the data home — **opt-in**: only when `--components` names it |
 | *(not included)* | a named workspace folder placed anywhere else (an absolute `dir`, or a relative one not named `workspace-<name>`) — copy by hand, see below |
 
@@ -77,7 +79,7 @@ rather than risk the 4 GiB limit. Name the component to carry them, together wit
 rest of a complete snapshot:
 
 ```bash
-kirocrew snapshot --components memory,crons,config,skills,crew-teams,workspace,notifications,security,artifacts,uploads,members,named-workspaces
+kirocrew snapshot --components memory,crons,config,skills,crew-teams,workspace,notifications,dashboard,security,artifacts,uploads,members,app-data,named-workspaces
 ```
 
 It carries each workspace in `config.json` whose folder is `workspace-<name>/` directly
@@ -111,6 +113,18 @@ said on the source machine, and this install's `workspace_dir` is kept.
 No component carries chat history (`sessions/*.jsonl`, the dashboard's chats).
 Restoring `config` prints a warning that chats from the source machine will not
 appear.
+
+A chat an app's schedule opened belongs to that app and schedule, by name, so the
+same schedule reaches it on another machine where the app's install gave it a new id.
+Chats from before this release record the schedule's id instead. A restore that
+includes `crons` gives each such chat in this machine's `sessions/` back to its app,
+using the ids in the bundle's `crons.json`, so unpack a sessions archive there before
+you run `kirocrew restore`. A chat whose id names a different schedule on this
+machine keeps it.
+
+An app's schedule is known by its name, so renaming one an app owns is refused. A new
+name for the job in the app's own `app.json` makes a new schedule, which does not reach
+the chats the old one opened.
 
 `kirocrew snapshot` does not carry the crew agent templates in `<kiro home>/agents`
 (`~/.kiro/agents`) either. The dashboard export carries the ones your crews use when
@@ -334,7 +348,10 @@ In `replace` mode the state being overwritten is saved first. Named stores go
 into `memory_stores/.member-backups/pre-restore-<timestamp>/` inside the data home,
 where agents cannot read them. Other components go into `pre-restore-<timestamp>/`
 at the data-home root. The saved paths are printed, so a wrong-snapshot restore
-is recoverable. If rollback cannot finish, the failure report names both locations.
+is recoverable. A core database such as `memory.db` moves aside together with its
+`-wal`, `-shm` and `-journal` files, so the installed copy is never replayed over by
+the old database's log; rollback removes any such file the failed run left and puts
+the saved ones back. If rollback cannot finish, the failure report names both locations.
 A replace refused while the state is still being saved changes nothing and removes
 its partial saved copy; if that copy cannot be removed, its path is printed.
 Rollback restores only paths whose mutation actually began. A phase-one copy of a
@@ -385,7 +402,7 @@ So a merge never destroys anything on the receiving machine. If you want the
 snapshot to win, use `--mode replace`.
 
 **The dashboard's import follows the same rule for settings.** The import on
-Settings > Import / Export (a `.zip` from the dashboard's export) defaults to
+Settings > General > Back up & restore configuration (a `.zip` from the dashboard's export) defaults to
 Merge too, and its Merge never overwrites a settings document: `config.json`,
 `ui-prefs.json` (the browser-held settings) and `notification_settings.json` are
 installed only where this install has none, and one this install already has is

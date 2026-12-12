@@ -5,14 +5,15 @@ own: ``/model`` typed in it, the slot routes, a fork, an engine fallback, or an
 older build's copy of the Bot's model. That value outranks the Bot's profile on
 every turn, and the Bot's chat shows no model or effort control, so a person who
 saved the Bot had no way to see why the chat ignored it. The person's latest
-choice wins instead: a save of the Bot's ``model`` clears the chat's own model,
-and a save of its ``reasoning_effort`` clears the chat's own effort, so the next
-turn runs on the Bot's value. A save that repeats the stored value clears it too.
-A ``/model`` typed in the chat afterwards wins again until the next save.
+choice wins instead: a change of the Bot's ``model`` clears the chat's own model,
+and a change of its ``reasoning_effort`` clears the chat's own effort, so the next
+turn runs on the Bot's value. A save that repeats the stored value (a rename in
+the editor, a card naming the current model) keeps the chat's pick. A ``/model``
+typed in the chat afterwards wins again until the Bot's value next changes.
 
-Two callers reach it. ``PUT /api/agents/{name}`` (the Bot editor, which sends both
-fields on every save, renaming included, and the Bot's ``set_model`` card) passes
-the fields its body carried, after it has rebuilt the provider factory. The config
+Two callers reach it. ``PUT /api/agents/{name}`` (the Bot editor, the Profile
+card's rows and the Bot's ``set_model`` card) passes the fields whose value it
+changed, after it has rebuilt the provider factory. The config
 watcher passes a changed ``agents.<name>.model`` or ``agents.<name>.reasoning_effort``
 from any other writer (``kirocrew agent update --model``, ``kirocrew config set``, a
 hand edit), after the session manager's own applier has rebuilt the factory.
@@ -26,7 +27,10 @@ the other does not, and a ``/model`` pick made between them is kept.
 Only the Bot's own chat changes: other chats on the Bot's agent, the sessions the
 Bot dispatches and every other chat keep their own picks. A live session started
 on the old value is not touched mid-turn: the clear queues the reset a model pick
-queues, which the chat's next turn runs when the session is idle.
+queues, which the chat's next turn runs when the session is idle. A change of the
+Bot's effort queues it for a chat with no level of its own too, since that chat's
+live session runs the Bot's old level, unless the same save's harness reload has
+respawned the chat on the new level (:func:`follow_reload`).
 """
 
 from __future__ import annotations
@@ -69,6 +73,16 @@ def follow_mark() -> int:
     return next(_SEQ)
 
 
+def follow_reload(state: Any, name: str, agent: Any) -> None:
+    """Record a harness reload of Bot *name*'s chat as the follow of its effort.
+
+    The reload clears the chat's own level and respawns it on the saved one, so
+    the save's follow and the watcher's find the effort already followed and do
+    not restart the chat again. Synchronous, so it records before either claims.
+    """
+    _followed(state)[(name, "reasoning_effort")] = (agent.reasoning_effort or "", next(_SEQ))
+
+
 async def _clear_open(state: DashboardState, slot: _ChatSlot, fields: set[str], agent: Any) -> None:
     # circular import: session_control imports this package's modules at module level.
     from kiro_crew.dashboard.session_control import arm_model_switch_reset
@@ -106,21 +120,31 @@ async def _clear_open(state: DashboardState, slot: _ChatSlot, fields: set[str], 
             slot._model_pick_gen += 1
             slot._deferred_model_switch_key = ""
             cleared = True
-        if "reasoning_effort" in fields and (
-            slot.reasoning_effort or (pending is not None and pending.reasoning_effort is not None)
-        ):
-            restart = restart or slot.reasoning_effort not in ("", agent.reasoning_effort or "")
-            # The level the chat's spawn wrote stays in the workspace cli.json, so
-            # its next spawn clears it (``effort_overlay_mark``).
-            slot._effort_overlay_clear = slot._effort_overlay_clear or bool(slot.reasoning_effort)
-            slot.reasoning_effort = ""
-            slot._effort_pick_gen += 1
-            cleared = True
-        if not cleared:
-            return
+        if "reasoning_effort" in fields:
+            # With no level of its own (a queued pick has not landed) the live
+            # session runs the Bot's old one: the rebuilt factory reaches new
+            # sessions only.
+            restart = (
+                restart
+                or not slot.reasoning_effort
+                or slot.reasoning_effort != (agent.reasoning_effort or "")
+            )
+            if slot.reasoning_effort or (
+                pending is not None and pending.reasoning_effort is not None
+            ):
+                # The level the chat's spawn wrote stays in the workspace cli.json, so
+                # its next spawn clears it (``effort_overlay_mark``).
+                slot._effort_overlay_clear = slot._effort_overlay_clear or bool(
+                    slot.reasoning_effort
+                )
+                slot.reasoning_effort = ""
+                slot._effort_pick_gen += 1
+                cleared = True
         if restart:
             # Lands at the next turn's start, never during one.
             arm_model_switch_reset(state, slot)
+        if not cleared:
+            return
         slot._dirty = True
         history_key = slot_history_key(slot)
     # Not forced: the slot is dirty, so the save writes it, and a forced full save
@@ -215,6 +239,11 @@ def follow_config_change(state: DashboardState, change: Any) -> None:
         agent = change.new.agents.get(name)
         if agent is None:
             continue
+        old_agent = change.old.agents.get(name) if change.old is not None else None
+        if old_agent is not None and normalize_agent_model(
+            old_agent.model
+        ) == normalize_agent_model(agent.model):
+            fields.discard("model")
         picked = _claim(state, name, agent, fields, None)
         if not picked:
             continue

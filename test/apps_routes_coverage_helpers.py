@@ -23,9 +23,7 @@ import kiro_crew.apps.routes as routes_mod
 from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, install_app
 from kiro_crew.apps.routes import invalidate_app_secret_cache, register_app_routes
 
-# ---------------------------------------------------------------------------
 # Helpers
-# ---------------------------------------------------------------------------
 
 APP = "cov-test-app"
 

@@ -58,6 +58,8 @@ export interface MemoryStoreSummary {
   backup_count: number | null
   /** ISO-8601 UTC, or null when the store has never been backed up. */
   newest_backup: string | null
+  /** A memory provider replaces this store's own memory, so a copy into it is refused. */
+  provider_replaces?: boolean
 }
 
 /** One row of `GET /api/memory/retired` — an episode a semantic write superseded.
@@ -185,7 +187,14 @@ export interface SkillBudgetResponse {
   index_budget_chars?: number
   index_listed?: number | null
   index_total?: number | null
+  /** Where the index allowance and the project always-on budget come from:
+   *  the security policy, the config, or the built-in default. Absent from an
+   *  older gateway. */
+  index_budget_source?: SkillAllowanceSource
+  project_always_budget_chars?: number
+  project_always_budget_source?: SkillAllowanceSource
 }
+export type SkillAllowanceSource = 'default' | 'config' | 'policy'
 
 /** A single entry in a skill folder's tree listing. */
 export interface SkillTreeEntry {
@@ -538,6 +547,12 @@ export interface McpServer {
    *  mounted into new sessions. Distinct from `enabled`, which is the user's own
    *  choice and is never overwritten by this. */
   probeFailing?: boolean
+  /** The error and time of this server's latest failed probe, from the same
+   *  record as `probeFailures`; absent once a probe passes. `lastErrorHint` is a
+   *  hint key when that error has a known shape (see `mcp_error_hint`). */
+  lastError?: string
+  lastFailedAt?: number
+  lastErrorHint?: 'command_not_found' | 'auth_rejected' | 'env_missing' | 'timeout' | ''
   /** Set when the latest default-agent rebuild left this server out of the
    *  agent, so its tools never reach a chat. `command` is the declared command
    *  that was not found. Absent when the server was mounted. */

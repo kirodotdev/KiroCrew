@@ -11,6 +11,7 @@ from kiro_crew.subprocess_pool.executor import (
     OP_REALPATH_MANY,
     OP_REALPATH_SPELLINGS,
     SubprocessPoolExecutor,
+    SubprocessPoolLastChildHeld,
     SubprocessPoolTimeout,
     SubprocessPoolUnavailable,
     pack_strings,
@@ -20,6 +21,7 @@ from kiro_crew.subprocess_pool.executor import (
 __all__ = [
     "OP_REALPATH_MANY",
     "OP_REALPATH_SPELLINGS",
+    "SubprocessPoolLastChildHeld",
     "SubprocessPoolTimeout",
     "SubprocessPoolUnavailable",
     "SubprocessPoolExecutor",

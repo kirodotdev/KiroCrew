@@ -288,6 +288,10 @@ class _FakeTranscriptStore:
         """No-op stand-in: nothing in these tests races a resume."""
         yield
 
+    def has_log(self, key: str) -> bool:
+        """Only the one row this store was made for has a transcript."""
+        return key in self._meta
+
     def get_metadata_status(self, key: str) -> tuple[Any, bool]:
         self.calls.append(f"get_metadata:{key}")
         if key in self._meta:

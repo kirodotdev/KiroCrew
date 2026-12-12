@@ -33,9 +33,7 @@ from kiro_crew.slack import handler as h
 #: memory posture is critical (see ``ample_host_free_memory``).
 pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 
-# ──────────────────────────────────────────────────────────────────────
 # doubles
-# ──────────────────────────────────────────────────────────────────────
 
 
 #: These tests exercise the SLACK side (thread renaming), not the record
@@ -115,9 +113,7 @@ def _texts(slack: MockSlackClient) -> str:
     )
 
 
-# ──────────────────────────────────────────────────────────────────────
 # state hygiene
-# ──────────────────────────────────────────────────────────────────────
 @pytest.fixture(autouse=True)
 def _clean_state():
     """Reset the module globals these tests touch, before and after."""
@@ -168,9 +164,7 @@ def sessions():
     return sm
 
 
-# ──────────────────────────────────────────────────────────────────────
 # StatusReactionController — Slack API failures
-# ──────────────────────────────────────────────────────────────────────
 class TestStatusReactionControllerFailures:
     """Every reaction call is best-effort; none may propagate."""
 
@@ -189,9 +183,7 @@ class TestStatusReactionControllerFailures:
         assert ctrl._current_emoji == h._PHASE_EMOJIS["error"]
 
 
-# ──────────────────────────────────────────────────────────────────────
 # config writers — read/write failures must surface as ValueError
-# ──────────────────────────────────────────────────────────────────────
 class TestConfigWriteFailures:
     """Both writers fail CLOSED: a bad read must never write a {} baseline."""
 
@@ -297,9 +289,7 @@ class TestSensitivePathRefusal:
             h._persist_channel_config("C1", activation="mention")
 
 
-# ──────────────────────────────────────────────────────────────────────
 # set_yolo_mode — the headless --slack-only startup path
-# ──────────────────────────────────────────────────────────────────────
 class TestSetYoloMode:
     def test_enabled_grants_a_standing_yolo(self, monkeypatch):
         calls: list[str] = []
@@ -316,9 +306,7 @@ class TestSetYoloMode:
         assert calls == ["duration"]
 
 
-# ──────────────────────────────────────────────────────────────────────
 # agent-name resolution — project specs, path validation, bad JSON
-# ──────────────────────────────────────────────────────────────────────
 class TestResolveAgentName:
     def test_project_spec_wins_over_user_level_agents(self, monkeypatch, tmp_path):
         spec = tmp_path / "reviewer.agent-spec.json"
@@ -391,9 +379,7 @@ class TestIterCcAgentNames:
         assert list(h._iter_cc_agent_names(cc)) == ["reviewer"]
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !compact — every cosmetic/teardown failure arm
-# ──────────────────────────────────────────────────────────────────────
 def _provider(*, compact_raises: bool = False, result: str = "completed") -> MagicMock:
     provider = MagicMock()
     if compact_raises:
@@ -482,9 +468,7 @@ class TestCompactCommandFailureArms:
         sessions.release.assert_called_once_with("slack:t1")
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !unknown — the catch-all that must not fall through to the LLM
-# ──────────────────────────────────────────────────────────────────────
 class TestUnknownBangCommand:
     @pytest.mark.asyncio
     async def test_unknown_command_is_answered_not_forwarded(self, sessions, owner):
@@ -497,9 +481,7 @@ class TestUnknownBangCommand:
         assert "Unknown command" in _texts(slack)
 
 
-# ──────────────────────────────────────────────────────────────────────
 # small command helpers — empty-argument early returns
-# ──────────────────────────────────────────────────────────────────────
 class TestCommandHelperEarlyReturns:
     @pytest.mark.asyncio
     async def test_spawn_with_no_task_declines(self):
@@ -536,9 +518,7 @@ class TestCommandHelperEarlyReturns:
         assert await h._handle_cron_command("cron bogus job1", cron, "C1", "t1") is None
 
 
-# ──────────────────────────────────────────────────────────────────────
 # auto-title — manual-title race and conversation-log failure
-# ──────────────────────────────────────────────────────────────────────
 class _TitleClient:
     """Minimal ACP client double that streams a one-chunk title."""
 
@@ -617,9 +597,7 @@ class TestAutoTitle:
         assert not [a for a in slack.actions if a[0] == "set_thread_title"]
 
 
-# ──────────────────────────────────────────────────────────────────────
 # handle_message — early keyword dispatch and permission replies
-# ──────────────────────────────────────────────────────────────────────
 async def _msg(slack, sessions, text, *, user="U1", **kw):
     await h.handle_message(slack, sessions, "C1", text, None, "m1", user, **kw)
 
@@ -748,9 +726,7 @@ class TestHandleMessageKeywordDispatch:
         sessions.get_or_create.assert_not_called()
 
 
-# ──────────────────────────────────────────────────────────────────────
 # _safe_update / _safe_final_update — Slack edit failures
-# ──────────────────────────────────────────────────────────────────────
 class TestSafeUpdates:
     @pytest.mark.asyncio
     async def test_safe_update_truncates_and_swallows_failure(self):
@@ -787,9 +763,7 @@ class TestSafeUpdates:
         assert boom.actions == []
 
 
-# ──────────────────────────────────────────────────────────────────────
 # agent listing — union across both sources, dedup, hidden variant
-# ──────────────────────────────────────────────────────────────────────
 class TestListAllAgentNames:
     def test_union_dedups_and_hides_the_internal_variant(self, monkeypatch, tmp_path):
         agents = tmp_path / "agents"

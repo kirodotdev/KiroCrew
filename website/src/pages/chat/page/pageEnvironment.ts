@@ -16,6 +16,7 @@ import { useLanguageGeneration } from '../../../i18n/useLanguageGeneration'
 import { useComposerArrivals } from '../../../utils/composerSendHolds'
 import { useMoveSlotToFolder } from '../../../hooks/useMoveSlotToFolder'
 import { setFileDraft } from '../../../utils/chatFileDrafts'
+import { perMessage } from '../../../utils/perMessage'
 import type { ChatMessage, ChatSlot } from '../../../types'
 import { crewModeView } from '../../../lib/crewMode'
 import { useCrewMode } from '../../../hooks/usePreviewFlag'
@@ -24,6 +25,20 @@ import { useConnectionsUiEnabled } from '../../../hooks/useConnectionsUi'
 import { isChatPageSurface } from '../../../utils/channelOrigin'
 import { useGuidePredicate, useGuideSelection } from '../../../guide/guidePredicates'
 import { fetchDashboardConfig } from '../../../api/dashboardConfigQuery'
+
+/** Each message's own `plan_task_id` marker ('' when it has none), kept per
+ *  message object (`perMessage`): the walk below runs again on each streamed
+ *  frame until a row matches. */
+const planTaskIdOfRow = perMessage(m => m.content?.match(/<!-- plan_task_id:(\S+) -->/)?.[1] ?? '')
+
+/** The task id of the first message carrying a `<!-- plan_task_id:… -->` marker, or ''. */
+export function planTaskIdOf(messages: readonly ChatMessage[]): string {
+  for (const m of messages) {
+    const id = planTaskIdOfRow(m)
+    if (id) return id
+  }
+  return ''
+}
 
 /** The chat page's session rows: every chat-surface slot, a Crew Mode root's crew
  *  members INCLUDED. The page's active-slot rules read this list, and a crew member
@@ -338,13 +353,7 @@ export function usePageFlags({
   // Pop-out state for the title-bar control (shared singleton — same channel the menus use).
   const { isPoppedOut: isSlotPoppedOut, open: openActivePopout, focus: focusActivePopout, returnSelfToMain } = useChatPopouts()
   const activePoppedOut = !!activeSlot && isSlotPoppedOut(activeSlot)
-  const planTaskId = useMemo(() => {
-    for (const m of messages) {
-      const match = m.content?.match(/<!-- plan_task_id:(\S+) -->/)
-      if (match) return match[1]
-    }
-    return ''
-  }, [messages])
+  const planTaskId = useMemo(() => planTaskIdOf(messages), [messages])
   return {
     dashCfg, splitFeatureEnabled, linkPreviewsOn, socialShareOn, jevAutoConsented, connectionsUiOn, openActivePopout, focusActivePopout, returnSelfToMain, activePoppedOut, planTaskId,
   }

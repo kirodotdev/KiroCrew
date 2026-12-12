@@ -232,6 +232,10 @@ WAIT_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("seconds", int, required=True, min_val=60, max_val=WAIT_TOOL_MAX_SECS),
         FieldSpec("reason", str, required=True, max_len=MAX_SHORT_STRING),
+        # 0 and negative pids name process groups to kill(2), and 1 is init,
+        # which never exits. Above pid_t's range os.kill overflows, and
+        # pid_exists reads that as alive.
+        FieldSpec("until_pid", int, min_val=2, max_val=2**31 - 1),
     ],
 )
 
@@ -466,6 +470,10 @@ SESSION_CREATE_SCHEMA = ToolSchema(
         # A worker's trigger list (``worker_trigger_skills``). Bounded here; the
         # route checks each key against the worker's scope.
         _TRIGGER_SKILLS_FIELD,
+        # The new session's context scope (``session_context_scope``). No
+        # ``default``: an absent switch keeps its group, and only ``False`` is sent.
+        FieldSpec("include_memory", bool, required=False),
+        FieldSpec("include_lessons", bool, required=False),
     ],
 )
 
@@ -672,6 +680,11 @@ WORK_DISPATCH_SCHEMA = ToolSchema(
         FieldSpec("reasoning_effort", str, required=False, max_len=32),
         FieldSpec("backend", str, required=False, max_len=MAX_SHORT_STRING),
         _TRIGGER_SKILLS_FIELD,
+        # A worker guidance file's name (``kiro_crew.worker_guidance``). Accepted here
+        # whatever the ``conductor_worker_guidance`` preview says, so the tool answers
+        # a call carrying it with the typed ``guidance_preview_off`` rather than this
+        # schema's unknown-field error.
+        FieldSpec("guidance", str, required=False, max_len=64),
     ],
 )
 

@@ -185,7 +185,7 @@ def _state_digest(state: dict[str, Any]) -> str:
 #: lands at the base version with no bump, since ``_resume_one`` matches files by name
 #: and none exists yet; only an existing fold's digest moving obliges a bump.
 _FOLD_STATE_PINS: dict[str, tuple[str, int]] = {
-    "status": ("929af8634f6d6a5f", 4),
+    "status": ("f029f753f5c78caf", 5),
     "usage": ("e3a396c492999e74", 22),
     "timeline": ("4f461179faff39a3", 5),
     "tools": ("008b36fed498d32b", 4),
@@ -397,9 +397,7 @@ def _spy_on_reads(monkeypatch) -> list[int]:
     return seen
 
 
-# --------------------------------------------------------------------------- #
 # Writing one
-# --------------------------------------------------------------------------- #
 
 
 def test_a_folded_session_writes_one_savepoint_per_fold():
@@ -472,9 +470,7 @@ def test_one_requested_fold_writes_only_its_own_file():
     assert _files() == ["status.json"]
 
 
-# --------------------------------------------------------------------------- #
 # Resuming from one
-# --------------------------------------------------------------------------- #
 
 
 def test_a_resumed_fold_equals_a_cold_fold(monkeypatch):
@@ -596,9 +592,7 @@ def test_the_load_helper_reports_nothing_for_a_session_with_no_files():
     assert savepoints.load(handle, crew_log.PROJECTION_NAMES) is None
 
 
-# --------------------------------------------------------------------------- #
 # Reasons not to resume
-# --------------------------------------------------------------------------- #
 
 
 def _spy_on_prefix_digests(monkeypatch) -> list[int]:
@@ -1408,9 +1402,7 @@ def test_a_savepoint_file_over_the_cap_is_not_read(monkeypatch):
     assert resumed.projection("status").value["turns_completed"] == _LONG_TURNS
 
 
-# --------------------------------------------------------------------------- #
 # Against removal
-# --------------------------------------------------------------------------- #
 
 
 def test_a_lone_surrogate_in_fold_state_still_writes_and_reloads():

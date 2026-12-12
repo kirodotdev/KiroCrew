@@ -104,6 +104,10 @@ class IMessageRenderer(Renderer):
         # once, at the end.
         self._buf.append(text)
 
+    async def retract_text(self) -> None:
+        # Buffered only, so nothing of it was sent.
+        self._buf.clear()
+
     async def on_thinking(self, text: str) -> None:
         # Reasoning is not surfaced inline (parity with Webex/WeCom).
         return None
@@ -140,7 +144,7 @@ class IMessageRenderer(Renderer):
             return
         self._finalized = True
         ok = stop_reason != "error"
-        content = self.delivery_text() or ("…" if ok else _ERROR_TEXT)
+        content = self.delivery_text() or self.empty_turn_notice or ("…" if ok else _ERROR_TEXT)
         chunks = chunk_plaintext(content, self.capabilities.max_message_chars) or ["…"]
         # A plain counter numbers the chunks, so the log line below carries no
         # value read from the answer text.

@@ -138,6 +138,17 @@ describe('DiscoverPage offline', () => {
     expect(mocks.updateApp).not.toHaveBeenCalled()
   })
 
+  it("the Updates tab's offline-catalog Retry holds the store refresh, says why, and refreshes nothing", () => {
+    mocks.appsData.mockReturnValue({ ...data(), installedApps: [], updatables: [], catalogUnavailable: true })
+    renderDiscover(createTestStore(), '/apps/-/updates')
+    const retry = screen.getByRole('button', { name: 'Retry disabled — gateway offline' })
+    expect(retry).toHaveAttribute('aria-disabled', 'true')
+    expect(retry).toHaveAttribute('title', OFFLINE_TITLE)
+    fireEvent.click(retry)
+    expect(mocks.refreshAppStore).not.toHaveBeenCalled()
+    expect(mocks.refreshRegistries).not.toHaveBeenCalled()
+  })
+
   it('connected, Enable writes', async () => {
     renderDiscover(createConnectedTestStore())
     fireEvent.click(screen.getAllByRole('button', { name: 'Enable' })[0])

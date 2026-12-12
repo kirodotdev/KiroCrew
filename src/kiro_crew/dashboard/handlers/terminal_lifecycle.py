@@ -16,7 +16,7 @@ import math
 import os
 import signal
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
 from kiro_crew.dashboard.handlers.terminal_session import (
@@ -126,24 +126,29 @@ async def _child_exit_status(sess: _TerminalSession) -> int | None:
     return proc.returncode
 
 
-def _shell_failure_note(status: int) -> tuple[str, str]:
-    """Title and body of the bell note for a shell that exited non-zero.
+def _shell_failure_note(status: int) -> tuple[str, str, dict[str, Any]]:
+    """Title, body and dashboard copy of the bell note for a shell that exited non-zero.
 
     The title is fixed; the body says how the shell ended, and asyncio reports
     a death by signal as a negative code, so that case names the signal
-    instead. The note carries
+    instead. The copy names the same words in the dashboard's language. The note carries
     nothing about the session itself -- no id, shell path or directory --
     because the notification feed reaches every dashboard session, including
     ones that are not the terminal's owner.
     """
     if status < 0:
         try:
-            how = f"was killed by {signal.Signals(-status).name}"
+            name = signal.Signals(-status).name
         except ValueError:
-            how = f"was killed by signal {-status}"
+            body = f"The shell was killed by signal {-status}."
+            copy = {"id": "terminal_exited_signal_number", "params": {"signal": -status}}
+        else:
+            body = f"The shell was killed by {name}."
+            copy = {"id": "terminal_exited_signal", "params": {"signal": name}}
     else:
-        how = f"exited with code {status}"
-    return "Terminal exited abnormally", f"The shell {how}."
+        body = f"The shell exited with code {status}."
+        copy = {"id": "terminal_exited_code", "params": {"code": status}}
+    return "Terminal exited abnormally", body, copy
 
 
 def _notify_shell_failed(bus: NotificationBus, sess: _TerminalSession, status: int) -> None:
@@ -153,7 +158,7 @@ def _notify_shell_failed(bus: NotificationBus, sess: _TerminalSession, status: i
     left to read. One ``group_key`` for all sessions, so a shell dying in a
     loop stacks. Best-effort: a refusing bus is logged and the reap goes on.
     """
-    title, body = _shell_failure_note(status)
+    title, body, copy = _shell_failure_note(status)
     try:
         bus.push(
             NotificationPayload(
@@ -163,6 +168,7 @@ def _notify_shell_failed(bus: NotificationBus, sess: _TerminalSession, status: i
                 body=body,
                 group_key="terminal-exit",
                 meta={"status": status},
+                i18n=copy,
             )
         )
     except Exception:  # noqa: BLE001 -- the reap must not depend on the feed

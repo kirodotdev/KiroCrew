@@ -77,6 +77,7 @@ def test_template_slots_remain_complete_and_unique(name: str) -> None:
         "SUBAGENTS_BEGIN",
         "MAX_SUBAGENTS",
         "SUBAGENTS_END",
+        "PINNED_MEMORY_BLOCK",
         "BROWSER_BEGIN",
         "BROWSER_END",
         "COMPUTER_USE_BLOCK",
@@ -434,7 +435,8 @@ def test_computer_use_keeps_opt_in_and_cursor_password_refusals() -> None:
     # whose server goes away loses its instructions with it and gets the pointer.
     _require(
         COMPUTER,
-        r"Windows.*keyboard focus.*real cursor.*pass that on",
+        r"every platform.*real cursor.*keyboard focus.*says so.*pass that on",
+        r"Windows.*no per-process input.*keyboard focus.*real cursor",
         r'"disabled" or "not supported" refusal is final',
         r"computer_get_state.*before any action",
         r"password field is refused by its index",

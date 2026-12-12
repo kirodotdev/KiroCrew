@@ -881,6 +881,9 @@ def begin_attempt(session_key: str) -> int:
         return 0
     with _pending_lock:
         token = next(_attempt_source)
+        # Re-inserting moves the key to the end, so the bound below drops the key
+        # that has gone longest without a new attempt.
+        _attempts.pop(session_key, None)
         _attempts[session_key] = token
         _pending.pop(session_key, None)
         while len(_attempts) > MAX_PENDING_RECORDS:

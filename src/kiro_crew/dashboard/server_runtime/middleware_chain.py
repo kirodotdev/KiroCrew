@@ -177,7 +177,7 @@ def _install_dashboard_middlewares(
     # Uses the same _is_spa_shell_request predicate as the auth middleware so
     # the two layers never drift. Bare /apps/{name} paths (no sub-path) are
     # treated as SPA navigations and served index.html — this fixes browser
-    # refresh on e.g. /apps/code-review-sage which has no server-side route.
+    # refresh on e.g. /apps/<name> for an app with no server-side route.
     # It also answers a save refused because the file has a pending outside
     # change, for every handler without its own catch: one 409 with the code the
     # frontend translates, instead of a generic 500. And it answers a method a

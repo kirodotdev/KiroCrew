@@ -23,8 +23,11 @@ async def test_internal_request_captures_one_member_before_other_work(env):
     scope = await _shared.member_request_scope(req)
     assert scope.store == "member-alice"
     await env.bind_session_async("dashboard:bob", "member-bob")
-    bind_session_execution(
-        "dashboard:alice", read_session_execution("dashboard:bob"), replace_existing=True
+    await asyncio.to_thread(
+        bind_session_execution,
+        "dashboard:alice",
+        read_session_execution("dashboard:bob"),
+        replace_existing=True,
     )
     again = await _shared.member_request_scope(req)
     assert again is scope

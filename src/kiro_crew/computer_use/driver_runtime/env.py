@@ -57,6 +57,9 @@ ALLOWED_NAMES: frozenset[str] = frozenset(
         "GNOME_ACCESSIBILITY",
         "QT_ACCESSIBILITY",
         "QT_LINUX_ACCESSIBILITY_ALWAYS_ON",
+        # The GTK 4 renderer the session chose. Where OpenGL is missing (Xvfb with no
+        # GLES library) a GTK 4 app started without it aborts before its window maps.
+        "GSK_RENDERER",
         # Compositor IPC endpoints the Linux driver discovers windows through.
         "SWAYSOCK",
         "HYPRLAND_INSTANCE_SIGNATURE",

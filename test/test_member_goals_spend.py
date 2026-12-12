@@ -1,4 +1,4 @@
-"""The Goals tab's spend line: the credits a Bot's work used, read from the
+"""The Bot's Credits used line: the credits a Bot's work used, read from the
 ``workstreams`` fold of the Bot's own thread slot.
 
 What these tests pin:

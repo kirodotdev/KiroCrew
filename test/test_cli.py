@@ -5,8 +5,8 @@ Covers the doctor's full report, update failure paths, banner spelling and the
 """
 
 import contextlib
+import importlib
 import os
-import sys
 import urllib.error
 from unittest.mock import MagicMock, patch
 
@@ -602,7 +602,7 @@ class TestBannerBranding:
         import kiro_crew.cli_chat as chat_mod
 
         # cli.py, every module split out of it, and cli_chat.
-        split_out = [sys.modules[name] for name in cli_mod._OWNERS]
+        split_out = [importlib.import_module(name) for name in cli_mod._OWNERS]
         split_out += [
             cli_mod.cli_parser_gateway,
             cli_mod.cli_parser_agent,

@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.computer_use import screencast
+from kiro_crew.computer_use import floors, screencast, windows_desktop
 from kiro_crew.computer_use.driver_runtime import session as session_mod
 from kiro_crew.computer_use.driver_runtime.backend import CuaBackend, is_secure_element
 from kiro_crew.computer_use.driver_runtime.pin import OS_LINUX, OS_MACOS, OS_WINDOWS
@@ -511,16 +511,27 @@ class TestSessionGate:
         result = backend.list_apps()
         assert not result.ok and "X server" in result.text and fake.calls == []
 
+    @pytest.mark.parametrize(
+        ("session", "reason"),
+        [
+            pytest.param(0, windows_desktop.SESSION0_REASON, id="session0"),
+            pytest.param(None, windows_desktop.UNREADABLE_REASON, id="unreadable"),
+        ],
+    )
+    def test_a_windows_session_with_no_desktop_refuses_with_the_native_reason(
+        self, monkeypatch: pytest.MonkeyPatch, session: "int | None", reason: str
+    ) -> None:
+        # The same fact and sentence as the built-in driver, refused in ``_call``.
+        monkeypatch.setattr(windows_desktop, "session_id", lambda: session)
+        backend, fake = _backend(OS_WINDOWS, session=session_mod.detect_windows)
+        result = backend.list_apps()
+        assert not result.ok and fake.calls == []
+        assert result.text == (
+            f"computer use is not supported on this platform (windows): {reason}"
+        )
+
 
 class TestLaunch:
-    def test_path_query_refused_before_any_catalog(self) -> None:
-        resolved: list[str] = []
-        backend, fake = _backend(
-            launcher={"resolve": lambda q: resolved.append(q), "spawn": lambda t: None}
-        )
-        result = backend.launch_app("/usr/bin/xterm")
-        assert not result.ok and resolved == [] and fake.calls == []
-
     def test_launch_uses_our_catalog_and_never_upstream_launch(self) -> None:
         spawned: list[str] = []
         backend, fake = _backend(
@@ -663,6 +674,35 @@ class TestFloorsThroughTheService:
                 APP, None, ClickRequest(method="app_post", point=(150.0, 80.0))
             )
         assert fake.calls == []
+
+    def test_path_query_refused_before_any_catalog(self) -> None:
+        # The floor runs in the service, ahead of this driver. Its text is pinned here
+        # because it is what this driver's users read.
+        resolved: list[str] = []
+        backend, fake = _backend(
+            launcher={"resolve": lambda q: resolved.append(q), "spawn": lambda t: None}
+        )
+        with pytest.raises(ComputerUseError) as raised:
+            self._svc(backend).launch_app("/usr/bin/xterm")
+        assert str(raised.value) == (
+            "'/usr/bin/xterm' is not an application name: give the app's name as the OS "
+            "shows it (for example 'Calculator'), never a path, a command line or a URL"
+        )
+        assert resolved == [] and fake.calls == []
+
+    @pytest.mark.parametrize("query", ["xterm; sh", "gedit & xterm", "$SHELL"])
+    def test_shell_syntax_refused_before_any_catalog(self, query: str) -> None:
+        # The service lets shell syntax through for the native drivers, whose catalogs
+        # hold names such as "Brother iPrint&Scan". This driver's own launch accepts a
+        # command line, so its backend keeps the refusal, with the same text.
+        resolved: list[str] = []
+        backend, fake = _backend(
+            launcher={"resolve": lambda q: resolved.append(q), "spawn": lambda t: None}
+        )
+        with pytest.raises(ComputerUseError) as raised:
+            self._svc(backend).launch_app(query)
+        assert str(raised.value) == floors.ERR_LAUNCH_NOT_A_NAME.format(query=query)
+        assert resolved == [] and fake.calls == []
 
 
 class TestSession:

@@ -1,6 +1,6 @@
 """Sections that configure the gateway's background services.
 
-Owns the DTOs and defaults for ``taskrunner``, ``messaging``,
+Owns the DTOs and defaults for ``taskrunner``, ``messaging``, ``cron``,
 ``cron_history``, ``monitoring``, ``heartbeat``, ``watchdog`` and ``power``. The monitoring
 runtime bounds come from ``monitoring.limits``, their single owner.
 ``config.sections`` re-exports every name; this module never imports it, the
@@ -149,6 +149,22 @@ class MessagingConfig:
 
 
 @dataclass
+class CronConfig:
+    sign_in_notice: bool = field(
+        default=True,
+        metadata=_meta(
+            "Sign-in notice for held runs",
+            "Tell the job's owner when a scheduled run is not started because this host's own "
+            "sign-in has expired: the dashboard bell, the job's conversation or channel, or a "
+            "direct message, once per wait. Off tells nobody, for every job on this gateway, "
+            "silent jobs, Bot check-ins and jobs other people scheduled included; the Schedules "
+            "page still shows the held run as an error with the sign-in remedy. Only an edition "
+            "whose tools sign in with the host's credential holds a run.",
+        ),
+    )
+
+
+@dataclass
 class CronHistoryConfig:
     cron_summary_cap: int = field(
         default=200,
@@ -234,6 +250,22 @@ class MonitoringConfig:
             "so no restart is needed.",
             min=0,
             max=MAX_BUDGET_NOTICE_PCT,
+        ),
+    )
+
+    require_system_cli: bool = field(
+        default=False,
+        metadata=_meta(
+            "Monitors run only system-installed gh, glab and az",
+            "Which gh, glab and az the pull request and workflow-run monitors may "
+            "run with the owner's sign-in. Off, the default: the copy the gateway "
+            "user could run in a terminal, under the rule Issue Radar and the pull "
+            "request sidebar use, so a user-owned install (Homebrew, a package "
+            "manager's own bin directory) works. On: only a copy owned by root, "
+            "unwritable by this account through every parent, at a path with no "
+            "symbolic links. Set it with kirocrew "
+            "config set or config.json; KIROCREW_PROVIDER_BIN_STRICT=1 also turns "
+            "it on. Read on every probe, so no restart is needed.",
         ),
     )
 

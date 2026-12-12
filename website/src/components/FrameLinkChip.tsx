@@ -5,13 +5,27 @@ import { Btn } from './ui'
 import { OverlayPortal, useCloseWhenCrewHidden } from './overlayRoot'
 import { usePreviewScrollDismiss } from './usePreviewScrollDismiss'
 import { i18nT } from '../i18n/t'
+import { resolveInternalNav } from '../utils/internalNav'
 
-/** The chip's place: the asking frame's top right corner, kept on screen. */
-function placeOf(frame: HTMLIFrameElement): { top: number; right: number } {
+const CHIP_LAYER = 10000
+const MAX_LAYER = 2147483647
+
+/**
+ * The chip's place: the asking frame's top right corner, kept on screen, one
+ * layer above the frame and every box holding it. A hover card or a message
+ * action popover sits far above the usual overlays, so a fixed layer would
+ * draw the chip under the card it belongs to.
+ */
+function placeOf(frame: HTMLIFrameElement): { top: number; right: number; zIndex: number } {
   const rect = frame.getBoundingClientRect()
   const top = Math.max(8, Math.min(rect.top + 8, window.innerHeight - 48))
   const right = Math.max(8, Math.min(window.innerWidth - rect.right + 8, window.innerWidth - 120))
-  return { top, right }
+  let layer = 0
+  for (let el: Element | null = frame; el; el = el.parentElement) {
+    const z = Number.parseInt(getComputedStyle(el).zIndex, 10)
+    if (z > layer) layer = z
+  }
+  return { top, right, zIndex: Math.min(Math.max(CHIP_LAYER, layer + 1), MAX_LAYER) }
 }
 
 /**
@@ -25,12 +39,16 @@ function placeOf(frame: HTMLIFrameElement): { top: number; right: number } {
  * it: it stays until Escape, any other click or key, a scroll that moves the frame
  * or a resize (it is placed by the frame, so it cannot follow either), or its Crew
  * being hidden.
+ *
+ * A link the click opens in this window (`inPlace`) is named by where it goes,
+ * since the host is the dashboard's own address and says nothing.
  */
-export function FrameLinkChip({ url, frame, onOpen, onDismiss }: {
+export function FrameLinkChip({ url, frame, onOpen, onDismiss, inPlace = false }: {
   url: string
   frame: HTMLIFrameElement
   onOpen: () => void
   onDismiss: () => void
+  inPlace?: boolean
 }) {
   const ref = useRef<HTMLButtonElement | null>(null)
   const [place, setPlace] = useState(() => placeOf(frame))
@@ -57,7 +75,11 @@ export function FrameLinkChip({ url, frame, onOpen, onDismiss }: {
       window.removeEventListener('keydown', elsewhere, opts)
     }
   }, [url])
-  const host = new URL(url).host
+  const target = new URL(url)
+  const path = inPlace ? resolveInternalNav(url, [target.origin]) : null
+  const label = path === null
+    ? i18nT('hooks.frameLinkBridge.openHost', { host: target.host })
+    : i18nT(path === '/chat' || path.startsWith('/chat?') ? 'hooks.frameLinkBridge.openChat' : 'hooks.frameLinkBridge.openPage')
   return (
     <OverlayPortal>
       <Btn
@@ -66,13 +88,13 @@ export function FrameLinkChip({ url, frame, onOpen, onDismiss }: {
         primary
         data-frame-link-chip=""
         title={url}
-        className="fixed z-[10000] max-w-[min(32rem,calc(100vw-16px))] shadow-lg"
-        style={{ top: place.top, right: place.right }}
+        className="fixed max-w-[min(32rem,calc(100vw-16px))] shadow-lg"
+        style={{ top: place.top, right: place.right, zIndex: place.zIndex }}
         onClick={onOpen}
         onKeyDown={(e) => { if (e.key === 'Escape') onDismiss() }}
       >
-        <ExternalLink size={14} aria-hidden="true" />
-        <span className="truncate">{i18nT('hooks.frameLinkBridge.openHost', { host })}</span>
+        {path === null && <ExternalLink size={14} aria-hidden="true" />}
+        <span className="truncate">{label}</span>
       </Btn>
     </OverlayPortal>
   )

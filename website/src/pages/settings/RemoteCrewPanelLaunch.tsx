@@ -29,6 +29,7 @@ import { Card, Btn, Badge } from '../../components/ui'
 import { BUILTIN_PROVISIONER_ID } from '../../utils/remoteCrew'
 import ErrorNotice from '../../components/ErrorNotice'
 import type { ErrorReport } from '../../utils/errorReport'
+import { RawTunnelError } from './remoteCrewTunnelError'
 import { copyToClipboard } from '../../utils/clipboard'
 import { i18nT } from '../../i18n/t'
 import { fmtCurrency, fmtElapsed } from '../../i18n/format'
@@ -36,7 +37,7 @@ import { useSecondClock } from '../../hooks/useSecondClock'
 import {
   isTerminal, isRemoving, isRegistered, needsSignin, connectWaiting, isSsoLaunch, cancelCopy, signinSkipped, type SizeTier,
   tierLabel, tierWhy, gatewayIsDown, failureSentence, type SigninNotice, HOURS_PER_MONTH, SIZE_FLAG,
-  launchCardDismissable,
+  launchCardClosable,
 } from './remoteCrewPanelModel'
 
 /** One selectable size card. Shared by the arm64 ladder and the x86 lane so the
@@ -685,6 +686,7 @@ export function PrereqRow({
   ok,
   pending,
   stale,
+  attention,
   title,
   detail,
   command,
@@ -708,6 +710,8 @@ export function PrereqRow({
   /** The profile or Region changed since this verdict: its mark is greyed,
    *  while its text and actions stay readable and live. */
   stale?: boolean
+  /** Passed, but `detail` says something needs fixing: a warning mark replaces the tick. */
+  attention?: boolean
   title: string
   detail: string
   command?: string
@@ -739,10 +743,11 @@ export function PrereqRow({
   /** Under `command`: where it runs and what it changes. */
   commandNote?: string
 }) {
+  const warn = attention && ok === true && !pending && !stale
   return (
     <li className="flex items-start gap-3 py-2.5 border-b border-border last:border-b-0">
-      <span className={`mt-0.5 w-[18px] h-[18px] shrink-0 grid place-items-center rounded-full ${pending ? 'border border-border-strong text-muted' : ok === null ? 'border border-border-strong' : stale ? 'bg-border-strong text-muted' : ok ? 'bg-ok text-ok-fg' : 'bg-danger text-danger-fg'}`}>
-        {pending ? <RefreshCw size={11} className="animate-spin" /> : ok === null ? null : ok ? <Check size={11} /> : <X size={11} />}
+      <span className={`mt-0.5 w-[18px] h-[18px] shrink-0 grid place-items-center rounded-full ${pending ? 'border border-border-strong text-muted' : ok === null ? 'border border-border-strong' : stale ? 'bg-border-strong text-muted' : warn ? 'bg-warn text-warn-fg' : ok ? 'bg-ok text-ok-fg' : 'bg-danger text-danger-fg'}`}>
+        {pending ? <RefreshCw size={11} className="animate-spin" /> : ok === null ? null : warn ? <AlertTriangle size={11} /> : ok ? <Check size={11} /> : <X size={11} />}
       </span>
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-medium text-text-strong">{title}</div>
@@ -821,7 +826,7 @@ export function LaunchProgressCard({
   onSkipSignin, skippingSignin, onDismiss,
 }: {
   job: LaunchJob
-  /** Close the card of a launch that needs nothing more; absent, no close button. */
+  /** Close the card of a launch that needs nothing more, or of a failed one; absent, no close button. */
   onDismiss?: (id: string) => void
   onCancel: (id: string) => void
   onRestartSignin: (id: string) => void
@@ -836,6 +841,7 @@ export function LaunchProgressCard({
 }) {
   const terminal = isTerminal(job)
   const skipped = signinSkipped(job)
+  const [logShown, setLogShown] = useState(false)
   // Only a launch that has not registered its crew yet: on a registered crew
   // the sign-in is a retry, and its Cancel already keeps the crew.
   const canSkip = !terminal && !skipped && !isRegistered(job)
@@ -897,7 +903,7 @@ export function LaunchProgressCard({
         {!terminal && (
           <CancelLaunchBtn className="ml-auto" job={job} onCancel={onCancel} cancelling={cancelling} />
         )}
-        {onDismiss && launchCardDismissable(job) && (
+        {onDismiss && launchCardClosable(job) && (
           <Btn
             className="ml-auto"
             onClick={() => onDismiss(job.id)}
@@ -951,7 +957,8 @@ export function LaunchProgressCard({
                   `detail`), and `job.error` renders through the ErrorNotice below.
                   Painting it red here too would show one failure twice. */}
               {step.detail ? <div className="text-[12px] text-muted mt-0.5 whitespace-pre-wrap">{step.detail}</div> : null}
-              {isRunningProvision(step) && <ProvisionElapsed job={job} className="text-[12px] text-muted mt-0.5" />}
+              {/* A cancelled job's active provision step is its removal, which the launch's time does not describe. */}
+              {job.status !== 'cancelled' && isRunningProvision(step) && <ProvisionElapsed job={job} className="text-[12px] text-muted mt-0.5" />}
               {step.key === 'signin' && canSkip && (
                 <Btn className="mt-1.5" onClick={() => onSkipSignin(job.id)} disabled={skippingSignin} data-testid="signin-skip">
                   <SkipForward className="lucide-inline" aria-hidden="true" />{' '}
@@ -986,8 +993,29 @@ export function LaunchProgressCard({
       {/* No hand-off: this card sits in the setup flow whose form fields
           (name, host, size) are still live — navigating away discards them. */}
       {job.error ? <ErrorNotice message={job.error} className="mt-3" /> : null}
+      {/* AWS's own text (ARNs, account id) stays folded under the plain sentence. */}
+      {job.error && job.error_detail ? <div className="mt-1"><RawTunnelError text={job.error_detail} /></div> : null}
+      {/* What the machine printed before it was removed: a failed card's only copy. */}
+      {job.status === 'failed' && job.failure_log ? (
+        <div className="mt-2">
+          <Btn onClick={() => setLogShown(v => !v)} aria-expanded={logShown} data-testid="launch-failure-log-toggle">
+            {logShown
+              ? i18nT('pages.settings.remoteCrewPanel.hide_failure_log')
+              : i18nT('pages.settings.remoteCrewPanel.show_failure_log')}
+          </Btn>
+          {logShown && (
+            <pre
+              className="mt-2 max-h-72 overflow-auto rounded-md border border-border bg-bg-elevated p-2 text-[11px] whitespace-pre-wrap break-words"
+              data-testid="launch-failure-log"
+            >
+              {job.failure_log}
+            </pre>
+          )}
+        </div>
+      ) : null}
       {/* A cancelled launch has nothing left to run once its removal ends. */}
-      {(job.status !== 'cancelled' || isRemoving(job)) && (
+      {/* A failed launch runs nothing any more, so "it keeps going" would be false there. */}
+      {job.status !== 'failed' && (job.status !== 'cancelled' || isRemoving(job)) && (
         <p className="mt-3 text-[12px] text-muted">
           {job.status === 'done'
             ? unsigned

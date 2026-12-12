@@ -280,20 +280,37 @@ def launch_key(argv: "list[str] | tuple[str, ...]") -> str:
     return prog
 
 
+def executed_name(target: str) -> str:
+    """The name ``/proc`` reports for the process a direct launch of *target* starts.
+
+    *target* is :func:`resolve_target`'s, so its first field is the vetted
+    program's real path. An entry that starts that program directly runs that
+    file, and its process reports the file's own name even when the entry calls
+    it by a link: gvim runs as vim.gtk3. A wrapped entry runs another program, so
+    ``""`` is returned and :func:`launch_key` alone names it.
+    """
+    program, _, rest = target.partition("\0")
+    argv = rest.split("\0") if rest else []
+    if not program or not argv or launch_key(argv) != os.path.basename(argv[0]):
+        return ""
+    return os.path.basename(program)
+
+
 def target_identity(target: str, display: str) -> LaunchIdentity:
     return LaunchIdentity(display=display, key=launch_key(target.split("\0")[1:]))
 
 
-def flatpak_app_id(pid: int) -> str:
+def flatpak_app_id(pid: int, *, proc_root: str = "/proc") -> str:
     """The Flatpak app id *pid* runs as (``name=`` in its ``.flatpak-info``), or ``""``.
 
     Flatpak writes that file into every sandbox it starts; a process outside a
-    Flatpak sandbox has none.
+    Flatpak sandbox has none. *proc_root* is where ``/proc`` is read, for tests.
     """
     if pid <= 0:
         return ""
+    info = os.path.join(proc_root, str(pid), "root", ".flatpak-info")
     try:
-        with open(f"/proc/{pid}/root/.flatpak-info", encoding="utf-8", errors="replace") as fh:
+        with open(info, encoding="utf-8", errors="replace") as fh:
             text = fh.read(65536)
     except OSError:
         return ""
@@ -326,6 +343,7 @@ def spawn_detached(target: str, env: "dict[str, str] | None" = None) -> None:
 __all__ = [
     "DesktopEntry",
     "SYSTEM_APPLICATION_DIRS",
+    "executed_name",
     "flatpak_app_id",
     "installed_apps",
     "launch_key",

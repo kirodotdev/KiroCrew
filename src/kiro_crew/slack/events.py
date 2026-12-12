@@ -133,6 +133,7 @@ from kiro_crew.slack.files import (
     VOICE_MEMO_UNAVAILABLE,
     is_voice_memo,
     process_slack_files,
+    resolve_file_references,
     voice_memo_notes,
 )
 from kiro_crew.slack.format import assemble_forward_message
@@ -194,48 +195,6 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Socket Mode setup
 # ---------------------------------------------------------------------------
-
-
-def _wire_slack_code_capability_probe(
-    orch: GatewayOrchestrator, web_client: AsyncWebClient
-) -> None:
-    """Re-read the install's Slack Code capability on every socket (re)connect.
-
-    Slack sends ``{"type": "hello"}`` each time a Socket Mode connection opens,
-    so a message listener that answers it covers the first connect and every
-    reconnect. The probe runs as its own task: the listener must not hold the
-    socket's receive loop for an HTTP round trip.
-    """
-    from kiro_crew.slack import features, scope_probe
-
-    state = orch.dashboard_state
-    features.set_capability_notifier(
-        scope_probe.capability_notifier(state.notify if state is not None else None)
-    )
-    tasks: set[asyncio.Task[None]] = set()
-
-    async def _on_message(_client: Any, message: dict, _raw: Any = None) -> None:
-        if not isinstance(message, dict) or message.get("type") != "hello":
-            return
-
-        async def _probe() -> None:
-            # Live config, read off the loop: the toggles hot-apply, so the
-            # workspace-feature probe (and any notification it raises) runs only
-            # while Code channels is on.
-            try:
-                cfg = await asyncio.to_thread(KiroCrewConfig.load)
-                wanted = features.code_channels_toggle(cfg)
-            except Exception:
-                wanted = False
-            await scope_probe.refresh_capabilities(web_client, probe_code_channels=wanted)
-
-        task = asyncio.create_task(_probe())
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
-
-    listeners = getattr(orch._socket_client, "message_listeners", None)
-    if isinstance(listeners, list):
-        listeners.append(_on_message)
 
 
 async def init_socket_mode(
@@ -1106,6 +1065,7 @@ async def _route_message(
         )
         return
     if files and _ingest_slack and _user_authorized:
+        files = await resolve_file_references(_ingest_slack, files)
         memos = [f for f in files if is_voice_memo(f)]
         if memos:
             transcripts: list[str] = []
@@ -1176,9 +1136,8 @@ async def _route_message(
     if not clean_text:
         _cleanup_attachment_temps()
         return
-
-    # ── !stop: intercept BEFORE handle_message to bypass session semaphore ──
-    if clean_text.strip().lower() == "!stop":
+    # ── !stop (either mention copy): intercept BEFORE handle_message to bypass session semaphore ──
+    if _past_own_mention(clean_text, is_mention).strip().lower() == "!stop":
         if not (is_owner(sender_id) or is_allowed_user(sender_id) or is_shared_user(sender_id)):
             sel().log_api_access(
                 caller=sender_id,
@@ -1367,6 +1326,10 @@ async def _route_message(
                     outcome = await orch.sessions.stop_turn(
                         session_key, preserve_queue=True, on_soft=_on_soft, on_hard=_on_hard, **_kw
                     )
+                    # ``idle`` with the session still held is most often a turn still
+                    # building its prompt, which the Stop recorded above ends unprompted.
+                    # Read before the awaits below, which that turn's ending may outpace.
+                    still_held = outcome == "idle" and orch.sessions.is_busy(session_key)
                 except BaseException:
                     # The detached work is held only in these locals. If the ephemeral
                     # post or the stop itself raises, nothing below runs: put the work
@@ -1429,6 +1392,7 @@ async def _route_message(
                         orch.sessions.clear_queue(session_key, only=queued_at_press)
                         for _item in pending_at_press:
                             unlink_queued_temp_paths(_item[2])
+                        _unmark_dropped(orch, [*queued_at_press, *pending_at_press])
                         _held[0].clear()
                         _held[1].clear()
                     else:
@@ -1451,7 +1415,8 @@ async def _route_message(
             # If stop_turn returned "idle" (no active turn), neither callback
             # fired — dismiss the stale "Stopping…" ephemeral explicitly.
             if outcome == "idle" and orch.slack:
-                await _post_stop_notice(orch, channel, "Nothing running.", stop_post_ts)
+                notice = "⏹ Execution stopped." if still_held else "Nothing running."
+                await _post_stop_notice(orch, channel, notice, stop_post_ts)
             sel().log_tool_invocation(
                 session_key=session_key,
                 source="slack",
@@ -1473,11 +1438,11 @@ async def _route_message(
                 await _post_stop_notice(orch, channel, "Nothing running.", thread_ts or msg_ts)
         return
 
-    # ── !restart: bang alias for /kirocrew restart — intercept here so it
+    # ── !restart (either mention copy): bang alias for /kirocrew restart — intercept here so it
     #    never reaches the LLM session. Delegates to the slash handler
     #    (_handle_restart) which owns owner-check + supervisor guard, keeping
     #    a single source of truth for the restart logic. ──
-    if clean_text.strip().lower() == "!restart":
+    if _past_own_mention(clean_text, is_mention).strip().lower() == "!restart":
 
         async def _restart_respond(text: str, **_kw: Any) -> None:
             if orch.slack:
@@ -1488,12 +1453,25 @@ async def _route_message(
 
     # ── !queue / !steer <msg>: this message's mid-turn mode (slack/midturn.py) ──
     _steerable = not (files or from_trusted_bot or _shared_sender or activation == "review")
+    _unaddressed = _unaddressed_reply(
+        text, channel=channel, thread_ts=thread_ts, msg_ts=msg_ts, is_mention=is_mention
+    )
     _mid = await take_mid_override(
-        orch, channel, thread_ts or msg_ts, msg_ts, sender_id, clean_text, steerable=_steerable
+        orch,
+        channel,
+        thread_ts or msg_ts,
+        msg_ts,
+        sender_id,
+        clean_text,
+        steerable=_steerable,
+        sender_name=_sender_display or "",
+        unaddressed=_unaddressed,
     )
     if _mid is None:
         _cleanup_attachment_temps()
         return
+    # A prefix is a word to the bot: a message queued below keeps that reading too.
+    _unaddressed = _unaddressed and _mid == clean_text
     # The prefix leaves the gate text too: a shared user's refusal judges the text that runs.
     _spool_text = parse_override(_spool_text)[1] if _mid != clean_text else _spool_text
     clean_text = _mid
@@ -1583,6 +1561,7 @@ async def _route_message(
             spool_attachment_names=_spool_attachment_names,
             spool_voice_memos=_spool_voice_memos,
             had_voice_input=_had_voice_input,
+            unaddressed=_unaddressed,
             **_queue_tags(sender_id, channel, shared=_shared_sender),
         )
         if not _queued:
@@ -1607,6 +1586,7 @@ async def _route_message(
                         spool_attachment_names=_spool_attachment_names,
                         spool_voice_memos=_spool_voice_memos,
                         had_voice_input=_had_voice_input,
+                        unaddressed=_unaddressed,
                         **_queue_tags(sender_id, channel, shared=_shared_sender),
                     ),
                 )
@@ -1636,6 +1616,7 @@ async def _route_message(
         spool_attachment_names=_spool_attachment_names,
         spool_voice_memos=_spool_voice_memos,
         had_voice_input=_had_voice_input,
+        unaddressed=_unaddressed,
         **_queue_tags(sender_id, channel, shared=_shared_sender),
     ):
         logger.info("Message %s queued for busy session %s", msg_ts, session_key)
@@ -1669,6 +1650,7 @@ async def _route_message(
                     spool_attachment_names=_spool_attachment_names,
                     spool_voice_memos=_spool_voice_memos,
                     had_voice_input=_had_voice_input,
+                    unaddressed=_unaddressed,
                     **_queue_tags(sender_id, channel, shared=_shared_sender),
                 ),
             )
@@ -1728,8 +1710,9 @@ async def _route_message(
                 # is captured at startup and would make toggle saves inert
                 # until restart).
                 reactions_enabled=KiroCrewConfig.load().slack.reactions_enabled,
-                # Respect slack.show_thinking (surface reasoning as a 💭 reply).
-                show_thinking=KiroCrewConfig.load().slack.show_thinking,
+                # Respect show_thinking (surface reasoning as a 💭 reply): the
+                # channel's own value when set, else slack.show_thinking.
+                show_thinking=KiroCrewConfig.load().slack_show_thinking(channel),
                 # History consolidation + display-name context, same as native
                 # handle_message (parity: don't drop these on the transport path).
                 consolidator=orch.consolidator,
@@ -1885,9 +1868,12 @@ from kiro_crew.slack.events_inbound import _dm_single_session_enabled  # noqa: E
 from kiro_crew.slack.events_inbound import _dm_stop_flat_key  # noqa: E402
 from kiro_crew.slack.events_inbound import _handle_message_deleted  # noqa: E402
 from kiro_crew.slack.events_inbound import _maybe_prompt_owner  # noqa: E402
+from kiro_crew.slack.events_inbound import _past_own_mention  # noqa: E402
 from kiro_crew.slack.events_inbound import _post_stop_notice  # noqa: E402
 from kiro_crew.slack.events_inbound import _thread_follow_admits  # noqa: E402
 from kiro_crew.slack.events_inbound import _trusted_bot_turns  # noqa: E402
+from kiro_crew.slack.events_inbound import _unaddressed_reply  # noqa: E402
+from kiro_crew.slack.events_inbound import _wire_slack_code_capability_probe  # noqa: E402
 from kiro_crew.slack.events_inbound import _without_leading_mention  # noqa: E402
 from kiro_crew.slack.events_queue import _CHANNEL  # noqa: E402
 from kiro_crew.slack.events_queue import _configured_approval_mode  # noqa: E402
@@ -1897,12 +1883,14 @@ from kiro_crew.slack.events_queue import _entry_owner  # noqa: E402
 from kiro_crew.slack.events_queue import _key_busy  # noqa: E402
 from kiro_crew.slack.events_queue import _mark_queued  # noqa: E402
 from kiro_crew.slack.events_queue import _queue_tags  # noqa: E402
+from kiro_crew.slack.events_queue import _queued_by  # noqa: E402
 from kiro_crew.slack.events_queue import _resolve_approval_mode  # noqa: E402
 from kiro_crew.slack.events_queue import _settle_stop_hold  # noqa: E402
 from kiro_crew.slack.events_queue import _StopHold  # noqa: E402
 from kiro_crew.slack.events_queue import _stops_in_flight  # noqa: E402
 from kiro_crew.slack.events_queue import _track_drained_task  # noqa: E402
 from kiro_crew.slack.events_queue import _track_router_task  # noqa: E402
+from kiro_crew.slack.events_queue import _unmark_dropped  # noqa: E402
 from kiro_crew.slack.events_queue import hold_if_slack_down  # noqa: E402
 from kiro_crew.slack.events_queue import notify_slack_undelivered  # noqa: E402
 from kiro_crew.slack.events_slash import _handle_restart  # noqa: E402

@@ -5,7 +5,7 @@
 import type { MutableRefObject } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import { store, type AppDispatch } from '../../store'
-import { fetchSlots, triggerRefresh } from '../../store/dashboardSlice'
+import { fetchSlots, triggerCronRefresh, triggerRefresh } from '../../store/dashboardSlice'
 import { markGatewayConnected } from './gatewayConnectivity'
 import { fetchNotifications, markBootNotificationsFetched } from '../../store/notificationsSlice'
 import { refreshSlot, warmSlotCache, clearSubagentsForSnapshot, resyncWaitingSideConversations } from '../../store/chatSlice'
@@ -208,6 +208,10 @@ export function runReconnectCatchUp(ws: WebSocket, ctx: CatchUpContext): void {
   // end of a turn does not re-read the agent catalog, so every reader that follows
   // those frames, the catalog's included, reads again now.
   dispatch(triggerRefresh())
+  // The Schedule page keeps its job list in its own state and reads it again only on
+  // this counter, which a `crons` frame bumps. A run that started or ended, or a job
+  // edited, while the socket was down sent that frame to nobody here.
+  dispatch(triggerCronRefresh())
   ctx.seedAutomations()
   dispatch(fetchNotifications()).then(() => ctx.syncPendingApprovals())
   ctx.syncPendingQuestions()

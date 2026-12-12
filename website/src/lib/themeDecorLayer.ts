@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { registerModuleStateReset } from './moduleStateReset'
 
 /**
  * Where theme-pack decoration paints relative to the dashboard chrome (#7377).
@@ -124,3 +125,4 @@ export function __resetThemeDecorSlot(): void {
   muteSlot = null
   listeners.clear()
 }
+registerModuleStateReset(__resetThemeDecorSlot)

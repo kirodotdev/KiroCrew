@@ -1,0 +1,15 @@
++261
+The self-protection floor gains the service-manager stop: a new owner module,
+argv_floor_self_service, reads systemctl or launchctl in program position on the
+frames the CLI subcommand floors read, consumes systemctl's value-taking options
+before its verb, and refuses a verb that stops, restarts or removes the gateway's
+own unit or launchd job, matched as a complete name. Most of the module is its
+option, verb and name tables, built from systemctl's own help and man page. It reads
+the long options the table cannot resolve to one option both ways together, and
+matches a launchd target as a complete name or a pattern matching one.
+argv_floor_self moves the subcommand floors' frame building into one shared helper
+both floors call, and its operand reader gains a keyword that keeps option words and
+a quoted empty word, which a value option takes, and a second that also keeps a word
+empty after expansion; the floor reads both. The rest is the rule id and refusal
+note in the tables, one line in deny_gate, and the facade owner. No pass widened and
+no threshold moved.

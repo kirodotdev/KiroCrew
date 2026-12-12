@@ -53,7 +53,8 @@ def feed_transport(monkeypatch):
     ids=["https-first", "https-only", "http-fallback", "direct"],
 )
 async def test_feed_proxy_selection(monkeypatch, feed_transport, proxies, expected):
-    monkeypatch.setattr(urllib.request, "getproxies", lambda: proxies)
+    monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", lambda: dict(proxies))
+    monkeypatch.setattr("kiro_crew.http_proxy._os_reader", lambda: dict)
     bypass = MagicMock(return_value=False)
     monkeypatch.setattr(urllib.request, "proxy_bypass", bypass)
     request, sessions = feed_transport

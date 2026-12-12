@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, act, waitFor } from '@testing-library/react'
+import { render, act, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query'
 import WidgetFrame from '../components/WidgetFrame'
@@ -323,7 +323,13 @@ describe('WidgetFrame theme passthrough', () => {
 })
 
 describe('WidgetFrame openInNewTab', () => {
-  function captureWrapperHtml(container: HTMLElement): string {
+  /** Click "Open in new tab" and return the wrapper html once it is built. The
+   *  pop-out mints its own document first, so the wrapper arrives a tick later. */
+  async function captureWrapperHtml(
+    container: HTMLElement,
+    openTab: () => unknown = () => null,
+  ): Promise<string> {
+    await frameIn(container)
     // Spy on Blob to grab the wrapper HTML the openInNewTab handler builds.
     let wrapper = ''
     const realBlob = window.Blob
@@ -337,15 +343,18 @@ describe('WidgetFrame openInNewTab', () => {
     // 'blob:test' literal risks a deferred ECONNREFUSED crashing the shard.
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:http://localhost:6776/test')
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-    vi.spyOn(window, 'open').mockReturnValue(null)
+    vi.spyOn(window, 'open').mockImplementation(() => openTab() as Window | null)
+    vi.spyOn(api, 'sandboxDocUrl').mockResolvedValue({ url: '/sandbox-doc/popout/tok' })
 
     const btn = container.querySelector('button[aria-label="Open in new tab"]') as HTMLButtonElement
     btn.click()
+    await waitFor(() => expect(wrapper).not.toBe(''))
     return wrapper
   }
 
-  it('declares utf-8 charset (meta + Blob MIME) so popout does not mojibake', () => {
+  it('declares utf-8 charset (meta + Blob MIME) so popout does not mojibake', async () => {
     const { container } = wrap(<WidgetFrame html="<p>hi</p>" title="T" />)
+    await frameIn(container)
 
     let mimeType = ''
     const realBlob = window.Blob
@@ -363,13 +372,13 @@ describe('WidgetFrame openInNewTab', () => {
     const btn = container.querySelector('button[aria-label="Open in new tab"]') as HTMLButtonElement
     btn.click()
 
-    expect(mimeType).toBe('text/html;charset=utf-8')
+    await waitFor(() => expect(mimeType).toBe('text/html;charset=utf-8'))
   })
 
-  it('escapes HTML-special characters in title via DOM API (not template literals)', () => {
+  it('escapes HTML-special characters in title via DOM API (not template literals)', async () => {
     const evil = '"><script>alert(1)</script><x title="'
     const { container } = wrap(<WidgetFrame html="<p>hi</p>" title={evil} />)
-    const wrapper = captureWrapperHtml(container)
+    const wrapper = await captureWrapperHtml(container)
 
     // Title is set via doc.title which serializes safely. The raw script
     // tag must not appear unescaped in <title>; the entire payload should
@@ -378,22 +387,52 @@ describe('WidgetFrame openInNewTab', () => {
     expect(wrapper).toMatch(/<title>[^<]*&lt;script&gt;/)
   })
 
-  it('preserves srcdoc content semantically through srcdoc attribute serialization', () => {
+  /** The tab `window.open` hands back; its frame loader says it is ready on the
+   *  next tick, as the loaded wrapper page would. */
+  function tabOn() {
+    const tab = {
+      closed: false,
+      postMessage: vi.fn(),
+      close: vi.fn(() => { tab.closed = true }),
+    }
+    queueMicrotask(() => window.dispatchEvent(new MessageEvent('message', { source: tab as unknown as Window, data: { type: 'kirocrew-popout:ready' } })))
+    return tab
+  }
+
+  it('opens the tab in the click, then hands it its own minted URL, never srcdoc', async () => {
+    // A srcdoc inside the blob: tab runs under the dashboard's script policy; a
+    // fetched document does not. The transcript frame's url is single-use and
+    // already spent, so the tab mints its own, after it opened.
+    const { container } = wrap(<WidgetFrame html="<p>hi</p>" title="T" />)
+    let tab: ReturnType<typeof tabOn> | null = null
+    const wrapper = await captureWrapperHtml(container, () => (tab = tabOn()))
+    const parsed = new DOMParser().parseFromString(wrapper, 'text/html')
+    const wrapped = parsed.querySelector('iframe')!
+    expect(wrapped.hasAttribute('srcdoc')).toBe(false)
+    expect(wrapped.hasAttribute('src')).toBe(false)
+    expect(wrapped.hasAttribute('data-popout-frame')).toBe(true)
+    expect(wrapped.getAttribute('sandbox')).toBe('allow-scripts')
+    expect(parsed.querySelector('script[data-popout-frame-loader]')).not.toBeNull()
+    await waitFor(() => expect(tab!.postMessage).toHaveBeenCalledWith(
+      { type: 'kirocrew-popout:frame', url: `${window.location.origin}/sandbox-doc/popout/tok` },
+      window.location.origin,
+    ))
+    expect(api.sandboxDocUrl).toHaveBeenCalledTimes(2)
+  })
+
+  it('preserves the widget content semantically in the popped-out document', async () => {
     // Pass HTML containing the byte categories the popout has to tolerate
-    // (latin-1 é, raw quote, &, <, >) so the computed srcdoc actually
-    // exercises the wrapper's escaping/round-trip machinery.
+    // (latin-1 é, raw quote, &, <, >) so the document exercises the builder's
+    // escaping/round-trip machinery.
     const html = '<p title="a&b">&lt;special&gt; &amp; é</p>'
     const { container } = wrap(<WidgetFrame html={html} title="T" />)
-    const wrapper = captureWrapperHtml(container)
+    await captureWrapperHtml(container)
 
-    const parsed = new DOMParser().parseFromString(wrapper, 'text/html')
-    const iframe = parsed.querySelector('iframe')!
-    const recovered = iframe.getAttribute('srcdoc') ?? ''
-    // The wrapper preserves the inner srcdoc; the inner srcdoc is built via
-    // DOM APIs so verbatim string equality is no longer expected (entity
-    // re-encoding happens during outerHTML serialization). Verify SEMANTIC
-    // equivalence by re-parsing the recovered srcdoc and checking the <p>
-    // attribute and text content survived intact.
+    // The pop-out's document is what its own mint received.
+    const recovered = getSrcdoc(container)
+    // Built via DOM APIs, so verbatim string equality is not expected (entity
+    // re-encoding happens during serialization). Verify SEMANTIC equivalence by
+    // re-parsing it and checking the <p> attribute and text content survived.
     expect(recovered).toMatch(/<!DOCTYPE html>/i)
     expect(recovered).toMatch(/<meta charset="utf-8">/)
     const innerDoc = new DOMParser().parseFromString(recovered, 'text/html')
@@ -404,23 +443,37 @@ describe('WidgetFrame openInNewTab', () => {
     // text content (which originated as &lt;&gt;&amp; entities in the input
     // and got decoded by createContextualFragment) round-trips correctly.
     expect(p.textContent).toBe('<special> & é')
-    // Wrapper iframe is sandboxed (defense-in-depth, even though blob origin
-    // is already null).
-    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts')
   })
 
-  it('gives the popped-out tab its own link bridge, outside the sandboxed frame', () => {
+  it('gives the popped-out tab its own link bridge, loaded as a file, outside the sandboxed frame', async () => {
     const { container } = wrap(<WidgetFrame html="<p>hi</p>" title="T" />)
-    const parsed = new DOMParser().parseFromString(captureWrapperHtml(container), 'text/html')
-    // The wrapper's own script (first-party text) answers the frame's open
-    // message; the frame itself grants no popups.
-    const bridge = Array.from(parsed.body.querySelectorAll(':scope > script'))
-      .map((s) => s.textContent ?? '')
-      .find((t) => t.includes('kirocrew-dashboard:open'))
-    expect(bridge).toBeDefined()
-    expect(bridge).toContain("window.open(href, '_blank', 'noopener,noreferrer')")
-    expect(bridge).not.toContain('confirm(')
+    const parsed = new DOMParser().parseFromString(await captureWrapperHtml(container), 'text/html')
+    // The wrapper's own script answers the frame's open message; the frame
+    // itself grants no popups. It is a same-origin file with no inline text, so
+    // the tab needs no inline-script allowance.
+    // Its frame loader is a loaded file as well.
+    const scripts = Array.from(parsed.querySelectorAll('script'))
+    expect(scripts).toHaveLength(2)
+    expect(scripts.every((el) => el.textContent === '' && el.hasAttribute('src'))).toBe(true)
+    const bridge = parsed.querySelector('script[data-popout-link-bridge]')!
+    expect(bridge.textContent).toBe('')
+    expect(bridge.hasAttribute('data-popout-link-bridge')).toBe(true)
+    expect(new URL(bridge.getAttribute('src')!).origin).toBe(window.location.origin)
+    expect(bridge.getAttribute('data-label')).toBe('Open %HOST%')
     expect(parsed.querySelector('iframe')!.getAttribute('sandbox')).toBe('allow-scripts')
+  })
+
+  it('says so and closes the tab when the popped-out document cannot be minted', async () => {
+    const { container } = wrap(<WidgetFrame html="<p>hi</p>" title="T" />)
+    await frameIn(container)
+    const tab = tabOn()
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:http://localhost:6776/test')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window)
+    vi.spyOn(api, 'sandboxDocUrl').mockRejectedValueOnce(new Error('503'))
+    ;(container.querySelector('button[aria-label="Open in new tab"]') as HTMLButtonElement).click()
+    expect(await screen.findByText("Couldn't open this widget in a new tab. Try again.")).toBeTruthy()
+    expect(tab.close).toHaveBeenCalled()
   })
 })
 
@@ -924,12 +977,11 @@ describe('WidgetFrame exists-vs-pinned states', () => {
     expect(pinSpy).toHaveBeenCalled()
   })
 
-  it('starring invalidates the session-artifact-records query the tab reads', async () => {
+  it('starring invalidates the artifacts prefix the session tab reads under', async () => {
     // The in-session Artifacts tab is a pinned side panel, so it is usually open
     // while the user clicks a widget's star. Its widget rows come from
-    // ['session-artifact-records', slot] — a key React Query prefix-matching does
-    // NOT reach from ['artifacts'] — so omitting it leaves the tab showing the
-    // opposite star from chat for a full staleTime.
+    // ['artifacts', 'session-records', slot], which the ['artifacts'] prefix
+    // reaches; missing it leaves the tab showing the opposite star from chat.
     vi.spyOn(api, 'artifact').mockResolvedValue({ slug: 'x', name: 'T', pinned: false } as never)
     vi.spyOn(api, 'setArtifactPinned').mockResolvedValue({} as never)
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
@@ -945,7 +997,7 @@ describe('WidgetFrame exists-vs-pinned states', () => {
     await act(async () => { btn.click() })
 
     const keys = invalidateSpy.mock.calls.map(c => JSON.stringify((c[0] as { queryKey: unknown }).queryKey))
-    expect(keys).toContain(JSON.stringify(['session-artifact-records', 'chat-1']))
+    expect(keys).toContain(JSON.stringify(['artifacts']))
     expect(keys).toContain(JSON.stringify(['session-artifacts', 'chat-1']))
   })
 

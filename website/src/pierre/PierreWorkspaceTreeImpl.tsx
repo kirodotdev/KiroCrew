@@ -27,6 +27,7 @@ import { MOVE_UNDO_MS } from '../components/MoveUndoBar'
 import useHeldWindow from '../hooks/useHeldWindow'
 import { fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
+import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { useFileMenuItems, type ContributedFileMenuItem } from '../apps/fileMenuContributions'
 import { findReport, reportForError, type ErrorReport } from '../utils/errorReport'
 import {
@@ -35,6 +36,7 @@ import {
   isGitFilterRefusal,
 } from '../utils/gitStatusError'
 import { normalizeWindowsPath } from '../utils/fileTokens'
+import { WINDOWS_SHAPED_PATH_RE } from '../utils/pathBasename'
 import { treeEntryFromComposedPath, writeTreeEntry } from '../lib/treeEntryDrag'
 import { errMessage } from '../utils/thunkError'
 import { PIERRE_TREE_STATE_ROW_CSS } from './config'
@@ -566,6 +568,10 @@ export function PierreWorkspaceTreeImpl({ projectDir, onFileOpen, onAddToContext
   // memo is keyed on the strings: a new object only when a label changes, which
   // is what re-plans the rows -- and nothing else, since the `paths` memo below
   // feeds `resetPaths`. The stylesheet does not depend on them (`./config`).
+  // The switch itself is subscribed to as well: a store-driven re-render that
+  // lands before the repaint would otherwise bail out, keeping the memos' new
+  // labels but dropping the effect that hands them to the model.
+  useLanguageGeneration()
   const rowEmpty = i18nT('components.workspaceTree.row_empty')
   const rowHiddenOnly = i18nT('components.workspaceTree.row_hidden_only')
   const rowLinked = i18nT('components.workspaceTree.row_linked')
@@ -702,10 +708,17 @@ export function PierreWorkspaceTreeImpl({ projectDir, onFileOpen, onAddToContext
     const repoRoot = status.repoRoot
     const entries: GitStatusEntry[] = []
     const seen = new Set<string>()
+    // A Windows gateway's tree root is native (`C:\proj`) while git names the
+    // repository root with `/` and may spell the drive letter in other case
+    // (`c:/proj`): compare in one spelling, without case, as NTFS does. The
+    // root's own native shape decides, so a POSIX root (`//srv` included)
+    // matches byte for byte.
+    const base = normalizeWindowsPath(root)
+    const fold = WINDOWS_SHAPED_PATH_RE.test(root) ? (p: string) => p.toLowerCase() : (p: string) => p
     for (const f of status.files) {
-      const abs = repoRoot ? `${repoRoot}/${f.path}` : `${root}/${f.path}`
-      if (!abs.startsWith(root + '/')) continue
-      const rel = abs.slice(root.length + 1)
+      const abs = normalizeWindowsPath(repoRoot ? `${repoRoot}/${f.path}` : `${root}/${f.path}`)
+      if (fold(abs.slice(0, base.length + 1)) !== fold(`${base}/`)) continue
+      const rel = abs.slice(base.length + 1)
       const mapped = gitStatusFor(f.status)
       // Staged + unstaged rows for one file: first (staged) entry wins; the
       // lane shows one state per row either way.
@@ -980,7 +993,12 @@ export function PierreWorkspaceTreeImpl({ projectDir, onFileOpen, onAddToContext
   ].join('\n')
   useLayoutEffect(() => {
     if (!ready || !selectedPath) return
-    const rel = selectedPath.startsWith(`${root}/`) ? selectedPath.slice(root.length + 1) : null
+    // The host may name its open file in another spelling than the tree's
+    // native root (a chat chip's `C:\p\a.ts`, git's `C:/p/a.ts`). A drive-root
+    // project (`D:\`) ends in a separator, stripped as `treeMenuNode` does.
+    const base = normalizeWindowsPath(root).replace(/\/$/, '')
+    const open = normalizeWindowsPath(selectedPath)
+    const rel = open.startsWith(`${base}/`) ? open.slice(base.length + 1) : null
     if (!rel) return
     const done = revealDoneRef.current
     if (done && done.model === model && done.root === root && done.path === selectedPath) return
@@ -1031,10 +1049,13 @@ export function PierreWorkspaceTreeImpl({ projectDir, onFileOpen, onAddToContext
         if (folder) onOpenFolderRef.current?.(folder)
         return
       }
-      const abs = `${root}/${focused.getPath()}`
+      // A drive-root project (`D:\`) already ends in a separator.
+      const sep = normalizeWindowsPath(root).endsWith('/') ? '' : '/'
+      const abs = `${root}${sep}${focused.getPath()}`
       // The host's own open file: this selection is the echo effect above (or
       // a click on the file already open) — not a new open.
-      if (abs === selectedPathRef.current) return
+      const open = selectedPathRef.current
+      if (open && normalizeWindowsPath(abs) === normalizeWindowsPath(open)) return
       onFileOpenRef.current?.(abs)
     })
     return unsubscribe

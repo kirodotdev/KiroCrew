@@ -24,6 +24,9 @@ import type { PierreEditorHandle } from '../pierre'
 import { i18nT } from '../i18n/t'
 import { usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 import { flushCanvas } from '../components/canvas/canvasPending'
+import { escapeFromAnotherDialog } from '../components/chat-input/escapeOwners'
+import { useEscapeLayerAfterHandlers } from '../hooks/useEscapeLayerAfterHandlers'
+import { ESCAPE_PRIORITY } from '../hooks/useEscapeLayer'
 import type {
   ArtifactDetailPageStateRead, ArtifactDetailPageDocumentRead,
 } from './useArtifactDetailPageDocument'
@@ -53,10 +56,10 @@ export function useArtifactDetailPageEditor({
     setSaveError, editGenerationRef, editBaseTokenRef, overwriteTokenRef, tokenWriteInFlightRef,
     setSaveConflict, setAddingTag, setNewTag,
   } = stateRead
-  const { isCurrent, artifact, editable, dirty } = documentRead
+  const { isCurrent, artifact, editable, renamable, tagsEditable, dirty } = documentRead
   // ── Tag editing handlers ────────────────────────────
   const updateTagsMut = useCallback(async (newTags: string[]) => {
-    if (!artifact) return
+    if (!artifact || !tagsEditable) return
     // Same in-flight window as commitRename / handleSave: the record still reads
     setSaveError(null)
     try {
@@ -67,7 +70,7 @@ export function useArtifactDetailPageEditor({
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : String(err))
     }
-  }, [artifact, queryClient, slug, setSaveError])
+  }, [artifact, tagsEditable, queryClient, slug, setSaveError])
 
   const [reprobing, setReprobing] = useState(false)
   const [reprobeError, setReprobeError] = useState<string | null>(null)
@@ -169,10 +172,10 @@ export function useArtifactDetailPageEditor({
   // ── Inline title rename ────────────────────────────────────────────────────
   const titleButtonRef = useRef<HTMLButtonElement | null>(null)
   const startRenaming = useCallback(() => {
-    if (!artifact) return
+    if (!artifact || !renamable) return
     setNameDraft(artifact.name)
     setRenaming(true)
-  }, [artifact, setNameDraft, setRenaming])
+  }, [artifact, renamable, setNameDraft, setRenaming])
 
   // The input is about to unmount, which would drop keyboard focus to the body
   // and lose the user's place. A keyboard close (Enter/Escape) hands it back to
@@ -478,15 +481,13 @@ export function useArtifactDetailPageEditor({
     }
   }, [artifact, queryClient, slug, setSaveError, setSaving])
 
-  // Cmd+S / Ctrl+S to save; Esc to cancel edit.
+  // Cmd+S / Ctrl+S to save; Escape (below) cancels the edit.
   useEffect(() => {
     if (!editing) return
     const h = (e: KeyboardEvent) => {
-      // While the discard-confirm dialog is open, the keyboard belongs to it.
-      // Escape dismisses it via the dialog's own handler (re-running the guard
-      // here would re-open the dialog the same keystroke just closed), and the
-      // save shortcut must not fire — a mid-dialog Cmd+S would persist the very
-      // draft the user is about to confirm discarding.
+      // While the discard-confirm dialog is open, the keyboard belongs to it:
+      // the save shortcut must not fire — a mid-dialog Cmd+S would persist the
+      // very draft the user is about to confirm discarding.
       if (confirmOpen) return
       // Own the save chord whenever editing, not only when dirty, so it never
       // falls through to AppKit's default (selecting the word under the cursor).
@@ -505,17 +506,32 @@ export function useArtifactDetailPageEditor({
         e.preventDefault()
         if (dirty) handleSaveRef.current(e.shiftKey)
       }
-      // An Escape that closes the More menu (or its Send submenu) belongs to
-      // the menu: Radix does not stop the event, so without this check it would
-      // also leave edit mode, or open the discard dialog over a dirty buffer.
-      if (e.key === 'Escape') {
-        if (e.target instanceof Element && e.target.closest('[role="menu"]')) return
-        cancelEditing()
-      }
     }
     document.addEventListener('keydown', h)
     return () => document.removeEventListener('keydown', h)
-  }, [editing, dirty, cancelEditing, confirmOpen])
+  }, [editing, dirty, confirmOpen])
+
+  // Escape leaves edit mode through the Escape stack (#25202), after the key
+  // handlers on the press's way, and only when none of them claimed it. An
+  // Escape that closes the More menu (or its Send submenu) belongs to the
+  // menu: Radix does not stop the event, so it would also leave edit mode, or
+  // open the discard dialog over a dirty buffer. A press from inside a dialog
+  // in front of the page is that dialog's. While the discard-confirm dialog is
+  // open the layer stands down: re-running the guard would re-open the dialog
+  // the same keystroke just closed. The editor claims every Escape typed in
+  // it (it collapses the selection), so a claimed press still leaves edit
+  // mode; only a stopped one does not.
+  //
+  // It ranks just under the companion chat's composer (above a docked panel):
+  // an Escape that cancels an optimize is the composer's. The composer passes
+  // a press that is not its own, and yields one that an open picker or
+  // approval in it owns, so that press keeps edit mode. The default, just above the composer, is
+  // for hosts that carry [data-escape-owner]; this editor carries none.
+  useEscapeLayerAfterHandlers(editing && !confirmOpen, e => {
+    if (e.target instanceof Element && e.target.closest('[role="menu"]')) return 'yield'
+    if (escapeFromAnotherDialog(e, null)) return 'yield'
+    return 'act'
+  }, () => cancelEditing(), { actOnClaimed: true, priority: ESCAPE_PRIORITY.composer - 1 })
 
   // Tell the WS transport this artifact is being edited, so a live
   // `artifact_update` does not refetch the content out from under the editor and
@@ -552,10 +568,10 @@ export function useArtifactDetailPageEditor({
   // palette, a popout's forwarded navigation, browser Back) swap the route
   // without unloading the document, so `beforeunload` never sees them. They
   // ask the shell's leave registry, which needs a synchronous answer, so a
-  // dirty buffer refuses the exit and opens the app's own discard dialog; after
-  // a discard the user repeats the navigation. The refused navigation cannot be
-  // resumed from here: the registry does not pass its target.
-  useRegisterNavigationLeaveGuard(() => {
+  // dirty buffer refuses the exit and opens the app's own discard dialog; a
+  // confirmed discard then resumes the refused navigation when the exit passed
+  // one, so the click the user made still lands where they asked.
+  useRegisterNavigationLeaveGuard(resume => {
     if (!dirty) return true
     // A second refusal while the dialog is up replaces it: `useConfirm`
     // answers the pending ask "no" and shows one dialog.
@@ -566,7 +582,9 @@ export function useArtifactDetailPageEditor({
       // endEditing, as Cancel does: it advances the edit generation, so a save
       // still on the wire cannot re-arm a failure or conflict notice for the
       // buffer the user just discarded.
-      if (ok) endEditing()
+      if (!ok) return
+      endEditing()
+      resume?.()
     })
     return false
   })

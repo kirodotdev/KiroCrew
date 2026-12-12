@@ -14,13 +14,15 @@ from __future__ import annotations
 
 import asyncio
 import os
-import time
+import shlex
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 from test_gate_tiers import gate_world  # noqa: F401
 
 from kiro_crew import name_grant, platform_compat
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, HookManager, HooksConfig
+from kiro_crew.testing.wait import wait_until
 
 pytestmark = pytest.mark.skipif(
     platform_compat.IS_WINDOWS,
@@ -496,7 +498,7 @@ class TestPathFormPrograms:
     def test_absolute_path_outside_the_agent_trees_is_honoured(self, world):
         system_dir, _ = world
         head = _program(system_dir, "head")
-        assert name_grant.name_grant_refusal(f"{head} -5 /etc/hosts") is None
+        assert name_grant.name_grant_refusal(f"{shlex.quote(str(head))} -5 /etc/hosts") is None
 
     def test_absolute_path_inside_an_agent_tree_is_refused(self, world, tmp_path, monkeypatch):
         checkout = tmp_path / "checkout"
@@ -504,7 +506,7 @@ class TestPathFormPrograms:
         monkeypatch.setattr(
             name_grant, "_agent_writable_roots", lambda: (os.path.normcase(str(checkout)),)
         )
-        assert name_grant.name_grant_refusal(f"{planted} --help") is not None
+        assert name_grant.name_grant_refusal(f"{shlex.quote(str(planted))} --help") is not None
 
     def test_a_nul_bearing_path_refuses_instead_of_raising(
         self, world
@@ -564,8 +566,8 @@ class TestPathFormPrograms:
         env = _program(system_dir, "env")
         alias = user_dir / "runner2"
         alias.symlink_to(env)
-        name_grant.pin_human_approval(f"{alias} --version")
-        refusal = name_grant.name_grant_refusal(f"{alias} /writable/payload")
+        name_grant.pin_human_approval(f"{shlex.quote(str(alias))} --version")
+        refusal = name_grant.name_grant_refusal(f"{shlex.quote(str(alias))} /writable/payload")
         assert refusal is not None
         assert refusal.code == name_grant.DISPATCHER
 
@@ -745,7 +747,7 @@ class TestIdentityPin:
     def test_absolute_system_path_needs_no_witness(self, world):
         system_dir, _ = world
         head = _program(system_dir, "head")
-        assert name_grant.name_grant_refusal(f"{head} x") is None
+        assert name_grant.name_grant_refusal(f"{shlex.quote(str(head))} x") is None
 
     def test_same_name_in_two_directories_is_independent(self, world, tmp_path, monkeypatch):
         # Two projects shipping a same-named tool must not invalidate each other:
@@ -845,11 +847,14 @@ class TestIdentityPin:
         name_grant.pin_human_approval("gh pr view 1")
         errors: list[BaseException] = []
         stop = threading.Event()
+        checks: list[int] = []
+        pins: list[int] = []
 
         def check() -> None:
             try:
                 while not stop.is_set():
                     name_grant.name_grant_refusal("gh pr view 1")
+                    checks.append(1)
             except BaseException as exc:  # noqa: BLE001 - the point is to catch any
                 errors.append(exc)
 
@@ -858,6 +863,7 @@ class TestIdentityPin:
                 index = 0
                 while not stop.is_set():
                     name_grant.pin_human_approval(f"filler{index}")
+                    pins.append(1)
                     index += 1
             except BaseException as exc:  # noqa: BLE001
                 errors.append(exc)
@@ -869,11 +875,15 @@ class TestIdentityPin:
         try:
             for thread in threads:
                 thread.start()
-            time.sleep(0.4)
+            # Run until both sides have done real work side by side, or one failed.
+            wait_until(
+                lambda: errors or (len(checks) >= 50 and len(pins) >= 50),
+                describe=lambda: f"checks={len(checks)} pins={len(pins)}",
+            )
+        finally:
             stop.set()
             for thread in threads:
                 thread.join(timeout=5)
-        finally:
             name_grant._PIN_LIMIT = original_limit
         assert not errors, errors
 
@@ -987,7 +997,7 @@ class TestDispatchers:
     def test_absolute_dispatcher_is_refused_too(self, world):
         system_dir, _ = world
         env = _program(system_dir, "env")
-        refusal = name_grant.name_grant_refusal(f"{env} head file")
+        refusal = name_grant.name_grant_refusal(f"{shlex.quote(str(env))} head file")
         assert refusal is not None
         assert refusal.code == name_grant.DISPATCHER
 
@@ -1478,7 +1488,7 @@ class TestHookTierIsUntouched:
     """The hook layer keeps its own behaviour; the name check is not in it."""
 
     def test_read_only_tier_still_auto_approves(self, world):
-        result = HookManager().on_tool_call("list", command="ls -la", is_shell=True)
+        result = manager_with_builtins_on().on_tool_call("list", command="ls -la", is_shell=True)
         assert result.action == TOOL_AUTO_APPROVE
 
     def test_shadowed_name_is_no_longer_the_hook_layer_s_business(self, world):
@@ -1487,7 +1497,7 @@ class TestHookTierIsUntouched:
         system_dir, user_dir = world
         _program(system_dir, "ls")
         _program(user_dir, "ls")
-        result = HookManager().on_tool_call("list", command="ls -la", is_shell=True)
+        result = manager_with_builtins_on().on_tool_call("list", command="ls -la", is_shell=True)
         assert result.action == TOOL_AUTO_APPROVE
 
     def test_non_shell_tools_are_untouched(self, world):

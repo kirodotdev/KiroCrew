@@ -18,6 +18,8 @@ from typing import Any
 import pytest
 from redaction_structured_cases import github_classic
 
+from kiro_crew.acp import types_stop
+from kiro_crew.acp.types import STOP_REASON_CANCELLED, STOP_REASON_END_TURN
 from kiro_crew.config import loader as loader_mod
 from kiro_crew.config.loader import DiscordConfig, KiroCrewConfig, SlackConfig
 from kiro_crew.discord import renderer as renderer_mod
@@ -46,6 +48,21 @@ _ROUTE_THINKING = f"/channels/{_CHANNEL}/messages/{_MSG}/reactions/%F0%9F%A4%94/
 _ROUTE_TOOL = f"/channels/{_CHANNEL}/messages/{_MSG}/reactions/%F0%9F%94%A7/@me"
 _ROUTE_DONE = f"/channels/{_CHANNEL}/messages/{_MSG}/reactions/%F0%9F%A6%9E/@me"
 _ROUTE_ERROR = f"/channels/{_CHANNEL}/messages/{_MSG}/reactions/%F0%9F%98%B1/@me"
+
+_ERROR_PLACEHOLDER = "⚠️ Error — please try again"
+# The stops a turn reads as done on. Every other stop the ACP layer names, plus
+# the bare one this renderer's own teardown passes and an ``error:`` reason with
+# no constant of its own, must close as an error.
+_ENDED_WELL_STOPS = ["", STOP_REASON_END_TURN, STOP_REASON_CANCELLED]
+_ERROR_STOPS = sorted(
+    {
+        value
+        for name, value in vars(types_stop).items()
+        if name.startswith("STOP_REASON_") and isinstance(value, str)
+    }
+    - set(_ENDED_WELL_STOPS)
+    | {"error", "error: process exited"}
+)
 
 
 class FakeClient:
@@ -245,6 +262,47 @@ class TestStatusReactionWiring:
         await renderer.on_done(stop_reason="error")
         await renderer.close()
         assert client.api_calls == [("DELETE", _ROUTE_QUEUED), ("PUT", _ROUTE_ERROR)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stop_reason", _ERROR_STOPS)
+    async def test_an_error_stop_after_text_marks_the_error_phase(self, stop_reason: str) -> None:
+        renderer, client, _ = _renderer()
+        await renderer.on_turn_start()
+        await renderer.on_text_chunk("partial answer")
+        await _settle()
+        client.api_calls.clear()
+        await renderer.on_done(stop_reason=stop_reason)
+        await renderer.close()
+        assert client.api_calls == [("DELETE", _ROUTE_THINKING), ("PUT", _ROUTE_ERROR)]
+        assert any("partial answer" in text for text in client.texts)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stop_reason", _ERROR_STOPS)
+    async def test_an_error_stop_after_a_tool_frame_says_error(self, stop_reason: str) -> None:
+        renderer, client, _ = _renderer()
+        await renderer.on_turn_start()
+        await renderer.on_tool_call("t1", "Running: ls -la", "other")
+        await _settle()
+        client.api_calls.clear()
+        await renderer.on_done(stop_reason=stop_reason)
+        await renderer.close()
+        assert client.api_calls == [("DELETE", _ROUTE_TOOL), ("PUT", _ROUTE_ERROR)]
+        assert client.edits[-1][1].startswith(_ERROR_PLACEHOLDER)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stop_reason", _ENDED_WELL_STOPS)
+    async def test_a_turn_that_ends_well_after_a_tool_frame_marks_done(
+        self, stop_reason: str
+    ) -> None:
+        renderer, client, _ = _renderer()
+        await renderer.on_turn_start()
+        await renderer.on_tool_call("t1", "Running: ls -la", "other")
+        await _settle()
+        client.api_calls.clear()
+        await renderer.on_done(stop_reason=stop_reason)
+        await renderer.close()
+        assert client.api_calls == [("DELETE", _ROUTE_TOOL), ("PUT", _ROUTE_DONE)]
+        assert not any(_ERROR_PLACEHOLDER in text for text in client.texts)
 
     @pytest.mark.asyncio
     async def test_a_refused_reaction_never_costs_the_turn(self) -> None:

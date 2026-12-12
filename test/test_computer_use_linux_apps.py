@@ -179,22 +179,16 @@ def test_a_wrapper_launch_is_keyed_by_the_wrapped_app(argv: tuple[str, ...], key
     assert linux_apps.target_identity("\0".join(("/real/prog", *argv)), "App").key == key
 
 
-def test_the_flatpak_app_id_is_read_from_the_process_sandbox(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    info = tmp_path / ".flatpak-info"
-    info.write_text("[Application]\nname=org.gnome.Calculator\nruntime=x\n[Instance]\nname=nope\n")
-    real_open = open
-
-    def fake_open(path, *args, **kwargs):  # type: ignore[no-untyped-def]
-        if path == "/proc/42/root/.flatpak-info":
-            return real_open(info, *args, **kwargs)
-        return real_open(path, *args, **kwargs)
-
-    monkeypatch.setattr("builtins.open", fake_open)
-    assert linux_apps.flatpak_app_id(42) == "org.gnome.Calculator"
-    assert linux_apps.flatpak_app_id(0) == ""
-    assert linux_apps.flatpak_app_id(999_999_999) == ""
+def test_the_flatpak_app_id_is_read_from_the_process_sandbox(tmp_path: Path) -> None:
+    sandbox = tmp_path / "42" / "root"
+    sandbox.mkdir(parents=True)
+    (sandbox / ".flatpak-info").write_text(
+        "[Application]\nname=org.gnome.Calculator\nruntime=x\n[Instance]\nname=nope\n"
+    )
+    root = str(tmp_path)
+    assert linux_apps.flatpak_app_id(42, proc_root=root) == "org.gnome.Calculator"
+    assert linux_apps.flatpak_app_id(0, proc_root=root) == ""
+    assert linux_apps.flatpak_app_id(999_999_999, proc_root=root) == ""
 
 
 def test_a_symlinked_program_runs_under_the_name_the_entry_gave(

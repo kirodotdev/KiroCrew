@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, TypeGuard
 
 from kiro_crew import hooks, platform_compat
-from kiro_crew.apps.builtins.dev_fleet import fleet_state, live, repository, runtime
+from kiro_crew.apps.builtins.dev_fleet import fleet_state, live, pod_trust, repository, runtime
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.pod.config import SYSTEMCTL_STOP_WAIT_SECS
@@ -386,7 +386,7 @@ async def _pod_start(name: str, verb: str, extra: list[str]) -> dict:
 
 
 async def _pod_up_locked(name: str, verb: str = "up", extra: list[str] | None = None) -> dict:
-    guard = await _pod_checkout_guard(name)
+    guard = await _pod_checkout_guard(name) or await pod_trust.start_refusal(name)
     if guard:
         return {"ok": False, "error": guard}
     # Resolve the node toolchain off the loop before building the pod env:
@@ -408,6 +408,12 @@ async def _pod_up_locked(name: str, verb: str = "up", extra: list[str] | None = 
         if target is None:
             return {"ok": False, "error": ferr or f"unknown worktree: {name!r}"}
         expected_checkout = target["path"]
+        # Pin the checkout the trust gate just checked, so the CLI boots that one:
+        # with no pin it would resolve the name through `git worktree list`, where
+        # another worktree's branch can claim the same name.
+        pin_error = await pod_trust.pin_checked_checkout(cfg, name, expected_checkout)
+        if pin_error:
+            return {"ok": False, "error": runtime._redact(pin_error)}
         # `pod restart` never mints, so it takes no --no-token.
         if verb == "up":
             cmd.append("--no-token")
@@ -523,6 +529,11 @@ async def _pod_restart(name: str, memory: str = "", cpu: str = "") -> dict:
     and the home is reclaimed.
     """
     if platform_compat.IS_WINDOWS:
+        # Check before the down: a refused up would otherwise leave the pod's home
+        # reclaimed and nothing started in its place.
+        refusal = await pod_trust.start_refusal(name)
+        if refusal:
+            return {"ok": False, "error": refusal}
         r = await _pod_down(name)
         if not r.get("ok"):
             return {"ok": False, "error": f"pod shutdown failed: {r.get('error')}"}

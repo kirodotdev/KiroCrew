@@ -91,6 +91,7 @@ class TestCalls:
         assert _calls(log)[before:] == [
             {
                 "pid": result["structuredContent"]["pid"],
+                "process": result["structuredContent"]["process"],
                 "name": "list_windows",
                 "arguments": {"pid": 1},
             }
@@ -184,8 +185,10 @@ class TestFailures:
             sup.call("click", {"element_token": "s00000001:5"})
         result = sup.call("list_windows")
         assert sup.generation == first + 1
-        pids = {c["pid"] for c in _calls(log)}
-        assert len(pids) == 2 and result["structuredContent"]["pid"] in pids
+        # Two processes served the calls, told apart by id: the OS may hand the
+        # new child the old child's pid.
+        processes = {c["process"] for c in _calls(log)}
+        assert len(processes) == 2 and result["structuredContent"]["process"] in processes
         # The crashed click was delivered once and not again on the new child.
         assert [c["name"] for c in _calls(log)].count("click") == 1
 
@@ -227,7 +230,7 @@ class TestFailures:
         sup, log = _make(tmp_path, "--stop-reading-on", "list_windows")
         cleanup.append(sup)
         sup.call("list_windows", {"pid": 1})
-        first_pid = sup.status()["pid"]
+        first_generation = sup.generation
         outcome: list[BaseException] = []
 
         def big_write() -> None:
@@ -246,9 +249,10 @@ class TestFailures:
         assert not worker.is_alive(), "the blocked write held the call past its deadline"
         assert len(outcome) == 1 and isinstance(outcome[0], OutcomeUnknown)
         assert "unknown" in str(outcome[0])
-        # The lock is free and the next call runs on a fresh child.
+        # The lock is free and the next call runs on a fresh child, told apart by
+        # its generation: the OS may hand it the old child's pid.
         sup.call("check_permissions")
-        assert sup.status()["pid"] != first_pid
+        assert sup.generation != first_generation
         assert "type_text" not in [c["name"] for c in _calls(log)]
 
     def test_crash_loop_latches_until_restart(self, tmp_path: Path, cleanup) -> None:  # type: ignore[no-untyped-def]

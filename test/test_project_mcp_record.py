@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -116,6 +118,74 @@ def test_boot_leaves_an_existing_unreadable_record_alone(home, tmp_path, content
     _migrate()
     assert path.read_text(encoding="utf-8") == contents
     assert [s.name for s in approvals.pending_servers(folder)] == ["weather"]
+
+
+_POSIX_READ_FAULT = pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0,
+    reason="a mode-000 file is still readable on Windows and as root",
+)
+
+
+@contextmanager
+def _unreadable_record():
+    """The record exists and every read of it fails with EACCES, a real read fault."""
+    path = approvals.store_path()
+    path.chmod(0)
+    try:
+        yield path
+    finally:
+        path.chmod(0o600)
+
+
+@_POSIX_READ_FAULT
+def test_approve_leaves_a_record_it_cannot_read_alone(home, tmp_path):
+    folder = _project(tmp_path, "repo", {"a": _ENTRY, "b": _ENTRY, "c": _ENTRY})
+    a, b, c = approvals.folder_servers(folder)
+    _approve(a)
+    _approve(b)
+    before = approvals.store_path().read_bytes()
+    with _unreadable_record():
+        with pytest.raises(OSError):
+            _approve(c)
+        assert [s.name for s in approvals.pending_servers(folder)] == ["a", "b", "c"]
+    assert approvals.store_path().read_bytes() == before
+    _approve(c)
+    doc = json.loads(approvals.store_path().read_text(encoding="utf-8"))
+    assert set(doc["folders"][c.folder][c.file]) == {"a", "b", "c"}
+
+
+@_POSIX_READ_FAULT
+def test_boot_scan_leaves_a_record_it_cannot_read_alone(home, tmp_path):
+    folder = _project(tmp_path, "repo", {"a": _ENTRY, "b": _ENTRY})
+    a, _b = approvals.folder_servers(folder)
+    _approve(a)
+    before = approvals.store_path().read_bytes()
+    with _unreadable_record() as path:
+        approvals._migrate(path, [str(folder)])
+    assert approvals.store_path().read_bytes() == before
+
+
+@_POSIX_READ_FAULT
+@pytest.mark.asyncio
+async def test_route_answers_503_for_an_unreadable_record(home, tmp_path, monkeypatch):
+    from aiohttp import web
+
+    from kiro_crew.dashboard.handlers import _shared, project_mcp_approve, sessions
+
+    monkeypatch.setattr(_shared, "require_owner_dashboard_request", AsyncMock(return_value=None))
+    reset = AsyncMock(return_value=0)
+    monkeypatch.setattr(sessions, "_reset_all_sessions", reset)
+    folder = _project(tmp_path, "repo", {"a": _ENTRY, "b": _ENTRY})
+    a, b = approvals.folder_servers(folder)
+    _approve(a)
+    params = {"folder": b.folder, "file": b.file, "server": b.name, "fingerprint": b.fingerprint}
+    with _unreadable_record():
+        response = await project_mcp_approve.api_mcp_project_server_approve(
+            Mock(spec=web.Request, json=AsyncMock(return_value=params))
+        )
+    assert response.status == 503
+    assert json.loads(response.text)["code"] == "record_unreadable"
+    reset.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

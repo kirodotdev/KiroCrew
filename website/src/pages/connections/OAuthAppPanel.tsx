@@ -397,14 +397,15 @@ function ClientCard({ client, readOnly, shareWith, settingSlug, redirects, onUnr
               : i18nT('pages.settings.connectionsPanel.not_configured')}
           </span>
         </div>
-        <p className="m-0 text-[12.5px] text-muted">
-          {i18nT('pages.settings.connectionsPanel.card_intro', { provider: name })}{' '}
+        {/* The guide links are the next step; the heading already says what
+            this part holds. */}
+        <p className="m-0 flex flex-wrap gap-x-3 text-[12.5px] text-muted">
           {google ? (
             <>
               <a href={GOOGLE_PRIVATE_APP_GUIDE} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline">
                 <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
                 {i18nT('pages.connectionsPage.google_private_app_guide')}
-              </a>{' '}
+              </a>
               {/* The PowerShell twin on Windows, the shell script elsewhere. */}
               <a
                 href={`${GOOGLE_SETUP_SCRIPT}${typeof navigator !== 'undefined' && /Win/.test(navigator.platform) ? '.ps1' : '.sh'}`}
@@ -446,7 +447,8 @@ function ClientCard({ client, readOnly, shareWith, settingSlug, redirects, onUnr
           label={clientIdLabel}
           description={envId
             ? i18nT('pages.settings.connectionsPanel.set_by_environment', { name: envName(client.slug, 'CLIENT_ID') })
-            : i18nT('pages.settings.connectionsPanel.client_id_help')}
+            : undefined}
+          hint={envId ? undefined : i18nT('pages.settings.connectionsPanel.client_id_help')}
           value={clientId}
           onChange={setClientId}
           placeholder={i18nT('pages.settings.connectionsPanel.client_id_placeholder')}
@@ -486,7 +488,7 @@ function ClientCard({ client, readOnly, shareWith, settingSlug, redirects, onUnr
         {!readOnly && shareWith.length > 0 && (
           <SettingsToggle
             label={i18nT('pages.settings.connectionsPanel.share_google', { products: fmtList(shareWith.map(p => CONNECTION_PROVIDERS.find(c => c.slug === p.slug)?.name ?? p.slug), { style: 'narrow' }) })}
-            description={i18nT('pages.settings.connectionsPanel.share_google_help')}
+            hint={i18nT('pages.settings.connectionsPanel.share_google_help')}
             checked={shareAll}
             onChange={setShareAll}
           />

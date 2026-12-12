@@ -21,6 +21,28 @@ _PRUNE_THREAD = "kirocrew-skill-view-prune"
 
 
 @per_test_guard
+def _reset_mcp_reinject_load_timed_out():
+    """Start each test with no session recorded as having timed out its MCP re-inject load.
+
+    ``session_provider_mcp_reinject._LOAD_TIMED_OUT_SIDS`` makes the next start of a
+    recorded id skip its native load. Tests reuse session ids, so an id one test left
+    would make an unrelated test's resume start fresh.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.session_provider_mcp_reinject")
+        timed_out = getattr(module, "_LOAD_TIMED_OUT_SIDS", None)
+        if timed_out is not None:
+            timed_out.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_kas_agent_config_error_reports():
     """No agent config error reported yet: ``kas_agent_config_error.report`` warns
     once per report and once at its cap, so leftover state silences the next WARNING."""
@@ -68,6 +90,27 @@ def _isolate_kas_model_catalog_recording():
 
 
 @per_test_guard
+def _isolate_advertised_models_listener():
+    """Start each test with no ``model_registry`` advertised-models listener.
+
+    ``start_dashboard`` binds one to its own dashboard state's ``models_changed``
+    broadcast. Left set, a later test's model capture on the same worker would call
+    a dashboard that test never started. Only a module already imported holds it.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.model_registry")
+        if module is not None:
+            module._advertised_models_changed = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_kas_secret_storage_unknown_kind_warnings():
     """No unknown engine key kind warned about yet: ``kas_secret_storage`` warns once
     per kind per process, so leftover state silences the next test's WARNING."""
@@ -93,6 +136,64 @@ def _reset_kas_skill_facts():
         module = sys.modules.get("kiro_crew.acp.kas_skill_scope")
         if module is not None:
             module._SKILL_FACTS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+_ACP = "kiro_crew.acp."
+
+#: Module -> the dicts production code only fills in place (other modules import them by name,
+#: so they are emptied, never rebound). Each is keyed by a path, a backend or a view name.
+_CLEARED_IN_PLACE: dict[str, tuple[str, ...]] = {
+    _ACP + "harness.pi": ("_pi_gate_launcher_cache",),
+    _ACP + "launch": ("_self_served_bin_caches",),
+    _ACP + "skill_projection_parts.side_files": ("_LAST_PER_SPAWN_PRUNE",),
+    _ACP + "skill_projection_parts.view_ownership": ("_PROVED_CURRENT",),
+    _ACP + "skill_projection_parts.view_sources": ("_VIEW_SOURCES",),
+}
+
+#: Module -> the single values production code rebinds to what it just resolved or noted.
+_CLEARED_TO_NONE: dict[str, tuple[str, ...]] = {
+    _ACP + "harness.antigravity": ("_cache",),
+    _ACP + "harness.kas": ("_DRIFT_WARNED_VERSION",),
+    _ACP + "kas_extract_repair": ("_BLOCKED",),
+    _ACP + "runtime_process_tree": ("_CHILDREN_INTERFACE", "_ps_table_cache"),
+}
+
+
+@per_test_guard
+def _forget_acp_plain_caches():
+    """Start and end each test with these ACP memos empty.
+
+    Each is a resolved path, a once-per-release warning slot, a recorded broken extract, a
+    proof of a published view or a name map, keyed by a backend, a directory or a view name
+    that tests reuse under a fresh home, so a value one test filled would be answered to the
+    next test on the same xdist worker. Left out on purpose: the frame writer thread and its
+    stand-down latch (:func:`_stop_frame_recorder_a_test_left` runs the module's own
+    ``_reset_for_tests``, which stops and clears them together), the resolution generation
+    that fences resolutions still in flight, and the futures a running close awaits
+    (:func:`_drop_abandoned_load_barriers_of_closed_loops`).
+    Cleared without each module's lock, since a test may hold a replacement lock that refuses
+    entry when this guard tears down. Read from ``sys.modules`` so a test that never imports a
+    module pays nothing.
+    """
+
+    def clear():
+        for name, attrs in _CLEARED_IN_PLACE.items():
+            module = sys.modules.get(name)
+            for attr in attrs if module is not None else ():
+                cache = getattr(module, attr)
+                # A test may stand a non-mapping in (a fail-safe case); only a dict is emptied.
+                if isinstance(cache, dict):
+                    cache.clear()
+        for name, attrs in _CLEARED_TO_NONE.items():
+            module = sys.modules.get(name)
+            for attr in attrs if module is not None else ():
+                setattr(module, attr, None)
 
     clear()
     try:
@@ -290,6 +391,69 @@ def _reset_user_rate_limit_pause():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _stop_frame_recorder_a_test_left():
+    """Start and end each test with no frame writer, no stand-down latched and no skip noted.
+
+    ``acp._frame_record`` keeps its writer thread (``_writer``), a stand-down reason the
+    notifier has not logged yet (``_pending_stand_down``) and the skip-warning pacing
+    (``_skipped_frames``, ``_skip_last_error``, ``_skip_warned_at``) for the process. A
+    ``_skip_warned_at`` one test left would hold back the next test's skip warning for 60 s,
+    and a pending stand-down would be logged into it. The module's own ``_reset_for_tests``
+    stops the writer and clears all of them together; it is called only when something is
+    set, so a test that never records frames pays nothing. A writer thread that will not
+    stop raises here, at the test that left it.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp._frame_record")
+        if module is None:
+            return
+        if (
+            module._writer is not None
+            or module._stood_down
+            or module._pending_stand_down is not None
+            or module._skipped_frames
+            or module._skip_last_error is not None
+            or module._skip_warned_at is not None
+        ):
+            module._reset_for_tests()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _drop_abandoned_load_barriers_of_closed_loops():
+    """End each test with no abandoned-load barrier bound to an event loop that has closed.
+
+    ``acp.runtime_session_load._PENDING_ABANDONED_CLOSES`` holds, by ``(id(runtime),
+    session id)``, a future a later load of the same id awaits. Its close normally removes
+    it. One whose loop closed first can never resolve, and a later test whose runtime gets
+    the same ``id()`` (a freed object's address is reused) and loads a session of the same
+    fixture id would wait on it forever. Only those are dropped: a barrier on a live loop
+    still fences a close in flight.
+    """
+
+    def drop():
+        module = sys.modules.get("kiro_crew.acp.runtime_session_load")
+        if module is None:
+            return
+        barriers = module._PENDING_ABANDONED_CLOSES
+        for key, barrier in list(barriers.items()):
+            if barrier.get_loop().is_closed():
+                barriers.pop(key, None)
+
+    drop()
+    try:
+        yield
+    finally:
+        drop()
 
 
 @per_test_guard

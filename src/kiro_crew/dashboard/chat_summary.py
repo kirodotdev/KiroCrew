@@ -150,7 +150,7 @@ the whole. Do not anchor on it.
 # Filled into the ``{language}`` slot of ``_PROMPT`` when the workspace has an
 # explicit UI language. The panel's headings and labels are rendered in that
 # language, so the summary text beside them follows the configured tag and not the
-# language of the transcript (``chat_title._TITLE_LANGUAGE_TEMPLATE``). The prompt
+# language of the transcript (``chat_title_prompt._TITLE_LANGUAGE_TEMPLATE``). The prompt
 # carries literal JSON braces and is joined to the transcript, so the slot is
 # filled with ``str.replace`` on the constant alone: a transcript that quotes
 # ``{language}`` is appended afterwards and cannot restate it. The JSON keys and the
@@ -312,6 +312,10 @@ async def generate_session_summary(
     # (feature disabled, unclean stop) must cost no disk IO.
     skip = _should_summarize(cfg, slot, None, force=force)
     if skip:
+        if skip == "in_flight" and not force:
+            # The running pass read the transcript before this turn landed, so it
+            # cannot cover it; it runs this turn's pass when it ends.
+            slot._summary_pass_owed = True
         logger.debug("Session summary skipped for %s: %s", key, skip)
         return False
 
@@ -324,16 +328,22 @@ async def generate_session_summary(
     # the second write, after the tokens are already gone.
     slot._summary_in_flight = True
     try:
-        return await _generate_locked(
+        stored = await _generate_locked(
             state, slot, cfg, key, log, force=force, still_current=still_current
         )
     except Exception:
         # A summary is a convenience. Losing one must never surface as a failed
         # turn, and the previous cached summary stays valid.
         logger.warning("Session summary generation failed for %s", key, exc_info=True)
-        return False
+        stored = False
     finally:
         slot._summary_in_flight = False
+    if getattr(slot, "_summary_pass_owed", False):
+        # The turn-end pass skipped above as `in_flight`, run with its own
+        # arguments: a fresh config read and every gate.
+        slot._summary_pass_owed = False
+        return await generate_session_summary(state, slot) or stored
+    return stored
 
 
 async def _generate_locked(
@@ -420,6 +430,11 @@ async def _generate_locked(
         assistant_excerpt_chars=cfg.session_summary.assistant_excerpt_chars,
     )
     user_turns = count_user_turns(turns)
+    # The mark counts turns of one transcript. A rewind, edit or Regenerate
+    # moves the generation and can leave the count at or below the mark, so a
+    # mark from another generation is dropped before the cadence check.
+    if getattr(slot, "_summary_turn_generation", 0) != generation:
+        slot._summary_turn_mark = 0
 
     # Re-run the gates now that the turn count is known. This second pass is not
     # redundant: the awaits above (flush, mtime, transcript read) are suspension
@@ -439,6 +454,7 @@ async def _generate_locked(
         # summary is still exactly right and the pass would cost tokens for
         # an identical result.
         slot._summary_turn_mark = user_turns
+        slot._summary_turn_generation = generation
         return False
 
     prompt = _build_prompt(render_bounded_input(turns), ui_language_tag(cfg))
@@ -523,6 +539,7 @@ async def _generate_locked(
     if still_current is not None and not still_current():
         return False
     slot._summary_turn_mark = user_turns
+    slot._summary_turn_generation = generation
     logger.info(
         "Session summary stored for %s (%d intents, %d user turns)",
         key,

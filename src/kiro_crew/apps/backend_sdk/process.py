@@ -18,7 +18,7 @@ IS_LINUX: bool = platform_compat.IS_LINUX
 IS_POSIX: bool = platform_compat.IS_POSIX
 
 
-async def kill_and_reap(proc: Process, *, timeout: float | None = None) -> None:
+async def kill_and_reap(proc: Process, *, timeout: float | None = None, tree: bool = False) -> None:
     """Kill *proc* and its descendants, then wait for it under a bound.
 
     The cleanup for a child whose ``communicate()`` was abandoned on a timeout or a
@@ -27,8 +27,24 @@ async def kill_and_reap(proc: Process, *, timeout: float | None = None) -> None:
     exited and been reaped its group is not signalled (its pid may have been
     reused), so a descendant that outlived it keeps running. Windows ends the
     child's whole tree.
+
+    ``tree=True`` (seam level 75) also reaches a descendant that left the child's
+    group. On POSIX, while the child is unreaped, its descendants are read first, each
+    bound to its start, and only while the child's pid still names the process that
+    started, then each is killed only while its pid still names it, then the child and
+    its group. On Windows the tree is drained through exact process handles.
+    It takes only a ``Process`` that ``spawn_limited`` returned and raises
+    ``TypeError``, signalling nothing, for any other value, a pid included. A *tree*
+    that is not a ``bool`` raises ``TypeError``.
     """
-    await platform_compat.kill_and_reap(proc, timeout=timeout)
+    if type(tree) is not bool:
+        raise TypeError("tree must be a bool")
+    if not tree:
+        await platform_compat.kill_and_reap(proc, timeout=timeout)
+        return
+    from kiro_crew.apps.backend_sdk import limited_spawn
+
+    await limited_spawn.kill_tree_and_reap(proc, timeout=timeout)
 
 
 def address_covers_loopback(address: str) -> bool:

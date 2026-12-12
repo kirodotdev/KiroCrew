@@ -809,6 +809,20 @@ class TestMultiWindowHostPrefersTheDeniedTitle:
         app = self._resolved(monkeypatch, ("Hacker News", "Settings — Atlas"))
         assert policy.check_app(app, PolicyConfig(bot_name="Atlas")) is not None
 
+    def test_the_dashboard_name_is_read_once_per_listing(self, monkeypatch):
+        reads: list[int] = []
+
+        def bot_name() -> str:
+            reads.append(1)
+            return ""
+
+        monkeypatch.setattr(enable_state, "dashboard_bot_name", bot_name)
+        windows = [_win(window_id=i + 1, pid=10 + i % 3, owner="App", title="T") for i in range(6)]
+        monkeypatch.setattr(macos_ffi, "window_list", lambda: windows)
+        monkeypatch.setattr(apps_macos, "resolve_identity", lambda pid: apps_macos.AppIdentity())
+        assert [app.pid for app in apps_macos.list_apps()] == [10, 11, 12]
+        assert reads == [1]
+
 
 # ── the Dock full-screen backstop: fail closed (pid_owns_point) ──
 

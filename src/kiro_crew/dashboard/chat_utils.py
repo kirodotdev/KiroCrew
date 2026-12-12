@@ -66,6 +66,13 @@ TRANSIENT_NOTICE_GIVE_UP = "transient_give_up"
 #: The terminal row of a throttle ladder that ends without a re-send.
 TRANSIENT_NOTICE_THROTTLE_GIVE_UP = "transient_throttle_give_up"
 
+#: ``meta[...]`` on a turn's plain terminal error card naming what ended the turn, so
+#: a reader of the slot read need not match the card's prose. Not ``kind``: that
+#: picks the card the dashboard draws, and these cards stay plain.
+ERROR_KIND_META_KEY = "error_kind"
+#: A throttle the transport tagged (``AcpError.throttle``) ended the turn.
+THROTTLE_ERROR_KIND = "throttle"
+
 #: ``meta[...]`` on the row that tells the person the host declined a tool
 #: approval on their behalf; the value is that decline's ``DENY_CAUSE_APPROVAL_*``.
 #: The host's notice to the agent about the decline is folded into the turn the
@@ -742,6 +749,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _EMPTY_AUTO_CONTINUE_MSG,
         _POSTTOKEN_RECOVER_MSG,
         _PROMISE_ONLY_CONTINUE_MSG,
+        _QUIET_END_REFUSED_CONTINUE_MSG,
         _SYNTHETIC_RECOVERY_MSGS,
         _SYSTEM_INJECTION_KINDS,
         APP_AGENT_REFUSED_KIND,
@@ -763,6 +771,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         KIRO_CLI_SIGN_IN_KIND,
         MCP_APP_MESSAGE_KIND,
         MCP_SIGN_IN_UNSUPPORTED_NOTICE_KIND,
+        MENTION_TYPED_WORDS_META_KEY,
         MODEL_UNAVAILABLE_KIND,
         MODEL_UNENTITLED_KIND,
         REQUEUED_STEER_ROW_MID_META,
@@ -770,6 +779,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SEED_DECLINED_NOTICE_KIND,
         SESSION_START_FAILED_KIND,
         SIGN_IN_REQUIRED_KIND,
+        SIGNOUT_RETAINED_KEY,
         SPEC_HOOKS_NOTICE_KIND,
         SPEC_HOOKS_PROJECT_HOOK_FILES_NOTICE,
         SPEC_HOOKS_RUN_NOWHERE_NOTICE,
@@ -789,6 +799,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _queued_row_id,
         _remove_queued_by_id,
         _reorder_queued_rows,
+        _resumes_signout,
         _stamped_turn_actor,
         app_inject_row,
         carries_attachments,
@@ -796,10 +807,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         is_synthetic_recovery_item,
         is_system_injection,
         is_system_injection_item,
+        mark_signout_retained,
         payload_for_replay,
+        persons_send,
         project_hook_files_notice_meta,
         releases_past_subagent_hold,
         resource_inject_row,
+        signout_gate,
+        signout_held,
+        signout_hold_active,
         teardown_hold_active,
     )
     from kiro_crew.dashboard.chat_utils_slack_options import (  # noqa: F401
@@ -841,7 +857,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _sync_dashboard_slots,
         apply_pending_slot_memory_mode,
         crew_log_slots_for,
-        cron_tab_name,
         dashboard_slot_key,
         effective_session_key,
         listing_slot_snapshot,
@@ -856,6 +871,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         tighten_live_slot_memory_mode,
         tighten_replacement_to_restricted_original,
         transcripts_share_file,
+        usage_transcript_keys,
     )
     from kiro_crew.dashboard.chat_utils_turn_recovery import (  # noqa: F401
         _CONTINUATION_BY_CAUSE,
@@ -899,6 +915,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _FOLLOWUP_USER_GATED_RE,
         _LEAKED_INVOKE_BODY_RE,
         _LEAKED_INVOKE_OPEN_RE,
+        _MARKS,
         _NEGATED_PROMISE_RE,
         _NO_ACTION_CLOSER_RE,
         _PROMISE_HAS_FOLLOWING_CONTENT_RE,
@@ -908,7 +925,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _UNFINISHED_PROGRESS_RE,
         DEFERRED_FOLLOWUP_NOTICE,
         WAKE_ARMING_TOOLS,
+        _ascii_digits,
         _bare_tool_name,
+        _has_lead_in_colon,
         _strip_quoted_code,
         _terminal_sentence,
         has_deferred_followup_promise,
@@ -929,6 +948,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.dashboard.slot_queue_repository import (  # noqa: F401
         ATTACHMENT_META_KEYS,
+        PUT_BACK_KEY,
         source_channels_of,
     )
     from kiro_crew.dashboard.state import (  # noqa: F401
@@ -1000,7 +1020,13 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.security.redaction_allow import (  # noqa: F401
         allowed_hosts_for,
     )
+    from kiro_crew.sentence_marks import (  # noqa: F401
+        LATIN_SENTENCE_ENDS,
+        SPACED_SENTENCE_ENDS,
+        SPACELESS_SENTENCE_ENDS,
+    )
     from kiro_crew.session_surface import (  # noqa: F401
+        cron_tab_name,
         dashboard_tab_name,
         has_dashboard_surface,
         set_dashboard_surfaced,

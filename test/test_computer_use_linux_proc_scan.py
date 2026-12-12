@@ -1,0 +1,131 @@
+"""The /proc scan for an Xwayland process: names first, a deadline, and no verdict
+from a scan that did not finish.
+
+A process's command line is read only when its kernel name is ``Xwayland`` or
+cannot be read, because reading another process's command line waits on that
+process's memory lock. A scan that reaches its deadline or its entry cap proves
+nothing, so ``connect`` refuses the display instead of treating it as plain X11.
+The /proc trees are written under ``tmp_path`` and every clock is a counter.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from kiro_crew.computer_use import linux_session as ls
+from kiro_crew.computer_use.driver_runtime import session as session_mod
+
+
+def _proc(tmp_path: Path, *entries: tuple[str, bytes | None, bytes]) -> str:
+    """A /proc tree of ``(pid, comm, cmdline)`` entries. A None comm writes no file."""
+    root = tmp_path / "proc"
+    root.mkdir(exist_ok=True)
+    for name, comm, cmdline in entries:
+        d = root / name
+        d.mkdir()
+        if comm is not None:
+            (d / "comm").write_bytes(comm + b"\n")
+        (d / "cmdline").write_bytes(cmdline)
+    return str(root)
+
+
+class _Ticks:
+    """A clock that moves one second each time it is read."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        self.now += 1.0
+        return self.now
+
+
+@pytest.fixture
+def read_cmdlines(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The /proc/<pid> directories whose command line the scan read."""
+    seen: list[str] = []
+    real = ls._cmdline
+
+    def spy(proc_dir: str) -> list[bytes]:
+        seen.append(Path(proc_dir).name)
+        return real(proc_dir)
+
+    monkeypatch.setattr(ls, "_cmdline", spy)
+    return seen
+
+
+def test_a_process_named_otherwise_is_never_asked_its_command_line(
+    tmp_path: Path, read_cmdlines: list[str]
+) -> None:
+    root = _proc(
+        tmp_path,
+        ("1", b"systemd", b"/sbin/init\0"),
+        ("700", b"bash", b"bash\0"),
+        ("812", b"Xwayland", b"/usr/bin/Xwayland\0:0\0-rootless\0"),
+    )
+    assert ls.xwayland_names_display(0, proc_root=root, uid=None)
+    assert read_cmdlines == ["812"]
+
+
+def test_a_process_whose_name_cannot_be_read_is_still_checked(
+    tmp_path: Path, read_cmdlines: list[str]
+) -> None:
+    root = _proc(tmp_path, ("812", None, b"/usr/bin/Xwayland\0:0\0"))
+    assert ls.xwayland_names_display(0, proc_root=root, uid=None)
+    assert read_cmdlines == ["812"]
+
+
+def test_an_xwayland_on_another_display_is_not_this_one(tmp_path: Path) -> None:
+    root = _proc(tmp_path, ("812", b"Xwayland", b"/usr/bin/Xwayland\0:1\0"))
+    assert not ls.xwayland_names_display(0, proc_root=root, uid=None)
+
+
+def test_a_scan_that_reaches_its_deadline_has_no_verdict(tmp_path: Path) -> None:
+    root = _proc(
+        tmp_path,
+        ("1", b"systemd", b"/sbin/init\0"),
+        ("2", b"kthreadd", b""),
+        ("3", b"bash", b"bash\0"),
+    )
+    with pytest.raises(ls.ProcScanIncomplete):
+        ls.xwayland_names_display(
+            0,
+            proc_root=root,
+            uid=None,
+            deadline=2.5,  # flake-ok: a deadline on the counting clock, never a real wait
+            clock=_Ticks(),
+        )
+
+
+def test_a_deadline_already_passed_reads_nothing(tmp_path: Path, read_cmdlines: list[str]) -> None:
+    root = _proc(tmp_path, ("812", None, b"/usr/bin/Xwayland\0:0\0"))
+    with pytest.raises(ls.ProcScanIncomplete):
+        ls.xwayland_names_display(0, proc_root=root, uid=None, deadline=0.0, clock=lambda: 0.0)
+    assert read_cmdlines == []
+
+
+def test_connect_refuses_a_display_whose_scan_did_not_finish(tmp_path: Path) -> None:
+    root = _proc(tmp_path, ("1", b"systemd", b"/sbin/init\0"), ("2", b"bash", b"bash\0"))
+    opened: list[Any] = []
+
+    def opener(env: Any, **_kw: Any) -> Any:
+        opened.append(env)
+        raise AssertionError("the display must not be opened")
+
+    with pytest.raises(ls.SessionRefused) as caught:
+        ls.connect(
+            {"DISPLAY": ":97"},
+            deadline=1.5,  # flake-ok: a deadline on the counting clock, never a real wait
+            clock=_Ticks(),
+            proc_root=root,
+            uid=None,
+            open_display=opener,
+        )
+    refused = caught.value
+    assert refused.code == ls.CODE_UNSUPPORTED_SESSION
+    assert refused.verdict.kind == session_mod.KIND_X11
+    assert refused.verdict.reason == ls.R_PROC_SCAN.format(display=":97")
+    assert opened == []

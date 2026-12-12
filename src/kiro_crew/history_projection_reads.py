@@ -17,8 +17,10 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, AbstractSet
 
 from kiro_crew.history_cache import (
+    _TRANSCRIPT_CACHE_IDLE_TTL,
     FileStamp,
     _FileChangeCacheEntry,
+    _LRUCache,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
 )
@@ -491,7 +493,7 @@ class TranscriptReadProjection:
         the corpus once per page and archives change only on a rotation, so the
         multi-MB parse must not repeat per scroll step.
         """
-        from kiro_crew.history_archive_text import rotated_segment_paths
+        from kiro_crew.history_archive_text import page_row_count, rotated_segment_paths
 
         # Raises when the archive DIRECTORY cannot be listed: `return []` there is
         # indistinguishable from "this session never rotated", and an unreadable
@@ -510,17 +512,23 @@ class TranscriptReadProjection:
                 # archive would hit a stale entry and serve the wrong corpus.
                 raise OSError(f"rotated segment {p.name} could not be stat'd") from exc
             sig.append((p.name, st.st_size, st.st_mtime_ns))
-        cache: dict[str, tuple[list[tuple[str, int, int]], list[dict]]] | None = getattr(
-            self, "_rotated_cache", None
-        )
+        cache: (
+            _LRUCache[tuple[list[tuple[str, int, int]], list[dict], list[tuple[Path, int]] | None]]
+            | None
+        ) = getattr(self, "_rotated_cache", None)
         if cache is None:
-            cache = {}
+            # Eight keys at most, and an entry unread for the transcript caches' idle
+            # time is dropped: its rows are a whole archive, tens of MB for a long chat.
+            cache = _LRUCache(8, idle_ttl=_TRANSCRIPT_CACHE_IDLE_TTL)
             self._rotated_cache = cache
         hit = cache.get(key)
         if hit is not None and hit[0] == sig:
             return hit[1]
         rows: list[dict] = []
         prev_seg_rows: list[dict] = []
+        # Each ``rotate`` segment's row count, for ``record_full_read``; ``None``
+        # once a segment repeats rows of another, when no per-segment count adds up.
+        seg_counts: list[tuple[Path, int]] | None = []
         # A transient segment read failure is neither cached nor served. A
         # finished rotation's stat signature never changes, so a cached empty
         # entry would hide the transcript's head until restart. Serving it
@@ -615,6 +623,11 @@ class TranscriptReadProjection:
                     p.name,
                     dropped,
                 )
+            seg_count = page_row_count(seg_rows)
+            if dropped or seg_count is None:
+                seg_counts = None
+            elif seg_counts is not None:
+                seg_counts.append((p, seg_count))
             rows.extend(merged)
             prev_seg_rows = seg_rows
         if complete:
@@ -627,10 +640,7 @@ class TranscriptReadProjection:
                     key,
                     len(segs),
                 )
-            cache[key] = (sig, rows)
-            # One entry per key is enough; a stale key's rows would pin MBs forever.
-            if len(cache) > 8:
-                cache.pop(next(iter(cache)))
+            cache[key] = (sig, rows, seg_counts)
             return rows
         raise OSError(
             f"rotated archive for {key} is incomplete: at least one segment could not be read"
@@ -673,9 +683,18 @@ class TranscriptReadProjection:
             # Rotation archives first and rewrites the live head second, so it
             # never loses the only copy; a crash in between leaves rows in both
             # files. A duplicate would shift every cursor and fork index above it.
-            live = drop_persisted_tail_prefix(rotated, live)
+            deduped = drop_persisted_tail_prefix(rotated, live)
+            # No row in two files: the segments' row counts add up to `rotated`
+            # and all of it comes before the live file's first row, which is what
+            # a page read from the live file alone needs (`rotated_row_count`).
+            # Only the counts of the list this read checked are recorded.
+            hit = getattr(self, "_rotated_cache", {}).get(chained_key)
+            if deduped is live and live and hit and hit[1] is rotated and hit[2]:
+                from kiro_crew.history_archive_text import record_full_read
+
+                record_full_read(self._log._dir, chained_key, hit[2], live[0])
             messages.extend(rotated)
-            messages.extend(live)
+            messages.extend(deduped)
         return messages
 
     def read_rotated_messages_chained(self, key: str) -> list[dict]:

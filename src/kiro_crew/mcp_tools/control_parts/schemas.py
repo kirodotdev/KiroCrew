@@ -34,6 +34,7 @@ from kiro_crew.monitoring.registry import (
     publicly_armable_objectives,
 )
 from kiro_crew.session_directive import MAX_DIRECTIVE_CHARS
+from kiro_crew.validation_parts.input_bounds import MAX_MEDIUM_STRING
 
 #: The facade's logger: records from this owner keep the module name they always carried,
 #: so log filters and captures keyed on it still match.
@@ -56,6 +57,10 @@ _WATCH_WORK_LEDGER = "work-ledger"
 #: the longest allowed length (``MAX_BANNER_CHARS``).
 #: ``test_directive_tool_size_limits.py`` fails if a message this long stops fitting.
 _MONITOR_MESSAGE_BUDGET_CHARS = 1500
+
+#: The card size ``suggest_followup`` advertises, counted as ``session_directive.encode``
+#: escapes it; ``test_suggest_followup_card_budget.py`` pins it within ``MAX_DIRECTIVE_CHARS``.
+_FOLLOWUP_CARD_BUDGET_CHARS = 2000
 
 #: The sentences in the two monitoring descriptors that decide WHICH SIDE has to
 #: justify itself before a supported pull request is armed.
@@ -202,7 +207,9 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "deadline (the user's End-wait button or a mid-turn steer stops "
                 "it), so read the returned end reason instead of assuming the full "
                 "duration elapsed, and do not re-issue a wait that was ended "
-                "deliberately."
+                "deliberately. until_pid ends it within 5s of that process exiting "
+                "(`cmd > log 2>&1 & echo $!`); its exit code is not reported, so "
+                "read its log."
             ),
             "inputSchema": {
                 "type": "object",
@@ -214,6 +221,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     "reason": {
                         "type": "string",
                         "description": "Why we are waiting (shown to user)",
+                    },
+                    "until_pid": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "description": "A pid from your own shell, not a connected computer",
                     },
                 },
                 "required": ["seconds", "reason"],
@@ -252,7 +264,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "properties": {
                     "task": {
                         "type": "string",
-                        "description": "The task to route. Usually the user's own words.",
+                        "maxLength": MAX_MEDIUM_STRING,
+                        "description": (
+                            "The task to route. Usually the user's own words. "
+                            f"HARD LIMIT: {MAX_MEDIUM_STRING} characters."
+                        ),
                     },
                 },
                 "required": ["task"],
@@ -308,7 +324,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                     "context_summary": {
                         "type": "string",
-                        "description": "Summary of current work context for session resume",
+                        "maxLength": MAX_MEDIUM_STRING,
+                        "description": (
+                            "Summary of current work context for session resume. "
+                            f"HARD LIMIT: {MAX_MEDIUM_STRING} characters."
+                        ),
                     },
                 },
                 "required": ["hook_id", "context_summary"],
@@ -427,7 +447,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "call nothing. Never use it to skip answering a direct question, to end "
                 "a turn the user is waiting on, or "
                 "when work is still unfinished — the host REFUSES it on a turn a person "
-                "opened (and on every messaging-channel turn), and the normal empty-reply "
+                "opened, unless its own note allows it, and the normal empty-reply "
                 "handling then runs. The optional note is recorded as a quiet transcript "
                 "step the user can inspect; it is not a message to them."
             ),
@@ -1099,10 +1119,14 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "tag_grants_unavailable means the grants store itself is "
                 "unreadable or was quarantined at boot (for example after a "
                 "token-key rotation), not that a human reserved the tag: tell the "
-                "user, who re-grants it from the tag manager. The result reports the "
-                "session's RESULTING tag list, so this is also how you READ your own "
-                "current tags — call it with just the change you want (or a no-op "
-                "add of a tag already present) to see them."
+                "user, who re-grants it from the tag manager. Your result only confirms "
+                "the request: the board outcome (the resulting tags, or one of these "
+                "refusals) is applied after this tool returns and never comes back to "
+                "you; a dashboard chat shows it to the person on this call's row. To "
+                "read your current tags, use the [BOARD] line of a slot-backed session's "
+                "turn context: it lists the tags with a permission record and which are "
+                "agent-writable; no line means none, or that the tags could not be read. "
+                "A standalone channel session with no slot gets no [BOARD] line."
                 "\n\n"
                 "Restrictions: slot-backed sessions only (a dashboard chat, or a "
                 "messaging thread bound to a dashboard slot) — a standalone channel "
@@ -1156,7 +1180,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "Title rules: surrounding whitespace is stripped; it must be 1 to 200 "
                 "characters on one line, with no control, text-direction or hidden "
                 "characters; credential-shaped text is redacted while credential "
-                "redaction is on. The result reports the title as stored."
+                "redaction is on."
                 "\n\n"
                 "Restrictions: refused for a turn a person did not send (cron jobs, "
                 "subagents, task runs, monitor wakes, messages an app sent), a turn a "
@@ -1201,9 +1225,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "rooted higher up), the first button is 'Start in new chat' "
                 "instead: it opens a new chat session in the same project directory "
                 "and sidebar folder, with no worktree and no git call, and hands it "
-                "your prompt the same way (the tool result tells you when the "
-                "session has no project directory); 'Add to this session' always "
-                "works."
+                "your prompt the same way; 'Add to this session' always works."
                 "\n\n"
                 "Call this at the END of a turn when you have finished the requested "
                 "work and see concrete next steps worth doing. Do NOT call it to ask a "
@@ -1232,7 +1254,17 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     "items": {
                         "type": "array",
                         "maxItems": 3,
-                        "description": "Follow-up suggestions, most valuable first.",
+                        "description": (
+                            "Follow-up suggestions, most valuable first. Keep all items' "
+                            f"text together under about {_FOLLOWUP_CARD_BUDGET_CHARS:,} "
+                            "characters, counting each non-ASCII code point as six (twelve "
+                            "past U+FFFF, as most emoji are; a combined emoji is several) and a "
+                            "quote, backslash, tab or line break as two: the card "
+                            "returns inside this tool's result, capped at "
+                            f"{MAX_DIRECTIVE_CHARS:,} encoded characters. A longer card is "
+                            "refused and nothing is shown, so put a long handoff in a file "
+                            "and point the prompt at it."
+                        ),
                         "items": {
                             "type": "object",
                             "properties": {

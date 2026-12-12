@@ -82,12 +82,13 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "_write_meta": ("function", "34a16185d6fc", "artifacts_disk"),
     "_write_settled_draft": ("function", "b7caf2f36c67", "artifacts_writes"),
     "_write_text": ("function", "d92fc3a7222c", "artifacts_disk"),
-    "add_comment": ("function", "6b133a71159a", "artifacts_comments"),
+    "add_comment": ("function", "d35b3c65b14f", "artifacts_comments"),
     "allowed_source_roots": ("function", "4c8ae5b2fe43", "artifacts_source_link"),
+    "add_canvas_asset": ("function", "5b9ea469863a", "artifacts_canvas_assets"),
     "artifact_index_key": ("staticmethod", "06db94384f74", "artifacts_scans"),
     "check_create": ("function", "3d9bb8721033", "artifacts_writes"),
     "clear_publication": ("function", "0feb3239807e", "artifacts"),
-    "create": ("function", "bade27728595", "artifacts_writes"),
+    "create": ("function", "1e3b0b3bfe3e", "artifacts_writes"),
     "create_image": ("function", "bf9291cc3a6d", "artifacts_writes"),
     "delete": ("function", "43b04068284b", "artifacts"),
     "delete_comment": ("function", "18734594b0c6", "artifacts_comments"),
@@ -98,13 +99,14 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "index_by_artifact_id": ("function", "8cab7a4db01b", "artifacts_scans"),
     "kind_of": ("function", "7ce130b2fae4", "artifacts_scans"),
     "list": ("function", "2ce7f1b1e967", "artifacts"),
-    "list_comments": ("function", "f427f0240431", "artifacts_comments"),
+    "list_comments": ("function", "ca0c1c3687d1", "artifacts_comments"),
     "list_versions": ("function", "2a1d3d0212c8", "artifacts_disk"),
     "mark_webapp_expired": ("function", "9eb144e76c6f", "artifacts"),
     "merge_remote_comments": ("function", "225583aaba8e", "artifacts_comments"),
     "migrate_kinds": ("function", "87bd98a2dfb3", "artifacts_scans"),
     "prune_auto_widgets": ("function", "29a2f4ccf889", "artifacts_scans"),
     "read_image_bytes": ("function", "bcb9ebe64b40", "artifacts"),
+    "read_canvas_asset": ("function", "6a18ae99c66d", "artifacts_canvas_assets"),
     "record_comment_event": ("function", "893a73d5e3c6", "artifacts_comments"),
     "record_impression": ("function", "476a8f52640a", "artifacts"),
     "relocate": ("function", "2326ce4c23cc", "artifacts_source_link"),
@@ -116,7 +118,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "set_publication": ("function", "0403ef194407", "artifacts"),
     "settle_blank": ("function", "043dda7da009", "artifacts_writes"),
     "unmark_webapp_expired": ("function", "9eb144e76c6f", "artifacts"),
-    "update": ("function", "7a3af5d14e5b", "artifacts_writes"),
+    "update": ("function", "58ad30705e7d", "artifacts_writes"),
     "update_comment": ("function", "3f14f2247459", "artifacts_comments"),
     "update_fork_metadata": ("function", "1f932bc5c33b", "artifacts"),
     "update_publication": ("function", "1f932bc5c33b", "artifacts"),
@@ -167,9 +169,7 @@ def _self_functions(tree: ast.Module, owner: str = "") -> list[ast.FunctionDef]:
     ]
 
 
-# --------------------------------------------------------------------------- #
 # The member inventory and the bindings.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_member_set_is_the_frozen_inventory() -> None:
@@ -360,9 +360,7 @@ def test_owners_log_under_the_facade_logger(owner: str) -> None:
     assert vars(sys.modules[owner])["logger"] is art_mod.logger
 
 
-# --------------------------------------------------------------------------- #
 # The mirror: a write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 
 def _patched_through_the_facade() -> set[str]:
@@ -451,9 +449,7 @@ def test_a_patch_through_the_facade_lands_on_every_holder_and_is_undone(
     assert [vars(owner)["_now_iso"] for owner in holders] == [before] * len(holders)
 
 
-# --------------------------------------------------------------------------- #
 # Forwarded names: what a read, write, delete, ``hasattr`` and ``dir()`` get.
-# --------------------------------------------------------------------------- #
 
 
 def _forward(name: str = "MAX_TAGS") -> tuple[str, ModuleType]:
@@ -561,7 +557,9 @@ def test_a_name_added_to_the_table_after_the_install_is_forwarded_for_reads_only
         art_mod.dumps = sentinel
         try:
             assert vars(art_mod)["dumps"] is sentinel
-            assert [vars(owner).get("dumps") for owner in _owners()] == [sentinel] * 5
+            assert [vars(owner).get("dumps") for owner in _owners()] == [sentinel] * len(
+                art_mod._OWNERS
+            )
             assert json.dumps is not sentinel
         finally:
             del art_mod.dumps

@@ -322,9 +322,7 @@ def test_oss_unnamed_scope_is_not_governed(scope: str) -> None:
         assert decision.layer == "default"
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # The tier fold: a local tier narrows the baseline, never widens it
-# ──────────────────────────────────────────────────────────────────────────
 def _tier(tier: str, **controls: object) -> governance.GovernanceCeiling:
     return dataclasses.replace(_ceiling(**controls), tier=tier)
 

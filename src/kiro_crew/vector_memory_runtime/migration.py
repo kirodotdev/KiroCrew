@@ -53,7 +53,7 @@ def legacy_lessons(path: Path) -> Iterator[tuple[Any, Any, Any, Any, str | None]
     """
     content = path.read_bytes().removeprefix(codecs.BOM_UTF8)
     try:
-        lines: list[str | None] = list(content.decode("utf-8").splitlines())
+        lines: list[str | None] = [raw.decode("utf-8") for raw in content.splitlines()]
     except UnicodeDecodeError:
         # One bad byte costs only its own line, like a line that does not parse;
         # a file that decodes reads exactly as before.

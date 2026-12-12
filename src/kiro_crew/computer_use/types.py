@@ -169,7 +169,7 @@ DEFAULT_MOUSE_BUTTON = MOUSE_BUTTON_LEFT
 # So the two obvious "ask the OS what this app is" inputs are both agent-writable.
 # Resolving through either would turn this verb into "run an arbitrary binary" —
 # and because computer use is deliberately NOT governance-gated, that binary would
-# also skip the ``BUILTIN_DENIED_RULES`` floor every bash call passes. The catalog
+# also skip the denied-command rules an owner turned on, which every bash call passes. The catalog
 # each driver builds must therefore come from a root the agent cannot write.
 MAX_LAUNCH_QUERY_LEN = 128
 #: How many application names a refusal lists — for an ambiguous query and for the
@@ -349,6 +349,10 @@ DRIVER_UPSTREAM = "upstream"
 DRIVER_CHOICES: tuple[str, ...] = (DRIVER_AUTO, DRIVER_NATIVE, DRIVER_UPSTREAM)
 STATE_KEY_ALLOWED_APPS = "allowed_apps"
 STATE_KEY_EXTRA_DENIED_APPS = "extra_denied_apps"
+#: Keep the screen awake while Computer Use acts. Owner-only and default off,
+#: because on macOS and Windows the hold also keeps the screen saver and the
+#: screen lock that follows it from starting.
+STATE_KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
 
 # ── Snapshot / tree budgets ──
 # Defaults are the shipped config.json values; the ``*_LIMIT`` ceilings are the
@@ -468,6 +472,18 @@ AX_PRESS_LADDER: tuple[str, ...] = (AX_PRESS_ACTION, AX_CONFIRM_ACTION, AX_OPEN_
 #: it. Never fall back to ``AXPress`` for it — that would silently turn "open the
 #: context menu" into "activate the control", which is the wrong action entirely.
 AX_MENU_LADDER: tuple[str, ...] = (AX_SHOW_MENU_ACTION,)
+AX_PICK_ACTION = "AXPick"
+AX_INCREMENT_ACTION = "AXIncrement"
+AX_DECREMENT_ACTION = "AXDecrement"
+#: The actions that OPERATE a control, which is what its ``AXEnabled`` governs. A
+#: disabled control ignores them while AX still answers success (seen on a real Mac
+#: for ``AXPress`` on AppKit and WebKit buttons and ``AXIncrement`` on an AppKit
+#: slider), so the macOS driver refuses them on a live ``false``. Every other action
+#: goes ahead: a disabled WebKit button still scrolls into view on
+#: ``AXScrollToVisible``, and ``AXShowMenu`` is a different gesture from a press.
+AX_ENABLED_GOVERNED_ACTIONS: frozenset[str] = frozenset(
+    {*AX_PRESS_LADDER, AX_PICK_ACTION, AX_INCREMENT_ACTION, AX_DECREMENT_ACTION}
+)
 AX_PARENT = "AXParent"
 #: How many ancestors the click ladder walks up looking for a pressable container.
 #: Web content routinely renders a clickable row as a plain unactionable text node
@@ -581,10 +597,13 @@ TRUNCATED_WINDOW_NOTE = (
 #: capture; these are what happened when one was attempted. On Windows a
 #: swapchain window (WindowsTerminal measured) hands ``PrintWindow`` a uniform
 #: frame the blank gate drops and a minimized window has no pixels; on every
-#: platform a native call, the encoder or the spool can fail.
+#: platform a native call, the encoder or the spool can fail. On X11 a window
+#: another one overlaps is not captured, because GetImage returns whatever is
+#: drawn on top.
 OMITTED_BLANK_FRAME = "blank_frame"
 OMITTED_MINIMIZED = "minimized"
 OMITTED_CAPTURE_FAILED = "capture_failed"
+OMITTED_OBSCURED = "obscured"
 #: Each note says the tree is complete, which holds by construction: a truncated
 #: walk renders ``TRUNCATED_WINDOW_NOTE`` instead. The blank-frame note states
 #: only what the gate measured (a frame with no distinct pixels): the same frame
@@ -600,10 +619,15 @@ MINIMIZED_WINDOW_NOTE = (
     "capture; the tree above is complete."
 )
 CAPTURE_FAILED_NOTE = "Screenshot capture failed; the tree above is complete."
+OBSCURED_WINDOW_NOTE = (
+    "Screenshot unavailable: another window covers part of this one, and X11 "
+    "would return that window's pixels instead; the tree above is complete."
+)
 IMAGE_OMITTED_NOTES: dict[str, str] = {
     OMITTED_BLANK_FRAME: BLANK_FRAME_NOTE,
     OMITTED_MINIMIZED: MINIMIZED_WINDOW_NOTE,
     OMITTED_CAPTURE_FAILED: CAPTURE_FAILED_NOTE,
+    OMITTED_OBSCURED: OBSCURED_WINDOW_NOTE,
 }
 #: ``computer_list_apps`` omits a refused app entirely, so a listing that does not
 #: say so reads as complete: a model shown an empty list told the user nothing was
@@ -639,6 +663,13 @@ REFUSAL_DISABLED = (
     "Settings -> Computer Use; it cannot be enabled by an agent."
 )
 REFUSAL_DENIED_APP = "'{app}' is a blocked target for computer use ({reason})."
+
+# ── App identity anchors: the two kinds this module builds; the rest are in ``app_identity`` ──
+#: The platform did not anchor this ref: macOS and Linux refs, and refs a downloaded
+#: driver builds from its own name fields.
+ANCHOR_UNSET = ""
+#: A launch target before its process exists, named by the catalog.
+ANCHOR_LAUNCH_TARGET = "launch_target"
 REFUSAL_SECURE_TARGET = (
     "refusing to send input to a secure (password) field: element {index} of "
     "'{app}' has subrole {subrole}."
@@ -726,6 +757,31 @@ ERR_UNKNOWN_DRAG_PATH = "unknown drag path '{path}'. Supported: {supported}"
 #: omits it entirely: annotating "via 2 straight points" on every slider sweep would
 #: describe the historical gesture as if it were a new one.
 DRAG_SHAPE_NOTE = " via {count} {path} points"
+#: Added by ``service`` to an ok result whose request moved the real pointer, and to a
+#: refusal whose driver set ``DriverResult.moved_pointer``. Nothing puts the pointer
+#: back, and the click or the drop may have brought the window under it forward, so
+#: the model has to tell the user. Drivers never write this themselves.
+NOTE_POINTER_MOVED = (
+    "the real pointer moved and stays where the action left it, and the window under "
+    "it may now be in front with keyboard focus"
+)
+#: Added by ``service`` to a result whose driver set ``DriverResult.took_focus``, a
+#: refusal included. Nothing gives the focus back, so the user's own typing lands in
+#: the target app until they click elsewhere. It names the app, never the element: a
+#: key such as Tab, Return or Escape moves focus on by itself.
+NOTE_FOCUS_TAKEN = (
+    "the user's keyboard focus was moved into this app and stays there, so their next "
+    "keystrokes go to it"
+)
+#: Added by ``service`` when ``DriverResult.took_focus`` is ``None``: a focus write
+#: landed, but the driver could not read whether it moved the user's own focus (a
+#: macOS app whose active state is unreadable, a Windows element that does not hold
+#: the focus it accepted). Said rather than dropped, because a silent reply is the
+#: one that misleads the user. It gives no reason, since the reason differs per driver.
+NOTE_FOCUS_MAY_HAVE_MOVED = (
+    "the user's keyboard focus may have been moved into this app, and if so it stays "
+    "there and their next keystrokes go to it"
+)
 # ``app_post`` / ``global`` need a point. ``auto`` resolving to ``app_post``
 # already has one by construction (that branch is only taken when x/y were
 # given), so this only fires for an explicitly-named method.
@@ -954,6 +1010,19 @@ class ComputerUseUnsupported(ComputerUseError):
     """The current platform (or process) cannot drive computer use at all."""
 
 
+class PartialPointerGesture(ComputerUseUnsupported):
+    """A real-pointer gesture the system accepted only part of.
+
+    ``pointer_moved`` says whether the part that did land moved the operator's real
+    pointer. The driver reports it as ``DriverResult.moved_pointer``, so the refusal
+    still tells the model the pointer stays where that part left it.
+    """
+
+    def __init__(self, message: str, *, pointer_moved: bool) -> None:
+        super().__init__(message)
+        self.pointer_moved = pointer_moved
+
+
 class ComputerUseDenied(ComputerUseError):
     """A policy, governance ceiling, or the primary enable refused the call."""
 
@@ -1016,6 +1085,12 @@ class AppRef:
     ``kAXErrorCannotComplete`` to every attribute read while the real browser
     had a different pid). The pid that owns a visible, layer-0 window is the
     one whose accessibility tree is populated.
+
+    ``anchor`` says what the identity rests on (an ``ANCHOR_*`` kind) and
+    ``image_path`` is the program file a Windows window's process was created from,
+    as the kernel reports it. An ``allowed_apps`` entry matches an anchored ref only
+    when the driver vouches for that anchor (see ``app_identity``); ``key``,
+    ``window_key`` and ``label`` do not read either field.
     """
 
     name: str
@@ -1023,6 +1098,8 @@ class AppRef:
     bundle_id: str = ""
     window_id: int = 0
     window_title: str = ""
+    anchor: str = ANCHOR_UNSET
+    image_path: str = ""
 
     @property
     def key(self) -> str:
@@ -1100,13 +1177,15 @@ class LaunchIdentity:
 
         ``window_title`` carries the display name so the self-target title rule (which
         is a substring test, and the only reason the field is consulted) can still fire
-        on a launch. ``pid`` is 0 because there is no process yet.
+        on a launch. ``pid`` is 0 because there is no process yet, and the anchor is
+        ``ANCHOR_LAUNCH_TARGET``, so an allowed-apps match also asks the driver.
         """
         return AppRef(
             name=self.display,
             pid=0,
             bundle_id=self.key or self.display,
             window_title=self.display,
+            anchor=ANCHOR_LAUNCH_TARGET,
         )
 
 
@@ -1229,6 +1308,21 @@ class DriverResult:
     the MCP stdio loop. ``text`` is already-final prose: on ``ok=False`` it is
     the refusal/error reason WITHOUT the ``Error: `` prefix (the dispatch layer
     adds it once, so the prefix can never be doubled or forgotten).
+
+    ``took_focus`` is True when a keyboard verb moved the operator's own keyboard
+    focus to the addressed element, on a refusal that came after the focus write as
+    well as on a success. ``None`` means the focus write landed but the driver could
+    not read whether it moved the operator's own focus (a macOS app whose frontmost
+    state is unreadable, or a Windows element that accepted ``SetFocus`` and does not
+    hold the focus afterwards), which is said as a possible take rather than dropped.
+
+    ``moved_pointer`` is True on a REFUSED pointer gesture whose delivered part still
+    moved the real pointer (a ``SendInput`` batch cut after its aiming move, or a
+    travel point or release refused after one). An ok result needs no flag: the
+    service reads a pointer move from the request.
+
+    The driver only reports both: ``service`` adds the one sentence for each, so
+    ``text`` never says either itself.
     """
 
     ok: bool
@@ -1236,6 +1330,8 @@ class DriverResult:
     apps: tuple[AppRef, ...] = ()
     app: AppRef | None = None
     snapshot: Snapshot | None = None
+    took_focus: "bool | None" = False
+    moved_pointer: bool = False
 
 
 @dataclass(frozen=True)
@@ -1267,7 +1363,9 @@ class PolicyConfig:
     """The operator-controlled target policy, read from the keystone state file.
 
     ``allowed_apps`` is an optional allow-list (empty = every app that is not
-    denied). ``extra_denied_apps`` can only ADD to the built-in denylist —
+    denied). An entry matches a name, and on Windows it covers a window only when the
+    program file Windows reports for it is installed where this account cannot change
+    it (``app_identity``). ``extra_denied_apps`` can only ADD to the built-in denylist;
     there is deliberately no mechanism to remove a built-in entry, so the
     floor in ``policy.py`` cannot be edited away from the dashboard.
 
@@ -1331,6 +1429,10 @@ class ClickRequest:
     button: str = DEFAULT_MOUSE_BUTTON
     count: int = DEFAULT_CLICK_COUNT
     requested_method: str = ""
+    #: The screen point of a coordinate ``auto`` click the dispatcher resolved to the
+    #: indexed control under it (``point_click``), so ``method`` is ``accessibility``
+    #: and ``point`` is ``None``. The backend re-checks its window owns it before acting.
+    resolved_from: "tuple[float, float] | None" = None
 
     @property
     def moves_pointer(self) -> bool:

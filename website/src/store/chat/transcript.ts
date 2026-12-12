@@ -148,7 +148,7 @@ export function deduplicateByMid(msgs: ChatMessage[]): ChatMessage[] {
  *  independent of it. Returns `merged` unchanged (same reference) when nothing
  *  is carried, so a caller can skip the write.
  */
-export function preserveSettledMcpOauth(existing: ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
+export function preserveSettledMcpOauth(existing: readonly ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
   const oauthMid = (m: ChatMessage): string | undefined => {
     if (m.role !== 'mcp_oauth') return undefined
     const mid = m.meta?.mid
@@ -336,7 +336,7 @@ export function queueAfterSupersededDrain<Q extends { content: string; queueId?:
  *
  *  Deliberately scoped to these two in-place-upsert types; it is the sibling of
  *  the stop/mcp_oauth rules, not a general merge rewrite. */
-export function preserveSettledUpsertRows(existing: ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
+export function preserveSettledUpsertRows(existing: readonly ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
   // LIVE statuses a card row may hold — the backend's `_CHANGE_LIVE` +
   // `_GUIDE_LIVE` (`chat_cards.py`). A merged row in this set is "earlier" and
   // may be carried over by a settled prior copy of the same id.
@@ -475,7 +475,7 @@ export function preserveSettledUpsertRows(existing: ChatMessage[], merged: ChatM
  *  Scope is deliberately the stale-snapshot regression only: a backend that
  *  recorded two SEPARATE rows for one stop id is a backend-writer concern, not
  *  one this merge pass papers over. */
-export function preserveSettledStopState(existing: ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
+export function preserveSettledStopState(existing: readonly ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
   // Reuse the one stop-event predicate (`lib/stopEvent.ts`) rather than
   // re-checking half of it; the id is the backend's upsert key.
   const stopId = (m: ChatMessage): string | undefined => {
@@ -784,6 +784,22 @@ export function tailNotInPage(tail: ChatMessage[], page: ChatMessage[]): ChatMes
   return tail.filter(m => !rowIdentities(m).some(id => seen.has(id)))
 }
 
+/** `page` without its trailing `streaming` row when that row is an older fold
+ *  of the reply segment that opens `newer` (rows the page does not carry, in
+ *  order): the page was read before a tool boundary finalized that segment, so
+ *  showing both draws its text twice. Only the first row past the page can be
+ *  the fold's own segment, since a tool, user or inject row ahead of it starts a
+ *  later segment or turn. That row must be a finalized `assistant` row with an
+ *  identity that starts with the fold's text; otherwise `page` itself is
+ *  returned. */
+export function withoutFinalizedFold(page: ChatMessage[], newer: readonly ChatMessage[]): ChatMessage[] {
+  const fold = page.findLast(m => m.role === 'streaming')
+  if (!fold?.content) return page
+  const next = newer.find(m => m.role !== 'thinking')
+  const finalized = next?.role === 'assistant' && rowIdentities(next).length > 0 && next.content.startsWith(fold.content)
+  return finalized ? page.filter(m => m !== fold) : page
+}
+
 /** Whether `page` already holds a reply to the user row that `local`'s trailing
  *  reply answers: that row is on the page by identity, and an assistant row
  *  follows it there. A local prompt with no identity is never matched, by the
@@ -944,6 +960,23 @@ export function isDurableRow(m: { role?: string }): boolean {
   return !CLIENT_ONLY_ROLES.has(m.role ?? '')
 }
 
+/** Whether a row ends a turn's trailing run of tool rows. A card, a client-only row or a message the
+ *  person typed into the running turn does not: none of them is the turn's own output. */
+export function endsTrailingToolRun(m: Pick<ChatMessage, 'role' | 'meta'>): boolean {
+  return m.role !== 'tool' && m.role !== 'card' && !m.meta?.steer && isDurableRow(m)
+}
+
+/** A running turn opened inside a tool call: a trailing tool row (`endsTrailingToolRun`, the rule the
+ *  tool card's `toolRowIndex` uses) has an id and no `meta.done`. */
+export function endsInRunningCall(rows: readonly ChatMessage[]): boolean {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const m = rows[i]
+    if (m.role === 'tool') { if (m.meta?.tool_call_id && m.meta.done !== true) return true }
+    else if (endsTrailingToolRun(m)) return false
+  }
+  return false
+}
+
 /** How many rows of a kept older head came from SERVER history, for shifting the
  *  paging cursor. The cursor is a row OFFSET, so client-only rows must not count
  *  toward it. Callers already strip `thinking`, so including it in the shared set
@@ -986,7 +1019,7 @@ export function hasUnidentifiedDurableRow(rows: ChatMessage[]): boolean {
  *       normalized to 'assistant' since finalization flips the role.
  *  Returns `incoming` unchanged (reference-equal) when nothing needs carrying. */
 export function mergePreservedClientTs<M extends { role: string; content: string; ts?: string; meta?: Record<string, unknown> }>(
-  existing: M[],
+  existing: readonly M[],
   incoming: M[],
 ): M[] {
   const norm = (r: string): string => (r === 'streaming' ? 'assistant' : r)

@@ -347,8 +347,18 @@ class TestSubagentPatch:
             "type": "slot_patch",
             "data": {
                 "slots": [
-                    {"key": "chat-a", "subagents_running": True, "subagents_queued": 2},
-                    {"key": "chat-b", "subagents_running": False, "subagents_queued": 0},
+                    {
+                        "key": "chat-a",
+                        "subagents_running": True,
+                        "subagents_running_routed": True,
+                        "subagents_queued": 2,
+                    },
+                    {
+                        "key": "chat-b",
+                        "subagents_running": False,
+                        "subagents_running_routed": False,
+                        "subagents_queued": 0,
+                    },
                 ]
             },
         }
@@ -386,7 +396,12 @@ class TestSubagentPatch:
 
         assert capable.types() == ["slot_patch"]
         assert capable.frames()[0]["data"]["slots"] == [
-            {"key": "chat-a", "subagents_running": True, "subagents_queued": 3}
+            {
+                "key": "chat-a",
+                "subagents_running": True,
+                "subagents_running_routed": True,
+                "subagents_queued": 3,
+            }
         ]
         assert legacy.types() == ["slots"]
         assert legacy.frames()[0]["data"][0]["subagents_queued"] == 3
@@ -425,7 +440,12 @@ class TestSubagentPatch:
                 "type": "slot_patch",
                 "data": {
                     "slots": [
-                        {"key": "chat-a", "subagents_running": False, "subagents_queued": depth}
+                        {
+                            "key": "chat-a",
+                            "subagents_running": False,
+                            "subagents_running_routed": False,
+                            "subagents_queued": depth,
+                        }
                     ]
                 },
             }
@@ -459,7 +479,14 @@ class TestSubagentPatch:
             {
                 "type": "slot_patch",
                 "data": {
-                    "slots": [{"key": "chat-a", "subagents_running": False, "subagents_queued": 0}]
+                    "slots": [
+                        {
+                            "key": "chat-a",
+                            "subagents_running": False,
+                            "subagents_running_routed": False,
+                            "subagents_queued": 0,
+                        }
+                    ]
                 },
             }
         ]

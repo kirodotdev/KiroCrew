@@ -8,7 +8,7 @@ import { overlayInset, topOverlays } from './browserLiveClearance'
  *
  * The frame box takes the frame's own aspect ratio, is as wide as the chat
  * column, and is never taller than the transcript's visible height minus the
- * card's own chrome (header, notices, step strip) and minus the part of the
+ * card's own chrome (header, notices, loop line) and minus the part of the
  * transcript the title row and the pinned-prompt banner cover
  * (`browserLiveClearance.overlayInset`), so the grown card's header is never
  * under that banner. When the height cap bites,

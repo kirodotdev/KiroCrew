@@ -1,12 +1,12 @@
 /**
- * The dock terminal's overflow menu (Find, Copy all output, Hide) and its
- * header Fullscreen toggle (#10176, #9906, #41974, #44524).
+ * The dock terminal's overflow menu (Find, Copy all output, Fullscreen, Hide)
+ * and its header Hide / Exit fullscreen slot (#10176, #9906, #41974, #44524).
  *
  * On Linux/Windows the shell keeps bare Ctrl+F (readline forward-char), so the
  * menu's Find item is a discoverable way into scrollback find beside
- * Ctrl+Shift+F, and fullscreen has no chord there at all: the header toggle is
- * the way in. The keycap each control shows must be the chord that platform
- * actually answers.
+ * Ctrl+Shift+F, and fullscreen has no chord there at all: the menu row is the
+ * way in and the header's Exit fullscreen the way out. The keycap each control
+ * shows must be the chord that platform actually answers.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, act } from '@testing-library/react'
@@ -107,29 +107,55 @@ describe('TerminalTabsView overflow menu — Copy all output', () => {
   })
 })
 
-describe('TerminalTabsView header: Fullscreen toggle', () => {
-  it('docked: the header holds More actions and Fullscreen, and Hide is a menu row', async () => {
+describe('TerminalTabsView header: Hide button, Fullscreen menu row', () => {
+  it('docked: the header holds More actions and Hide, and Hide closes the panel in one click', async () => {
     openBottomTerminal()
     renderWithProviders(<TerminalTabsView variant="dock" />)
-    expect(screen.getByRole('button', { name: 'Fullscreen' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Hide terminal panel' })).toBeNull()
-    await openMenu()
-    expect(screen.getByRole('menuitem', { name: 'Hide terminal panel' })).toBeInTheDocument()
-    expect(screen.queryByRole('menuitem', { name: /fullscreen/i })).toBeNull()
-    await closeMenu()
+    const hide = screen.getByTestId('terminal-hide')
+    expect(hide).toHaveAccessibleName('Hide terminal panel')
+    expect(hide).toHaveAttribute('title', 'Hide terminal panel')
+    // Icon-only: no visible word, the name lives in aria-label + title.
+    expect(hide.textContent).toBe('')
+    expect(hide.querySelector('svg')).not.toBeNull()
+    expect(screen.queryByRole('button', { name: /fullscreen/i })).toBeNull()
+    await userEvent.click(hide)
+    expect(isBottomTerminalOpen()).toBe(false)
   })
 
-  it('one button enters and exits fullscreen and keeps focus across the flip', async () => {
+  it('docked: the menu lists Fullscreen and Hide, and its Hide row closes the panel', async () => {
     openBottomTerminal()
     renderWithProviders(<TerminalTabsView variant="dock" />)
-    const toggle = screen.getByTestId('terminal-fullscreen-toggle')
-    await userEvent.click(toggle)
-    expect(screen.getByTestId('terminal-fullscreen-toggle')).toBe(toggle)
-    expect(toggle).toHaveAccessibleName('Exit fullscreen')
-    expect(toggle).toHaveFocus()
-    await userEvent.click(toggle)
-    expect(toggle).toHaveAccessibleName('Fullscreen')
-    expect(toggle).toHaveFocus()
+    await openMenu()
+    expect(screen.getByRole('menuitem', { name: 'Fullscreen' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Hide terminal panel' }))
+    await act(async () => {})
+    expect(isBottomTerminalOpen()).toBe(false)
+  })
+
+  it('the Fullscreen row maximizes, the header slot reads Exit fullscreen, and exiting brings Hide back', async () => {
+    openBottomTerminal()
+    renderWithProviders(<TerminalTabsView variant="dock" />)
+    await openMenu()
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Fullscreen' }))
+    await act(async () => {})
+    const exit = screen.getByTestId('terminal-exit-fullscreen')
+    expect(exit).toHaveAccessibleName('Exit fullscreen')
+    expect(screen.queryByTestId('terminal-hide')).toBeNull()
+    await userEvent.click(exit)
+    // The slot is one element in both states, so focus stays on it.
+    expect(screen.getByTestId('terminal-hide')).toBe(exit)
+    expect(exit).toHaveFocus()
+    expect(exit).toHaveAccessibleName('Hide terminal panel')
+    expect(isBottomTerminalOpen()).toBe(true)
+  })
+
+  it('a double-click on Exit fullscreen exits but does not also hide the panel', async () => {
+    openBottomTerminal()
+    act(() => { setTerminalFullscreen(true) })
+    renderWithProviders(<TerminalTabsView variant="dock" />)
+    await userEvent.dblClick(screen.getByTestId('terminal-exit-fullscreen'))
+    expect(screen.getByTestId('terminal-hide')).toBeInTheDocument()
+    expect(isBottomTerminalOpen()).toBe(true)
   })
 
   it('fullscreen: the menu keeps Hide and has no Fullscreen row, and Hide closes the panel', async () => {
@@ -144,62 +170,61 @@ describe('TerminalTabsView header: Fullscreen toggle', () => {
     expect(isBottomTerminalOpen()).toBe(false)
   })
 
-  it('Linux/Windows: the toggle tooltip is its label, with no aria-keyshortcuts', () => {
+  it('Linux/Windows: no keycap on the Fullscreen row, and Exit fullscreen has no aria-keyshortcuts', async () => {
     platformMock.isMac = false
     openBottomTerminal()
     renderWithProviders(<TerminalTabsView variant="dock" />)
-    const toggle = screen.getByTestId('terminal-fullscreen-toggle')
-    expect(toggle).toHaveAttribute('title', 'Fullscreen')
-    expect(toggle).not.toHaveAttribute('aria-keyshortcuts')
+    await openMenu()
+    expect(screen.queryByTestId('terminal-fullscreen-shortcut')).toBeNull()
+    await closeMenu()
+    act(() => { setTerminalFullscreen(true) })
+    const exit = screen.getByTestId('terminal-exit-fullscreen')
+    expect(exit).toHaveAttribute('title', 'Exit fullscreen')
+    expect(exit).not.toHaveAttribute('aria-keyshortcuts')
   })
 
-  it('macOS: the toggle tooltip names ⇧⌘F in both states and sets aria-keyshortcuts', async () => {
+  it('macOS: the Fullscreen row shows ⇧⌘F, and Exit fullscreen names it in its tooltip', async () => {
     platformMock.isMac = true
     openBottomTerminal()
     renderWithProviders(<TerminalTabsView variant="dock" />)
-    const toggle = screen.getByTestId('terminal-fullscreen-toggle')
-    expect(toggle).toHaveAttribute('title', 'Fullscreen (⇧⌘F)')
-    expect(toggle).toHaveAttribute('aria-keyshortcuts', 'Meta+Shift+F')
-    expect(toggle).toHaveAccessibleName('Fullscreen')
-    await userEvent.click(toggle)
-    expect(toggle).toHaveAttribute('title', 'Exit fullscreen (⇧⌘F)')
+    await openMenu()
+    expect(screen.getByTestId('terminal-fullscreen-shortcut').textContent).toBe('⇧⌘F')
+    await closeMenu()
+    act(() => { setTerminalFullscreen(true) })
+    const exit = screen.getByTestId('terminal-exit-fullscreen')
+    expect(exit).toHaveAttribute('title', 'Exit fullscreen (⇧⌘F)')
+    expect(exit).toHaveAttribute('aria-keyshortcuts', 'Meta+Shift+F')
   })
 
-  it('macOS: ⇧⌘F on the focused toggle toggles fullscreen and is claimed from the global shortcut', async () => {
+  it('macOS: ⇧⌘F on the focused Exit fullscreen button exits and is claimed from the global shortcut', async () => {
     platformMock.isMac = true
     openBottomTerminal()
+    act(() => { setTerminalFullscreen(true) })
     renderWithProviders(<TerminalTabsView variant="dock" />)
-    const toggle = screen.getByTestId('terminal-fullscreen-toggle')
     const seen: boolean[] = []
     const onDocKey = (e: KeyboardEvent) => { if (e.code === 'KeyF') seen.push(e.defaultPrevented) }
     document.addEventListener('keydown', onDocKey)
     try {
-      await userEvent.click(toggle)
-      expect(toggle).toHaveAccessibleName('Exit fullscreen')
+      act(() => { screen.getByTestId('terminal-exit-fullscreen').focus() })
       await userEvent.keyboard('{Meta>}{Shift>}f{/Shift}{/Meta}')
-      expect(toggle).toHaveAccessibleName('Fullscreen')
+      expect(screen.queryByTestId('terminal-exit-fullscreen')).toBeNull()
+      expect(screen.getByTestId('terminal-hide')).toBeInTheDocument()
       expect(seen).toEqual([true])
     } finally {
       document.removeEventListener('keydown', onDocKey)
     }
   })
 
-  it('mobile: no toggle, and Hide stays in the header and closes the panel', async () => {
-    mobileMock.mobile = true
-    openBottomTerminal()
-    renderWithProviders(<TerminalTabsView variant="dock" />)
-    expect(screen.queryByTestId('terminal-fullscreen-toggle')).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: 'Hide terminal panel' }))
-    expect(isBottomTerminalOpen()).toBe(false)
-  })
-
-  it('mobile: the menu has no Hide row', async () => {
+  it('mobile: Hide stays in the header, and the menu has no Fullscreen or Hide row', async () => {
     mobileMock.mobile = true
     openBottomTerminal()
     renderWithProviders(<TerminalTabsView variant="dock" />)
     await openMenu()
+    expect(screen.queryByTestId('terminal-menu-fullscreen')).toBeNull()
     expect(screen.queryByTestId('terminal-menu-hide')).toBeNull()
     await closeMenu()
+    await userEvent.click(screen.getByRole('button', { name: 'Hide terminal panel' }))
+    expect(isBottomTerminalOpen()).toBe(false)
   })
 
   it('narrowing into mobile while fullscreen drops fullscreen and brings Hide back', async () => {
@@ -210,17 +235,14 @@ describe('TerminalTabsView header: Fullscreen toggle', () => {
     mobileMock.mobile = true
     rerender(<TerminalTabsView variant="dock" />)
     await act(async () => {})
-    expect(screen.queryByTestId('terminal-fullscreen-toggle')).toBeNull()
+    expect(screen.queryByTestId('terminal-exit-fullscreen')).toBeNull()
     expect(screen.getByRole('button', { name: 'Hide terminal panel' })).toBeInTheDocument()
-    mobileMock.mobile = false
-    rerender(<TerminalTabsView variant="dock" />)
-    await act(async () => {})
-    expect(screen.getByTestId('terminal-fullscreen-toggle')).toHaveAccessibleName('Fullscreen')
   })
 
-  it('popout: no Fullscreen toggle', () => {
+  it('popout: no Hide or Exit fullscreen in the header', () => {
     openBottomTerminal()
     renderWithProviders(<TerminalTabsView variant="popout" />)
-    expect(screen.queryByTestId('terminal-fullscreen-toggle')).toBeNull()
+    expect(screen.queryByTestId('terminal-hide')).toBeNull()
+    expect(screen.queryByTestId('terminal-exit-fullscreen')).toBeNull()
   })
 })

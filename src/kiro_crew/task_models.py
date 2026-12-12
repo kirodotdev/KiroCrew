@@ -91,6 +91,10 @@ class Task:
     # before it asks ``on_approval(task)``: up to three runs execute at once
     # and their task indexes overlap, so a gate names its run from here.
     run_task_id: str = ""
+    # Set when the step's commit failed while the worktree held changes, and
+    # cleared by the run's next commit (git_coord.commit_step). A passed step
+    # that carries it keeps the run's worktree (git_coord.keeps_worktree).
+    uncommitted_work: bool = False
 
     if not TYPE_CHECKING:
 
@@ -168,6 +172,10 @@ class Project:
     # agent.subagent_memory. Both persisted with the run.
     include_memory: bool = True
     memory_default: bool = False
+    # The folder of the chat that started this run, captured once at the start and
+    # persisted: the run's folder-scoped hooks follow it, whatever later happens to
+    # that chat. None when the start had no folder (a cron job, a projectless chat).
+    origin_project: str | None = None
     work_dir: str = ""
     last_task_time: float = 0.0
     branch_name: str = ""

@@ -182,10 +182,11 @@ def test_enabled_trusted_app_origin_reaches_frame_src_and_disable_drops_it(
     assert _frame_src().count("https://video.example.com") == 0
 
 
-def test_the_scan_publishes_the_origin_and_shares_its_manifest_read(
+def test_the_scan_publishes_the_origin_and_reads_no_disabled_apps_manifest(
     trusted: set[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The scan's own manifest read is the one the record's consent check judges.
+    # A disabled app's record is read without its consent check, so only the enabled
+    # app's manifest is read.
     trusted.update({"player", "parked"})
     _install(tmp_path, "player", ["https://video.example.com"])
     _install(tmp_path, "parked", ["https://parked.example.com"], enabled=False)
@@ -201,11 +202,117 @@ def test_the_scan_publishes_the_origin_and_shares_its_manifest_read(
     frame_sources.refresh_frame_sources()
     assert _frame_src().count("https://video.example.com") == 1
     assert "https://parked.example.com" not in _frame_src()
-    # One read per app serves the scan and the consent check; the enabled app's
-    # approved-set lookup may read its record, and so its manifest, once more.
+    # The enabled app's approved-set lookup may read its record, and so its manifest,
+    # once more.
     counted = collections.Counter(reads)
-    assert counted["parked"] == 1
+    assert "parked" not in counted
     assert 1 <= counted["player"] <= 2
+
+
+def test_an_owner_disabled_app_drops_its_origin_unread(
+    trusted: set[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The owner's disable stands outside the app's tree; the scan still sees it, and
+    # reads no manifest for the app it skips.
+    trusted.add("player")
+    _install(tmp_path, "player", ["https://video.example.com"])
+    frame_sources.refresh_frame_sources()
+    assert _frame_src().count("https://video.example.com") == 1
+    reads: list[str] = []
+    real = AppManifest.from_json_file.__func__
+
+    def counting(cls: type[AppManifest], path: Any) -> AppManifest:
+        reads.append(Path(path).parent.name)
+        return real(cls, path)
+
+    monkeypatch.setattr(AppManifest, "from_json_file", classmethod(counting))
+    protected_app_state.set_owner_disabled("player", True)
+
+    frame_sources.refresh_frame_sources()
+
+    assert "https://video.example.com" not in _frame_src()
+    assert reads == []
+
+
+def test_an_app_whose_consent_the_record_leaves_open_still_frames(
+    trusted: set[str], tmp_path: Path
+) -> None:
+    # A record with no consent key beside a manifest that declares the grant: the
+    # consent check reads the manifest and calls it pending. The scan uses only the
+    # enabled state, so the approved origin is published.
+    trusted.add("player")
+    _install(tmp_path, "player", ["https://video.example.com"])
+    root = app_dir("player")
+    manifest = json.loads((root / APP_MANIFEST_FILENAME).read_text(encoding="utf-8"))
+    manifest["permissions"] = {**manifest.get("permissions", {}), "sessionApproval": True}
+    (root / APP_MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
+    record = json.loads((root / "installed.json").read_text(encoding="utf-8"))
+    record.pop("sessionApprovalConsentPending", None)
+    record.pop("memberThreadsConsented", None)
+    (root / "installed.json").write_text(json.dumps(record), encoding="utf-8")
+    assert _read_installed("player").sessionApprovalConsentPending is True, "premise"
+
+    frame_sources.refresh_frame_sources()
+
+    assert _frame_src().count("https://video.example.com") == 1
+
+
+def test_an_owner_disable_during_the_scan_keeps_the_origin_out(
+    trusted: set[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The disable lands while the enabled app's consent check reads its manifest: the
+    # record read that holds that check sees it, so the origin stays out.
+    trusted.add("player")
+    _install(tmp_path, "player", ["https://video.example.com"])
+    real = AppManifest.from_json_file.__func__
+
+    def disable_while_reading(cls: type[AppManifest], path: Any) -> AppManifest:
+        if Path(path).parent.name == "player":
+            protected_app_state.set_owner_disabled("player", True)
+        return real(cls, path)
+
+    monkeypatch.setattr(AppManifest, "from_json_file", classmethod(disable_while_reading))
+    looked_up: list[str] = []
+    real_approved = frame_sources._approved
+
+    def approved(name: str, declared: list[str]) -> list[str]:
+        looked_up.append(name)
+        return real_approved(name, declared)
+
+    monkeypatch.setattr(frame_sources, "_approved", approved)
+
+    frame_sources.refresh_frame_sources()
+
+    assert "https://video.example.com" not in _frame_src()
+    # Skipped before the trust and approval lookups, which read (and can write) the
+    # app's grant store.
+    assert looked_up == []
+
+
+def test_a_failed_consent_read_is_read_again_in_the_same_scan(
+    trusted: set[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The record leaves consent open, so its consent check reads the manifest first; a
+    # read that fails is not kept, and the scan's own use reads it again.
+    trusted.add("player")
+    _install(tmp_path, "player", ["https://video.example.com"])
+    record = json.loads((app_dir("player") / "installed.json").read_text(encoding="utf-8"))
+    assert record.get("memberThreadsConsented") is not True, "premise: consent is open"
+    real = AppManifest.from_json_file.__func__
+    failed: list[str] = []
+
+    def first_player_read_fails(cls: type[AppManifest], path: Any) -> AppManifest:
+        if Path(path).parent.name == "player" and not failed:
+            failed.append("player")
+            raise OSError(5, "Input/output error")
+        return real(cls, path)
+
+    monkeypatch.setattr(AppManifest, "from_json_file", classmethod(first_player_read_fails))
+
+    frame_sources.refresh_frame_sources()
+
+    assert failed == ["player"]
+    assert _frame_src().count("https://video.example.com") == 1
 
 
 def test_a_folder_with_no_record_and_a_broken_manifest_adds_nothing(
@@ -369,7 +476,7 @@ async def test_reconciler_tick_publishes_and_drops_a_trust_change(
     # Nothing published yet: only the loop's own tick may put the origin there.
     monkeypatch.setattr(frame_sources, "_published", "")
     monkeypatch.setattr(hr, "POLL_INTERVAL_SECS", DEFAULT_INTERVAL_SECS)
-    monkeypatch.setattr(hr, "list_apps", lambda: [])
+    monkeypatch.setattr(hr, "list_apps", lambda **_: [])
 
     async def no_pass(installed: Any) -> None:
         return None

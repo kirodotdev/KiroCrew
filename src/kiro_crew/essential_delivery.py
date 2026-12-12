@@ -123,6 +123,25 @@ class EssentialDelivery:
         #: ``None`` until the first stream starts.
         self.request_floor: float | None = None
         self._report: tuple[str, Callable[[str], None]] | None = None
+        #: Per scope part: the value bind scopes name, and the last known reading.
+        self._settled: dict[str, tuple[object, object]] = {}
+
+    def settled(self, part: str, value: object) -> object:
+        """The value a bind scope names for *part*, a reading that is unknown (falsy) at first.
+
+        The served model and the model's context window are not known before the
+        backend has answered a turn, so on ``auto`` they become known on the
+        second turn of the same conversation. Only a change from one known value
+        to another changes what this returns; the first known value, and an
+        unknown reading later, keep the value the scope already named.
+        """
+        with self._lock:
+            scoped, known = self._settled.get(part, (None, None))
+            if value and value != known:
+                if known:
+                    scoped = value
+                self._settled[part] = (scoped, value)
+            return scoped
 
     def report_next_send(self, prompt: str, report: Callable[[str], None]) -> None:
         """Call *report* with the text the next :meth:`stream` of *prompt* hands its send.
@@ -184,6 +203,7 @@ class EssentialDelivery:
         with self._lock:
             self._epoch += 1
             self._acknowledged.clear()
+            self._settled.clear()
 
     def prepare_command(self, command: str) -> bool:
         """Invalidate before a history-discarding slash command reaches the wire.

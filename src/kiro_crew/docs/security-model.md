@@ -37,7 +37,7 @@ settings; see [Where the layers stop](#where-the-layers-stop).
 | Layer | What it does | What it protects against |
 |---|---|---|
 | Interactive approval | Asks you before a tool call runs (opt-in; the default `auto` approves automatically) | A surprising or destructive action you did not intend |
-| Denied-command rules | Refuses known-dangerous command shapes at Kiro Crew's own gate | Credential exfiltration, destructive and self-protection commands |
+| Denied-command rules | Refuses known-dangerous command shapes at Kiro Crew's own gate; the built-in rules ship off and you turn on the ones you want | Credential exfiltration, destructive and self-protection commands |
 | Filesystem gate | Refuses file-tool reads and writes of credential and settings paths | A tool reading `~/.aws` or rewriting your config |
 | Input validation | Checks every Kiro Crew tool call against a schema | Malformed or oversized tool input, hidden-character tricks |
 | Output redaction | Owner switch, off by default: masks credentials in what other people or apps can see | A secret reaching a channel, a teammate, a shared link or an app |
@@ -90,17 +90,24 @@ and it is derived from the **actual command**, not the title the model gave it.
 
 Approval — or its absence — never routes a deny through on its own. The deny and
 governance checks run first, so neither a trust decision, a YOLO grant nor the
-`auto` default can pass a blocked action. The one way past a denied-command rule
-is your own click on its override card, described next.
+`auto` default can pass a blocked action. The way past a denied-command rule is
+its override card, described next: your own click answers it, and so do YOLO and
+"Trust all tools" for most rules.
 
 ### Denied-command rules
 
-Some command shapes are refused at the gate whatever the approval mode: reading
-credential files into an outbound request, destructive infrastructure and data
-operations, publishing to a protected branch, and the agent trying to disable
-Kiro Crew or mint its own dashboard token. You can see the full list, disable
-individual rules, disable them all, and add your own patterns, in
-**Settings → Security**.
+Kiro Crew ships built-in rules for command shapes such as reading credential
+files into an outbound request, destructive infrastructure and data operations,
+publishing to a protected branch, and the agent minting its own dashboard token.
+**Every built-in rule ships off.** A rule you turn on in **Settings → Security**
+refuses its shape at the gate whatever the approval mode; until then, a
+prompt-injected agent can run that shape. You can see the full list, turn
+individual rules on and off, turn them all off at once, and add your own
+patterns, which apply as soon as you add them, in **Settings → Security**. Three
+things are enforced with nothing turned on: the always-on floors that have no
+toggle (the agent restarting, stopping, updating or uninstalling Kiro Crew, and
+a push whose target branch cannot be read), any rule a governance policy pins,
+and your own patterns.
 
 **You can waive most of these rules yourself, one call or one chat at a time.**
 When a denied-command rule refuses a shell command in a dashboard chat you are
@@ -110,11 +117,26 @@ session** and **Deny**. An allow runs the gate again with only that one rule
 waived, so any other rule the command breaks still refuses it, and each waiver
 is written to the audit log (the call is refused if that write fails). "Allow
 for this session" keeps the waiver in memory for that chat only; it ends with
-the chat or a gateway restart and never changes your saved rule settings. Only
-the owner's own click on the dashboard answers the card: a trust rule, a YOLO
-grant and the `auto` default never do, and a chat started by an app, a cron
-job or a messaging channel gets no card; neither does a chat on any other
-harness. Some refusals are never offered for a waiver: the self-protection and
+the chat or a gateway restart and never changes your saved rule settings. Your
+own click on the dashboard answers the card. When YOLO reaches the chat, or you
+turned on **Trust all tools** for it, no card is shown on a turn you sent: each
+refused call is allowed once, every time, with the same second check and audit
+entry, which names the grant, and a line in the chat says which rule stepped
+aside. Nothing is kept for the session, so turning the grant off stops it at
+once. Only a Trust you turned on yourself counts here: one an app, a cron or a
+teammate turned on, or one restored after a restart, still auto-approves
+ordinary calls but leaves these cards for you until you pick Trust again. A per-command trust rule and the `auto` default never do this. Under every grant
+a few rules the maintainer chose still wait for your click: wiping the disk or your home folder (`rm -rf /`, `rm -rf ~`,
+`mkfs`, `dd` onto a device), any push the protected-branch rules refuse, and a
+reverse shell. A chat started by an app, a cron job or a messaging channel gets
+no card; neither does a chat on any other harness.
+
+The same two grants also answer an MCP server's confirm-only question (one that
+only asks "Approve?", with nothing to fill in) with no card, when it belongs to a
+call the agent made itself and the grant approved; a line in the chat shows what
+was confirmed. A question that asks you to type or
+pick something, a sign-in link, and a question from a sub-agent's call still wait
+for you. Some refusals are never offered for a waiver: the self-protection and
 credential-exfiltration rules, a push whose target the protected-branch check
 cannot read, the command-nesting depth cap, any rule a governance policy pins,
 and any rule your edition's security overlay adds.
@@ -156,7 +178,7 @@ state, and the runtime config are instead **read-only**: the agent can read them
 but cannot write them. They are left readable on purpose — hiding a ceiling file
 would make it resolve to the *permissive default*, which is the opposite of what
 you want — and read-only is enough, because the risk is an agent rewriting its
-own ceiling (setting `disable_all` to switch off the deny gate on the next
+own ceiling (clearing `enabled_ids` to switch off the deny rules on the next
 restart), not reading it. The result, **wherever the Kiro Crew sandbox is
 active**, is that your settings and an enterprise ceiling are **un-disableable
 from inside the agent**. That write seal is a Kiro Crew sandbox rule, not an OS
@@ -304,19 +326,22 @@ the agent's own configuration granted it, and — because the policy files are
 read-only to sandboxed code — the agent cannot rewrite the ceiling it runs under
 (it can read it, which is deliberate: a hidden ceiling file would resolve to the
 permissive default). On such a host the policy can **pin** denied-command rules
-so you cannot disable them, not even with "disable all" — which rules are pinned
+so they are on whether or not you turned them on, and you cannot turn them off,
+not even with "disable all" — which rules are pinned
 is set by the policy's `commands` scope, and composes with your settings on a
 tightest-wins basis (the categories an enterprise typically pins are listed in
 [Blocked commands](blocked-commands.md)). `kirocrew policy show` and
 `kirocrew policy explain` print the ceiling in force.
 
-**Governance reaches computer use through one on/off key only.** Driving native
+**Governance reaches computer use through two on/off keys only.** Driving native
 desktop applications is an opt-in you grant on a protected file, enforced on its
 own dispatch path rather than the command gate; it is off by default. That
 opt-in is ANDed with the `capabilities.computer_use` policy key: a policy that
 turns the key off keeps desktop control off whatever the opt-in says, and an
-enterprise build keeps it off until a policy turns the key on. Nothing finer —
-which apps, which actions, approval — is governed. See
+enterprise build keeps it off until a policy turns the key on. A second key,
+`capabilities.keep_screen_awake`, lets a policy forbid keeping the screen awake
+during a run, which would otherwise hold off the screen saver and its lock.
+Nothing finer — which apps, which actions, approval — is governed. See
 [Computer use](computer-use.md) for what it can and cannot reach.
 
 ## Where the layers stop
@@ -392,8 +417,9 @@ that should drive the host-versus-container decision at the end.
 - **A denied-command rule can be waived by its owner.** Where the override card
   is offered, it lets you allow one refused call, or that rule for the rest of a
   chat, with your own dashboard click. The refusals listed above as never
-  offered keep their refusal, and no automatic approval answers the card, but
-  every other rule is only as firm as the person clicking.
+  offered keep their refusal. YOLO and "Trust all tools" answer the card for
+  every rule except the few held for your click, so with either grant on, those
+  other rules no longer stop a command the agent decides to run.
 
 - **On Windows and on macOS's delegated path, Kiro Crew's own credential masks
   do not apply.** When isolation is delegated to kiro-cli's built-in sandbox,

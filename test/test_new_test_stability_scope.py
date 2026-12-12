@@ -14,9 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 from new_test_stability_scope import filter_stability_scope  # noqa: E402
 
-# ---------------------------------------------------------------------------
 # Basic inclusion / exclusion
-# ---------------------------------------------------------------------------
 
 
 def test_leaf_test_file_kept():
@@ -46,9 +44,7 @@ def test_subdirectory_test_excluded():
     assert filter_stability_scope(["test/workflows/test_foo.py"], set()) == []
 
 
-# ---------------------------------------------------------------------------
 # Corpus gate exclusion
-# ---------------------------------------------------------------------------
 
 
 def test_corpus_gate_excluded():
@@ -63,9 +59,7 @@ def test_non_gate_kept_when_gate_set_non_empty():
     assert result == ["test/test_foo.py"]
 
 
-# ---------------------------------------------------------------------------
 # Order and deduplication (order is preserved, list is the input)
-# ---------------------------------------------------------------------------
 
 
 def test_order_preserved():
@@ -78,9 +72,7 @@ def test_empty_inputs():
     assert filter_stability_scope([], {"test/test_gate.py"}) == []
 
 
-# ---------------------------------------------------------------------------
 # Mixed input (src changes + test changes, the non-leaf PR shape)
-# ---------------------------------------------------------------------------
 
 
 def test_mixed_pr_diff_keeps_only_test_files():

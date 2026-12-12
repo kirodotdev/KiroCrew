@@ -77,7 +77,7 @@ def _resolve_runtime_source(session_key: str, runtime_source: str | None = None)
         source = "background"
     elif session_key == "_hb":
         source = "heartbeat"
-    elif session_key == "cli_chat":
+    elif session_key == "cli_chat" or session_key.startswith("cli_chat:"):
         source = "cli"
     else:
         source = "slack"
@@ -350,6 +350,30 @@ def _reply_language_rule(code: object) -> str:
     )
 
 
+def _auto_language_rule(code: object) -> str:
+    """The rule for a chat under Auto, from its stored language (``reply_language``).
+
+    ``""`` (no value passed, e.g. a fixed setting or a caller that tracks no chat)
+    adds nothing. A named code spells out ``reply_language.NAMES``; every other value
+    asks to follow the user's latest request.
+    """
+    from kiro_crew import reply_language
+
+    if not isinstance(code, str) or not code:
+        return ""
+    name = reply_language.NAMES.get(code)
+    if not name:
+        return (
+            "## Reply language\n\nReply in the language of the user's latest request, "
+            "unless the user asked for another language."
+        )
+    return (
+        "## Reply language\n\n"
+        f"Reply in {name}. If the user writes in, or asks for, a different "
+        "language, follow the user."
+    )
+
+
 def _response_preferences_apply(session_key: str, runtime_source: str | None = None) -> bool:
     """Whether the reply-style block belongs in this session's context.
 
@@ -365,7 +389,9 @@ def _response_preferences_apply(session_key: str, runtime_source: str | None = N
     return _resolve_runtime_source(session_key or "", runtime_source) != "subagent"
 
 
-def _build_response_preferences_section(cfg: "KiroCrewConfig") -> str:
+def _build_response_preferences_section(
+    cfg: "KiroCrewConfig", *, soul_voice: bool = False, auto_language: str = ""
+) -> str:
     """Build the [RESPONSE PREFERENCES] block from ``dashboard.verbosity`` and
     ``dashboard.preferred_language``.
 
@@ -386,13 +412,24 @@ def _build_response_preferences_section(cfg: "KiroCrewConfig") -> str:
     that carries its own style guidance; a bare ``##`` heading in the middle of
     the context would have no stated rank against it.
 
+    *soul_voice* is a Bot turn whose own Soul sets how it talks
+    (``context_assembly.member.member_soul``): the style level is left out and the
+    Soul in its member section takes its place, while the reply language stays.
+    The owner's ruling that a Bot's Soul wins over the style is the
+    ``docs/decisions/`` entry on a Bot's own Soul.
+
+    *auto_language* is the chat's stored language under Auto
+    (``reply_language.turn_language``); it is used only when no language is set.
+
     Returns ``""`` when the level is ``default`` or unrecognised and no
-    preferred language is set.
+    language rule applies.
     """
     dashboard = getattr(cfg, "dashboard", None)
-    level = getattr(dashboard, "verbosity", "default")
+    level = "default" if soul_voice else getattr(dashboard, "verbosity", "default")
     rules = _reply_style_rules(level if isinstance(level, str) else "default")
-    language = _reply_language_rule(getattr(dashboard, "preferred_language", ""))
+    language = _reply_language_rule(
+        getattr(dashboard, "preferred_language", "")
+    ) or _auto_language_rule(auto_language)
     rules = "\n\n".join(part for part in (rules, language) if part)
     if not rules:
         return ""
@@ -408,16 +445,19 @@ def _build_response_preferences_section(cfg: "KiroCrewConfig") -> str:
     )
 
 
-def reply_language_refresh(cfg: "KiroCrewConfig") -> str:
+def reply_language_refresh(cfg: "KiroCrewConfig", auto_language: str = "") -> str:
     """The follow-up turn's short ``## Reply language`` reminder, or ``""``.
 
     The full frame rides only session start, resume and post-compaction. A long
     session's later turns -- auto-nudge and monitor cycles, work-ledger wakes,
     worker reports, crons -- carry English nudge text and tool output, and the
     model drifts to English without this line. Only the language half repeats:
-    the style rules are long and their loss is not the reported failure.
+    the style rules are long and their loss is not the reported failure. Under
+    Auto the chat's stored *auto_language* names it instead.
     """
-    rule = _reply_language_rule(getattr(getattr(cfg, "dashboard", None), "preferred_language", ""))
+    rule = _reply_language_rule(
+        getattr(getattr(cfg, "dashboard", None), "preferred_language", "")
+    ) or _auto_language_rule(auto_language)
     if not rule:
         return ""
     return f"{_RESPONSE_PREFERENCES_HEADER}\n{rule}\n{_RESPONSE_PREFERENCES_FOOTER}\n\n"
@@ -633,6 +673,36 @@ def computer_use_block(mounted: bool) -> str:
     absent server needs the prompt: the short pointer to the setting.
     """
     return "" if mounted else _COMPUTER_USE_UNAVAILABLE
+
+
+# The shipped prompt's line for the ``pinned_memory`` tool, on a line of its own in
+# the capability list. Present only while ``memory.pinned_memory`` is on: a session
+# where it is off is not told to pin anything. It rides the agent prompt, so it
+# reaches every harness on the one path that prompt takes, at session start and
+# after each compaction; ``pinned_memory_upkeep.intro_due`` sends it once to a
+# session that started before the switch went on.
+PINNED_MEMORY_TOKEN = "{{PINNED_MEMORY_BLOCK}}"
+PINNED_MEMORY_LINE = (
+    "- `pinned_memory`: memories this chat must not lose. Each pinned memory is sent "
+    "again whole after every compaction, so a fuller set is fine. Pin what the person "
+    "told you to remember or must not lose, standing rules, and facts the task depends "
+    "on: `op=pin` with the kind and id `memory_recall` or the Memory page gives, or "
+    "`op=remember_and_pin` to save new content and pin it. Unpin (`op=unpin`) what no "
+    "longer applies, and tidy when asked: merge pins that overlap, rewrite long ones "
+    "shorter. `op=list` shows the pins. A pin only points at a saved memory: a "
+    "correction still needs `learn_add` (or `remember_and_pin`) to be saved."
+)
+
+
+def resolve_pinned_memory(prompt: str, told: bool) -> str:
+    """*prompt* with its ``{{PINNED_MEMORY_BLOCK}}`` line resolved; an empty one leaves no line.
+
+    *told* is whether this session gets the line: the feature is on and the chat is
+    one pin code may act for (``pinned_memory.may_pin``).
+    """
+    if told:
+        return prompt.replace(PINNED_MEMORY_TOKEN, PINNED_MEMORY_LINE)
+    return prompt.replace(PINNED_MEMORY_TOKEN + "\n", "").replace(PINNED_MEMORY_TOKEN, "")
 
 
 # The shipped prompt marks its Browser section in place, each marker on a line of its

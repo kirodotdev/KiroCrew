@@ -15,9 +15,8 @@ Register fields match :meth:`PoolKey.from_register`; hashes use SHA-256
 (stdlib). Bridge phase is NOT wrapped in a timeout (learned correction
 — a single timeout around a long-lived session silently kills healthy
 streams). Import budget: stdlib, ``transport`` and the stdlib-only leaves it
-needs to connect. The stub runs once per session per MCP server, so anything
-else -- pool, config, metrics, the caller and cleanup helpers -- is imported by
-the function that uses it (see :data:`_DEFERRED`), and
+needs to connect. The stub runs once per session per MCP server, so what it may
+load while bridging is bounded (see the import-budget comment below), and
 ``test_mcp_gateway_stub_import_budget.py`` holds the line.
 """
 
@@ -91,11 +90,12 @@ from kiro_crew.mcp_gateway.stub_register import (
 #   Register payload and connects on every start -- so importing them here
 #   rather than inside a function changes when, not whether, and the eager
 #   spelling is the readable one.
-# * ``mcp_gateway.pool``, ``metrics.events`` and ``jsonl_util`` are NOT on that
-#   path, and ``pool`` in particular costs the whole config package (its body
-#   resolves the read-buffer ceiling, which reads config). They are imported by
-#   the function that needs them: a reconnect counter, a fallback record, a
-#   degrade check. ``test_mcp_gateway_stub_import_budget.py`` holds that line.
+# * ``mcp_gateway.pool`` and ``jsonl_util`` are NOT on that path, and ``pool``
+#   in particular costs the whole config package (its body resolves the
+#   read-buffer ceiling, which reads config). They are imported by the function
+#   that needs them: a fallback record, a degrade check. The stub records no
+#   metric: the daemon counts a reconnect, so the stub never builds a recorder.
+#   ``test_mcp_gateway_stub_import_budget.py`` holds that line.
 #
 # The ceiling the stub DOES need comes from the stdlib-only ``read_limits``
 # leaf, and the pool label it logs comes from ``hashing.format_pool_label``, so neither
@@ -401,6 +401,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BINARY_HASH_CAP_BYTES,
         _CONFIG_SNAPSHOT_PLACEHOLDER,
         _KIROCREW_MCP_SUBCOMMANDS,
+        _SCRIPT_SUFFIXES,
         _ancestor_pids,
         _binary_version,
         _crew_home,

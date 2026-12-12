@@ -19,10 +19,11 @@ inferred (``test/test_codex_session_mcp.py::test_real_codex_acp_accepts_the_crew
 1. **One element the adapter will not take costs the whole session, and
    which elements those are is measured.** ``codex-acp`` advertises
    ``agentCapabilities.mcpCapabilities`` as ``{"acp": false, "http": true,
-   "sse": false}`` (1.11.0 through 2.3.0). An ``sse`` element that parses as
-   its transport -- one carrying the schema-required ``headers`` array, which
-   is the shape Crew's translation emits -- is refused with ``-32600`` (``Codex
-   doesn't support MCP SSE transport protocol``), and the refusal fails the
+   "sse": false}`` (1.11.0 through 2.3.0; 2.12.1 answers ``"acp": true``). An
+   ``sse`` element that parses as its transport -- one carrying the
+   schema-required ``headers`` array, which is the shape Crew's translation
+   emits -- is refused (``Codex doesn't support MCP SSE transport protocol``,
+   ``-32600`` up to 2.3.0 and ``-32602`` on 2.12.1), and the refusal fails the
    WHOLE ``session/new``: every server in the array lost over one entry. Since
    2.3.0 the adapter validates the array against the ACP schema, so an element
    that parses as no variant -- the same ``sse`` element without ``headers``,
@@ -68,6 +69,7 @@ from collections.abc import Collection
 from typing import Any, Mapping
 
 from kiro_crew.acp import session_mcp
+from kiro_crew.acp.mcp_session_report import WITHHELD_TOOL_LIMIT
 from kiro_crew.acp.session_mcp import CONTROL_PLANE_SERVERS, session_mcp_projection
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CODEX,
@@ -219,11 +221,11 @@ def drop_unadvertised_transports(
     Why this is not tidiness: codex-acp refuses an element whose transport it
     declares unsupported, and the refusal fails the WHOLE ``session/new``. A
     schema-complete element (an ``sse`` entry with its ``headers`` array, the
-    shape Crew emits) is refused with ``-32600``; since 2.3.0 a bare one, or an
-    unknown tag, is refused with ``-32602`` (up to 2.2.2 those were accepted and
-    never wired). This filter is therefore what keeps one unsupported entry from
-    costing the session -- and the array is the only channel Crew has onto that
-    session.
+    shape Crew emits) is refused with ``-32600`` (``-32602`` on 2.12.1); since
+    2.3.0 a bare one, or an unknown tag, is refused with ``-32602`` (up to 2.2.2
+    those were accepted and never wired). This filter is therefore what keeps one
+    unsupported entry from costing the session -- and the array is the only
+    channel Crew has onto that session.
 
     **An unknown advertisement keeps stdio only.** The fail-safe direction, and not
     an arbitrary one: ACP requires every agent to support stdio, so it is the one
@@ -384,7 +386,8 @@ def codex_elements(
 
     A folded name is still claimed only once, first writer keeping it: two spec
     entries CAN legitimately fold together (``"my server"`` and ``"my_server"``),
-    codex would let the second silently take the first's slot, and a session whose
+    codex-acp up to 2.3.0 let the second silently take the first's slot and 2.12.1
+    refuses the whole ``session/new`` over the pair, and a session whose
     roster does not match what registered is worth a warning either way. With no
     credential on a spec element this is an ordinary naming clash, not a privilege
     question.
@@ -412,8 +415,8 @@ def codex_elements(
         if folded in claimed:
             logger.warning(
                 "codex session MCP: dropping a second server that folds to the name %r "
-                "(raw name %r) -- codex registers by name, so keeping both would let one "
-                "silently take the other's slot",
+                "(raw name %r) -- codex registers by name, so keeping both would lose one "
+                "server or fail the whole session/new",
                 folded,
                 raw_name,
             )
@@ -482,6 +485,8 @@ def codex_projection(
         bot_app_tools_carried=ACP_BACKEND_CODEX in ACP_BACKENDS_MATE_WORKER_KIT,
     )
     withheld = codex_withheld_servers(projection.restricted)
+    # The servers a switched-off tool withholds whole here, for the session's report.
+    tool_limited: set[str] = set()
     kept: list[dict[str, Any]] = []
     for element in projection.servers:
         name = element.get("name")
@@ -489,6 +494,8 @@ def codex_projection(
             # The grant and restrictions come from the same parsed spec as the
             # rest of this array. Only the gateway's managed launch gets identity.
             if name in projection.restricted or name in projection.disabled_servers:
+                if name in projection.restricted:
+                    tool_limited.add(str(name))
                 continue
             # Imported at call time, as session_mcp does: it loads dashboard code.
             from kiro_crew.acp.default_crew_servers import narrowed_per_tool
@@ -498,6 +505,7 @@ def codex_projection(
             ):
                 # This array cannot apply an ``excludedTools`` entry, so a narrowed
                 # work ledger stays withheld whole rather than mounting un-narrowed.
+                tool_limited.add(str(name))
                 continue
             managed = session_mcp.managed_mcp_spec_entry(name, include_opt_in=True)
             owned = session_mcp.acp_server_element(name, managed) if managed else None
@@ -512,6 +520,8 @@ def codex_projection(
                 "cannot work is the defect this projection exists to remove",
                 name,
             )
+            if name in projection.restricted:
+                tool_limited.add(str(name))
             continue
         kept.append(element)
     out: list[dict[str, Any]] = codex_elements(
@@ -539,6 +549,9 @@ def codex_projection(
                 "the server it wraps, and a stub re-adds it unrestricted",
                 name,
             )
+            # Only a server the spec selects: one it never selects is not withheld.
+            if name in projection.restricted and projection.allowlist.grants(str(name)):
+                tool_limited.add(str(name))
             continue
         if not projection.allowlist.grants(str(name)):
             # The overlay is written per agent from the GLOBAL settings file as well
@@ -568,6 +581,9 @@ def codex_projection(
             continue
         out.append(dict(stub))
     denied = frozenset((codex_name(server), tool) for server, tool in projection.disabled_tools)
+    held = dict(projection.withheld)
+    for name in sorted(tool_limited):
+        held.setdefault(name, WITHHELD_TOOL_LIMIT)
     return SessionProjection(
         params={"mcpServers": out},
         denied_tools=denied,
@@ -580,6 +596,7 @@ def codex_projection(
         derived_spec_snapshot=projection.derived_spec_snapshot,
         zero_tools=projection.zero_tools,
         agent_spec=projection.agent_spec,
+        withheld_servers=tuple(held.items()),
     )
 
 

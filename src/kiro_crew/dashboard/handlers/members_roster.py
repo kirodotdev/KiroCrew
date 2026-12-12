@@ -490,6 +490,12 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
                 # Whether the sessions its thread opens stay in the person's own
                 # session list (crew_mode.list_view); its Sessions list's switch.
                 "show_sessions_in_list": bool(agent_cfg.show_sessions_in_list),
+                # The prompts the Bot's empty chat offers as buttons. Masked like the
+                # other free text, but a masked value is left out rather than shown as
+                # the sentinel, because a press sends the text.
+                "starters": [
+                    s for s in getattr(agent_cfg, "starters", None) or [] if _roster_mask(s) == s
+                ],
                 # Whether the PERSON created this crewmate: the crew manager's
                 # own origin (`source == "kirocrew"`) AND a member id, which is
                 # assigned when its member memory is allocated. Both create
@@ -504,6 +510,9 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
                 # The rule is owned by `members.is_person_created_crewmate`, which the
                 # `kirocrew.inventory.members` gauge counts with too.
                 "dashboard_created": members_mod.is_person_created_crewmate(name, agent_cfg),
+                # Whether the config saves a member id for this row. A Hooks-page hook
+                # scoped to a bot matches that id, so the picker offers only these.
+                "has_member_id": bool(getattr(agent_cfg, "member_id", "")),
                 # A crew's IDENTITY: who it is, and the phrasings that should
                 # reach it. Both are operator-authored prose already stored on the
                 # crew, and both are needed off-config — a roster that shows a

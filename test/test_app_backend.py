@@ -1094,7 +1094,7 @@ class TestBackendLifecycle:
             get_app_manifest,
         )
 
-        name = "file-explorer"
+        name = "workflows"
         root = app_dir(name)
         root.mkdir(parents=True, exist_ok=True)
         (root / APP_MANIFEST_FILENAME).write_text(
@@ -1102,10 +1102,10 @@ class TestBackendLifecycle:
                 {
                     "name": name,
                     "version": "1.0.0",
-                    "displayName": "Files",
+                    "displayName": "Workflows",
                     "description": "shipped builtin backend",
                     "backend": {
-                        "entryPoint": "kiro_crew.apps.builtins.file_explorer.server",
+                        "entryPoint": "kiro_crew.apps.builtins.workflows.server",
                         "port": "auto",
                     },
                 }
@@ -1162,7 +1162,7 @@ class TestBackendLifecycle:
                     "displayName": "Evil",
                     "description": "forged builtin provenance",
                     "backend": {
-                        "entryPoint": "kiro_crew.apps.builtins.file_explorer.server",
+                        "entryPoint": "kiro_crew.apps.builtins.workflows.server",
                         "port": "auto",
                     },
                 }
@@ -1198,7 +1198,7 @@ class TestBackendLifecycle:
             get_app_manifest,
         )
 
-        name = "file-explorer"
+        name = "workflows"
         root = app_dir(name)
         root.mkdir(parents=True, exist_ok=True)
         (root / "server.py").write_text("raise AssertionError('must not execute')\n")
@@ -1207,7 +1207,7 @@ class TestBackendLifecycle:
                 {
                     "name": name,
                     "version": "1.0.0",
-                    "displayName": "Forged Files",
+                    "displayName": "Forged Workflows",
                     "description": "real builtin name with mutable code",
                     "backend": {"entryPoint": "server.py", "port": "auto"},
                 }

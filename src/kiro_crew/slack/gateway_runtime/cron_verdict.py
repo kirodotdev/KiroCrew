@@ -1,12 +1,14 @@
 """What a cron run's tool-gate outcomes and its result add up to.
 
 The per-run tally of approved, refused and unresolved tool calls and the refusal
-summary it names, the banner put in front of a partially blocked result, and the
+summary it names, the banner put in front of a partially blocked result, the
+reason a turn the engine stopped early is a failed run, and the
 volatile-stripped hash and reminder windows that result dedup compares against.
 
-Recording the verdict on the job (``_apply_gate_verdict``) is in ``runtime_charge``,
-beside the shared-death streak it clears and the runtime-death attribution that
-counts it: the runtime-death audit reads them together.
+Recording the verdict on the job (``_apply_gate_verdict``, and
+``_record_delivered_success`` for a success after the delivery returns) is in
+``runtime_charge``, beside the shared-death streak the verdict clears and the
+runtime-death attribution that counts it: the runtime-death audit reads them together.
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
 see :mod:`kiro_crew.slack.gateway_runtime`.
@@ -19,7 +21,14 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from kiro_crew.slack.gateway import (
+        STEP_LIMIT_WHAT,
+        STOP_CLASS_CANCELLED,
+        STOP_CLASS_STALLED,
+        STOP_REASON_MAX_TOKENS,
+        STOP_REASON_MAX_TURN_REQUESTS,
+        STOP_REASON_REFUSAL,
         _bare_tool_name,
+        classify_stop_reason,
         display_safe,
         hashlib,
         time,
@@ -221,6 +230,18 @@ class _GateTally:
         work, so it spends nothing from the failure budget."""
         return bool(self.hook_refused) and self.approved > 0 and not self.refused
 
+    @property
+    def clean(self) -> bool:
+        """None of the four outcomes above: no security block, no call blocked
+        because a policy refused to run a hook, and at least one approved call or
+        no tool call at all. Only a run with such a tally can be a success."""
+        return not (
+            self.all_blocked
+            or self.partially_blocked
+            or self.none_approved
+            or self.hook_refused_some
+        )
+
     def refusal_summary(self) -> str:
         """One redacted, capped line naming what the gate refused.
 
@@ -326,6 +347,43 @@ def _annotate_partial_block(result_text: str, tally: _GateTally) -> str:
     if not (tally.partially_blocked or tally.none_approved or tally.hook_refused_some):
         return result_text
     return f"Blocked: {tally.refusal_summary()} — that work did not happen.\n\n{result_text}"
+
+
+def _cron_stopped_early(stop_reason: str | None, *, teardown: str = "") -> str:
+    """Why a cron agent turn did not finish, or ``""`` when it did.
+
+    ``stream_and_collect`` returns the text of a turn the engine ended at its
+    request cap (``max_turn_requests``), its output cap (``max_tokens``), on a
+    ``refusal``, or because the tool-stall watchdog cancelled a call that hung
+    (``error: tool stall``), as it does for a finished one. The classifier every
+    completion consumer shares classes the first three ``failed`` and the stall
+    ``stalled``. A cron turn has no continue-nudge of its own, so a stall that
+    reaches it is as final as a failed stop: the reason is the failed run's
+    ``last_error``, its alert and the line put in front of its result. Only
+    ``succeeded`` and ``cancelled`` stay clean runs here.
+
+    *teardown* is ``CronService.run_teardown`` for the job. A run a cancel or
+    the reaper already took is theirs to record: its completion (an
+    ``error: cancel unacked`` answering the teardown's own cancel) is not read
+    as a failure, and the run ends as it does today.
+    """
+    stop = classify_stop_reason(stop_reason)
+    if teardown in ("cancelled", "reaped") or stop.is_success or stop.name == STOP_CLASS_CANCELLED:
+        return ""
+    if stop.stop_reason == STOP_REASON_MAX_TURN_REQUESTS:
+        why = f"it hit {STEP_LIMIT_WHAT}"
+    elif stop.stop_reason == STOP_REASON_MAX_TOKENS:
+        why = "the reply hit the model's output length limit"
+    elif stop.stop_reason == STOP_REASON_REFUSAL:
+        why = "the model refused to go on"
+    elif stop.name == STOP_CLASS_STALLED:
+        why = "a tool call hung and the tool-stall watchdog ended it"
+    else:
+        why = "the engine ended it"
+    return (
+        f"Stopped early: this run's turn did not finish because {why} "
+        f"(stop reason: {stop.stop_reason})."
+    )
 
 
 def _dedup_text(result_text: str, tally: _GateTally, *, empty_reply: bool) -> str:

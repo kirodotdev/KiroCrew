@@ -624,7 +624,6 @@ class TestTheReinjectLoadKeysTheWorkerToo:
             kas_memory_mode=None,
             _harness_options={},
         )
-        monkeypatch.setattr(reinject, "_mcp_independent", lambda self: False)
         with pytest.raises(AcpError):
             await reinject.apply_pending_mcp_reinjection(provider)
         assert runtime.load_session.await_args.kwargs["member_session_key"] == expected
@@ -668,7 +667,6 @@ class TestTheReinjectLoadKeysTheWorkerToo:
             kas_memory_mode=None,
             _harness_options={},
         )
-        monkeypatch.setattr(reinject, "_mcp_independent", lambda self: False)
         apply = asyncio.ensure_future(reinject.apply_pending_mcp_reinjection(provider))
         try:
             await await_until(reading, what="the worker's key read to start")

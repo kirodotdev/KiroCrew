@@ -70,10 +70,16 @@ def _doctor_unresolved_mcp_refs() -> None:
     so those refs get a ⏹ "withholds by design" row, never a dropped ref's ⚠.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_PI
-    from kiro_crew.agent_sdk.drivers.acp import agent_spec_mcp_refs, mirror_withheld_crew_refs
+    from kiro_crew.agent_sdk.drivers.acp import (
+        agent_spec_mcp_refs,
+        default_crew_servers_pass,
+        mirror_withheld_crew_refs,
+    )
 
     try:
-        with _dry_projection():
+        # One pass for every backend's projection: each resolves the same spec from
+        # the same agents directory, so the directory is read once for all the rows.
+        with _dry_projection(), default_crew_servers_pass():
             spec_found, rows = agent_spec_mcp_refs(_MAIN_AGENT_NAME)
             by_design = mirror_withheld_crew_refs(_MAIN_AGENT_NAME)
     except Exception:

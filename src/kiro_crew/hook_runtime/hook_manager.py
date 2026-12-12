@@ -119,9 +119,15 @@ class HookManager:
         self.reload(after)
 
         def _grants(cfg: HooksConfig) -> set[tuple[str, str]]:
-            return {("tools", p) for p in cfg.auto_approve_tools} | {
-                ("identities", p) for p in cfg.auto_approve_tool_identities
-            }
+            return (
+                {("tools", p) for p in cfg.auto_approve_tools}
+                | {("identities", p) for p in cfg.auto_approve_tool_identities}
+                # A dropped or changed launch binding can widen its grant.
+                | {
+                    ("launches", f"{ref}\0{','.join(sorted(ids))}")
+                    for ref, ids in cfg.auto_approve_tool_identity_launches.items()
+                }
+            )
 
         # A hooks reload can WIDEN what runs without a prompt, and config.json is
         # writable by an auto-approved agent shell, so an approval-set change is
@@ -197,11 +203,17 @@ class HookManager:
         for tf_hook in self._config.transforms:
             if tf_hook.pattern.lower() in lower:
                 modified = text
+                original_start = 0
                 if tf_hook.prefix:
-                    modified = f"{tf_hook.prefix}\n{modified}"
+                    prefix = f"{tf_hook.prefix}\n"
+                    modified = prefix + modified
+                    original_start = len(prefix)
                 if tf_hook.suffix:
                     modified = f"{modified}\n{tf_hook.suffix}"
-                return HookResult.modify(modified)
+                return HookResult.modify(
+                    modified,
+                    original_text_range=(original_start, original_start + len(text)),
+                )
 
         # Context injection (all matching rules)
         injected: list[str] = []
@@ -351,8 +363,10 @@ class HookManager:
         harness_builtin_tool: str = "",
         fetch_url: str = "",
         deepseek_tool_name: str = "",
+        stated_mcp_name: str = "",
         spawn_target: str = "",
         resolved_agent: str = "",
+        served_agent: str = "",
         app_run: tuple[str, str] = ("", ""),
         classifier_only: bool = False,
         trust_reads: bool = False,
@@ -408,8 +422,10 @@ class HookManager:
                 harness_builtin_tool=harness_builtin_tool,
                 fetch_url=fetch_url,
                 deepseek_tool_name=deepseek_tool_name,
+                stated_mcp_name=stated_mcp_name,
                 spawn_target=spawn_target,
                 resolved_agent=resolved_agent,
+                served_agent=served_agent,
                 app_run=app_run,
             ),
             session_key=session_key,

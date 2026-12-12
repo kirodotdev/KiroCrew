@@ -28,9 +28,7 @@ from kiro_crew.security import (
     is_sensitive_bash_command,
 )
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Shapes
-# ─────────────────────────────────────────────────────────────────────────────
 
 _SEG = "a" * 60
 
@@ -47,9 +45,7 @@ def _url_payload_command(n: int) -> str:
     return "curl -s -X POST -d " + json.dumps({"items": urls})
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Package shape: the split must not grow back into a monolith
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 #: Ceiling on the whole security PACKAGE, not on any one file in it. The controls
@@ -965,9 +961,7 @@ def test_the_facade_is_the_smallest_it_can_be_of_the_package() -> None:
     ), f"the facade is {facade} of {sum(counts.values())} package lines"
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Size ceiling: refused, not scanned, not skipped
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 def test_oversized_command_is_refused_with_a_reason() -> None:
@@ -999,9 +993,7 @@ def test_ceiling_matches_the_tool_input_tier() -> None:
     assert llm_helpers._MAX_SCANNABLE_TOOL_INPUT_CHARS == MAX_SCANNABLE_COMMAND_CHARS
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # A cron SCRIPT BODY has its own ceiling, and is not a shell subject at all
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 def test_the_source_body_ceiling_is_larger_and_owned_by_the_cron_reader() -> None:
@@ -1043,9 +1035,7 @@ def test_the_shell_gate_has_no_source_body_entry_point() -> None:
         assert not hasattr(security, name), name
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Liveness at the crash size, under the ceiling
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 def _gate_seconds(command: str) -> float:

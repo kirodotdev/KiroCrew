@@ -354,8 +354,8 @@ def reconcile_enabled_app_resources(app_name: str) -> RegistrationResult:
     the caller to log.
     """
     # Prune stale resources a manifest UPGRADE removed, BEFORE re-registering.
-    # This runs ONLY here, on the off-loop boot reconcile: register_app no
-    # longer prunes (it is also called on the event loop, where the directory
+    # This runs ONLY here, on the off-loop boot reconcile: register_app does
+    # not prune (it is also called on the event loop, where the directory
     # walk + lock would stall chat/heartbeat), and this is the one path that
     # re-registers without a preceding deregister_app(), so a dropped agent or
     # MCP server would otherwise stay registered and callable.

@@ -729,6 +729,24 @@ class TestPushGuardRequireSingleOnBase:
         assert rc == 40, f"stdout: {stdout}\nstderr: {stderr}"
         assert "conflicts with origin/main" in stderr and "SAFE TO PUSH" not in stdout
 
+    def test_a_git_without_merge_tree_write_tree_names_the_version_and_the_rebase(
+        self, repo_pair, monkeypatch
+    ):
+        """A git older than merge-tree --write-tree refuses a moved base by name, never
+        with git's own ``unknown rev``, and names the rebase that needs no merge check."""
+        clone_dir, origin_dir = repo_pair
+        self._squash_then_advance_base(clone_dir, origin_dir, ("upstream.txt", "advance\n"))
+        rc, stdout, stderr = _run_push_guard_inprocess(
+            monkeypatch,
+            clone_dir,
+            extra_args=["--require-single-on-base"],
+            overrides={"_git_version": lambda: (2, 34)},
+        )
+        assert rc == 40, f"stdout: {stdout}\nstderr: {stderr}"
+        assert "git 2.34 cannot check" in stderr and "needs git 2.38 or later" in stderr
+        assert "git rebase refs/remotes/origin/main" in stderr, stderr
+        assert "unknown rev" not in stderr and "SAFE TO PUSH" not in stdout
+
     def test_fetch_failure_refuses(self, tmp_path):
         """When fetch fails in --require-single-on-base mode → refused."""
         repo_dir = str(tmp_path / "repo")

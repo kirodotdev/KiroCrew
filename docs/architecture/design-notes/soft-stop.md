@@ -148,7 +148,9 @@ The sequence:
    they are parked (bounded per key by `PARKED_QUEUE_MAX`, across keys by
    `PARKED_QUEUE_TOTAL_MAX`, keys by `STOP_DECLINED_KEY_MAX_CHARS`, each entry's
    message id, text and kwargs by `PARKED_ENTRY_*_MAX_CHARS`; refusals and evictions counted
-   and logged) rather than dropped, and the next session registered or claimed
+   and logged) rather than dropped, ahead of anything `stop_turn` parked during the
+   stop, so they keep the order a successor that starts gets (the oldest is still the
+   one a bound evicts), and the next session registered or claimed
    under the key adopts them (`adopt_parked_queue`, called from the allocation
    layer), so the hard stop's respawn or any later ordinary start delivers them.
    With `preserve_queue`, `stop_turn` parks whatever landed on the session after
@@ -170,6 +172,31 @@ The sequence:
 4. Hard kill: push an abort frame to gatewayd for the session's runtime PIDs, then
    `reset(key)`, then fire a background respawn, then await `on_hard`, and return
    `"hard"`.
+
+**A turn the handle no longer tracks.** On a shared-runtime session the handle's
+`is_turn_active` can read False while the engine still runs the prompt: a prior
+`cancel()` sets `_cancelled`, and a synthetic terminal (the cancel-unacked
+recovery, a tool stall, the turn ceiling, an abandoned consumer) sets `_turn_done`
+and ends the prompt generator, whose `finally` clears the runtime's turn mark. The
+engine itself was never told, or never answered. `cancel` therefore does not answer
+`"no_turn"` from the handle flag alone. `AcpSessionProvider.cancel`, and
+`AcpProvider.cancel` over a session-provider client, ask
+`cancel_untracked_turn` (`acp/session_provider_untracked.py`), which reads
+`native_turn_running()`: whether the engine still owes this session's prompt an
+answer (`AcpRuntime.session_prompt_unanswered`). The runtime keeps a prompt's
+routed request id until the engine's answer arrives, and the reader pops it before
+it queues that answer, so the reading turns False at a real terminal whatever the
+consumer is still doing, and stays True through every synthetic one. When the
+engine owes an answer, the session's `session/cancel` goes out and the engine has
+the Stop budget (`agent.soft_stop_budget_secs`) to answer: `"acked"` when it does,
+so `stop_turn` settles a soft stop; `"timeout"` when it is still running, so
+`stop_turn` escalates to the hard kill, which ends that session's own backend the
+way `session_close` does. Otherwise `"no_turn"`. Without this a Stop on such a turn
+was a no-op that only `session_close` could end (B063).
+
+An `"acked"` cancel on a tracked turn is trusted as before: the engine answered it.
+The owner decided that an acked cancel stays a soft stop, even while the engine
+still owes an answer.
 
 The hooks are awaited so a caller can settle its UI before the turn's own
 async-generator handler observes the completion event. A hook that raises is logged
@@ -246,8 +273,19 @@ outlives its provider turn. For that last one the press waits the soft-stop budg
 the slot `running` press after press.
 A genuine in-flight turn whose cooperative cancel does not confirm answers
 `stop_turn` with a non-acked outcome instead, which escalates to the hard kill on
-its own (step 2 above); `"idle"` is the signal that there is no provider turn to
-kill, so the handler names the state rather than forcing a reset.
+its own (step 2 above). A turn the handle no longer tracks answers `"timeout"` or
+`"acked"` from `cancel` too (above), so by the time `"idle"` reaches this handler
+the engine owes the session no answer — the handler names the state rather than
+forcing a reset. When the escalation runs, the press's `on_hard` settles the stop
+card to its real hard-stop state, so the transcript records the stop that
+happened rather than a `"soft"` card for a Stop that changed nothing (B063).
+
+**One signal for "a turn is running."** `session_status` and `session_read_message`
+both read `running` from the slot's execution state, so they agree with each other.
+The Stop path and the steer path read `native_turn_running()`: when the handle says
+no prompt but the engine still owes one an answer, the steer log says the turn runs
+untracked instead of "no prompt in flight", and the steer still queues — a Stop is
+what ends that turn, after which the queued message runs.
 That settle, and the `"compacting"` undo, apply only while `_stop_generation`
 still equals the value this press claimed. A turn end can reset the posture
 during the `stop_turn` await and a later press can claim a new generation or
@@ -342,7 +380,10 @@ than new CSS keyframes.
 `on_hard` callbacks that post a thread reply on resolution: a soft "Execution
 stopped." or a hard "Execution stopped, session reset." If `stop_turn` returns
 `"idle"` neither callback fires, so the caller explicitly dismisses the stale
-"Stopping" ephemeral with "Nothing running."
+"Stopping" ephemeral. While the session is still held, most often by a turn still
+building its prompt that the recorded Stop ends, the reply is "⏹ Execution
+stopped."; once the session is released it is "Nothing running." The Stop button
+and the inline Stop button answer the same way.
 
 The resolution reply is a normal thread message, not ephemeral, so the audit trail
 is visible to other thread participants and to the context builder.

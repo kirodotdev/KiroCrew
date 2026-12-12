@@ -279,13 +279,17 @@ class CdpRelay:
         self.on_tab_adopted: Callable[[str, str], Awaitable[None]] | None = None
         self.on_tab_event: Callable[[str, str, dict[str, Any]], Awaitable[None]] | None = None
         #: Called with each ``Fetch.requestPaused`` on the browser target itself (no
-        #: session): the guard's browser-wide block of sign-in hosts. Never forwarded.
+        #: session): the guard answers those sign-in-host requests (each goes on,
+        #: never signed). Never forwarded.
         self.on_browser_paused: EventCallback | None = None
         self._secret = secrets.token_urlsafe(_SECRET_BYTES)
         self._up: Upstream | None = None
         self._up_lock: asyncio.Lock | None = None
         self._runner: web.AppRunner | None = None
         self._reader: asyncio.Task[None] | None = None
+        #: Callback tasks started off the reader, held until done (the loop keeps
+        #: only a weak reference) and cancelled by :meth:`close`.
+        self._callbacks: set[asyncio.Task[None]] = set()
         self._clients: set[web.WebSocketResponse] = set()
         self._down_ids = itertools.count(1)
         self._routes: dict[int, tuple[web.WebSocketResponse, Any]] = {}
@@ -402,15 +406,26 @@ class CdpRelay:
                 await self._reader
             except (asyncio.CancelledError, Exception):  # noqa: BLE001 - teardown
                 pass
-        if self._up is not None:
-            try:
-                await self._up.close()
-            except Exception:  # noqa: BLE001 - teardown of a connection already failing
-                pass
-        if self._runner is not None:
-            await self._runner.cleanup()
-        self._up = None
-        self._runner = None
+        # Cancel every callback and in-flight adoption: callbacks log their own
+        # outcome (``_callback_done``); a tab's adoption logs its own failures.
+        tasks = [*self._callbacks, *self._adopting.values()]
+        tasks = [t for t in tasks if t is not asyncio.current_task()]
+        for task in tasks:
+            task.cancel()
+        try:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            # A close cut while it waits still releases the connection and listener:
+            # the next close returns at ``_torn_down``.
+            if self._up is not None:
+                try:
+                    await self._up.close()
+                except Exception:  # noqa: BLE001 - teardown of a connection already failing
+                    pass
+            if self._runner is not None:
+                await self._runner.cleanup()
+            self._up = None
+            self._runner = None
 
     # ── the relay's own requests ──
 
@@ -661,7 +676,12 @@ class CdpRelay:
             raise ValueError(f"relay: {method} is not an emulation command")
         if target_id not in self._agent_targets:
             raise CdpError(method, {"message": "not a tab the agent opened"})
-        await asyncio.shield(self._adopt_once(target_id))
+        adopting = self._adopt_once(target_id)
+        # Not ``shield``: a close cancels the adoption, and that is a closed relay.
+        await asyncio.wait([adopting])
+        if adopting.cancelled():
+            raise RelayClosed("relay closed")
+        adopting.result()
         sid = self._adopted.get(target_id)
         if sid is None:
             raise CdpError(method, {"message": "the relay holds no session on that tab"})
@@ -773,6 +793,22 @@ class CdpRelay:
                     except Exception:  # noqa: BLE001 - a listener must not kill the reader
                         logger.debug("relay: on_upstream_closed failed", exc_info=True)
 
+    def _spawn_callback(self, coro: Coroutine[Any, Any, None], name: str) -> None:
+        """Run *coro* off the reader task, held in ``_callbacks`` until it ends."""
+        task = asyncio.create_task(coro, name=name)
+        self._callbacks.add(task)
+        task.add_done_callback(self._callback_done)
+
+    def _callback_done(self, task: asyncio.Task[None]) -> None:
+        self._callbacks.discard(task)
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if isinstance(exc, RelayClosed):
+            logger.debug("relay: %s ended with the relay closed", task.get_name())
+        elif exc is not None:
+            logger.warning("relay: %s failed", task.get_name(), exc_info=exc)
+
     async def _dispatch_upstream(self, raw: str) -> None:
         try:
             msg = json.loads(raw)
@@ -790,7 +826,7 @@ class CdpRelay:
         if isinstance(sid, str) and sid in self._own_sessions:
             if "method" in msg:
                 self._track_child(sid, msg)
-                asyncio.create_task(self._own_sessions[sid](msg))
+                self._spawn_callback(self._own_sessions[sid](msg), "cdp-relay-session-event")
             return
         if isinstance(mid, int):
             await self._route_reply(mid, msg)
@@ -803,7 +839,7 @@ class CdpRelay:
                     self._closing.discard(closed)
                 return
         if not sid and msg.get("method") == "Fetch.requestPaused" and self.on_browser_paused:
-            asyncio.create_task(self.on_browser_paused(msg))
+            self._spawn_callback(self.on_browser_paused(msg), "cdp-relay-browser-paused")
             return
         await self._observe_event(msg)
         if msg.get("method") in _DISCOVERY_EVENTS and not sid and not self._client_discovers:
@@ -824,7 +860,9 @@ class CdpRelay:
                 await self._record_agent_target(tid, context)
                 if self.on_tab_adopted is not None:
                     # Off the reader task: the adoption's own replies come through it.
-                    asyncio.create_task(self._reply_once_adopted(tid, route, msg))
+                    self._spawn_callback(
+                        self._reply_once_adopted(tid, route, msg), "cdp-relay-adopted-reply"
+                    )
                     return
         await self._deliver_reply(route, msg)
 

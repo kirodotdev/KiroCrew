@@ -13,6 +13,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,7 @@ from kiro_crew.executors import discovery_executor
 from kiro_crew.instances.crew_ref import clean_crew_ref
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
+from kiro_crew.search_folder_scope import FolderScope
 from kiro_crew.sel import sel
 from kiro_crew.slack.features import folder_project_dir
 
@@ -202,16 +204,42 @@ def chat_folder_subtree_ids(state: DashboardState, folder_id: str) -> frozenset[
 
 
 def live_slot_names_in_folders(state: DashboardState, folder_ids: frozenset[str]) -> set[str]:
-    """Names of the open chat slots filed in any of *folder_ids*.
+    """Names of the open chat slots filed in any of *folder_ids*, and their linked sessions.
+
+    A slot whose turns run on a linked session (a scheduled job's ``cron-<id>``
+    tab runs on ``cron:<id>``) saves under that key, so it is listed too.
 
     Reads the live slot table, so it runs on the event loop that mutates it.
     """
     slots = getattr(state, "_slots", None)
     if not folder_ids or not isinstance(slots, dict):
         return set()
-    return {
-        str(name) for name, slot in list(slots.items()) if _slot_home_folder_id(slot) in folder_ids
-    }
+    names: set[str] = set()
+    for name, slot in list(slots.items()):
+        if _slot_home_folder_id(slot) in folder_ids:
+            names.add(str(name))
+            if linked := getattr(slot, "linked_session_key", ""):
+                names.add(linked)
+    return names
+
+
+def folder_search_scope(
+    state: DashboardState, folder_id: str, names_of: Callable[[Any], Iterable[str]]
+) -> FolderScope:
+    """The scope of a session search asked for *folder_id*: it and every folder under it.
+
+    An open tab is judged by the folder it is filed in now, which reaches its
+    transcript only on the tab's next save; *names_of* gives every transcript key
+    and stem a tab could be reading. An unknown folder gives an empty scope, which
+    matches nothing. Reads the live slot table, so it runs on the event loop that
+    mutates it.
+    """
+    return FolderScope.with_open_tabs(
+        chat_folder_subtree_ids(state, folder_id),
+        list(state._slots.values()),
+        names_of,
+        _slot_home_folder_id,
+    )
 
 
 def archived_session_names_in_folders(
