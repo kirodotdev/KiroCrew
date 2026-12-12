@@ -40,7 +40,8 @@ What is asserted, and why each one is worth a test:
   window.
 * **Capture passes BOTH ImageIO option keys and releases all four objects even
   when ``Finalize`` returns False.** The failure branch is exactly where an early
-  return leaks.
+  return leaks. Those cases, the JPEG size scan and the window re-check around a
+  capture live in ``test_computer_use_macos_capture_ffi.py`` over these same fakes.
 """
 
 from __future__ import annotations
@@ -71,6 +72,7 @@ _H_IMAGE = 0x5800
 _H_DEST = 0x5900
 _H_EVENT = 0x5A00
 _H_SOURCE = 0x5B00
+_H_PROVIDER = 0x5C00
 
 # CFTypeIDs the fakes report. Arbitrary but distinct: the point is that
 # ``cf_is`` compares them, so a value of the wrong type must not pass.
@@ -243,6 +245,7 @@ class _FakeCF:
         self.CFArrayGetTypeID = _FakeFn(lambda: _TID_ARRAY)
         self.CFArrayGetCount = _FakeFn(self._array_count)
         self.CFArrayGetValueAtIndex = _FakeFn(self._array_at)
+        self.CFArrayCreate = _FakeFn(self._array_create)
         self.CFDictionaryGetTypeID = _FakeFn(lambda: _TID_DICT)
         self.CFDictionaryGetValue = _FakeFn(self._dict_get)
         self.CFDictionaryCreateMutable = _FakeFn(self._dict_create)
@@ -324,6 +327,12 @@ class _FakeCF:
                 "the real API aborts the process here"
             )
         return payload[position]
+
+    def _array_create(self, alloc, values, count, callbacks):
+        """An array of raw values with no callbacks, the shape a window description reads."""
+        items = [_addr(values[i]) for i in range(_num(count))]
+        self.calls.append(("CFArrayCreate", (items, _addr(callbacks))))
+        return self.heap.new(_TID_ARRAY, items)
 
     # ── dictionaries ──
 
@@ -539,17 +548,33 @@ class _FakeAX:
 class _FakeCG:
     """CoreGraphics: window list, capture, event synthesis."""
 
-    def __init__(self, heap: _Heap) -> None:
+    def __init__(self, heap: _Heap, cf: _FakeCF) -> None:
         self.heap = heap
+        self.cf = cf
         self.calls: list[tuple[str, tuple]] = []
         self.window_list_handle: object = 0
         self.image_handle: object = _H_IMAGE
         self.preflight = True
+        # The captured image's layout and bytes: a 64 x 8 premultiplied-first,
+        # little-endian frame (B, G, R, A in memory) with varied colours.
+        self.image_layout = {"width": 64, "height": 8, "stride": 256, "bpc": 8, "bpp": 32}
+        self.image_layout["info"] = 0x2002
+        self.image_pixels = bytes((i * 7) % 256 if i % 4 != 3 else 0xFF for i in range(256 * 8))
 
         self.CGWindowListCopyWindowInfo = _FakeFn(self._window_info)
+        # Window id -> its staged description entry; ``description_null`` answers NULL.
+        self.descriptions: dict[int, object] = {}
+        self.description_null = False
+        self.CGWindowListCreateDescriptionFromArray = _FakeFn(self._describe)
         self.CGWindowListCreateImage = _FakeFn(self._create_image)
-        self.CGImageGetWidth = _FakeFn(lambda ref: 1280)
-        self.CGImageGetHeight = _FakeFn(lambda ref: 1008)
+        self.CGImageGetWidth = _FakeFn(lambda ref: self.image_layout["width"])
+        self.CGImageGetHeight = _FakeFn(lambda ref: self.image_layout["height"])
+        self.CGImageGetBytesPerRow = _FakeFn(lambda ref: self.image_layout["stride"])
+        self.CGImageGetBitsPerComponent = _FakeFn(lambda ref: self.image_layout["bpc"])
+        self.CGImageGetBitsPerPixel = _FakeFn(lambda ref: self.image_layout["bpp"])
+        self.CGImageGetBitmapInfo = _FakeFn(lambda ref: self.image_layout["info"])
+        self.CGImageGetDataProvider = _FakeFn(lambda ref: _H_PROVIDER if _addr(ref) else 0)
+        self.CGDataProviderCopyData = _FakeFn(self._copy_pixels)
         self.CGImageRelease = _FakeFn(self._image_release)
         self.CGPreflightScreenCaptureAccess = _FakeFn(lambda: self.preflight)
         self.CGEventSourceCreate = _FakeFn(self._source_create)
@@ -569,6 +594,22 @@ class _FakeCG:
     def _window_info(self, options, window_id):
         self.calls.append(("CGWindowListCopyWindowInfo", (_num(options), _num(window_id))))
         return self.window_list_handle
+
+    def _copy_pixels(self, provider):
+        """A new CFData holding the image's bytes (the Copy Rule: the caller releases it)."""
+        handle = self.heap.new(0, b"")
+        self.cf._data_buffers[handle] = self.image_pixels
+        self.calls.append(("CGDataProviderCopyData", (_addr(provider), handle)))
+        return handle
+
+    def _describe(self, ids):
+        """A new array of the staged entry for each id asked about; an unknown id has none."""
+        wanted = list(self.heap.payload(ids) or [])
+        self.calls.append(("CGWindowListCreateDescriptionFromArray", (wanted,)))
+        if self.description_null:
+            return 0
+        found = [self.descriptions[i] for i in wanted if i in self.descriptions]
+        return self.heap.new(_TID_ARRAY, found)
 
     def _create_image(self, rect, options, window_id, image_options):
         self.calls.append(
@@ -744,7 +785,7 @@ class _Fakes:
         self.heap = _Heap()
         self.cf = _FakeCF(self.heap)
         self.ax = _FakeAX(self.heap)
-        self.cg = _FakeCG(self.heap)
+        self.cg = _FakeCG(self.heap, self.cf)
         self.io = _FakeIO(self.heap, self.cf)
         self.proc = _FakeProc()
 
@@ -1465,13 +1506,16 @@ def test_post_key_sets_flags_on_every_event_including_a_no_modifier_one(fakes: _
     assert {flags for (_handle, flags) in flagged} == {0}
 
 
-def test_post_key_applies_a_modifier_mask_verbatim(fakes: _Fakes):
-    """A requested mask reaches every event unchanged (no OR with live state)."""
+def test_post_key_sends_the_mask_on_the_down_and_drops_command_on_the_up(fakes: _Fakes):
+    """A requested mask reaches the key-down unchanged (no OR with live state), and the
+    key-up the same mask without Command: a Mac Catalyst app not in front ignores a
+    key-up sent with Command set, and repeats the shortcut as if the key were held."""
     from kiro_crew.computer_use import keymap
 
     keycode, flags = keymap.parse_key("cmd+shift+a")
     macos_ffi.post_key(637, keycode, flags)
-    assert {mask for (_handle, mask) in fakes.calls_named(fakes.cg, "CGEventSetFlags")} == {flags}
+    masks = [mask for (_handle, mask) in fakes.calls_named(fakes.cg, "CGEventSetFlags")]
+    assert masks == [flags, keymap.FLAG_SHIFT]
     assert flags == keymap.FLAG_COMMAND | keymap.FLAG_SHIFT
 
 
@@ -1810,151 +1854,6 @@ def test_scroll_falls_back_when_the_advertised_ax_action_is_unsupported(fakes: _
     # The fallback path is reachable and produces a real event.
     macos_ffi.post_scroll(637, -1, 0)
     assert fakes.calls_named(fakes.cg, "CGEventCreateScrollWheelEvent")
-
-
-# ── in-process capture ──
-
-
-def test_capture_passes_both_image_io_option_keys(fakes: _Fakes):
-    """BOTH ``MaxPixelSize`` and ``LossyCompressionQuality`` must be set.
-
-    They are what make the capture 1280px/q55 (~8.3k tokens) instead of a
-    native-resolution PNG (~41k). Dropping either silently reverts the whole
-    compression decision, and the only visible symptom is a bigger context bill.
-    """
-    raw, width, height = macos_ffi.capture_window_jpeg(8801, max_px=1280, quality=0.55)
-    assert raw
-    assert (width, height) == (ENCODED_WIDTH, ENCODED_HEIGHT)
-
-    numbers = fakes.calls_named(fakes.cf, "CFNumberCreate")
-    assert (macos_ffi.K_CF_NUMBER_SINT32, 1280) in numbers
-    assert any(
-        kind == macos_ffi.K_CF_NUMBER_DOUBLE and value == pytest.approx(0.55)
-        for (kind, value) in numbers
-    )
-    keys = {key for (_dict_ref, key, _value) in fakes.calls_named(fakes.cf, "CFDictionarySetValue")}
-    assert fakes.io.kCGImageDestinationImageMaxPixelSize in keys
-    assert fakes.io.kCGImageDestinationLossyCompressionQuality in keys
-
-
-def test_capture_uses_a_null_rect_and_the_including_window_option(fakes: _Fakes):
-    """A null ``CGRect`` means "this window's own bounds" — never the screen.
-
-    Per-window capture is the mitigation for the "any window can be in frame"
-    risk, so the option mask and the zero rect are both load-bearing.
-    """
-    macos_ffi.capture_window_jpeg(8801, max_px=1280, quality=0.55)
-    ((rect, options, window_id, image_options),) = fakes.calls_named(
-        fakes.cg, "CGWindowListCreateImage"
-    )
-    assert rect == (0.0, 0.0, 0.0, 0.0)
-    assert options == macos_ffi.K_CG_WINDOW_LIST_INCLUDING_WINDOW
-    assert window_id == 8801
-    assert image_options == macos_ffi.K_CG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING
-
-
-def test_capture_creates_the_options_dict_with_real_callbacks(fakes: _Fakes):
-    """``kCFTypeDictionaryKeyCallBacks`` is a STRUCT — its ADDRESS must be passed.
-
-    ``c_void_p.in_dll(...).value`` reads the struct's first word (verified
-    ``None``), and passing that means "no callbacks": CF would neither retain the
-    CFNumbers we insert nor release them, so releasing ours leaves dangling
-    entries. Non-zero addresses are the assertion.
-    """
-    macos_ffi.capture_window_jpeg(8801, max_px=1280, quality=0.55)
-    ((key_cb, value_cb),) = fakes.calls_named(fakes.cf, "CFDictionaryCreateMutable")
-    assert key_cb, "key callbacks must be a real address, not None"
-    assert value_cb, "value callbacks must be a real address, not None"
-
-
-def test_capture_releases_all_four_objects_on_success(fakes: _Fakes):
-    """image, data, dest and options are all released on the happy path."""
-    macos_ffi.capture_window_jpeg(8801, max_px=1280, quality=0.55)
-    released = set(fakes.heap.released)
-    dict_handle = next(
-        handle for handle, (tid, _p) in fakes.heap.objects.items() if tid == _TID_DICT
-    )
-    assert _addr(fakes.io.dest_handle) in released
-    assert dict_handle in released
-    assert fakes.calls_named(fakes.cg, "CGImageRelease") == [(_H_IMAGE,)]
-
-
-def test_capture_releases_everything_even_when_finalize_returns_false(fakes: _Fakes):
-    """**The leak-prone branch.** A failed encode must still release all four.
-
-    An early ``return`` on a failed ``Finalize`` is exactly where four CF/CG
-    objects leak, and a failed encode is not hypothetical — a window closing
-    mid-capture produces it.
-    """
-    fakes.io.finalize_ok = False
-    raw, width, height = macos_ffi.capture_window_jpeg(8801, max_px=1280, quality=0.55)
-    # Degrades to "no image": the tree is the primary channel, so a failed encode
-    # must not fail the whole observation.
-    assert (raw, width, height) == (b"", 0, 0)
-
-    released = set(fakes.heap.released)
-    dict_handle = next(
-        handle for handle, (tid, _p) in fakes.heap.objects.items() if tid == _TID_DICT
-    )
-    assert _addr(fakes.io.dest_handle) in released, "destination leaked on the failure path"
-    assert dict_handle in released, "options dict leaked on the failure path"
-    assert fakes.calls_named(fakes.cg, "CGImageRelease") == [(_H_IMAGE,)]
-    # And every CFNumber created for the options is released too.
-    number_handles = {
-        handle for handle, (tid, _p) in fakes.heap.objects.items() if tid == _TID_NUMBER
-    }
-    assert number_handles.issubset(released)
-
-
-def test_capture_of_an_invalid_window_returns_no_image(fakes: _Fakes):
-    """A closed or invalid window id yields a NULL image, not a crash."""
-    fakes.cg.image_handle = 0
-    assert macos_ffi.capture_window_jpeg(999, max_px=1280, quality=0.55) == (b"", 0, 0)
-    # Nothing was allocated, so nothing needs releasing.
-    assert not fakes.calls_named(fakes.cg, "CGImageRelease")
-
-
-def test_capture_releases_the_image_when_the_destination_cannot_be_made(fakes: _Fakes):
-    """A NULL destination must not leak the CGImage that was already created."""
-    fakes.io.dest_handle = 0
-    assert macos_ffi.capture_window_jpeg(8801, max_px=1280, quality=0.55) == (b"", 0, 0)
-    assert fakes.calls_named(fakes.cg, "CGImageRelease") == [(_H_IMAGE,)]
-
-
-# ── the JPEG dimension scan ──
-
-
-def test_jpeg_dimensions_reports_the_encoded_size(fakes: _Fakes):
-    """Dimensions come from the encoded bytes, not from ``CGImageGetWidth``.
-
-    ImageIO downscales internally via ``MaxPixelSize``, so reading the INPUT
-    image's width over-reports by the scale factor and the size line the model
-    sees would be wrong (verified: a 1676x1320 window encoded to 1280x1008).
-    """
-    # A minimal SOF0: 0xFFC0, length, precision, height=1008, width=1264.
-    sof = b"\xff\xd8\xff\xc0\x00\x11\x08" + struct.pack(">HH", 1008, 1264)
-    assert macos_ffi.jpeg_dimensions(sof) == (1264, 1008)
-
-
-def test_jpeg_dimensions_skips_intervening_segments(fakes: _Fakes):
-    """APPn/DQT segments before the SOF must be walked over, not misread."""
-    app0 = b"\xff\xe0\x00\x10" + b"JFIF\x00" + b"\x00" * 9
-    sof = b"\xff\xc2\x00\x11\x08" + struct.pack(">HH", 604, 1280)
-    assert macos_ffi.jpeg_dimensions(b"\xff\xd8" + app0 + sof) == (1280, 604)
-
-
-def test_jpeg_dimensions_of_garbage_is_zero_zero(fakes: _Fakes):
-    """An unparseable stream degrades cosmetically, never fatally."""
-    assert macos_ffi.jpeg_dimensions(b"") == (0, 0)
-    assert macos_ffi.jpeg_dimensions(b"not a jpeg") == (0, 0)
-    assert macos_ffi.jpeg_dimensions(b"\xff\xd8\xff") == (0, 0)
-    # A truncated SOF: the length says more bytes follow than exist.
-    assert macos_ffi.jpeg_dimensions(b"\xff\xd8\xff\xc0\x00\x11\x08\x03") == (0, 0)
-
-
-def test_jpeg_dimensions_rejects_a_zero_length_segment(fakes: _Fakes):
-    """A segment length below 2 would make the scan loop forever."""
-    assert macos_ffi.jpeg_dimensions(b"\xff\xd8\xff\xe0\x00\x00\x00\x00") == (0, 0)
 
 
 # ── advisory probes ──

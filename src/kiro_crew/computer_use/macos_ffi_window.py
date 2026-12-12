@@ -1,8 +1,9 @@
 """CoreGraphics windows in :mod:`kiro_crew.computer_use.macos_ffi`.
 
-The on-screen window list (the package's one app and pid resolution), a pid's executable
-path through ``proc_pidpath``, and the in-process capture of one window: the CoreGraphics
-image, the ImageIO JPEG encode, the JPEG size check and the default spool directory.
+The on-screen window list (the package's one app and pid resolution), one window's
+identity read by id, a pid's executable path through ``proc_pidpath``, and the in-process
+capture of one window: the CoreGraphics image, the blank-frame check over its pixels, the
+ImageIO JPEG encode, the JPEG size check and the default spool directory.
 
 :mod:`kiro_crew.computer_use.macos_ffi` stays the import path and the patch surface for
 every name defined here.
@@ -17,11 +18,15 @@ import tempfile
 from ctypes import c_double, c_int32, c_uint32, c_void_p
 from typing import Any
 
+from kiro_crew.computer_use import blank_frame
+from kiro_crew.computer_use.blank_frame import NO_ALPHA, BlankFrame, PixelLayout
+from kiro_crew.computer_use.capture_identity import WindowIdentity
 from kiro_crew.computer_use.macos_ffi_bind import (
     CG_BOUNDS_H,
     CG_BOUNDS_W,
     CG_BOUNDS_X,
     CG_BOUNDS_Y,
+    CG_WINDOW_ALPHA,
     CG_WINDOW_BOUNDS,
     CG_WINDOW_LAYER,
     CG_WINDOW_NAME,
@@ -84,27 +89,64 @@ def window_list() -> list[WindowInfo]:
         out: list[WindowInfo] = []
         dict_type = type_ids().dictionary
         for entry in cf_array_items(info):
-            if not cf_is(entry, dict_type):
-                continue
-            window_id = _dict_int(entry, CG_WINDOW_NUMBER)
-            pid = _dict_int(entry, CG_WINDOW_OWNER_PID)
-            if window_id is None or pid is None:
-                continue
-            out.append(
-                WindowInfo(
-                    window_id=window_id,
-                    pid=pid,
-                    owner_name=_dict_str(entry, CG_WINDOW_OWNER_NAME),
-                    title=_dict_str(entry, CG_WINDOW_NAME),
-                    layer=_dict_int(entry, CG_WINDOW_LAYER) or 0,
-                    bounds=_dict_bounds(entry),
-                )
-            )
+            window = _window_info(entry) if cf_is(entry, dict_type) else None
+            if window is not None:
+                out.append(window)
         return out
     finally:
         # The window list is a "Copy" API: we own the array and must release it,
         # even if a malformed entry raised on the way through.
         libs.cf.CFRelease(info)
+
+
+def _window_info(entry: Any) -> "WindowInfo | None":
+    """One window dictionary as a :class:`WindowInfo`; ``None`` without an id and a pid."""
+    window_id = _dict_int(entry, CG_WINDOW_NUMBER)
+    pid = _dict_int(entry, CG_WINDOW_OWNER_PID)
+    if window_id is None or pid is None:
+        return None
+    return WindowInfo(
+        window_id=window_id,
+        pid=pid,
+        owner_name=_dict_str(entry, CG_WINDOW_OWNER_NAME),
+        title=_dict_str(entry, CG_WINDOW_NAME),
+        layer=_dict_int(entry, CG_WINDOW_LAYER) or 0,
+        bounds=_dict_bounds(entry),
+        alpha=_dict_float(entry, CG_WINDOW_ALPHA),
+    )
+
+
+def window_identity(window_id: int) -> "WindowIdentity | None":
+    """One window's owner pid, layer and bounds as they are now, or ``None``.
+
+    ``CGWindowListCreateDescriptionFromArray`` describes exactly the ids it is handed,
+    on screen or not, so a capture re-checks its one window without listing them all.
+    The id goes in a CFArray of raw ``CGWindowID`` values with no callbacks, the shape
+    the call reads. ``None`` when the window is gone, the entry names another id, or its
+    owner or bounds cannot be read: a capture is checked against a window that was read,
+    never a guessed one. Both arrays follow the Create Rule and are released here.
+    """
+    libs = _frameworks()
+    wanted = int(window_id)
+    ids = (c_void_p * 1)(wanted)
+    request = c_void_p(libs.cf.CFArrayCreate(None, ids, 1, None))
+    if not request:
+        return None
+    try:
+        described = c_void_p(libs.cg.CGWindowListCreateDescriptionFromArray(request))
+    finally:
+        libs.cf.CFRelease(request)
+    if not described:
+        return None
+    try:
+        dict_type = type_ids().dictionary
+        for entry in cf_array_items(described):
+            window = _window_info(entry) if cf_is(entry, dict_type) else None
+            if window is not None and window.window_id == wanted and window.bounds is not None:
+                return WindowIdentity(pid=window.pid, layer=window.layer, bounds=window.bounds)
+        return None
+    finally:
+        libs.cf.CFRelease(described)
 
 
 def _dict_int(entry: Any, key: str) -> "int | None":
@@ -196,6 +238,104 @@ def preflight_screen_capture() -> bool:
     return bool(_frameworks().cg.CGPreflightScreenCaptureAccess())
 
 
+# ``CGBitmapInfo`` fields (CGImage.h): the alpha info, the float flag, the byte order and
+# the pixel format.
+_CG_ALPHA_INFO_MASK = 0x1F
+_CG_FLOAT_COMPONENTS = 0x100
+_CG_BYTE_ORDER_MASK = 0x7000
+_CG_BYTE_ORDER_32_LITTLE = 0x2000
+_CG_BYTE_ORDER_32_BIG = 0x4000
+_CG_PIXEL_FORMAT_MASK = 0xF0000
+#: Alpha infos whose alpha or spare byte comes first in component order (premultiplied
+#: first, first, none-skip-first), and last (premultiplied last, last, none-skip-last).
+_CG_ALPHA_FIRST = frozenset({2, 4, 6})
+_CG_ALPHA_LAST = frozenset({1, 3, 5})
+#: The two whose byte is spare rather than coverage (none-skip-last, none-skip-first).
+_CG_ALPHA_SKIPPED = frozenset({5, 6})
+_CG_BITS_PER_COMPONENT = 8
+_CG_BITS_PER_PIXEL = 32
+
+
+def _pixel_layout(
+    *,
+    width: int,
+    height: int,
+    stride: int,
+    bits_per_component: int,
+    bits_per_pixel: int,
+    bitmap_info: int,
+) -> "PixelLayout | None":
+    """Where a CGImage's colour bytes sit, or ``None`` for a layout the check does not read.
+
+    Only 8-bit integer components packed four to a 32-bit pixel are read; 16-bit or
+    float components, another pixel format or a pixel without an alpha or spare byte
+    are not guessed at: the check reads nothing, and :func:`capture_window_jpeg`
+    encodes such a frame unchecked. The alpha info says whether
+    that byte comes first or last in component order, and a 32-bit little-endian byte
+    order reverses the four bytes in memory, so the usual window capture
+    (premultiplied first, little-endian) is B, G, R, A in memory. A spare byte is left
+    out like any padding; a real alpha byte tells the check which pixels show nothing.
+    """
+    alpha_info = bitmap_info & _CG_ALPHA_INFO_MASK
+    order = bitmap_info & _CG_BYTE_ORDER_MASK
+    if (
+        bits_per_component != _CG_BITS_PER_COMPONENT
+        or bits_per_pixel != _CG_BITS_PER_PIXEL
+        or bitmap_info & (_CG_FLOAT_COMPONENTS | _CG_PIXEL_FORMAT_MASK)
+        or order not in (0, _CG_BYTE_ORDER_32_LITTLE, _CG_BYTE_ORDER_32_BIG)
+        or alpha_info not in _CG_ALPHA_FIRST | _CG_ALPHA_LAST
+    ):
+        return None
+    alpha_leads = (alpha_info in _CG_ALPHA_FIRST) != (order == _CG_BYTE_ORDER_32_LITTLE)
+    alpha_at = 0 if alpha_leads else _CG_BITS_PER_PIXEL // 8 - 1
+    return PixelLayout(
+        width=width,
+        height=height,
+        stride=stride,
+        bytes_per_pixel=_CG_BITS_PER_PIXEL // 8,
+        colour_offset=1 if alpha_leads else 0,
+        alpha_offset=NO_ALPHA if alpha_info in _CG_ALPHA_SKIPPED else alpha_at,
+    )
+
+
+def _image_has_content(image: c_void_p) -> "bool | None":
+    """Whether a captured CGImage shows anything; ``None`` when its pixels cannot be read.
+
+    The pixels are read in place from the CFData ``CGDataProviderCopyData`` returns,
+    through a view over its bytes, so the frame is not copied again into Python, and a
+    copy shorter than the layout says cannot be read. The CFData is released before
+    returning; the provider is the image's own.
+    """
+    libs = _frameworks()
+    layout = _pixel_layout(
+        width=int(libs.cg.CGImageGetWidth(image)),
+        height=int(libs.cg.CGImageGetHeight(image)),
+        stride=int(libs.cg.CGImageGetBytesPerRow(image)),
+        bits_per_component=int(libs.cg.CGImageGetBitsPerComponent(image)),
+        bits_per_pixel=int(libs.cg.CGImageGetBitsPerPixel(image)),
+        bitmap_info=int(libs.cg.CGImageGetBitmapInfo(image)),
+    )
+    if layout is None:
+        return None
+    provider = libs.cg.CGImageGetDataProvider(image)
+    if not provider:
+        return None
+    pixels = c_void_p(libs.cg.CGDataProviderCopyData(provider))
+    if not pixels:
+        return None
+    try:
+        length = int(libs.cf.CFDataGetLength(pixels))
+        address = ctypes.cast(libs.cf.CFDataGetBytePtr(pixels), c_void_p).value
+        if length <= 0 or length < layout.stride * layout.height or not address:
+            return None
+        # ``cast("B")``: a ctypes array's view has the format ``<B``, which cannot be
+        # indexed; ``B`` reads the same bytes as plain ints.
+        view = memoryview((ctypes.c_ubyte * length).from_address(address)).cast("B")
+        return blank_frame.has_content(view, layout)
+    finally:
+        libs.cf.CFRelease(pixels)
+
+
 def capture_window_jpeg(window_id: int, *, max_px: int, quality: float) -> tuple[bytes, int, int]:
     """Capture one window's pixels and JPEG-encode them, entirely in-process.
 
@@ -208,6 +348,11 @@ def capture_window_jpeg(window_id: int, *, max_px: int, quality: float) -> tuple
 
     A null ``CGRect`` (all zeros) means "the window's own bounds", which is what
     keeps the capture scoped to ONE window rather than to the screen.
+
+    The image's pixels are checked before anything is encoded (:mod:`blank_frame`): a
+    frame in one colour, or fully transparent, raises :class:`BlankFrame`. One whose
+    pixels cannot be read (a layout the check does not know, no pixel copy) is encoded
+    as it is: the check drops a frame only on evidence that it shows nothing.
 
     Every CF/CG object is released in a ``finally`` — **including when
     ``Finalize`` returns False.** That branch is the easy one to get wrong: an
@@ -232,6 +377,11 @@ def capture_window_jpeg(window_id: int, *, max_px: int, quality: float) -> tuple
     num_max: "c_void_p | None" = None
     num_quality: "c_void_p | None" = None
     try:
+        shows = _image_has_content(image)
+        if shows is None:
+            logger.debug("the blank check could not read the pixels of window %s", window_id)
+        elif not shows:
+            raise BlankFrame
         data = c_void_p(libs.cf.CFDataCreateMutable(None, 0))
         if not data:
             return b"", 0, 0

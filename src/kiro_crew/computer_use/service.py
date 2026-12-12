@@ -25,7 +25,8 @@ Responsibilities, and only these:
   the result in the shared :class:`~kiro_crew.computer_use.index.SnapshotIndex`;
 * re-walk and compare fingerprints before a mutating action;
 * forward the mutating verbs to the driver, and say in their result when the real
-  pointer moved or keyboard focus was taken (``_act``, for every driver).
+  pointer moved or keyboard focus was taken and what the action did, as one Effect
+  line from the driver's evidence (``_act``, for every driver).
 
 Deliberately NOT here: the primary-enable check, governance, the target policy and
 the response shaping. Those all live at the one dispatch chokepoint in
@@ -43,7 +44,7 @@ from dataclasses import replace
 from typing import Callable
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import app_identity, floors
+from kiro_crew.computer_use import app_identity, effect, floors
 from kiro_crew.computer_use import index as snapshot_index
 from kiro_crew.computer_use import render
 from kiro_crew.computer_use.backend import ComputerUseBackend, get_shared_backend
@@ -479,7 +480,10 @@ class ComputerUseService:
         """Return a mutating call's confirmation text, or raise its refusal.
 
         The one place, for every driver, that says the real pointer moved or keyboard
-        focus was taken. Neither is given back, so the model must pass it on.
+        focus was taken. Neither is given back, so the model must pass it on. It is
+        also the one place that adds the Effect line: an ok result gets exactly one,
+        on its own line after the detail and the notes, worded by :mod:`effect` from
+        ``DriverResult.effect``; a refusal gets none.
 
         The pointer half follows the REQUEST on an ok result: a driver serves a
         pointer-moving method only by moving the pointer. On a refusal it follows
@@ -503,7 +507,8 @@ class ComputerUseService:
         if not result.ok:
             reason = result.text or _DRIVER_REFUSED
             raise ComputerUseError("; ".join(part for part in (reason, pointer, focus) if part))
-        return "; ".join(part for part in (result.text, pointer, focus) if part)
+        detail = "; ".join(part for part in (result.text, pointer, focus) if part)
+        return "\n".join(part for part in (detail, effect.line(result.effect)) if part)
 
     def _persist_image(self, snap: Snapshot) -> Snapshot:
         """Spool *snap*'s JPEG bytes to an owner-only file and record the path.

@@ -57,6 +57,7 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
     _APP,
     _req,
     _stage_element,
+    _stage_scroll_bar,
     _stage_window,
     fakes_fixture,
 )
@@ -964,7 +965,7 @@ class TestMacOSDriverHappyPaths:
         result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 1.0)
         assert result.ok is True
         assert "wheel" in result.text
-        assert "not confirmed" in result.text
+        assert result.effect is None
         assert [a for (n, a) in fakes.cg.calls if n == "CGEventPostToPid"]
         located = [args[1] for (n, args) in fakes.cg.calls if n == "CGEventSetLocation"]
         assert located == [(300.0, 350.0)]
@@ -981,107 +982,13 @@ class TestMacOSDriverHappyPaths:
         assert "pagedown" in result.text
         assert not [a for (n, a) in fakes.cg.calls if n == "CGEventPostToPid"]
 
-    def _staged_scroll_bar(
-        self,
-        fakes: _Fakes,
-        monkeypatch: pytest.MonkeyPatch,
-        *,
-        position: float,
-        enabled: bool = True,
-        moves: bool = True,
-        stale_reads: int = 0,
-        max_moves: int = 99,
-    ):
-        """A TextEdit-shaped scroll area: its AX scroll action is refused, and its
-        vertical bar exposes both page areas. Each accepted increment press moves the
-        bar 0.6 toward the end when *moves*, so a long request reaches the bottom.
-        The bar's AXValue keeps reporting the old position for *stale_reads* reads
-        after each press, as an animated scroll does on a real Mac."""
-        monkeypatch.setattr(macos_driver, "_SCROLL_SETTLE_INTERVAL_SECS", 0.0)
-        area, bar = fakes.new_element(), fakes.new_element()
-        increment, decrement = fakes.new_element(), fakes.new_element()
-        _stage_window(
-            fakes,
-            children=[
-                {
-                    "handle": area,
-                    "role": "AXScrollArea",
-                    "frame": (100.0, 200.0, 400.0, 300.0),
-                    "children": [
-                        {
-                            "handle": bar,
-                            "role": "AXScrollBar",
-                            "children": [
-                                {
-                                    "handle": increment,
-                                    "role": "AXButton",
-                                    "subrole": "AXIncrementPage",
-                                },
-                                {
-                                    "handle": decrement,
-                                    "role": "AXButton",
-                                    "subrole": "AXDecrementPage",
-                                },
-                            ],
-                        }
-                    ],
-                }
-            ],
-            bounds=(50.0, 60.0, 800.0, 600.0),
-        )
-        fakes.ax.attrs[(area, "AXVerticalScrollBar")] = bar
-        fakes.ax.attrs[(bar, "AXEnabled")] = fakes.new_bool(enabled)
-        fakes.ax.attrs[(bar, "AXValue")] = fakes.new_number(position)
-        for action in ("AXScrollDownByPage", "AXScrollUpByPage"):
-            fakes.ax.perform_results[(area, action)] = macos_ffi.AX_ERR_ATTRIBUTE_UNSUPPORTED
-        presses: list[int] = []
-        pending: dict[str, float | int] = {}
-        perform = fakes.ax.AXUIElementPerformAction
-        copy_attr = fakes.ax.AXUIElementCopyAttributeValue
-
-        def press(elem, name_ref):
-            result = perform(elem, name_ref)
-            identity = fakes.heap.identity(elem)
-            if identity in (increment, decrement) and moves:
-                presses.append(identity)
-                if len(presses) > max_moves:
-                    return result
-                current = fakes.heap.payload(fakes.ax.attrs[(bar, "AXValue")])
-                value = (
-                    min(1.0, current + 0.6) if identity == increment else max(0.0, current - 0.6)
-                )
-                pending.update(value=value, stale=stale_reads)
-            return result
-
-        def read(elem, key, out_ref):
-            if (
-                fakes.heap.identity(elem) == bar
-                and fakes.heap.payload(key) == "AXValue"
-                and pending
-            ):
-                if pending["stale"]:
-                    pending["stale"] -= 1
-                else:
-                    fakes.ax.attrs[(bar, "AXValue")] = fakes.new_number(pending.pop("value"))
-                    pending.clear()
-            return copy_attr(elem, key, out_ref)
-
-        fakes.ax.AXUIElementPerformAction = _FakeFn(press)
-        fakes.ax.AXUIElementCopyAttributeValue = _FakeFn(read)
-        rec = next(
-            r
-            for r in snapshot_macos.build_snapshot(_APP, _req()).elements
-            if r.role == "AXScrollArea"
-        )
-        return rec, presses
-
     def test_scroll_presses_the_scroll_bar_page_area_and_confirms_it_moved(
         self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
     ):
         """TextEdit refuses AXScrollDownByPage (-25205) and ignores a wheel event
         aimed at its centre. Its scroll bar's page area does scroll, and the bar's
         position confirms it, so no wheel event is posted."""
-        rec, presses = self._staged_scroll_bar(fakes, monkeypatch, position=0.0)
+        rec, presses = _stage_scroll_bar(fakes, monkeypatch, position=0.0)
         result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 20.0)
         assert result.ok is True
         assert "2 of 20 page(s)" in result.text
@@ -1095,7 +1002,7 @@ class TestMacOSDriverHappyPaths:
     ):
         """TextEdit disables the bar while the text fits. Posting a wheel event then
         would report a scroll that cannot happen."""
-        rec, presses = self._staged_scroll_bar(fakes, monkeypatch, position=0.0, enabled=False)
+        rec, presses = _stage_scroll_bar(fakes, monkeypatch, position=0.0, enabled=False)
         result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 1.0)
         assert result.ok is False
         assert "already fits" in result.text
@@ -1105,7 +1012,7 @@ class TestMacOSDriverHappyPaths:
     def test_scroll_at_the_end_says_so_without_pressing(
         self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
     ):
-        rec, presses = self._staged_scroll_bar(fakes, monkeypatch, position=1.0)
+        rec, presses = _stage_scroll_bar(fakes, monkeypatch, position=1.0)
         result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 3.0)
         assert result.ok is True
         assert "already at the bottom" in result.text
@@ -1123,7 +1030,7 @@ class TestMacOSDriverHappyPaths:
         direction: str,
         end: str,
     ):
-        rec, presses = self._staged_scroll_bar(fakes, monkeypatch, position=position)
+        rec, presses = _stage_scroll_bar(fakes, monkeypatch, position=position)
         result = macos_driver.MacOSBackend().scroll(_APP, rec, direction, 1.0)
         assert result.ok is True
         assert f"reaching the {end}" in result.text
@@ -1136,7 +1043,7 @@ class TestMacOSDriverHappyPaths:
         """A press animates the scroll, so the bar still reads its old position right
         after it. Read at once, the press looks like a no-op and the tool falls
         through to a 20-page wheel scroll."""
-        rec, presses = self._staged_scroll_bar(fakes, monkeypatch, position=0.0, stale_reads=3)
+        rec, presses = _stage_scroll_bar(fakes, monkeypatch, position=0.0, stale_reads=3)
         result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 20.0)
         assert result.ok is True
         assert "2 of 20 page(s)" in result.text
@@ -1148,7 +1055,7 @@ class TestMacOSDriverHappyPaths:
         self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
     ):
         """A last press that moved nothing is not a page scrolled."""
-        rec, presses = self._staged_scroll_bar(fakes, monkeypatch, position=0.0, max_moves=1)
+        rec, presses = _stage_scroll_bar(fakes, monkeypatch, position=0.0, max_moves=1)
         result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 3.0)
         assert result.ok is True
         assert "1 of 3 page(s)" in result.text
@@ -1159,9 +1066,9 @@ class TestMacOSDriverHappyPaths:
         self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
     ):
         """An unchanged position is not success: the press reached nothing."""
-        rec, _ = self._staged_scroll_bar(fakes, monkeypatch, position=0.0, moves=False)
+        rec, _ = _stage_scroll_bar(fakes, monkeypatch, position=0.0, moves=False)
         result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 1.0)
-        assert "not confirmed" in result.text
+        assert "wheel" in result.text and result.effect is None
         assert [a for (n, a) in fakes.cg.calls if n == "CGEventPostToPid"]
 
     def test_scroll_rejects_an_unknown_direction(self, fakes: _Fakes):
@@ -1207,7 +1114,7 @@ class TestMacOSPointerPaths:
     """
 
     @pytest.fixture(autouse=True)
-    def _owns_the_point(self, monkeypatch):
+    def _owns_the_point(self, _floor_monkeypatch):
         """Satisfy the real-pointer confinement precondition for this class.
 
         The ``global`` path refuses a point that is not inside the resolved app's own
@@ -1218,7 +1125,7 @@ class TestMacOSPointerPaths:
         """
         from kiro_crew.computer_use import apps_macos
 
-        monkeypatch.setattr(apps_macos, "pid_owns_point", lambda pid, x, y: True)
+        _floor_monkeypatch.setattr(apps_macos, "pid_owns_point", lambda pid, x, y: True)
 
     def _events(self, fakes: _Fakes) -> list[tuple]:
         return [a for (n, a) in fakes.cg.calls if n == "CGEventCreateMouseEvent"]
@@ -1290,8 +1197,8 @@ class TestMacOSPointerPaths:
         assert self._events(fakes)[0][1] == expected_down
 
     def test_a_double_click_sets_the_click_state_field(self, fakes: _Fakes):
-        """A double click is a pair whose ``kCGMouseEventClickState`` is 2, NOT two
-        independent pairs — AppKit reads ``NSEvent.clickCount`` from that field."""
+        """A double click is two pairs whose ``kCGMouseEventClickState`` counts 1 then 2:
+        AppKit reads ``NSEvent.clickCount`` from that field."""
         macos_driver.MacOSBackend().click(
             _APP, None, ClickRequest(method=CLICK_METHOD_APP_POST, point=(4.0, 4.0), count=2)
         )
