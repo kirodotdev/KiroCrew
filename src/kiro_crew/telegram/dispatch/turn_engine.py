@@ -605,6 +605,8 @@ async def _run_turn(
             # request, not once at boot, so a Trust press or a YOLO expiry
             # takes effect on the very next tool. TurnDriver runs the
             # PreToolUse gate BEFORE this, so a hard deny still wins.
+            # The YOLO this turn honours, the same read as the grant below.
+            soft_confirm_yolo=lambda: safety_override().is_active(),
             auto_approve_session=(
                 (lambda: safety_override().is_active() or is_session_trusted(session_key))
                 if self._is_owner(user_id)

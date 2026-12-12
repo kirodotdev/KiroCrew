@@ -8580,6 +8580,13 @@
       "edit_by_hand": "Modifie les fichiers à la main. Les changements s’appliquent à la prochaine tâche que le conductor attribue.",
       "item_chip_hint": "Consignes de worker de {{path}}",
       "omitted": "{{n}} autres fichiers ne sont pas listés. Le conductor peut quand même les utiliser par leur nom."
+    },
+    "softConfirm": {
+      "high_risk": "Risque élevé : cette commande cloud est irréversible. Autoriser une fois ne laisse passer que cet appel.",
+      "manage_link": "Choisir dans les paramètres quelles commandes cloud demandent d'abord",
+      "always_allow": "Toujours autoriser",
+      "always_hint": "Ne plus demander pour cette commande dans aucune conversation. Tu peux la réactiver dans les paramètres.",
+      "always_failed": "Impossible de désactiver cette commande. Rien n'a été approuvé."
     }
   },
   "hooks": {
@@ -18415,7 +18422,8 @@
           "discard_body": "{{productName}} va écraser {{file}} avec la dernière version enregistrée. La modification faite en dehors de {{productName}} sera perdue.",
           "nav_dot": "Fichiers de réglages modifiés en dehors de {{productName}}",
           "search_description": "Vérifie les modifications faites aux fichiers de réglages en dehors de {{productName}}, puis applique-les ou abandonne-les.",
-          "read_failed": "Impossible de vérifier les fichiers de réglages modifiés en dehors de {{productName}}."
+          "read_failed": "Impossible de vérifier les fichiers de réglages modifiés en dehors de {{productName}}.",
+          "hint_soft_confirm": "Modifie les commandes cloud irréversibles qui s'exécutent sans demander d'abord."
         },
         "add": "Ajouter",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "Ajouter un motif de refus personnalisé (regex), ex. rm -rf /tmp/mine",
@@ -18974,6 +18982,24 @@
             "end_crew_runs": "Exécuté après les vérifications de {{productName}}.",
             "end_card": "Carte d’approbation. Une personne décide."
           }
+        },
+        "softConfirm": {
+          "section_title": "Commandes cloud irréversibles",
+          "desc": "En modes Normal et Confiance, {{productName}} demande une fois avant d'exécuter une commande CLI cloud irréversible. YOLO ne demande jamais. Les tâches cron, l'exécuteur de tâches et les workflows les lancent sans demander et consignent chacune.",
+          "more_verbs": "+{{number}} de plus",
+          "off_title": "Désactivées par toi",
+          "all_title": "Toutes les commandes",
+          "search_placeholder": "Filtrer les commandes",
+          "owner_only": "Seul le propriétaire de ce {{productName}} peut voir ou modifier cette liste.",
+          "load_failed": "Impossible de charger la liste.",
+          "write_failed": "Impossible d'enregistrer ce changement.",
+          "turn_all_off": "Tout désactiver",
+          "turn_all_on": "Tout activer",
+          "all_off_title": "Désactiver toutes les commandes cloud irréversibles ?",
+          "all_off_body": "Ces {{number}} commandes s'exécuteront alors sans carte dans toutes les conversations, y compris en modes Normal et Confiance. Tu peux réactiver les lignes ici une par une, ou toutes d'un coup avec Tout activer.",
+          "cancel": "Annuler",
+          "all_off_notice": "Tout est désactivé : ces commandes s'exécutent sans carte. Réactive une ligne ci-dessous, ou utilise Tout activer.",
+          "switch_label": "Demander d'abord"
         }
       },
       "shortcutsPanel": {

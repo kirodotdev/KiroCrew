@@ -8580,6 +8580,13 @@
       "edit_by_hand": "Modifica i file a mano. Le modifiche valgono dalla prossima attività che il conductor assegna.",
       "item_chip_hint": "Indicazioni per i worker da {{path}}",
       "omitted": "Altri {{n}} file non sono elencati. Il conductor può comunque usarli per nome."
+    },
+    "softConfirm": {
+      "high_risk": "Rischio alto: questo comando cloud non si può annullare. Consenti una volta lascia passare solo questa chiamata.",
+      "manage_link": "Scegli nelle Impostazioni quali comandi cloud chiedono prima",
+      "always_allow": "Consenti sempre",
+      "always_hint": "Smetti di chiedere per questo comando in tutte le chat. Puoi riattivarlo nelle Impostazioni.",
+      "always_failed": "Impossibile disattivare questo comando. Nulla è stato approvato."
     }
   },
   "hooks": {
@@ -18415,7 +18422,8 @@
           "discard_body": "{{productName}} sovrascriverà {{file}} con l’ultima versione salvata. La modifica fatta fuori da {{productName}} andrà persa.",
           "nav_dot": "File di impostazioni modificati fuori da {{productName}}",
           "search_description": "Controlla le modifiche fatte ai file di impostazioni fuori da {{productName}}, poi applicale o scartale.",
-          "read_failed": "Impossibile controllare i file di impostazioni modificati fuori da {{productName}}."
+          "read_failed": "Impossibile controllare i file di impostazioni modificati fuori da {{productName}}.",
+          "hint_soft_confirm": "Cambia quali comandi cloud irreversibili vengono eseguiti senza chiedere prima."
         },
         "add": "Aggiungi",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "Aggiungi un pattern di blocco personalizzato (regex), ad es. rm -rf /tmp/mine",
@@ -18974,6 +18982,24 @@
             "end_crew_runs": "Eseguita dopo i controlli di {{productName}}.",
             "end_card": "Scheda di approvazione. Decide una persona."
           }
+        },
+        "softConfirm": {
+          "section_title": "Comandi cloud irreversibili",
+          "desc": "Nelle modalità Normale e Fiducia, {{productName}} chiede una volta prima di eseguire un comando CLI cloud che non si può annullare. YOLO non chiede mai. I job cron, l'esecutore di attività e i flussi di lavoro li eseguono senza chiedere e registrano ognuno.",
+          "more_verbs": "+{{number}} altri",
+          "off_title": "Disattivati da te",
+          "all_title": "Tutti i comandi",
+          "search_placeholder": "Filtra comandi",
+          "owner_only": "Solo il proprietario di questo {{productName}} può vedere o modificare questo elenco.",
+          "load_failed": "Impossibile caricare l'elenco.",
+          "write_failed": "Impossibile salvare la modifica.",
+          "turn_all_off": "Disattiva tutti",
+          "turn_all_on": "Attiva tutti",
+          "all_off_title": "Disattivare tutti i comandi cloud irreversibili?",
+          "all_off_body": "Questi {{number}} comandi verranno quindi eseguiti senza scheda in tutte le chat, anche nelle modalità Normale e Fiducia. Puoi riattivare le righe qui una alla volta, o tutte insieme con Attiva tutti.",
+          "cancel": "Annulla",
+          "all_off_notice": "Tutti disattivati: questi comandi vengono eseguiti senza scheda. Riattiva una riga qui sotto o usa Attiva tutti.",
+          "switch_label": "Chiedi prima"
         }
       },
       "shortcutsPanel": {

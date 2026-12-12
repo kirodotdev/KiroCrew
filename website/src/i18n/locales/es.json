@@ -8580,6 +8580,13 @@
       "edit_by_hand": "Edita los archivos a mano. Los cambios se aplican a la próxima tarea que asigne el conductor.",
       "item_chip_hint": "Guía para workers de {{path}}",
       "omitted": "Hay {{n}} archivos más sin listar. El conductor aún puede usarlos por su nombre."
+    },
+    "softConfirm": {
+      "high_risk": "Riesgo alto: este comando de la nube no se puede deshacer. Permitir una vez solo deja pasar esta llamada.",
+      "manage_link": "Elige en Configuración qué comandos de la nube preguntan antes",
+      "always_allow": "Permitir siempre",
+      "always_hint": "Deja de preguntar por este comando en todos los chats. Puedes volver a activarlo en Configuración.",
+      "always_failed": "No se pudo desactivar este comando. No se aprobó nada."
     }
   },
   "hooks": {
@@ -18415,7 +18422,8 @@
           "discard_body": "{{productName}} sobrescribirá {{file}} con la última versión que guardó. Se perderá el cambio hecho fuera de {{productName}}.",
           "nav_dot": "Archivos de ajustes cambiados fuera de {{productName}}",
           "search_description": "Revisa los cambios hechos en los archivos de ajustes fuera de {{productName}} y luego aplícalos o descártalos.",
-          "read_failed": "No se pudo comprobar si hay archivos de ajustes cambiados fuera de {{productName}}."
+          "read_failed": "No se pudo comprobar si hay archivos de ajustes cambiados fuera de {{productName}}.",
+          "hint_soft_confirm": "Cambia qué comandos de la nube irreversibles se ejecutan sin preguntar antes."
         },
         "add": "Añadir",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "Añade un patrón de denegación personalizado (regex), p. ej. rm -rf /tmp/mine",
@@ -18974,6 +18982,24 @@
             "end_crew_runs": "Se ejecuta tras las comprobaciones de {{productName}}.",
             "end_card": "Tarjeta de aprobación. Decide una persona."
           }
+        },
+        "softConfirm": {
+          "section_title": "Comandos de la nube irreversibles",
+          "desc": "En los modos Normal y Confianza, {{productName}} pregunta una vez antes de ejecutar un comando de CLI de la nube que no se puede deshacer. YOLO nunca pregunta. Las tareas cron, el ejecutor de tareas y los flujos de trabajo los ejecutan sin preguntar y registran cada uno.",
+          "more_verbs": "+{{number}} más",
+          "off_title": "Desactivados por ti",
+          "all_title": "Todos los comandos",
+          "search_placeholder": "Filtrar comandos",
+          "owner_only": "Solo el propietario de este {{productName}} puede ver o cambiar esta lista.",
+          "load_failed": "No se pudo cargar la lista.",
+          "write_failed": "No se pudo guardar ese cambio.",
+          "turn_all_off": "Desactivar todos",
+          "turn_all_on": "Activar todos",
+          "all_off_title": "¿Desactivar todos los comandos de la nube irreversibles?",
+          "all_off_body": "Estos {{number}} comandos se ejecutarán sin tarjeta en todos los chats, también en los modos Normal y Confianza. Puedes volver a activar filas aquí una a una, o todas a la vez con Activar todos.",
+          "cancel": "Cancelar",
+          "all_off_notice": "Todos desactivados: estos comandos se ejecutan sin tarjeta. Vuelve a activar una fila abajo o usa Activar todos.",
+          "switch_label": "Preguntar antes"
         }
       },
       "shortcutsPanel": {

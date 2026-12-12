@@ -4785,6 +4785,13 @@
       "edit_by_hand": "Edit the files by hand. Changes apply to the next task the conductor hands out.",
       "item_chip_hint": "Worker guidance from {{path}}",
       "omitted": "{{n}} more files are not listed. The conductor can still use one by its name."
+    },
+    "softConfirm": {
+      "high_risk": "High risk: this cloud command cannot be undone. Allow once lets only this call run.",
+      "manage_link": "Choose which cloud commands ask first in Settings",
+      "always_allow": "Always allow",
+      "always_hint": "Stop asking about this command in every chat. You can turn it back on in Settings.",
+      "always_failed": "Could not turn this command off. Nothing was approved."
     }
   },
   "hooks": {
@@ -10003,7 +10010,8 @@
           "discard_body": "{{productName}} will overwrite {{file}} with the version it last saved. The edit made outside {{productName}} will be lost.",
           "nav_dot": "Settings files changed outside {{productName}}",
           "search_description": "Review edits made to settings files outside {{productName}}, then apply or discard them.",
-          "read_failed": "Could not check for settings files changed outside {{productName}}."
+          "read_failed": "Could not check for settings files changed outside {{productName}}.",
+          "hint_soft_confirm": "Changes which cloud commands that cannot be undone run without asking first."
         },
         "all_allowed": "All allowed",
         "allow_list_rules": "Allow-list · {{rules}}",

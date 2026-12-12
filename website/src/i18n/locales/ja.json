@@ -8258,6 +8258,13 @@
       "edit_by_hand": "ファイルは手で編集します。変更は conductor が次に渡すタスクから使われます。",
       "item_chip_hint": "{{path}} のワーカーガイダンス",
       "omitted": "ほかに {{n}} 個のファイルは一覧にありません。conductor は名前で使えます。"
+    },
+    "softConfirm": {
+      "high_risk": "高リスク：このクラウドコマンドは元に戻せません。「1 回だけ許可」はこの呼び出しのみ実行します。",
+      "manage_link": "設定で、先に確認するクラウドコマンドを選ぶ",
+      "always_allow": "常に許可",
+      "always_hint": "すべてのチャットでこのコマンドの確認をやめます。設定で再びオンにできます。",
+      "always_failed": "このコマンドをオフにできませんでした。何も承認されていません。"
     }
   },
   "hooks": {
@@ -17495,7 +17502,8 @@
           "discard_body": "{{productName}} は最後に保存したバージョンで {{file}} を上書きします。{{productName}} の外で行った変更は失われます。",
           "nav_dot": "{{productName}} の外で変更された設定ファイル",
           "search_description": "{{productName}} の外で設定ファイルに加えられた変更を確認し、反映または破棄します。",
-          "read_failed": "{{productName}} の外で変更された設定ファイルを確認できませんでした。"
+          "read_failed": "{{productName}} の外で変更された設定ファイルを確認できませんでした。",
+          "hint_soft_confirm": "元に戻せないクラウドコマンドのうち、確認なしで実行されるものを変更します。"
         },
         "add": "追加",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "カスタム拒否パターン(正規表現)を追加します。例: rm -rf /tmp/mine",
@@ -18046,6 +18054,24 @@
             "end_crew_runs": "{{productName}} のチェックの後に実行されます。",
             "end_card": "承認カード。人が判断します。"
           }
+        },
+        "softConfirm": {
+          "section_title": "元に戻せないクラウドコマンド",
+          "desc": "通常モードと信頼モードでは、元に戻せないクラウド CLI コマンドの実行前に {{productName}} が 1 回確認します。YOLO では確認しません。cron ジョブ、タスクランナー、ワークフローは確認なしで実行し、毎回セキュリティログに記録します。",
+          "more_verbs": "他 {{number}} 件",
+          "off_title": "あなたがオフにしたもの",
+          "all_title": "すべてのコマンド",
+          "search_placeholder": "コマンドを絞り込む",
+          "owner_only": "この {{productName}} の所有者だけがこの一覧を表示・変更できます。",
+          "load_failed": "一覧を読み込めませんでした。",
+          "write_failed": "変更を保存できませんでした。",
+          "turn_all_off": "すべてオフ",
+          "turn_all_on": "すべてオン",
+          "all_off_title": "元に戻せないクラウドコマンドをすべてオフにしますか？",
+          "all_off_body": "この {{number}} 件のコマンドは、通常モードと信頼モードを含むすべてのチャットで、カードなしで実行されるようになります。ここで 1 行ずつ、または「すべてオン」でまとめて再びオンにできます。",
+          "cancel": "キャンセル",
+          "all_off_notice": "すべてオフ：これらのコマンドはカードなしで実行されます。下で行を再びオンにするか、「すべてオン」を使ってください。",
+          "switch_label": "先に確認"
         }
       },
       "shortcutsPanel": {
