@@ -325,6 +325,11 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # creates LAZILY, and nothing creates this one any more, so there is no writer to
     # race. Precreating it would re-materialise the retired name on every machine.
     "ledgers",
+    # Cron run history, quarantined store copies, and the record of which jobs'
+    # auto approval Kiro Crew wrote (``cron_service.auto_vouch``). That record is
+    # kept here, not in a new leaf, because this name has been hidden for as long
+    # as ``token_signing.key`` has: a sandbox an earlier build started, which can
+    # still write ``cron-store``, can reach neither the key nor the record.
     "cron-history",
     # The cron in-flight markers, masked rather than sealed read-only because
     # nothing in the sandbox reads one: they are written and cleared by the run
