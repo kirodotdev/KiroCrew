@@ -294,5 +294,8 @@
  * Level 92 adds the backend SDK's `check_mcp_tool_arguments`, the gateway's own check of
  * an MCP tool call's arguments, and `record_tool_invocation` on the audit writer, the tool
  * row for a call to the app's own MCP server; a page gains nothing at that level.
+ * Level 93 adds `hide_kiro_home=True` beside `hide_data_home` on the backend SDK's spawn
+ * names, which hides kiro-cli's own folders from the child as well; a page gains nothing
+ * at that level.
  */
-export const APP_SDK_LEVEL = 92
+export const APP_SDK_LEVEL = 93

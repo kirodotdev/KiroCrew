@@ -3413,6 +3413,30 @@ with `O_NOFOLLOW` before it pins the windows below it. Windows has no backend, s
 unmasked child. The four keystone leaves stay read-only and the
 `test_sandbox_governance_mask.py` pin is unchanged: the SDK only adds masks.
 
+`hide_kiro_home` (App Kit seam level 93), valid only beside `hide_data_home`, adds
+kiro-cli's own folders to those roots: `~/.kiro` and the folder `KIRO_HOME` names
+through `config.paths.kiro_home` (which answers `~/.kiro` for a value it refuses), each
+when it resolves to a directory. They are candidates of the same `data_home_roots`,
+taken as the `apps` folder is, so the outermost root is the mask and the four ceilings
+are re-opened beneath it at every data home with the same primitives as above. The roots
+join after `spawn._caller_hidden` has checked the caller's own paths, so that check and
+its refusal are unchanged: a caller path that is, holds or sits in a ceiling is still
+refused. A folder that is or holds the home directory is refused with
+`SandboxUnavailableError` rather than planned as one mask over the home directory. So is
+a name of the live data home (`config_dir()` as written, or a default home that resolves
+to it) that passes through a link inside one of the roots (`~/.kiro/crew` linked to a
+relocated data home): the root's stand-in drops that link, so the name reaches nothing in
+the child, and for a crew-home alias the launcher's `confirm_crew_home_aliases` would stop
+the child (`data_home_mask._refuse_a_home_link_in_a_root`). A default home that resolves elsewhere,
+or nowhere, is not one of those names. An
+absent folder is skipped, as an absent default data home is. A ceiling copy then sits
+below the root, in a data home's folder, so the launcher's `mask_sensitive` makes the
+folders above each exposed copy in the root's stand-in before it mounts it, as it makes a
+window's (`_exposed_parents_below`): directories only, never where a copy or a file mask
+goes, and none for a copy directly in the root. A data home there with a ceiling file and
+no `profiles` folder gets its copy too. It adds no exposure: the copies are the planned
+set, each restored as a 0444 copy as above.
+
 #### Sandbox Modes
 
 | Mode | Config value | Hides | Accessible | Env scrub |

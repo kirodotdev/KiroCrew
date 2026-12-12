@@ -657,6 +657,17 @@ reach: the check only refuses, the row is one the app's server can already write
 through ``serve_mcp_tools``, a critical row follows ``record_or_raise``'s rule, every
 field it takes is redacted by the log's writer, and it takes no caller, agent, source,
 session key, resources or metadata.
+
+Level 93 adds the keyword ``hide_kiro_home`` on the backend SDK's ``sandboxed_argv``,
+``sandboxed_argv_async``, ``run_sandboxed``, ``run_sandboxed_async`` and
+``start_sandboxed_child`` (and ``ctx.start_sandboxed_child``), valid only beside
+``hide_data_home``: ``True`` adds kiro-cli's own folders, ``~/.kiro`` and the folder
+``KIRO_HOME`` names, to the roots that mask hides, each when it is a directory, and the
+four governance ceilings stay readable at every data home inside them, never writable. A
+working directory in one of those folders must sit strictly inside the app's own
+``data_dir``, a folder that is or holds the home directory refuses the spawn, and a value
+that is not a bool, or ``True`` without ``hide_data_home``, is refused before anything is
+prepared. It adds no reach: it only hides more.
 """
 
-APP_SDK_LEVEL = 92
+APP_SDK_LEVEL = 93

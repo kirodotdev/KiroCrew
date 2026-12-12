@@ -512,8 +512,8 @@ _EXPORT_LEVELS: dict[str, int] = {
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
 #: after the name itself: ``max_output_bytes`` and ``reap_group`` on
-#: ``run_sandboxed_async``, ``extra_hidden_dirs``, ``hide_data_home_secrets`` and
-#: ``hide_data_home`` on the four spawn names (``hide_data_home`` on
+#: ``run_sandboxed_async``, ``extra_hidden_dirs``, ``hide_data_home_secrets``,
+#: ``hide_data_home`` and ``hide_kiro_home`` on the four spawn names (the last two on
 #: ``start_sandboxed_child`` too), and ``parent_dir_fd`` on ``atomic_write``. A
 #: keyword is not an attribute of the package, so it is not in ``__all__``; the adoption
 #: pin tool counts a tree's use of one as it counts an ``_EXPORT_LEVELS`` name. ``git``
@@ -536,6 +536,7 @@ _KEYWORD_LEVELS: dict[str, int] = {
     "parent_dir_fd": 27,
     "hide_data_home": 71,
     "reap_group": 82,
+    "hide_kiro_home": 93,
 }
 
 __all__ = sorted({"SDK_LEVEL", "BACKEND_SDK_LEVEL", *_LAZY_EXPORTS})

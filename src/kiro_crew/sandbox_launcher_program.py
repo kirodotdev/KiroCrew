@@ -859,6 +859,7 @@ from kiro_crew.sandbox_launcher_parts.exec_lockdown import (  # noqa: E402
 )
 from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
     _close_stand_in_source,
+    _exposed_parents_below,
     _glob_leaf_matches,
     _held_below,
     _hold_seal_parent,
