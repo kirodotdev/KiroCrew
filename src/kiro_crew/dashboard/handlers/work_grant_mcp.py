@@ -32,7 +32,8 @@ so the grant holds whether or not its conductor messages it. The conductor's
 
 Closing the item drops every grant (:func:`drop_grants`), and so does binding a new
 item to the session, which covers a retire, a destroy, a revived slot and a failed
-clear: a grant never outlives the item it was for. A child the worker opens, and a
+clear: a grant never outlives the item it was for. Archiving the worker's chat drops
+them too (:func:`drop_grant_at_archive`). A child the worker opens, and a
 fork of it, take its selection without the grants.
 """
 
@@ -169,10 +170,7 @@ def _tell(state: Any, slot: Any, notice: str) -> None:
         task = asyncio.get_running_loop().create_task(drain_if_idle(state, slot))
     except RuntimeError:
         return
-    tasks = getattr(state, "_background_tasks", None)
-    if isinstance(tasks, set):
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
+    _keep(state, task)
 
 
 async def deliver(
@@ -354,6 +352,39 @@ async def drop_grants(state: Any, worker_key: str) -> None:
             await deliver(state, slot, session_key, cleared, "", reload_row=WITHDRAWN_ROW)
     except Exception:  # noqa: BLE001 - see the docstring
         logger.warning("grants of %s were not dropped at close", worker_key, exc_info=True)
+
+
+def drop_grant_at_archive(state: Any, slot: Any) -> None:
+    """Drop the grant on an archived worker's record, in the background.
+
+    Its slot still names the record's key, which a revive reads and no close of its
+    item can find later. Only a chat bound to an item is read, so a person's own chat
+    is left alone. Never raises and never waits, so no archive is held by it.
+    """
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    async def run(key: str, worker: str) -> None:
+        try:
+            await asyncio.to_thread(_clear_if_bound, key, worker)
+        except Exception:  # noqa: BLE001 - see the docstring
+            logger.warning("grants of %s were not dropped at archive", worker, exc_info=True)
+
+    if runtime_fabric_on():
+        task = asyncio.get_running_loop().create_task(run(slot_history_key(slot), slot.key))
+        _keep(state, task)
+
+
+def _clear_if_bound(session_key: str, worker: str) -> None:
+    if routes.work_ledger.read_binding(routes.session_ledger.ledger_key(worker)) is not None:
+        _clear(session_key, None)
+
+
+def _keep(state: Any, task: asyncio.Task) -> None:
+    tasks = getattr(state, "_background_tasks", None)
+    if isinstance(tasks, set):
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
 
 
 def _clear(session_key: str, slot: Any) -> str | None:
