@@ -337,6 +337,15 @@ function cdTarget(args: string[]): string | undefined {
   return target
 }
 
+/** grep options whose value is the next word; a value is neither the pattern nor a path. */
+const GREP_VALUE_FLAGS = [
+  '-m', '--max-count', '-C', '--context', '-A', '--after-context', '-B', '--before-context',
+  '-d', '--directories', '-D', '--devices', '--include', '--exclude', '--exclude-dir',
+  '--exclude-from', '--binary-files', '--label', '--group-separator',
+  // git grep (it shares this parser)
+  '--max-depth', '--threads',
+]
+
 function parseGrepLike(args: string[]): ToolAction {
   const operands: string[] = []
   let pattern: string | undefined
@@ -350,7 +359,7 @@ function parseGrepLike(args: string[]): ToolAction {
       i++
       continue
     }
-    if (['-m', '--max-count', '-C', '--context', '-A', '--after-context', '-B', '--before-context'].includes(a)) { i++; continue }
+    if (GREP_VALUE_FLAGS.includes(a)) { i++; continue }
     if (a.startsWith('-')) continue
     operands.push(a)
   }
@@ -780,6 +789,19 @@ function classifyCurl(tokens: string[]): ToolAction {
   return unknown(tokens)
 }
 
+/** `rg` options whose value is the next word; a value is neither the pattern nor a
+ *  path. An option that runs a program (`--pre`) is not here:
+ *  skipping its value would hide that program from the title. */
+const RG_VALUE_FLAGS = [
+  '-g', '--glob', '--iglob', '-t', '--type', '--type-add', '--type-not', '-m', '--max-count', '-A',
+  '-B', '-C', '--context', '--max-depth', '-d', '-e', '--regexp', '-T', '-j', '--threads', '-M',
+  '--max-columns', '-r', '--replace', '--sort', '--sortr', '--color', '--colors', '-E',
+  '--encoding', '--engine', '--max-filesize', '--path-separator', '--context-separator',
+  '--ignore-file', '--after-context', '--before-context', '--type-clear', '--dfa-size-limit',
+  '--regex-size-limit', '--field-match-separator', '--field-context-separator',
+  '--hyperlink-format', '--maxdepth',
+]
+
 /** Classify one pipeline segment. `single` is true when the whole script is
  *  this one segment (gates the Print rule: a chained `echo` is noise, a lone
  *  `echo` is the action). */
@@ -812,7 +834,7 @@ export function summarizeSegment(segment: string[], single: boolean): ToolAction
       // `--pre <cmd>` runs a command over every file; the search title would hide it.
       if (rgHasPreprocessor(tail)) return unknown(tokens)
       const hasFiles = tail.includes('--files')
-      const nonFlags = skipFlagValues(tail, ['-g', '--glob', '--iglob', '-t', '--type', '--type-add', '--type-not', '-m', '--max-count', '-A', '-B', '-C', '--context', '--max-depth', '-e', '--regexp']).filter(a => !a.startsWith('-'))
+      const nonFlags = skipFlagValues(tail, RG_VALUE_FLAGS).filter(a => !a.startsWith('-'))
       if (hasFiles) return listAction(nonFlags[0] ? shortDisplayPath(nonFlags[0]) : undefined)
       // `-e PATTERN` is the pattern; otherwise the first operand is.
       const eIdx = tail.findIndex(a => a === '-e' || a === '--regexp')

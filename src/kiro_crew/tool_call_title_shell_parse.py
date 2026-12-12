@@ -466,6 +466,7 @@ def cd_target(args: list[str]) -> str | None:
     return target
 
 
+# grep options whose value is the next word; a value is neither the pattern nor a path.
 _GREP_VALUE_FLAGS = (
     "-m",
     "--max-count",
@@ -475,6 +476,20 @@ _GREP_VALUE_FLAGS = (
     "--after-context",
     "-B",
     "--before-context",
+    "-d",
+    "--directories",
+    "-D",
+    "--devices",
+    "--include",
+    "--exclude",
+    "--exclude-dir",
+    "--exclude-from",
+    "--binary-files",
+    "--label",
+    "--group-separator",
+    # git grep (it shares this parser)
+    "--max-depth",
+    "--threads",
 )
 
 

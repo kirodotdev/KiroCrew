@@ -449,6 +449,86 @@
       }
     },
     {
+      "name": "grep: an --include value is not the query",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "grep --include '*.py' TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "grep: an --exclude-dir value is not the query",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "grep --exclude-dir node_modules TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "rg: a --sort value is not the query",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "rg --sort path TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "rg: a -M value is not the query",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "rg -M 200 TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
       "name": "find -name",
       "input": {
         "kind": "execute",
