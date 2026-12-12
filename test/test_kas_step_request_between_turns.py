@@ -1058,10 +1058,10 @@ async def test_an_observed_turn_on_a_kas_queue_ends_as_on_main(case, switch, mon
             _obs_feed(reader, _text("part two."))
             _obs_feed(reader, _info(KIND_TURN_END, stopReason="end_turn"))
         if case == "stop_in_gap":
-            # nosemgrep: kirocrew.test-sleep-as-barrier -- the gap is the input: a Stop inside it
+            # nosemgrep: kirocrew.test-sleep-as-barrier -- the duration is the input: a gap shorter than the 0.5 s poll, with the Stop inside it
             await asyncio.sleep(0.2)  # flake-ok: the Stop lands inside the gap
             await asyncio.wait_for(handle.cancel(), 1.0)  # flake-ok: a bound on the cancel
-            # nosemgrep: kirocrew.test-sleep-as-barrier -- the input: one 0.5 s poll passes first
+            # nosemgrep: kirocrew.test-sleep-as-barrier -- the duration is the input: one 0.5 s poll passes before the turn end
             await asyncio.sleep(0.65)  # flake-ok: past one poll before the turn end
             _obs_feed(reader, _info(KIND_TURN_END, stopReason="cancelled"))
         await asyncio.wait_for(driven, 25)  # flake-ok: a bound on the turn
