@@ -171,9 +171,11 @@ def _extract_options(text: str) -> tuple[str, list[str]]:
     """Split text into ``(body, options)`` for a trailing ``[OPTIONS:]`` chip list.
 
     Teams renders the choices as Adaptive Card actions, so the trailer is parsed
-    rather than dropped. ``hide_partial=True`` because this renderer STREAMS a
-    progress bubble: a partial ``[OPTIONS…`` fragment is held back so reserved
-    protocol never lands as raw text, and the next frame re-renders it anyway.
+    rather than dropped. ``hide_partial=True`` holds a partial ``[OPTIONS…``
+    fragment back so reserved protocol never lands as raw text; ``text()`` reads
+    the answer so far this way. The delivered answer does not: the progress
+    bubble only names the running tool and no frame re-renders the body, so
+    ``_display_text`` reads the buffered default and keeps such a fragment.
     """
     return split_options_trailer(text, hide_partial=True)
 
@@ -835,7 +837,9 @@ class TeamsRenderer(Renderer):
         Extraction runs BEFORE that scan, so the transformed body and every appended
         refusal are covered by it.
         """
-        body, choices = _extract_options("".join(self._buf).strip())
+        # Sent once, from ``on_done``: an unclosed [OPTIONS: tail is the
+        # assistant's own text, so the buffered default keeps it.
+        body, choices = split_options_trailer("".join(self._buf).strip())
         if not body and not choices:
             return "", [], []
         body = self._adapt_tables(body)

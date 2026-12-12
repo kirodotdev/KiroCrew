@@ -1567,7 +1567,11 @@ Five properties are load-bearing:
   even on an install with no Slack client, where the body may already be
   Markdown — accepted, because the converter passes Markdown constructs
   through and only single-delimiter emphasis (`*x*`, mrkdwn bold) changes
-  weight. Every delivery leg still sends the caller's own bytes.
+  weight. Every delivery leg still sends the caller's own bytes. The bell draws
+  no widget, so a parsed `[OPTIONS:]` trailer's choices are numbered into its
+  copy through `format_overflow`, as on the channel legs, after the body and
+  ahead of a cron's session-closed sentence: on a bare send the note is the
+  question's only copy (`test_proactive_send_bell_keeps_option_choices.py`).
 - **A named channel is not a Slack fallback.** `channel_type` suppresses the
   Slack leg outright, including the cron-to-owner-DM default. A failed channel
   delivery falling through to Slack would post the message to an audience the
@@ -6242,8 +6246,13 @@ parameter rather than a baked-in policy:
   can still become the trailer is held back — `[OPTIONS` as the final bytes, or
   `[OPTIONS:` with content still open. Any other byte after `[OPTIONS` is
   grammar-dead (the trailer opens `[OPTIONS:`), so the fragment is quoted prose
-  and is kept: when no `]` ever arrives, the sealed frame re-trims too, so cutting
-  it would be the permanent loss below wearing a streaming excuse.
+  and is kept: when no `]` ever arrives, a sealed frame read this way re-trims
+  too, so cutting it would be the permanent loss below wearing a streaming excuse.
+  Telegram's and Discord's final seal and Teams' answer (sent once, from
+  `on_done`) are not such frames: no frame follows them, so they read the default
+  `False`, and an unclosed `[OPTIONS:` line still there is kept as text while a
+  complete marker still becomes buttons. Their live frames and steer seals keep
+  `True` (`test_channel_sealed_unclosed_options.py`).
 - **`False` — a buffered surface that sends once** (Webex's final answer and the
   zero-widget path). Such a caller cannot tell a live fragment from prose, and
   cutting prose is permanent: a reply ending `see the [OPTIONS section` keeps its

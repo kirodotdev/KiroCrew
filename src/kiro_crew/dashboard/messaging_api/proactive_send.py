@@ -996,10 +996,12 @@ async def _deliver_send_message_fallback(
     # channel session, never a dashboard slot), so this is the normal
     # path for one, not an edge case.
     channel_text = text
+    closed_note = ""
     if target_session and job_name:
         safe_name = redact(job_name)
         title = f"{safe_name}"
-        text += "\n\n_(session closed — delivered as notification)_"
+        closed_note = "\n\n_(session closed — delivered as notification)_"
+        text += closed_note
     # Only an attested, non-app caller's key names the publishing crewmate
     # (``attributable_session_key``); a bare TCP or app-token header does not.
     member = await asyncio.to_thread(member_identity_for_session, attribution_session)
@@ -1012,6 +1014,14 @@ async def _deliver_send_message_fallback(
     # this note audible as the publisher mute above does.
     if options:
         session_meta = {**(session_meta or {}), "asks_user": True}
+    # No widget on the bell or either channel path, so a parsed [OPTIONS:]
+    # trailer is re-attached as a numbered list rather than dropped: the user
+    # still learns the choices exist and can answer by typing one. Built from
+    # the snapshot, so the notification-fallback sentence never rides along to
+    # a channel, and hoisted above every leg so none of them drops it. The
+    # bell's copy is that same text, the sentence after the choices.
+    if options:
+        channel_text = f"{channel_text}\n\n{format_overflow(options, 0)}"
     # Two grammars, one call: a Slack-bound ``text`` is written in Slack mrkdwn,
     # while the bell renders Markdown, so Slack links (``<url|label>``) and
     # emphasis arrive broken in the bell. Convert the BELL's copy only — the
@@ -1022,9 +1032,9 @@ async def _deliver_send_message_fallback(
     # client, where the body may already be Markdown — accepted, because the
     # converter leaves Markdown constructs and URL-shaped spans untouched and
     # only single-delimiter emphasis (``*x*``, mrkdwn bold) changes weight.
-    bell_text = text
+    bell_text = channel_text + closed_note
     if send_to_slack:
-        bell_text = mrkdwn_to_markdown(text)
+        bell_text = mrkdwn_to_markdown(bell_text)
         # Conversion is a rendering step AFTER the route's display scan: it
         # removes characters (the sentinel strip) and collapses sigils the
         # scan may have read as a split inside a secret, so the converted
@@ -1040,13 +1050,6 @@ async def _deliver_send_message_fallback(
         publisher_session=publisher,
         dnd_exempt=bool(options),
     )
-    # No widget on either channel path, so a parsed [OPTIONS:] trailer is
-    # re-attached as a numbered list rather than dropped: the user still
-    # learns the choices exist and can answer by typing one. Built from the
-    # snapshot, so the notification-fallback sentence never rides along, and
-    # hoisted above both legs so neither mechanism drops it.
-    if options:
-        channel_text = f"{channel_text}\n\n{format_overflow(options, 0)}"
     # Many sessions and crons share one owner DM, so a proactive message there
     # says who sent it. The own-conversation leg below labels only a cron: a
     # chat sending into its own conversation is that conversation talking.

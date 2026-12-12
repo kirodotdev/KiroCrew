@@ -1409,7 +1409,7 @@ class DiscordRenderer(Renderer):
         self._materialize_chip()
         # Consume protocol before table cards can join cells into marker-shaped
         # display text. Presentation output is never reinterpreted as control.
-        opts = self._take_canonical_options()
+        opts = self._take_canonical_options(hide_partial=False)
         # The stream is over, so a trailing table run is complete.
         await self._convert_tables(final=True)
         body_text, opts = apply_options_cap(self._segment_text(), opts, self.capabilities)
