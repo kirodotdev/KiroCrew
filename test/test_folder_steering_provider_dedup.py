@@ -701,7 +701,14 @@ def test_codex_receives_project_and_global_steering_once_and_not_agents_md(
 
 
 @pytest.mark.parametrize("fresh", [True, False], ids=["fresh", "after-compaction"])
-@pytest.mark.parametrize("harness", [PROVIDER_LABEL_OPENCODE, PROVIDER_LABEL_PI])
+@pytest.mark.parametrize(
+    "harness",
+    [
+        PROVIDER_LABEL_OPENCODE,
+        PROVIDER_LABEL_PI,
+        PROVIDER_LABEL_BY_BACKEND[ACP_BACKEND_ANTIGRAVITY],
+    ],
+)
 def test_opencode_and_pi_receive_project_and_global_steering_once_and_not_agents_md(
     tmp_path, trees, fresh, harness
 ):
