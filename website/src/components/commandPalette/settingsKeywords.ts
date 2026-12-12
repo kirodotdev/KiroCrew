@@ -306,6 +306,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.let-agents-control-your-other-sessions': ['agents message other sessions', 'cross session control', 'agents close my chats', 'session control tools'],
   'developer.mark-out-of-date-dashboard-fields': ['stale fields', 'outdated dashboard', 'stale dashboard fields'],
   'developer.mcp-sign-in-by-kiro-crew': ['mcp oauth', 'connect github mcp', 'mcp server login', 'sign in to mcp servers'],
+  'developer.model-for-rating-turns': ['routing judge model', 'model that picks the tier', 'cheap routing model'],
   'developer.model-for-the-small-model-judge': ['judge model', 'small judge model', 'cheap judge'],
   'developer.phone-widgets': ['mobile widgets', 'home screen widgets', 'kiro mobile widgets', 'ios widgets'],
   'developer.quick-worker-check-before-a-hard-choice': ['second opinion', 'worker check', 'hard choice brief', 'quick check workers'],
@@ -319,6 +320,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.wake-bots-to-update-out-of-date-fields': ['refresh stale fields', 'wake bots', 'update dashboard fields'],
   'developer.webhooks': ['webhook', 'incoming webhook', 'http hook', 'external triggers'],
   'developer.which-judge-answers': ['judge', 'pick a judge', 'judge choice', 'small model or decision model'],
+  'developer.which-judge-rates-the-turn': ['routing judge', 'model tier judge', 'who picks the model', 'small model or jev for routing'],
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],
   'developer.worker-guidance-for-conductor-chats': ['worker guidance', 'notes for workers', 'conductor rules', 'conductor.md', 'workers folder'],
 

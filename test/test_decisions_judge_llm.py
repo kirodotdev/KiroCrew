@@ -808,17 +808,17 @@ class TestRunnerSeam:
         cfg = KiroCrewConfig()
         cfg.agent.acp_backend = backend
         manager = SessionManager(cfg, provider_factory=lambda *args, **kwargs: object())
-        assert impl_llm._has_shared_runtime(manager) is shared
+        assert impl_llm.has_shared_runtime(manager) is shared
 
     def test_an_unreadable_backend_keeps_a_session_of_its_own(self) -> None:
         """A manager that cannot say keeps the call out of any shared conversation."""
-        assert impl_llm._has_shared_runtime(object()) is False
+        assert impl_llm.has_shared_runtime(object()) is False
 
         class _Broken:
             def _bg_backend_supports_runtime(self) -> bool:
                 raise RuntimeError("config unreadable")
 
-        assert impl_llm._has_shared_runtime(_Broken()) is False
+        assert impl_llm.has_shared_runtime(_Broken()) is False
 
     def test_the_own_session_ceiling_refuses_mid_stream(self, monkeypatch) -> None:
         """On a session of its own the bound is counted per chunk, as on the shared runtime."""
@@ -902,14 +902,14 @@ class TestTheCardsRowForTheJudge:
         from kiro_crew.dashboard.handlers import decisions as handlers
 
         monkeypatch.setattr(handlers, "_sampling_admits_anybody", lambda: True)
-        # Patch the READER, not the rule: it delegates to the real ``gate.judge_lane``
+        # Patch the READER, not the rule: it delegates to the real ``gate.point_lane``
         # against a config carrying this provider, so the row under test still resolves
         # ``auto`` the way the gate does instead of against a lane this helper picked.
         monkeypatch.setattr(
             handlers,
-            "_judge_lane",
-            lambda armed, p=provider: gate.judge_lane(
-                _config(NudgeWakeConfig(provider=p)), endpoint_consented=armed
+            "_point_lane",
+            lambda name, armed, p=provider: gate.point_lane(
+                name, _config(NudgeWakeConfig(provider=p)), endpoint_consented=armed
             ),
         )
         monkeypatch.setattr(handlers, "_llm_lane_available", lambda: oracle)
@@ -957,15 +957,16 @@ class TestTheCardsRowForTheJudge:
         monkeypatch.setattr(handlers, "_llm_lane_available", lambda: True)
         monkeypatch.setattr(
             handlers,
-            "_judge_lane",
-            lambda armed: gate.judge_lane(
-                _config(NudgeWakeConfig(provider="auto")), endpoint_consented=armed
+            "_point_lane",
+            lambda name, armed: gate.point_lane(
+                name, _config(NudgeWakeConfig(provider="auto")), endpoint_consented=armed
             ),
         )
         rows = {row["id"]: row for row in handlers._points({}, permits=True)}
         assert rows[gate.JUDGE_POINT]["lane"] == gate.LANE_LLM
         assert rows[gate.JUDGE_POINT]["status"] == handlers._POINT_ACTIVE
-        assert all("lane" not in row for name, row in rows.items() if name != gate.JUDGE_POINT)
+        # Every one-lane row carries no lane; the route point has its own suite.
+        assert all("lane" not in row for name, row in rows.items() if name not in gate.LANE_POINTS)
 
     def test_a_pinned_jev_fail_closes_on_an_unregistered_scope(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1011,9 +1012,9 @@ class TestTheCardsRowForTheJudge:
         for provider in ("llm", "auto", "jev"):
             monkeypatch.setattr(
                 handlers,
-                "_judge_lane",
-                lambda armed, p=provider: gate.judge_lane(
-                    _config(NudgeWakeConfig(provider=p)), endpoint_consented=armed
+                "_point_lane",
+                lambda name, armed, p=provider: gate.point_lane(
+                    name, _config(NudgeWakeConfig(provider=p)), endpoint_consented=armed
                 ),
             )
             rows = {row["id"]: row["status"] for row in handlers._points({}, permits=True)}
@@ -1036,9 +1037,9 @@ class TestTheCardsRowForTheJudge:
         for provider in ("llm", "auto", "jev"):
             monkeypatch.setattr(
                 handlers,
-                "_judge_lane",
-                lambda armed, p=provider: gate.judge_lane(
-                    _config(NudgeWakeConfig(provider=p)), endpoint_consented=armed
+                "_point_lane",
+                lambda name, armed, p=provider: gate.point_lane(
+                    name, _config(NudgeWakeConfig(provider=p)), endpoint_consented=armed
                 ),
             )
             rows = {
@@ -1056,7 +1057,7 @@ class TestTheCardsRowForTheJudge:
         """
         asked: list[str] = []
 
-        def factory(model: str):
+        def factory(model: str, _source: impl_llm.JudgeSource):
             asked.append(model)
 
             async def _run(_prompt: str) -> str:
@@ -1085,7 +1086,7 @@ class TestTheCardsRowForTheJudge:
         async def _fake(_prompt: str) -> str:
             return _body()
 
-        def _factory(_model: str):
+        def _factory(_model: str, _source: impl_llm.JudgeSource):
             raise AssertionError("the factory must not be consulted")
 
         impl_llm.set_runner(_fake)

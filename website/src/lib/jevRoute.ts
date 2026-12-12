@@ -7,26 +7,33 @@
  *  resolves it to `auto` and records the choice as the slot's `jev_route` flag —
  *  and the slot's own `model` keeps meaning "a provider model id" everywhere.
  *
- *  Two conditions gate the row, and BOTH are required, because they answer
- *  different questions:
+ *  The fleet answer and one authorized routing lane gate the row:
  *
  *  - `decisions_enabled` on `GET /api/dashboard/config` is the FLEET's answer
  *    (`capabilities.decisions`, resolved server-side). Fail closed on `=== true`:
  *    an absent field is an older gateway or a read that has not landed.
- *  - `permits` on `GET /api/decisions/consent` is the OWNER's answer as the GATE
- *    will read it. Strictly stronger than the keystone's `enabled`, and that
- *    difference is the whole reason it is the field used: `permits` additionally
- *    holds the consented endpoint against the one config names NOW, and folds in
- *    the governance denial. Consent recorded for one provider address while
- *    `provider.endpoint` names another is a refusal at the gate, so a surface
- *    reading `enabled` alone offers a control that routes nothing and a chip that
- *    claims a routed turn the backend declined.
+ *  - `GET /api/decisions/consent` carries both lane answers. `permits` is the
+ *    endpoint lane's authorization as the GATE will read it. Strictly stronger
+ *    than the keystone's `enabled`, and that difference is the whole reason it is
+ *    the field used: `permits` additionally holds the consented endpoint against
+ *    the one config names NOW, and folds in the governance denial. Consent
+ *    recorded for one provider address while `provider.endpoint` names another is
+ *    a refusal at the gate, so a surface reading `enabled` alone offers a control
+ *    that routes nothing and a chip that claims a routed turn the backend
+ *    declined. The `model.route` point is the small-model
+ *    lane's effective answer; `active` on `llm` already folds in the owner switch,
+ *    lane pin, runner, shared runtime, sampling, and governance. Endpoint consent
+ *    is deliberately not required for that lane because it sends to the session's
+ *    existing provider.
  *
- *  Neither read is an enforcement point — the gate re-checks both, and a request
- *  carrying the sentinel against an unconsented keystone simply routes nothing —
- *  so this module is presentation only. It lives here rather than in one page
- *  because two surfaces draw the picker (ChatPage and each split ChatPane), and a
- *  second copy of the condition is a second place for them to disagree about
+ *  The runner additionally checks that each asking session's backend matches the
+ *  background backend. That per-session check stays at the enforcement point: this
+ *  shared payload reports gateway-wide availability and carries no session backend.
+ *
+ *  Neither read is an enforcement point. The gate and runner re-check their own
+ *  authority, so this module is presentation only. It lives here rather than in one
+ *  page because two surfaces draw the picker (ChatPage and each split ChatPane), and
+ *  a second copy of the condition is a second place for them to disagree about
  *  whether the row is offered.
  */
 
@@ -68,12 +75,18 @@ export function isUnpinnedModel(model: string | undefined): boolean {
  */
 export function jevRouteOffered(
   dashboardConfig: { decisions_enabled?: boolean } | undefined,
-  consent: { permits?: boolean } | undefined,
+  consent: {
+    permits?: boolean
+    points?: readonly { id?: string; status?: string; lane?: string }[]
+  } | undefined,
   hasSlot: boolean,
 ): boolean {
-  return (
-    dashboardConfig?.decisions_enabled === true && consent?.permits === true && hasSlot === true
-  )
+  const llmLaneActive = consent?.points?.some(
+    point => point.id === 'model.route' && point.status === 'active' && point.lane === 'llm',
+  ) === true
+  return dashboardConfig?.decisions_enabled === true
+    && (consent?.permits === true || llmLaneActive)
+    && hasSlot === true
 }
 
 /** The picker's list with the row prepended when it is offered.

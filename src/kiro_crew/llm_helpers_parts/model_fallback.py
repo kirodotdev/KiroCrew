@@ -781,6 +781,40 @@ def provider_backend(provider: Any) -> str:
     return ""
 
 
+def known_backend(obj: Any) -> str | None:
+    """The ACP backend id *obj* runs on, ``None`` when it cannot be read.
+
+    Unlike :func:`provider_backend`, this keeps kiro-cli's id (``""``) apart from
+    "unknown", so a caller that must match two backends can tell a default install
+    from an object with no backend at all. Read on the object, on its wrapped
+    client (:func:`pick_epoch_host`), then on a handle's ``provider``; the first
+    value that is a ``str`` wins.
+    """
+
+    def _read(target: Any) -> str | None:
+        for attr in ("acp_backend", "backend"):
+            try:
+                val = getattr(target, attr, None)
+            except Exception:  # pragma: no cover - exotic property getters
+                val = None
+            if isinstance(val, str):
+                return val
+        return None
+
+    candidates = [obj, pick_epoch_host(obj)]
+    try:
+        inner = getattr(obj, "provider", None)
+    except Exception:  # pragma: no cover - exotic property getters
+        inner = None
+    if inner is not None and not callable(inner):
+        candidates += [inner, pick_epoch_host(inner)]
+    for target in candidates:
+        val = _read(target)
+        if val is not None:
+            return val
+    return None
+
+
 def provider_active_model(provider: Any) -> str:
     """The model currently serving the provider's session, ``""`` if unknown."""
     for attr in ("served_model", "_model"):
