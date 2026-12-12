@@ -14,9 +14,10 @@ from typing import Any
 import pytest
 from computer_use_x11_fake import FakeDisplay, FakeXServer, connect_fake
 
-from kiro_crew.computer_use import atspi_tree, enable_state
+from kiro_crew.computer_use import atspi_tree, desktop_session, enable_state
 from kiro_crew.computer_use import linux_session as ls
 from kiro_crew.computer_use import setup
+from kiro_crew.computer_use.driver_runtime import backend as upstream_backend
 from kiro_crew.computer_use.driver_runtime import install as install_mod
 from kiro_crew.computer_use.driver_runtime import session as session_mod
 from kiro_crew.computer_use.types import PLATFORM_LINUX
@@ -40,7 +41,7 @@ def _info(
     *,
     display: FakeDisplay | None = None,
     bus: atspi_tree.BusState = REACHABLE,
-) -> session_mod.SessionInfo:
+) -> desktop_session.SessionInfo:
     """``setup_session_info`` against one fake X server and a stub bus answer."""
     server = FakeXServer(display=display or FakeDisplay(own_pid=OWN_PID))
     try:
@@ -61,7 +62,7 @@ def _info(
         server.close()
 
 
-def _status(session: session_mod.SessionInfo, **kw: Any) -> dict[str, Any]:
+def _status(session: desktop_session.SessionInfo, **kw: Any) -> dict[str, Any]:
     args: dict[str, Any] = dict(
         platform=PLATFORM_LINUX,
         choice="native",
@@ -78,7 +79,7 @@ def _status(session: session_mod.SessionInfo, **kw: Any) -> dict[str, Any]:
 
 def test_a_plain_x11_session_is_ready(tmp_path: Path) -> None:
     info = _info(tmp_path, X11_ENV)
-    assert info.supported and info.kind == session_mod.KIND_X11
+    assert info.supported and info.kind == desktop_session.KIND_X11
     doc = _status(info)
     assert doc["state"] == setup.READY
     assert doc["driver"]["kind"] == "native"
@@ -139,29 +140,29 @@ def test_get_setup_status_asks_the_native_driver_only_when_it_is_chosen(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, choice: str, native: bool
 ) -> None:
     asked: list[str] = []
-    native_info = session_mod.SessionInfo(
-        kind=session_mod.KIND_WAYLAND,
+    native_info = desktop_session.SessionInfo(
+        kind=desktop_session.KIND_WAYLAND,
         detail="Wayland session",
         supported=False,
-        capabilities=dict(session_mod.NO_CAPS),
+        capabilities=dict(desktop_session.NO_CAPS),
         limitations=(ls.R_WAYLAND,),
     )
     plain = session_mod.detect_linux(
         {"DISPLAY": ":1", "DBUS_SESSION_BUS_ADDRESS": "x"}, uinput=False
     )
 
-    def from_native(*args: Any, **kwargs: Any) -> session_mod.SessionInfo:
+    def from_native(*args: Any, **kwargs: Any) -> desktop_session.SessionInfo:
         asked.append("native")
         return native_info
 
-    def detect(*args: Any, **kwargs: Any) -> session_mod.SessionInfo:
+    def detect(*args: Any, **kwargs: Any) -> desktop_session.SessionInfo:
         asked.append("detect")
         return plain
 
     monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_LINUX)
     monkeypatch.setattr(enable_state, "driver_choice", lambda state=None: choice)
     monkeypatch.setattr(ls, "setup_session_info", from_native)
-    monkeypatch.setattr(session_mod, "detect", detect)
+    monkeypatch.setattr(upstream_backend, "detect_session", detect)
     doc = setup.get_setup_status(tmp_path)
     assert asked == (["native"] if native else ["detect"])
     if native:

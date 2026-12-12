@@ -1678,8 +1678,9 @@ comes before the warp (an event it could not build) and moved nothing. Pinned by
 The native Linux `global` click and drag set `moved_pointer` on a refusal that comes
 after their first XTEST motion was sent, such as a release the server never showed
 or a lost connection: `x11_input.xtest_click` and `xtest_drag` call their `moved`
-hook right after that motion, and `linux_driver._Moves` reports it on the result. A
-refusal before it, such as a grab another client holds, moved nothing. Pinned by
+hook right after that motion, and `linux_driver_keys._Moves` reports it on the
+result. A refusal before it, such as a grab another client holds, moved nothing.
+Pinned by
 `test_computer_use_x11_release_settle.py::test_a_refused_global_gesture_after_its_motion_says_the_pointer_moved`.
 The downloaded driver delivers in the background only and refuses `global`, so it
 never earns either note.
@@ -2338,12 +2339,15 @@ Capture and encode are **100% in-process ctypes** —
 (`kCGImageDestinationImageMaxPixelSize`, `kCGImageDestinationLossyCompressionQuality`).
 No subprocess on the observation or input path, and therefore no Pillow
 dependency (Pillow is declared in neither `setup.cfg` nor `pyproject.toml`). The
-package has exactly three spawn sites, each with a `test_spawn_audit.py::BENIGN_SPAWNS`
-entry and each structurally bounded: `overlay.py` launches the cursor renderer
-(`sys.executable -m <module>`, no agent-supplied argument), and the two
-`launch_*.py::spawn_detached` sites are `computer_launch_app`'s whole purpose —
-opening an application IS creating a process. None of the three carries an
-agent-supplied argv; `test_computer_use_unsupported.py` pins that by source. All of
+package has exactly four spawn sites outside `driver_runtime/`, each with a
+`test_spawn_audit.py::BENIGN_SPAWNS` entry and each structurally bounded: `overlay.py`
+launches the cursor renderer (`sys.executable -m <module>`, no agent-supplied
+argument), and the three `launch_*.py::spawn_detached` sites (Windows, macOS and
+Linux) are `computer_launch_app`'s whole purpose, because opening an application IS
+creating a process. None of the four carries an agent-supplied argv:
+`test_computer_use_unsupported.py` pins the exemptions and the Windows and macOS argv
+by source, and `test_computer_use_launch_linux.py` pins the Linux argv, the Exec line
+of a root-owned desktop entry. All of
 `img`/`data`/`dest`/`opts` and every CFNumber/CFString are released in a
 `finally`, including when `Finalize` returns `False` (which degrades to a
 tree-only result rather than raising).
@@ -2641,7 +2645,7 @@ behind the same seam. No upstream code ships in the wheel.
   `background_unavailable` → a typed refusal naming `element_index` for a coordinate
   click (a drag and an element action have no alternative); an effect other
   than `confirmed` is reported as unverified and `none` as not done. Launch uses Kiro
-  Crew's own catalogs through `run_launch` (Linux: `driver_runtime/linux_apps.py`,
+  Crew's own catalogs through `run_launch` (Linux: `launch_linux.py`,
   root-owned `.desktop` entries in system directories only), never upstream's
   `launch_app`.
 - **Secure fields**: Linux `password text`, or a text entry offering no copy/cut
@@ -2732,7 +2736,7 @@ read fails closed instead of reading as a desktop.
   backend's does: a session with no desktop is a setup state, and `kirocrew computer
   doctor` names it (`Supported: yes, but no call runs until this is fixed: <reason>`,
   for any backend that reports supported with a reason) instead of a bare yes.
-- `driver_runtime/session.detect_windows` reads the same fact and sentence: Session 0
+- `desktop_session.detect_windows` reads the same fact and sentence: Session 0
   is `KIND_SESSION0` and an unreadable id is `KIND_NONE`, both unsupported, so setup
   reads `temporarily_unavailable` / `no_desktop_session` for both drivers and the
   upstream backend's `_call` refuses with the same reason.
@@ -2811,7 +2815,7 @@ upstream driver, which delivers input in the background, so on Windows the nativ
 branch of `setup.build_status` sets `capabilities.background_input` to false: a key
 press goes to the operator's keyboard focus, taken first for an addressed element
 (`WindowsBackend._focus`). The other four capabilities keep the session's values. The
-session's one limitation, `session.LIMIT_WINDOWS_BACKGROUND_SURFACES` (background
+session's one limitation, `desktop_session.LIMIT_WINDOWS_BACKGROUND_SURFACES` (background
 clicks some surfaces refuse), describes the upstream driver only, so it is dropped,
 and no native line replaces it: `limitations` is backend English the Settings card
 and the setup dialog render as-is, so the localized capability row in the card's
@@ -3685,13 +3689,13 @@ ctypes, no libX11, no libdbus; the one library it uses is Pillow, for the JPEG).
   frame of that snapshot is withheld rather than guessed.
 - **Launching.** `launch_app` resolves only through the root-owned `.desktop`
   catalog and passes the launched app the desktop allowlist of
-  `driver_runtime.env.desktop_env` (display, session bus, locale, accessibility
+  `desktop_env.desktop_env` (display, session bus, locale, accessibility
   switches and `GSK_RENDERER`, without which a GTK 4 app on a server with no
   OpenGL aborts before it maps), with `PATH` set to the system path. The launched
   window is matched on its executable name AND a program file only root can have
-  written (`linux_driver.exe_is_trusted`, through `/proc/<pid>/exe`). The name is
+  written (`linux_driver_apps.exe_is_trusted`, through `/proc/<pid>/exe`). The name is
   the one the entry calls the program by or, for an entry that starts its program
-  directly, the vetted file's own name (`linux_apps.executed_name`): an
+  directly, the vetted file's own name (`launch_linux.executed_name`): an
   alternatives link such as gvim runs as vim.gtk3, and `/proc` reports that. A copy of
   another program saved under the launch name is neither taken for the launched
   app nor reported as "already running". After the window appears, the launch
@@ -3787,12 +3791,12 @@ ctypes, no libX11, no libdbus; the one library it uses is Pillow, for the JPEG).
   once focus has been asked for, every later refusal or error of that call reports
   `None`, including the refusal for a focus the window did not keep
   (`x11_input.ERR_WINDOW_FOCUS`), and once the focus is seen to hold it reports
-  `True`, on a success too (`linux_driver._Moves`). A click on a text field
+  `True`, on a success too (`linux_driver_keys._Moves`). A click on a text field
   reports it the same way, and its result says only that the field's window may
   have come to the front. A `global` click or drag reports `moved_pointer` on a
   refusal once its first XTEST motion is out, and no result words a pointer move
   itself. Each verb runs in the shared `backend.run_guarded`;
-  `linux_driver._named` first raises an X11 or D-Bus failure as the refusal
+  `linux_driver_texts._named` first raises an X11 or D-Bus failure as the refusal
   `failure_text` words, which never repeats the exception's message and is not
   logged, since a D-Bus error can carry an app's reply. Any other exception reaches
   the shared guard as it was, which logs it with its traceback and tells the model
@@ -4562,7 +4566,15 @@ runner's display.
 | `computer_use/windows_rights_by_open.py` | Whether this account holds a right on a path whose security descriptor it may not read, asked by opening the path once per right with `NtOpenFile`; unknown when the backup or restore privilege is enabled |
 | `computer_use/launch_windows.py` | `computer_launch_app`'s Windows resolver: the `App Paths` catalog (read including the writable hive) verified against protected install roots + a basename match, the shell-target refusal, and the no-arguments spawn; `installed_program_verdict`, the one owner of "is this a program file this account cannot change", shared with the allowed-apps identity check |
 | `computer_use/launch_macos.py` | The macOS resolver: `.app` bundles under the conventional roots, handed to `/usr/bin/open -a` (pinned absolute) with no document and no arguments |
-| `computer_use/linux_driver.py` | `LinuxBackend`: the X11 and AT-SPI driver behind `driver: native` |
+| `computer_use/launch_linux.py` | The Linux launch catalog, under either driver: root-owned system desktop entries only, and the detached spawn |
+| `computer_use/desktop_env.py` | The environment a launched desktop app may inherit (`desktop_env`): display, session bus, locale, accessibility switches and the GTK renderer, by an allowlist |
+| `computer_use/desktop_session.py` | The desktop session facts every driver shares: `SessionInfo` and its kinds, the Linux session's kind from the environment (`env_facts`), the macOS console and Windows Session 0 checks, and `detect`, which asks the driver in use for its Linux claim |
+| `computer_use/linux_driver.py` | `LinuxBackend`: the X11 and AT-SPI driver behind `driver: native`. The import path and patch surface (a `_facade_mirror` facade over the five owners below) and the one class body, which binds the owners' members by name and keeps the session and AT-SPI client plumbing, `status`, `probe_permissions`, `snapshot`, `window_bounds` and `close` |
+| `computer_use/linux_driver_texts.py` | Every result, refusal and note text of the Linux driver, and how a failure is worded without its message (`failure_text`, `_named`) |
+| `computer_use/linux_driver_apps.py` | Listing, resolving and launching apps, the launched window matched on a root-owned program file (`exe_is_trusted`), the bounded wait for its tree, and the dispatch and launch deadlines |
+| `computer_use/linux_driver_keys.py` | Typing and key presses, the verified X and AT-SPI focus they take first, and what one call moved of focus and the real pointer (`_Moves`) |
+| `computer_use/linux_driver_pointer.py` | Element presses, posted and `global` clicks and drags, and the X coordinate range check |
+| `computer_use/linux_driver_elements.py` | `set_value`, `scroll` and `perform_action` over AT-SPI |
 | `computer_use/linux_session.py` | Which Linux sessions the native driver works on, the typed refusal for each other one, and the setup session info |
 | `computer_use/x11_wire.py` | The X11 protocol client: DISPLAY parsing, the cookie, the local socket, the handshake and the bounded requests the driver sends |
 | `computer_use/x11_windows.py` | The X11 window list with the X-Resource owner proof, stacking, point ownership and the obscured check |
@@ -4577,11 +4589,10 @@ runner's display.
 | `computer_use/setup.py` | The setup state machine: `get_setup_status()` / `run_setup_action()` over install, session and the non-destructive check |
 | `computer_use/driver_runtime/pin.py` | The upstream driver pin: version, archive and binary digests per (os, arch) |
 | `computer_use/driver_runtime/install.py` | Download, verify, safe extraction, install record, start-time verification |
-| `computer_use/driver_runtime/env.py` | The driver's allowlisted environment with telemetry and update checks forced off |
+| `computer_use/driver_runtime/env.py` | The driver child's environment: `desktop_env`'s allowlist, its own home, and telemetry and update checks forced off |
 | `computer_use/driver_runtime/supervisor.py` | The one stdio driver child: allowlist, serialization, deadlines, restart, no replay, no orphan (child exits on stdin EOF) |
-| `computer_use/driver_runtime/backend.py` | `CuaBackend`: the `computer_*` verbs on the upstream driver |
-| `computer_use/driver_runtime/session.py` | Desktop session detection (X11, Wayland compositors, Windows Session 0, macOS console) and honest capabilities |
-| `computer_use/driver_runtime/linux_apps.py` | The Linux launch catalog: root-owned system desktop entries only |
+| `computer_use/driver_runtime/backend.py` | `CuaBackend`: the `computer_*` verbs on the upstream driver, and `detect_session`, the session as that driver claims it |
+| `computer_use/driver_runtime/session.py` | What the upstream driver claims a Linux session lets it do (X11, each Wayland compositor's limits, `/dev/uinput`), over `desktop_session`'s facts |
 | `computer_use/driver_runtime/lifecycle.py` | Stops the driver child on gateway cleanup and before an in-place restart |
 | `computer_use/display_awake.py` | `DisplayAwakeHold`: per-session leases that keep the display on while Computer Use acts |
 | `computer_use/macos_skylight.py` | The quarantined private SkyLight ABI behind `click_method: "sky_click"` (a click on a window behind others, without raising it or moving the pointer); the only module allowed to load a private framework, never reached from `auto`, and reported unavailable (`available()`) when a symbol is missing |

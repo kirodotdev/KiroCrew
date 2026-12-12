@@ -8,8 +8,8 @@ id that cannot be read is treated as no desktop, so the answer fails closed.
 
 Two readers ask the session fact, so both drivers refuse on the same fact in the same
 words: ``windows_driver.WindowsBackend.session_refusal`` (the dispatch chokepoint asks
-it before any desktop read) and ``driver_runtime.session.detect_windows`` (setup, and
-the downloaded driver's own refusal).
+it before any desktop read) and ``desktop_session.detect_windows`` (setup, and the
+downloaded driver's own refusal).
 
 A signed-in session can still be one Windows takes no input for: the screen is locked,
 the session is disconnected, or a sign-in or elevation prompt holds the secure

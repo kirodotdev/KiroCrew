@@ -15,12 +15,12 @@ from pathlib import Path
 import pytest
 from test_computer_use_linux_driver import ENTRY, Desk
 
-from kiro_crew.computer_use.driver_runtime import linux_apps
+from kiro_crew.computer_use import launch_linux
 
 
 @pytest.fixture(autouse=True)
 def _no_flatpak(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
-    _floor_monkeypatch.setattr(linux_apps, "flatpak_app_id", lambda pid, **_kw: "")
+    _floor_monkeypatch.setattr(launch_linux, "flatpak_app_id", lambda pid, **_kw: "")
 
 
 @pytest.fixture

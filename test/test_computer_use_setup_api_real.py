@@ -19,7 +19,8 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from kiro_crew.computer_use import enable_state, setup
+from kiro_crew.computer_use import desktop_session, enable_state, setup
+from kiro_crew.computer_use.driver_runtime import backend as upstream_backend
 from kiro_crew.computer_use.driver_runtime import install as install_mod
 from kiro_crew.computer_use.driver_runtime import pin
 from kiro_crew.computer_use.driver_runtime import session as session_mod
@@ -51,7 +52,7 @@ def _status(**kw):  # type: ignore[no-untyped-def]
     return setup.build_status(**args)
 
 
-AQUA = session_mod.SessionInfo(kind=session_mod.KIND_AQUA, detail="desktop", supported=True)
+AQUA = desktop_session.SessionInfo(kind=desktop_session.KIND_AQUA, detail="desktop", supported=True)
 WAYLAND_NO_X = session_mod.detect_linux(
     {"WAYLAND_DISPLAY": "w", "DBUS_SESSION_BUS_ADDRESS": "x"}, uinput=True
 )
@@ -65,13 +66,13 @@ SCENARIOS = {
     "validating": _status(progress={}, verifying=True),
     "error": _status(progress={"verify": {"ok": False, "binary_sha256": SHA, "detail": "x"}}),
     "session0": _status(
-        platform="windows", choice="upstream", session=session_mod.detect_windows(0)
+        platform="windows", choice="upstream", session=desktop_session.detect_windows(0)
     ),
     "no_desktop": _status(session=session_mod.detect_linux({}, uinput=False)),
     "wayland_no_x": _status(session=WAYLAND_NO_X),
     "mac_native": _status(platform="macos", choice="auto", session=AQUA),
     "mac_native_no_session": _status(
-        platform="macos", choice="auto", session=session_mod.detect_macos(console_uid=0)
+        platform="macos", choice="auto", session=desktop_session.detect_macos(console_uid=0)
     ),
     "mac_upstream_unsupported": _status(platform="macos", choice="upstream", session=AQUA),
 }
@@ -206,7 +207,7 @@ async def test_install_verify_ready_through_the_routes(
     monkeypatch.setattr(install_mod, "_pinned_for_host", lambda a: a or asset)
     monkeypatch.setattr(install_mod, "install", install)
     monkeypatch.setattr(install_mod, "PROGRESS", install_mod.InstallProgress())
-    monkeypatch.setattr(session_mod, "detect", lambda: X11)
+    monkeypatch.setattr(upstream_backend, "detect_session", lambda platform: X11)
     monkeypatch.setattr(setup, "_supervisor", lambda root: driver)
     monkeypatch.setattr(setup_api, "_audit", lambda *a, **k: None)
     monkeypatch.setattr(setup_api, "_inflight", None)

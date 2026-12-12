@@ -993,8 +993,8 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # Linux app launch: the argv is the Exec line of a root-owned desktop entry
         # in a root-owned system directory, resolved to a root-owned program, with
         # every field code removed; the caller supplies only the NAME that selects
-        # the entry (pinned by test_computer_use_linux_apps.py).
-        "computer_use/driver_runtime/linux_apps.py::spawn_detached",
+        # the entry (pinned by test_computer_use_launch_linux.py).
+        "computer_use/launch_linux.py::spawn_detached",
         # NOT subprocess spawns: the AST heuristic matches ``asyncio.run``
         # (attribute ``run`` on base ``asyncio``). Both sites drive an in-process
         # coroutine from the loop-less CLI entry point; the network I/O is

@@ -23,11 +23,11 @@ from computer_use_x11_fake import connect_fake as _connect
 from computer_use_x11_fake import error
 from test_computer_use_linux_driver import CALC, Desk, key_events
 
+from kiro_crew.computer_use import launch_linux
 from kiro_crew.computer_use import x11_capture as cap
 from kiro_crew.computer_use import x11_input as xi
 from kiro_crew.computer_use import x11_windows as xwin
 from kiro_crew.computer_use import x11_wire as xw
-from kiro_crew.computer_use.driver_runtime import linux_apps
 from kiro_crew.computer_use.types import OMITTED_OBSCURED, SnapshotRequest
 from kiro_crew.computer_use.x11_capture import CaptureResult
 from kiro_crew.computer_use.x11_windows import X11Window
@@ -177,7 +177,7 @@ def test_focus_for_keys_refuses_before_asking_for_focus() -> None:
 
 @pytest.fixture(autouse=True)
 def _no_flatpak(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
-    _floor_monkeypatch.setattr(linux_apps, "flatpak_app_id", lambda pid, **_kw: "")
+    _floor_monkeypatch.setattr(launch_linux, "flatpak_app_id", lambda pid, **_kw: "")
 
 
 @pytest.fixture
