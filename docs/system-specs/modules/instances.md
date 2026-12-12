@@ -1902,7 +1902,7 @@ and both name the one AWS CLI install guide (`aws.AWS_CLI_INSTALL_URL`).
 
 | Method and path | Purpose |
 |---|---|
-| `GET /api/cloud/preflight?profile=&region=` | AWS reachability + the prerequisite checklist (the doctor checks as JSON). An installed plugin whose folder the gateway's children do not get on their `PATH` keeps `session_manager_plugin: true` and adds `session_manager_plugin_left_off_path`, `_folder` and `_reason` (each `""` otherwise). |
+| `GET /api/cloud/preflight?profile=&region=` | AWS reachability + the prerequisite checklist (the doctor checks as JSON). An installed plugin whose folder the gateway's children do not get on their `PATH` keeps `session_manager_plugin: true` and adds `session_manager_plugin_left_off_path`, `_folder` and `_reason` (each `""` otherwise), and `session_manager_plugin_left_off_code`, `"strict_policy"` when the strict check (`KIROCREW_PROVIDER_BIN_STRICT`) left the folder off, else `""`. |
 | `GET /api/cloud/identity` | The launching machine's own Kiro sign-in (from `kiro-cli whoami`), so the launch form can preselect a sign-in target. A suggestion only: never a credential and never the launch's authority. |
 | `GET /api/cloud/instance-types?profile=&region=` | The EC2 instance types the Region offers for a Crew host, `{region, instance_types: [{instance_type, vcpu, memory_gib, arch, zones}]}` (`cloud/instance_types.py`, cached five minutes). Backs the launch form's Custom instance type; the form says offered is not in stock. |
 | `GET /api/cloud/iam-policy` | The minimum IAM policy document to paste into the user's account. |

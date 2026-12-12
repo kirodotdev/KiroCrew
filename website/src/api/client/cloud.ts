@@ -78,6 +78,8 @@ export interface CloudPreflight {
   session_manager_plugin_left_off_path?: string
   session_manager_plugin_left_off_folder?: string
   session_manager_plugin_left_off_reason?: string
+  /** 'strict_policy' when the strict check is on (its step names that check's rules), else "". */
+  session_manager_plugin_left_off_code?: string
   /** The same five fields for an `aws` CLI the gateway found and refused, set
    *  only when credentials did not resolve. No command: none is known to clear it. */
   aws_cli_refused_path?: string
