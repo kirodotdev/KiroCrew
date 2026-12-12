@@ -69,6 +69,14 @@ With ``--check-body`` it also reads the PR body the skill writes --
   output really shows red then green is the reviewers' call; this checks only that the
   run was recorded. A base whose template has no such section skips it.
 
+* **Adopted app wheel copy (hard).** ``.github/scripts/adopted_wheel_copy_check.py``, read
+  from ``origin/<base>``, runs with the inputs PR Hygiene gives it: the change's
+  name-status, the pin table at the merge base, the base tip and HEAD, the base tip and
+  the body, from the repository root. Any failure it reports prints CI's message and is
+  exit 28: a pinned app's wheel copy changed with no ``App repo:`` line, a pin row added
+  or changed with no ``Wheel-copy base:`` line or one the wheel copy has moved past, or a
+  file added to a wheel copy core deleted. A base without the script skips it.
+
 A branch title git cannot read is exit 2 from the three checks that need it (sibling
 sweep, proof line, Pattern harvest), never a skip or an exemption.
 
@@ -88,6 +96,7 @@ Exit:   0 printed / body passes | 20 unaccounted area(s) | 21 What changed too l
         25 a Gate proof: line the recorded proof contradicts |
         26 Pattern harvest heading or line missing on a fix/revert |
         27 Real-machine verification section missing, empty or not filled in |
+        28 PR Hygiene's adopted-app wheel-copy check fails |
         2 environment error
 """
 
@@ -166,6 +175,12 @@ SIBLING_CHECK = ".github/scripts/sibling_list_check.py"
 # prove.py writes for it to compare against (inside the git directory).
 PROOF_CHECK = ".github/scripts/proof_line_check.py"
 PROVE_RECORD = "prepare-pr-prove.json"
+
+# CI's adopted-app wheel-copy check, read from origin/<base> by --check-body, and the
+# pin table it reads at the merge base, the base tip and the head.
+ADOPTED_CHECK = ".github/scripts/adopted_wheel_copy_check.py"
+ADOPTION_PINS = "src/kiro_crew/apps/adoption-pins.json"
+_WORKFLOW_ERROR = "::error::"
 
 # CI's Pattern harvest rule, copied from PR Hygiene in .github/workflows/pr-hygiene.yml
 # (grep -qiE there, re.IGNORECASE | re.MULTILINE here). A test pins each to the workflow.
@@ -857,6 +872,87 @@ def proof_check(body, base, gitdir):
     return 0
 
 
+def _pins_text(top, revision):
+    """``ADOPTION_PINS`` at ``revision``, or "" when that revision has no such table."""
+    listed = run(["git", "-C", top, "ls-tree", "--name-only", revision, "--", ADOPTION_PINS])
+    if not listed[1].strip():
+        return ""
+    rc, text, stderr = run(["git", "-C", top, "show", "{}:{}".format(revision, ADOPTION_PINS)])
+    if rc != 0:
+        raise OSError("git show {}:{}: {}".format(revision, ADOPTION_PINS, stderr.strip()))
+    return text
+
+
+def adopted_wheel_copy_check(body, base):
+    """Run the base ref's ``ADOPTED_CHECK`` as PR Hygiene does; return 0, 28 or 2.
+
+    The same inputs as the workflow step: the merge base to HEAD name-status without
+    renames, the pin table at the merge base, the base tip and HEAD (an empty file for a
+    revision without one), ``BASE_TIP`` and ``PR_BODY``. Absent on the base (another
+    repo, or before the check landed) is a silent skip.
+
+    Every path the step and the script name is relative to the repository root, as on
+    the runner, so git and the script run there whatever directory this one starts in.
+    """
+    rc, script, _ = run(["git", "show", "{}:{}".format(remote_ref(base), ADOPTED_CHECK)])
+    if rc != 0:
+        return 0
+    merge_base = run(["git", "merge-base", remote_ref(base), "HEAD"])[1].strip()
+    tip = run(["git", "rev-parse", remote_ref(base)])[1].strip()
+    head = run(["git", "rev-parse", "HEAD"])[1].strip()
+    top = run(["git", "rev-parse", "--show-toplevel"])[1].strip()
+    if not (merge_base and tip and head and top):
+        err(
+            "ERROR: cannot resolve HEAD, the base tip, the merge-base or the work tree root "
+            "for " + ADOPTED_CHECK
+        )
+        return 2
+    rc, changes, stderr = run(
+        ["git", "-C", top, "diff", "--name-status", "--no-renames", merge_base, head]
+    )
+    if rc != 0:
+        err("ERROR: cannot list the change for {}: {}".format(ADOPTED_CHECK, stderr.strip()))
+        return 2
+    try:
+        pin_texts = [_pins_text(top, rev) for rev in (merge_base, tip, head)]
+    except OSError as exc:
+        err("ERROR: cannot read {} for {}: {}".format(ADOPTION_PINS, ADOPTED_CHECK, exc))
+        return 2
+    with tempfile.TemporaryDirectory() as tmp:
+        script_path = os.path.join(tmp, "adopted_wheel_copy_check.py")
+        files = [os.path.join(tmp, name) for name in ("changes", "pins-0", "pins-1", "pins-2")]
+        for path, text in [(script_path, script), *zip(files, [changes, *pin_texts])]:
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
+        env = dict(os.environ, PR_BODY=body, BASE_TIP=tip)
+        try:
+            p = subprocess.run(
+                [sys.executable, script_path, *files],
+                cwd=top,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+        except OSError as exc:
+            err("ERROR: cannot run {} ({})".format(ADOPTED_CHECK, exc))
+            return 2
+    for line in p.stdout.splitlines():
+        if line.startswith(_WORKFLOW_ERROR):
+            line = "ADOPTED APP: " + line[len(_WORKFLOW_ERROR) :]
+        print(line)
+    if p.returncode == 0:
+        return 0
+    if p.returncode == 1:
+        # CI fails the step on any exit 1, a traceback included, so this does too.
+        if p.stderr.strip():
+            err(p.stderr.strip())
+        return 28
+    err("ERROR: {} exited {}: {}".format(ADOPTED_CHECK, p.returncode, p.stderr.strip()))
+    return 2
+
+
 def parse_args(argv):
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("base", nargs="?", default="")
@@ -960,7 +1056,8 @@ def main(argv):
         gate_proof = gate_proof_check(body, gitdir)
         harvest = harvest_check(body, base)
         machine = real_machine_check(body, base)
-        return rc or tpl or sibling or proof or gate_proof or harvest or machine
+        adopted = adopted_wheel_copy_check(body, base)
+        return rc or tpl or sibling or proof or gate_proof or harvest or machine or adopted
     return 0
 
 
