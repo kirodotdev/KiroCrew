@@ -1473,7 +1473,7 @@ class TestPlatformLimitedStaleTurnWindow:
         async def _silent_until_cutoff(*_args, **_kwargs):
             nonlocal reads
             reads += 1
-            clock.advance(60.0)
+            clock.advance(50.0)
             return None
 
         client._read_message = _silent_until_cutoff  # type: ignore[assignment]
@@ -1482,7 +1482,9 @@ class TestPlatformLimitedStaleTurnWindow:
             with patch("kiro_crew.acp.client_turn._model_silent_probe_secs_async", resolve_window):
                 with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
                     with pytest.raises(acp_client.AcpError) as raised:
-                        async for _action, _msg in client._prompt_loop(req_id=4, timeout=3600.0):
+                        async for _action, _msg in client._prompt_loop(
+                            req_id=4, timeout=FALLBACK_TIMEOUT_SECS
+                        ):
                             pass
 
         assert reads == 2
@@ -1519,7 +1521,9 @@ class TestPlatformLimitedStaleTurnWindow:
                     "kiro_crew.acp.client_turn._model_silent_probe_secs_async", resolve_window
                 ):
                     with pytest.raises(AcpProcessDied, match="tool stalled"):
-                        async for _action, _msg in client._prompt_loop(req_id=5, timeout=3600.0):
+                        async for _action, _msg in client._prompt_loop(
+                            req_id=5, timeout=FALLBACK_TIMEOUT_SECS
+                        ):
                             pass
 
         assert clock.monotonic() - started == pytest.approx(100.0)
