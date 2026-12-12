@@ -734,7 +734,7 @@ def conductor_reread_part(
 
 
 def ledger_reinjection_part(session_key: str | None, turn_text: str) -> str:
-    """The session's ``[work ledger]`` snapshot for a post-compaction turn, or ``""``.
+    """The session's ``[session ledger]`` snapshot for a post-compaction turn, or ``""``.
 
     A compaction drops whatever the agent had read of its own durable state, and
     the instruction to read it again went with it. A monitor-loop cycle already
@@ -759,7 +759,7 @@ def ledger_reinjection_part(session_key: str | None, turn_text: str) -> str:
     if not snapshot or snapshot in turn_text:
         return ""
     return (
-        "[REINJECTED AFTER COMPACTION — work ledger]\n"
+        "[REINJECTED AFTER COMPACTION — session ledger]\n"
         + ctx._neutralize_structural_markers(snapshot)
         + "\n[END REINJECTED]\n\n"
     )

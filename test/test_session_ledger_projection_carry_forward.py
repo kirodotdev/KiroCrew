@@ -1196,6 +1196,29 @@ def test_the_preview_is_the_record_the_carry_goes_on_to_append():
         assert previewed[field] == carried[field], field
 
 
+def test_a_carried_document_s_fields_are_not_dated_as_freshly_written():
+    """The carry's time is when it ran, not when the document's goal was written.
+
+    Undated in the preview and once the carry lands; a later update dates its own field.
+    """
+    _legacy_document(
+        SLOT,
+        goal="an old goal",
+        phase="implementing",
+        tried=[{"approach": "a", "rejected_because": "b", "at": ""}],
+    )
+    _unit()
+    previewed = sl.read_state(SLOT)
+    assert previewed["written_at"] == {}
+    assert "(written" not in sl.render_snapshot(SLOT)
+
+    sl.record(SLOT, session_id=SESSION, next_step="n")
+    carried = sl.read_state(SLOT)
+    assert set(carried["written_at"]) == {"next"}
+    assert [row["at"] for row in carried["tried"]] == [""]
+    assert "goal: an old goal" in sl.render_snapshot(SLOT).splitlines()
+
+
 def test_the_preview_folds_onto_the_log_rather_than_replacing_it():
     """A slot that recorded a reason and no state keeps it.
 

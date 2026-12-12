@@ -332,7 +332,9 @@ def test_snapshot_contains_state_and_is_capped():
         tried_rejected_because="too slow",
     )
     snap = sl.render_snapshot(key)
-    assert snap.startswith("[work ledger")
+    assert snap.startswith("[session ledger")
+    assert "work_ledger_read" in snap.splitlines()[0]
+    assert "authoritative" not in snap
     for needle in (
         "ship it",
         "implementing",
@@ -363,7 +365,7 @@ async def test_compose_nudge_body_prefixes_snapshot():
     _unit(slot=sl.ledger_key(slot_key))
     _record(sl.ledger_key(slot_key), goal="babysit PR 42", next_step="check CI")
     out = await compose_nudge_body("check {{STOP_FILE}}", "/x/.stop", slot_key)
-    assert out.startswith("[work ledger")
+    assert out.startswith("[session ledger")
     assert "babysit PR 42" in out
     assert out.endswith("check /x/.stop")
 

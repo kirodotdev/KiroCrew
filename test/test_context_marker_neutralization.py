@@ -198,7 +198,7 @@ class TestLiveSteeringFrameNeutralized:
             "[work-ledger wake] item=it_1 status=done",
             "[auto-nudge cycle 3] keep going",
             '[Cron notification from "daily"] ran',
-            "[work ledger — durable state for this session; authoritative over memory]",
+            "[session ledger — what this session last recorded with session_ledger_record]",
         ],
     )
     def test_genuine_automation_frames_in_turn_text_survive(self, frame):

@@ -896,6 +896,7 @@ if TYPE_CHECKING:  # names it serves from outside the fold family, from their ho
     from kiro_crew.session_ledger import _MAX_PHASE as LEDGER_PHASE_LIMIT  # noqa: F401
     from kiro_crew.session_ledger import _MAX_TEXT as LEDGER_TEXT_LIMIT  # noqa: F401
     from kiro_crew.session_ledger import _MAX_TRIED as LEDGER_TRIED_LIMIT  # noqa: F401
+    from kiro_crew.session_ledger import CARRY_NOTE as LEDGER_CARRY_NOTE  # noqa: F401
     from kiro_crew.session_ledger import EVENT_KINDS as LEDGER_EVENT_KINDS  # noqa: F401
     from kiro_crew.session_ledger import (  # noqa: F401
         LEDGER_ENTRY_TYPE,
