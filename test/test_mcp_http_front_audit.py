@@ -23,6 +23,9 @@ from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import http_front, http_per_chat, socketsec
 from kiro_crew.mcp_gateway.daemon import audit, control
 
+# The daemon answers these frames only with the runtime fabric on (off: not control frames).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 ME = os.getpid()
 TOKEN = "f" * 64
 KEY = "dashboard:chat-a"
