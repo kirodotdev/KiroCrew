@@ -97,6 +97,7 @@ from kiro_crew.dashboard.chat_persistence import (  # noqa: F401
     session_transcript_remains,
     session_was_deleted,
 )
+from kiro_crew.dashboard.chat_regenerate import _turn_opening_inject_kind
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     _sync_dashboard_slots,
     effective_session_key,
@@ -565,7 +566,15 @@ def _assemble_bundle(
         if is_warm_task_brief_message(m):
             continue
         role = m.get("role")
-        if role not in _VISIBLE_ROLES:
+        injected = _turn_opening_inject_kind(m)
+        if injected:
+            # A cron notification, an app message, a workflow or heartbeat wake:
+            # the chat shows it and the next reply answers it, so leaving it out
+            # drops a turn. It travels as the ``user`` prompt the model received,
+            # which every importer accepts, and the additive ``injected`` key says
+            # who sent it -- an importer drops the key, the Markdown heading names it.
+            role = "user"
+        elif role not in _VISIBLE_ROLES:
             continue
         content = m.get("content", "")
         # Redact on the way OUT, not only on the way in. This bundle leaves the
@@ -577,11 +586,15 @@ def _assemble_bundle(
         # well-behaved sender.
         #
         # User turns stay verbatim, matching the fork and import paths: redacting
-        # what the human typed would corrupt their own words.
-        if role != "user":
+        # what the human typed would corrupt their own words. An injected prompt
+        # is machine-written, so it is redacted like any other non-user row.
+        if role != "user" or injected:
             content, _ = redact_exfiltration_urls(content)
             content, _ = redact_credentials(content)
-        messages.append({"role": role, "content": content, "ts": m.get("ts", "")})
+        message: dict[str, Any] = {"role": role, "content": content, "ts": m.get("ts", "")}
+        if injected:
+            message["injected"] = injected
+        messages.append(message)
 
     # Strip our own marker so a session bounced back and forth does not
     # accumulate one prefix per hop.
