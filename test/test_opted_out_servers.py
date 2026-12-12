@@ -643,3 +643,20 @@ def test_the_arrays_have_no_opted_out_server_as_on_main(array_agent, opt_out):
     assert "example-server" not in claude | codex
     assert "other-server" in claude & codex
     assert (claude, codex) == (main_claude, main_codex)
+
+
+@pytest.mark.parametrize("opt_out", _OPT_OUTS)
+def test_the_array_record_does_not_call_an_opt_out_a_switch_off(array_agent, opt_out):
+    """The withhold record names a mute only for a ``disabled`` switch, never for
+    the agent's own exclusion; the mute step's ``disabled`` flag must not turn the
+    opted-out server into a ``switched_off`` record."""
+    from kiro_crew.acp.session_mcp import session_mcp_projection
+
+    array_agent(_granted(**opt_out))
+
+    record = session_mcp_projection("custom", default_crew_servers=True).withheld
+    with _as_on_main():
+        main_record = session_mcp_projection("custom", default_crew_servers=True).withheld
+
+    assert record == main_record
+    assert "example-server" not in dict(record)
