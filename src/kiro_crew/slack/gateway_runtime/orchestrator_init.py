@@ -109,10 +109,10 @@ def __init__(
         c["channel_id"] for c in cfg.slack.tracking_channels if c.get("channel_id")
     }
     self._open_channels = set(cfg.slack.open_channels)
-    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY, SLACK_TRANSPORT_SOCKET
+    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
 
-    # Boot value only. No setting writes it yet, so it is always socket here.
-    self._slack_transport = getattr(cfg.slack, "transport", SLACK_TRANSPORT_SOCKET)
+    # Boot value only: a change applies on restart (the field is restart=True).
+    self._slack_transport = cfg.slack.transport
     # Relay mode needs no Slack token: the relay's shared app holds it. The owner
     # check in prepare_slack still applies to both.
     self._slack_enabled = self._slack_transport == SLACK_TRANSPORT_RELAY or bool(

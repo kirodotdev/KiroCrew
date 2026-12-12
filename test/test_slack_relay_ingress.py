@@ -215,6 +215,12 @@ def dispatched(monkeypatch) -> List[tuple]:
         calls.append((orch, seen, kind, payload))
 
     monkeypatch.setattr("kiro_crew.slack.events.dispatch_envelope", dispatch_envelope)
+
+    async def workspace_ok(self: Any) -> bool:
+        return True
+
+    # The workspace gate is its own test (test_slack_relay_answers.py).
+    monkeypatch.setattr(SlackRelayDoor, "_workspace_validated", workspace_ok)
     return calls
 
 
@@ -336,12 +342,13 @@ async def test_relay_start_up_installs_shared_access_like_the_socket(
         return True
 
     monkeypatch.setattr(events, "prepare_slack", prepared)
-    monkeypatch.setattr(events, "AsyncWebClient", lambda token: ("client", token))
+    monkeypatch.setattr("kiro_crew.slack.web_api.async_web_client", lambda token: ("client", token))
     monkeypatch.setattr(events, "_wire_slack_code_capability_probe", lambda o, c: probed.append(c))
     monkeypatch.setattr("kiro_crew.slack.shared_access.install", installed.append)
     monkeypatch.setattr("kiro_crew.messaging.queue_drain.register_drain", lambda *_a: None)
     orch = SimpleNamespace(_slack_enabled=True, _bot_token=bot_token, _slack_relay_door=None)
     await relay_inbound.init_relay_mode(orch, SeenCache())  # type: ignore[arg-type]
-    expected = [("client", bot_token)] if bot_token else []
+    # The relay-mode client needs no bot token, so it is installed either way.
+    expected = [("client", bot_token)]
     assert installed == expected and probed == expected
     assert isinstance(orch._slack_relay_door, SlackRelayDoor)

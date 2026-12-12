@@ -100,6 +100,8 @@ from kiro_crew.config.sections import (
     EXTRACTION_POOL_SIZE_MIN,
     FOLDER_INGEST_CHUNK_BUDGET_MAX,
     IMPORT_CHUNK_BUDGET_MAX,
+    SLACK_TRANSPORT_RELAY,
+    SLACK_TRANSPORT_SOCKET,
     SWEEP_CHUNK_BUDGET_MAX,
     THRESHOLD_PCT_MIN,
     CodeChannelDefaultsConfig,
@@ -894,6 +896,12 @@ def _build_slack_config(slack_data: dict) -> SlackConfig:
         use_tunnel_url=bool(section.get("use_tunnel_url")),
         show_thinking=bool(section.get("show_thinking")),
         show_timing_footer=bool(section.get("show_timing_footer")),
+        # Anything but the literal "relay" is the Crew's own socket, as before.
+        transport=(
+            SLACK_TRANSPORT_RELAY
+            if section.get("transport") == SLACK_TRANSPORT_RELAY
+            else SLACK_TRANSPORT_SOCKET
+        ),
         dm_single_session=bool(section.get("dm_single_session")),
         # Default True: a missing or non-boolean value keeps the built-in page.
         home_tab_builtin=section.read("home_tab_builtin", _safe_bool),

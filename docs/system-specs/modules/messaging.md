@@ -1318,6 +1318,9 @@ Slack's never passes it and answers `reconnect_required` instead.
 
 - **`whatsapp.db_path`** — the linked-device session store is opened once by the
   `neonize` client. Marked `restart=True`.
+- **`slack.transport`** — socket or Kiro relay is chosen once at boot: the relay
+  client's `hello` offers `svc.slack` and the Slack clients are built for the
+  relay only from the boot value. Marked `restart=True`.
 - **Credentials in `config_dir/.env`** — bot tokens, app passwords and secrets
   are not in `config.json`. The watcher dispatches a `.env` change as a
   synthetic `credentials.<KEY>` path (see [config](config.md)), but a channel
