@@ -18726,7 +18726,8 @@
         "language": "言語",
         "language_for_spoken_replies": "音声で読み上げる返信の言語",
         "language_provider_default": "プロバイダーの既定",
-        "no_engine_teammate": "Crew のコンピューターには組み込みの音声エンジンがありません。別のプロバイダーを選ぶか、Crew のオーナーにインストールを依頼してください。"
+        "no_engine_teammate": "Crew のコンピューターには組み込みの音声エンジンがありません。別のプロバイダーを選ぶか、Crew のオーナーにインストールを依頼してください。",
+        "auto_speak_only_replies_to_dictated_messages": "音声入力したメッセージへの返信だけを自動で読み上げる"
       },
       "weComPanel": {
         "allow_all_bypass_note": "すべて許可がオンになっています。上記のユーザーIDリストはスキップされます。戻すときのために保持されています。",

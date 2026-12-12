@@ -19660,7 +19660,8 @@
         "language": "Langue",
         "language_for_spoken_replies": "Langue des réponses vocales",
         "language_provider_default": "Valeur par défaut du fournisseur",
-        "no_engine_teammate": "L’ordinateur de la Crew n’a pas de moteur vocal intégré. Choisis un autre fournisseur ou demande au propriétaire de la Crew d’en installer un."
+        "no_engine_teammate": "L’ordinateur de la Crew n’a pas de moteur vocal intégré. Choisis un autre fournisseur ou demande au propriétaire de la Crew d’en installer un.",
+        "auto_speak_only_replies_to_dictated_messages": "Lire automatiquement uniquement les réponses aux messages dictés"
       },
       "weComPanel": {
         "allow_all_bypass_note": "L’autorisation générale est activée : la liste de userid ci-dessus est ignorée. Elle est conservée pour ton retour en arrière.",

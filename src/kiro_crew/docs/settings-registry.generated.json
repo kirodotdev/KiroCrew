@@ -2944,6 +2944,13 @@
       "guidable": false
     },
     {
+      "id": "voice.auto-speak-only-replies-to-dictated-messages",
+      "label": "Auto-speak only replies to dictated messages",
+      "tab": "voice",
+      "route": "/settings/voice?highlight=voice.auto-speak-only-replies-to-dictated-messages",
+      "guidable": true
+    },
+    {
       "id": "voice.auto-speak-responses",
       "label": "Auto-speak Responses",
       "tab": "voice",

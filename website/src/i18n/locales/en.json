@@ -8984,7 +8984,8 @@
         "language": "Language",
         "language_for_spoken_replies": "Language for spoken replies",
         "language_provider_default": "Provider default",
-        "no_engine_teammate": "The Crew's computer has no built-in speech engine. Pick another provider, or ask the Crew's owner to install one."
+        "no_engine_teammate": "The Crew's computer has no built-in speech engine. Pick another provider, or ask the Crew's owner to install one.",
+        "auto_speak_only_replies_to_dictated_messages": "Auto-speak only replies to dictated messages"
       },
       "webexPanel": {
         "access": "Access",
