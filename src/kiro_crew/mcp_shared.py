@@ -291,6 +291,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         DEFERRED_PARKED_MAX,
         DEFERRED_STEP_STUCK_SECS,
         DEFERRED_STEP_WORKERS,
+        FABRIC_PENDING_CALLS_MAX,
         INFLIGHT_REPORT_SECS,
         OFFLOAD_STEP_WORKERS,
         PENDING_CALL_WAIT_MAX_SECONDS,
