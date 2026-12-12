@@ -503,10 +503,6 @@ async def close_slot(
             finally:
                 if state.get_slot(name) is slot:
                     slot.cancel_close()
-        if state.get_slot(name) is not slot:
-            from kiro_crew.dashboard.handlers.work_grant_mcp import drop_grant_at_archive
-
-            drop_grant_at_archive(state, slot)
         if hand_back and state.get_slot(name) is not slot:
             from kiro_crew.dashboard.session_control import hand_back_on_close
 
