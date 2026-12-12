@@ -219,6 +219,13 @@ class TestCompositeProbePicksTheBindingCeiling:
         assert sa._cgroup_available_gb() == want
 
 
+def _ample_host_clamped_by_the_cgroup(min_gb: float = 0.0) -> tuple[bool, float]:
+    """``check_memory_available`` on a host with 19 GB free: it folds the cgroup headroom in."""
+    cgroup_gb = sa._cgroup_available_gb()
+    available = 19.0 if cgroup_gb < 0 else min(19.0, cgroup_gb)
+    return available >= min_gb, available
+
+
 class TestAdmissionSeesTheSlice:
     """The incident, end to end: host memory ample, slice exhausted."""
 
@@ -228,7 +235,7 @@ class TestAdmissionSeesTheSlice:
         mp.setattr(sa.platform_compat, "IS_LINUX", True, raising=False)
         mp.setattr(sa.platform_compat, "IS_MACOS", False, raising=False)
         mp.setattr(sa.platform_compat, "IS_WINDOWS", False, raising=False)
-        mp.setattr(sa, "check_memory_available", lambda min_gb=0.0: (True, 19.0))
+        mp.setattr(sa, "check_memory_available", _ample_host_clamped_by_the_cgroup)
         mp.setattr(sa, "_container_cgroup_available_gb", lambda: -1.0)
         # A pressured probe reads the slice's ceiling files; keep it off the
         # machine's own slice.

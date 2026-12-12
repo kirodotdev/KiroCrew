@@ -76,7 +76,9 @@ def bundle_installed(monkeypatch, tmp_path):
         node_version="0",
     )
     monkeypatch.setattr("kiro_crew.acp.kas_bundle.installed_bundle", lambda: installed)
-    monkeypatch.setattr("kiro_crew.acp.harness.kas.ensure_engine_bundle_cache", lambda argv: None)
+    monkeypatch.setattr(
+        "kiro_crew.acp.harness.kas.ensure_engine_bundle_cache", lambda argv, **_kw: None
+    )
     monkeypatch.setattr("kiro_crew.acp.harness.kas._chat_sharing_preview_on", lambda: False)
 
 

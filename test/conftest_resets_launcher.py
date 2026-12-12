@@ -52,3 +52,42 @@ def _forget_resolved_bins():
     _forget()
     yield
     _forget()
+
+
+@per_test_guard
+def _no_background_launcher_check(_floor_monkeypatch):
+    """No test writes and runs this install's ``kirocrew.exe`` behind its back.
+
+    With pip's console launcher stub in the interpreter's prefix (every Windows
+    install), any test that reaches ``agent._refresh_windows_forwarder``, the
+    gateway's own start among them, queues ``replace_windows_exe`` on the
+    subprocess pool. That job outlives the test: it runs the staged launcher
+    with ``--version`` into a temporary file, which the launcher's own child
+    can still hold open when the session's temp root is removed. A test of the
+    launcher path patches ``windows_exe_stub`` itself and so overrides this.
+    """
+    from kiro_crew import env_own_kirocrew
+
+    _floor_monkeypatch.setattr(env_own_kirocrew, "windows_exe_stub", lambda: None)
+
+
+@per_test_guard
+def _undecided_opt2_launch():
+    """Start and end each test with no ``-OO`` launch decision made and fills open.
+
+    ``opt2_pycache._ready`` is decided once per process from the install and the
+    cache on disk, and ``_stopping`` closes the process to fills after a stop, so one
+    test's state would otherwise be every later test's.
+    """
+
+    def reset():
+        module = sys.modules.get("kiro_crew.opt2_pycache")
+        if module is not None:
+            module._ready = module._UNDECIDED
+            module._stopping = False
+
+    reset()
+    try:
+        yield
+    finally:
+        reset()

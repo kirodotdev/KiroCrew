@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from kiro_crew import __version__, code_fingerprint, platform_compat, release_channel
-from kiro_crew.cloud import aws, ec2_failure, github_tag_probe, sizes
+from kiro_crew.cloud import aws, ec2_failure, github_tag_probe, release_dashboard, sizes
 from kiro_crew.deploy import profiles as profiles_mod
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.validation import FieldSpec, ValidationError, validate_field
@@ -824,6 +824,8 @@ def build_deploy_argv(
     extra_packages: str = "",
     ssm_kms_key_arn: str = "",
     extra_managed_policy_arns: tuple[str, ...] = (),
+    dashboard_wheel_url: str = "",
+    dashboard_wheel_sha256: str = "",
 ) -> list[str]:
     """Assemble the exact ``aws cloudformation deploy`` argv (also the dry-run output).
 
@@ -838,6 +840,8 @@ def build_deploy_argv(
     and the caller passes the KMS-session boundary ARN; unset, nothing changes.
     ``extra_managed_policy_arns`` (the edition's ``cloud_instance_policy``) fills
     ``ExtraManagedPolicyArns`` only when non-empty, for the same reason.
+    ``dashboard_wheel_url`` / ``dashboard_wheel_sha256`` (``release_dashboard.signed_wheel``)
+    fill ``DashboardWheelUrl`` / ``DashboardWheelSha256`` only when both are set.
     """
     overrides = [
         f"InstanceType={tier.instance_type}",
@@ -867,6 +871,9 @@ def build_deploy_argv(
         overrides.append(f"SsmKmsKeyArn={ssm_kms_key_arn}")
     if extra_managed_policy_arns:
         overrides.append(f"ExtraManagedPolicyArns={','.join(extra_managed_policy_arns)}")
+    if dashboard_wheel_url and dashboard_wheel_sha256:
+        overrides.append(f"DashboardWheelUrl={dashboard_wheel_url}")
+        overrides.append(f"DashboardWheelSha256={dashboard_wheel_sha256}")
     return [
         "cloudformation",
         "deploy",
@@ -932,6 +939,7 @@ def deploy(
     ssm_kms_key_arn: str = "",
     on_network_fallback: Optional[Callable[[str], None]] = None,
     cancelled: Optional[Callable[[], bool]] = None,
+    on_main_fallback: Optional[Callable[[str], None]] = None,
 ) -> DeployResult:
     """Provision (or update) the KiroCrew stack. Idempotent by stack name.
 
@@ -951,6 +959,8 @@ def deploy(
     boundary and no KMS grant, byte-identical to a launch before the flag existed.
     ``on_network_fallback`` is handed to :func:`discover_network`, so a caller can
     show which network a launch with no default VPC picked before the stack exists.
+    ``on_main_fallback`` gets one sentence when the public-repo clone keeps the
+    template's ``main`` because no release tag was confirmed.
     ``cancelled`` is asked before a capacity refusal is retried in another zone,
     and again after the refused stack is deleted: once it answers True, no new
     stack is created and the refusal is raised.
@@ -991,10 +1001,27 @@ def deploy(
     # `main`; pin this build's release tag instead so the instance can talk to
     # this machine. The dry run stays offline (the probe is a network round
     # trip), so its argv shows the ref only when the caller passed one.
+    # The same clone of a confirmed release tag of the public repository takes that
+    # release's signed prebuilt dashboard instead of building it on the instance.
+    dashboard_wheel_url = dashboard_wheel_sha256 = ""
     if not ship_source and not ref and not dry_run:
         ref = resolve_public_ref(repo)
         if ref:
             logger.info("the instance will install release tag %s", ref)
+            if repo in ("", PUBLIC_REPO_URL):
+                dashboard_wheel_url, dashboard_wheel_sha256 = release_dashboard.signed_wheel(
+                    _REF_PROBE_TIMEOUT_SECONDS
+                )
+            if dashboard_wheel_sha256:
+                logger.info("the instance will install the release's signed prebuilt dashboard")
+            else:
+                logger.info("the instance will build the dashboard")
+        elif on_main_fallback is not None:
+            on_main_fallback(
+                f"No release tag of Kiro Crew {__version__} was confirmed, so the cloud crew "
+                "installs the development build from main, which may not pair with this "
+                "Kiro Crew."
+            )
 
     if dry_run:
         # For the dry run we can't hit AWS for the VPC or account id, so show
@@ -1109,6 +1136,8 @@ def deploy(
             extra_packages=extra_packages,
             ssm_kms_key_arn=ssm_kms_key_arn,
             extra_managed_policy_arns=extra_managed_policy_arns,
+            dashboard_wheel_url=dashboard_wheel_url,
+            dashboard_wheel_sha256=dashboard_wheel_sha256,
         )
         # `cloudformation deploy` blocks until the stack settles (WaitCondition gates
         # on the gateway being healthy). "No changes" exits 0 with a message on reuse.
@@ -1188,15 +1217,21 @@ def find_stack(tag: str, profile: str = "", region: str = "") -> Optional[dict[s
         if "does not exist" in err:
             return None
         missing = aws.map_missing_action(err)
+        lead = f"could not query stack {stack_name(tag)}"
+        summary = (
+            f"{lead}: grant `{missing}` (see `kirocrew cloud iam-policy`) and retry"
+            if missing
+            else ""
+        )
         cause = err.strip()[:300]
-        if missing:
-            cause = f"grant `{missing}` (see `kirocrew cloud iam-policy`) and retry — {cause}"
         raise aws.AWSError(
-            f"could not query stack {stack_name(tag)}: {cause}",
+            f"{summary} — {cause}" if summary else f"{lead}: {cause}",
             action="cloudformation:DescribeStacks",
             missing_action=missing,
             returncode=rc,
             stderr=err,
+            summary=summary,
+            detail=err.strip() if summary else "",
         )
     import json
 

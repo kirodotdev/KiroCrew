@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import codecs
-import logging
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -30,13 +29,10 @@ from kiro_crew.sel import sel
 from kiro_crew.subagent import compute_memory_sized_parallel_cap
 from kiro_crew.task_models import Task
 from kiro_crew.task_planner import decompose_yaml
+from kiro_crew.taskrunner_log import logger
 
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import TaskRunner
-
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
 
 
 _MAX_PARALLEL_TASKS = (
@@ -94,6 +90,21 @@ def _resolve_workspace_dir(raw: str) -> str:
     except Exception:
         logger.debug("SEL audit for workspace_dir acceptance failed", exc_info=True)
     return resolved
+
+
+async def start_folder(session_key: str, picked: str) -> str | None:
+    """The folder a new run keeps for its folder-scoped hooks, read once at its start.
+
+    The chat that started it decides (:func:`kiro_crew.hook_scope.start_folder`; a run
+    started from a task step gets that task's folder). A start with no chat behind it,
+    such as the Projects page, keeps *picked*: the folder the person chose, as the caller
+    already resolved it (:func:`_resolve_workspace_dir`), so nothing is resolved twice.
+    """
+    if session_key:
+        from kiro_crew.hook_scope import start_folder as chat_start_folder
+
+        return await asyncio.to_thread(chat_start_folder, session_key)
+    return picked or None
 
 
 def _read_spec_text(path: str, max_chars: int | None) -> str | None:

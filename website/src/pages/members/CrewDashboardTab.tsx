@@ -18,7 +18,7 @@ const CrewDynamicDashboard = lazy(() => import('./CrewDynamicDashboard'))
  * The tab holds the dashboard alone and offers no view switch. The raw crew-log
  * record is a diagnostics surface, reached from the chat panel's own Crew log
  * view, so the thread's slot is not part of this tab's input. */
-export default function CrewDashboardTab({ slug, member, displayName, avatar, onAct, onActKeep, onSend, onOpenProfileTab, onOpenLink, preview = false, onLeavePreview }: {
+export default function CrewDashboardTab({ slug, member, displayName, avatar, onAct, onActKeep, onSend, running, onOpenProfileTab, onOpenLink, preview = false, onLeavePreview }: {
   slug: string
   member: string
   displayName: string
@@ -30,6 +30,8 @@ export default function CrewDashboardTab({ slug, member, displayName, avatar, on
   onActKeep?: (text: string) => void
   /** Send a reply the page offered into this crewmate's own thread (see `CrewDynamicDashboard`). */
   onSend?: (text: string) => Promise<'sent' | 'off' | 'refused' | 'failed' | 'unknown'>
+  /** The crewmate's own thread is running a turn (see `CrewDynamicDashboard`). */
+  running?: boolean
   /** Called when the person clicks the one-click-send badge to go straight to
    *  the Profile tab where its switch lives. */
   onOpenProfileTab?: () => void
@@ -80,6 +82,7 @@ export default function CrewDashboardTab({ slug, member, displayName, avatar, on
             onAct={onAct}
             onActKeep={onActKeep}
             onSend={onSend}
+            running={running}
             onOpenProfileTab={onOpenProfileTab}
             onOpenLink={onOpenLink}
             preview={showPreview}

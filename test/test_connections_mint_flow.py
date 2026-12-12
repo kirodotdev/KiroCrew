@@ -273,6 +273,39 @@ async def test_a_mint_start_its_ready_deadline_cuts_is_a_startup_timeout(
     assert _FakeClient.instances[-1].shutdowns == 1
 
 
+@pytest.mark.asyncio
+async def test_kiro_cli_turning_mcp_off_ends_the_mint_wait_as_a_server_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # kiro-cli fails closed on a governance read it could not make: it says so in
+    # one frame and never starts the spec's server. The real client's drain must
+    # stop on that word and the mint fail at once, not wait out its deadline.
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.acp.client import AcpClient
+    from kiro_crew.acp.transport_errors import AcpError
+
+    monkeypatch.setattr(mint, "_agent_spec_entry_missing", lambda slug: False)
+    client = AcpClient(work_dir=tmp_path)
+    client._session_id = "s"
+    client._mcp_notifications = []
+    client._mcp_report.begin_session([])
+    client._mcp_report.record_declared({"mcpServers": {"github": {}}})
+    monkeypatch.setattr(client, "ensure_ready", AsyncMock())
+    monkeypatch.setattr(client, "is_process_alive", lambda: True)
+    off = JsonRpcMessage(
+        method="_kiro.dev/mcp/governance_disabled",
+        params={"sessionId": "s", "apiFailure": True},
+    )
+    # A wait that reads past the frame meets the error and ends as silence.
+    client._read_message = AsyncMock(side_effect=[off, AcpError("read on")])
+
+    with pytest.raises(mint._MintServerFailed):
+        await finished(mint._ready_and_challenged(client, "github"), "mint wait")
+
+    assert client._read_message.await_count == 1, "the wait should end on the frame"
+
+
 # ── the watcher must not resurrect a disproven pair ──
 
 
@@ -1525,6 +1558,47 @@ async def test_a_server_failure_report_keeps_its_reason_without_asking_kiro_cli(
         "reason": "mint_server_failed",
     }
     assert asked == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("whoami_signed_out", "expected"),
+    [(True, "mint_kiro_cli_signed_out"), (False, "mint_server_failed")],
+    ids=["whoami-signed-out", "whoami-signed-in"],
+)
+async def test_kiro_cli_turning_mcp_off_still_asks_whether_it_is_signed_out(
+    monkeypatch: pytest.MonkeyPatch, whoami_signed_out: bool, expected: str
+):
+    """A signed-out kiro-cli fails its governance read too, so ``whoami`` decides the card."""
+    from kiro_crew import kiro_prerequisite
+
+    class _McpOff(_FakeClient):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            self.requests = []
+            self.frames.append(
+                JsonRpcMessage(
+                    method="_kiro.dev/mcp/governance_disabled",
+                    params={"sessionId": "s", "apiFailure": True},
+                )
+            )
+
+    asked: list[bool] = []
+
+    class _Service:
+        async def signed_out_confirmed(self) -> bool:
+            asked.append(whoami_signed_out)
+            return whoami_signed_out
+
+    service = _Service()
+    monkeypatch.setattr(kiro_prerequisite, "_turn_auth_service", None)
+    kiro_prerequisite.register_turn_auth_service(service)  # type: ignore[arg-type]
+    monkeypatch.setattr(mint, "_acp_client_factory", lambda: _McpOff)
+
+    await mint.start_oauth_mint("notion", _URL)
+
+    assert _state_only(mint.pending_mint_for("notion")) == {"state": "failed", "reason": expected}
+    assert asked == [whoami_signed_out]
 
 
 @pytest.mark.asyncio

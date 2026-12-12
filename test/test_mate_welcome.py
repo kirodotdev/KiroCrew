@@ -357,6 +357,8 @@ class TestHiddenKickoff:
                     "_text_injected": True,
                     "_turn_actor": "gateway",
                     "_mirror_reply_only": False,
+                    # Unmarked: a welcome kickoff is not known automation, so it chimes.
+                    "_sound_automation": None,
                 },
             )
         ]
@@ -389,6 +391,8 @@ class TestHiddenKickoff:
                     "_text_injected": True,
                     "_turn_actor": "gateway",
                     "_mirror_reply_only": False,
+                    # Unmarked: a welcome kickoff is not known automation, so it chimes.
+                    "_sound_automation": None,
                 },
             )
         ]

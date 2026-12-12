@@ -306,8 +306,8 @@ def test_the_manifest_is_not_the_product_s_and_dependabot_refreshes_it():
     """Two properties of WHERE the pin lives.
 
     It is not under ``website/``, so the frontend and build lanes never install the
-    adapters; and Dependabot watches its directory weekly, so a new release arrives
-    as its own pull request -- the run of the lane that shows adapter drift.
+    adapters; and Dependabot watches its directory, so a security update for one of
+    them arrives as its own pull request.
     """
     assert MANIFEST.parent.name == "real_adapters" and MANIFEST.parent.parent.name == "test"
     assert "website" not in MANIFEST.parts

@@ -617,11 +617,13 @@ def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str])
     # to avoid DNS resolution issues with the configured hostname.
     # Any HTTP response (even 401/403 from token auth) means the gateway is up.
     if _port:
+        # In-function: a family binds no project module at module scope (the facade rule).
+        # ``loopback_urlopen`` ignores any configured proxy, as the ``running:`` row does.
+        from kiro_crew.loopback_http import loopback_urlopen
+
         gateway_up = False
         try:
-            req = urllib.request.Request(f"http://127.0.0.1:{_port}/api/status")
-            # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- loopback host literal plus a fixed internal path; the only interpolated value is the gateway port from config/env, so no scheme or host is reachable from input  # noqa: E501
-            with urllib.request.urlopen(req, timeout=2) as resp:
+            with loopback_urlopen(f"http://127.0.0.1:{_port}/api/status", timeout=2) as resp:
                 data = json.loads(resp.read())
             print(f"  gateway:     ✅ running (uptime {data.get('uptime', '?')})")
             gateway_up = True

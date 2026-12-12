@@ -283,7 +283,9 @@ async def api_browser_harness_test(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     report = await _supervisor(request).test(TEST_WAIT_SECS)
-    report["ok"] = report.get("connection") == CONNECTED
+    # A connected browser whose tab count failed cannot run anything: not ok, and
+    # the probe's error stays in ``detail`` for the panel to show.
+    report["ok"] = report.get("connection") == CONNECTED and report.get("tabs") is not None
     return web.json_response(report)
 
 
@@ -521,18 +523,6 @@ async def auto_setup_browser_harness(
         return AUTO_INSTALL_FAILED
 
 
-def _broke_after_install(sup: HarnessSupervisor) -> bool:
-    """A finished install whose interpreter is gone: the marker is there, the venv's Python is not.
-
-    The venv links to the interpreter that built it. A packaged runtime that keeps
-    each release in its own directory (an update installs the new one, then prunes
-    an old one) can remove that interpreter while this gateway runs, after the
-    startup check already found the install whole. Blocking (stats): off the loop.
-    """
-    state = harness_install.install_state(sup.home)
-    return state.version is not None and state.python is None
-
-
 async def repair_browser_harness(
     state: Any,
     *,
@@ -555,7 +545,7 @@ async def repair_browser_harness(
         return False
     sup = supervisor if supervisor is not None else get_supervisor(data_home())
     try:
-        if not await asyncio.to_thread(_broke_after_install, sup):
+        if not await asyncio.to_thread(harness_install.broke_after_install, sup.home):
             return False
         if await browse_denied_async(HOST_KEY):
             return False

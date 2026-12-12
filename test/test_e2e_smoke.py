@@ -519,6 +519,129 @@ def test_headless_cli_conductor_until_done(acp_gateway, tmp_path):
     assert result["transcript"].endswith(f"dashboard_{slot['key']}.jsonl")
 
 
+def _plant_usage_row(home, cwd, slot: str, credits: float) -> float:
+    """Write one billed turn of *credits* for *slot* into the gateway's usage store, now.
+
+    Returns what the store then holds for the slot over the last day, read the way
+    ``kirocrew chat --headless`` reads it, so the caller knows the row is visible.
+    """
+    import subprocess
+    import sys
+
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+    code = (
+        "import sys; from kiro_crew.acp.types import TurnUsage; "
+        "from kiro_crew.dashboard.handlers.usage import persist_token_record; "
+        "from kiro_crew.dashboard.handlers.usage_spend import slot_turn_usage; "
+        "persist_token_record(sys.argv[1], 'e2e', TurnUsage(credits=float(sys.argv[2]))); "
+        "print(sum(float(r.get('credits', 0.0)) for r in slot_turn_usage(sys.argv[1], 1)))"
+    )
+    env = dict(os.environ, KIROCREW_HOME=str(home))
+    done = subprocess.run(
+        [sys.executable, "-c", code, slot, str(credits)],
+        env=env,
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    return float(done.stdout.strip().splitlines()[-1])
+
+
+def test_headless_cli_keep_open_then_continue_slot(acp_gateway, tmp_path):
+    """A ``--keep-open`` run leaves its chat open and a ``--continue-slot`` run continues it.
+
+    Run 1 (``-m ping --approval-mode trust --keep-open``) ends ``done`` and its chat is
+    still listed. Run 2 (``-m pong --continue-slot <slot>``) ends ``done`` on the same
+    slot: the chat's history holds two nobody-typed user rows, each opening with its
+    own run's ``[headless run cli:<run_id>]`` marker, and an assistant reply after the
+    second; run 2, the last, closes the chat.
+
+    Spend: the stub backend bills nothing, so between the runs the test writes one
+    billed turn of 7 credits for the slot into the usage store both runs read. Run 2
+    counts spend from its own start, so it must not count that earlier turn: its
+    ``credits`` are a number below 7 and no more than run 1's. That proves a turn
+    finished before a ``--continue-slot`` run started is not counted again by it; it
+    does not prove run 2 counts its own billed turns, which the stub cannot produce.
+    """
+    import subprocess
+    import sys
+
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+    env = dict(
+        os.environ,
+        KIROCREW_HOME=str(acp_gateway.home),
+        KIROCREW_PORT=str(acp_gateway.port),
+        KIROCREW_HEADLESS_POLL_SECS="1",
+    )
+
+    def _listed() -> set[str]:
+        rows = _api_get(acp_gateway, "/api/chat/slots")
+        return {r["key"] for r in (rows.get("slots", []) if isinstance(rows, dict) else rows)}
+
+    def _run(*flags: str) -> dict:
+        argv = [sys.executable, "-m", "kiro_crew", "chat", "--headless", *flags]
+        argv += ["--timeout", "240", "--json"]
+        proc = subprocess.Popen(
+            argv,
+            env=env,
+            cwd=tmp_path,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        try:
+            # communicate drains both pipes, so a chatty stderr cannot stall the CLI.
+            # A stub-backend run ends in seconds: a stuck one fails here, inside the
+            # CLI's own --timeout, as the conductor test's wait does.
+            out, err = proc.communicate(timeout=FALLBACK_TIMEOUT_SECS)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate(timeout=FALLBACK_TIMEOUT_SECS)
+        tail = err[-2000:]
+        assert proc.returncode == 0, f"the headless CLI exited {proc.returncode}: {out}\n{tail}"
+        return json.loads(out.strip().splitlines()[-1])
+
+    _await_identity_record(acp_gateway)
+    first = _run("-m", "ping", "--approval-mode", "trust", "--keep-open")
+    assert first["status"] == "done" and first["completed"] is True and first["asks"] == 0
+    slot = first["slot"]
+    assert slot and first["unclosed"] == []
+    assert slot in _listed()  # left open for the next round
+
+    assert _plant_usage_row(acp_gateway.home, tmp_path, slot, 7.0) >= 7.0
+
+    second = _run("-m", "pong", "--continue-slot", slot)
+    assert second["status"] == "done" and second["completed"] is True and second["asks"] == 0
+    assert second["slot"] == slot and second["run_id"] != first["run_id"]
+    assert slot not in _listed()  # the last run closed it
+
+    for result in (first, second):
+        assert isinstance(result["credits"], (int, float))
+    assert second["credits"] < 7.0
+    assert second["credits"] <= first["credits"] + 1e-6
+
+    # The closed chat's archived history, at the transcript path the run names.
+    with open(second["transcript"], encoding="utf-8") as fh:
+        rows = [json.loads(line) for line in fh if line.strip()]
+    turns = [r for r in rows if r.get("role") in ("user", "assistant")]
+    users = [i for i, r in enumerate(turns) if r["role"] == "user"]
+    assert [str(turns[i].get("content", "")).split("]", 1)[0] for i in users] == [
+        f"[headless run cli:{first['run_id']}",
+        f"[headless run cli:{second['run_id']}",
+    ]
+    assert any(
+        r["role"] == "assistant" and str(r.get("content", "")).strip()
+        for r in turns[users[-1] + 1 :]
+    )
+
+
 def test_a_typed_headless_marker_is_defanged(acp_gateway):
     """A person's own send that types the headless opener does not read as nobody-typed."""
     created = _api_post(acp_gateway, "/api/chat/slots", {})

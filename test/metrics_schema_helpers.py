@@ -78,6 +78,7 @@ DECLARING_MODULES = (
     "kiro_crew.metrics.process_gauges",
     "kiro_crew.metrics.chat_runtime_share",
     "kiro_crew.milestones",
+    "kiro_crew.feature_days",
 )
 
 #: Emit wrappers that take ``(name, attrs)`` and pass no ``unit``. Pinned by

@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { useQueries } from '@tanstack/react-query'
+import { useRef, useState } from 'react'
+import { type Query, useQueries } from '@tanstack/react-query'
 import { ChevronRight } from 'lucide-react'
 
 import { api } from '../api/client'
@@ -37,6 +37,10 @@ function nodeStatus(s: SubagentActivity['status']): NodeStatus {
   if (s === 'error' || s === 'stopped') return 'error'
   return 'running'
 }
+
+const TRACE_POLL_MS = 15_000
+/** Reads after which an ended sub-agent whose trace stayed empty stops polling. */
+const FINISHED_READS = 4
 
 const STATUS_KEY: Record<NodeStatus, string> = {
   running: 'pages.sessionBreakdown.status_running',
@@ -241,18 +245,32 @@ export function SessionBreakdownTree({
   // Fetch each sub-agent's OWN context-trace by its child session key. Hooks
   // must run unconditionally, so this runs before the early return; with no
   // nodes the query list is empty and useQueries is a no-op.
-  const childKeys = nodes.map(n => n.childSession || '')
+  const endedAt = useRef(new Map<string, number>())
   const childQueries = useQueries({
-    queries: childKeys.map(key => ({
-      queryKey: ['context-trace', key],
-      queryFn: () => api.telemetryContextTrace(key),
-      enabled: !!key,
-      // A sub-agent's rows appear a turn or two after it spawns, so a node
-      // fetched too early comes back empty; refetch on the same cadence the
-      // main panel uses so the composition fills in without a manual reopen.
-      refetchInterval: 15_000,
-      staleTime: 10_000,
-    })),
+    queries: nodes.map(n => {
+      const key = n.childSession || ''
+      if (nodeStatus(n.status) === 'running') endedAt.current.delete(key)
+      else if (!endedAt.current.has(key)) endedAt.current.set(key, Date.now())
+      return {
+        queryKey: ['context-trace', key],
+        queryFn: () => api.telemetryContextTrace(key),
+        enabled: !!key,
+        // A sub-agent's rows appear a turn or two after it spawns, so a node
+        // fetched too early comes back empty; a running node is re-read every
+        // 15 s so the composition fills in without a manual reopen. An ended
+        // node's trace no longer grows: it stops once a read taken after it
+        // ended held a turn, or after FINISHED_READS reads in case none arrives.
+        refetchInterval: (q: Query) => {
+          const ended = endedAt.current.get(key)
+          if (ended === undefined) return TRACE_POLL_MS
+          const { data, dataUpdatedAt, dataUpdateCount } = q.state
+          const held = ((data as ContextTrace | undefined)?.turns.length ?? 0) > 0
+          const settled = held || dataUpdateCount >= FINISHED_READS
+          return dataUpdatedAt >= ended && settled ? false : TRACE_POLL_MS
+        },
+        staleTime: 10_000,
+      }
+    }),
   })
   const traceFor = (i: number): ContextTrace | undefined =>
     (childQueries[i]?.data as ContextTrace | undefined) ?? undefined

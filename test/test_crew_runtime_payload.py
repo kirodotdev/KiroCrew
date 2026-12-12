@@ -1,4 +1,4 @@
-"""The AWS Control crew image's build context must reach every install lane.
+"""The remote-crew image's build context must reach every install lane.
 
 The image is built from files on disk: two Dockerfiles, ``requirements.txt``,
 ``requirements-dev.txt``, the container's own source, and a vendor placeholder. If any of
@@ -16,12 +16,11 @@ because exactly one of these lanes silently shipped a broken wheel:
   so a wheel-only build cannot observe a regression here.
 * the **wheel**, governed by ``[options.package_data]`` in ``setup.cfg``. A pattern there
   globs by fixed directory name, and ``*`` does not cross a path separator, so an entry
-  written for ``apps/builtins/*/`` does not descend into ``aws_control/crew/runtime/``.
+  written for ``crew_image/*`` does not descend into ``crew_image/runtime/container/``.
 
 Neither lane is reached by the patterns that were already present: the tree's Python files
-are found by ``packages = find:``, its ``.md`` files by
-``recursive-include src/kiro_crew/apps *.md``, and its Dockerfiles by nothing, because they
-have no suffix to match.
+are found by ``packages = find:``, and its Dockerfiles by nothing, because they have no
+suffix to match.
 
 These tests MODEL both files rather than executing them, which makes them the weaker half
 of the defence by construction -- ``build.yml`` builds the real sdist and wheel. The
@@ -37,7 +36,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = REPO_ROOT / "MANIFEST.in"
 SETUP_CFG = REPO_ROOT / "setup.cfg"
-RUNTIME = REPO_ROOT / "src" / "kiro_crew" / "apps" / "builtins" / "aws_control" / "crew" / "runtime"
+RUNTIME = REPO_ROOT / "src" / "kiro_crew" / "crew_image" / "runtime"
 
 
 def _payload() -> list[Path]:
@@ -118,7 +117,7 @@ def _wheel_selected(pkg_root: Path) -> set[Path]:
     ``Path.glob`` rather than ``fnmatch``, because that is what setuptools does and the
     two disagree on the thing that matters here -- ``fnmatch``'s ``*`` crosses a path
     separator, so it would accept a pattern that never descends into
-    ``aws_control/crew/runtime/`` and report a lane as covered while every wheel shipped
+    ``crew_image/runtime/`` and report a lane as covered while every wheel shipped
     nothing.
 
     Takes the root so one resolver answers for the real tree and for a fixture tree
@@ -142,7 +141,7 @@ def test_the_payload_this_guards_is_not_empty() -> None:
     passing.
     """
     payload = _payload()
-    assert payload, "no non-.py/.md members under crew/runtime -- these guards are vacuous"
+    assert payload, "no non-.py/.md members under crew_image/runtime -- these guards are vacuous"
     names = {p.name for p in payload}
     assert "Dockerfile" in names, "the extensionless member is the reason for these rules"
     assert "requirements.txt" in names
@@ -263,7 +262,7 @@ def test_the_wheel_rules_do_not_carry_the_container_test_suite() -> None:
 # wheel-only build: a rule in EITHER file can put the staged wheel in a wheel.
 
 _STAGED_WHEEL = "kirocrew-0.9.0-py3-none-any.whl"
-_VENDOR_REL = "apps/builtins/aws_control/crew/runtime/vendor"
+_VENDOR_REL = "crew_image/runtime/vendor"
 
 
 def test_the_staging_directory_ships_its_placeholder() -> None:

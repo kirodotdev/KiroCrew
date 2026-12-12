@@ -234,9 +234,7 @@ def _members() -> dict[str, object]:
     return {name: value for name, value in vars(TaskStore).items() if name not in skip}
 
 
-# --------------------------------------------------------------------------- #
 # The member inventory and the binding.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("name", sorted(_MEMBERS))
@@ -376,9 +374,7 @@ def test_an_owner_calls_a_sibling_member_through_self(owner: str) -> None:
     assert _bare_member_calls(tree, set(_MEMBERS)) == []
 
 
-# --------------------------------------------------------------------------- #
 # Owners never import the facade, and import each other in one direction.
-# --------------------------------------------------------------------------- #
 
 
 def _runtime_imports(tree: ast.Module, package: str = _PACKAGE) -> set[str]:
@@ -506,9 +502,7 @@ def test_nothing_else_in_src_imports_an_owner() -> None:
     assert _owner_importers(src, frozenset(store_module._STORE_OWNERS)) == []
 
 
-# --------------------------------------------------------------------------- #
 # Owner docstrings name their fields; owners log under the store's logger.
-# --------------------------------------------------------------------------- #
 
 
 def _store_fields() -> frozenset[str]:
@@ -633,9 +627,7 @@ def test_a_store_failure_renders_under_the_facade_path() -> None:
     assert text == "kiro_crew.taskq.store.TaskStoreUnavailable: locked\n"
 
 
-# --------------------------------------------------------------------------- #
 # The facade keeps every name the one-module file bound.
-# --------------------------------------------------------------------------- #
 
 
 def test_every_base_module_name_still_resolves_on_the_facade() -> None:
@@ -673,9 +665,7 @@ def test_a_typed_read_binding_carries_the_type_its_decorator_gives() -> None:
     }
 
 
-# --------------------------------------------------------------------------- #
 # No name a test patches through the facade is read by an owner.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:
@@ -690,7 +680,7 @@ def _test_tree_files() -> list[Path]:
         name = path.name
         if rel == "conftest.py" or path.is_relative_to(test_root):
             files.append(path)
-        elif rel.startswith("src/kiro_crew/apps/builtins/") and (
+        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
             "/tests/" in rel
             or name.startswith("test_")
             or name.endswith("_test.py")

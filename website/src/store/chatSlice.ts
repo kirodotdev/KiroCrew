@@ -64,6 +64,7 @@ import { addSlotSwitchCases, switchSlot } from './chat/slotSwitch'
 import { addSlotRefreshCases, withRefreshRevision } from './chat/slotRefresh'
 import { addLifecycleCases, historyNoticeReducers } from './chat/lifecycle'
 import { crewRootOf } from '../lib/crewMode'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Frame roles that retire a slot's pending STATELESS question card.
  *
@@ -1128,13 +1129,23 @@ const chatSlice = createSlice({
           // Merge paste state into the older messages first, then prepend so
           // historical pastes re-tokenize from localStorage instead of showing
           // as fully-expanded text.
-          const merged = mergePreservedPastes(state.messages, action.payload.messages)
+          // The loaded view as plain store rows. Read through the Immer draft,
+          // each row would become a draft of its own, and the duplicate check
+          // below scanned the whole view once per page row, so every press
+          // cost more than the last as history piled up.
+          const view = isDraft(state.messages) ? original(state.messages) ?? [] : state.messages
+          const merged = mergePreservedPastes(view, action.payload.messages)
           // Invariant, not the fix: virtualKeyFor derives a row key from the
           // message ts, so an overlapping page would reach React as a duplicate
           // key. Identity is meta.mid only -- see isRedeliveredMessage on why a
           // ts tuple cannot express this without dropping legitimate rows.
-          const fresh = merged.filter(m => !isRedeliveredMessage(state.messages, m.meta))
-          state.messages = [...fresh, ...state.messages]
+          const loadedMids = new Set<unknown>()
+          for (const m of view) {
+            const mid = m.meta?.mid
+            if (typeof mid === 'string' && mid) loadedMids.add(mid)
+          }
+          const fresh = merged.filter(m => !loadedMids.has(m.meta?.mid))
+          state.messages = [...fresh, ...view]
           // Paging older is exactly when a parked block's anchor becomes loaded.
           const parked = (state.thinkingOrphans ??= {})
           const key = safeKey(action.payload.slot)
@@ -1346,6 +1357,14 @@ export const awaitSideRestore = createAsyncThunk<'restored' | 'failed' | 'timeou
 
 /** The newest socket-open re-read sent per slot. */
 const latestSideResyncRead = new Map<string, object>()
+/** Test seam: no spawn inventory or Side Chat read in flight, as at load. */
+function __resetChatReadsForTests(): void {
+  spawnInventoryRead = null
+  sideRestoreReads.clear()
+  retiredSideRestoreReads.clear()
+  latestSideResyncRead.clear()
+}
+registerModuleStateReset(__resetChatReadsForTests)
 
 /**
  * Side Chat frames reach only the sockets connected when they are sent. While
@@ -1388,9 +1407,9 @@ export const resyncWaitingSideConversations = createAsyncThunk<void, string | un
   },
 )
 
-export { clampToolOutput, TOOL_OUTPUT_MAX_CHARS, normalizeQueueEntries, queueEntryAttachments, queueEntryBanner, queueEntryPastes, queueEntryQuote, type QueueEntryAttachments } from './chat/wire'
+export { clampToolOutput, TOOL_OUTPUT_MAX_CHARS, normalizeQueueEntries, queueEntryAttachments, queueEntryBanner, queueEntryKnowledgeEnvelope, queueEntryPastes, queueEntryQuote, type QueueEntryAttachments } from './chat/wire'
 export { hydrateQueuedBubbles } from './chat/queue'
-export { floorForGen, hasUnidentifiedDurableRow, isDurableRow, raiseChunkSeq, snapshotChunkGen, snapshotChunkSeq, transcriptTsMs } from './chat/transcript'
+export { endsTrailingToolRun, floorForGen, hasUnidentifiedDurableRow, isDurableRow, raiseChunkSeq, snapshotChunkGen, snapshotChunkSeq, transcriptTsMs } from './chat/transcript'
 export {
   OLDER_PAGE_LIMIT, OLDER_WALK_PAGE_LIMIT, SLOT_DETAIL_MAX_LIMIT, PANE_HYDRATE_LIMIT, REFRESH_LIMIT_CEILING,
   slotSwitchFetchLimit, slotCoverageShortfall, countMatchedFetchLimit, isSupersededPagingRejection,
@@ -1402,7 +1421,7 @@ export { FOLDER_SUGGESTION_MAX_TURNS, capturePendingAskId, isAnsweredQuestionEnd
 export { mcpAppKey } from './chat/mcpApps'
 export {
   isActiveSubagent, isChipSubagent, isAwaitingSpawnApproval, isSpawnApprovalGone, isSpawnApprovalRetired, selectSidebarApprovalCounts, selectSidebarStartedSubagentCounts, selectSidebarSubagentCounts, selectSlotPendingSpawnApprovals,
-  selectSlotSubagents, selectSlotSubagentsActive, selectSubagentActivityCount, SUBAGENT_THINKING_CAP, SUBAGENT_THINKING_KEEP,
+  selectSlotSubagents, selectSlotSubagentsActive, selectSubagentActivityCount, selectSubagentsBySlot, SUBAGENT_THINKING_CAP, SUBAGENT_THINKING_KEEP,
 } from './chat/subagents'
 export { WORKFLOW_TERMINAL_STATUSES, isTerminalWorkflowStatus, selectSidebarWorkflowActive, selectSidebarWorkflowActiveKeys } from './chat/workflows'
 export { selectAutomationForSlot, selectSidebarAutomationRunningKeys } from './chat/automations'
@@ -1411,7 +1430,7 @@ export {
   selectActiveSlotProject, selectComposerBusy, selectSlotTurnRunning, selectContinuable, selectProjectChipLocked, selectSendAccepted, selectSendAttempts, selectSendConfirmed, selectSlotMessages,
   selectPageLoaded, selectPendingTurn, selectSlotPendingApproval, selectSlotRunEpoch, selectSlotStreamState, selectSlotToolLog, selectTrailingSendUnconfirmed,
   selectResumeInterrupted, selectSlotTurnFromWake, selectTurnInterrupted,
-  QUIET_END_SERVER, QUIET_END_TOOL,
+  QUIET_END_SERVER, QUIET_END_TOOL, isRefusedQuietEnd,
 } from './chat/selectors'
 export { clearSwitchSlotGone, setSwitchSlotGone, switchSlot, switchSlotNoticeCopy, type SwitchSlotArg } from './chat/slotSwitch'
 export { refreshSlot, warmSlotCache } from './chat/slotRefresh'

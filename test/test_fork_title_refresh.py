@@ -12,6 +12,7 @@ Invariants locked here:
 - The first person-typed message renames the child; the parent's title and
   transcript are unchanged.
 - A queued first message is named at chat_done instead.
+- A steer the person took back neither names the fork nor spends its pass.
 - A non-person row (session_send, automation) or an untitleable first message
   never names it, and never falls back to a copied parent question.
 - A generation failure never fails the send and is not retried.
@@ -41,9 +42,12 @@ from kiro_crew.dashboard.chat_title import (
     title_then_refresh,
 )
 from kiro_crew.history import HUMAN_TURN_META_KEY
+from kiro_crew.history_schema import STEER_STATE_RETRACTED
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 _HUMAN = {HUMAN_TURN_META_KEY: True}
+# A steer the person took back keeps its row and human marker, with its text cleared.
+_WITHDRAWN_STEER = {**_HUMAN, "steer": True, "steerState": STEER_STATE_RETRACTED}
 _FIRST = "write the database failover drill"
 # What a fork of ``_seeded_state``'s parent holds before its first message.
 _COPIED = [
@@ -224,6 +228,53 @@ async def test_a_queued_first_message_is_named_at_chat_done(tmp_path, monkeypatc
     await title_then_refresh(state, child)
 
     assert gen.calls == [[*_COPIED, _FIRST, "on it"]]
+    assert child.title == "↳ Database failover drill"
+
+
+@pytest.mark.asyncio
+async def test_a_withdrawn_steer_leaves_the_naming_to_the_message_before_it(
+    tmp_path, monkeypatch
+) -> None:
+    """A steer taken back inside the first message's turn is not the newest
+    message: that message names the fork, read with the turn's reply."""
+    gen = _Generator(["Database failover drill"])
+    monkeypatch.setattr(chat_title, "_generate_title_via_kiro", gen)
+    state = _seeded_state(tmp_path)
+
+    async with TestClient(TestServer(_make_app(state))) as client:
+        body = await _fork(client)
+    child = state._slots[body["key"]]
+    child.append("user", _FIRST, "msg msg-u", meta=_HUMAN)
+    child.append("user", "", "msg msg-u", meta=_WITHDRAWN_STEER)
+    child.append("assistant", "on it", "msg msg-a")
+    await title_then_refresh(state, child)
+
+    assert gen.calls == [[*_COPIED, _FIRST, "on it"]]
+    assert child.title == "↳ Database failover drill"
+
+
+@pytest.mark.asyncio
+async def test_a_withdrawn_steer_does_not_spend_the_fork_naming_pass(tmp_path, monkeypatch) -> None:
+    """A turn no person started, with a steer the person took back, keeps the
+    fork's one naming pass for the person's next message."""
+    gen = _Generator(["Database failover drill"])
+    monkeypatch.setattr(chat_title, "_generate_title_via_kiro", gen)
+    state = _seeded_state(tmp_path)
+
+    async with TestClient(TestServer(_make_app(state))) as client:
+        body = await _fork(client)
+    child = state._slots[body["key"]]
+    child.append("user", "a session_send from another session", "msg msg-u")
+    child.append("user", "", "msg msg-u", meta=_WITHDRAWN_STEER)
+    child.append("assistant", "ok", "msg msg-a")
+    await title_then_refresh(state, child)
+    assert gen.calls == []
+
+    child.append("user", _FIRST, "msg msg-u", meta=_HUMAN)
+    child.append("assistant", "on it", "msg msg-a")
+    await title_then_refresh(state, child)
+
+    assert len(gen.calls) == 1
     assert child.title == "↳ Database failover drill"
 
 

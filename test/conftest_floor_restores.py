@@ -78,7 +78,10 @@ def _join_node_compile_prewarm(join_secs: float) -> "BaseException | None":
     alone, its ``mkdir`` lands after the test, under the next test's home. Joined here
     for the reason on :func:`_join_telemetry_consent_worker`, and the per-build
     "already started" set is emptied so one test's build does not silence the next
-    test's prewarm. The module is looked up, never imported, so a run that does not
+    test's prewarm. The tag prune's thread carries the same name and is joined too;
+    its "one prune at a time" flag and the "linked cache logged once" flag go back
+    to False, so a prune or a log line one test reached does not silence the next
+    test's. The module is looked up, never imported, so a run that does not
     spawn the engine pays nothing. Each thread gets *join_secs* (the conftest passes
     its own ``_EXECUTOR_JOIN_SECS``, which tests patch there); one still alive after
     that is RETURNED as the failure to raise after the yield.
@@ -93,6 +96,8 @@ def _join_node_compile_prewarm(join_secs: float) -> "BaseException | None":
         worker.join(join_secs)
     with mod._prewarm_lock:
         mod._prewarm_started.clear()
+        mod._prune_running = False
+        mod._linked_cache_logged = False
     still_alive = [t.name for t in workers if t.is_alive()]
     if not still_alive:
         return None
@@ -139,7 +144,16 @@ def _retire_crew_log_eager_fold() -> "BaseException | None":
     it, which is worse than the leak it reports. The caller raises it after the ``yield``
     instead, beside :func:`_refuse_a_resolved_real_default_home`, which is the established
     place for "this test left damage".
+
+    The background primes are waited out FIRST, on their own module: a prime imports the
+    eager module as its first step, on its own thread (``slot_prime._run``), so while a
+    worker's first prime runs, that module is absent or half imported here and the drain
+    inside ``retire_for_tests`` is unreachable.
     """
+    primes = sys.modules.get("kiro_crew.crew_log.slot_prime")
+    reset_primes = getattr(primes, "reset_for_tests", None)
+    if reset_primes is not None:
+        reset_primes()
     mod = sys.modules.get("kiro_crew.crew_log.eager")
     retire = getattr(mod, "retire_for_tests", None)
     if retire is None:
@@ -633,7 +647,7 @@ _BOOT_WIRED_GLOBALS: tuple[tuple[str, str], ...] = (
     # state (or its ``sessions``), so the last state a worker built -- usually a
     # ``MagicMock``-backed one, with every call it recorded -- lived until the next
     # test built another: up to ~300 MiB for the 2,000-slot scale tests.
-    ("kiro_crew.acp.chat_runtime_sharing", "_tree_root_reader"),
+    ("kiro_crew.acp.chat_runtime_sharing", "_tree_placement_reader"),
     # The FACADE, not ``subagent_parts.agent_policy``: ``_facade_compose`` rebinds the
     # composed setter and reader onto ``kiro_crew.subagent``'s globals, so that is the
     # dict ``set_parent_project_resolver`` writes. The part module's copy stays ``None``.

@@ -20,6 +20,7 @@ import { wearsRefusedLinkCue } from '../../../../components/markdown/refusedLink
 import { ImgWithFallback } from '../../../../components/markdown/ImgWithFallback'
 import { DeferredMedia, MdSourceEl } from '../../../../components/markdown/remoteMedia'
 import { capWhitespaceRuns, remarkBoundDepth, rehypeBoundRawDepth } from '../../../../utils/markdownDepthBound'
+import { backslashIsSeparator } from '../../../../utils/pathBasename'
 import { classifyPlatform } from '../../../../hooks/useGatewayPlatform'
 import { WidgetFrame, parseWidgets, hasWidgets } from './WidgetFrame'
 import { api } from '../mochiApi'
@@ -247,7 +248,7 @@ const mdComponents: Components = {
     }
     // Detect inline code that looks like a file path
     const text = String(p.children)
-    if (/^(?:\/(?:Users|home|tmp|var|etc)\/[^\s]+|[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_.-]+)+)\.(?:md|txt|json|yaml|yml|toml|py|ts|js|sh|cfg|conf|log|csv)$/.test(text)) {
+    if (/^(?:[A-Za-z]:[\\/][^\s]+|\/(?:Users|home|tmp|var|etc)\/[^\s]+|[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_.-]+)+)\.(?:md|txt|json|yaml|yml|toml|py|ts|js|sh|cfg|conf|log|csv)$/.test(text)) {
       return <FileChip path={text} />
     }
     return <code style={{ background: 'var(--bg-input)', borderRadius: 3, padding: '1px 4px', fontSize: 11 }} {...p} />
@@ -259,7 +260,11 @@ const mdComponents: Components = {
     const processed = children.map((child, i) => {
       if (typeof child !== 'string') return child
       // Match absolute file paths (not inside backticks — those go through code component)
-      const fileRe = /((?:\/(?:Users|home|tmp|var|etc)\/[^\s,;:'"<>()]+|[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_.-]+)+)\.(?:md|txt|json|yaml|yml|toml|py|ts|js|sh|cfg|conf|log|csv))/g
+      // The drive-qualified alternative comes first so `D:/x/y.md` is matched whole
+      // instead of from the character after the colon. Forward slashes only here: the
+      // markdown parser has already eaten the backslash of `\.`, `\_` and `\-` in running
+      // text, so a backslash path would chip a different file. Inline code keeps both.
+      const fileRe = /((?:(?<![A-Za-z0-9])[A-Za-z]:\/[^\s,;:'"<>()]+|\/(?:Users|home|tmp|var|etc)\/[^\s,;:'"<>()]+|[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_.-]+)+)\.(?:md|txt|json|yaml|yml|toml|py|ts|js|sh|cfg|conf|log|csv))/g
       const parts: (string | React.ReactElement)[] = []
       let lastIdx = 0
       let match: RegExpExecArray | null
@@ -269,7 +274,7 @@ const mdComponents: Components = {
         lastIdx = match.index + match[0].length
       }
       if (lastIdx < child.length) parts.push(child.slice(lastIdx))
-      return parts.length > 1 ? <React.Fragment key={i}>{parts}</React.Fragment> : child
+      return lastIdx > 0 ? <React.Fragment key={i}>{parts}</React.Fragment> : child
     })
     return <p style={{ margin: '2px 0' }}>{processed}</p>
   },
@@ -360,7 +365,7 @@ function remoteImageHref(src: unknown): string | null {
 
 /** Inline file chip — shows shortened path with preview + reveal buttons */
 const FileChip: React.FC<{ path: string }> = ({ path: filePath }) => {
-  const parts = filePath.split('/')
+  const parts = filePath.split(backslashIsSeparator(filePath) ? /[\\/]/ : '/')
   const short = parts.length > 3 ? `…/${parts.slice(-2).join('/')}` : parts.slice(-2).join('/')
   // The SHELL's platform, not the gateway's: `revealFile` is an IPC send Mochi's
   // Electron main process handles, so that host owns which application opens. A

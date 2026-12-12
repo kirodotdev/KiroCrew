@@ -91,8 +91,9 @@ describe('computerUseSetup', () => {
   it('falls back to the platform walk when the document carries no steps', () => {
     expect(stepsFor(setupDoc('error', { platform: 'linux' })).map(s => s.id)).toEqual(['install', 'session', 'verify', 'ready'])
     expect(stepsFor(setupDoc('error')).map(s => s.id)).toEqual(['install', 'session', 'verify', 'ready'])
-    // macOS walks the built-in driver's check only: no install step.
-    expect(stepsFor(setupDoc('error', { platform: 'macos', driver: { kind: 'native' } })).map(s => s.id)).toEqual(['verify', 'ready'])
+    // macOS has the built-in driver only, which has no install step and runs no
+    // desktop check yet: its walk is Ready alone.
+    expect(stepsFor(setupDoc('error', { platform: 'macos', driver: { kind: 'native' } })).map(s => s.id)).toEqual(['ready'])
   })
 
   it.each([

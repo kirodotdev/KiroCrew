@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -102,6 +103,10 @@ class SideState:
     #: queue drain both honour it, so no successor is admitted until the stop
     #: handler clears it after recording and broadcasting the terminal row.
     is_stopping: bool = False
+    #: The running turn's keeper of what it has streamed (stores it once, ahead of
+    #: a notice row), so a stop whose cancel outlasts its wait still keeps the text.
+    #: Set when the turn starts, cleared in its ``finally``; ``None`` between turns.
+    keep_streamed: Callable[[], None] | None = None
 
     @property
     def turn_in_flight(self) -> bool:

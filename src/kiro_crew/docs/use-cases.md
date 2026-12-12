@@ -123,7 +123,7 @@ of your past Claude Code sessions in, have an agent summarize them and file each
 summary into a folder named after the project it came from:
 
 1. In **Settings → Developer → Feature Previews → Agent MCP servers**, click
-   **Add dashboard and debug MCPs to the default agent**. This gives the default
+   **Add to default agent**. This gives the default
    agent the folder and session tools ([Session Control](session-control.md)).
 2. Open a new chat and ask for it, for example:
 

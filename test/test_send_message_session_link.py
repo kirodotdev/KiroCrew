@@ -21,7 +21,6 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -31,6 +30,7 @@ from kiro_crew.dashboard.handlers.messaging import _resolve_session_link_url
 from kiro_crew.mcp_core import _call_tool
 from kiro_crew.mcp_tools.messaging import schemas
 from kiro_crew.session_surface import set_dashboard_surfaced
+from kiro_crew.testing.fake_channel_wire import FakeWireSession, RecordedRequest, WireResponse
 from kiro_crew.validation import SEND_MESSAGE_SCHEMA, validate_tool_args
 
 _SESSION_KEY = "dashboard:chat-7-1"
@@ -412,62 +412,34 @@ _FIRST_ANSWERS = {
 }
 
 
-class _SlackHttpResponse:
-    def __init__(self, status: int, content_type: str, body: str) -> None:
-        self.status = status
-        self.content_type = content_type
-        self.headers = {"Content-Type": content_type}
-        self._body = body
+class _SlackHttp:
+    """The aiohttp session under slack_sdk's AsyncWebClient, and what Slack stored.
 
-    async def json(self):
-        # aiohttp refuses a body not labelled application/json.
-        if self.content_type != "application/json":
-            raise aiohttp.ContentTypeError(
-                MagicMock(), (), status=self.status, message="unexpected mimetype"
-            )
-        return json.loads(self._body)
-
-    async def text(self) -> str:
-        return self._body
-
-
-class _SlackHttpSession:
-    """Stands in for the aiohttp session under slack_sdk's AsyncWebClient."""
-
-    closed = False
+    The session is the shared wire fake, whose responses read through aiohttp's
+    own ``json``, ``text`` and ``raise_for_status``, so slack_sdk sees the
+    answer a real aiohttp response would give it.
+    """
 
     def __init__(self, first_answer: str) -> None:
         self.first_answer = first_answer
         self.posts: list[dict] = []
         self.stored: list[dict] = []
+        self.session = FakeWireSession()
+        self.session.route(
+            "POST", "conversations.open", WireResponse({"ok": True, "channel": {"id": "D_OWNER"}})
+        )
+        self.session.route("POST", "chat.postMessage", self._post_message)
 
-    def request(self, verb: str, url: str, **kwargs):
-        session = self
-
-        class _Exchange:
-            async def __aenter__(self):
-                return session.answer(url, kwargs)
-
-            async def __aexit__(self, *exc) -> bool:
-                return False
-
-        return _Exchange()
-
-    def answer(self, url: str, kwargs: dict) -> _SlackHttpResponse:
-        if url.endswith("conversations.open"):
-            body = '{"ok": true, "channel": {"id": "D_OWNER"}}'
-            return _SlackHttpResponse(200, "application/json", body)
-        assert url.endswith("chat.postMessage"), url
-        payload = dict(kwargs.get("json") or {})
+    def _post_message(self, rec: RecordedRequest) -> WireResponse:
+        payload = dict(rec.json_body)
         self.posts.append(payload)
         if len(self.posts) == 1:
             stored, status, content_type, body = _FIRST_ANSWERS[self.first_answer]
             if stored:
                 self.stored.append(payload)
-            return _SlackHttpResponse(status, content_type, body)
+            return WireResponse(body, status=status, content_type=content_type)
         self.stored.append(payload)
-        body = json.dumps({"ok": True, "ts": f"1712793600.00000{len(self.posts)}"})
-        return _SlackHttpResponse(200, "application/json", body)
+        return WireResponse({"ok": True, "ts": f"1712793600.00000{len(self.posts)}"})
 
 
 async def _send_through_the_real_sdk(first_answer: str, *, caller_blocks: bool):
@@ -476,9 +448,9 @@ async def _send_through_the_real_sdk(first_answer: str, *, caller_blocks: bool):
     from kiro_crew.dashboard.messaging_api import proactive_send
     from kiro_crew.slack.client import RealSlackClient
 
-    http = _SlackHttpSession(first_answer)
+    http = _SlackHttp(first_answer)
     client = RealSlackClient("test-token")
-    client._web = AsyncWebClient(token="test-token", session=http)
+    client._web = AsyncWebClient(token="test-token", session=http.session)
     outcome = proactive_send._SendMessageOutcome()
     section = {"type": "section", "text": {"type": "mrkdwn", "text": _CALLER_TEXT}}
     await proactive_send._post_send_message_to_slack(

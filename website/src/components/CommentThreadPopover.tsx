@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { X } from 'lucide-react'
+import { Loader2, X } from 'lucide-react'
 import type { ArtifactComment } from '../types'
-import { CommentDraftReportProvider, CommentRow } from './CommentsSidebar'
+import { CommentDraftReportProvider, CommentRow, useCommentWrite, type CommentWrite } from './CommentsSidebar'
 import { useImeGuard } from '../hooks/useImeGuard'
+import { ESCAPE_PRIORITY } from '../hooks/useEscapeLayer'
+import { useEscapeLayerAfterHandlers } from '../hooks/useEscapeLayerAfterHandlers'
 import { useAutoGrowTextarea } from '../hooks/useAutoGrowTextarea'
 import { codeAnchorElement, onCodeAnchorsChange } from './codeComments'
 import { CommentVoiceButton } from './CommentVoiceButton'
@@ -35,6 +37,11 @@ const cardW = (vw: number) => Math.min(CARD_W, vw - GAP * 2)
 const anchorElement = (rootId: string): HTMLElement | null =>
   (document.querySelector(`[data-mc-cid="${CSS.escape(rootId)}"]`) as HTMLElement | null) ?? codeAnchorElement(rootId)
 
+/** Whether a modal outside `card` is open over the page. */
+const modalOpenOutside = (card: Element | null): boolean => Array.from(
+  document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"]'),
+).some(el => !card?.contains(el))
+
 interface Props {
   comments: ArtifactComment[]
   rootId: string
@@ -43,12 +50,12 @@ interface Props {
   rect?: { x: number; y: number; w: number; h: number }
   hideResolve?: boolean
   onClose: () => void
-  onReply: (parentId: string, text: string) => void
+  onReply: (parentId: string, text: string) => CommentWrite
   onResolve: (id: string) => void
   onMarkReview: (id: string) => void
   onReopen: (id: string) => void
   onDelete: (id: string) => void
-  onEditComment?: (id: string, text: string) => void
+  onEditComment?: (id: string, text: string) => CommentWrite
   /** Whether the reply box or an in-place edit holds unsent text, so a host
    *  that is about to navigate away can ask before the popover unmounts. */
   onDraftDirtyChange?: (dirty: boolean) => void
@@ -61,6 +68,7 @@ export function CommentThreadPopover({
   const cardRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
+  const { pending: replyPending, run: runReply } = useCommentWrite()
   const [reply, setReply] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [voiceError, setVoiceError] = useState<string | null>(null)
@@ -140,16 +148,23 @@ export function CommentThreadPopover({
   // popover. An Escape that closes a menu belongs to the menu. A press on the
   // toolbar's More trigger keeps the popover too, so the draft guard behind
   // Send to a session still sees the reply and can ask about it.
+  const modalOpen = () => modalOpenOutside(cardRef.current)
+  // Escape answers through the Escape stack (issue #25202), after the key
+  // handlers on the press's way, as when it listened on document bubble: an
+  // in-place edit box cancels its edit on Escape and claims the press, and
+  // the popover then stays open. It ranks just under the chat composer's
+  // layer, as when the composer's capture listener ran first: a press the
+  // composer owns (cancelling an optimize) is the composer's. Every flyout,
+  // sheet, menu and dialog answers first, the artifact panel's full-screen
+  // preview included; the docked panel answers after it. A menu, a modal and
+  // the IME (an Escape that cancels a candidate list in the reply box) are
+  // left the press.
+  useEscapeLayerAfterHandlers(true, e => {
+    if (e.isComposing) return 'yield'
+    const t = e.target as Element | null
+    return t?.closest?.('[role="menu"]') || modalOpen() ? 'yield' : 'act'
+  }, () => onClose(), { priority: ESCAPE_PRIORITY.composer - 1 })
   useEffect(() => {
-    const modalOpen = () => Array.from(
-      document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"]'),
-    ).some(el => !cardRef.current?.contains(el))
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      const t = e.target as Element | null
-      if (t?.closest?.('[role="menu"]') || modalOpen()) return
-      onClose()
-    }
     const onDown = (e: MouseEvent) => {
       if (modalOpen()) return
       const t = e.target as Element | null
@@ -162,19 +177,15 @@ export function CommentThreadPopover({
       if (e.composedPath?.().some(n => n instanceof Element && n.hasAttribute('data-mc-code-chip'))) return
       onClose()
     }
-    document.addEventListener('keydown', onKey)
     document.addEventListener('mousedown', onDown, true)
-    return () => {
-      document.removeEventListener('keydown', onKey)
-      document.removeEventListener('mousedown', onDown, true)
-    }
+    return () => document.removeEventListener('mousedown', onDown, true)
   }, [onClose])
 
   useEffect(() => { composerRef.current?.focus() }, [rootId])
 
   if (!root) return null
   const count = 1 + replies.length
-  const submit = () => { const t = reply.trim(); if (!t) return; onReply(rootId, t); setReply('') }
+  const submit = () => { const t = reply.trim(); if (!t) return; runReply(() => onReply(rootId, t), () => setReply(prev => (prev.trim() === t ? '' : prev))) }
 
   return (
     <CommentDraftReportProvider value={reportDraft}>
@@ -207,7 +218,7 @@ export function CommentThreadPopover({
             onDelete={c => { onDelete(c.id); onClose() }}
             editing={editingId === root.id}
             onEdit={onEditComment ? c => setEditingId(c.id) : undefined}
-            onEditSubmit={onEditComment ? text => { onEditComment(root.id, text); setEditingId(null) } : undefined}
+            onEditSubmit={onEditComment ? text => onEditComment(root.id, text) : undefined}
             onEditCancel={() => setEditingId(null)}
           />
           {replies.map(r => (
@@ -222,7 +233,7 @@ export function CommentThreadPopover({
               onDelete={c => onDelete(c.id)}
               editing={editingId === r.id}
               onEdit={onEditComment ? c => setEditingId(c.id) : undefined}
-              onEditSubmit={onEditComment ? text => { onEditComment(r.id, text); setEditingId(null) } : undefined}
+              onEditSubmit={onEditComment ? text => onEditComment(r.id, text) : undefined}
               onEditCancel={() => setEditingId(null)}
             />
           ))}
@@ -237,6 +248,8 @@ export function CommentThreadPopover({
           <textarea
             ref={composerRef}
             value={reply}
+            readOnly={replyPending}
+            aria-busy={replyPending}
             rows={2}
             placeholder={i18nT('components.commentThreadPopover.reply')}
             aria-label={i18nT('components.commentThreadPopover.reply_2')}
@@ -253,15 +266,20 @@ export function CommentThreadPopover({
             {/* Keyed by thread: a dictation never lands in another thread's reply. */}
             <CommentVoiceButton
               key={rootId}
+              disabled={replyPending}
               onError={setVoiceError}
               onText={t => { setReply(prev => spliceDictationText(prev, t.trim(), null).value); composerRef.current?.focus() }}
             />
             <button
               type="button"
-              disabled={!reply.trim()}
+              disabled={!reply.trim() || replyPending}
+              aria-busy={replyPending || undefined}
               onClick={submit}
-              className="px-2.5 py-1 rounded text-[12px] font-medium border border-accent text-accent-fg bg-accent cursor-pointer hover:bg-accent-hover disabled:opacity-40 disabled:cursor-default"
-            >{i18nT('components.commentThreadPopover.reply_2')}</button>
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[12px] font-medium border border-accent text-accent-fg bg-accent cursor-pointer hover:bg-accent-hover disabled:cursor-default ${replyPending ? '' : 'disabled:opacity-40'}`}
+            >
+              {replyPending && <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
+              {i18nT('components.commentThreadPopover.reply_2')}
+            </button>
           </div>
         </div>
       </div>

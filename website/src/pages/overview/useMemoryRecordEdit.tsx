@@ -28,7 +28,8 @@ export type MemoryEditSelection = {
   clear: () => void
 }
 
-/** Hand-picked records past this need "select all matching" instead. */
+/** Hand-picked records past this need "select all matching" instead. The server's own cap
+ *  (`memory_edit.MAX_EXPLICIT_ROWS`, `memory_record_facets._MAX_REFS`); a backend test pins them equal. */
 export const MANUAL_LIMIT = 500
 type QuerySelection = { query: MemoryRecordQuery; count: number; exclude: Map<string, MemoryRecord> }
 
@@ -69,7 +70,8 @@ export function useMemoryRecordEdit({ store, selection, refresh, onApplied, onBe
   store: string
   selection: MemoryEditSelection
   refresh: () => void
-  onApplied: (changedCount: number) => void
+  /** `operation` is the kind of edit that was applied (a forget, a set, ...). */
+  onApplied: (changedCount: number, operation?: MemoryEditIntent['type']) => void
   onBegin?: () => void
 }) {
   const { t } = useTranslation()
@@ -105,7 +107,8 @@ export function useMemoryRecordEdit({ store, selection, refresh, onApplied, onBe
     if (!namedRow) selection.onMatchedCount(result.matched_count)
   } })
   const apply = useMutation({ mutationFn: () => api.memoryEditApply(store, preview.data!.preview_id), onSuccess: result => {
-    setIntent(null); selection.clear(); preview.reset(); previewPage.reset(); setReviewedPreview(null); onApplied(result.changed_count)
+    const applied = intent?.type
+    setIntent(null); selection.clear(); preview.reset(); previewPage.reset(); setReviewedPreview(null); onApplied(result.changed_count, applied)
   } })
   const refreshSelection = useMutation({ mutationFn: async () => {
     const chosen = current()

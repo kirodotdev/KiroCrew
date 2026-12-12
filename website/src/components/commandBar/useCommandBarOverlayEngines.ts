@@ -11,6 +11,7 @@ import { createFoldersProvider, FOLDERS_STALE_MS } from './foldersProvider'
 import { createMatesProvider, mateRoute } from './matesProvider'
 import { busySlotKeys } from '../../lib/crewMode'
 import { isChatPageSurface } from '../../utils/channelOrigin'
+import { listedFoldersKey } from '../../utils/mateFolders'
 import type { KiroCrewAgent } from '../../components/AgentSelector'
 import { useFolderSortRead, type FolderSortConfigBody } from '../../hooks/useFolderSortMode'
 import { useRecentsProvider } from '../../components/commandPalette/providers/recentsProvider'
@@ -199,10 +200,7 @@ export function useCommandBarOverlayEngines({
   // The folders those sessions sit in, as a stable string the folders view keys on
   // (`useCommandBarOverlaySlots`): a session entering or leaving the list re-derives
   // the rows, where a frame that moves no session between folders changes nothing.
-  const listedFoldersKey = useMemo(
-    () => [...new Set(listedSlots.map(slot => slot.folder_id || ''))].sort().join('\u0000'),
-    [listedSlots],
-  )
+  const listedFolders = useMemo(() => listedFoldersKey(listedSlots), [listedSlots])
 
   /**
    * Which crewmates are working, keyed by crew NAME.
@@ -291,7 +289,7 @@ export function useCommandBarOverlayEngines({
     folderSortError,
     artifacts,
     folders,
-    listedFoldersKey,
+    listedFoldersKey: listedFolders,
     runningMates,
     mates,
   }

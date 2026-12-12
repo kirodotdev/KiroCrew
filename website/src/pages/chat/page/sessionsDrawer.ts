@@ -16,10 +16,11 @@ import type { useChatPageResourcesController } from '../useChatPageResourcesCont
 import { openPanelView } from '../../../hooks/usePanelTabs'
 import type { ClosedSessionActions, SidebarFolderActions } from '../../../components/markdown/contexts'
 import { useAppSelector } from '../../../store'
+import { slotRowByKey } from '../../../store/slotIndex'
 import { PREVIEW_EXPAND_EVENT } from '../../../components/WebPreviewPanel'
 import { useHoverIntent } from '../../../hooks/useHoverIntent'
 import { shouldMountSidePanel, isSidePanelHidden } from '../sidePanelMount'
-import { foldersForSessionList } from '../../../utils/mateFolders'
+import { foldersForListedKey, listedFoldersKey } from '../../../utils/mateFolders'
 
 /**
  * Strip of screen the mobile sessions drawer deliberately leaves uncovered, so a
@@ -286,16 +287,19 @@ export function useSessionsDrawer({
     },
   }), [dispatch, showActionError, pickStore])
   // A chip reveals a Sessions-list row, so it names only folders that list draws:
-  // a Bot's home leaves it while none of its sessions is listed there.
+  // a Bot's home leaves it while none of its sessions is listed there. Keyed on
+  // the folders the listed sessions sit in, not on the list: every row write
+  // gives the list a new identity, and every inline code chip reads this value.
+  const listedFolders = useMemo(() => listedFoldersKey(personSlots), [personSlots])
   const sidebarFolderActions = useMemo<SidebarFolderActions>(() => ({
-    folders: foldersForSessionList(chatFolders, personSlots),
+    folders: foldersForListedKey(chatFolders, listedFolders),
     onFolderReveal: embedMode === 'chat' ? undefined : (folderId: string) => {
       sidebarAutoHidden.current = null
       if (isMobile) openSidebar()
       else if (!sidebarPinned) setSidebarPinned(true)
       dispatch(requestFolderReveal(folderId))
     },
-  }), [chatFolders, personSlots, dispatch, embedMode, isMobile, openSidebar, sidebarPinned, setSidebarPinned, sidebarAutoHidden])
+  }), [chatFolders, listedFolders, dispatch, embedMode, isMobile, openSidebar, sidebarPinned, setSidebarPinned, sidebarAutoHidden])
   /** Mount the panel for a drag in progress. Deliberately NOT `openSidebar`:
    *  that one runs the settle to the rest position, which would race the finger
    *  for the same value and pull the panel out from under it. The gesture has
@@ -668,7 +672,7 @@ export function useSessionsDrawer({
   const workerAutoHidden = useRef<boolean | null>(null)
   // Only a worker the person's list leaves out hides the list (`openingHidesSessionList`,
   // inert while the list rule is): a worker picked from the list never closes it.
-  const viewingWorker = useAppSelector(state => openingHidesSessionList(activeSlot ? state.dashboard.slots.find(row => row.key === activeSlot) : undefined, state.dashboard.slots))
+  const viewingWorker = useAppSelector(state => openingHidesSessionList(activeSlot ? slotRowByKey(state.dashboard.slots, activeSlot) : undefined, state.dashboard.slots))
   useEffect(() => {
     if (viewingWorker) {
       // Entering a worker hides the list only on a desktop page with the preview

@@ -159,6 +159,18 @@ describe('NotificationsPanel', () => {
     expect(localStorage.getItem('mc-notify-min-turn-seconds')).toBe('0')
   })
 
+  it('Silence chats opened by Bots and scheduled jobs starts off and saves each flip to this browser', () => {
+    render(<NotificationsPanel />, 'alerts')
+    const quiet = () => screen.getByRole('switch', { name: /Silence chats opened by Bots and scheduled jobs/ })
+    expect(quiet().getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(quiet())
+    expect(localStorage.getItem('mc-notify-quiet-worker-chats')).toBe('1')
+    expect(quiet().getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(quiet())
+    expect(localStorage.getItem('mc-notify-quiet-worker-chats')).toBe('0')
+    expect(quiet().getAttribute('aria-checked')).toBe('false')
+  })
+
   it('shows a saved length that is not one of the presets', () => {
     localStorage.setItem('mc-notify-min-turn-seconds', '45')
     render(<NotificationsPanel />, 'alerts')

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
 
-import { ACTIVITY_GLSL, SET_LINK_COLORS_NOW, SET_POINT_ACTIVITY, addGraphActivity, cosmosGraphActivityPlugin } from '../../scripts/cosmos-graph-activity.mjs'
+import { ACTIVITY_GLSL, INK_GLSL, LINK_GROW_GLSL, SET_LINK_COLORS_NOW, SET_POINT_ACTIVITY, SEARCH_GLSL, addGraphActivity, cosmosGraphActivityPlugin } from '../../scripts/cosmos-graph-activity.mjs'
 import { roundMarks } from '../../scripts/cosmos-rounded-marks.mjs'
 
 const COSMOS = path.resolve(__dirname, '../../node_modules/@cosmos.gl/graph/dist/index.js')
@@ -26,14 +26,53 @@ describe('lit marks in cosmos.gl point shader', () => {
     expect(out.split('this._kcPickOnClick || this.findHoveredItem(!0)')).toHaveLength(2)
     expect(out.split('!this._isDestroyed && ((this.config.onContextMenu || this.config.onPointContextMenu')).toHaveLength(2)
     expect(out.split('this._kcPickOnClick && (this._kcPickOnClick = !1, this.findHoveredItem(!0));')).toHaveLength(2)
+    // A finger entering or moving on the canvas is no hover pointer: no hover pick holds a
+    // pan's frames. Its entry clears the hover a mouse or pen left. Pinned whole, so any
+    // extra condition on either handler shows here.
+    const enter = '.on("pointerenter.cosmos", (i) => {\n      i.isPrimary && (this._isPointerOnCanvas = i.pointerType !== "touch", this._lastMouseX = i.clientX, this._lastMouseY = i.clientY, i.pointerType === "touch" && (this.currentEvent = i, this.processHoverResult(null, null)), this.requestRender());\n    })'
+    const move = '        if (this._isPointerOnCanvas = i.pointerType !== "touch", this._lastMouseX = i.clientX, this._lastMouseY = i.clientY, this.currentEvent = i, this.updateMousePosition(i),'
+    expect(out.split(enter)).toHaveLength(2)
+    expect(out.split(move)).toHaveLength(2)
+    expect(out.split('this._isPointerOnCanvas = i.pointerType !== "touch"')).toHaveLength(3)
+    expect(out).not.toContain('this._isPointerOnCanvas = !0')
     expect(ACTIVITY_GLSL).toContain('flash * 0.45')
-    expect(out).toContain('  vec4 kcLight;\n} drawVertex;')
+    expect(out).toContain('  vec4 kcSearch;\n  float kcInk;\n} drawVertex;')
     expect(out).toContain('uniform vec4 kcClock;')
     expect(out).toContain('kcClock: "vec4<f32>"')
     expect(out).toContain('kcClock: t.kcActivity ? t.kcActivity.clock')
     expect(addGraphActivity(out)).toBe(out)
     // Either transform may run first.
     expect(roundMarks(addGraphActivity(code))).toBe(out)
+  })
+
+  it('lights a search hit in the shader by colour alone, at its own size and shape', () => {
+    const out = addGraphActivity(roundMarks(readFileSync(COSMOS, 'utf8')))
+    expect(out).toContain(SEARCH_GLSL)
+    expect(out).toContain('uniform vec4 kcSearch;')
+    expect(out).toContain('kcSearch: t.kcActivity ? t.kcActivity.search')
+    // A hit changes only its colour and opacity: no size, no sprite grown for a glow.
+    expect(SEARCH_GLSL).not.toContain('pointSize')
+    expect(SEARCH_GLSL).not.toContain('pointShape')
+    expect(out).not.toContain('kcGlowV')
+    // Recall yields to a search, and the search runs first.
+    expect(ACTIVITY_GLSL).toContain('kcSearch.y < 0.5')
+    expect(out.indexOf(SEARCH_GLSL)).toBeLessThan(out.indexOf(ACTIVITY_GLSL))
+    // A mark packed KEPT_NO_HIT (-2), a clicked memory's own set, is not dimmed by the search.
+    expect(SEARCH_GLSL).toContain('* step(-1.5, imageIndex);')
+  })
+
+  it("inks a point's own alpha from one uniform, before any light reads it", () => {
+    const out = addGraphActivity(roundMarks(readFileSync(COSMOS, 'utf8')))
+    expect(out).toContain('#define kcInk drawVertex.kcInk')
+    expect(out).toContain('uniform float kcInk;')
+    expect(out).toContain('kcInk: "f32"')
+    expect(out).toContain('          kcInk: 1\n')
+    // Without the tab's runner the ink stays full.
+    expect(out).toContain('kcInk: t.kcActivity ? t.kcActivity.ink : 1')
+    expect(INK_GLSL).toContain('pointColor.a *= kcInk;')
+    // Right after the colour is resolved, and before the search and recall code reads its alpha.
+    expect(out).toContain('    : resolveColor(targetColor, exit);\n' + INK_GLSL + SEARCH_GLSL)
+    expect(out.split(INK_GLSL)).toHaveLength(2)
   })
 
   it('fails the build when the shader it rewrites moved', () => {
@@ -161,5 +200,21 @@ describe('lit marks in cosmos.gl point shader', () => {
     const plugin = cosmosGraphActivityPlugin()
     expect(plugin.transform('x', '/repo/node_modules/other/dist/index.js')).toBeNull()
     expect(() => plugin.transform('x', '/repo/node_modules/@cosmos.gl/graph/dist/index.js')).toThrow()
+  })
+})
+
+describe('a clicked memory\'s lines grow in cosmos.gl\'s line shader', () => {
+  it('scales the curve parameter of lines from the clicked point, and reads the growth in every line draw', () => {
+    const out = addGraphActivity(roundMarks(readFileSync(COSMOS, 'utf8')))
+    expect(out.split(LINK_GROW_GLSL)).toHaveLength(2)
+    // Only lines from its first own line on: a topic link it is the hub of comes before them.
+    expect(LINK_GROW_GLSL).toContain('linkIndices >= kcGrow.w && all(equal(pointA, kcGrow.xy)) ? kcGrow.z : 1.0')
+    expect(LINK_GROW_GLSL).toContain('float t = position.x * kcG;')
+    expect(out).not.toContain('  float t = position.x;\n')
+    expect(out).toContain('  float pixelRatio;\n  vec4 kcGrow;\n} drawLine;')
+    expect(out).toContain('uniform vec4 kcGrow;')
+    // The defaults, the picking pass and the drawn pass each send it.
+    expect(out.split('.kcGrow.uniform(')).toHaveLength(4)
+    expect(addGraphActivity(out)).toBe(out)
   })
 })

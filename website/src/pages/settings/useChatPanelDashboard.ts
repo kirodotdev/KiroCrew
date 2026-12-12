@@ -16,6 +16,7 @@ import type { useOptimisticConfigPaths } from './useOptimisticConfigPaths'
 import {
   FEATURE_VIDEO_POLL_MS, DEFAULT_MEMORY_MODE_PATH,
 } from './chatPanelOptions'
+import { saveFailureText } from '../../api/apiError'
 
 type OptimisticOverlay = ReturnType<typeof useOptimisticConfigPaths>
 
@@ -55,7 +56,7 @@ export function useChatPanelDashboard({
     path: () => 'tipsStatus.opted_out',
     displayValue: enable => !enable,
     applyToCache: (cached, enable) => ({ ...(cached as { enabled_config: boolean; opted_out: boolean }), opted_out: !enable }),
-    onFailure: () => setPathSaveError('tipsStatus.opted_out', i18nT('pages.settings.chatPanel.failed_to_save_tips_preference')),
+    onFailure: (err: unknown) => setPathSaveError('tipsStatus.opted_out', saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_tips_preference'))),
     onSupersede: clearOwnPathError,
   })
   const tipsMut = useMutation({
@@ -152,7 +153,7 @@ export function useChatPanelDashboard({
     path: () => 'dashboardConfig',
     displayValue: patch => ({ ...dashCfg, ...patch }),
     applyToCache: (cached, patch) => ({ ...(cached as DashboardConfig), ...patch }),
-    onFailure: () => setPathSaveError('dashboardConfig', i18nT('pages.settings.chatPanel.failed_to_save_dashboard_config')),
+    onFailure: (err: unknown) => setPathSaveError('dashboardConfig', saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_dashboard_config'))),
     onSupersede: clearOwnPathError,
   }))
   const defaultModeMut = useMutation(overlay.mutationOpts<MemoryMode>({
@@ -167,7 +168,7 @@ export function useChatPanelDashboard({
       ...(cached as DashboardConfig),
       default_memory_mode: value,
     }),
-    onFailure: () => setPathSaveError(DEFAULT_MEMORY_MODE_PATH, i18nT('pages.settings.chatPanel.failed_to_save_dashboard_config')),
+    onFailure: (err: unknown) => setPathSaveError(DEFAULT_MEMORY_MODE_PATH, saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_dashboard_config'))),
     onSupersede: clearOwnPathError,
   }))
   return {

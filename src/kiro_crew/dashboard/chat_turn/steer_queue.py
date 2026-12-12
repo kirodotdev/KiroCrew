@@ -541,6 +541,8 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         if responsive_meta is not None:
             _meta.update(responsive_meta)
             _requeue_user_origin = True
+        # When it was sent rides the entry, not its meta (``dequeue_waiting_run``).
+        _sent = _meta.pop(responsive_chat.SENT_KEY, None)
         # A channel hand-off's admission names the channels admission judges the
         # text by (``channel_handoff``). They belong on the entry, not its meta,
         # which the drain unions onto the row, and are on it when it joins the queue.
@@ -572,6 +574,7 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         if responsive_chat.forget_steer(slot, steer_msg):
             entry = next(item for item in slot._queue if item["id"] == qid)
             entry[responsive_chat.RESPONSIVE_KEY] = True
+            entry[responsive_chat.SENT_KEY] = _sent
             entry["_responsive_protected"] = True
             responsive_chat.remember_row(
                 slot,

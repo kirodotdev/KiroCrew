@@ -393,10 +393,15 @@ jobs:
         working-directory: website
         run: npm ci --no-audit --no-fund
 
-      # Same command as ci.yml's `bundle-size` job, so the audit and the PR gate
-      # cannot disagree about what the measurement IS. `--mode analyze` is what
+      # Same steps as ci.yml's `bundle-size` job, so the audit and the PR gate
+      # cannot disagree about what the measurement IS: the auto stamp manifest
+      # first, as ci.yml explains, then the build. `--mode analyze` is what
       # activates the kirocrew-bundle-report plugin; a plain build deliberately
       # writes no report, so the gates below would have nothing to read.
+      - name: Write the auto stamp manifest
+        working-directory: website
+        run: npm run gen:ui:auto
+
       - name: Build in analyze mode
         working-directory: website
         run: node --max-old-space-size=6144 ./node_modules/vite/bin/vite.js build --mode analyze

@@ -466,7 +466,8 @@ export default function WarmBriefCard({ brief, messageTs, slotKey }: { brief: Wa
           {/* Links stay text: the body is untrusted, and links belong to the asks. */}
           <LinkOverrideCtx.Provider value={inertLink}>
             <WidgetFrameProfileContext.Provider value="welcome">
-              <MarkdownRenderer content={brief.body} messageTs={messageTs} slotKey={slotKey} />
+              {/* softBreaks: a body written one item per line keeps its lines, as the assistant reply does. */}
+              <MarkdownRenderer content={brief.body} softBreaks messageTs={messageTs} slotKey={slotKey} />
             </WidgetFrameProfileContext.Provider>
           </LinkOverrideCtx.Provider>
         </div>

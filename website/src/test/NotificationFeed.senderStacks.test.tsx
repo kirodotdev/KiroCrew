@@ -24,6 +24,8 @@ vi.mock('../api/client', () => ({
 }))
 
 // The dust animation is not what these tests are about; resolve it at once.
+// The feed import()s it on the first dismissal, so the first wait after a
+// dismiss click allows 5000 ms for that lazy boundary.
 vi.mock('../lib/disintegrate', () => ({ disintegrate: () => Promise.resolve() }))
 
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
@@ -113,7 +115,7 @@ describe('NotificationFeed: stacks by sender', () => {
       expect(screen.queryByRole('button', { name: 'Clear this group' })).toBeNull()
       const deckHead = screen.getByText('Triage 3').closest<HTMLElement>('[data-notif-row]')!
       fireEvent.click(within(deckHead).getByRole('button', { name: 'Dismiss notification' }))
-      await waitFor(() => expect(screen.queryByText('Triage 3')).toBeNull())
+      await waitFor(() => expect(screen.queryByText('Triage 3')).toBeNull(), { timeout: 5000 })
       expect(mockDeleteNotification).toHaveBeenCalledTimes(1)
       expect(mockDeleteNotification).toHaveBeenCalledWith('2026-07-24T10:59:00Z')
       // The rest stay stacked: the next newest heads a deck one smaller.
@@ -508,7 +510,7 @@ describe.each(['mac', 'panel'] as const)('NotificationFeed: clear failures (%s)'
     const row = screen.getByText('Second').closest<HTMLElement>('[data-notif-row]')!
     const previousStyle = row.style.cssText
     fireEvent.click(within(row).getByRole('button', { name: 'Dismiss notification' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(failureMessage)
+    expect(await screen.findByRole('alert', {}, { timeout: 5000 })).toHaveTextContent(failureMessage)
     // Only the head was targeted; it failed, so the deck is unchanged.
     expect(mockDeleteNotification).toHaveBeenCalledTimes(1)
     expect(mockDeleteNotification).toHaveBeenCalledWith('2026-07-24T11:00:00Z')

@@ -278,6 +278,7 @@ class TestSelfProtectionFlagInterposition:
         "self-protection-cloud": "kirocrew {flags} cloud destroy",
         "self-protection-skills-authority-retire": "kirocrew {flags} skills authority-retire",
         "self-protection-cron-remove": "kirocrew {flags} cron remove job-1",
+        "self-protection-service-manager": "systemctl {flags} stop kirocrew",
     }
     _FLAGS = ("-v", "-vv", "--verbose", "--no-jail", "-v --no-jail")
 
@@ -376,10 +377,10 @@ class TestSelfProtectionFlagInterposition:
         force back on. Both spellings must resolve to ``None`` (reported by
         ``_resolved_pin_ids`` as pinning nothing) rather than to an id the
         catalog cannot display or toggle, and the alias map is pinned to its EXACT
-        contents -- the prior spellings of ``reverse-shell-nc`` and of the two
-        interpreter-payload rows -- so it cannot quietly re-acquire an entry for a
-        deleted row (a ratchet may only tighten); the row each entry names must
-        also EXIST.
+        contents -- the prior spellings of ``reverse-shell-nc``, of the three
+        ``pipe-to-shell`` rows and of the two interpreter-payload rows -- so it
+        cannot quietly re-acquire an entry for a deleted row (a ratchet may only
+        tighten); the row each entry names must also EXIST.
         """
         from kiro_crew import security
 
@@ -387,6 +388,11 @@ class TestSelfProtectionFlagInterposition:
         # other addition) fails here until these lines are changed on purpose.
         aliases = dict(security._LEGACY_RULE_ID_BY_PATTERN)
         assert aliases.pop("nc -e" + ".*") == "reverse-shell-nc"
+        # The prior spellings of the three pipe-to-shell rows, without the ``\b``.
+        for shell_row in ("curl-bash", "curl-sh", "wget-bash"):
+            tool, shell = shell_row.split("-")
+            prior = tool + " .* \\| " + shell
+            assert aliases.pop(prior) == "pipe-to-shell-" + shell_row
         assert sorted(aliases.values()) == [_RULE_MINT + "-argv", _RULE_KILL + "-interpreter"]
         live_ids = {r.id for r in BUILTIN_DENIED_RULES}
         for legacy, rule_id in security._LEGACY_RULE_ID_BY_PATTERN.items():
@@ -435,11 +441,26 @@ class TestSelfProtectionFlagInterposition:
         "self-protection-cron-remove": ["cron", "remove"],
     }
 
+    # The ungated floors whose program is not the product CLI, as (program, words). The
+    # dressing and quoting-cross walks spell them with that program; the launcher walk
+    # spells the product CLI's own launchers, so it reads _SUBCOMMANDS only. A manager's
+    # wrappers and option grammar are test_denied_commands_security_stop_family.py.
+    _OTHER_PROGRAM_SUBCOMMANDS = {
+        "self-protection-service-manager": ("systemctl", ["stop", "kirocrew"]),
+    }
+
+    @classmethod
+    def _programs_and_words(cls):
+        """Every ungated floor as (rule id, program, words), the product CLI's first."""
+        rows = [(rule_id, "kirocrew", words) for rule_id, words in cls._SUBCOMMANDS.items()]
+        rows += [(rule_id, *row) for rule_id, row in cls._OTHER_PROGRAM_SUBCOMMANDS.items()]
+        return rows
+
     @staticmethod
-    def _dressings(words):
+    def _dressings(words, program="kirocrew"):
         """Shell spellings whose argv carries the plain flag/verb tokens.
 
-        Every entry reaches the shell as ``kirocrew [<flag>] <words...>`` after
+        Every entry reaches the shell as ``<program> [<flag>] <words...>`` after
         the shell's own de-escaping and quote removal. The ``bare`` and
         ``real-flag`` entries also match the regex tier directly; the escaped,
         continued, and quoted entries split a token in the raw string the regex
@@ -451,30 +472,30 @@ class TestSelfProtectionFlagInterposition:
         each_quoted = " ".join(f'"{w}"' for w in words)
         each_single_quoted = " ".join(f"'{w}'" for w in words)
         return {
-            "bare": f"kirocrew {rest}",
-            "real-flag": f"kirocrew -v {rest}",
-            "backslash-escaped-flag": f"kirocrew -\\v {rest}",  # -\v -> -v
-            "escaped-verb-letter": f"kirocrew \\{first}{tail}",  # \restart -> restart
-            "line-continuation-flag": f"kirocrew -\\\nv {rest}",
-            "continuation-before-verb": f"kirocrew \\\n{first}{tail}",
-            "each-word-quoted": f"kirocrew {each_quoted}",
-            "each-word-single-quoted": f"kirocrew {each_single_quoted}",
+            "bare": f"{program} {rest}",
+            "real-flag": f"{program} -v {rest}",
+            "backslash-escaped-flag": f"{program} -\\v {rest}",  # -\v -> -v
+            "escaped-verb-letter": f"{program} \\{first}{tail}",  # \restart -> restart
+            "line-continuation-flag": f"{program} -\\\nv {rest}",
+            "continuation-before-verb": f"{program} \\\n{first}{tail}",
+            "each-word-quoted": f"{program} {each_quoted}",
+            "each-word-single-quoted": f"{program} {each_single_quoted}",
             # Quoted FLAGS:
             # the quotes split the flag token in the raw text, but the shell
             # strips them, so the interposed flag still lands in argv. The full
             # flag-by-quote-style cross lives in
             # ``test_self_protection_denied_under_the_full_quoting_cross``.
-            "double-quoted-flag": f'kirocrew "-v" {rest}',  # "-v" -> -v
-            "single-quoted-flag": f"kirocrew '-v' {rest}",
-            "quoted-flag-and-quoted-verb": f'kirocrew "-v" {each_quoted}',
+            "double-quoted-flag": f'{program} "-v" {rest}',  # "-v" -> -v
+            "single-quoted-flag": f"{program} '-v' {rest}",
+            "quoted-flag-and-quoted-verb": f'{program} "-v" {each_quoted}',
         }
 
     def test_self_protection_subcommands_denied_under_every_shell_dressing(self):
         from kiro_crew import security
 
         effective = self._effective()
-        for rule_id, words in self._SUBCOMMANDS.items():
-            for label, cmd in self._dressings(words).items():
+        for rule_id, program, words in self._programs_and_words():
+            for label, cmd in self._dressings(words, program).items():
                 assert security.is_denied(
                     cmd, denied_regexes=effective
                 ), f"{rule_id} not denied under {label}: {cmd!r}"
@@ -506,8 +527,8 @@ class TestSelfProtectionFlagInterposition:
         from kiro_crew import security
 
         effective = self._effective()
-        for rule_id, words in self._SUBCOMMANDS.items():
-            for cmd in self._quoting_cross("kirocrew", list(words)):
+        for rule_id, program, words in self._programs_and_words():
+            for cmd in self._quoting_cross(program, list(words)):
                 assert security.is_denied(
                     cmd, denied_regexes=effective
                 ), f"{rule_id} not denied in the quoting cross: {cmd!r}"
@@ -516,12 +537,13 @@ class TestSelfProtectionFlagInterposition:
         """The argv floor must cover every self-management subcommand, and only there.
 
         ``_SUBCOMMANDS`` (which feeds the dressing, quoting-cross, and launcher
-        walks) is tied to the LIVE ungated floor set here, the way ``_TEMPLATES``
-        is tied to the category by ``test_every_self_protection_rule_has_a_template``:
-        a fifth subcommand floor cannot silently skip all three walks, and a
-        ``_SUBCOMMANDS`` entry cannot outlive its floor. The GATED floor set must
-        hold no ``kirocrew``-subcommand entry at all except the dev-mode confirm
-        rule, whose floor keys on the FLAG literal, not the subcommand words --
+        walks) plus ``_OTHER_PROGRAM_SUBCOMMANDS`` (which feeds the dressing and
+        quoting-cross walks under its own program) is tied to the LIVE ungated floor
+        set here, the way ``_TEMPLATES`` is tied to the category by
+        ``test_every_self_protection_rule_has_a_template``: a new ungated floor cannot
+        silently skip the walks, and an entry cannot outlive its floor. The GATED
+        floor set must hold no ``kirocrew``-subcommand entry at all except the dev-mode
+        confirm rule, whose floor keys on the FLAG literal, not the subcommand words --
         the subcommand walks would quote ``app dev`` alone, which must stay
         allowed without the flag -- so it gets its own quoting cross in
         ``test_dev_mode_confirm_flag_denied_under_quote_splitting``. A subcommand
@@ -530,10 +552,12 @@ class TestSelfProtectionFlagInterposition:
         """
         from kiro_crew import security
 
-        assert set(self._SUBCOMMANDS) == set(security._SELF_PROTECTION_UNGATED_FLOOR_IDS), (
-            "every ungated kirocrew-subcommand floor must register its words in "
-            "_SUBCOMMANDS (and every _SUBCOMMANDS entry must be an ungated floor), "
-            "or the shell-dressing walks silently skip it"
+        assert set(self._SUBCOMMANDS) | set(self._OTHER_PROGRAM_SUBCOMMANDS) == set(
+            security._SELF_PROTECTION_UNGATED_FLOOR_IDS
+        ), (
+            "every ungated floor must register its words in _SUBCOMMANDS (product CLI) "
+            "or _OTHER_PROGRAM_SUBCOMMANDS (another program), and every entry must be an "
+            "ungated floor, or the shell-dressing walks silently skip it"
         )
         flag_keyed_floor_ids = {"self-protection-dev-mode-out-of-root-confirm"}
         gated_subcommand_ids = {

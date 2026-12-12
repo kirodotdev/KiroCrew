@@ -41,6 +41,7 @@ if TYPE_CHECKING:
         _unc_path_refused,
         bounded_read,
         git_command_env,
+        git_path_output,
         is_sensitive_path,
         platform_compat,
         read_bounded_json,
@@ -461,7 +462,7 @@ async def api_file_diff(request: web.Request) -> web.Response:
     owner_denied = await require_owner_dashboard_request(request, "file_diff")
     if owner_denied is not None:
         return owner_denied
-    raw_path = request.query.get("path", "").strip()
+    raw_path = request.query.get("path", "")
     if not raw_path:
         _sel().log_api_access(
             caller=request.get("user", "dashboard"),
@@ -556,7 +557,8 @@ async def api_file_diff(request: web.Request) -> web.Response:
                 errors="replace",
                 timeout=5,
                 env=_env,
-            ).stdout.strip()
+            ).stdout
+            root = git_path_output(root)
             # `HEAD:<path>` takes forward slashes only; Windows' relpath gives backslashes.
             rel = os.path.relpath(raw_path, root).replace(os.sep, "/")
             # `diff HEAD` and `status` run a repo-named `filter.<name>.clean` on

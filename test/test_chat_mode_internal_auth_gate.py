@@ -21,9 +21,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
-# ---------------------------------------------------------------------------
 # Shared helpers
-# ---------------------------------------------------------------------------
 
 
 def _run(coro):
@@ -100,9 +98,7 @@ def _mock_sel(_floor_monkeypatch):
     _floor_monkeypatch.setattr("kiro_crew.sel.sel", lambda: recorder)
 
 
-# ---------------------------------------------------------------------------
 # 1. Bare internal-auth is refused on chat_mode
-# ---------------------------------------------------------------------------
 
 
 def test_bare_internal_auth_refused_on_chat_mode() -> None:
@@ -115,9 +111,7 @@ def test_bare_internal_auth_refused_on_chat_mode() -> None:
     assert result.status == 403
 
 
-# ---------------------------------------------------------------------------
 # 2. Bare internal-auth is refused on chat_slot_approve
-# ---------------------------------------------------------------------------
 
 
 def test_bare_internal_auth_refused_on_chat_slot_approve() -> None:
@@ -130,9 +124,7 @@ def test_bare_internal_auth_refused_on_chat_slot_approve() -> None:
     assert result.status == 403
 
 
-# ---------------------------------------------------------------------------
 # 3. Bare internal-auth is refused on approval_resolve operation
-# ---------------------------------------------------------------------------
 
 
 def test_bare_internal_auth_refused_on_approval_resolve() -> None:
@@ -145,9 +137,7 @@ def test_bare_internal_auth_refused_on_approval_resolve() -> None:
     assert result.status == 403
 
 
-# ---------------------------------------------------------------------------
 # 4. Non-owner (no auth at all) is refused on chat_mode
-# ---------------------------------------------------------------------------
 
 
 def test_non_owner_refused_on_chat_mode() -> None:
@@ -167,9 +157,7 @@ def test_non_owner_refused_on_chat_mode() -> None:
     assert result.status == 403
 
 
-# ---------------------------------------------------------------------------
 # 5. Verified cron: key is admitted on chat_mode only
-# ---------------------------------------------------------------------------
 
 
 def test_verified_cron_key_passes_on_chat_mode() -> None:
@@ -184,9 +172,7 @@ def test_verified_cron_key_passes_on_chat_mode() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
 # 6. Verified cron: key is refused on chat_slot_approve
-# ---------------------------------------------------------------------------
 
 
 def test_verified_cron_key_refused_on_chat_slot_approve() -> None:
@@ -199,9 +185,7 @@ def test_verified_cron_key_refused_on_chat_slot_approve() -> None:
     assert result.status == 403
 
 
-# ---------------------------------------------------------------------------
 # 7. Verified cron: key is refused on approval_resolve
-# ---------------------------------------------------------------------------
 
 
 def test_verified_cron_key_refused_on_approval_resolve() -> None:
@@ -214,9 +198,7 @@ def test_verified_cron_key_refused_on_approval_resolve() -> None:
     assert result.status == 403
 
 
-# ---------------------------------------------------------------------------
 # 8. Owner is admitted on chat_mode
-# ---------------------------------------------------------------------------
 
 
 def test_owner_passes_on_chat_mode() -> None:
@@ -236,9 +218,7 @@ def test_owner_passes_on_chat_mode() -> None:
     assert result is None, f"Owner must be admitted; got {result}"
 
 
-# ---------------------------------------------------------------------------
 # 9. Owner is admitted on chat_slot_approve
-# ---------------------------------------------------------------------------
 
 
 def test_owner_passes_on_chat_slot_approve() -> None:
@@ -258,14 +238,12 @@ def test_owner_passes_on_chat_slot_approve() -> None:
     assert result is None, f"Owner must be admitted on chat_slot_approve; got {result}"
 
 
-# ---------------------------------------------------------------------------
 # 10. cron_script.set_session_mode path: cron still sets its own slot's mode
 #
 # Drives the FULL handler (api_chat_mode) with a TestClient, an internal-request
 # middleware that sets internal_auth + peer_verified, and a real cron-slot state.
 # This is the same shape as test_chat_mode_cron.py so the test proves the
 # handler path ScriptContext._post("/api/chat/mode", ...) uses is still open.
-# ---------------------------------------------------------------------------
 
 
 @web.middleware

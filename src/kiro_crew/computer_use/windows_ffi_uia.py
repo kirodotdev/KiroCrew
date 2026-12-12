@@ -15,8 +15,8 @@ from __future__ import annotations
 import ctypes
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
-from typing import Any, Iterator, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterator, Sequence
 
 from kiro_crew.computer_use.types import ComputerUseUnsupported
 from kiro_crew.computer_use.windows_ffi_com import (
@@ -47,6 +47,7 @@ from kiro_crew.computer_use.windows_ffi_com import (
     UIA_IsExpandCollapsePatternAvailablePropertyId,
     UIA_IsInvokePatternAvailablePropertyId,
     UIA_IsPasswordPropertyId,
+    UIA_IsScrollPatternAvailablePropertyId,
     UIA_IsSelectionItemPatternAvailablePropertyId,
     UIA_IsTogglePatternAvailablePropertyId,
     UIA_LegacyIAccessiblePatternId,
@@ -60,7 +61,7 @@ from kiro_crew.computer_use.windows_ffi_com import (
     UIA_ValuePatternId,
     UIA_ValueValuePropertyId,
     _libraries,
-    automation,
+    held_automation,
     logger,
     release,
     release_all,
@@ -434,6 +435,38 @@ def scroll_element(elem: Any, *, horizontal: int, vertical: int) -> "int | None"
         release(pat)
 
 
+def scroll_percent(elem: Any, *, horizontal: bool) -> "tuple[int, float] | None":
+    """``ScrollPattern``'s current percent on one axis, as ``(HRESULT, percent)``.
+
+    ``None`` when *elem* answers that it implements no ``ScrollPattern`` (``S_OK`` with
+    no pattern). A pattern fetch that FAILS is a failed read, ``(HRESULT,
+    UIA_ScrollPatternNoScroll)``, not "no pattern" as :func:`pattern` reports it: an
+    element torn down or timing out says nothing about whether it scrolls, and the
+    caller must not pass over a scroller it could not read. The percent is 0 to 100,
+    or :data:`UIA_ScrollPatternNoScroll` for an axis that does not scroll, and means
+    something only when the HRESULT is ``S_OK``. A read, so it changes nothing.
+    """
+    pat = ctypes.c_void_p()
+    hr = int(
+        vcall(elem, "IUIAutomationElement", "GetCurrentPattern")(
+            elem, UIA_ScrollPatternId, ctypes.byref(pat)
+        )
+    )
+    if hr != S_OK:
+        return hr, UIA_ScrollPatternNoScroll
+    if not pat:
+        return None
+    try:
+        wanted = "get_CurrentVerticalScrollPercent"
+        if horizontal:
+            wanted = "get_CurrentHorizontalScrollPercent"
+        percent = ctypes.c_double()
+        hr = int(vcall(pat, "IUIAutomationScrollPattern", wanted)(pat, ctypes.byref(percent)))
+        return hr, float(percent.value)
+    finally:
+        release(pat)
+
+
 def element_has_focus(elem: Any) -> bool:
     """Whether *elem* holds keyboard focus RIGHT NOW. **Fails CLOSED.**
 
@@ -478,13 +511,13 @@ def element_from_hwnd(hwnd: int) -> Any:
     than a fallback to the desktop root — a desktop-scoped element would walk
     every application's tree while looking like it worked.
     """
-    auto = automation()
     out = ctypes.c_void_p()
-    hr = int(
-        vcall(auto, "IUIAutomation", "ElementFromHandle")(
-            auto, ctypes.c_void_p(int(hwnd)), ctypes.byref(out)
+    with held_automation() as auto:
+        hr = int(
+            vcall(auto, "IUIAutomation", "ElementFromHandle")(
+                auto, ctypes.c_void_p(int(hwnd)), ctypes.byref(out)
+            )
         )
-    )
     if hr != S_OK or not out:
         raise ComputerUseUnsupported(
             f"could not resolve window 0x{int(hwnd):X} (0x{hr & 0xFFFFFFFF:08X})"
@@ -526,6 +559,7 @@ CACHED_WALK_PROPERTIES: tuple[int, ...] = (
     UIA_IsTogglePatternAvailablePropertyId,
     UIA_IsSelectionItemPatternAvailablePropertyId,
     UIA_IsExpandCollapsePatternAvailablePropertyId,
+    UIA_IsScrollPatternAvailablePropertyId,
 )
 
 
@@ -547,9 +581,9 @@ def create_cache_request(
     measured 4.4s against 0.75s cached for the identical 1294 nodes — and a
     mutating action walks the tree twice.
     """
-    auto = automation()
     out = ctypes.c_void_p()
-    hr = int(vcall(auto, "IUIAutomation", "CreateCacheRequest")(auto, ctypes.byref(out)))
+    with held_automation() as auto:
+        hr = int(vcall(auto, "IUIAutomation", "CreateCacheRequest")(auto, ctypes.byref(out)))
     if hr != S_OK or not out:
         raise ComputerUseUnsupported(f"CreateCacheRequest failed (0x{hr & 0xFFFFFFFF:08X})")
     # Every HRESULT here is checked, and a failure RAISES rather than returning a
@@ -613,6 +647,10 @@ class WalkResult:
     #: incomplete) so a diagnostic can tell "this provider is wedged" apart from "the
     #: model asked for a small budget".
     time_truncated: bool = False
+    #: Each element's parent, as its position in ``elements``, or ``None`` for a child
+    #: of the walk's root (which is not in ``elements``). Breadth-first, so a parent's
+    #: position is always below its child's.
+    parents: "list[int | None]" = field(default_factory=list)
 
 
 def walk_bounded(
@@ -622,10 +660,11 @@ def walk_bounded(
     max_nodes: int,
     max_depth: int,
     max_children_per_node: int,
+    stop: "Callable[[Any], bool] | None" = None,
 ) -> WalkResult:
     """Breadth-first walk of *root*, stopping at the caller's budgets.
 
-    **This is the walk, not :func:`find_all_cached`, and the difference is the
+    **This is the walk, not one ``FindAllBuildCache`` call, and the difference is the
     whole performance story on Windows.** ``FindAllBuildCache(Subtree)`` is
     all-or-nothing: it materializes every descendant before it returns, so it
     ignores a node budget entirely. Measured on a real Chrome window it built
@@ -645,6 +684,18 @@ def walk_bounded(
     notice. Hitting it sets ``truncated``, because the tree really is incomplete and
     the screenshot gate must see that.
 
+    ``stop``, when given, is called on each element right after the walk appends it,
+    so it sees ``elements`` in order. A True answer ends the walk there: that element
+    stays the last one in ``elements``, the rest of its parent's children are
+    released, and ``truncated`` is set, because a stopped walk did not reach the whole
+    tree and nothing may read it as complete. The walk stays eager rather than
+    yielding as it goes, so both truncation flags are final when it returns. A
+    ``stop`` that raises has every reference the walk holds released before the
+    exception leaves, since the caller never receives them.
+
+    ``parents`` is filled as children are read, so a caller can follow an element up
+    to the window through the walk's own references, with no extra call.
+
     Every returned reference is owned by the caller, who must
     :func:`release_all` both ``elements`` and any it adds. Parent handles fetched
     only to reach their children are released here.
@@ -652,6 +703,9 @@ def walk_bounded(
     result = WalkResult(elements=[], depths=[])
     scratch: list[Any] = []
     frontier: list[Any] = [root]
+    # Each frontier element's own position in ``elements``, recorded as its children's
+    # parent. The root is not in ``elements``.
+    frontier_at: "list[int | None]" = [None]
     depth = 0
     # ``monotonic``, never wall clock: a clock adjustment mid-walk must not
     # retroactively expire or extend the deadline.
@@ -670,7 +724,8 @@ def walk_bounded(
                     result.truncated = True
                 break
             next_frontier: list[Any] = []
-            for parent in frontier:
+            next_frontier_at: "list[int | None]" = []
+            for parent, parent_at in zip(frontier, frontier_at):
                 if len(result.elements) >= max_nodes:
                     result.truncated = True
                     break
@@ -702,10 +757,24 @@ def walk_bounded(
                         break
                     result.elements.append(child)
                     result.depths.append(depth + 1)
+                    result.parents.append(parent_at)
                     next_frontier.append(child)
+                    next_frontier_at.append(len(result.elements) - 1)
+                    if stop is None:
+                        continue
+                    try:
+                        halt = stop(child)
+                    except BaseException:
+                        release_all(children[position + 1 :])
+                        release_all(result.elements)
+                        raise
+                    if halt:
+                        release_all(children[position + 1 :])
+                        result.truncated = True
+                        return result
             if result.truncated and len(result.elements) >= max_nodes:
                 break
-            frontier = next_frontier
+            frontier, frontier_at = next_frontier, next_frontier_at
             depth += 1
     finally:
         release_all(scratch)

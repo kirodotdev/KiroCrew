@@ -29,9 +29,7 @@ def _fresh_cache():
     load_adoption_pins.cache_clear()
 
 
-# --------------------------------------------------------------------------- #
 # One row: what verify reports for it
-# --------------------------------------------------------------------------- #
 
 
 def test_the_pin_tool_verifies_a_pin_whose_wheel_copy_is_gone(monkeypatch, tmp_path, capsys):
@@ -137,9 +135,7 @@ def test_the_pin_tool_leaves_a_shipped_copy_to_serve_a_pin_too_new_for_it(
     assert tool._verify() == 0, capsys.readouterr().err
 
 
-# --------------------------------------------------------------------------- #
 # Every row: a failing row ends its own check, never the run
-# --------------------------------------------------------------------------- #
 
 #: A frozen copy of the shape a row carries; only the shape is read at load.
 _FROZEN_COPY = {"permissions": {}, "grants": {}}

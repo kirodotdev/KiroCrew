@@ -54,3 +54,42 @@ def _fresh_computer_use_driver_runtime():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _fresh_computer_use_gateway_facts():
+    """Start and end every test with no Windows gateway fact remembered.
+
+    ``windows_program_identity._facts`` keeps the WOW64 and elevation answers for the
+    life of the process, so an answer a test scripted would otherwise decide the
+    allowed-apps check of a later test on the same worker.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.computer_use.windows_program_identity")
+        if module is not None:
+            module.reset_gateway_facts()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _fake_computer_use_display_hold():
+    """Give every test a display-awake hold that holds nothing real.
+
+    A fake Computer Use call still takes a display lease, and the shipped hold
+    would hold the runner's display (``systemd-inhibit`` on a Linux runner).
+    """
+    from kiro_crew.computer_use import display_awake
+    from kiro_crew.testing.fake_computer_use import FakeSleepInhibitor
+
+    display_awake.register_shared(display_awake.DisplayAwakeHold(FakeSleepInhibitor))
+    try:
+        yield
+    finally:
+        display_awake.stop_shared()
+        display_awake.register_shared(None)

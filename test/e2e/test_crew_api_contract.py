@@ -193,3 +193,24 @@ def test_an_app_gives_its_grant_back(gateway: Gateway) -> None:
     assert gateway.read_own_grant(token).status == 200
     assert gateway.revoke(token).status == 200
     assert gateway.read_own_grant(token).status == 401
+
+
+def test_a_paused_grants_retry_is_refused_and_not_answered_its_first_turn(
+    gateway: Gateway,
+) -> None:
+    # The pause is judged before the route: a key whose first turn is kept is not replayed.
+    key = "paused-retry-1"
+    first = gateway.bot_app_asks(key)
+    assert first.status == 200, first.body
+    grant_id = gateway.bot_app_grant()
+    gateway.pause(grant_id)
+    try:
+        refused = gateway.bot_app_asks(key)
+        assert refused.status == 403, refused.body
+        assert _json(refused)["error"]["code"] == "grant_paused"
+        new = gateway.bot_app_asks("paused-retry-2")
+        assert (new.status, _json(new)["error"]["code"]) == (403, "grant_paused")
+    finally:
+        gateway.resume(grant_id)
+    again = gateway.bot_app_asks(key)
+    assert (again.status, _json(again)["id"]) == (200, _json(first)["id"])

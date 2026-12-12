@@ -434,7 +434,6 @@ class TestSteerRegisteredBeforeAwait:
         slot = _running_slot(state)
 
         async def _steer(message):
-            # Simulate _requeue_unconsumed_steers running mid-await.
             from kiro_crew.dashboard.chat_runner import _requeue_unconsumed_steers
 
             _requeue_unconsumed_steers(state, slot)
@@ -640,6 +639,10 @@ class TestSteerRequeueOnTurnDeath:
             client=MagicMock(),
             _native_card_output={},
             _native_tracker={},
+            # A top-level turn that landed; the release also ends its retry cycle.
+            _prompt_depth=0,
+            _recovering_promise=False,
+            _noticed_leak=False,
         )
 
         await _turn_release_handles(turn)

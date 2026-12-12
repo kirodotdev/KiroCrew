@@ -217,6 +217,7 @@ class TestBuiltinDeclaredResourcesActuallyRegister:
         declared.discard("config_keys_error")
         declared.discard("credential_masks_errors")
         declared.discard("agent_readonly_dirs_errors")
+        declared.discard("owner_ceilings_errors")
 
         manifest = AppManifest.from_dict(
             {
@@ -238,6 +239,13 @@ class TestBuiltinDeclaredResourcesActuallyRegister:
                 "config_keys": ["probe-owned"],
                 "credentialMasks": ["secrets.json"],
                 "agentReadOnlyDirs": ["notes"],
+                "ownerCeilings": [
+                    {
+                        "file": "probe_policy.json",
+                        "title": "Probe limits",
+                        "fields": [{"key": "mode", "label": "Mode", "type": "text"}],
+                    }
+                ],
                 "platform": {"requiresDesktopApp": True},
                 "permissions": {"storage": True},
                 "ui": {"entry": "ui/dist/index.js"},

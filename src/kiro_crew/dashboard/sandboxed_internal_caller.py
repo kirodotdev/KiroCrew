@@ -12,6 +12,9 @@ taken for the person, so on the routes below it is held to what an agent may do:
 * The per-slot routes in :data:`OWN_SLOT_ROUTES` (project, workspace, agent, fork,
   close) admit it only on its OWN slot: the attested key must equal
   ``effective_session_key(slot)``.
+* The routes in :data:`PERSON_ONLY_ROUTES` (regenerate, edit-resend, rewind,
+  continue, repair-images, side turn, thread reply, and the main and side queue
+  edit and cancel) refuse it on every slot but one a ``cron:`` script opened itself.
 
 A caller on the host (the gateway's own calls, the CLI in the person's terminal), an
 attested ``cron:`` script (its own ``cron_creator`` fences apply), an app caller and
@@ -28,6 +31,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard import token_auth_sessionless as _sessionless
 from kiro_crew.dashboard.chat_utils import effective_session_key
+from kiro_crew.dashboard.handlers._shared import is_cron_creator
 from kiro_crew.dashboard.session_control_parts.caller_access import _created_by_other
 from kiro_crew.internal_caller_pool import internal_caller_executor
 from kiro_crew.sel import sel
@@ -41,6 +45,27 @@ OWN_SLOT_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/chat/slots/{slot}/agent"),
         ("POST", "/api/chat/slots/{slot}/fork"),
         ("DELETE", "/api/chat/slots/{slot}"),
+    }
+)
+
+#: Routes that put words into a chat as the person, with no agent-origin form: a
+#: regenerated, edited or rewound user row, a continued or re-issued turn, a side
+#: question, a thread reply, and an edit or cancel of the person's queued message.
+#: A sandboxed internal caller is refused on them whatever slot it names, except an
+#: attested ``cron:`` script on a slot it opened itself (``_created_by``).
+PERSON_ONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/chat/slots/{slot}/regenerate"),
+        ("POST", "/api/chat/slots/{slot}/edit-resend"),
+        ("POST", "/api/chat/slots/{slot}/side/turn"),
+        ("POST", "/api/chat/threads/{mid}/reply"),
+        ("POST", "/api/chat/slots/{slot}/rewind"),
+        ("POST", "/api/chat/slots/{slot}/continue"),
+        ("POST", "/api/chat/slots/{slot}/repair-images"),
+        ("PATCH", "/api/chat/slots/{slot}/queue/{queue_id}"),
+        ("DELETE", "/api/chat/slots/{slot}/queue/{queue_id}"),
+        ("PATCH", "/api/chat/slots/{slot}/side/queue/{queue_id}"),
+        ("DELETE", "/api/chat/slots/{slot}/side/queue/{queue_id}"),
     }
 )
 
@@ -114,8 +139,11 @@ async def own_slot_route_refusal(
     request: web.Request, method: str, canonical: str, slot_param: str | None
 ) -> web.Response | None:
     """Refuse a sandboxed internal caller on an :data:`OWN_SLOT_ROUTES` route for a
-    slot that is not its own; ``None`` for every other request."""
-    if slot_param is None or (method, canonical) not in OWN_SLOT_ROUTES:
+    slot that is not its own, and on every :data:`PERSON_ONLY_ROUTES` route;
+    ``None`` for every other request."""
+    route = (method, canonical)
+    person_only = route in PERSON_ONLY_ROUTES
+    if not person_only and (slot_param is None or route not in OWN_SLOT_ROUTES):
         return None
     if not await is_sandboxed_internal_caller(request):
         return None
@@ -123,18 +151,38 @@ async def own_slot_route_refusal(
     if not session:
         _audit(request, "", "names no attested session; not a host process")
         return session_required()
-    name = request.match_info.get(slot_param, "")
-    slot = getattr(request.app.get("state"), "_slots", {}).get(name) if name else None
+    name = request.match_info.get(slot_param, "") if slot_param else ""
+    state = request.app.get("state")
+    slot = getattr(state, "_slots", {}).get(name) if name else None
+    if person_only or slot_param is None:
+        if _cron_opened(session, slot, state):
+            return None
+        _audit(request, session, "a person-only route")
+        return not_own_session()
     if slot is not None and effective_session_key(slot) == session:
         request[OWN_SESSION_KEY] = session
         return None
-    if slot is not None and session.startswith("cron:") and not _created_by_other(slot, session):
+    creator = str(getattr(slot, "_created_by", "") or "")
+    if (
+        slot is not None
+        and session.startswith("cron:")
+        and is_cron_creator(creator, state, session)
+    ):
         # A script cron's own slots are the ones it opened (``cron_creator_admission``).
         request[OWN_SESSION_KEY] = effective_session_key(slot)
-        request[OWN_CREATOR_KEY] = session
+        request[OWN_CREATOR_KEY] = creator
         return None
     _audit(request, session, "not the caller's own session")
     return not_own_session()
+
+
+def _cron_opened(session: str, slot: Any, state: Any) -> bool:
+    """Whether *slot* is one the attested ``cron:`` caller *session* opened itself."""
+    return (
+        session.startswith("cron:")
+        and slot is not None
+        and is_cron_creator(str(getattr(slot, "_created_by", "") or ""), state, session)
+    )
 
 
 def rebound_refusal(request: Any, target_key: str, slot: Any = None) -> web.Response | None:

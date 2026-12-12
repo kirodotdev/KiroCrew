@@ -52,10 +52,29 @@ function inlineScriptHashes(html: string): string[] {
   )
 }
 
+// The fixture app the app-frame fallback test draws; the gateway serves its module.
+const LP_MODULE = join(HERE, 'fixtures', 'lp-register-app', 'ui', 'lp.mjs')
+
+let frameHashes: string[] | undefined
+/**
+ * The hashes an app frame's srcdoc fallback needs (`apps/frame_script_hashes.py`):
+ * every point's own module, and the inline module the frame runs from an app's entry,
+ * here the fixture's, which this spec stubs in rather than installs. Computed, not yet
+ * in the shell's header: the target names them.
+ */
+function frameScriptHashes(): string[] {
+  frameHashes ??= execFileSync(PYTHON, ['-c', [
+    'import sys, pathlib',
+    'from kiro_crew.apps import frame_script_hashes as f',
+    'print(" ".join(f.bootstrap_hashes() + [f.app_module_hash(pathlib.Path(sys.argv[1]).read_bytes())]))',
+  ].join('\n'), LP_MODULE], { encoding: 'utf8' }).trim().split(/\s+/)
+  return frameHashes
+}
+
 function targetPolicy(): string {
   const files = [join(DIST, 'index.html'), ...windowRoutes().map((r) => join(WINDOWS, r.split('/').slice(2).join('/')))]
   const hashes = [...new Set(files.flatMap((f) => inlineScriptHashes(readFileSync(f, 'utf8'))))]
-  return ["script-src 'self' 'wasm-unsafe-eval'", ...hashes, "'report-sample'"].join(' ')
+  return ["script-src 'self' 'wasm-unsafe-eval'", ...hashes, ...frameScriptHashes(), "'report-sample'"].join(' ')
 }
 
 type Violation = { directive: string; blocked: string; sample: string; document: string }
@@ -224,23 +243,19 @@ const EXPECTED: Record<string, string[]> = {
   shell: [],
   'app windows': [],
   'sign-in page': [],
-  // sandboxFrame.ts fallBack(): the frame document's nonce'd module, run as srcdoc.
-  'app-frame srcdoc fallback': ['srcdoc script-src-elem inline'],
-  // WidgetFrame.tsx openInNewTab(): the blob: page's link bridge, and the widget
-  // document it holds as srcdoc (the builder's own scripts, the widget's, its CDN).
-  // The widget in the transcript is a served /sandbox-doc/ document and adds nothing.
-  'chat widget pop-out': [
-    'blob script-src-elem inline',
-    'srcdoc script-src-elem https://cdn.jsdelivr.net',
-    'srcdoc script-src-elem inline',
-  ],
-  // Mochi's renderer/WidgetFrame.tsx: the same widget document, as srcdoc in the panel.
-  'Mochi widget': ['srcdoc script-src-elem https://cdn.jsdelivr.net', 'srcdoc script-src-elem inline'],
-  // Mochi's openWidgetExternal(): the blob: page carries no script of its own; the
-  // widget document inside it inherits through it.
-  'Mochi widget pop-out': ['srcdoc script-src-elem https://cdn.jsdelivr.net', 'srcdoc script-src-elem inline'],
-  // McpAppFrame.tsx: the bridge guard, the app's own module and the host its metadata names.
-  'MCP App': ['srcdoc script-src-elem https://esm.sh', 'srcdoc script-src-elem inline'],
+  // WidgetFrame.tsx openInNewTab(): the blob: page loads its link bridge from the
+  // dashboard's origin and holds the widget as a served /sandbox-doc/ document, as
+  // the transcript does.
+  'chat widget pop-out': [],
+  // Mochi's openWidgetExternal(): the blob: page carries no script of its own and
+  // holds the widget as a served /sandbox-doc/ document.
+  'Mochi widget pop-out': [],
+  // McpAppFrame.tsx: the app is a served /sandbox-doc/ document, but its header's second
+  // policy is the shell's own (sandbox_doc._inherited_dashboard_policy), so the bridge
+  // guard, the app's own module and the host its metadata names still follow the shell's
+  // script-src. The change that drops 'unsafe-inline' freezes that copy and deletes this
+  // entry; skipping /sandbox-doc/ here instead would hide the policy it has to change.
+  'MCP App': ['page script-src-elem https://esm.sh', 'page script-src-elem inline'],
 }
 
 // The service worker answers the shell from its cache, around this spec's routes.
@@ -301,7 +316,7 @@ test('the app-frame srcdoc fallback runs under the strict script policy', async 
     'sys.stdout.write(lp._frame_html(sys.argv[1], "lp.mjs", "Nprobe0123456789", p.script, srcdoc=True))',
   ].join('\n')
   const document = execFileSync(PYTHON, ['-c', program, app], { encoding: 'utf8' })
-  const moduleSource = readFileSync(join(HERE, 'fixtures', 'lp-register-app', 'ui', 'lp.mjs'), 'utf8')
+  const moduleSource = readFileSync(LP_MODULE, 'utf8')
   const frame = `/app-frame/${app}/linkPreviews/cards/ffffffffffffffff/t0k3n`
   const fromFrame = (request: Request) => {
     try {
@@ -332,8 +347,10 @@ test('the app-frame srcdoc fallback runs under the strict script policy', async 
   await hoverProbeLink(page)
   const card = page.frameLocator(`iframe[data-link-preview-frame="${app}:cards"]`).locator('#probe-card')
   await expect(card).toHaveText(/Probe card:/, { timeout: 12_000 })
+  // sandboxFrame.ts fallBack(): the frame document's module and the app module it runs
+  // inline are both covered by those hashes, so the srcdoc adds nothing.
   const found = await settle(page, seen)
-  expect(summarize(found), JSON.stringify(found, null, 2)).toEqual(EXPECTED['app-frame srcdoc fallback'])
+  expect(summarize(found), JSON.stringify(found, null, 2)).toEqual([])
 })
 
 test('a chat widget and its pop-out run under the strict script policy', async ({ page }) => {
@@ -353,13 +370,17 @@ test('a chat widget and its pop-out run under the strict script policy', async (
   const inChat = page.frameLocator('iframe[src*="/sandbox-doc/"]').locator('#probe-widget')
   await expect(inChat).toHaveText('Probe widget ran', { timeout: 15_000 })
   const popupOpened = context.waitForEvent('page')
+  // The tab's link bridge is a served file; a 404 on it raises no violation, so
+  // the probe asks for the file itself.
+  const bridgeLoaded = context.waitForEvent('response', (r) => /\/popoutLinkBridge[^/]*\.js$/.test(new URL(r.url()).pathname))
   await page.getByText(WIDGET_TITLE, { exact: true }).hover()
   await page.getByRole('button', { name: 'Open in new tab' }).click()
   const popup = await popupOpened
-  await expect(popup.frameLocator('iframe').locator('#probe-widget')).toHaveText('Probe widget ran')
+  expect((await bridgeLoaded).status(), 'the pop-out loads its link bridge').toBe(200)
+  await expect(popup.frameLocator('iframe[src*="/sandbox-doc/"]').locator('#probe-widget')).toHaveText('Probe widget ran')
   const served = page.frames().filter((frame) => frame.url().includes('/sandbox-doc/'))
   expect(served.length, 'the transcript widget is a served document').toBeGreaterThan(0)
-  const found = await settleAll([page, ...served, popup, ...framesAt(popup, 'about:srcdoc')], seen)
+  const found = await settleAll([page, ...served, popup, ...popup.frames()], seen)
   expect(summarize(found), JSON.stringify(found, null, 2)).toEqual(EXPECTED['chat widget pop-out'])
 })
 
@@ -372,16 +393,19 @@ test('a Mochi widget and its pop-out run under the strict script policy', async 
     json: { messages: [{ role: 'assistant', content: WIDGET_MESSAGE, ts: MESSAGE_TS }] },
   }))
   await page.goto('/app-windows/mochi/panel.html')
-  await expect(page.frameLocator(`iframe[title="${WIDGET_TITLE}"]`).locator('#probe-widget'))
+  // In the panel the widget is a served /sandbox-doc/ document: it inherits nothing.
+  await expect(page.frameLocator(`iframe[title="${WIDGET_TITLE}"][src*="/sandbox-doc/"]`).locator('#probe-widget'))
     .toHaveText('Probe widget ran', { timeout: 15_000 })
-  const inPanel = await settleAll([page, ...framesAt(page, 'about:srcdoc')], seen)
-  expect(summarize(inPanel), JSON.stringify(inPanel, null, 2)).toEqual(EXPECTED['Mochi widget'])
+  const served = page.frames().filter((frame) => frame.url().includes('/sandbox-doc/'))
+  expect(served.length, 'the panel widget is a served document').toBeGreaterThan(0)
+  const inPanel = await settleAll([page, ...served, ...framesAt(page, 'about:srcdoc')], seen)
+  expect(summarize(inPanel), JSON.stringify(inPanel, null, 2)).toEqual([])
   seen.length = 0
   const popupOpened = context.waitForEvent('page')
   await page.getByRole('button', { name: 'Open in browser' }).click()
   const popup = await popupOpened
-  await expect(popup.frameLocator('iframe').locator('#probe-widget')).toHaveText('Probe widget ran')
-  const popped = await settleAll([popup, ...framesAt(popup, 'about:srcdoc')], seen)
+  await expect(popup.frameLocator('iframe[src*="/sandbox-doc/"]').locator('#probe-widget')).toHaveText('Probe widget ran')
+  const popped = await settleAll([popup, ...popup.frames()], seen)
   expect(summarize(popped), JSON.stringify(popped, null, 2)).toEqual(EXPECTED['Mochi widget pop-out'])
 })
 
@@ -419,9 +443,12 @@ test('an MCP App runs under the strict script policy', async ({ page }) => {
     spool_id: 'spool-strict-script-policy',
     callback_secret: 'probe-secret',
   })
-  await expect(page.frameLocator('iframe[title="probe / draw"]').locator('#probe-app'))
+  await expect(page.frameLocator('iframe[title="probe / draw"][src*="/sandbox-doc/"]').locator('#probe-app'))
     .toHaveText('Probe app ran', { timeout: 15_000 })
-  const found = await settleAll([page, ...framesAt(page, 'about:srcdoc')], seen)
+  const served = page.frames().filter((frame) => frame.url().includes('/sandbox-doc/'))
+  expect(served.length, 'the app is a served document').toBeGreaterThan(0)
+  expect(framesAt(page, 'about:srcdoc'), 'no app document is inline').toEqual([])
+  const found = await settleAll([page, ...served], seen)
   expect(summarize(found), JSON.stringify(found, null, 2)).toEqual(EXPECTED['MCP App'])
 })
 

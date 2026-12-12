@@ -292,8 +292,11 @@ def _is_executable_file(path: Path) -> bool:
         return False
 
 
-def ensure_live_program() -> bool:
+def ensure_live_program(*, restore_missing: bool = True) -> bool:
     """Restore a missing launcher without touching the plist. True if written.
+
+    With ``restore_missing`` False a missing launcher is left missing, and only
+    the Toolbox repoint below can write.
 
     The plist's ``ProgramArguments[0]`` runs the launcher under Application
     Support; without it launchd exits the agent ``EX_CONFIG`` and stops retrying,
@@ -312,6 +315,8 @@ def ensure_live_program() -> bool:
     """
     if LIVE_PROGRAM.exists():
         return _repoint_versioned_launcher()
+    if not restore_missing:
+        return False
     # Reuses the module's own payload reader rather than parsing again: it already
     # fails closed on the cases that matter here — unreadable, not a plist, a
     # malformed-XML plist (an unescaped `&` in a hand-added value is the usual
@@ -336,7 +341,26 @@ def ensure_live_program() -> bool:
     return True
 
 
-def _repoint_versioned_launcher() -> bool:
+def repair_dead_launcher() -> bool:
+    """Repoint a launcher whose program is gone at the Toolbox launcher. True if written.
+
+    For ``kirocrew restart``, which kickstarts the loaded agent: once an update
+    removed the version folder the launcher names, launchd never starts a
+    gateway that could heal it (:func:`ensure_live_program`), so the restart
+    heals it first. Only when the installed plist runs the launcher and the
+    launcher's program cannot be executed; the rewrite itself is
+    :func:`_repoint_versioned_launcher`'s, so no launcher, a missing Toolbox
+    launcher, a pin or a Dev Fleet cutover writes nothing and
+    :func:`launcher_notes` names the command instead.
+    """
+    payload = _plist_payload(PLIST_PATH)
+    argv = payload.get("ProgramArguments") if payload else None
+    if not isinstance(argv, list) or not argv or str(argv[0]) != str(LIVE_PROGRAM):
+        return False
+    return _repoint_versioned_launcher(only_dead=True)
+
+
+def _repoint_versioned_launcher(*, only_dead: bool = False) -> bool:
     """Rewrite a plain launcher that execs a Toolbox version dir. True if written.
 
     Only a launcher that is byte-for-byte what :func:`render_live_program`
@@ -350,9 +374,14 @@ def _repoint_versioned_launcher() -> bool:
     includes a target an operator pinned with ``KIROCREW_SERVICE_BIN`` at
     install: a pin inside a managed-update version folder breaks at the next
     update anyway. A pin anywhere else is left alone.
+
+    With ``only_dead`` the launcher is rewritten only when its program cannot be
+    executed. A symlinked launcher and a relative target are never rewritten.
     """
     import shlex
 
+    if LIVE_PROGRAM.is_symlink():
+        return False
     try:
         text = LIVE_PROGRAM.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
@@ -365,6 +394,10 @@ def _repoint_versioned_launcher() -> bool:
     except ValueError:
         return False
     if len(argv) != 3 or argv[2] != "$@" or render_live_program(argv[1]) != text:
+        return False
+    if not os.path.isabs(argv[1]):
+        return False
+    if only_dead and _is_executable_file(Path(argv[1])):
         return False
     # Not service_exec_path: the version folder this launcher names is usually
     # already gone, which is the failure this heal exists for.
@@ -636,8 +669,49 @@ def restart() -> bool:
 
 
 def status() -> str:
-    """Return a human-readable status block from launchctl."""
+    """Return a human-readable status block from launchctl.
+
+    Followed by :func:`launcher_notes`, so a job that keeps failing to start
+    says why and what to run.
+    """
     res = _launchctl("list", LAUNCHD_LABEL)
     if res.returncode != 0:
-        return f"kirocrew service is not loaded ({res.stderr.strip() or 'no entry'})\n"
-    return res.stdout
+        block = f"kirocrew service is not loaded ({res.stderr.strip() or 'no entry'})\n"
+    else:
+        block = res.stdout
+    notes = "".join(f"⚠  {note}\n" for note in launcher_notes())
+    if notes and block and not block.endswith("\n"):
+        block += "\n"
+    return block + notes
+
+
+def launcher_notes() -> list[str]:
+    """One line when the installed agent's launcher cannot start the gateway,
+    naming the command that rewrites it; empty otherwise.
+
+    A launcher an older ``service install`` wrote can ``exec`` a program inside a
+    version folder that a later update removed. launchd then fails every start
+    (exit 126) and keeps retrying, and the gateway that would heal the launcher
+    (:func:`ensure_live_program`) never runs. Read-only: ``kirocrew doctor`` and
+    :func:`status` repeat the line, and only the command it names rewrites.
+    """
+    from kiro_crew.gateway_restart import _Inconclusive, _launcher_target
+
+    payload = _plist_payload(PLIST_PATH)
+    argv = payload.get("ProgramArguments") if payload else None
+    if not isinstance(argv, list) or not argv or str(argv[0]) != str(LIVE_PROGRAM):
+        return []
+    command = "kirocrew service install"
+    if "--headless" in argv[1:]:
+        command += " --headless"
+    if not LIVE_PROGRAM.exists():
+        return [f"The service's launcher {LIVE_PROGRAM} is missing. Run `{command}`."]
+    try:
+        target = _launcher_target(LIVE_PROGRAM)
+    except (_Inconclusive, OSError, ValueError):
+        # ValueError: an ``exec`` line shlex cannot split (an unterminated quote).
+        return []
+    if _is_executable_file(Path(target)):
+        return []
+    why = "can't be run" if os.path.exists(target) else "no longer exists"
+    return [f"The service runs {target}, which {why}. Run `{command}`."]

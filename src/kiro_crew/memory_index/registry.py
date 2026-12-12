@@ -26,6 +26,16 @@ def backend_names() -> list[str]:
     return sorted(_BUILTINS)
 
 
+def missing_dependency(name: str) -> str:
+    """Why backend *name* cannot open on this interpreter, or ``""`` when it can.
+
+    Asked before a store installs its change log, so a host without the backend's
+    package never writes to the store for an index it cannot open.
+    """
+    probe = getattr(_BUILTINS.get(name), "missing_dependency", None)
+    return probe() if callable(probe) else ""
+
+
 def create_index_backend(name: str) -> MemoryIndex:
     """A new, unopened backend instance for *name*."""
     factory = _BUILTINS.get(name)

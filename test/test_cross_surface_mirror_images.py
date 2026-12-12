@@ -41,7 +41,7 @@ _FILE = OutboundFile(path="/work/chart.png", data=_PNG, alt="", mime="image/png"
 
 
 def _transport(*, limits: ExtractLimits | None = ExtractLimits(max_files=10)) -> SimpleNamespace:
-    return SimpleNamespace(
+    transport = SimpleNamespace(
         channel_type="feishu",
         capabilities=SimpleNamespace(
             supports_proactive_send=True,
@@ -54,6 +54,9 @@ def _transport(*, limits: ExtractLimits | None = ExtractLimits(max_files=10)) ->
         send_outbound_image=AsyncMock(return_value=True),
         may_send_to=lambda conversation_id, thread_id=None, principal="": True,
     )
+    # The base transport's ``send_markdown`` is the plain send.
+    transport.send_markdown = transport.send_message
+    return transport
 
 
 def _state(tmp_path, monkeypatch, transport, *, restricted: bool = False):

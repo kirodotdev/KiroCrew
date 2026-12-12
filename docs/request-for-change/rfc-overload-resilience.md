@@ -280,6 +280,15 @@ property, not a budget exemption. Idle resident sessions are charged until the
 existing idle reclaim (`session.timeout_secs`) releases them; the budget reads
 the reclaim, it does not add one.
 
+> **Note (2026-12-07, #48563):** the gatewayd host budget's automatic `procs`
+> ceiling no longer derives from available memory. A free-memory sample taken at
+> broker start moved the ceiling on every start (64 on one, 70 on the next for one
+> user) and put it lowest when the host was busy, so a normal setup of about 25 MCP
+> servers in three chats was refused for capacity. It now derives from the memory
+> the gateway may use: host total RAM, clamped to a container memory limit when one
+> is set, at the same 150 MB per backend and never below `max_backends`. The text
+> above is kept as written.
+
 ### 4.2 gatewayd global spawn gate and `queued` keepalive
 
 `mcp_gateway/admission.py` `SpawnGate` (daemon-wide, single instance built in

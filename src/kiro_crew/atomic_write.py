@@ -1035,6 +1035,7 @@ def _link_trust_anchor(parent: Path) -> tuple[Path, tuple[str, ...]] | None:
     """
     roots = _owned_roots()
     if not roots:
+        logger.debug("link anchor not found: roots=0")
         return None
     lexical = parent if parent.is_absolute() else Path(os.path.abspath(parent))
     resolved = _resolved_or_none(lexical)
@@ -1052,6 +1053,10 @@ def _link_trust_anchor(parent: Path) -> tuple[Path, tuple[str, ...]] | None:
         names = lexical.parts[len(lexical.parts) - best :] if best else ()
         anchor = lexical.parents[best - 1] if best else lexical
         return anchor, names
+    # A count and a boolean only, never the path. Both containment tests failed
+    # to get here; ``resolved`` tells an unresolvable parent from one that
+    # resolved outside every root.
+    logger.debug("link anchor not found: roots=%d resolved=%s", len(roots), resolved is not None)
     return None
 
 

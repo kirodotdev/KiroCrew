@@ -24,6 +24,7 @@ import {
 import { precompressPlugin } from './scripts/precompress.mjs'
 import { compileHintsPlugin } from './scripts/compile-hints.mjs'
 import { stripHtmlCommentsPlugin } from './scripts/strip-html-comments.mjs'
+import { opaqueOriginShimAssetPlugin } from './scripts/opaque-origin-shim-asset.mjs'
 import { cosmosRoundedMarksPlugin } from './scripts/cosmos-rounded-marks.mjs'
 import { cosmosGraphActivityPlugin } from './scripts/cosmos-graph-activity.mjs'
 import { atomicPublishPlugin } from './scripts/publish-dist.mjs'
@@ -804,7 +805,7 @@ export default defineConfig({
     react(), lucideDeepImportsPlugin({
       root: normalizePath(fileURLToPath(new URL('.', import.meta.url))).replace(/\/$/, ''),
       allow: normalizePath(fileURLToPath(new URL('./src/app-sdk/shared-modules.ts', import.meta.url))),
-    }), cosmosRoundedMarksPlugin(), cosmosGraphActivityPlugin(), tokenProxyPlugin(), appImportMapPlugin(), stripHtmlCommentsPlugin(), vendorRuntimePlugin(), excalidrawFontsPlugin(), swVersionPlugin(), buildIdPlugin(), editionExtensionPlugin(), editionLanguagesPlugin(), tailwindcss(), compileHintsPlugin(), bundleReportPlugin(), appWindowUrls(), precompressPlugin(), atomicPublishPlugin()],
+    }), cosmosRoundedMarksPlugin(), cosmosGraphActivityPlugin(), tokenProxyPlugin(), appImportMapPlugin(), stripHtmlCommentsPlugin(), opaqueOriginShimAssetPlugin(fileURLToPath(new URL('./src/lib/opaqueOriginShim.ts', import.meta.url))), vendorRuntimePlugin(), excalidrawFontsPlugin(), swVersionPlugin(), buildIdPlugin(), editionExtensionPlugin(), editionLanguagesPlugin(), tailwindcss(), compileHintsPlugin(), bundleReportPlugin(), appWindowUrls(), precompressPlugin(), atomicPublishPlugin()],
   // Worker bundles do not inherit `plugins`; the hljs worker needs the edition
   // languages module (see editionLanguagesPlugin).
   worker: { plugins: () => [editionLanguagesPlugin()] },
@@ -1206,6 +1207,15 @@ export default defineConfig({
               name: 'vendor-dompurify',
               priority: 30,
               test: /[\\/]node_modules[\\/]dompurify[\\/]/,
+            },
+            {
+              // Routed out for the same reason as dompurify above: the sidebar app
+              // menu (#7883) pushed the App chunk past its ceiling, and the terminal
+              // (`CliPanel`) imports xterm eagerly, so there is no lazy boundary to
+              // defeat. xterm and its addons were most of App's vendor bytes.
+              name: 'vendor-xterm',
+              priority: 30,
+              test: /[\\/]node_modules[\\/]@xterm[\\/]/,
             },
             {
               // The memory graph's WebGL renderer (cosmos.gl, luma.gl and their

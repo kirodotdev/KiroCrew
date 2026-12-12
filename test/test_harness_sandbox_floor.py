@@ -206,7 +206,7 @@ async def test_a_knowledge_worker_on_a_floored_harness_starts_at_the_floored_tie
         llm_pool, "_read_config", lambda: {"agent": {"sandbox": "off", "harness_sandbox": floors}}
     )
     monkeypatch.setattr(
-        llm_pool, "_get_acp_backend", lambda config=None, *, sessions=None: ACP_BACKEND_OPENCODE
+        llm_pool, "_get_acp_backend", lambda config=None, **_kw: ACP_BACKEND_OPENCODE
     )
     monkeypatch.setattr(llm_pool, "AcpWorker", _Worker)
 

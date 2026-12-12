@@ -22,6 +22,7 @@ import logging
 import os
 import shutil
 import tempfile
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,7 @@ from kiro_crew.deploy.handlers_guards import (
     _safe_err,
 )
 from kiro_crew.deploy.scan import Finding, is_credential_finding, summarize
+from kiro_crew.hooks import is_unc_shape
 from kiro_crew.publish_governance import deploy_target_denied_reason
 from kiro_crew.validation import ValidationError, validate_field
 
@@ -272,10 +274,8 @@ async def _do_deploy(
         else:
             # A webapp root is resolved SERVER-side from the artifact's own
             # metadata and already confined to an allow-listed root, so it skips
-            # _LOCAL_DIR_SPEC's charset: that pattern is there to sanitize
-            # caller-supplied text, and applying it to a resolved project path
-            # would refuse a legitimate directory name containing '+' or
-            # non-ASCII characters. Every filesystem check below — normalization,
+            # _LOCAL_DIR_SPEC's charset, which is there for caller-supplied text.
+            # Every filesystem check below — normalization,
             # absoluteness, containment, the sensitive-path walk, the staging
             # snapshot and the scan — still runs on it unchanged.
             if webapp_root is not None:
@@ -287,6 +287,24 @@ async def _do_deploy(
                     local_dir = validate_field(local_dir, _LOCAL_DIR_SPEC)
                 except ValidationError as e:
                     return 400, {"error": f"invalid local_dir: {e}"}
+                # local_dir is validated byte-for-byte (``item_no_sanitize``), so a
+                # format character (category ``Cf``: a bidi override, a zero-width
+                # joiner, the BOM) reaches here instead of being stripped. Refuse
+                # it: stripping would silently change which folder the path names,
+                # and a hidden character has no place in a real deploy path. The
+                # charset already refused control characters (category ``Cc``) and
+                # Unicode surrogates (category ``Cs``).
+                hidden = next((c for c in local_dir if unicodedata.category(c) == "Cf"), None)
+                if hidden is not None:
+                    return 400, {
+                        "error": f"invalid local_dir: hidden format character U+{ord(hidden):04X}"
+                    }
+                # A UNC-shaped path (``\\host\share``, ``//host/share``) is
+                # refused on the string before any Path, since resolving it would
+                # reach a remote host (SMB) before the containment check. A local
+                # drive path (``C:\...``) is not UNC and still passes.
+                if is_unc_shape(local_dir):
+                    return 400, {"error": "invalid local_dir: network paths are not deployable"}
             # CodeQL path expression: string-level normalization barrier
             # BEFORE any Path construction — reject relative paths explicitly.
             local_dir_norm = os.path.normpath(os.path.expanduser(local_dir))
@@ -462,7 +480,6 @@ async def _do_deploy(
                 findings, byte_size = await asyncio.to_thread(_scan_tree, staged_src)
                 src_dir = str(staged_src)
             except Exception:
-                # Cleanup staging on error
                 await asyncio.to_thread(shutil.rmtree, str(staged_path), True)
                 raise
 

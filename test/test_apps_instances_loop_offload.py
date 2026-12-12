@@ -222,11 +222,17 @@ async def test_mark_recovered_registry_write_off_the_loop_thread(
 async def test_mark_recovered_skips_the_write_for_an_untracked_instance() -> None:
     """After a disconnect pops the tunnel, a late recovery must NOT re-mark the
     instance auto-reconnectable — the persist is gated on still being tracked
-    (and runs under the manager lock, so write order equals lock order)."""
+    (and runs under the manager lock, so write order equals lock order); the
+    recovery is told it was superseded instead."""
+    from kiro_crew.instances.ssh_tunnel_manager import _RecoverySuperseded
+
     registry = _RecordingRegistry()
     mgr = SshTunnelManager(registry)  # type: ignore[arg-type]
 
-    await mgr._mark_recovered("disconnected-instance", _tunnel_double("disconnected-instance"), 0)
+    with pytest.raises(_RecoverySuperseded):
+        await mgr._mark_recovered(
+            "disconnected-instance", _tunnel_double("disconnected-instance"), 0
+        )
 
     assert (
         registry.write_threads == []

@@ -1,9 +1,16 @@
 """Retention, and the session tree's reads of a unit's log: tree edges and spawned children.
 
 ``sweep_expired`` removes a session unit only when the newest of its lifecycle pair
-(``_LIFECYCLE_TYPES``, ``_last_lifecycle_entry``) is a close whose reason proves the id can
-never be resumed (``_TERMINAL_CLOSE_REASONS``) and that close is older than the window
+(``_LIFECYCLE_TYPES``, ``_last_lifecycle_entry``) is a close whose reason proves the unit is
+finished (``_TERMINAL_CLOSE_REASONS``) and that close is older than the window
 (``_expired_unit_id``), and it decides again under the unit's lease (``_still_expired``).
+A ``superseded`` unit another slot's work ledger read still folds is kept
+(``retention_joins.LedgerJoins``), and so is one that holds an entry no carry holds (a
+retired type's, or an app's own guest entry: ``uncarried_entry_types``), or a
+session-tree or creation record, which the tree and the ownership checks read
+(``holds_uncarried_entry``). ``closed_for_good`` asks the same question of a unit
+without the age, for the writer that decides whether a unit still needs its ``superseded``
+close.
 The session tree's reads of a unit's log sit beside it: ``read_last_tree_edge`` takes the
 newest adoption or release from the tail window the sweep reads, through the same walk
 (``_last_entry_of_types``); ``find_last_tree_edge`` reads every segment when that window
@@ -15,10 +22,11 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from collections.abc import Container
+from collections.abc import Callable, Container
 from functools import partial
 from pathlib import Path
 
+from kiro_crew.crew_log.entry_types import SUPERSEDED_CLOSE_REASON
 from kiro_crew.crew_log.errors import CrewLogError
 from kiro_crew.crew_log.schema import KIND_SESSION, MAX_ENTRY_BYTES, Entry
 from kiro_crew.crew_log.store_paths import _checked_crew_log_root, _segment_first_seq, logger
@@ -44,23 +52,39 @@ _TYPE_SESSION_OPENED = "session/opened"
 #: about which state the unit is in.
 _LIFECYCLE_TYPES = frozenset({_TYPE_SESSION_OPENED, _TYPE_SESSION_CLOSED})
 
-#: The ONE close reason that is positive proof the session's ACP id can never be
-#: resumed: ``destroy`` deletes that id's mapping outright
-#: (``_session_map.delete``), unconditionally, inside the registry lock and before
-#: this entry is written. An id absent from the map cannot be resumed by anything.
+#: The close reasons that are positive proof a unit is finished, each written by the
+#: gateway only once it established that fact.
+#:
+#: ``destroyed`` proves the session's ACP id can never be resumed: ``destroy`` deletes
+#: that id's mapping outright (``_session_map.delete``), unconditionally, inside the
+#: registry lock and before this entry is written. An id absent from the map cannot be
+#: resumed by anything.
+#:
+#: ``superseded`` proves the unit's SLOT has moved past it with nothing lost. The
+#: emitter writes it on a unit only after a later unit of the same slot carries every
+#: slot fold's state over it (``session/carried``), so no fold needs this unit any
+#: more, and only when no live turn of this process writes it and no session-map key
+#: maps its id. That map read can only WITHHOLD the close, the same read ``destroy``
+#: makes before claiming ``destroyed``: a forged or emptied map makes the gateway
+#: assert less, never more, and this sweep still reads nothing but the crew log.
+#: It proves the unit's own slot is done with it, not every reader: the sweep still
+#: keeps a ``superseded`` unit another slot's work ledger read folds until that slot
+#: carries its own ledger (:mod:`kiro_crew.crew_log.retention_joins`).
 #:
 #: ``reset`` is deliberately NOT here, and the reason is worth stating because the
 #: opposite reading is intuitive: a reset does cold-start its successor on a new
 #: id, but its own ``clear_sid`` is guarded by ``if clear_conversation and session
 #: is not None``, so a reset that keeps the conversation emits
 #: ``session/closed {reset}`` while LEAVING the old id mapped -- still resumable,
-#: and its log still needed. ``discarded`` clears the sid unconditionally and would
-#: qualify on that test, but no path writes that reason into a crew log today, so
-#: admitting it would be a rule about a file nothing produces. Every other reason --
-#: a shutdown, a crash, an eviction, or a spelling this build does not know -- ends
-#: the gateway's SERVICE of the session without ending the id's life.
+#: and its log still needed. Once its successor carries its state and no key maps
+#: it, the same unit gets its ``superseded`` close, which is what retention reads.
+#: ``discarded`` clears the sid unconditionally and would qualify on that test, but
+#: no path writes that reason into a crew log today, so admitting it would be a rule
+#: about a file nothing produces. Every other reason -- a shutdown, a crash, an
+#: eviction, a tab close, or a spelling this build does not know -- ends the
+#: gateway's SERVICE of the session without ending the id's life.
 #:
-#: This reason is the whole authorization for deleting a unit, and it is read from
+#: These reasons are the whole authorization for deleting a unit, and they are read from
 #: the crew log rather than from anything outside it. The obvious alternative -- ask
 #: which sessions are still mapped in ``session_map.json`` and keep those -- was
 #: implemented and then removed, because that file is agent-WRITABLE while this tree
@@ -68,11 +92,11 @@ _LIFECYCLE_TYPES = frozenset({_TYPE_SESSION_OPENED, _TYPE_SESSION_CLOSED})
 #: is revivable" and hands a trusted sweep a positive answer that authorizes
 #: deleting a fenced unit the writer of that file cannot touch directly. Absence of
 #: protection must never be authorization.
-_TERMINAL_CLOSE_REASONS = frozenset({"destroyed"})
+_TERMINAL_CLOSE_REASONS = frozenset({"destroyed", SUPERSEDED_CLOSE_REASON})
 
 
 def _is_terminal_close(entry: "Entry") -> bool:
-    """Whether *entry*'s reason proves this session's id can never be resumed."""
+    """Whether *entry*'s reason proves this unit is finished (:data:`_TERMINAL_CLOSE_REASONS`)."""
     data = entry.data
     reason = data.get("reason") if isinstance(data, dict) else None
     return isinstance(reason, str) and reason in _TERMINAL_CLOSE_REASONS
@@ -107,10 +131,18 @@ def sweep_expired(retention_days: int, *, now: float | None = None) -> "tuple[in
 
     A unit is collectable only when its own log PROVES the session is finished:
     the newest lifecycle entry is a ``session/closed`` whose reason is one of
-    :data:`_TERMINAL_CLOSE_REASONS`, meaning the gateway cleared that ACP id's
-    mapping during the teardown so it can never be resumed. Nothing outside the
-    crew log tree takes part in that decision -- see that constant for why the
-    session map was tried for it and removed.
+    :data:`_TERMINAL_CLOSE_REASONS` -- the gateway cleared that ACP id's mapping
+    during the teardown so it can never be resumed, or a later unit of the same
+    slot carries everything the slot's folds read from it and no key maps it.
+    Nothing outside the crew log tree takes part in that decision -- see that
+    constant for why the session map was tried for it and removed.
+
+    A ``superseded`` unit is also KEPT while another slot's work ledger read still
+    folds a record of it: a slot whose turns run under a key spelled with this
+    unit's slot joins this unit's records into its own read, applying its own
+    carries and not this slot's, until it holds a ledger carry of its own
+    (:class:`~kiro_crew.crew_log.retention_joins.LedgerJoins`, read from this tree
+    too). That check can only keep a unit.
     """
     if retention_days < 0:
         return (0, 0)
@@ -134,6 +166,7 @@ def sweep_expired(retention_days: int, *, now: float | None = None) -> "tuple[in
     removed = 0
     failed = 0
     retired: list[str] = []
+    joins = None
     for child in children:
         try:
             if is_link(child) or not child.is_dir():
@@ -141,6 +174,19 @@ def sweep_expired(retention_days: int, *, now: float | None = None) -> "tuple[in
             unit_id = _expired_unit_id(child, cutoff_ms)
             if unit_id is None:
                 continue
+            closed = _newest_close(child)
+            data = closed.data if closed is not None else None
+            reason = data.get("reason") if isinstance(data, dict) else None
+            if reason is None or reason == SUPERSEDED_CLOSE_REASON:
+                # Its own slot moved past it; another slot's ledger read may not have.
+                # A close this second read cannot see is asked the same, and the guard
+                # below decides again either way. Listed once per pass, when first needed.
+                from kiro_crew.crew_log.retention_joins import LedgerJoins
+
+                if joins is None:
+                    joins = LedgerJoins()
+                if joins.keeps(unit_id, child):
+                    continue
             # Re-read the SAME decision inside the removal's own lease hold. The
             # scan above is a snapshot, and ownership ends between turns by
             # design, so a session can be revived, append its ``session/opened``,
@@ -183,12 +229,125 @@ def _still_expired(cutoff_ms: int, expected: str, directory: Path) -> bool:
     ``guard`` it calls under the lease. Re-deriving the ID as well as the age is
     deliberate: it refuses a directory that changed identity in the same window,
     so the removal can only proceed against the unit the scan actually chose.
+
+    A unit closed ``superseded`` that holds an entry no carry holds is kept
+    (:func:`uncarried_entry_types`, :func:`holds_uncarried_entry`): a retired type's,
+    which the legacy read hands back to the app that owned it, or an app's own guest
+    entry, which only the app reads back, so such an entry has no other record. So is one that holds a
+    session-tree or creation record (``session/spawned``, ``session/adopted``,
+    ``session/released``, ``emit_session._TREE_RECORD_TYPES``): the tree is not carried
+    either, and the tree, the created-session roster and the ownership checks read it.
+    The emitter never closes a unit that holds one; this catches an entry its writer
+    appended after the close, filed where the writer named, so nothing hands it to the
+    slot's newest unit.
+    Asked here, under the removal's lease hold, so an entry that lands between the
+    sweep's listing and the removal is seen. The tail window this guard already read
+    answers first; the whole log after, in one read for both sets of types.
     """
-    return _expired_unit_id(directory, cutoff_ms) == expected
+    unit_id, tail, closed = _expired_unit(directory, cutoff_ms)
+    if unit_id != expected:
+        return False
+    if tail is None or closed is None or closed.data.get("reason") != SUPERSEDED_CLOSE_REASON:
+        return True
+    from kiro_crew.crew_log.emit_session import _TREE_RECORD_TYPES
+
+    types = uncarried_entry_types(also=_TREE_RECORD_TYPES)
+    if _last_entry_of_types(tail, types) is not None:
+        return False
+    return not holds_uncarried_entry(directory, types)
+
+
+def uncarried_entry_types(also: "frozenset[str]" = frozenset()) -> "frozenset[str]":
+    """The entry types no carry holds, and *also*: a unit holding one is kept.
+
+    Every retired type (``entry_types.RETIRED_SESSION_ENTRY_TYPES``), which no writer
+    appends now but a log an earlier build wrote still holds and the legacy read hands
+    back to the app that owned it (``apps/chat_slot_crew_log.py``), and every app guest
+    type (``app:<name>/<action>``), held by membership through the schema's own guest
+    namespace (:class:`~kiro_crew.crew_log.schema.GuestAwareTypes`): no fold carries
+    either, and the app reads its own entries back over every unit of its slot. Hand the
+    answer on as it is, since a set rebuilt from it holds the declared types alone; *also*
+    is how a caller adds to it.
+
+    Imported lazily, as the store's other reads of the crew-log vocabulary are.
+    """
+    from kiro_crew.crew_log.entry_types import RETIRED_SESSION_ENTRY_TYPES
+    from kiro_crew.crew_log.schema import GuestAwareTypes
+
+    return GuestAwareTypes(RETIRED_SESSION_ENTRY_TYPES | also)
+
+
+def holds_uncarried_entry(directory: Path, types: "frozenset[str] | None" = None) -> bool:
+    """Whether *directory*'s surviving log holds an entry no carry holds.
+
+    The whole log, every segment (:func:`first_entry_of_types`), stopping at the first
+    such entry. True too when a segment cannot be read: such a unit is kept. *types*
+    widens the set read in that one pass (the sweep adds the session tree's records,
+    through :func:`uncarried_entry_types`); :func:`uncarried_entry_types` when not given.
+    """
+    if types is None:
+        types = uncarried_entry_types()
+    try:
+        return first_entry_of_types(directory, types) is not None
+    except (OSError, ValueError):
+        return True
+
+
+def first_entry_of_types(
+    directory: Path,
+    types: "frozenset[str]",
+    accept: "Callable[[Entry], bool] | None" = None,
+) -> "Entry | None":
+    """The first entry of *types* in the WHOLE of *directory*'s surviving log, or ``None``.
+
+    Every segment, oldest first, whatever its size, so unlike
+    :func:`_scan_whole_for_types` a segment no larger than the tail window is read too.
+    A raw record holding none of *types* as a JSON string is skipped unparsed
+    (:func:`_type_needles`), and the read stops at the first parsed entry of *types* that
+    *accept* (when given) takes.
+
+    Raises what the listing and the reads raise, as ``OSError`` or ``ValueError``, for
+    the reason :func:`find_last_tree_edge` does: ``None`` means the log holds no such
+    entry, never that it could not be looked at.
+    """
+    found = sorted(
+        (
+            (first, child)
+            for child in directory.iterdir()
+            if (first := _segment_first_seq(child)) is not None
+        ),
+        key=lambda pair: pair[0],
+    )
+    needles = _type_needles(types)
+    for _first, segment in found:
+        with open(segment, "rb") as handle:
+            try:
+                for raw in strict_raw_records(handle, segment, cap=MAX_ENTRY_BYTES):
+                    if not any(needle in raw for needle in needles):
+                        continue
+                    parsed = _parses_to_object(raw.strip())
+                    entry = Entry.from_dict(parsed) if parsed is not None else None
+                    if entry is None or entry.type not in types:
+                        continue
+                    if accept is None or accept(entry):
+                        return entry
+            except UnreadableRecord as exc:
+                raise ValueError(
+                    f"crew log segment {segment.name} holds an unreadable record"
+                ) from exc
+    return None
 
 
 def _expired_unit_id(directory: Path, cutoff_ms: int) -> "str | None":
-    """The raw id of the unit in *directory* when it is closed and expired.
+    """The raw id of the unit in *directory* when it is closed and expired (:func:`_expired_unit`)."""
+    return _expired_unit(directory, cutoff_ms)[0]
+
+
+def _expired_unit(
+    directory: Path, cutoff_ms: int
+) -> "tuple[str | None, _Tail | None, Entry | None]":
+    """The raw id of the unit in *directory* when it is closed and expired, with the
+    newest segment's tail window and the close it read there (``None`` each when unread).
 
     ``None`` means leave it alone, and every path to ``None`` is deliberate:
 
@@ -241,22 +400,22 @@ def _expired_unit_id(directory: Path, cutoff_ms: int) -> "str | None":
             if (first := _segment_first_seq(child)) is not None
         ]
     except OSError:
-        return None
+        return None, None, None
     if not segments or _is_held(directory):
-        return None
+        return None, None, None
     segments.sort(key=lambda pair: pair[0])
     oldest = segments[0][1]
     newest = segments[-1][1]
     try:
         raw_header = _read_header_line(oldest)
         if raw_header is None:
-            return None
+            return None, None, None
         parsed = _parses_to_object(raw_header)
         unit_id = parsed.get("id") if parsed else None
         if not isinstance(unit_id, str) or not unit_id:
-            return None
+            return None, None, None
         if _store_name(unit_id) != directory.name:
-            return None
+            return None, None, None
         tail = _scan_tail(newest)
     except FileNotFoundError:
         # A segment listed a moment ago is gone: another remover -- the delete
@@ -265,23 +424,62 @@ def _expired_unit_id(directory: Path, cutoff_ms: int) -> "str | None":
         # counted as a failure; the caller's ``failed`` tally is what an operator
         # reads as "these units still hold history", and a race that already
         # collected one would make that number a lie.
-        return None
+        return None, None, None
     except (OSError, ValueError):
-        return None
+        return None, None, None
     if tail.empty or tail.torn_offset is not None:
-        return None
+        return None, None, None
     closed = _last_lifecycle_entry(tail)
     if closed is None or closed.type != _TYPE_SESSION_CLOSED:
-        return None
+        return None, None, None
     if not _is_terminal_close(closed):
-        return None
+        return None, None, None
     closed_ms = closed.time
     if not isinstance(closed_ms, int) or closed_ms <= 0:
         try:
             closed_ms = int(newest.stat().st_mtime * 1000)
         except OSError:
+            return None, None, None
+    return (unit_id if closed_ms < cutoff_ms else None), tail, closed
+
+
+def closed_for_good(directory: Path) -> bool:
+    """Whether the unit in *directory* already ends on a close retention collects.
+
+    The question :func:`_expired_unit_id` asks, without the age and without the checks
+    that only aim a removal: the newest lifecycle entry in the newest segment's tail
+    window is a ``session/closed`` with a reason in :data:`_TERMINAL_CLOSE_REASONS`.
+    The emitter asks it before it writes a ``superseded`` close, so a unit already
+    closed for good is not closed twice. ``False`` for anything it cannot read, which
+    is the answer that costs one more close.
+    """
+    closed = _newest_close(directory)
+    return closed is not None and _is_terminal_close(closed)
+
+
+def _newest_close(directory: Path, *, strict: bool = False) -> "Entry | None":
+    """The unit's newest lifecycle entry when it is a ``session/closed``, else ``None``.
+
+    Read from the newest segment's tail window, as :func:`_expired_unit_id` reads it.
+    ``None`` too for anything it cannot read, unless *strict*: then a failed read raises.
+    """
+    try:
+        segments = [
+            (first, child)
+            for child in directory.iterdir()
+            if (first := _segment_first_seq(child)) is not None
+        ]
+        if not segments:
             return None
-    return unit_id if closed_ms < cutoff_ms else None
+        tail = _scan_tail(max(segments, key=lambda pair: pair[0])[1])
+    except (OSError, ValueError):
+        if strict:
+            raise
+        return None
+    if tail.empty:
+        return None
+    closed = _last_lifecycle_entry(tail)
+    return closed if closed is not None and closed.type == _TYPE_SESSION_CLOSED else None
 
 
 def _last_lifecycle_entry(tail: _Tail) -> "Entry | None":
@@ -512,6 +710,22 @@ def _type_needle(entry_type: str) -> bytes:
     return b'"' + entry_type.encode("ascii") + b'"'
 
 
+def _type_needles(types: "frozenset[str]") -> "tuple[bytes, ...]":
+    """The bytes one of which every record of *types* contains (:func:`_type_needle`).
+
+    A :class:`~kiro_crew.crew_log.schema.GuestAwareTypes` also holds every guest type,
+    by membership alone, which iterating it never lists, so its needles add the guest
+    namespace's own opening, ``"`` and ``schema.GUEST_TYPE_PREFIX``. That needle only
+    picks the records to parse; the parsed type's membership decides.
+    """
+    from kiro_crew.crew_log.schema import GUEST_TYPE_PREFIX, GuestAwareTypes
+
+    needles = tuple(_type_needle(entry_type) for entry_type in types)
+    if isinstance(types, GuestAwareTypes):
+        needles += (b'"' + GUEST_TYPE_PREFIX.encode("ascii"),)
+    return needles
+
+
 def _scan_whole_for_types(segment: Path, types: "frozenset[str]") -> "Entry | None":
     """The newest entry of *types* anywhere in *segment*, or ``None``.
 
@@ -538,7 +752,7 @@ def _scan_whole_for_types(segment: Path, types: "frozenset[str]") -> "Entry | No
     # none of them is skipped without a JSON parse, which is most of this read's cost
     # (the same skip :func:`find_spawned_entries` makes). The type is still checked
     # after the parse, so a line that only mentions one costs a parse and nothing else.
-    needles = tuple(_type_needle(entry_type) for entry_type in types)
+    needles = _type_needles(types)
     newest: Entry | None = None
     with open(segment, "rb") as handle:
         try:

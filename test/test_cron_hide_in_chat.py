@@ -21,6 +21,7 @@ import json
 import pytest
 
 from kiro_crew.cron import CronJob, CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +60,8 @@ class TestCronJobHideInChatField:
     def test_legacy_job_without_field_defaults_to_false(self, tmp_path):
         """A crons.json predating the flag must read as hide_in_chat=False
         (no behaviour change for existing jobs — they still show in chat)."""
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         legacy = {
             "version": 2,
             "jobs": [
@@ -84,7 +86,7 @@ class TestCronJobHideInChatField:
         job.hide_in_chat = True
         svc._save()
 
-        raw = json.loads((tmp_path / "crons.json").read_text(encoding="utf-8"))
+        raw = json.loads((tmp_path / _CRONS_FILE).read_text(encoding="utf-8"))
         entry = [j for j in raw["jobs"] if j["id"] == job.id][0]
         assert entry["hide_in_chat"] is True
 

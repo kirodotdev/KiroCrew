@@ -517,8 +517,16 @@ file-tree-container{
    The re-show matches the strip only as a direct child of UserMessage's
    `data-role="user"` root, the one place it is rendered: structural scoping, so
    the sanitizer's `data-message-*` reservation (MarkdownRenderer) is not the only
-   guard keeping a marker minted inside a message body off this paint path. */
-[data-pinned-standin="folding"] [data-role="user"] > [data-message-actions]{visibility:visible;opacity:1}
+   guard keeping a marker minted inside a message body off this paint path.
+   The pinned mark (PinnedMark's `data-message-pinned-mark`, in that same
+   reserved namespace) sits between the bubble and the strip, so it is on screen
+   only while the strip is too, and shows with it on `folding`. It goes under the
+   card a strip's height before the strip; for that stretch the host writes
+   `strip`, which re-shows the strip alone and leaves the covered mark hidden,
+   out of the tab order. */
+[data-pinned-standin="folding"] [data-role="user"] > [data-message-actions],
+[data-pinned-standin="strip"] [data-role="user"] > [data-message-actions],
+[data-pinned-standin="folding"] [data-role="user"] > [data-message-pinned-mark]{visibility:visible;opacity:1}
 [data-pinned-standin] [data-message-edit]{display:none}
 
 /* The transcript's top inset (`--mc-transcript-top-inset`, written on the

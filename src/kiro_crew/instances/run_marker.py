@@ -21,8 +21,9 @@ The fix:
     (older remotes, or a gateway that isn't running) makes mint fall back to the
     candidate search, so nothing regresses.
 
-    A gateway serving from a non-default data home (``KIROCREW_HOME``) also leaves
-    ``gateway-<port>.home`` in the DEFAULT run dir, naming that home and its launcher,
+    A gateway serving from a non-default data home (``KIROCREW_HOME``), outside
+    ``--test-mode``, also leaves ``gateway-<port>.home`` in the DEFAULT run dir,
+    naming that home and its launcher,
     so a remote shell without ``KIROCREW_HOME`` runs that launcher when there is one
     and that home has a marker.
 
@@ -864,7 +865,50 @@ def _record_names_another_live_gateway(port: int, pid: int) -> bool:
     return pid_start_token(recorded_pid) == recorded_token
 
 
-def write_marker(port: int) -> None:
+def _write_identity_files(port: int, pid: int) -> None:
+    """Write *port*'s start identity, then its pid record. Caller holds the marker lock.
+
+    Start first, for the reason :func:`write_marker` gives. Raises what
+    ``atomic_write`` raises.
+    """
+    token = pid_start_token(pid)
+    atomic_write(_start_path_for(pid_path(port)), (token + "\n") if token else "", mode=0o600)
+    atomic_write(pid_path(port), _pid_record(pid), mode=0o600)
+
+
+def write_identity_record(port: int) -> None:
+    """Best-effort: publish this process's pid record and start identity for *port*.
+
+    The gateway calls this before it publishes its credential, so a client that
+    finds the credential also finds the record it checks the peer against
+    (``cli_server_peer``). :func:`write_marker` runs after READY and rewrites the
+    same two files with the same values; it would come too late for a command
+    run right after READY.
+
+    The same lock, successor check and never-raise contract as
+    :func:`write_marker`, for the same reasons: a data home whose filesystem has
+    no working locks must still boot, and a record naming another live gateway
+    is not this process's to replace.
+    """
+    pid = os.getpid()
+    with _marker_lock(port) as locked:
+        if not locked:
+            logger.info(
+                "Not writing the pid record for port %s: the marker lock is unavailable.", port
+            )
+            return
+        if _record_names_another_live_gateway(port, pid):
+            logger.info(
+                "Not writing the pid record for port %s: it names another live gateway.", port
+            )
+            return
+        try:
+            _write_identity_files(port, pid)
+        except Exception as e:  # best-effort, as in write_marker
+            logger.warning("Could not write the pid record for port %s: %s", port, e)
+
+
+def write_marker(port: int, *, publish_pointer: bool = True) -> None:
     """Best-effort: record that this gateway serves *port*, plus its pid.
 
     Writes up to four files, then prunes markers left by earlier runs on other ports:
@@ -900,7 +944,9 @@ def write_marker(port: int) -> None:
     the lock removes the pointer instead. A default-home gateway unlinks its port's
     pointer, whoever wrote it. Neither happens unless this process published a
     listener covering 127.0.0.1 on the port, mint's IPv4 target; that skip is
-    logged too.
+    logged too. With *publish_pointer* false (a ``--test-mode`` gateway) the
+    default run dir is not touched at all: a throwaway test gateway is not a
+    crew a remote mint should reach.
 
     The start file is written FIRST. Both orders fail closed — a pid without a
     token reads as unproven, and a token without a pid is never consulted — but
@@ -951,13 +997,11 @@ def write_marker(port: int) -> None:
             return
         try:
             atomic_write(marker_path(port), (launcher + "\n") if launcher else "", mode=0o600)
-            token = pid_start_token(pid)
-            atomic_write(
-                _start_path_for(pid_path(port)), (token + "\n") if token else "", mode=0o600
-            )
-            atomic_write(pid_path(port), _pid_record(pid), mode=0o600)
+            _write_identity_files(port, pid)
             pointer = _DEFAULT_RUN_DIR / f"{_MARKER_PREFIX}{int(port)}.home"
-            if published_listeners(port).isdisjoint(_LOOPBACK_FAMILY_BINDS["v4"]):
+            if not publish_pointer:
+                logger.debug("No pointer for port %s: the gateway does not publish one", port)
+            elif published_listeners(port).isdisjoint(_LOOPBACK_FAMILY_BINDS["v4"]):
                 logger.info("No pointer for port %s: no published listener covers 127.0.0.1", port)
             elif (config_dir() / RUN_DIR_NAME).resolve() == _DEFAULT_RUN_DIR.resolve():
                 pointer.unlink(missing_ok=True)

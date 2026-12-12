@@ -153,7 +153,6 @@ async def _pause(request: web.Request) -> web.Response:
         if str(row.get("key")) not in asked and _is_running(row) and not _waits_on_person(row)
     ]
     late_tree = [str(row.get("key")) for row in late_members]
-    late_workers = [key for key in late if key != root]
     saved = True
     if late or set(late_tree) - set(tree):
         try:
@@ -190,7 +189,8 @@ async def _pause(request: web.Request) -> web.Response:
             },
         )
     state.push_slots_update()
-    not_stopped = [key for key in [*targets, *late_workers] if key not in really]
+    # The root too: a Bot's own turn a compaction kept running is still finishing.
+    not_stopped = [key for key in [*own, *targets, *late] if key not in really]
     _audit(root, "pause", f"stopped={len(workers_stopped)} not_stopped={len(not_stopped)}")
     if not saved:
         return web.json_response(

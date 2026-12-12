@@ -32,12 +32,11 @@ from kiro_crew.sandbox_argv import (
 )
 from kiro_crew.sandbox_cgroup import _probe_cgroup_scope
 from kiro_crew.sandbox_delegation import kiro_internal_sandbox_enabled
-from kiro_crew.sandbox_probe import _inside_kirocrew_sandbox, _macos_sandbox_state
+from kiro_crew.sandbox_probe import enclosing_sandbox_tier
 from kiro_crew.sandbox_rlimit import run_limited
 from kiro_crew.sandbox_slice import cgroup_scope_argv
 from kiro_crew.sandbox_tiers import (
     _AGENT_DENIED_ENV_KEYS,
-    _IN_SANDBOX_LEVEL_VAR,
     _PYTHON_ENV_PREFIXES,
     _SENSITIVE_ENV_PREFIXES,
     _TIER_ORDINALS,
@@ -192,7 +191,7 @@ def credential_mask_applies(mode: str) -> bool:
     # was built for the tier's own hidden dirs -- which deliberately leave ~/.aws,
     # ~/.ssh and ~/.kube readable for kiro-cli's sake -- so it is NOT a substitute for
     # an adapter-specific credential mask.
-    if _inside_kirocrew_sandbox() and _macos_sandbox_state() is not False:
+    if enclosing_sandbox_tier() is not None:
         return False
     if detect_backend(config_mode=effective) != "none":
         return True
@@ -251,12 +250,11 @@ def applied_sandbox_state(configured: str) -> dict[str, object]:
     tier = "off" if mode == "off" else _mode_to_level(mode)
     if mode == "off":
         state = "off"
-    elif _inside_kirocrew_sandbox() and _macos_sandbox_state() is not False:
+    elif (outer := enclosing_sandbox_tier()) is not None:
         # The nested passthrough: no fresh wrap, the outer sandbox confines the
         # child at ITS tier. An outer tier the launcher did not export reads as
         # the weakest, so the display never claims more than is known.
         state = "enforced"
-        outer = os.environ.get(_IN_SANDBOX_LEVEL_VAR) or ""
         tier = outer if outer in _TIER_ORDINALS else "standard"
     elif detect_backend(config_mode=mode) != "none":
         state = "enforced"
@@ -711,6 +709,9 @@ def sandboxed_spawn_argv(
     extra_hidden_dirs: tuple[str, ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
+    extra_private_dir_ids: tuple[tuple[str, int, int], ...] = (),
+    extra_readonly_windows: tuple[str, ...] = (),
+    extra_expose_files: tuple[str, ...] = (),
     extra_writable_dirs: tuple[str, ...] = (),
     first_party_fixed_argv: bool = False,
     is_kiro_cli: bool | None = None,
@@ -743,6 +744,13 @@ def sandboxed_spawn_argv(
         extra_private_dirs: The spawn's OWN directories inside a hidden tree
             (its ``agent_scratch`` dir under the masked scratch root). Re-exposed
             read-write as a window; the parent's mask and every sibling stay hidden.
+        extra_private_dir_ids: ``(path, st_dev, st_ino)`` for windows the caller
+            resolved and statted itself; the backend refuses the spawn when the name
+            reaches another directory -- see :func:`wrap_argv`.
+        extra_readonly_windows: Directories inside an ``extra_hidden_dirs`` entry
+            re-exposed READ-ONLY as a live window -- see :func:`wrap_argv`.
+        extra_expose_files: Files inside an ``extra_hidden_dirs`` entry kept
+            READABLE and never writable -- see :func:`wrap_argv`.
         extra_writable_dirs: Self-derived scratch directories inside the sealed
             runtime parent that the child must be able to write — see
             :func:`wrap_argv`. Validated; refused candidates degrade to the
@@ -767,7 +775,14 @@ def sandboxed_spawn_argv(
         pass *scrubbed_env* as the subprocess ``env=`` and unlink *cleanup_path*
         (a temp launcher/profile) after the child exits.
     """
-    if extra_hidden_dirs or extra_visible_dirs or extra_private_dirs or extra_writable_dirs:
+    if (
+        extra_hidden_dirs
+        or extra_visible_dirs
+        or extra_private_dirs
+        or extra_readonly_windows
+        or extra_expose_files
+        or extra_writable_dirs
+    ):
         wrapped, cleanup = wrap_argv(
             argv,
             mode=mode,
@@ -775,6 +790,9 @@ def sandboxed_spawn_argv(
             extra_hidden_dirs=extra_hidden_dirs,
             extra_visible_dirs=extra_visible_dirs,
             extra_private_dirs=extra_private_dirs,
+            extra_private_dir_ids=extra_private_dir_ids,
+            extra_readonly_windows=extra_readonly_windows,
+            extra_expose_files=extra_expose_files,
             extra_writable_dirs=extra_writable_dirs,
             first_party_fixed_argv=first_party_fixed_argv,
             is_kiro_cli=is_kiro_cli,
@@ -941,6 +959,9 @@ async def sandboxed_spawn_argv_async(
     extra_hidden_dirs: tuple[str, ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
+    extra_private_dir_ids: tuple[tuple[str, int, int], ...] = (),
+    extra_readonly_windows: tuple[str, ...] = (),
+    extra_expose_files: tuple[str, ...] = (),
     extra_writable_dirs: tuple[str, ...] = (),
     first_party_fixed_argv: bool = False,
     executor: ThreadPoolExecutor | None = None,
@@ -965,6 +986,12 @@ async def sandboxed_spawn_argv_async(
         options["extra_visible_dirs"] = extra_visible_dirs
     if extra_private_dirs:
         options["extra_private_dirs"] = extra_private_dirs
+    if extra_private_dir_ids:
+        options["extra_private_dir_ids"] = extra_private_dir_ids
+    if extra_readonly_windows:
+        options["extra_readonly_windows"] = extra_readonly_windows
+    if extra_expose_files:
+        options["extra_expose_files"] = extra_expose_files
     if extra_writable_dirs:
         options["extra_writable_dirs"] = extra_writable_dirs
     if first_party_fixed_argv:

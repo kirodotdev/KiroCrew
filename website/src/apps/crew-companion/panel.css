@@ -54,3 +54,16 @@
     transform: none !important;
   }
 }
+
+/*
+ * The Settings view's not-saved notice. The panel window does not load the
+ * dashboard stylesheet, so ErrorNotice's own utility classes do not apply here;
+ * this sizes it like the rest of the panel's text.
+ */
+.cc-panel-save-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  line-height: 1.45;
+}

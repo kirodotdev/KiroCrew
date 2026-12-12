@@ -13,10 +13,11 @@
  *  (5) Toggling back restores the folder tree (view-only — no data change).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, fireEvent, within } from '@testing-library/react'
+import { render, fireEvent, within, act, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
+import { OPEN_DELAY_MS } from '../components/InstantTip'
 import { createTestStore } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
 import { safeSetItem } from '../utils/safeStorage'
@@ -170,14 +171,55 @@ describe('chat sidebar — flat view (explode chats out of folders)', () => {
     expect(getByText('Beta')).toBeTruthy()
   })
 
-  it('leaves the pointer on the titled button, not on its animated icon, in every lane', () => {
+  it('leaves the pointer on the named button, not on its animated icon, in every lane', () => {
     const { getByTestId } = renderSidebar()
     const toggle = getByTestId('flat-view-toggle')
     for (let press = 0; press < 2; press++) {
-      expect(toggle.getAttribute('title')).toBeTruthy()
+      expect(toggle.getAttribute('aria-label')).toBeTruthy()
       expect(getByTestId('flat-view-toggle-icon').className).toContain('pointer-events-none')
       fireEvent.click(toggle)
     }
+  })
+
+  it('shows what the next press does as a hint on hover and on keyboard focus, with no native tooltip', () => {
+    // `Date` too: the hint reads the clock for its touch-replay window.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { getByTestId } = renderSidebar()
+    const toggle = getByTestId('flat-view-toggle')
+    const name = toggle.getAttribute('aria-label') ?? ''
+    expect(name).not.toBe('')
+    expect(toggle).not.toHaveAttribute('title')
+
+    fireEvent.pointerEnter(toggle, { pointerType: 'mouse' })
+    fireEvent.mouseEnter(toggle)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    act(() => { vi.advanceTimersByTime(OPEN_DELAY_MS) })
+    expect(screen.getByRole('tooltip')).toHaveTextContent(name)
+    fireEvent.mouseLeave(toggle)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    // A real focus, so the button matches `:focus-visible` as a tab stop does.
+    act(() => { toggle.focus() })
+    expect(screen.getByRole('tooltip')).toHaveTextContent(name)
+    act(() => { toggle.blur() })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('paints no hint on a touch tap, and the tap still switches the lane', () => {
+    // `Date` too: the hint reads the clock for its touch-replay window.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { getByTestId } = renderSidebar()
+    const toggle = getByTestId('flat-view-toggle')
+    fireEvent.pointerEnter(toggle, { pointerType: 'touch' })
+    fireEvent.pointerDown(toggle, { pointerType: 'touch' })
+    fireEvent.pointerUp(toggle, { pointerType: 'touch' })
+    // What a touch browser replays for the tap.
+    fireEvent.mouseEnter(toggle)
+    fireEvent.focus(toggle)
+    fireEvent.click(toggle)
+    act(() => { vi.advanceTimersByTime(OPEN_DELAY_MS) })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(getByTestId('flat-view-lane')).toBeTruthy()
   })
 
   it('toggling on shows one lane with ALL sessions (foldered + unfoldered) in the tree\'s sort order', () => {

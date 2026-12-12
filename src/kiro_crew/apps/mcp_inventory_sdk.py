@@ -66,7 +66,6 @@ PROBE_IN_PROGRESS = "probe_in_progress"
 #: ``refused`` when the server's launch changed while the probe waited for its turn.
 SERVER_CHANGED = "server_changed"
 
-#: The longest server name a probe accepts.
 MAX_SERVER_NAME_CHARS = 256
 
 #: Server names being probed through this seam right now. Caller-agnostic, keyed by the

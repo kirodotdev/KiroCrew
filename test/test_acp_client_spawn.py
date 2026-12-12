@@ -38,8 +38,8 @@ class TestAcpClientInit:
         assert AcpClient()._audit_source is None
 
     def test_audit_source_opt_in(self):
-        # App/worker-pool clients (code-review-sage, knowledge llm_pool) have no
-        # external audit loop, so they opt in to ACP-layer SEL tool auditing.
+        # Worker-pool clients (the knowledge llm_pool) have no external audit
+        # loop, so they opt in to ACP-layer SEL tool auditing.
         assert AcpClient(audit_source="subagent")._audit_source == "subagent"
 
 

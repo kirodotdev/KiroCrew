@@ -422,9 +422,7 @@ def test_catalog_warms_the_acp_advertised_cache_unfiltered(tmp_path, monkeypatch
     assert persisted == ["acp"]
 
 
-# ---------------------------------------------------------------------------
 # The CONFIGURED sandbox tier (agent.sandbox), not wrap_argv's parameter default
-# ---------------------------------------------------------------------------
 
 
 def test_list_models_spawns_at_the_configured_sandbox_tier(tmp_path):

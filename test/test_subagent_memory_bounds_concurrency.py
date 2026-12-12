@@ -517,7 +517,9 @@ def test_the_inert_adaptive_initial_does_not_warn_on_every_launch(caplog) -> Non
     assert not any("agent.adaptive_initial" in r.getMessage() for r in caplog.records)
 
 
-def test_the_host_budget_admits_twenty_subagents_of_backends_at_40_gib(monkeypatch) -> None:
+def test_the_host_budget_admits_twenty_subagents_of_backends_on_a_16_gib_host(monkeypatch) -> None:
+    # The ceiling follows the machine's size (total RAM, clamped to a container
+    # limit), so the smallest common laptop carries this fan-out on every start.
     from kiro_crew.mcp_gateway import host_budget
 
     monkeypatch.setattr(host_budget, "_nofile_soft_limit", lambda: 1024)
@@ -526,7 +528,7 @@ def test_the_host_budget_admits_twenty_subagents_of_backends_at_40_gib(monkeypat
         max_procs=gw.host_budget_max_procs,
         max_rss_mb=gw.host_budget_max_rss_mb,
         max_fds=gw.host_budget_max_fds,
-        available_mb=40 * 1024.0,
+        memory_mb=16 * 1024.0,
         max_backends=gw.max_backends,
     )
     budget = host_budget.HostBudget(limits)
@@ -554,6 +556,7 @@ def test_timeouts_on_two_servers_still_cut_the_execution_cap() -> None:
             running=10,
             healthy_in_flight=6,
             attributable_timeout_rate=0.4,
+            attributable_timeouts=4,
             slow_or_failing_keys=2,
         )
     )

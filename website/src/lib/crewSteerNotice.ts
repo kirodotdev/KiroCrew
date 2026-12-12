@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { registerModuleStateReset } from './moduleStateReset'
 
 /**
  * A person's steer into a Crew Mode worker that was DELIVERED but not recorded on
@@ -39,6 +40,12 @@ export function noteCrewSteerReceipt(slot: string, body: unknown): void {
 export function clearCrewSteerNotice(slot: string): void {
   if (unrecorded.delete(slot)) emit()
 }
+
+/** Test seam: no slot has a note, as at load. */
+export function __resetCrewSteerNoticeForTests(): void {
+  unrecorded.clear()
+}
+registerModuleStateReset(__resetCrewSteerNoticeForTests)
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)

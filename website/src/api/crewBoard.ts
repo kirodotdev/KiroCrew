@@ -109,6 +109,39 @@ export interface WorkBoardItem {
   /** Where a discussion this item's worker hosts stands, from its last report
    *  (`work_vocab.coerce_discussion`). Absent when the worker hosts none. */
   discussion?: WorkDiscussion | null
+  /** The worker guidance file the item was dispatched with (the
+   *  `conductor_worker_guidance` preview). Absent when it ran with none. */
+  guidance?: WorkItemGuidance | null
+}
+
+/** Which worker guidance file an item ran with, and its content hash. */
+export interface WorkItemGuidance {
+  name: string
+  path: string
+  hash: string
+}
+
+/** One worker guidance file, as `GET /api/crew-board/guidance` lists it. */
+export interface WorkerGuidanceFile {
+  name: string
+  description: string
+  path: string
+  layer: 'global' | 'project'
+  /** Frontmatter keys the file sets that guidance ignores (`model`, `tools`...). */
+  ignored_keys: string[]
+  /** Why the file cannot be used; empty when it can. */
+  error: string
+}
+
+/** A conductor chat's worker guidance: the files, its rules files, and its choice. */
+export interface WorkerGuidanceState {
+  files: WorkerGuidanceFile[]
+  /** Files past the per-layer listing cap: not listed, still usable by name. */
+  omitted: number
+  rules: string[]
+  allowed: string[]
+  default: string
+  workspace: string
 }
 
 /** A worker-hosted discussion, as its last `work_report` carried it. */

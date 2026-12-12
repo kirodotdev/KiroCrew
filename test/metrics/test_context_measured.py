@@ -135,9 +135,7 @@ def _usage() -> dict[str, Any]:
     return crew_log.read_slot_projection(SLOT, "usage").value
 
 
-# --------------------------------------------------------------------------- #
 # The newest turn's one breakdown
-# --------------------------------------------------------------------------- #
 
 
 def _latest() -> dict[str, Any]:
@@ -276,9 +274,7 @@ def test_an_older_measurement_is_not_shown_for_a_newer_unmeasured_turn():
     assert latest["loop_estimated"] is True
 
 
-# --------------------------------------------------------------------------- #
 # The trend ring and the start row
-# --------------------------------------------------------------------------- #
 
 
 def test_a_past_turn_keeps_its_own_blocks_and_its_own_engine_breakdown():
@@ -567,9 +563,7 @@ def test_a_retried_turn_replaces_its_row_rather_than_adding_one():
     assert trace["turn_count"] == 1
 
 
-# --------------------------------------------------------------------------- #
 # Bounded, O(1) state
-# --------------------------------------------------------------------------- #
 
 
 def _entry(seq: int, entry_type: str, data: dict[str, Any]) -> Entry:
@@ -856,9 +850,7 @@ def test_a_measurement_with_no_open_turn_attaches_nowhere():
     )
 
 
-# --------------------------------------------------------------------------- #
 # Rewinds, any sequence
-# --------------------------------------------------------------------------- #
 
 from hypothesis import example, given, settings  # noqa: E402
 from hypothesis import strategies as st  # noqa: E402

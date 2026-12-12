@@ -230,7 +230,7 @@ describe('ToolCallLine pill hover bubble', () => {
         slotRunning: false,
       } as unknown as RootState['chat'],
     })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
   }
 
   it.each([

@@ -32,7 +32,8 @@ Four properties the callers depend on:
   directly after the off-loop discard handles durable holder withdrawal.
 * **Every failure answers "not ours".** An unreadable or corrupt sidecar, a
   missing entry, a malformed entry — all degrade to the pre-existing behaviour of
-  leaving the file alone, which is the safe direction.
+  leaving the file alone, which is the safe direction. A write never rebuilds the
+  sidecar from one that is there but cannot be read: it fails instead.
 * **A record is adoptable only once nobody here still holds it.** Ownership is
   scoped to an owner token, so an orphan is adopted by the next session while a
   path a LIVE client in this process is seeding stays that client's own.
@@ -73,7 +74,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.paths import config_dir, peek_data_home
 
 logger = logging.getLogger(__name__)
@@ -298,21 +299,27 @@ def _local_holders(key: str) -> dict[str, dict[str, dict[str, Any]]]:
     return {_HOLDER_OWNERS: owners, _HOLDER_SHARERS: sharers}
 
 
-def _read_disk_seeds() -> dict[str, dict[str, Any]]:
+def _read_disk_seeds(*, strict: bool = False) -> dict[str, dict[str, Any]]:
     """The seeds currently ON DISK, validated. ``{}`` when absent or unreadable.
 
     Old digest-only records remain readable. New records also carry owner and
     shared-reader identities as PID + process start ID, so a second Crew process
     can distinguish a live lease from a crashed process or a recycled PID.
+
+    *strict* is for :func:`_persist`, which rewrites the whole file from this read:
+    a sidecar that is there but cannot be read (on Windows, another program holding
+    it open without read sharing past the retry) raises ``OSError`` instead of
+    reading as ``{}``, which would publish a file without every other record.
     """
     out: dict[str, dict[str, Any]] = {}
     try:
         path = _sidecar_path()
         if not path.is_file():
             return out
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError, TypeError):  # pragma: no cover - corrupt/absent sidecar
+        data = json.loads(read_bytes_with_retry(path).decode("utf-8"))
+    except (OSError, ValueError, TypeError) as exc:  # pragma: no cover - corrupt/unreadable sidecar
+        if strict and isinstance(exc, OSError):
+            raise
         logger.debug(
             "seed-provenance sidecar unreadable; seeds will read as unowned", exc_info=True
         )
@@ -398,7 +405,7 @@ def _persist(
     """
     try:
         with _cross_process_lock():
-            disk = _read_disk_seeds()
+            disk = _read_disk_seeds(strict=True)
             merged: dict[str, dict[str, Any]] = {}
             for key in set(disk) | set(_RECORDS):
                 local = _RECORDS.get(key)

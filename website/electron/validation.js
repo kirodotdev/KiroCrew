@@ -1,8 +1,8 @@
 // Input validation for remote tunnel settings.
 // Extracted from main.js so it can be unit-tested without Electron.
 
-// DNS label: starts/ends with alnum, hyphens allowed in the middle. Labels joined by single dots, or a single SSH alias
-const HOSTNAME_RE = /^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*$/;
+// Host label: letters, digits and underscores (an SSH config alias may hold one), hyphens only in the middle. Labels joined by single dots, or a single SSH alias
+const HOSTNAME_RE = /^[a-zA-Z0-9_]([a-zA-Z0-9_-]*[a-zA-Z0-9_])?(\.[a-zA-Z0-9_]([a-zA-Z0-9_-]*[a-zA-Z0-9_])?)*$/;
 // Filesystem path: alnum, ~, /, ., _, - only. $HOME allowed at start for remote expansion.
 const BINPATH_RE = /^(\$HOME\/)?[a-zA-Z0-9~\/._][a-zA-Z0-9\/._~-]*$/;
 // Remote port: digits only, validated 1-65535 in code.

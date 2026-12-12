@@ -46,9 +46,7 @@ from kiro_crew.testing.fake_computer_use import (
 )
 from kiro_crew.validation import ValidationError
 
-# ──────────────────────────────────────────────────────────────────────────
 # Coordinate clicking + drag: the one-of rule, the enums, and `auto`
-# ──────────────────────────────────────────────────────────────────────────
 
 
 def _pressable_index() -> int:

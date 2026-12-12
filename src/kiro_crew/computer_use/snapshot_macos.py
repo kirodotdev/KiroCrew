@@ -1038,7 +1038,7 @@ def _drain(stack: list) -> list:
 
 @contextmanager
 def resolve_element(
-    app: AppRef, rec: ElementRec
+    app: AppRef, rec: ElementRec, budget: "SnapshotRequest | None" = None
 ) -> Iterator["tuple[object | None, ElementRec | None]"]:
     """Yield ``(live_element, its_record)`` for ``rec.index`` in *app*, or ``(None, None)``.
 
@@ -1051,11 +1051,16 @@ def resolve_element(
     was shown, not a private copy: two implementations of "which node is index 7"
     that drifted apart would be a silent wrong-target bug.
 
+    **It also walks at the SAME budget**, *budget*, the one the model's snapshot was
+    walked at. The walk is depth-first and records nothing below ``max_depth``, so a
+    deeper budget gives every node past that depth a record and moves every index
+    after it. Index 7 would then name whatever follows the deep branch, and when
+    that is a twin of the shown control (a list of identical "Delete" buttons) the
+    caller's role, subrole and title check passes and the wrong one is acted on.
+    With no *budget*, the lookup walks at :data:`ADDRESSING_REQUEST`.
+
     The record is yielded alongside the element so the caller can confirm the
-    control at that index is still the one the model addressed. That check is what
-    makes the addressing safe rather than merely plausible, because the addressing
-    walk uses the widest budgets and its numbering is therefore not guaranteed
-    identical to a truncated original.
+    control at that index is still the one the model addressed.
     """
     with macos_ffi.ax_application(app.pid) as app_elem:
         if not app_elem:
@@ -1069,7 +1074,8 @@ def resolve_element(
             return
         element: "object | None" = None
         try:
-            records, _, element = _walk(window, ADDRESSING_REQUEST, keep_index=rec.index)
+            lookup = ADDRESSING_REQUEST if budget is None else budget
+            records, _, element = _walk(window, lookup, keep_index=rec.index)
             found = next((r for r in records if r.index == rec.index), None)
             yield element, found
         finally:
@@ -1077,10 +1083,11 @@ def resolve_element(
             macos_ffi.release_all([window])
 
 
-# Budgets for an addressing re-walk: the widest node/depth caps the MCP schemas
-# allow, so an index from any legitimate snapshot is reachable. ``_walk``'s
-# ``keep_index`` ends the walk as soon as that index is recorded, and no image is
-# captured — this walk exists to locate one element.
+# Budgets for an addressing re-walk whose caller has no cached budget: the widest
+# node/depth caps the MCP schemas allow, so the index is at least reachable. Its
+# numbering matches the model's only when no node ahead of the index sat deeper than
+# the model's depth. ``_walk``'s ``keep_index`` ends the walk as soon as that index is
+# recorded, and no image is captured, because this walk exists to locate one element.
 ADDRESSING_REQUEST = SnapshotRequest(
     max_nodes=MAX_TREE_NODES_LIMIT,
     max_depth=MAX_TREE_DEPTH_LIMIT,

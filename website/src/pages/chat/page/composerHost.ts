@@ -1,7 +1,8 @@
 import { useRef, useEffect, useState, useCallback, useMemo, type MutableRefObject } from 'react'
-import { useAppSelector, type AppDispatch } from '../../../store'
+import { useAppSelector, useAppStore, type AppDispatch } from '../../../store'
 import { settingsPath } from '../../../components/settingsPath'
 import { stageToMainComposer } from '../../../store/chatSlice'
+import { takeHeldText, useHeldText } from '../../../utils/composerRestore'
 import type { ComposerHandle, ComposerVoiceOptions } from '../../../chat-core/composer/Composer'
 import { createComposerDraftStore, useComposerDraftSelector, type ComposerDraftStore, useComposerDraft } from '../../../chat-core/composer/draftStore'
 import { mergeIntoDraft, mergeReplyIntoDraft, chatPageShouldConsumeHandoff, setDraft } from '../../../utils/chatDrafts'
@@ -215,6 +216,18 @@ export function useMainComposerHandoff({
     setInput(merged)
     raisePrefillHint()
   }, [splitMode, mainComposerAppend, activeSlot, dispatch, drafts, saveDraftsDebounced, raisePrefillHint, setInput, composerSlotRef, inputRef])
+  // Text `keepInComposer` held for this chat (the browser would not store it)
+  // enters through the one hand-off above once nothing else is staged there; in
+  // split view each grid ChatPane takes its own slot's.
+  // It reads the live store, not this render's value: a ChatPane may have staged
+  // its own held text earlier in this same commit.
+  const reduxStore = useAppStore()
+  const heldText = useHeldText(splitMode ? null : activeSlot)
+  useEffect(() => {
+    if (!activeSlot || heldText === undefined || reduxStore.getState().chat.mainComposerAppend) return
+    const text = takeHeldText(activeSlot)
+    if (text !== undefined) dispatch(stageToMainComposer({ slot: activeSlot, text }))
+  }, [activeSlot, heldText, mainComposerAppend, dispatch, reduxStore])
 }
 
 interface ComposerVoiceHostOptions {

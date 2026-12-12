@@ -717,6 +717,15 @@ def collect_folder_steering(
         # the same debug line) anything that is not a plain directory by then.
         past_ceiling = 0
         for candidate in _walk_markdown(root_resolved, omissions):
+            if str(candidate) in seen:
+                # Reached again through an overlapping root: the file is already
+                # in the section, so it is neither "not examined" past the
+                # ceiling nor worth another screen. The root is canonical and
+                # the walk follows no link, so a candidate that is not itself
+                # a link is spelled as its canonical path, the string the set
+                # holds. A link's spelling is not in the set: it takes the
+                # screens below.
+                continue
             if len(documents) >= _MAX_FOLDER_STEERING_DOCUMENTS:
                 # A running ceiling, not a post-collection trim: nothing past it
                 # is opened or read, so a very large operator-pointed tree is

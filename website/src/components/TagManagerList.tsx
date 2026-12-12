@@ -1,4 +1,4 @@
-import { Fragment, useId, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Bot, Check, Plus, Repeat2, UserRound, X, Zap } from 'lucide-react'
@@ -102,9 +102,30 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
   const { confirm, confirmDialog, confirmOpen } = useConfirm()
   const queryClient = useQueryClient()
   const ime = useImeGuard()
+  const createInputRef = useRef<HTMLInputElement>(null)
   const descriptionIdPrefix = useId()
   const policyUnavailableId = `${descriptionIdPrefix}-tag-policy-unavailable`
-  const { data: tags = [] } = useQuery<ChatTag[]>({ queryKey: ['chat-tags'], queryFn: () => api.chatTags() })
+  const { data: tagsData, errorUpdateCount, refetch: refetchTags } = useQuery<ChatTag[]>({ queryKey: ['chat-tags'], queryFn: () => api.chatTags() })
+  const tags = tagsData ?? []
+  // A read failed and no tags are in hand. Still set while Retry asks again
+  // (a fetch with no data puts the status back to pending), so Retry stays on
+  // screen until a read succeeds. A failed refetch keeps the rows shown.
+  const tagsUnread = tagsData === undefined && errorUpdateCount > 0
+  const scrollRegionRef = useRef<HTMLDivElement>(null)
+  // Set when Retry is pressed while it holds focus: a good read unmounts it,
+  // and focus then goes to the create box, or to the first control in the
+  // list when the create box is disabled (a degraded policy store).
+  const retryHadFocus = useRef(false)
+  useEffect(() => {
+    if (tagsUnread || !retryHadFocus.current) return
+    retryHadFocus.current = false
+    if (document.activeElement !== document.body) return
+    const box = createInputRef.current
+    const target = box && !box.disabled
+      ? box
+      : scrollRegionRef.current?.querySelector<HTMLElement>('input:not(:disabled), button:not(:disabled)')
+    target?.focus()
+  }, [tagsUnread])
   /** Tag id whose inline colour palette is expanded (manage mode only). */
   const [openColorId, setOpenColorId] = useState<string | null>(null)
   const [mutationErrors, setMutationErrors] = useState<Record<string, MutationErrorEntry>>({})
@@ -185,6 +206,7 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
     onSettled: () => { createSubmitInFlight.current = false },
   })
   const updateTagMutation = useMutation({
+    mutationKey: ['chat-tag-update'],
     mutationFn: ({ id, body }: { id: string; body: { name?: string; color?: string; status?: boolean } }) => api.updateChatTag(id, body),
     // A rename, a recolor and a status flip on one tag are separate actions:
     // the field set is part of the key, so one cannot hide another's failure.
@@ -269,7 +291,24 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
         />
       )}
       {renderMutationErrors(null)}
+      {/* A failed read is not an empty list: say so and offer Retry, as the
+          folder dialog does. No hand-off: the create box below holds a draft.
+          A mouse press on Retry leaves focus where it was. */}
+      {tagsUnread && (
+        <span className="flex items-center gap-1.5 flex-wrap px-1 py-1">
+          <ErrorNotice variant="inline" className="text-[11px]" message={i18nT('components.folderConfigModal.tags_error_hint')} testId="tag-list-load-error" />
+          <button type="button" onMouseDown={e => e.preventDefault()}
+            onClick={e => {
+              retryHadFocus.current = document.activeElement === e.currentTarget
+              void refetchTags()
+            }}
+            className="text-[11px] underline underline-offset-2 text-danger hover:opacity-80 bg-transparent border-none p-0 cursor-pointer">
+            {i18nT('components.folderConfigModal.tags_retry')}
+          </button>
+        </span>
+      )}
       <div
+        ref={scrollRegionRef}
         data-testid="tag-scroll-region"
         className={mode === 'manage'
           ? 'flex flex-col gap-0.5 max-h-[min(52vh,420px)] sm:max-h-[min(60vh,520px)] overflow-y-scroll overscroll-contain pb-2 pr-1 [scrollbar-gutter:stable]'
@@ -380,7 +419,16 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
                 disabled={statusDisabled}
                 aria-label={t.status ? i18nT('components.tagManagerList.remove_status_flag_from', { name: t.name }) : i18nT('components.tagManagerList.make_a_status_tag', { name: t.name })}
                 onClick={() => {
-                  if (statusDisabled) return
+                  // `statusDisabled` is from the last render. A click before the
+                  // pending render, or after another save moved the hook's
+                  // `variables`, must still see this tag's save in flight.
+                  const inFlight = queryClient.getMutationCache()
+                    .findAll({ mutationKey: ['chat-tag-update'], status: 'pending' })
+                    .some(mutation => {
+                      const save = mutation.state.variables as { id: string; body: { status?: boolean } } | undefined
+                      return save?.id === t.id && save.body.status !== undefined
+                    })
+                  if (statusDisabled || inFlight) return
                   updateTagMutation.mutate({ id: t.id, body: { status: !t.status } })
                 }}>
                 <Zap size={11} fill={t.status ? 'currentColor' : 'none'} />
@@ -443,7 +491,12 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
                       }))}
                       value={policyValue}
                       onChange={agent => {
-                        if (t.agent_store_degraded || policyPending) return
+                        // `policyPending` is from the last render, so a second
+                        // choice before the pending render reads the live cache.
+                        const inFlight = queryClient.getMutationCache()
+                          .findAll({ mutationKey: POLICY_MUTATION_KEY, status: 'pending' })
+                          .some(mutation => (mutation.state.variables as PolicySave | undefined)?.id === t.id)
+                        if (t.agent_store_degraded || policyPending || inFlight) return
                         policyTagMutation.mutate({ id: t.id, agent })
                       }}
                       layoutId={`tag-agent-policy-${t.id}`}
@@ -534,6 +587,7 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
       <div className="mt-2 border-t border-border pt-2 flex items-center gap-1.5">
         <span className="w-4 h-4 rounded-sm border border-dashed border-border shrink-0 flex items-center justify-center text-muted"><Plus size={10} /></span>
         <input
+          ref={createInputRef}
           type="text"
           data-testid={createTestId}
           placeholder={i18nT('components.tagManagerList.new_tag')}

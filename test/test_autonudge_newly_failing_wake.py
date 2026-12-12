@@ -426,6 +426,48 @@ def test_a_same_pr_re_aim_mid_flight_still_records_the_blocker_basis():
     assert monitor.short_reading_digest == "", "the question-dependent hold is NOT recorded"
 
 
+@pytest.mark.parametrize("delivered", [True, False], ids=["was-conflicting", "was-clear"])
+def test_a_delivery_on_a_recomputing_reading_keeps_the_delivered_conflict(delivered):
+    """A turn delivered while GitHub recomputes mergeability does not reset the conflict.
+
+    After the base moves, GitHub answers ``UNKNOWN`` for a while. Recording that as "not
+    conflicting" made the next settled ``CONFLICTING`` reading re-announce a conflict the
+    owner was already shown, on an unchanged head.
+    """
+    monitor = MonitorState(
+        kind="gh-pr",
+        target="acme/widgets#42",
+        objective="review_ready",
+        created_ts=1_000.0,
+        delivered_conflicting=delivered,
+    )
+    monitor.last_observation = _reading(mergeability="UNKNOWN", merge_state="UNKNOWN").as_facts()
+    loop = NudgeLoop(
+        id="recompute",
+        slot_key="chat-1-123",
+        message="watch https://github.com/acme/widgets/pull/42",
+        idle_secs=300,
+        monitor=monitor,
+        gate=True,
+    )
+    _gate._record_delivered_reading(loop, _gate._delivery_basis(loop))
+    assert monitor.delivered_conflicting is delivered
+    monitor.last_observation = _reading(mergeability="CONFLICTING", merge_state="DIRTY").as_facts()
+    expected = [] if delivered else ["the branch now conflicts with its target"]
+    assert _gate._newly_blocked(monitor) == expected
+
+
+def test_conflict_still_computing_needs_every_fact_unsettled():
+    assert _gate._conflict_still_computing(
+        _reading(mergeability="UNKNOWN", merge_state="UNKNOWN").as_facts()
+    )
+    assert not _gate._conflict_still_computing(
+        _reading(mergeability="UNKNOWN", merge_state="DIRTY").as_facts()
+    )
+    assert not _gate._conflict_still_computing(_reading(mergeability="MERGEABLE").as_facts())
+    assert not _gate._conflict_still_computing(None)
+
+
 def test_a_true_retarget_mid_flight_records_nothing_to_the_old_monitor():
     """When the monitor itself was replaced, nothing is written to the old record."""
     old = MonitorState(

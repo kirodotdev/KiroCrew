@@ -516,7 +516,7 @@ class TestInstallFromRegistryRefusals:
         assert result["ok"] is False
         assert result["code"] == "app_trust_local_only"
         assert "Trust the repository to update the app from it" in result["error"]
-        assert result["trustRepository"] == "https://example.test/owner/demo"
+        assert result["trustRepository"] == "https://example.test/owner/demo.git"
         # The coordinate travels in its own field, never in the audited prose,
         # and clone credentials reach neither.
         assert "example.test" not in result["error"]

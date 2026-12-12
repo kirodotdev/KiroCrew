@@ -67,6 +67,8 @@ DASHBOARD_RESOURCES = frozenset(
         "/sprites/{tail}",
         "/static",
         "/feature-videos/{release}/{name}",
+        # A guide link opened as an address answers with the dashboard shell.
+        "/go/{kind}/{target}",
     }
 )
 

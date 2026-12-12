@@ -20,8 +20,13 @@ import sys as _sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import _facade_mirror, mcp_apps_render, session_directive  # noqa: F401
-from kiro_crew.acp import kas_memory
+from kiro_crew import (  # noqa: F401
+    _facade_mirror,
+    mcp_apps_render,
+    session_directive,
+    spawn_call_receipts,
+)
+from kiro_crew.acp import kas_mcp_apps, kas_memory  # noqa: F401
 from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback
 from kiro_crew.acp.harness_tool_names import (  # noqa: F401
@@ -82,6 +87,7 @@ from kiro_crew.acp_backends import (  # noqa: F401
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
     ACP_BACKENDS_META_IDENTITY,
+    ACP_BACKENDS_SPAWN_CALL_RECEIPTS,
 )
 from kiro_crew.agent_files import kas_wire_agent_id
 from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
@@ -141,8 +147,8 @@ def build_session_new_params(
     different backends, so they never both apply.
 
     ``kas_memory_mode`` states native memory with reflection off; ``""`` sends
-    no memory setting. While ``agent.orchestrator_memory`` is on, local KAS
-    sessions pass ``disabled`` unless recall is granted
+    no memory setting. Local KAS sessions pass ``disabled`` unless
+    ``agent.orchestrator_memory`` grants recall
     (:func:`~kiro_crew.acp.kas_memory.runtime_memory_mode`).
     """
     params: dict[str, Any] = {
@@ -202,7 +208,10 @@ def attach_kas_custom_agents(
     Crew's record of what it answers itself at the permission request, not a
     field the engine defines. The one that carries the mcp.json reads is applied
     first, against the ``mcpServers`` array already in *params*
-    (:func:`~kiro_crew.acp.kas_settings_mcp.finish_settings_mcp`).
+    (:func:`~kiro_crew.acp.kas_settings_mcp.finish_settings_mcp`). Each entry after
+    the first gets ``versionNegotiation`` ``legacy`` on a stdio server that names none
+    (:func:`~kiro_crew.acp.kas_subagent_targets.on_legacy_negotiation`), here and not in
+    the batch, whose declarations are compared byte for byte with the session agent's.
 
     ``memory_mode`` is the session's KAS memory mode: a session that may recall
     needs the memory tool named in each entry's ``tools`` allowlist, or the
@@ -213,6 +222,7 @@ def attach_kas_custom_agents(
         return
     from kiro_crew.acp.kas_parent_limits import CREW_PARENT_LIMITS_KEY
     from kiro_crew.acp.kas_settings_mcp import finish_settings_mcp
+    from kiro_crew.acp.kas_subagent_targets import on_legacy_negotiation
 
     crew_only = CREW_ONLY_ENTRY_KEYS | {CREW_PARENT_LIMITS_KEY}
 
@@ -225,7 +235,11 @@ def attach_kas_custom_agents(
             out["tools"] = kas_memory.mount_memory_tool(memory_mode, out["tools"])
         return out
 
-    _kiro_meta(params)["customAgents"] = [wire_entry(a) for a in agents]
+    wired = [wire_entry(a) for a in agents]
+    # Every entry after the first, the session's own agent, is a registered sub-agent.
+    _kiro_meta(params)["customAgents"] = wired[:1] + [
+        on_legacy_negotiation(a, alike=wired[0]) if isinstance(a, dict) else a for a in wired[1:]
+    ]
 
 
 def kas_crew_agent_id(agents: Any, mode_id: str) -> str:
@@ -670,6 +684,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _KAS_REMOTE_WRAPPER_SERVER,
         _LEGACY_OPTION_KIND,
         _PI_MCP_NAME_UNSAFE,
+        _POSIX_SCRIPT_FLAGS,
+        _POSIX_SHELLS,
         _POWERSHELL_WRAPPER_FLAGS,
         _SPEC_OPTION_KINDS,
         _WORKSPACE_PATH_ARGUMENTS,
@@ -687,6 +703,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_cached_command,
         _is_kas_remote_builtin,
         _pi_connection_identity,
+        _posix_wrapped_script,
         _shell_words,
         _workspace_call_arguments,
         asks_allow_always,
@@ -804,13 +821,16 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _KNOWN_TOOL_CONTENT_TYPES,
         _MAX_SHAPE_DIAGNOSTIC,
         _MAX_SHAPE_KEYS,
+        _SPAWN_SUB_AGENTS_NAMES,
         _build_tool_result_event,
         _mcp_content_text,
+        _mcp_result_text,
         _measure_tool_output,
         _rendered_key_names,
         _rendered_shape_type,
         _todo_payload,
         log_unrenderable_content,
+        note_spawn_call_receipt,
         parse_todo_snapshot,
         tool_call_content_text,
         unrenderable_content_shapes,

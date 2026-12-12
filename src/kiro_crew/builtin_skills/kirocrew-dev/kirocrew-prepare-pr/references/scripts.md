@@ -17,8 +17,8 @@ reads `main`, `origin/main` and `refs/remotes/origin/main` alike as origin's `ma
 | Script (`$SKILL_DIR/scripts/`) | Phase | Purpose | Exit codes |
 |---|---|---|---|
 | `preflight.py` | 0 | repo/branch/base/auth/permission/dirty/divergence/existing-PR blockers; fails closed on fetch failure | 0 ready · 30 blocker · 2 env |
-| `resolve_profile.py [root] [base_ref]` | 0 | the project profile as JSON | 0 · 2 env/parse |
-| `diff_signals.py [base] [--check-body]` | 1 / 2 / 3 | changed files + flagged signals; `--check-body` adds the two body checks and CI's template check on `<git-dir>/prepare-pr-body.md` | **0 · 20 unaccounted area · 21 `What changed` over `WORD_LIMIT` · 22 template section · 23 sibling list · 24 proof line · 25 a `Gate proof:` line the recorded proof contradicts · 26 Pattern harvest heading or line missing on a `fix`/`revert` (all `--check-body` only) · 2 env / body file missing** |
+| `resolve_profile.py [root] [base_ref]` | 0 | the project profile as JSON | 0 · 2 env/parse, or a bundled profile that is not the base ref's |
+| `diff_signals.py [base] [--check-body]` | 1 / 2 / 3 | changed files + flagged signals; `--check-body` adds the two body checks and CI's template check on `<git-dir>/prepare-pr-body.md` | **0 · 20 unaccounted area · 21 `What changed` over `WORD_LIMIT` · 22 template section · 23 sibling list · 24 proof line · 25 a `Gate proof:` line the recorded proof contradicts · 26 Pattern harvest heading or line missing on a `fix`/`revert` · 27 Real-machine verification section missing, empty or not filled in (all `--check-body` only) · 2 env / body file missing** |
 | `push_guard.py` | 1 / 2 / 3 | builds every commit and guards every push; each mode is shown at the step that runs it, and each refusal names its fix | **0 safe · 40 refused · 41 stray staged paths / op mid-way · 2 env · 64 usage** |
 | `pre_push_gate.py` | 2 / 3 | **optional, advisory**: runs the cheap CI gates on the diff, prints every failure, records a proof for the tree; nothing refuses a push (`references/pre-push-gate.md`) | **0 proof written · 50 a gate failed · 51 a gate could not run, no skip, or a dirty tree · 52 `--verify` found no proof · 2 env** |
 | `pr_status.py [pr#]` | 3 | readiness, rollup, threads, current-head runs and reviewer stamps; `--reviewers` pins the fleet; `--json` appends a machine line | **0 clean · 10 running · 20 failing/findings · 2 env** |
@@ -26,23 +26,48 @@ reads `main`, `origin/main` and `refs/remotes/origin/main` alike as origin's `ma
 | `green_age.py [--base B] [--pr N]` | 3 | has the base moved in this PR's files since its CI ran? Information, never a gate | **0 fresh · 30 STALE · 2 env** |
 | `pr_findings.py [pr#]` | 3 | failing log tails, unresolved threads, reviewer findings with stable `span=` ids, whole-design items first | 0 · 2 env |
 | `pr_findings.py [pr#] --rounds` | 1 / 3 | the loop's cross-round memory, read from the PR thread: goal, dispositions per judged head, spans, self-added code, mechanisms, recurrence | **0 · 30 retrospective due · 2 env** |
-| `local_review.py --base refs/remotes/origin/<base>` | 2 | writes one review brief per profile reviewer, extracted from CI's own workflow | 0 · 40 parity failure · 2 env |
+| `local_review.py --base refs/remotes/origin/<base>` | 2 | writes one review brief per profile reviewer, extracted from CI's own workflow | 0 · 40 parity failure · 2 env, or a bundled profile that is not the base ref's |
 | `monitor_armed.py [--pr N]` | 3 | did a `monitor_start` loop actually arm? | **0 armed · 20 not armed · 2 unreadable (treat as 20)** |
 | `prove.py [--base B] [--per-hunk]` | any | do the tests catch the bug? reverts production hunks in a throwaway worktree and re-runs the changed tests; prints the `Proof:` line and records it | **0 PROVEN · 20 NOT_PROVEN · 21 INCONCLUSIVE · 10 nothing · 11 frontend tests · 30 baseline red · 2 env** |
 | `enable_automerge.py [pr#] [method]` | 4 | `gh pr merge --auto` (default `squash`); idempotent | 0 enabled · 20 could-not-enable · 2 env |
+
+A `push_guard.py` check that exits 0 (the plain check, or `--require-single-on-base`)
+also writes a SAFE record for HEAD in git's common directory
+(`push_guard-safe/<sha>.json`: worktree, origin's fetch and push URLs, branch, commit
+and time). It writes none when HEAD, its branch or origin changed during the checks, or
+when origin pushes anywhere but the URL it fetches from (`remote.origin.pushurl`,
+`pushInsteadOf`), since the checks then describe another repository.
+`push_guard.py --verify-safe <branch>` exits 0 only when that record names the commit
+`<branch>` points at, on that branch and in the same worktree, with origin's resolved
+fetch and push URLs unchanged, written after the commit and at most 30 minutes ago;
+otherwise 40. On 0 its last line is `SAFE SHA: <sha>`. A host that pushes through a
+wrapper script runs it just before the push and pushes that exact commit to the remote
+it names, `origin` (`<sha>:refs/heads/<branch>`), so a push the guard did not pass for
+that commit is refused and a branch moved after the check changes nothing. The record
+stops a push the caller never checked; it is not an authentication. Like the guard's
+build record, it lives in the git directory, so a process that can write there can
+write one.
 
 `pr_status.py` and `pr_findings.py` need the sibling `_review_contract.py`, and
 CI loads `pr_status.py` too: copy the whole `kirocrew-prepare-pr/` directory, never one
 entry point. `local_review.py` needs the siblings `_review_base_files.py`,
 `_review_models.py` (which model each review lane runs on) and
-`_review_quoting.py` (the PowerShell and cmd.exe quoting of its printed spawn lines). The first reads a
+`_review_quoting.py` (the commands that run the base commit's copy, and their POSIX,
+PowerShell and cmd.exe lines, which `resolve_profile.py` needs for its refusal too). The first reads a
 review's base-side files through one `git cat-file --batch` process, and leaves to
 `git show` whatever is not a file of the base commit. `pre_push_gate.py` asks git for
 the work tree's root once a run. Its `rev-parse --absolute-git-dir` needs git 2.13;
-the batch read needs nothing newer. `prove.py` locks its throwaway worktree for the
+the batch read needs nothing newer. `preflight.py`, `prove.py`, `regen_shared.py`,
+`local_review.py`, `pre_push_gate.py`, `pr_status.py` and `_review_pushes.py` run their
+timed children through the sibling `_bounded_run.py`, so a process the child started (behind Git for Windows' `cmd\git.exe`
+or a `.cmd` shim, or one pytest or a generator started) cannot hold a call on Windows
+past its timeout.
+`prove.py` locks its throwaway worktree for the
 run, so a `git worktree prune` from another checkout cannot drop it. The lock names the
 run's PID, and the next run clears the worktree of a run that was killed. Naming it
 needs git 2.33 and, on Linux, a readable `/proc/self/ns/pid`; without either, the lock
 carries only git's own reason. Clearing asks `kiro_crew.platform_compat` whether the
 PID is gone, so a run under a `python3` that cannot import `kiro_crew` clears nothing.
-A leftover no run clears waits for `git worktree unlock`.
+A leftover no run clears waits for `git worktree unlock`. `push_guard.py --squash` runs
+the message hooks with `git hook run` from git 2.36 and starts them itself below that,
+except on Windows, where it refuses when such a hook exists.

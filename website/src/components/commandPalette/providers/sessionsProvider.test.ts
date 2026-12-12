@@ -118,6 +118,24 @@ describe('createSessionsProvider — result mapping', () => {
     }
   })
 
+  it('labels a meaning hit Related and leaves its passage unhighlighted', async () => {
+    const fetchSessions = vi.fn(
+      async (): Promise<SessionSearchResponse> => ({
+        sessions: [
+          { key: 'm', title: 'Release notes', snippet: 'the deploy went through', match: 'meaning' },
+          { key: 't', title: 'Other', snippet: 'we deploy on fridays', match: 'text' },
+        ],
+      }),
+    )
+    const { d } = deps({ fetchSessions })
+    const [meaning, text] = await createSessionsProvider(d).search('deploy')
+    expect(meaning.badge).toBe('Related')
+    expect(meaning.subtitle).toBe('the deploy went through')
+    expect(meaning.subtitleIndices).toBeUndefined()
+    expect(text.badge).toBeUndefined()
+    expect(text.subtitleIndices?.length).toBeGreaterThan(0)
+  })
+
   it('shows "Untitled session", never the key, for an untitled hit; actions keep the key (#20879)', async () => {
     const fetchSessions = vi.fn(
       async (): Promise<SessionSearchResponse> => ({
@@ -168,6 +186,18 @@ describe('createSessionsProvider — result mapping', () => {
     const [r] = await createSessionsProvider(d).search('grid')
     expect(r.title).toBe('Untitled session')
     expect(r.subtitle).toBe('fix the grid')
+  })
+
+  it('highlights the spans the gateway sent for a snippet, so words that match apart are marked', async () => {
+    const snippet = 'we retry the call because the budget is low'
+    const fetchSessions = vi.fn(
+      async (): Promise<SessionSearchResponse> => ({
+        sessions: [{ key: 'chat-9-1785440411', snippet, marks: [[3, 8], [30, 36]], agent: 'kirocrew' }],
+      }),
+    )
+    const { d } = deps({ fetchSessions })
+    const [r] = await createSessionsProvider(d).search('retry budget')
+    expect(r.subtitleIndices).toEqual([3, 4, 5, 6, 7, 30, 31, 32, 33, 34, 35])
   })
 
   it('keeps non-matching backend hits (neutral score) rather than dropping them', async () => {

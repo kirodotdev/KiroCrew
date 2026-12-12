@@ -491,7 +491,19 @@ describe('AboutPanel gateway restart', () => {
     mountWeb()
 
     const row = await screen.findByTestId('gateway-restart-row')
-    expect(row).toBeTruthy()
+    // The restart execs in place, so a person who checks the PID afterwards
+    // must not read the unchanged number as a restart that never happened.
+    // Only POSIX keeps the PID: Windows' execv starts a new process. That
+    // detail sits in the row's info button; the cost of a restart (sessions
+    // disconnect) stays visible body text under the button.
+    expect(row.textContent).not.toContain(i18nT('pages.settings.aboutPanel.restart_row_note'))
+    expect(within(screen.getByTestId('gateway-restart-row-tip')).getByRole('button').getAttribute('title'))
+      .toContain('On macOS and Linux the process ID stays the same')
+    const consequence = within(row).getByTestId('gateway-restart-row-consequence')
+    expect(consequence.textContent).toBe(i18nT('pages.settings.aboutPanel.restart_row_consequence'))
+    expect(consequence.textContent).toContain('Sessions briefly disconnect')
+    expect(consequence.closest('.sr-only')).toBeNull()
+    expect(consequence.closest('[data-settings-hint]')).toBeNull()
     // No update card at all in this state.
     expect(screen.queryByTestId('manual-update-command')).toBeNull()
 
@@ -602,8 +614,13 @@ describe('AboutPanel gateway restart', () => {
 
     await screen.findByTestId(card)
     expect(restartButtons()).toEqual(['gateway-restart-standing'])
-    // Nothing is armed or staged, so this restart does not update.
-    expect(screen.getByTestId('gateway-restart-row-note').textContent)
+    // Nothing is armed or staged, so this restart does not update: the row
+    // draws no update line, keeps the short cost line visible, and puts the
+    // rest of what a plain restart does in its info button.
+    expect(screen.queryByTestId('gateway-restart-row-note')).toBeNull()
+    expect(screen.getByTestId('gateway-restart-row-consequence').textContent)
+      .toBe(i18nT('pages.settings.aboutPanel.restart_row_consequence'))
+    expect(within(screen.getByTestId('gateway-restart-row-tip')).getByRole('button').getAttribute('title'))
       .toBe(i18nT('pages.settings.aboutPanel.restart_row_note'))
     expect(screen.getByTestId('gateway-restart-standing').textContent)
       .toContain(i18nT('pages.settings.aboutPanel.restart_gateway'))
@@ -683,6 +700,9 @@ describe('AboutPanel gateway restart', () => {
       .toContain(i18nT('pages.settings.aboutPanel.restart_gateway'))
     expect(screen.getByTestId('gateway-restart-row-note').textContent)
       .toBe(i18nT('pages.settings.aboutPanel.restart_loads_waiting_update'))
+    // The update line names the same cost, so the plain-restart line and tip go.
+    expect(screen.queryByTestId('gateway-restart-row-tip')).toBeNull()
+    expect(screen.queryByTestId('gateway-restart-row-consequence')).toBeNull()
   })
 
   it('treats the connection drop after a restart as success, not failure', async () => {

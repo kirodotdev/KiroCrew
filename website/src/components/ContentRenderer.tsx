@@ -61,7 +61,7 @@ export function langFor(ext: string): string {
  * the Pierre editor work entirely from `content` and don't need a path.
  */
 export const ContentRenderer = memo(function ContentRenderer({
-  isRichType, richSource = false, fileType, filePath, content, editing,
+  isRichType: richTypeProp, richSource = false, truncated = false, fileType, filePath, content, editing,
   lang, lineNums, wordWrap, onChange, onSave,
   previewRef, displayContent, isMarkdown,
   markdownClassName, previewStyle, flush, editorRef, diffBase, diffSplit, diffExpandUnchanged, onLiveDiffDegraded,
@@ -71,6 +71,10 @@ export const ContentRenderer = memo(function ContentRenderer({
   /** A text-backed rich type (json, csv, ...) shown as its source: the code
    *  editor replaces its viewer. Only meaningful with `editing`. */
   richSource?: boolean
+  /** `content` is a cut prefix of the file (the read hit its cap). A json or
+   *  excalidraw file is then shown as its source: half a document does not
+   *  parse, and its viewer would call a valid file broken. */
+  truncated?: boolean
   fileType: string
   /** Required for `image` / `pdf` (URL construction). Optional otherwise. */
   filePath?: string
@@ -120,6 +124,7 @@ export const ContentRenderer = memo(function ContentRenderer({
     }),
     [lineNums, wordWrap],
   )
+  const isRichType = richTypeProp && !(truncated && (fileType === 'json' || fileType === 'excalidraw'))
   const viewer = isRichType && !(richSource && editing)
   const inner = (
     <>
@@ -179,7 +184,7 @@ export const ContentRenderer = memo(function ContentRenderer({
       )}
       {viewer && fileType === 'csv' && <CsvViewer content={content} filePath={filePath ?? ''} />}
       {viewer && fileType === 'json' && <JsonViewer content={content} />}
-      {viewer && fileType === 'jsonl' && <JsonlViewer content={content} />}
+      {viewer && fileType === 'jsonl' && <JsonlViewer content={content} truncated={truncated} />}
       {viewer && fileType === 'html' && <HtmlViewer content={content} />}
       {isRichType && fileType === 'pdf' && filePath && <PdfViewer filePath={filePath} />}
       {isRichType && fileType === 'sheet' && filePath && <SheetViewer filePath={filePath} />}

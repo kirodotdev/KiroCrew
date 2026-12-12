@@ -65,6 +65,7 @@ from kiro_crew.acp.client import AcpClient
 from kiro_crew.agent_discovery import _read_agent_spec
 from kiro_crew.agent_files import AGENT_FILENAME, OWNED_KIRO_AGENT_FILES
 from kiro_crew.config.loader import data_home
+from kiro_crew.connections.registry import get_provider, is_preregistered
 from kiro_crew.connections.tool_test import _classify as _classify_tool_inventory
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.mcp_grant import grant_fingerprint, grant_observed
@@ -983,12 +984,26 @@ class _MintServerFailed(Exception):
     mint_reason = "mint_server_failed"
 
 
+def _needs_preregistered(slug: str) -> bool:
+    """Whether *slug* is a registry provider with an operator-registered OAuth client."""
+    provider = get_provider(slug)
+    return provider is not None and is_preregistered(provider)
+
+
 def _challenge_for(client: Any, slug: str) -> str:
     """Pop the session's queued sign-in requests and return ``slug``'s URL, or ""."""
     for req in client.pop_pending_oauth_requests():
         if req.get("serverName") == slug and req.get("oauthUrl"):
             return str(req["oauthUrl"])
     return ""
+
+
+class _MintMcpOff(_MintServerFailed):
+    """kiro-cli turned MCP off for the session, so the server never starts.
+
+    A signed-out kiro-cli fails that governance read too, so the failure handler
+    still asks ``whoami`` for this one.
+    """
 
 
 async def _ready_and_challenged(client: Any, slug: str) -> str:
@@ -1000,7 +1015,10 @@ async def _ready_and_challenged(client: Any, slug: str) -> str:
     drained until the spec's server reports (ready, failed or a sign-in request)
     or the readiness deadline passes. Only a server that reports ready is an open
     endpoint; a failure ends as ``mint_server_failed``, a process that exits first
-    as ``mint_process_gone`` and silence as ``mint_timeouterror``. A server
+    as ``mint_process_gone`` and silence as ``mint_timeouterror``. kiro-cli's word
+    that it turned MCP off for the session ends the wait at once, as
+    ``mint_server_failed`` unless ``whoami`` then says kiro-cli is signed out: the
+    server would never report. A server
     missing from the spec never reports, and keeps the no-challenge answer at once.
     """
     deadline = time.monotonic() + _MINT_READY_TIMEOUT_SECONDS
@@ -1017,6 +1035,15 @@ async def _ready_and_challenged(client: Any, slug: str) -> str:
     if report.unreported((alias,)):
         if not client.is_process_alive():  # pid-owner-ok: the mint owns this process
             raise _MintProcessGone()
+        if report.governance_off:
+            # kiro-cli turned MCP off for this session, so the server never starts.
+            logger.warning(
+                "OAuth mint for %r: kiro-cli turned MCP off for this session "
+                "(it could not read the account's MCP governance setting, "
+                "or MCP is off for the account)",
+                slug,
+            )
+            raise _MintMcpOff()
         raise TimeoutError
     if alias in (report.payload() or {}).get("ready", ()):
         return ""
@@ -1228,6 +1255,11 @@ async def start_oauth_mint(
         entry_missing = (
             await asyncio.to_thread(_agent_spec_entry_missing, slug) if not oauth_url else False
         )
+        # A registry provider that needs an operator-registered OAuth client is
+        # never an open endpoint: a server that reported ready without asking
+        # for a sign-in (one that challenges only at its first tool call) has
+        # granted nothing. An owner-added server (``pinned``) keeps the reading.
+        no_sign_in_request = not oauth_url and pinned is None and _needs_preregistered(slug)
         superseded = False
 
         async with _mints_lock:
@@ -1279,6 +1311,9 @@ async def start_oauth_mint(
                 elif validation_failed:
                     entry["state"] = "failed"
                     entry["reason"] = "mint_grant_unproven"
+                elif no_sign_in_request:
+                    entry["state"] = "failed"
+                    entry["reason"] = "mint_no_sign_in_request"
                 else:
                     entry["state"] = "granted"
 
@@ -1296,6 +1331,10 @@ async def start_oauth_mint(
             # The refuted-grant no-challenge branch above: a failure, so it audits
             # as one rather than riding the ok/url_minted line.
             await asyncio.to_thread(_log_mint_outcome, slug, "error", "reason=mint_grant_unproven")
+        elif no_sign_in_request:
+            await asyncio.to_thread(
+                _log_mint_outcome, slug, "error", "reason=mint_no_sign_in_request"
+            )
         else:
             # ``url_minted`` records whether the spawn produced an approval URL
             # or found no challenge (an open endpoint, or a grant that landed
@@ -1328,11 +1367,12 @@ async def start_oauth_mint(
         # server's 401 can sit in the same stderr tail. Asked after the child is
         # released and outside the table lock, because ``whoami`` can take 30 s.
         # An error with a ``mint_reason`` came after kiro-cli started, and an
-        # unproven grant keeps its reason: neither is asked.
+        # unproven grant keeps its reason: neither is asked, except MCP turned
+        # off for the session, which a signed-out kiro-cli causes too.
         if (
             ready_wait_pending
             and reason not in ("mint_kiro_cli_missing", "mint_grant_unproven")
-            and getattr(exc, "mint_reason", None) is None
+            and (getattr(exc, "mint_reason", None) is None or isinstance(exc, _MintMcpOff))
         ):
             # Local import: ``kiro_prerequisite`` pulls in the sandbox plane.
             from kiro_crew.kiro_prerequisite import kiro_signed_out_confirmed

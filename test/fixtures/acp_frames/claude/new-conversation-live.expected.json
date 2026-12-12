@@ -13,6 +13,7 @@
       },
       "loadSession": true,
       "mcpCapabilities": {
+        "acp": true,
         "http": true,
         "sse": true
       },
@@ -38,28 +39,28 @@
         "title": {}
       }
     },
-    "agent_version": "0.107.0",
+    "agent_version": "0.113.0",
     "frame": "response",
-    "id": 0,
+    "id": 1,
     "protocol_version": 1
   },
   {
     "frame": "response",
-    "id": 1,
+    "id": 2,
     "session_id": "sess-1"
   },
   {
     "frame": "response",
-    "id": 2,
+    "id": 3,
     "session_id": "sess-2"
   },
   {
     "frame": "response",
-    "id": 3
+    "id": 4
   },
   {
     "frame": "response",
-    "id": 4
+    "id": 5
   },
   {
     "error": {
@@ -70,10 +71,10 @@
       "message": "Resource not found"
     },
     "frame": "response",
-    "id": 5
+    "id": 6
   },
   {
     "frame": "response",
-    "id": 6
+    "id": 7
   }
 ]

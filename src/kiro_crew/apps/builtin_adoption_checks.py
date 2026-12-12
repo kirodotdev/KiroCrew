@@ -14,10 +14,17 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.apps import host_data_grants
+from kiro_crew.apps.agent_tool_grants import GRANT_FAMILY as AGENT_TOOLS_GRANT_FAMILY
+from kiro_crew.apps.app_workflows import GRANT_FAMILY as WORKFLOWS_GRANT_FAMILY
 from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
 from kiro_crew.apps.builtin_adoption_mcp import adopted_mcp_servers_refusal
 from kiro_crew.apps.builtin_adoption_pins import AdoptionPin
 from kiro_crew.apps.builtin_adoption_state import GrantPlan
+from kiro_crew.apps.members_grant import GRANT_FAMILY as MEMBERS_GRANT_FAMILY
+from kiro_crew.apps.pods_grant import GRANT_FAMILY as PODS_GRANT_FAMILY
+from kiro_crew.apps.slack_grant import GRANT_FAMILY as SLACK_GRANT_FAMILY
+from kiro_crew.apps.unattended_grant import GRANT_FAMILY as UNATTENDED_GRANT_FAMILY
 from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
@@ -67,6 +74,72 @@ ALL_REASON_CODES = RECHECKED_CODES | NEVER_RETRIED_CODES | TRANSIENT_CODES
 
 #: Root files that would make an install run a build step. Adoption never builds.
 _BUILD_INPUTS = ("package.json", "pyproject.toml", "setup.py", "requirements.txt", ".gitattributes")
+
+#: The ``update_consent._BOOL_FIELDS`` flags that :func:`widening_refusal`'s flag loop
+#: leaves to another reading, each with its reason. Every other flag on that list, the
+#: one an automatic update waits for the owner on, is held to the copy, so a flag added
+#: to it later is held to the copy here with no edit.
+_LEFT_TO_ANOTHER_READING: dict[str, str] = {
+    "hiddenSessions": (
+        "it grants nothing: it moves only chats the app itself creates out of a list "
+        "(app-kit-platform.md section 23a)"
+    ),
+    "sessionApproval": (
+        "judged together with its scope by manager._session_control_widening, "
+        "the reading the adoption swap gives it"
+    ),
+    "memberThreads": (
+        "the member-thread scope of sessionApproval, judged together with it by "
+        "manager._session_control_widening"
+    ),
+}
+
+#: The grant families whose held entries the held-back check of E9 and the one of the
+#: adoption swap (``manager_install.update_app``) both carry as they stand. Each is held
+#: to the copy by a check of its own, and its approval is read where it is used:
+#:
+#: - ``agentTools``: held to the copy's block by the listing
+#:   (``app_agent_tools._within_wheel_copy``), never to an approved set;
+#: - ``workflows``: held to the copy's list by :func:`widening_refusal`, its approval
+#:   read at each start (``workflows_sdk``);
+#: - ``members``, ``slack`` and ``pods``: the flag held to the copy's, the approval read on
+#:   every call; on a built-in it is the copy's own (``manager.builtin_approved_grants``);
+#: - ``unattended``: the flag held to the copy's, the approval read before every
+#:   unattended task (``flag_grant.FlagGrant.refusal``). It is the owner's even on a
+#:   built-in, so with none stored the swap carries the entry held until they approve it.
+#:
+#: ``hostData`` is not among them: of it, both carry only the entries
+#: ``host_data_grants.OWNER_ONLY_ENTRIES`` names (:func:`held_outside_carried`). Each is the
+#: owner's even on a built-in (``manager.builtin_approved_grants``), so the swap carries it
+#: held until they approve it on the app's page, and any other held ``hostData`` entry
+#: refuses the adoption.
+#:
+#: E9 runs on the same verified tree just before the swap (``builtin_adoption_apply``),
+#: so the two agree on every tree: one E9 passes is one the swap adopts.
+ADOPTION_CARRIED_FAMILIES = (
+    AGENT_TOOLS_GRANT_FAMILY,
+    WORKFLOWS_GRANT_FAMILY,
+    MEMBERS_GRANT_FAMILY,
+    UNATTENDED_GRANT_FAMILY,
+    SLACK_GRANT_FAMILY,
+    PODS_GRANT_FAMILY,
+)
+
+
+def held_outside_carried(held: dict[str, list[str]]) -> dict[str, list[str]]:
+    """What of *held* an adoption may not carry, by family.
+
+    Every family but :data:`ADOPTION_CARRIED_FAMILIES`, and of ``hostData`` every entry but
+    those only the owner approves (``host_data_grants.OWNER_ONLY_ENTRIES``, read at each
+    call). The held-back check of :func:`widening_refusal` and the adoption swap's own
+    (``manager_install.update_app``) both read this one answer, so they agree on every tree.
+    """
+    outside = {f: list(e) for f, e in held.items() if f not in ADOPTION_CARRIED_FAMILIES}
+    family = host_data_grants.GRANT_KEY
+    if family in outside:
+        only_owner = host_data_grants.OWNER_ONLY_ENTRIES
+        outside[family] = [e for e in outside[family] if e not in only_owner]
+    return outside
 
 
 def _version_newer(left: str, right: str) -> bool:
@@ -216,7 +289,7 @@ def admission_refusal(name: str, manifest: Any) -> str | None:
 def permission_refusal(
     name: str, manifest: Any, baseline: GrantBaseline | None = None
 ) -> str | None:
-    """E9: what ``update_app`` would hold back or newly ask consent for, or None.
+    """E9: what an adoption would hold back, turn off or turn on past the copy, or None.
 
     The same computation ``update_app`` runs, against the record's live state, so
     an adopted app keeps every grant it held and its ``enabled`` flag. *baseline*,
@@ -245,56 +318,54 @@ def permission_refusal(
 
 
 def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
-    """E9 of *manifest* against *baseline*, or None. Reads nothing from disk."""
-    from kiro_crew.apps.app_workflows import GRANT_FAMILY as WORKFLOWS_GRANT_FAMILY
-    from kiro_crew.apps.manager import _approved_grants_after_manifest_change, _held_back_entries
-    from kiro_crew.apps.members_grant import GRANT_FAMILY as MEMBERS_GRANT_FAMILY
+    """E9 of *manifest* against *baseline*, or None. Reads nothing from disk.
+
+    An adoption has no owner step, like an automatic update, so an adopted copy turns on
+    an on/off permission only where the copy it replaces does, and holds nothing back the
+    swap does not carry (:func:`held_outside_carried`).
+    """
+    from kiro_crew.apps.manager import (
+        _approved_grants_after_manifest_change,
+        _held_back_entries,
+        _session_control_widening,
+    )
     from kiro_crew.apps.point_grants import grant_source
+    from kiro_crew.apps.update_consent import _BOOL_FIELDS
 
     old = baseline.permissions
-    if manifest.permissions.sessionApproval and not (old and old.sessionApproval):
+    new = manifest.permissions
+    # Session control as the swap judges it (``update_app``): the grant newly declared,
+    # or its member-thread scope newly declared on a held grant.
+    if _session_control_widening(old, new) is not None:
         return "permission_widening"
-    # Each declared at the trust prompt, so an adopted copy declares it only where
-    # the wheel copy the owner already runs does.
-    if manifest.permissions.chatSlots and not (old and old.chatSlots):
-        return "permission_widening"
-    # The same for the operator's MCP inventory, also declared at the trust prompt.
-    if manifest.permissions.mcpInventory and not (old and old.mcpInventory):
-        return "permission_widening"
-    # The same for its long-lived sandboxed children, also declared at the trust prompt.
-    if manifest.permissions.sandboxedChildren and not (old and old.sandboxedChildren):
-        return "permission_widening"
-    # The same for the Bots it creates and retires, also declared at the trust prompt.
-    if manifest.permissions.members and not (old and old.members):
-        return "permission_widening"
-    # The same for the chats its page may open: no prefix, folder, agent or memory
-    # mode the wheel copy does not declare.
-    launch = manifest.permissions.chatLaunch
+    # Each flag an automatic update waits for the owner on (``update_consent``), read
+    # from that list, so one added there is held to the copy here too.
+    for flag in _BOOL_FIELDS:
+        if flag in _LEFT_TO_ANOTHER_READING:
+            continue
+        if getattr(new, flag) and not (old and getattr(old, flag)):
+            return "permission_widening"
+    # The chats its page may open, too: no prefix, folder, agent or memory mode the
+    # wheel copy does not declare.
+    launch = new.chatLaunch
     if launch is not None and not launch.within(old.chatLaunch if old else None):
         return "permission_widening"
+    declared = grant_source(manifest)
     approved = _approved_grants_after_manifest_change(
         existing_approved=baseline.approved,
         old_permissions=baseline.grants,
-        new_permissions=grant_source(manifest),
+        new_permissions=declared,
     )
-    held = _held_back_entries(approved, grant_source(manifest))
-    # An adopted record's agent tools are held to the wheel copy's
-    # (``app_agent_tools._within_wheel_copy``), never to an approved set.
-    held.pop("agentTools", None)
     # A workflow is held to the wheel copy's list, never to an approved set: a set the
     # record stored before the family existed approves none, while each start reads
     # the owner's approval itself (``workflows_sdk``). So one both copies declare is
     # no widening, and one only this copy declares is.
-    workflows = (grant_source(manifest) or {}).get(WORKFLOWS_GRANT_FAMILY) or []
+    workflows = (declared or {}).get(WORKFLOWS_GRANT_FAMILY) or []
     wheel_workflows = (baseline.grants or {}).get(WORKFLOWS_GRANT_FAMILY) or []
     if any(workflow not in wheel_workflows for workflow in workflows):
         return "permission_widening"
-    held.pop(WORKFLOWS_GRANT_FAMILY, None)
-    # ``permissions.members`` is the flag compared with the wheel copy's above. Its
-    # approval is the owner's, asked on the app's page and read on every call
-    # (``app_members_sdk.grant_refusal``), so it is no widening when both declare it.
-    held.pop(MEMBERS_GRANT_FAMILY, None)
-    if any(held.values()):
+    # Nothing held back but what the swap carries too.
+    if any(held_outside_carried(_held_back_entries(approved, declared)).values()):
         return "permission_widening"
     return None
 

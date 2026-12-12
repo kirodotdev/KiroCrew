@@ -145,6 +145,34 @@ def test_a_cron_turn_gates_its_permission_requests_on_the_specs_pre_tool_hooks(
     assert (HOOK_EVENT_PRE_TOOL_USE, "guard.sh", "cron:j1") in ran["runs"]
 
 
+def test_a_cron_turn_gates_a_native_sub_agents_request_on_the_specs_pre_tool_hooks(
+    monkeypatch, ran
+):
+    """A native sub-agent's request arrives on the cron session, so the session
+    agent's spec guard meets it and its exit 2 refuses the call."""
+
+    class _ChildProvider(_Provider):
+        async def stream(self, message, **_kw):
+            yield AcpEvent(
+                kind=EVENT_PERMISSION_REQUEST,
+                request_id="rq1",
+                tool_call_id="child-tc",
+                title="Running: ls",
+                native_child_call=True,
+                requesting_subagent="kid",
+            )
+            yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+    ran["exit"]["guard.sh"] = 2
+    _spec(monkeypatch, [_hook(HOOK_EVENT_PRE_TOOL_USE, "guard.sh", "*")])
+    provider = _ChildProvider()
+
+    _collect(provider, _prepare(provider))
+
+    assert (HOOK_EVENT_PRE_TOOL_USE, "guard.sh", "cron:j1") in ran["runs"]
+    assert (provider.rejected, provider.approved) == (["rq1"], [])
+
+
 @pytest.mark.parametrize(
     ("policy_refused", "mechanism"),
     [(True, "spec_hook_refused"), (False, "spec_hook")],

@@ -76,11 +76,13 @@ export const Row = forwardRef(function Row({ icon, tone = 'accent', label, sub, 
 
 /** A readout row: the same frame, not a button, with its own control at the
  *  trailing edge (a switch). The control carries its own accessible name. */
-export function RowStatic({ icon, tone = 'accent', label, sub, children, testId, wrap }: {
+export function RowStatic({ icon, tone = 'accent', label, sub, subId, children, testId, wrap }: {
   icon: ReactNode
   tone?: keyof typeof TONE
   label: string
   sub?: string
+  /** An id for the line under the label, so a control in the row can name it as its description. */
+  subId?: string
   children?: ReactNode
   testId: string
   /** The label and the line under it wrap instead of truncating (`RowText`). */
@@ -89,7 +91,7 @@ export function RowStatic({ icon, tone = 'accent', label, sub, children, testId,
   return (
     <div className={ROW_CLASS} data-testid={testId}>
       <RowIcon icon={icon} tone={tone} />
-      <RowText label={label} sub={sub} wrap={wrap} />
+      <RowText label={label} sub={sub} subId={subId} wrap={wrap} />
       {children}
     </div>
   )

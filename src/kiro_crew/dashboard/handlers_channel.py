@@ -96,9 +96,25 @@ _DEFAULT_PRESETS = [
 
 
 def _mgr(request: web.Request) -> ChannelManager:
+    """The channel manager, or a 503 "retry shortly" while the dashboard boots.
+
+    The listener binds before the session restore, and the manager is built
+    after it, so a page opened during a slow restore reaches these routes
+    first. That window is a normal boot state, not a server fault.
+    """
     state: DashboardState = request.app["state"]
     mgr = getattr(state, "channel_manager", None)
-    assert mgr is not None, "ChannelManager not initialized"
+    if mgr is None:
+        raise web.HTTPServiceUnavailable(
+            text=json.dumps(
+                {
+                    "error": "Channels are not ready yet; retry shortly",
+                    "code": "channels_unavailable",
+                }
+            ),
+            content_type="application/json",
+            headers={"Retry-After": "2"},
+        )
     return mgr
 
 
@@ -579,6 +595,21 @@ async def api_channel_approve_agent(request: web.Request) -> web.Response:
     action = body.get("action", "rejected")  # approved|rejected|trust|trust_command|trust_base
     if action not in ("approved", "rejected", "trust", "trust_command", "trust_base"):
         return web.json_response({"error": "invalid action"}, status=400)
+    # A relayed pane answers one call at a time: a standing grant would outlive
+    # its capability (instance_pane_marker.refuses_standing_approval).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        STANDING_APPROVAL_REFUSED,
+        refuses_standing_approval,
+    )
+
+    if refuses_standing_approval(request, action):
+        return web.json_response(
+            {
+                "error": "a relayed pane can only approve or reject this one call",
+                "code": STANDING_APPROVAL_REFUSED,
+            },
+            status=403,
+        )
     if agent._approval_future and not agent._approval_future.done():
         if action in ("trust_command", "trust_base"):
             # Per-command grant scoped to THIS agent, derived SERVER-SIDE

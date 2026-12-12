@@ -22,6 +22,7 @@ import { SaveDialog } from './SaveDialog'
 import { EditorFooter } from './EditorFooter'
 import { useSaveWithDialog } from './editorHooks'
 import { useMenuKeyboard } from '../../../../hooks/useMenuKeyboard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../../../hooks/useEscapeLayer'
 
 import { api } from '../mochiApi'
 import { i18nT } from '../../../../i18n/t'
@@ -247,29 +248,25 @@ function SlotPopover({ slotKey, slots, filled, anchorRect, onSelectFile, onUseSa
     ;(opener.current as HTMLElement | null)?.focus?.()
   }, [onClose])
 
-  // Close on outside click, or on Escape.
+  // Escape is REQUIRED here, not a nicety: the shared contract contains Tab
+  // inside the menu (#2533), so without an explicit dismissal a keyboard user
+  // who opened this popover would be TRAPPED cycling its rows. Escape plus
+  // focus-restore-to-opener mirrors MenuBtn's posture (DevFleetPageMenus.tsx), and the
+  // restore matters because the row that holds focus is about to unmount. It
+  // answers through the page-wide Escape stack (#25202), so one press closes
+  // this popover and nothing under it.
+  useEscapeLayer(true, () => { closeToOpener() }, ESCAPE_PRIORITY.menu)
+
+  // Close on outside click.
   useEffect(() => {
     const handler = (e: MouseEvent) => {
       if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
         onClose()
       }
     }
-    // Escape is REQUIRED here, not a nicety: the shared contract contains Tab
-    // inside the menu (#2533), so without an explicit dismissal a keyboard user
-    // who opened this popover would be TRAPPED cycling its rows. Escape plus
-    // focus-restore-to-opener mirrors MenuBtn's posture (DevFleetPageMenus.tsx), and the
-    // restore matters because the row that holds focus is about to unmount.
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      closeToOpener()
-    }
     document.addEventListener('mousedown', handler)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', handler)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [onClose, closeToOpener])
+    return () => document.removeEventListener('mousedown', handler)
+  }, [onClose])
 
   // Find other slots that have content (for "use same as" dropdown)
   const filledOthers = ALL_SLOT_KEYS.filter(

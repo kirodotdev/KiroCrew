@@ -207,7 +207,7 @@ const NATIVE_TOOL_NAMES = ['fs_read', 'fs_write', 'execute_bash', 'use_aws', 'gr
  * built-in agent without a hand-edited spec.
  */
 const CREW_CORE_SERVER = 'kirocrew-core'
-const CREW_SPAWN_TOOL_NAMES = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release'] as const
+const CREW_SPAWN_TOOL_NAMES = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release', 'spawn_stop'] as const
 const CREW_CORE_REF = `@${CREW_CORE_SERVER}`
 const CREW_SPAWN_TOOL_REFS: readonly string[] = CREW_SPAWN_TOOL_NAMES.map(name => `${CREW_CORE_REF}/${name}`)
 /** The family as one label, the tooltip of the one-click button that adds it. */
@@ -931,7 +931,7 @@ export default function AgentTemplatesTab() {
                     {grouped[k].map(renderRow)}
                   </div>
                 ))}
-                {allFiltered.length === 0 && <div className="text-muted/70 text-[12px] italic px-2 py-2">{i18nT('pages.overview.agentTemplatesTab.no_match', { query: filter })}</div>}
+                {allFiltered.length === 0 && <div className="text-muted text-[12px] italic px-2 py-2">{i18nT('pages.overview.agentTemplatesTab.no_match', { query: filter })}</div>}
               </div>
               {/* Outside the listbox: its entries are files, not options to
                   select, and each carries its own action. Unfiltered, since

@@ -22,7 +22,12 @@ import pytest
 
 from kiro_crew.acp import session_handle, session_handle_dispatch
 from kiro_crew.acp.session_handle import AcpSessionHandle, WatchdogSettings
-from kiro_crew.acp.types import ACP_BACKEND_KIRO, METHOD_SUBAGENT_LIST_UPDATE, JsonRpcMessage
+from kiro_crew.acp.types import (
+    ACP_BACKEND_KIRO,
+    METHOD_PROMPT,
+    METHOD_SUBAGENT_LIST_UPDATE,
+    JsonRpcMessage,
+)
 
 # Binary fractions, so the clock's sums are exact.
 _TICK = 1 / 64
@@ -172,6 +177,10 @@ class _Turn:
     this session, as it holds a gateway session's (``kiro_crew.keepalive_route``);
     False is a handle no Kiro Crew heartbeat can reach, such as ``kirocrew chat``'s,
     and None leaves the handle's own default, which nothing has marked.
+
+    *answers_cancel* is whether the engine answers a ``session/cancel`` by ending the
+    prompt in flight (``stopReason: cancelled``), as kiro-cli and KAS do; False is an
+    engine that never answers it, and the script then sends whatever answer it gives.
     """
 
     def __init__(
@@ -182,6 +191,7 @@ class _Turn:
         backend: str = ACP_BACKEND_KIRO,
         routes: bool | None = None,
         keepalive_routed: bool | None = True,
+        answers_cancel: bool = True,
     ) -> None:
         rt = MagicMock()
         rt._last_activity = clock.now
@@ -194,10 +204,18 @@ class _Turn:
             rt.routes_roster_children_to = MagicMock(side_effect=lambda _sid: self.routes)
             rt.unrouted_child_frames = MagicMock(side_effect=lambda: self.unrouted)
         self.cancelled_at: float | None = None
+        # The ``session/prompt`` in flight: ``run()`` drives request 1.
+        self.prompt_id = 1
 
         async def _note(method, *args, **kwargs):
-            if method == "session/cancel" and self.cancelled_at is None:
+            if method != "session/cancel":
+                return
+            if self.cancelled_at is None:
                 self.cancelled_at = clock.now - _START
+            if answers_cancel:
+                self.queue.put_nowait(
+                    JsonRpcMessage(id=self.prompt_id, result={"stopReason": "cancelled"})
+                )
 
         rt.send_notification = AsyncMock(side_effect=_note)
         rt.send_error = AsyncMock()
@@ -205,7 +223,14 @@ class _Turn:
         rt.send_response = AsyncMock()
         # Each prompt() turn's ``session/prompt``: request ids 1, 2, ...
         request_ids = itertools.count(1)
-        rt.send_request = AsyncMock(side_effect=lambda *_a, **_k: next(request_ids))
+
+        def _send_request(method: str, *_a, **_k) -> int:
+            request_id = next(request_ids)
+            if method == METHOD_PROMPT:
+                self.prompt_id = request_id
+            return request_id
+
+        rt.send_request = AsyncMock(side_effect=_send_request)
         ref: list = [None]
         self.queue = _TickQueue(clock, ref, script)
         handle = AcpSessionHandle("sA", asyncio.Queue(), rt, watchdog=_settings())

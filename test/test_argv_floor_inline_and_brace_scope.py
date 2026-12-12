@@ -235,6 +235,27 @@ def _rule_of(cmd: str) -> str | None:
     return m.group(1) if m else reason.splitlines()[0]
 
 
+def _folded_or_none(payload: str) -> str | None:
+    """The folded payload, or ``None`` when folding RAISES. A strict encode of a folded
+    value cannot represent a lone surrogate and raises ``UnicodeEncodeError``; returning
+    ``None`` lets a test read that as a failed assertion rather than let the bare
+    exception escape and read as a crash."""
+    try:
+        return inline_payload._fold_inline_literals(payload)
+    except UnicodeError:
+        return None
+
+
+def _gate_decides(cmd: str) -> bool:
+    """True if the gate returns a verdict for *cmd*; False if judging it RAISES (for
+    example when folding a lone surrogate the command carries hits a strict encode)."""
+    try:
+        security.is_denied(cmd)
+    except UnicodeError:
+        return False
+    return True
+
+
 #: Thread-CPU backstop for the alternation-group guard: the one-second ceiling that
 #: guard carries, read on this thread's CPU (a strictly tighter reading than the wall
 #: clock, since CPU <= wall). Roughly three decades over the shipped cost (~1 ms), so
@@ -565,6 +586,47 @@ class TestInlinePayloadNamesTheMintSurface:
         )
         assert _rule_of("python -c \"m='kiro_crew.c' 'li'; __import__(m)\"") == _MINT
         assert _rule_of("python -c \"print('kiro_crew' ' docs mention token')\"") is None
+
+    @pytest.mark.parametrize(
+        "escape",
+        ["\\ud800", "\\udbff", "\\udc00", "\\udfff", "\\ud83d\\ude00"],
+        ids=["high", "last-high", "low", "last-low", "escaped-pair"],
+    )
+    def test_a_lone_surrogate_in_inline_python_is_folded_and_judged(self, escape):
+        """A ``\\ud800`` escape evaluates to a lone surrogate (an escaped pair to two),
+        which strict UTF-8 cannot encode. The fold reads each as U+FFFD and the floor
+        decides on the command instead of raising. Each command is judged the same
+        as its twin with the surrogate replaced by a plain character."""
+        folded = _folded_or_none(f"print('a{escape}b')")
+        assert folded is not None
+        assert folded.startswith("print('a") and folded.endswith("b')")
+        assert set(folded[len("print('a") : -len("b')")]) == {"\ufffd"}
+        self_import = f"python -c \"import kiro_crew; print('{escape}')\""
+        decoder = f"python -c \"import base64; print(base64.b64decode('aGk='), '{escape}')\""
+        assert _gate_decides(self_import) and _gate_decides(decoder)
+        assert _rule_of(self_import) == _rule_of(self_import.replace(escape, "x")) is None
+        assert _rule_of(decoder) == _rule_of(decoder.replace(escape, "x")) is None
+
+    @pytest.mark.parametrize(
+        "escape",
+        ["\\ud800", "\\udbff", "\\udc00", "\\udfff", "\\ud83d\\ude00"],
+        ids=["high", "last-high", "low", "last-low", "escaped-pair"],
+    )
+    def test_a_surrogate_trailing_the_mint_name_does_not_fold_it_away(self, escape):
+        """Reading the surrogate must not take the mint surface with it: a name whose own
+        literal ends in a surrogate still reads as the mint, not as an unknown word."""
+        command = f"python -c \"m='kiro_crew.c' 'li' '{escape}'; __import__(m)\""
+        assert _gate_decides(command)
+        assert _rule_of(command) == _MINT
+
+    def test_invalid_utf8_bytes_in_a_folded_literal_read_as_latin1(self):
+        """A bytes literal folds as latin-1, which maps every byte, so invalid UTF-8 there
+        (a surrogate's own encoded bytes included) reads without raising; the surrogate
+        handling is for str literals, which the latin-1 path never produces."""
+        assert inline_payload._fold_inline_literals("x = b'\\xff\\xfe\\xed\\xa0\\x80'") == (
+            "x = '\xff\xfe\xed\xa0\x80'"
+        )
+        assert _gate_decides("python -c \"import kiro_crew; x = b'\\xff\\xed\\xa0\\x80'\"")
 
     def test_the_fold_and_decode_are_complete(self):
         """No count cap an attacker can pad past: a 500-piece name folds whole, and the
@@ -1056,9 +1118,9 @@ class TestBraceExpansionMirrorsBash:
         pair lookup per ``{``, whether it re-derives the table or rescans a suffix)
         reads 16x for 4x the input and fails here at any size, on any host.
         """
-        from kiro_crew.security import shell_normalizer
+        from kiro_crew.security import shell_normalizer_globs
 
-        assert shell_normalizer._brace_pairs("{a,{b}}c{") == {0: 6, 3: 5}
+        assert shell_normalizer_globs._brace_pairs("{a,{b}}c{") == {0: 6, 3: 5}
         assert _glob_to_regex("{{{kirocrew") == re.escape("{{{kirocrew")
 
         # Delegating stand-ins on the two module globals the translation is wired through:
@@ -1069,8 +1131,8 @@ class TestBraceExpansionMirrorsBash:
         # ``count`` scan -- so work done INSIDE a single pass is measured, not only the
         # number of passes: a table built with a scan to the end of the word from each
         # ``{`` visits O(N^2) characters in one call.  Deterministic, unlike a clock.
-        real_pairs = shell_normalizer._brace_pairs
-        real_to_regex = shell_normalizer._glob_to_regex
+        real_pairs = shell_normalizer_globs._brace_pairs
+        real_to_regex = shell_normalizer_globs._glob_to_regex
         visits = [0]
 
         class _CountingStr(str):
@@ -1106,8 +1168,8 @@ class TestBraceExpansionMirrorsBash:
         def counting_to_regex(pattern: str, depth: int = 0, budget: list[int] | None = None) -> str:
             return real_to_regex(_CountingStr(pattern), depth, budget)
 
-        monkeypatch.setattr(shell_normalizer, "_brace_pairs", counting_pairs)
-        monkeypatch.setattr(shell_normalizer, "_glob_to_regex", counting_to_regex)
+        monkeypatch.setattr(shell_normalizer_globs, "_brace_pairs", counting_pairs)
+        monkeypatch.setattr(shell_normalizer_globs, "_glob_to_regex", counting_to_regex)
 
         def judge(braces: int) -> int:
             hostile = "{" * braces + "kirocrew"

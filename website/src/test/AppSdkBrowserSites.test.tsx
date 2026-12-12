@@ -5,7 +5,7 @@
  * sites with their source and status, removes one, and turns a turned-off or removed
  * one back on only after the owner allows it in the same dialog.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createElement, type ReactNode } from 'react'
@@ -181,10 +181,31 @@ describe('AppDetailBrowserSites', () => {
     ])
     expect(rows[0].textContent).toContain('Allowed')
     expect(rows[1].textContent).toContain('Turned off')
+    // The card re-reads its list when apps change, which it announces itself: the
+    // server then answers with the site gone.
+    getAnswer = () => json({ sites: [LIST.sites[1]], active: [] })
     fireEvent.click(within(rows[0]).getByRole('button', { name: 'Remove' }))
     await waitFor(() => expect(screen.getAllByTestId('app-browser-site-row')).toHaveLength(1))
     expect(posts().map(c => c.body)).toEqual([{ action: 'remove', site: 'https://www.example.com/watch' }])
     expect(changed).toHaveBeenCalled()
+  })
+
+  it('announces a change, so the Library tile and sidebar marks re-read the app rows', async () => {
+    const appsChanged = vi.fn()
+    window.addEventListener('mc:apps-changed', appsChanged)
+    onTestFinished(() => window.removeEventListener('mc:apps-changed', appsChanged))
+    postAnswer = () => json({ sites: [LIST.sites[1]], active: [] })
+    getAnswer = () => json({ sites: [LIST.sites[1]], active: [] })
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <AppDetailBrowserSites appName="tunes" />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    )
+    const rows = await screen.findAllByTestId('app-browser-site-row')
+    fireEvent.click(within(rows[0]).getByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(appsChanged).toHaveBeenCalled())
   })
 
   it('refreshes the mounted list when apps change', async () => {

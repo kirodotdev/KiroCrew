@@ -138,6 +138,14 @@ test("saveRemoteCrewConfig stores a validated crew under the launch port", () =>
   });
 });
 
+test("saveRemoteCrewConfig saves an SSH config alias with an underscore", () => {
+  for (const host of ["my_host", "_box", "host_1.example.com"]) {
+    const store = fakeStore();
+    assert.deepStrictEqual(saveRemoteCrewConfig(store, 5476, { host }), { saved: true, error: null }, host);
+    assert.strictEqual(store.data.remoteHosts[5476].host, host);
+  }
+});
+
 test("saveRemoteCrewConfig records the managed-tunnel opt-in, and clears it when unchecked", () => {
   const store = fakeStore();
   saveRemoteCrewConfig(store, 5477, { host: "devbox", manageTunnel: true });

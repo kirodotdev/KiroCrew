@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { FileText, FilePen, Diff, FolderTree } from 'lucide-react'
 import type { SessionFile } from '../../api/client/files'
+import { refetchWhileFailed } from '../../api/queryClient'
 import { useSessionFilesClient } from './sessionFilesClient'
 import ErrorNotice from '../../components/ErrorNotice'
 import { EmptyState } from '../../components/ui'
@@ -14,7 +15,7 @@ import { pathBasename, relativeToRoot, stripTrailingSeparators } from '../../uti
 
 /** How often the open list re-reads. The server answers from a per-transcript
  *  cache of paths only, so a poll is a stat per listed file, not a transcript read. */
-const SESSION_FILES_POLL_MS = 5_000
+export const SESSION_FILES_POLL_MS = 5_000
 
 /** The query both the list and the tab header read; one request serves both. */
 export function useSessionFiles(slot: string | null | undefined, active: boolean) {
@@ -23,7 +24,7 @@ export function useSessionFiles(slot: string | null | undefined, active: boolean
     queryKey: ['session-files', slot ?? ''],
     queryFn: () => client.sessionFiles(slot ?? ''),
     enabled: !!slot && active,
-    refetchInterval: q => (q.state.error ? false : SESSION_FILES_POLL_MS),
+    refetchInterval: q => (q.state.error ? refetchWhileFailed(q) : SESSION_FILES_POLL_MS),
     refetchOnWindowFocus: true,
     retry: false,
     staleTime: 2_000,

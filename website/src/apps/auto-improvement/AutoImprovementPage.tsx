@@ -26,6 +26,7 @@ import {
 } from 'lucide-react'
 
 import Clickable from '../../components/Clickable'
+import ErrorNotice from '../../components/ErrorNotice'
 import { Badge, Card, CardTitle, StatCard } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 
@@ -195,9 +196,17 @@ function statusVariant(status: string): 'ok' | 'err' | 'warn' | 'muted' {
   return 'muted'
 }
 
+/** The notice's title for a Discuss that could not start its chat. Left out when the
+ *  message already opens with it (a refused first turn reads "Could not start a new
+ *  session (reason)"), so the notice never says it twice. */
+function startFailureTitle(message?: string): string | undefined {
+  const title = i18nT('pages.chatPage.could_not_start_a_new_session')
+  return message?.startsWith(title) ? undefined : title
+}
+
 function PrRow({ finding, repo }: { finding: Finding; repo: string }) {
   const url = prUrlOf(finding)
-  const { openSession, busy } = useAgentSession()
+  const { openSession, busy, error: sessionError, dismissError } = useAgentSession()
   // Only poll a row that actually has a pull request; a queued finding has
   // nothing to fetch and would burn a request per refresh interval.
   const { data, refetch, isFetching } = useQuery({
@@ -275,13 +284,23 @@ function PrRow({ finding, repo }: { finding: Finding; repo: string }) {
             <MessageSquare className={`lucide-inline ${busy ? 'opacity-50' : ''}`} size={14} />
           </Clickable>
         </div>
+        {/* No hand-off: the setup panel above holds an unsaved repository URL,
+            and the hand-off navigates to /chat, which would drop it. */}
+        <ErrorNotice
+          variant="inline"
+          message={sessionError?.message}
+          title={startFailureTitle(sessionError?.message)}
+          onDismiss={dismissError}
+        />
       </td>
     </tr>
   )
 }
 
 export default function AutoImprovementPage() {
-  const { openSession } = useAgentSession()
+  // The ruler and the findings share one session hook, so its error is shown only
+  // beside the button whose open failed (`errorFor`), never at another subject.
+  const { openSession, error: sessionError, errorFor, dismissError } = useAgentSession()
   // Fingerprint of the finding whose evidence panel is open, or null. One at a
   // time: each panel fetches its own detail, and the interesting comparison is
   // between a finding and the code, not between two findings.
@@ -403,6 +422,15 @@ export default function AutoImprovementPage() {
         ) : (
           <p className="text-[13px] text-muted">{i18nT('autoImprovement.rulerNotReady')}</p>
         )}
+        {/* No hand-off: the setup panel above holds an unsaved repository URL,
+            and the hand-off navigates to /chat, which would drop it. */}
+        {errorFor?.kind === 'ruler' ? (
+          <ErrorNotice
+            message={sessionError?.message}
+            title={startFailureTitle(sessionError?.message)}
+            onDismiss={dismissError}
+          />
+        ) : null}
       </Card>
 
       <Card>
@@ -583,6 +611,15 @@ export default function AutoImprovementPage() {
                     {(commitFinding.error as Error)?.message ||
                       i18nT('autoImprovement.commitFailed')}
                   </p>
+                ) : null}
+                {/* No hand-off: the setup panel above holds an unsaved repository URL,
+                    and the hand-off navigates to /chat, which would drop it. */}
+                {errorFor?.kind === 'finding' && errorFor.id === f.fp ? (
+                  <ErrorNotice
+                    message={sessionError?.message}
+                    title={startFailureTitle(sessionError?.message)}
+                    onDismiss={dismissError}
+                  />
                 ) : null}
                 {expanded === f.fp ? <FindingDetail fp={f.fp} /> : null}
               </li>

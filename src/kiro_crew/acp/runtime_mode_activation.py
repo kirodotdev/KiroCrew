@@ -23,9 +23,11 @@ import logging
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import acp_tool_gate
+from kiro_crew.acp import project_agent_commands as project_commands_mod
 from kiro_crew.acp._dispatch import parse_session_modes, set_mode_params
 from kiro_crew.acp.session_handle import AcpModeNotFound, AcpRuntimeError, AcpSessionHandle
 from kiro_crew.acp.types import ACP_BACKENDS_MARKDOWN_AGENT_SPECS, METHOD_SET_MODE
+from kiro_crew.acp_backends import ACP_BACKENDS_SPEC_FILE_GRANTS
 from kiro_crew.agent import kiro_agents_dir_path, markdown_spec_for_agent
 from kiro_crew.metrics.events import SKILL_VIEW_FALLBACKS, emit_counter
 
@@ -586,6 +588,13 @@ async def _activate_mode_bracketed(
         # that view which is checked, before each send.
         if getattr(self, "_native_skill_projection", None) is None:
             await self._refuse_over_ceiling_mode(session_id, mode_agent, None)
+        # kiro-cli resolves the activated name against the checkout first, so a
+        # project spec for *mode_agent* would bring its own servers and hooks.
+        if getattr(self, "_acp_backend", "") in ACP_BACKENDS_SPEC_FILE_GRANTS:
+            refusal = await project_commands_mod.kiro_runtime_command_refusal(self, mode_agent)
+            if refusal:
+                await self.terminate_session(session_id)
+                raise AcpRuntimeError(refusal)
     try:
         projection_now: Any = None
         used_generation = 0

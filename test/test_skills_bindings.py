@@ -438,9 +438,7 @@ def test_a_moved_exception_keeps_the_facade_module_name() -> None:
         assert cls.__module__ == ("kiro_crew.skills" if name in named else home), name
 
 
-# --------------------------------------------------------------------------- #
 # The facade mirror
-# --------------------------------------------------------------------------- #
 
 
 def _index() -> _facade_mirror.MirrorIndex:

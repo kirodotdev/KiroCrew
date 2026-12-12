@@ -6,6 +6,7 @@ New folder-tree routes go here.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Any
 
@@ -114,6 +115,13 @@ async def api_chat_folders(request: web.Request) -> web.Response:
     organisation.
     """
     state: DashboardState = request.app["state"]
+    if not getattr(state, "_folders_authoritative", True):
+        # A failed boot load left the tree empty: re-read the file under the
+        # writers' lock, as they do. A file that still cannot be read is served
+        # as the tree stands.
+        async with state._folders_lock:
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(state._reload_folders_if_unknown)
     # _folders_with_history_counts walks the on-disk session list (a synchronous
     # filesystem scan) that is user-triggered (every GET) and scales with the
     # archived-session count. Offload it to keep the event loop responsive, on
@@ -186,6 +194,21 @@ async def api_chat_folder_create(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "request body must be a JSON object", "code": "invalid_json"},
             status=400,
+        )
+    # A relayed pane organizes folders but sets none of the fields that decide
+    # what the remote runs (instance_pane_marker).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        FOLDER_FIELD_REFUSED,
+        refused_folder_fields,
+    )
+
+    if refused_fields := refused_folder_fields(request, body, update=False):
+        return web.json_response(
+            {
+                "error": f"a relayed pane cannot change {', '.join(refused_fields)}",
+                "code": FOLDER_FIELD_REFUSED,
+            },
+            status=403,
         )
     # Explicit emoji icon. An absent key and an explicit "" both mean the
     # default glyph — create never generates an icon, so there is no
@@ -361,6 +384,21 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "request body must be a JSON object", "code": "invalid_json"},
             status=400,
+        )
+    # A relayed pane organizes folders but sets none of the fields that decide
+    # what the remote runs (instance_pane_marker).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        FOLDER_FIELD_REFUSED,
+        refused_folder_fields,
+    )
+
+    if refused_fields := refused_folder_fields(request, body, update=True):
+        return web.json_response(
+            {
+                "error": f"a relayed pane cannot change {', '.join(refused_fields)}",
+                "code": FOLDER_FIELD_REFUSED,
+            },
+            status=403,
         )
     # A mate's home folder is managed by the gateway: it can be collapsed and
     # reordered, never renamed, moved or reconfigured. Nothing outside the

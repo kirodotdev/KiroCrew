@@ -45,6 +45,7 @@ from kiro_crew.messaging.link import (
     UNBIND_REASON_ORIGIN_REBIND,
     UNBIND_REASON_USER_UNLINK,
     ChannelLink,
+    channel_namespace_of,
     split_dm_session_key,
 )
 from kiro_crew.messaging.renderer import new_approval_nonce
@@ -126,6 +127,36 @@ def persisted_session_agent(conv_log: Any | None, session_key: str) -> str:
     return session_agent_from_metadata(meta)
 
 
+def resumed_bot_allocation(conv_log: Any | None, session_key: str, agent: str) -> dict[str, str]:
+    """``get_or_create``'s ``agent`` and ``crew_agent`` for a resumed chat running Crew Bot *agent*.
+
+    A dashboard chat with no execution record whose header names a Crew Bot (a
+    ``config.agents`` key) runs that Bot unless the header marks it a template pick, and
+    the dashboard starts it on the Bot's template under the Bot's key; a channel resuming
+    it does the same, through the binding a Slack thread on that Bot uses
+    (``session_agent_selection.resolve_channel_crew`` and ``chat_runs_bot``). A resumed
+    channel history ran as its own agent on its own channel, and a recorded chat's
+    *agent* is already the template its record names, so both answer ``{}``, as do any
+    other chat and a failed read: the session starts on *agent*. Blocking, as
+    :func:`persisted_session_agent` is.
+    """
+    from kiro_crew.execution_context import read_session_execution
+    from kiro_crew.session_agent_selection import chat_runs_bot, resolve_channel_crew
+
+    try:
+        if channel_namespace_of(session_key):
+            return {}
+        crew = resolve_channel_crew(agent)
+        if crew is None or read_session_execution(session_key) is not None:
+            return {}
+        if not chat_runs_bot(session_key, crew.crew_agent, conv_log):
+            return {}
+        return crew.allocation_kwargs(with_cwd=False)
+    except Exception:
+        logger.debug("resume: the Crew Bot of %s is not readable", session_key, exc_info=True)
+        return {}
+
+
 def session_title_of(conv_log: Any | None, session_key: str, channel: str = "") -> str:
     """The stored title for *session_key*, or the bare key as a stable fallback.
 
@@ -200,6 +231,24 @@ class RoutingDecision:
     observed: InboundResolution | None = None
     adopt_key: str = ""
     adopt_title: str = ""
+
+
+def decision_says_anything(decision: RoutingDecision) -> bool:
+    """Whether the binder produced anything beyond "run natively, nothing owed".
+
+    Enumerated rather than compared against a pristine ``RoutingDecision``, so a
+    field added later is a visible edit here instead of silently reading as empty.
+    ``observed`` is excluded on purpose: it is the live map state this side already
+    holds, not something the binder disclosed.
+    """
+    return bool(
+        decision.resumed_key is not None
+        or decision.refusal is not None
+        or decision.settle != SETTLE_NOTHING
+        or decision.described is not None
+        or decision.adopt_key
+        or decision.adopt_title
+    )
 
 
 async def refused_resume_is_restricted(
@@ -1002,12 +1051,15 @@ class SessionResumeController:
         query: str = "",
         native_key: str = "",
         choices: tuple[SessionChoice, ...] | None = None,
+        still_owner: Callable[[], bool] | None = None,
     ) -> tuple[str, str] | None:
         """List eligible sessions and register only a picker that reached the surface.
 
         *choices*, when given, is the list to offer instead of the history search
         (a channel's ``!bot`` passes its Bots' threads); every other step is the
-        same. Returns ``(nonce, message_id)`` of the registered picker, else None.
+        same. *still_owner*, when given, re-asks the owner question right before
+        the list is posted, for a channel whose owner can change while the listing
+        is read. Returns ``(nonce, message_id)`` of the registered picker, else None.
         """
         operation = f"{self.channel_type}.sessions_data_access"
         if not is_owner:
@@ -1061,6 +1113,15 @@ class SessionResumeController:
             await surface.say(surface.no_choices(query) + note)
             return None
 
+        if still_owner is not None and not still_owner():
+            sel().log_api_access(
+                caller=caller,
+                operation=operation,
+                outcome="denied",
+                source=self.channel_type,
+            )
+            await surface.say(surface.owner_refusal)
+            return None
         self.pickers.purge()
         self.pickers.drop_for(picker_owner)
         nonce = self.pickers.mint()
@@ -1087,8 +1148,14 @@ class SessionResumeController:
         index: int,
         link: ChannelLink,
         replace_outbound_keys: frozenset[str] = frozenset(),
+        still_owner: Callable[[], bool] | None = None,
     ) -> SessionChoice | None:
-        """Consume one picker press and atomically claim its inbound binding."""
+        """Consume one picker press and atomically claim its inbound binding.
+
+        *still_owner*, when given, re-asks the owner question inside the commit,
+        for a channel whose owner can change during the awaits before it: a pick
+        whose presser stopped being the owner writes nothing.
+        """
         if not is_owner:
             sel().log_api_access(
                 caller=caller,
@@ -1228,6 +1295,7 @@ class SessionResumeController:
             selected_original: ChannelLink | None = None
             selected_was_inbound = False
             late_conflict: str | None = None
+            late_owner_refused = False
             # Each displaced occupant's OWN row, captured before it is cleared, so a
             # rollback puts back what stood there -- recorded peer and admission
             # verbatim, as ``restorable_link`` allows -- rather than this pick's link.
@@ -1247,8 +1315,12 @@ class SessionResumeController:
             # both, so a second PICKER cannot interleave with this transaction.
             def commit_binding() -> None:
                 nonlocal claimed, stored_row, selected_original, selected_was_inbound
-                nonlocal late_conflict
+                nonlocal late_conflict, late_owner_refused
                 with self.sessions.batched_save():
+                    if still_owner is not None and not still_owner():
+                        late_conflict = surface.choice_owner_refusal
+                        late_owner_refused = True
+                        return
                     # Re-derived INSIDE the lock, not reused from the loop. Anything
                     # read before this thread acquired ``_MAP_LOCK`` may already be
                     # stale: the dashboard and other channels bind without taking
@@ -1363,6 +1435,13 @@ class SessionResumeController:
                 return None
             if late_conflict is not None:
                 # The re-check under the lock refused, so nothing was written.
+                if late_owner_refused:
+                    sel().log_api_access(
+                        caller=caller,
+                        operation=f"{self.channel_type}.session_resume_choice",
+                        outcome="denied",
+                        source=self.channel_type,
+                    )
                 await retire_failed_expectation()
                 await surface.settle_picker(message_id, late_conflict)
                 return None

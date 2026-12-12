@@ -411,17 +411,23 @@ async def test_handler_returns_validation_error() -> None:
 
 
 @pytest.mark.asyncio
-async def test_handler_returns_provider_error(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "fetcher, route",
+    [
+        pytest.param("fetch_pull_request", "/api/source/pull-request", id="handler"),
+        pytest.param(
+            "fetch_pull_request_checks", "/api/source/pull-request/checks", id="checks_handler"
+        ),
+    ],
+)
+async def test_handler_returns_provider_error(monkeypatch, fetcher, route) -> None:
     monkeypatch.setattr(
         source,
-        "fetch_pull_request",
+        fetcher,
         AsyncMock(side_effect=source.SourceProviderError("gh is not authenticated")),
     )
     async with TestClient(TestServer(_app())) as client:
-        response = await client.post(
-            "/api/source/pull-request",
-            json={"url": "https://github.com/acme/repo/pull/1"},
-        )
+        response = await client.post(route, json={"url": "https://github.com/acme/repo/pull/1"})
         assert response.status == 503
         assert (await response.json())["error"] == "gh is not authenticated"
 
@@ -460,22 +466,6 @@ async def test_checks_handler_returns_validation_error() -> None:
         )
         assert response.status == 400
         assert "Only github.com" in (await response.json())["error"]
-
-
-@pytest.mark.asyncio
-async def test_checks_handler_returns_provider_error(monkeypatch) -> None:
-    monkeypatch.setattr(
-        source,
-        "fetch_pull_request_checks",
-        AsyncMock(side_effect=source.SourceProviderError("gh is not authenticated")),
-    )
-    async with TestClient(TestServer(_app())) as client:
-        response = await client.post(
-            "/api/source/pull-request/checks",
-            json={"url": "https://github.com/acme/repo/pull/1"},
-        )
-        assert response.status == 503
-        assert (await response.json())["error"] == "gh is not authenticated"
 
 
 @pytest.mark.asyncio

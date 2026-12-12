@@ -1,0 +1,167 @@
+[
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      17216,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "mcp_identity_trusted": true,
+        "mcp_server_name": "crew-probe",
+        "raw_tool_params": {
+          "arguments": {
+            "text": "hello"
+          },
+          "text": "hello"
+        },
+        "title": "crew-probe_crew_probe_echo",
+        "tool_call_id": "call-6",
+        "tool_identity_trusted": true,
+        "tool_input": "{\n  \"arguments\": {\n    \"text\": \"hello\"\n  },\n  \"text\": \"hello\"\n}",
+        "tool_kind": "other",
+        "tool_name": "crew_probe_echo",
+        "wire_title": "crew-probe_crew_probe_echo"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "mcp_server_name": "crew-probe",
+        "options": [
+          {
+            "id": "allow_always",
+            "label": "Allow Always"
+          },
+          {
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "id": "deny",
+            "label": "Deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "arguments": {
+            "text": "hello"
+          },
+          "text": "hello"
+        },
+        "request_id": "permission-6",
+        "shell_classified": true,
+        "title": "crew-probe_crew_probe_echo",
+        "tool_call_id": "call-6",
+        "tool_input": "{\n  \"arguments\": {\n    \"text\": \"hello\"\n  },\n  \"text\": \"hello\"\n}",
+        "tool_kind": "other",
+        "tool_name": "crew_probe_echo"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow_always",
+      "once": "allow",
+      "reject": "deny"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "arguments": {
+            "text": "hello"
+          },
+          "text": "hello"
+        },
+        "title": "crew-probe_crew_probe_echo",
+        "tool_call_id": "call-6",
+        "tool_input": "{\n  \"arguments\": {\n    \"text\": \"hello\"\n  },\n  \"text\": \"hello\"\n}",
+        "tool_kind": "other",
+        "wire_title": "crew-probe_crew_probe_echo"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      17639,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-6",
+        "tool_final": true,
+        "tool_output": "Call crew_probe_echo tool",
+        "tool_output_bytes": 25,
+        "tool_output_digest": "776a0d84e1891113fea2aacc00202f0832d4c17397851c7e7eee04dda197e009",
+        "tool_status": "completed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "`crew_probe_echo` returned:\n\n```\nprobe:hello\n```"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "`crew_probe_echo` returned:\n\n```\nprobe:hello\n```",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      17751,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "frame": "response",
+    "id": 10,
+    "prompt_tokens": [
+      7278,
+      634,
+      44694,
+      0
+    ],
+    "stop_reason": "end_turn"
+  }
+]

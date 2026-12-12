@@ -67,6 +67,9 @@ const NotificationClearButton = forwardRef<HTMLButtonElement, NotificationClearB
       aria-label={armed ? undefined : ariaLabel}
       aria-describedby={armed ? hintId : undefined}
       data-armed={armed || undefined}
+      // Armed, it answers Escape itself (disarm), so the bell sheet's Escape
+      // layer yields the press instead of closing the sheet (issue #25202).
+      data-escape-owner={armed || undefined}
       // An icon-only idle control hides until its host (`group/clear`) is
       // hovered or it takes focus; a touch screen has no hover, so it shows.
       className={`shrink-0 bg-transparent border-none p-0 cursor-pointer font-body transition-opacity ${hideAtRest ? 'opacity-0 group-hover/clear:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100' : ''} ${className}`}

@@ -27,12 +27,13 @@ Rules the block is held to:
 * **Part of the turn's context, never of the user's words.** Like
   ``[RESOURCES]`` it is built into the prompt and stored nowhere: no transcript
   row, no chat message.
-* **True when the prompt is written.** The block is built with the rest of the
-  turn's context and the prompt is written later, after the turn's gates and its
-  picture encoding. A server that connects in between would still be named as
-  starting, and the model would announce a wait for a server it can already use.
-  So the session is handed the block together with the call that builds it again
-  (:func:`_again`), and the prompt's writer sends what is true then
+* **Read again when the prompt is written.** The block is built with the rest
+  of the turn's context and the prompt is written later, after the turn's gates
+  and its picture encoding. A server that connects in between would still be
+  named as starting, and the model would spend a wait on a server it can already
+  use. So the session is handed the block together with the call that builds it
+  again (:func:`_again`), and the prompt's writer sends what is true when it
+  reads the servers, its last step before the request is encoded and written
   (``acp.mcp_block_refresh``).
 
 Builder state read and written: ``mcp_states_for_session`` is read;
@@ -82,14 +83,20 @@ _TOLD_SESSIONS = 512
 
 #: kiro-cli's Tool Search can defer Kiro Crew's own servers (``agent_sdk.tool_search``),
 #: so the wait tool may need a load first; the rule names that load as allowed.
+#: The wait comes before any word to the user: the block says what was true when
+#: the prompt was written, and a server that connects while the model writes its
+#: reply makes the wait answer at once, so a sentence said first would be about a
+#: wait nobody has. What to do after the wait is written in one place only, the
+#: wait's own answer (``mcp_tools/control_parts/mcp_wait.py`` has one text for
+#: each way it can end), so the rule cannot disagree with one of them. The rule
+#: adds a single thing no answer carries: a server that has connected is not
+#: described as having been starting.
 _CONNECTING_RULE = (
-    "If this request needs a server that is still starting: tell the user so in "
-    "one short natural sentence, in their language; call "
-    f"{MCP_SERVER_WAIT_TOOL} with its name, once, before any other tool, and do "
-    "not use a different tool in its place (if your tool list lacks it, load it "
-    "with tool_search first); then load its tool, use it and "
-    "finish the task in this turn. If the wait says it is still not ready, say "
-    "so, do what you can without it, and say they can ask again shortly. "
+    "If this request needs a server that is still starting: call "
+    f"{MCP_SERVER_WAIT_TOOL} with its name, once, before any other tool and "
+    "before you say anything about the server, and do not use a different tool "
+    "in its place (if your tool list lacks it, load it with tool_search first). "
+    "If the server has then connected, do not mention that it was starting. "
 )
 _SETTLED_RULE = (
     "For a server in any other state do not wait: if the request needs it, say "
@@ -419,12 +426,16 @@ def _again(
 
     Called each time the prompt that carries the block is written, and each
     call is one whole build against *before*: it keeps nothing of an earlier
-    call. So however often a message is written, the block it carries, the
-    record of what the window was told and the mark the turn is told under all
-    come from the same read of the states. When they cannot be read, the build
-    is from *seen*, the states the message's own text was built from: the
-    prompt then says what it said when it was built, and the record and the
-    mark say the same. The answer may be ``""``: every server the block named
-    has connected, and no block is the whole truth.
+    call. So however often a message is written, the block it carries and the
+    record of what the window was told come from the same read of the states.
+    The mark the turn is told under is handed over in :func:`_block`'s last
+    step, for a block that has a row, and two of its paths return before that
+    (nothing left to name; the states the window was already told, none still
+    starting). The session then keeps an earlier build's mark, which only a
+    prompt text that carries that build's block can match. When the states
+    cannot be read, the build is from *seen*, the states the message's own text
+    was built from: the prompt then says what it said when it was built, and
+    the record says the same. The answer may be ``""``: every server the block
+    named has connected, and no block is the whole truth.
     """
     return _block(self, session_key, key, before, _read(self, session_key) or seen)

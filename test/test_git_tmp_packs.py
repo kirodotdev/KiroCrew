@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import stat
 import time
 import types
 from pathlib import Path
@@ -26,12 +27,24 @@ from kiro_crew.git_tmp_packs import TMP_PACK_MAX_AGE_S, reap_stale_tmp_packs
 _OLD = 10 * TMP_PACK_MAX_AGE_S  # comfortably past any threshold under test
 
 
-def _plant(pack_dir: Path, name: str, *, age_s: float = 0.0, size: int = 8) -> Path:
+def _plant(
+    pack_dir: Path, name: str, *, age_s: float = 0.0, size: int = 8, read_only: bool = False
+) -> Path:
     pack_dir.mkdir(parents=True, exist_ok=True)
     target = pack_dir / name
     target.write_bytes(b"\0" * size)
     os.utime(target, (time.time() - age_s, time.time() - age_s))
+    if read_only:
+        # What Git for Windows does to the temp pack it writes.
+        os.chmod(target, stat.S_IREAD)
     return target
+
+
+def _windows_unlink(path: str) -> None:
+    """``os.unlink`` as Windows behaves: a read-only file is refused."""
+    if not os.stat(path).st_mode & stat.S_IWRITE:
+        raise PermissionError(13, "Access is denied", path)
+    os.unlink(path)
 
 
 def _plain_clone(tmp_path: Path) -> tuple[Path, Path]:
@@ -62,14 +75,49 @@ class _FakeEntry:
 class TestReapStaleTmpPacks:
     def test_reaps_only_stale_tmp_packs(self, tmp_path: Path) -> None:
         clone, pack_dir = _plain_clone(tmp_path)
-        old = _plant(pack_dir, "tmp_pack_abc123", age_s=_OLD)
-        fresh = _plant(pack_dir, "tmp_pack_def456")
-        keeper = _plant(pack_dir, "pack-0123abcd.pack")
+        old = _plant(pack_dir, "tmp_pack_abc123", age_s=_OLD, read_only=True)
+        fresh = _plant(pack_dir, "tmp_pack_def456", read_only=True)
+        keeper = _plant(pack_dir, "pack-0123abcd.pack", read_only=True)
         reaped = reap_stale_tmp_packs(clone)
         assert reaped == [str(old)]
         assert not old.exists()
         assert fresh.exists(), "a possibly in-flight pack must survive"
         assert keeper.exists(), "finished packs are not the janitor's business"
+
+    def test_read_only_stale_pack_is_reaped_where_unlink_refuses_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clone, pack_dir = _plain_clone(tmp_path)
+        old = _plant(pack_dir, "tmp_pack_readonly", age_s=_OLD, read_only=True)
+        fresh = _plant(pack_dir, "tmp_pack_inflight", read_only=True)
+        keeper = _plant(pack_dir, "pack-0123abcd.pack", read_only=True)
+        stub_os = types.SimpleNamespace(
+            scandir=os.scandir, unlink=_windows_unlink, chmod=os.chmod, path=os.path
+        )
+        monkeypatch.setattr(git_tmp_packs, "os", stub_os)
+        assert reap_stale_tmp_packs(clone) == [str(old)]
+        assert not old.exists()
+        assert fresh.exists(), "a possibly in-flight pack must survive"
+        assert keeper.exists(), "finished packs are not the janitor's business"
+
+    def test_held_open_pack_is_left_in_place_without_raising(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clone, pack_dir = _plain_clone(tmp_path)
+        held = _plant(pack_dir, "tmp_pack_held", age_s=_OLD, read_only=True)
+        attempts: list[str] = []
+
+        def _held_unlink(path: str) -> None:
+            attempts.append(path)
+            raise PermissionError(13, "The process cannot access the file", path)
+
+        stub_os = types.SimpleNamespace(
+            scandir=os.scandir, unlink=_held_unlink, chmod=os.chmod, path=os.path
+        )
+        monkeypatch.setattr(git_tmp_packs, "os", stub_os)
+        assert reap_stale_tmp_packs(clone) == []
+        assert held.exists()
+        assert attempts == [str(held), str(held)], "one retry after clearing read-only, no more"
 
     def test_custom_threshold_shrinks_the_backlog_window(self, tmp_path: Path) -> None:
         clone, pack_dir = _plain_clone(tmp_path)

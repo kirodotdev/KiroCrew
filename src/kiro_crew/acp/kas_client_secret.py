@@ -44,10 +44,13 @@ class PreregClient:
     value: str = field(repr=False)
     url: str
     client_id: str
+    #: The ``oauth.issuer`` the server's entry sends, or ``""``. A changed issuer
+    #: moves the secret's pin on the engine, so the same secret is sent again.
+    issuer: str = ""
 
     def digest(self) -> str:
-        """Which secret this is for this client, without the secret itself."""
-        material = "\0".join((self.url, self.client_id, self.value))
+        """Which secret this is for this client and issuer, without the secret itself."""
+        material = "\0".join((self.url, self.client_id, self.issuer, self.value))
         return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
@@ -72,8 +75,14 @@ def declared_clients(
         oauth = server.get("oauth") if isinstance(server, dict) else None
         client_id = oauth.get("clientId") if isinstance(oauth, dict) else None
         url = server.get("url") if isinstance(server, dict) else None
+        issuer = oauth.get("issuer") if isinstance(oauth, dict) else None
         if isinstance(client_id, str) and client_id and isinstance(url, str) and url:
-            out[name] = PreregClient(value=value, url=url, client_id=client_id)
+            out[name] = PreregClient(
+                value=value,
+                url=url,
+                client_id=client_id,
+                issuer=issuer if isinstance(issuer, str) else "",
+            )
     return out
 
 
@@ -83,7 +92,7 @@ async def deliver_prereg_clients(
     """Send each of *collected* to the engine for *session_id*, awaited in turn.
 
     A client (url and client id) whose LAST secret this engine process took is the
-    same one is not sent again: the engine keeps it in the store, and each send
+    same one, under the same ``oauth.issuer``, is not sent again: the engine keeps it in the store, and each send
     reconnects the servers that use it. Only the latest secret per client is
     remembered, so a secret restored after a change is sent again. A refused or
     failed send is logged and the session goes on; its server then asks for a

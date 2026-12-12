@@ -17,8 +17,8 @@
  * so the tests can pin it without a DOM.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { isCancelledError, type QueryClient, QueryClientContext, queryOptions, useQuery } from '@tanstack/react-query'
 
 import { api } from '../api/client'
 import { browserLiveFrameUrl } from '../api/client/browserLive'
@@ -359,37 +359,67 @@ export function useRecordedThumb(sessionKey: string, turnId: string, enabled: bo
   const [url, setUrl] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  // Every finished card of a chat reads the same list, so with a query client they
+  // share one cached read with each other and with the big view. The app SDK embed
+  // mounts the card with no query client; there each card reads the list itself.
+  const client = useContext(QueryClientContext)
+  // When the card first wanted this turn's thumbnail: its turn had ended by then.
+  const firstAsked = useRef<{ turn: string; at: number } | null>(null)
   useEffect(() => {
     if (!enabled) return
     const ctl = new AbortController()
     setFailed(false)
-    api.browserLiveRecordings(sessionKey, ctl.signal)
-      .then((raw) => {
-        const hit = raw === null ? undefined : readRecordingList(raw).find(r => r.turnId === turnId)
+    const turn = `${sessionKey}\n${turnId}`
+    if (firstAsked.current?.turn !== turn) firstAsked.current = { turn, at: Date.now() }
+    const asked = firstAsked.current.at
+    const find = (list: RecordingSummary[] | null) => list?.find(r => r.turnId === turnId)
+    const read = client ? sharedRead(client) : api.browserLiveRecordings(sessionKey, ctl.signal).then(raw => (raw === null ? null : readRecordingList(raw)))
+    read
+      .then((list) => {
+        if (ctl.signal.aborted) return
+        const hit = find(list)
         setUrl(hit && hit.frameCount > 0 ? browserLiveFrameUrl(sessionKey, turnId, hit.frameCount - 1) : null)
       })
-      .catch(() => {
-        // An abort is the effect ending, not a failure; anything else is shown, with a retry.
-        if (!ctl.signal.aborted) setFailed(true)
+      .catch((e: unknown) => {
+        // An abort is the effect ending, not a failure. The big view closing while
+        // its read was in flight cancels that shared read: read the list again.
+        // Anything else is shown, with a retry.
+        if (ctl.signal.aborted) return
+        if (isCancelledError(e)) setAttempt(n => n + 1)
+        else setFailed(true)
       })
+    // A list read before the card first asked can predate the turn's end, so lack
+    // it or still count its frames as it records: read that one again, once.
+    async function sharedRead(qc: QueryClient) {
+      const query = recordingListQuery(sessionKey)
+      const list = await qc.fetchQuery(query)
+      const hit = find(list)
+      const settled = list === null || (hit !== undefined && !hit.live)
+      if (settled || (qc.getQueryState(query.queryKey)?.dataUpdatedAt ?? 0) >= asked) return list
+      return qc.fetchQuery({ ...query, staleTime: 0 })
+    }
     return () => ctl.abort()
-  }, [sessionKey, turnId, enabled, attempt])
+  }, [client, sessionKey, turnId, enabled, attempt])
   const retry = useCallback(() => setAttempt(n => n + 1), [])
   return { url: enabled ? url : null, failed: enabled && failed, retry }
 }
 
-/** The session's recorded turns, or null when the gateway keeps none. */
-export function useRecordingList(sessionKey: string | null, enabled: boolean) {
-  return useQuery({
-    queryKey: recordingsQueryKey(sessionKey ?? ''),
+/** The session's recordings list as one query, shared by the finished cards and the big view. */
+function recordingListQuery(sessionKey: string) {
+  return queryOptions({
+    queryKey: recordingsQueryKey(sessionKey),
     queryFn: async ({ signal }) => {
-      const raw = await api.browserLiveRecordings(sessionKey as string, signal)
+      const raw = await api.browserLiveRecordings(sessionKey, signal)
       return raw === null ? null : readRecordingList(raw)
     },
-    enabled: enabled && !!sessionKey,
     staleTime: 5_000,
     retry: false,
   })
+}
+
+/** The session's recorded turns, or null when the gateway keeps none. */
+export function useRecordingList(sessionKey: string | null, enabled: boolean) {
+  return useQuery({ ...recordingListQuery(sessionKey ?? ''), enabled: enabled && !!sessionKey })
 }
 
 /**
@@ -413,9 +443,12 @@ export function useRecording(sessionKey: string | null, turnId: string | null, m
     refetchInterval: (query) => (query.state.data?.live ? LIVE_RECORDING_REFRESH_MS : false),
   })
   const ringLength = memory?.ring.length ?? 0
+  // `pickRecording` reads the card's memory only when the gateway's recording has no
+  // frame, so the ring is not copied on every agent step while that recording plays.
+  const serverHasFrames = (q.data?.frames.length ?? 0) > 0
   // The ring grows in place, so its length is part of the key.
   // eslint-disable-next-line react-hooks/exhaustive-deps -- ringLength stands for the ring's contents
-  const fromMemory = useMemo(() => (memory ? recordingFromMemory(memory) : null), [memory, ringLength])
+  const fromMemory = useMemo(() => (memory && !serverHasFrames ? recordingFromMemory(memory) : null), [memory, ringLength, serverHasFrames])
   return { ...pickRecording(q.data ?? null, fromMemory, q.isLoading), error: q.error }
 }
 

@@ -18,10 +18,15 @@ import {
   classifyUses,
   collectRouteElementSpans,
   collectTabPanels,
+  drawingEdges,
+  exportedComponent,
   makeRouteLabel,
   parseSource,
+  resolveReexports,
   scanCandidates,
   scanImports,
+  shownOnArrival,
+  trustRootFileSet,
 } from '../../scripts/lib/ui-index.mjs'
 import { UI_CONDITIONS, UI_REVEAL_STATES } from './conditions'
 
@@ -211,6 +216,136 @@ describe('which one page a file is drawn on', () => {
     expect(k({ tag: 'input', type: 'checkbox' })).toBe('toggle')
     expect(k({ tag: 'input', type: 'text' })).toBe('field')
     expect(k({ tag: 'summary' })).toBe('disclosure')
+  })
+})
+
+describe('what an import draws', () => {
+  type DrawEdge = { to: string; binds: string[]; imported?: Record<string, string>; reexport?: unknown }
+  const scan = (src: string) => scanImports(parseSource(src, '/virtual/E.tsx')) as DrawEdge[]
+  const targets = (g: Map<string, DrawEdge[]>, f: string) => [...new Set(g.get(f)!.map((e) => e.to))].sort()
+  // A page that takes one tab from a barrel listing two, and one that takes it lazily.
+  const barrel = () => new Map<string, DrawEdge[]>([
+    ['Caps.tsx', [{ to: 'overview/index.ts', binds: ['SkillsTab'], imported: { SkillsTab: 'SkillsTab' } }]],
+    ['Dev.tsx', [{ to: 'overview/index.ts', binds: ['ConfigPage'], imported: { ConfigPage: 'CfgTab' } }]],
+    ['Whole.tsx', [{ to: 'overview/index.ts', binds: ['O'], imported: {} }]],
+    ['overview/index.ts', [
+      { to: 'overview/MemoryTab.tsx', binds: [], reexport: { MemoryTab: 'default' } },
+      { to: 'overview/SkillsTab.tsx', binds: [], reexport: { SkillsTab: 'default' } },
+      { to: 'overview/more.ts', binds: [], reexport: '*' },
+    ]],
+    ['overview/more.ts', [{ to: 'overview/CfgTab.tsx', binds: [], reexport: { CfgTab: 'CfgTab' } }]],
+    ['overview/MemoryTab.tsx', []], ['overview/SkillsTab.tsx', []], ['overview/CfgTab.tsx', []],
+  ])
+
+  it('records what a re-export forwards, by name or whole', () => {
+    expect(scan("export { default as MemoryTab, Other } from './a'\nexport * from './b'\nexport * as ns from './c'\n").map((e) => e.reexport))
+      .toEqual([{ MemoryTab: 'default', Other: 'Other' }, '*', { ns: '*' }])
+  })
+
+  it('follows a barrel by the names a file imports from it', () => {
+    const g = resolveReexports(barrel()) as Map<string, DrawEdge[]>
+    expect(targets(g, 'Caps.tsx')).toEqual(['overview/SkillsTab.tsx'])
+    // Through an `export *` to the module that defines the name.
+    expect(targets(g, 'Dev.tsx')).toEqual(['overview/CfgTab.tsx', 'overview/index.ts'])
+    // A namespace or lazy binding takes the whole module, so every name it forwards.
+    expect(targets(g, 'Whole.tsx')).toEqual(['overview/CfgTab.tsx', 'overview/MemoryTab.tsx', 'overview/SkillsTab.tsx', 'overview/index.ts', 'overview/more.ts'])
+    expect(g.get('overview/index.ts')).toEqual([])
+  })
+
+  it('never takes a default through `export *`, nor a whole module through a named re-export', () => {
+    const g = resolveReexports(new Map<string, DrawEdge[]>([
+      ['Own.tsx', [{ to: 'b/index.tsx', binds: ['B'], imported: { B: 'default' } }]],
+      ['b/index.tsx', [
+        { to: 'b/Star.tsx', binds: [], reexport: '*' },
+        { to: 'b/inner.ts', binds: [], reexport: { Pick: 'Pick' } },
+      ]],
+      ['b/inner.ts', [{ to: 'b/Other.tsx', binds: [], reexport: { Other: 'Other' } }]],
+      ['Lazy.tsx', [{ to: 'b/index.tsx', binds: ['L'], imported: {} }]],
+      ['b/Star.tsx', []], ['b/Other.tsx', []],
+    ])) as Map<string, DrawEdge[]>
+    expect(targets(g, 'Own.tsx')).toEqual(['b/index.tsx'])
+    // The whole barrel: its own code, what `export *` forwards, and only `Pick` of inner.ts.
+    expect(targets(g, 'Lazy.tsx')).toEqual(['b/Star.tsx', 'b/index.tsx', 'b/inner.ts'])
+  })
+
+  it('names the one component a module exports, or none when it exports several', () => {
+    const one = (src: string) => exportedComponent(parseSource(src, '/virtual/C.tsx'))
+    expect(one('export default function Panel() { return null }\nexport const LIMIT = 3\nexport const PanelContext = createContext(null)\n')).toBe('default')
+    expect(one('export function Panel() { return null }\nexport const StatusBadge = () => null\n')).toBeNull()
+    expect(one('const Panel = () => null\nexport { Panel }\nexport { Other } from "./b"\n')).toBe('Panel')
+  })
+
+  it('counts a page root as shown on arrival even when it exports several components', () => {
+    const files = new Map([
+      ['Page.tsx', parseSource('export default function Page() { return null }\nexport function Helper() { return null }\n', '/virtual/Page.tsx')],
+      ['Other.tsx', parseSource('export function A() { return null }\nexport function B() { return null }\n', '/virtual/Other.tsx')],
+    ])
+    const graph = new Map<string, DrawEdge[]>([['Page.tsx', [{ to: 'Other.tsx', binds: ['A'], imported: { A: 'A' } }]], ['Other.tsx', []]])
+    const shown = shownOnArrival({ graph, starts: new Map([['/p', new Set(['Page.tsx'])]]), blocked: new Set(), sfOf: (f: string) => files.get(f) })
+    expect(shown('Page.tsx', '/p')).toBe(true)
+    // Reached through an import, a several-component file still proves nothing.
+    expect(shown('Other.tsx', '/p')).toBe(false)
+  })
+
+  it('reads a tab panel whose key test leads an && chain', () => {
+    const sf = parseSource("export const S = () => <L tabs={t}>{tab => tab === 'people' && preview && <People />}</L>", '/virtual/S.tsx')
+    expect((collectTabPanels(sf, new Set(['people'])) as { key: string }[]).map((s) => s.key)).toEqual(['people'])
+  })
+
+  it('reads the exports a lazy import picks off its module', () => {
+    const e = scan("const Cfg = lazy(() => import('./overview').then(m => ({ default: () => <><m.KiroCrewCfgTab /><m.AgentCfgTab /></> })))\n")
+    expect(e.map((x) => x.imported)).toEqual([{ Cfg: 'AgentCfgTab' }, { Cfg: 'KiroCrewCfgTab' }])
+    // The module used whole: no pick.
+    expect(scan("const P = lazy(() => import('./p').then(m => ({ default: pick(m) })))\n").map((x) => x.imported)).toEqual([undefined])
+  })
+
+  it('draws through a component, a .tsx module or a bare import, never a helper from a .ts module', () => {
+    const g = new Map<string, DrawEdge[]>([['Page.tsx', [
+      { to: 'prefetch.ts', binds: ['prefetchHandlers'], imported: { prefetchHandlers: 'prefetchHandlers' } },
+      { to: 'links.ts', binds: ['TAB_PARAM'], imported: { TAB_PARAM: 'TAB_PARAM' } },
+      { to: 'OAuthPanel.tsx', binds: ['OAuthPanel'], imported: { OAuthPanel: 'OAuthPanel' } },
+      { to: 'renderers.tsx', binds: ['renderItem'], imported: { renderItem: 'renderItem' } },
+      { to: 'Lazy.tsx', binds: ['Lazy'], imported: {} },
+      { to: 'side.ts', binds: [] },
+    ]]])
+    expect(targets(drawingEdges(g) as Map<string, DrawEdge[]>, 'Page.tsx')).toEqual(['Lazy.tsx', 'OAuthPanel.tsx', 'renderers.tsx', 'side.ts'])
+  })
+
+  it('keeps a deny for a file the ceiling tab reaches only through a helper module', () => {
+    // Security panel -> a helper from util.ts -> Panel.tsx. The narrowed graph drops
+    // that helper edge (it draws nothing), but the deny must still cover Panel.tsx.
+    const g = new Map<string, DrawEdge[]>([
+      ['src/App.tsx', [{ to: 'src/Settings.tsx', binds: ['Settings'], imported: { Settings: 'default' } }]],
+      ['src/main.tsx', [{ to: 'src/App.tsx', binds: ['App'], imported: { App: 'default' } }]],
+      ['src/Settings.tsx', [{ to: 'src/Security.tsx', binds: ['Security'], imported: { Security: 'Security' } }]],
+      ['src/Security.tsx', [{ to: 'src/util.ts', binds: ['helper'], imported: { helper: 'helper' } }]],
+      ['src/util.ts', [{ to: 'src/Panel.tsx', binds: ['Panel'], imported: { Panel: 'Panel' } }]],
+      ['src/Panel.tsx', []],
+    ])
+    const inputs = (graph: Map<string, DrawEdge[]>) => ({
+      graph, appRel: 'src/App.tsx', mainRel: 'src/main.tsx',
+      appUses: new Map([['Settings', new Set(['route:/settings/*'])]]),
+      routeLabel: (p: string) => (p === '/settings/*' ? 'page.settings' : null),
+      tabHosts: new Map([['src/Settings.tsx', {
+        page: 'page.settings', tabs: new Map([['security', 'settings.tab.security']]), spans: [],
+        uses: new Map([['Security', new Set(['tab:security'])]]),
+      }]]),
+      isAppFile: () => false,
+    })
+    expect(trustRootFileSet(inputs(g)).has('src/Panel.tsx')).toBe(true)
+    // What the narrowed graph would give: the deny is gone.
+    expect(trustRootFileSet(inputs(drawingEdges(resolveReexports(g)) as Map<string, DrawEdge[]>)).has('src/Panel.tsx')).toBe(false)
+    // The generator computes it from the full graph, never the narrowed one.
+    const gen = fs.readFileSync(path.resolve(__dirname, '../../scripts/gen-ui-index.mjs'), 'utf-8')
+    expect(gen).toMatch(/trustRootFileSet\(\{\s*graph, /)
+  })
+
+  it('treats an entry of a keyed panel map as closed, a plain prop as open', () => {
+    const src = `import { Btn } from './components/ui'
+import { i18nT } from './i18n/t'
+export const P = () => <Shell memories={<Btn>{i18nT('k.a')}</Btn>} panels={{ settings: <Btn>{i18nT('k.b')}</Btn>, graph: (<Btn>{i18nT('k.c')}</Btn>) }} />`
+    const found = scanCandidates(src, '/virtual/src/P.tsx', 'src/P.tsx') as { keys: string[]; inContainer: boolean }[]
+    expect(found.map((c) => [c.keys[0], c.inContainer])).toEqual([['k.a', false], ['k.b', true], ['k.c', true]])
   })
 })
 

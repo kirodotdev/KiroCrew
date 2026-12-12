@@ -112,6 +112,11 @@ describe('McpRowSignIn', () => {
     expect(link).toHaveAttribute('href', 'https://mcp.notion.com/authorize')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    // The address itself is on screen too, so a press that opens nothing
+    // still leaves a link to open or copy.
+    const shown = screen.getByRole('link', { name: 'https://mcp.notion.com/authorize' })
+    expect(shown).toHaveAttribute('href', 'https://mcp.notion.com/authorize')
+    expect(shown).toHaveAttribute('target', '_blank')
     // The relay disclosure is present alongside the authorize link.
     expect(screen.getByRole('button', { name: /connection error after authorizing/ })).toBeInTheDocument()
   })

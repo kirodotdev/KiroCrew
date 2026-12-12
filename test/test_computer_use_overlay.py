@@ -92,9 +92,7 @@ _SCREEN_W = 3008.0
 _SCREEN_H = 1692.0
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Fakes
-# ──────────────────────────────────────────────────────────────────────────
 class _FakeStdin:
     """An ``asyncio`` StreamWriter stand-in that records what was written."""
 
@@ -273,9 +271,7 @@ def spawned(monkeypatch):
     return {"procs": created, "kwargs": kwargs_log, "argv": argv_log, "configure": _factory}
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Enable gate
-# ──────────────────────────────────────────────────────────────────────────
 class TestEnableGate:
     def test_disabled_off_macos_even_when_config_says_yes(self, monkeypatch):
         """No cross-platform equivalent exists, so the answer is no, not a try."""
@@ -292,7 +288,7 @@ class TestEnableGate:
     def test_default_off_when_the_config_field_is_absent(self, monkeypatch):
         """A build whose dataclass predates the field must not start drawing.
 
-        The field is owned by ``config/integration_sections.py``, so this module reads it through
+        The field is owned by ``config/sections_computer_use.py``, so this module reads it through
         ``getattr``; a missing field can only ever mean "no decoration".
         """
 
@@ -326,9 +322,7 @@ class TestEnableGate:
         assert cursor_motion_enabled() is False
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Supervisor: the no-op contract
-# ──────────────────────────────────────────────────────────────────────────
 class TestNoOpWhenDisabled:
     @pytest.mark.asyncio
     async def test_nothing_is_spawned_off_macos(self, monkeypatch):
@@ -370,9 +364,7 @@ class TestNoOpWhenDisabled:
         await overlay.stop()  # idempotent
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Supervisor: spawn / write / reap
-# ──────────────────────────────────────────────────────────────────────────
 class TestSupervisorLifecycle:
     @pytest.mark.asyncio
     async def test_first_move_spawns_once_and_ships_the_sampled_path(self, enabled, spawned):
@@ -722,10 +714,10 @@ class TestShowPointerMotion:
         """The singleton must hold on the pool the pointer path actually runs on.
 
         ``show_pointer_motion`` is SYNC and is called from ``tools._perform`` inside
-        ``dispatch_tool``, which the gateway offloads onto ``subprocess_executor()``
-        — an 8-worker pool — so ``get_shared_overlay`` is reached concurrently from
-        real threads. Without a lock two callers both saw ``None``, built two
-        ``CursorOverlay`` objects and orphaned one: unreachable afterwards (``stop``
+        ``dispatch_tool``, which the gateway offloads onto computer use's dispatch
+        pool, which runs several calls at once, so ``get_shared_overlay`` is reached
+        concurrently from real threads. Without a lock two callers both saw ``None``,
+        built two ``CursorOverlay`` objects and orphaned one: unreachable afterwards (``stop``
         and ``reset_shared_overlay`` both go through the global), so its
         ``overlay_proc`` child leaks for the gateway's life, and the two fake cursors
         fight over the screen — the exact thing the singleton exists to prevent.
@@ -753,9 +745,7 @@ class TestShowPointerMotion:
             overlay_mod.reset_shared_overlay()
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Renderer: window construction against a fake ObjC runtime
-# ──────────────────────────────────────────────────────────────────────────
 class TestWindowConstruction:
     def test_the_load_bearing_selectors_are_all_sent(self):
         runtime = _FakeRuntime()
@@ -1032,9 +1022,7 @@ class TestAnimation:
         assert slept == [0.01]
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Renderer: the stdin command protocol
-# ──────────────────────────────────────────────────────────────────────────
 class TestCommandParsing:
     @pytest.mark.parametrize(
         "line",

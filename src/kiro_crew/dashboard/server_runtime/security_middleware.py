@@ -29,10 +29,12 @@ if TYPE_CHECKING:
         current_context,
         internal_path_matches,
         is_csrf_exempt,
+        is_pane_relay_bypass,
         is_proxied_request,
         logger,
         mark_audit_claimed,
         published_relay_caller,
+        redact_capability_in_path,
         safe_context_call,
         sel,
         sel_is_warm,
@@ -142,14 +144,21 @@ async def _audit_denied(caller: str, request: web.Request, error: str) -> None:
     """
     mark_audit_claimed(request)
     actor = audit_actor(request, caller)
+    # The pane-relay path carries a bearer capability; mask it before it reaches
+    # the SEL operation/resources fields, so a pre-handler denial (bad host, a
+    # failed origin check) cannot write the secret to the audit log. A non-relay
+    # path is returned unchanged. This writes to the SEL audit STORE, not a logging
+    # handler, so the log_redaction record factory never sees it -- the mask here is
+    # required, not a duplicate of that floor.
+    audit_path = redact_capability_in_path(request.path)
 
     def _write() -> None:
         sel().log_api_access(
             caller=actor,
             forwarded=is_proxied_request(request),
-            operation=f"{request.method} {request.path}",
+            operation=f"{request.method} {audit_path}",
             outcome="denied",
-            resources=request.path,
+            resources=audit_path,
             error=error,
         )
 
@@ -338,8 +347,17 @@ def _make_csrf_middleware(caller: str) -> Callable:
         request: web.Request,
         handler: object,
     ) -> web.StreamResponse:
-        guarded = request.method not in _CSRF_SAFE_METHODS and not is_csrf_exempt(
-            request.path, request.method
+        guarded = (
+            request.method not in _CSRF_SAFE_METHODS
+            and not is_csrf_exempt(request.path, request.method)
+            # The pane relay is capability-authenticated and opaque-origin: an
+            # opaque pane's writes carry Origin: null, which the CSRF Origin check
+            # refuses. The relay's own capability validation and its Origin check
+            # (null-only, then rewritten to the forward's origin) are the CSRF
+            # control here, the same pattern /app-frame-fetch/ uses. Matched on the
+            # exact raw /instance-pane/ prefix (is_pane_relay_bypass), so an encoded
+            # slash cannot widen it.
+            and not is_pane_relay_bypass(request)
         )
         if guarded and not check_origin(request, require=True, fallback_header="Referer"):
             await _audit_denied(

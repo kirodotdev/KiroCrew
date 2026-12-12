@@ -14,9 +14,7 @@ from hypothesis import strategies as st
 from kiro_crew.apps.discovery import discover_builtin_apps
 from kiro_crew.apps.manifest import RESERVED_APP_NAMES, UNPORTABLE_APP_NAMES
 
-# ---------------------------------------------------------------------------
 # Helpers
-# ---------------------------------------------------------------------------
 
 
 def _write_manifest(app_dir: Path, manifest: dict) -> None:
@@ -36,9 +34,7 @@ def _valid_manifest(name: str) -> dict:
     }
 
 
-# ---------------------------------------------------------------------------
 # Strategies
-# ---------------------------------------------------------------------------
 
 def _app_name() -> st.SearchStrategy[str]:
     """Generate valid kebab-case app names (no trailing hyphens).
@@ -55,9 +51,7 @@ def _app_name() -> st.SearchStrategy[str]:
     )
 
 
-# ---------------------------------------------------------------------------
 # Property 7: Builtin discovery finds all valid manifests
-# ---------------------------------------------------------------------------
 
 
 class TestBuiltinDiscovery:
@@ -136,9 +130,7 @@ class TestBuiltinDiscovery:
         assert apps[0]["name"] == "good-app"
 
 
-# ---------------------------------------------------------------------------
 # Property 8: Discovered builtins have correct classification
-# ---------------------------------------------------------------------------
 
 
 class TestBuiltinClassification:
@@ -214,9 +206,7 @@ class TestBuiltinClassification:
         assert app["backend"]["hooks"]["on_startup"] == "backend.hooks:startup"
 
 
-# ---------------------------------------------------------------------------
 # Store visibility: hidden builtins stay installed but drop out of Browse
-# ---------------------------------------------------------------------------
 
 
 class TestHiddenBuiltins:
@@ -246,9 +236,6 @@ class TestHiddenBuiltins:
         assert "deploy-web" not in shipped, (
             "deploy-web builtin should no longer exist — folded into Artifacts core"
         )
-
-
-# ---------------------------------------------------------------------------
 
 
 class TestAgentsAndSkillsSurviveDiscovery:
@@ -327,9 +314,7 @@ class TestAgentsAndSkillsSurviveDiscovery:
         )
 
 
-# ---------------------------------------------------------------------------
 # The package's own builtins/ is scanned once per process
-# ---------------------------------------------------------------------------
 
 
 def _as_package_builtins(monkeypatch, builtins_dir: Path) -> list[str]:

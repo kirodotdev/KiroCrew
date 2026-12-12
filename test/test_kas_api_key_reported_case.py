@@ -137,7 +137,7 @@ def key_only_crew(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(acp_kas_bundle, "installed_bundle", lambda: bundle)
     monkeypatch.setattr(acp_kas_bundle, "engine_roots", lambda: [engine])
-    monkeypatch.setattr(kas_harness, "ensure_engine_bundle_cache", lambda argv: None)
+    monkeypatch.setattr(kas_harness, "ensure_engine_bundle_cache", lambda argv, **_kw: None)
     capture = tmp_path / "engine-capture.json"
     monkeypatch.setenv("KIROCREW_TEST_ENGINE_CAPTURE", str(capture))
     monkeypatch.setenv("KIROCREW_TEST_ENGINE_MODELS", json.dumps(_SEAT_MODELS))

@@ -23,7 +23,6 @@ import pytest
 from kiro_crew.acp import session_handle as sh
 from kiro_crew.acp import skill_projection  # bound before a fixture patches its paths
 from kiro_crew.acp.harness import harness_for
-from kiro_crew.acp.harness.kas_cloud import CLOUD_SANDBOX_TARGET, KasCloudSandboxHarness
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID
 from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeError
 from kiro_crew.acp.types import (
@@ -1001,15 +1000,3 @@ class TestSessionNewModeId:
         )
         assert out is params
         assert activated == "kirocrew"
-
-    def test_a_cloud_sandbox_names_no_mode(self):
-        """The cloud harness activates nothing, so it names no mode either."""
-        caps = {"_meta": {"kiro": {"executionTargets": [CLOUD_SANDBOX_TARGET]}}}
-        out, activated = KasCloudSandboxHarness().session_request(
-            METHOD_SESSION_NEW,
-            _batch_request({"id": "kirocrew"}),
-            "kirocrew",
-            agent_capabilities=caps,
-        )
-        assert "modeId" not in out["_meta"]["kiro"]
-        assert activated is None

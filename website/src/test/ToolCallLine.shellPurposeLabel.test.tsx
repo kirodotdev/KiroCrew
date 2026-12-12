@@ -76,7 +76,7 @@ describe('ToolCallLine simplified shell labels', () => {
   it('shows a flood-length prose purpose intact instead of its first word', () => {
     expect(LONG_PURPOSE.length).toBeGreaterThan(200)
     const msg = toolMsg('tc_purpose')
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, {
+    renderWithProviders(<ToolCallLine message={msg} />, {
       store: storeFor(msg, LONG_PURPOSE),
     })
     expect(labelText()).toBe(LONG_PURPOSE)
@@ -84,7 +84,7 @@ describe('ToolCallLine simplified shell labels', () => {
 
   it('still digests a purpose-less flood-length command to its binaries', () => {
     const msg = toolMsg('tc_bare')
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, {
+    renderWithProviders(<ToolCallLine message={msg} />, {
       store: storeFor(msg),
     })
     // cd is bookkeeping; the meaningful binaries survive, the quoting wall
@@ -97,7 +97,7 @@ describe('ToolCallLine simplified shell labels', () => {
     // pickToolLabel falls back to the raw title — which IS the command, and
     // must digest exactly like the purpose-less case.
     const msg = toolMsg('tc_lang')
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, {
+    renderWithProviders(<ToolCallLine message={msg} />, {
       store: storeFor(msg, `运行完整的基准测试套件并归档原始直方图，${'长'.repeat(200)}`),
     })
     expect(labelText()).toBe('sed, python3')

@@ -29,8 +29,36 @@ import { flushSync } from 'react-dom'
 export const DOCK_CLEARANCE_PX = 16
 
 /**
+ * A card in the dock that has to leave the conversation in view, and stay
+ * inside a short pane (one half of a stacked split), marks itself with
+ * `DOCK_CARD_ATTR` and takes
+ * `DOCK_CARD_MAX_H`. The hook below publishes the two numbers that cap reads,
+ * as CSS variables on the dock root: the pane's height, and the height of
+ * everything in the dock other than the card. The cap is the smaller of two
+ * heights: half the window, and what the pane has left after the rest of the
+ * dock and 4rem kept for the conversation. In a pane as tall as the window the
+ * first one binds, so the card leaves the conversation in view; in a short
+ * pane the second does. Where no dock root sets the variables, the second
+ * falls back to the small viewport height and a composer of 7rem.
+ * `DOCK_CARD_CAP_H` is the same length as a height, for an element that
+ * measures the cap (the override card's mirror does: it gives way first, and
+ * a mirror with no room for its title line and one row of details is not
+ * drawn). Both stay literals so Tailwind reads them from source.
+ *
+ * shortcut: the card never goes under 6rem, the room its buttons and one line
+ * need. When the rest of the dock alone leaves less than that, the dock is
+ * taller than the pane; fixing that means capping the dock itself in every host.
+ */
+export const CHAT_PANE_HEIGHT_VAR = '--chat-pane-h'
+export const CHAT_DOCK_REST_VAR = '--chat-dock-rest'
+export const DOCK_CARD_ATTR = 'data-dock-card'
+export const DOCK_CARD_MAX_H = 'max-h-[max(6rem,min(50svh,calc(var(--chat-pane-h,100svh)_-_var(--chat-dock-rest,7rem)_-_4rem)))]'
+export const DOCK_CARD_CAP_H = 'h-[max(6rem,min(50svh,calc(var(--chat-pane-h,100svh)_-_var(--chat-dock-rest,7rem)_-_4rem)))]'
+
+/**
  * The dock's measured height and scrollbar gutter, plus the composer box ref
- * (the quote flight's target).
+ * (the quote flight's target). It sets `CHAT_PANE_HEIGHT_VAR` and
+ * `CHAT_DOCK_REST_VAR` on the dock root from the same measurement.
  */
 export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | null>) {
   const inputAreaRef = useRef<HTMLDivElement>(null)
@@ -54,14 +82,47 @@ export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | n
   // reserves its own width.
   const [dockGutter, setDockGutter] = useState(0)
   const dockObserverRef = useRef<ResizeObserver | null>(null)
+  const dockFrameRef = useRef(0)
   const dockRef = useCallback((el: HTMLDivElement | null) => {
     dockObserverRef.current?.disconnect()
     dockObserverRef.current = null
+    cancelAnimationFrame(dockFrameRef.current)
     if (!el) { setDockH(0); setDockGutter(0); return }
+    // The card the observer watches, found at measure time: a card that swaps
+    // height with a sibling in one frame leaves the dock's own box unchanged.
+    let watchedCard: Element | null = null
+    // The two variables as last handed to a frame, so an unchanged measurement writes nothing.
+    let published = ''
     const measure = () => {
       setDockH(el.offsetHeight)
       const sc = scrollerRef.current
       setDockGutter(sc ? Math.max(0, sc.offsetWidth - sc.clientWidth) : 0)
+      // The pane is the smaller of the scroller and the box the dock floats
+      // in: a dock taller than the pane pads the scroller's own box past the
+      // pane. That box is read and not watched, because observing an ancestor
+      // from inside a delivery makes the browser report a resize-loop error.
+      const heights = [sc?.clientHeight ?? 0, el.offsetParent?.clientHeight ?? 0].filter(h => h > 0)
+      const pane = heights.length ? `${Math.min(...heights)}px` : ''
+      const card = el.querySelector<HTMLElement>(`[${DOCK_CARD_ATTR}]`)
+      const rest = `${Math.max(0, el.offsetHeight - (card?.offsetHeight ?? 0))}px`
+      if (`${pane} ${rest}` !== published) {
+        published = `${pane} ${rest}`
+        // Written on the next frame, never inside the observer's callback: the
+        // write resizes the card and the dock this observer watches, and the
+        // browser reports the second delivery it then owes in one frame as a
+        // resize-loop error.
+        cancelAnimationFrame(dockFrameRef.current)
+        dockFrameRef.current = requestAnimationFrame(() => {
+          if (pane) el.style.setProperty(CHAT_PANE_HEIGHT_VAR, pane)
+          else el.style.removeProperty(CHAT_PANE_HEIGHT_VAR)
+          el.style.setProperty(CHAT_DOCK_REST_VAR, rest)
+        })
+      }
+      if (card !== watchedCard) {
+        if (watchedCard) dockObserverRef.current?.unobserve(watchedCard)
+        if (card) dockObserverRef.current?.observe(card)
+        watchedCard = card
+      }
     }
     if (typeof ResizeObserver === 'undefined') { measure(); return }
     // The first measurement comes from the observer's first delivery, which
@@ -75,12 +136,13 @@ export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | n
       if (first) { first = false; flushSync(measure); return }
       measure()
     })
+    // Set before the first delivery, which is when `measure` starts watching a card.
+    dockObserverRef.current = ro
     ro.observe(el)
     // The gutter is the scroller's own reserved column, so watch the scroller
     // too: an engine with overlay scrollbars changes that width without the
     // dock resizing.
     if (scrollerRef.current) ro.observe(scrollerRef.current)
-    dockObserverRef.current = ro
   }, [scrollerRef])
   return { inputAreaRef, dockH, dockGutter, dockRef }
 }

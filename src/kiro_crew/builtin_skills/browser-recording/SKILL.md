@@ -166,7 +166,7 @@ whatever happened to be on the machine.
 | Dependency | Required? | If missing |
 |---|---|---|
 | Node.js | yes | script fails with install pointer |
-| Playwright in the target project | yes | script fails with `npm i -D playwright && npx playwright install chromium` |
+| Playwright in the target project | yes | script fails and says to run `npm i -D playwright`, then `npx playwright install chromium` |
 | ffmpeg | no | webm still produced; mp4/gif skipped with a note (macOS: `brew install ffmpeg`) |
 
 If the project has no Playwright and adding it is not acceptable, fall back

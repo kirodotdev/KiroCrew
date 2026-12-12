@@ -609,6 +609,7 @@ const SIGN_IN_SENTENCES = [
   'stale_owner_session_sign_in_again',
   'token_not_accepted',
   'sign_in_url_not_verified_here',
+  'sign_in_page_gateway_id',
 ] as const
 
 describe('session-expired banner', () => {
@@ -821,13 +822,24 @@ describe('session-expired banner', () => {
      * Raise the banner and press Enter on *value*, with the exchange answering
      * *exchange*. Returns the banner so a case can read what it now says.
      */
-    async function pasteWithExchange(value: string, exchange: Response) {
+    async function pasteWithExchange(
+      value: string,
+      exchange: Response,
+      health?: Response | Error | Promise<Response>,
+    ) {
       fetchMock.mockResolvedValue(res(401, 'revoked'))
       checkSessionExpired(res(403, '', { headers: { 'X-Auth-Required': 'true' } }))
       await vi.waitFor(() => expect(banner()).not.toBeNull())
       const input = banner()!.querySelector('input') as HTMLInputElement
       fetchMock.mockClear()
       fetchMock.mockResolvedValue(exchange)
+      if (health) {
+        fetchMock.mockImplementation(async (url: string) => {
+          if (url !== '/api/health') return exchange
+          if (health instanceof Error) throw health
+          return health
+        })
+      }
       input.value = value
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled())
@@ -881,6 +893,93 @@ describe('session-expired banner', () => {
       const live = banner()!.querySelector('[role="status"]')!
       expect(live.textContent).toContain('run kirocrew token there')
       expect(live.textContent).not.toContain('sign-in URL was not accepted')
+    })
+
+    const NOT_VERIFIED_HERE =
+      'This Kiro Crew could not verify that sign-in URL. This address may reach a different Kiro Crew ' +
+      'than the one you meant, for example through a forwarded port, or the URL may not have been ' +
+      'copied in full. Make sure this address reaches the Kiro Crew you meant, run kirocrew token ' +
+      'there, and paste the new sign-in URL below.'
+    const healthCalls = () => fetchMock.mock.calls.filter(([url]) => url === '/api/health')
+
+    it('names the id of the Kiro Crew serving the page when it cannot verify a link', async () => {
+      // The reader compares this id with the one `kirocrew token` printed beside
+      // the URL, which is what tells them the address reaches another install.
+      const health = okJson({ ok: true, gateway_id: '1a2b3c4d' + '0'.repeat(24) })
+      await pasteWithExchange(
+        'foreign-token',
+        res(403, { error: 'invalid signature', code: 'invalid_signature' }),
+        health,
+      )
+      const live = () => banner()!.querySelector('[role="status"]')!
+      await vi.waitFor(() => expect(live().textContent).toContain('with id 1a2b3c4d.'))
+      expect(live().textContent).toBe(
+        NOT_VERIFIED_HERE +
+          ' This page is served by the Kiro Crew with id 1a2b3c4d. If kirocrew token printed a ' +
+          'different id with your URL, that URL is for another Kiro Crew.',
+      )
+      expect(live().textContent).not.toContain('0'.repeat(24))
+      expect(healthCalls()).toHaveLength(1)
+      // The instruction above the field keeps its one command chip.
+      expect(Array.from(banner()!.querySelectorAll('code'), (c) => c.textContent)).toEqual(['kirocrew token'])
+    })
+
+    it.each([
+      ['carries no id', () => okJson({ ok: true })],
+      ['carries an id that is not 32 lowercase hex', () => okJson({ ok: true, gateway_id: 'ABCDEF12'.repeat(4) })],
+      ['is not JSON', () => res(200, '<html>', { text: '<html>' })],
+      ['fails', () => new TypeError('network down')],
+    ])('keeps the unverified-link sentence alone when the health reply %s', async (_label, health) => {
+      await pasteWithExchange(
+        'foreign-token',
+        res(403, { error: 'invalid signature', code: 'invalid_signature' }),
+        health(),
+      )
+      await vi.waitFor(() => expect(healthCalls()).toHaveLength(1))
+      // The sentence is up before the read answers, so let the read answer
+      // first: every stub here settles on microtasks, which one task drains.
+      await new Promise((r) => setTimeout(r, 0))
+      expect(banner()!.querySelector('[role="status"]')!.textContent).toBe(NOT_VERIFIED_HERE)
+    })
+
+    it('shows the unverified-link sentence and sends the next URL while the health read is unanswered', async () => {
+      // The id is only a hint: a health read that never answers must neither
+      // keep the refusal blank nor hold the exchange, or the corrected URL
+      // pressed next would be dropped unsent.
+      const input = await pasteWithExchange(
+        'foreign-token',
+        res(403, { error: 'invalid signature', code: 'invalid_signature' }),
+        new Promise<Response>(() => {}),
+      )
+      const live = () => banner()!.querySelector('[role="status"]')!
+      await vi.waitFor(() => expect(live().textContent).toBe(NOT_VERIFIED_HERE))
+      expect(healthCalls()).toHaveLength(1)
+      const exchangeUrls = () =>
+        fetchMock.mock.calls
+          .map(([url]) => url as string)
+          .filter((url) => url.startsWith('/api/auth/me?token='))
+      input.value = 'corrected-token'
+      // Pressed until it is sent: the first exchange lets go just after its
+      // refusal shows, and a press while it is still held sends nothing.
+      await vi.waitFor(() => {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        expect(exchangeUrls()).toEqual([
+          '/api/auth/me?token=foreign-token',
+          '/api/auth/me?token=corrected-token',
+        ])
+      })
+      await vi.waitFor(() => expect(live().textContent).toBe(NOT_VERIFIED_HERE))
+      expect(healthCalls()).toHaveLength(2)
+    })
+
+    it('fetches no health reply for a refusal coded forbidden', async () => {
+      const health = okJson({ ok: true, gateway_id: '1a2b3c4d' + '0'.repeat(24) })
+      await pasteWithExchange('stale-token', res(403, { error: 'token expired', code: 'forbidden' }), health)
+      await vi.waitFor(() =>
+        expect(banner()!.textContent).toContain('sign-in URL was not accepted'),
+      )
+      expect(healthCalls()).toEqual([])
+      expect(banner()!.textContent).not.toContain('1a2b3c4d')
     })
 
     it('keeps "not accepted" for a refusal coded forbidden', async () => {

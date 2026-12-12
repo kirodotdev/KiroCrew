@@ -18,6 +18,7 @@ Skipped where there is no POSIX bash to run the step under.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import shutil
@@ -88,6 +89,46 @@ def test_the_verify_checkout_has_the_history_the_tool_reads() -> None:
 def test_every_path_filter_names_a_file_on_disk(pattern: str) -> None:
     """A filter whose file moved stops matching without a word."""
     assert sorted(ROOT.glob(pattern)), f"{pattern} matches no file"
+
+
+def _module_file(module: str) -> Path:
+    path = ROOT.joinpath("src", *module.split("."))
+    return path / "__init__.py" if path.is_dir() else path.with_suffix(".py")
+
+
+def test_every_level_table_the_tool_reads_is_a_path_filter() -> None:
+    """A level table moves the level a row needs without the pin file changing."""
+    tool = ast.parse((ROOT / "scripts" / "adoption_pin.py").read_text(encoding="utf-8"))
+    imports = [
+        node
+        for node in ast.walk(tool)
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("kiro_crew.apps")
+    ]
+    bound = {
+        alias.asname or alias.name: f"{node.module}.{alias.name}"
+        for node in imports
+        for alias in node.names
+    }
+    tables = {
+        str(node.module)
+        for node in imports
+        for alias in node.names
+        if alias.name.endswith(("LEVEL", "LEVELS"))
+    } | {
+        bound[node.value.id]
+        for node in ast.walk(tool)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id in bound
+        and node.attr.endswith(("LEVEL", "LEVELS"))
+    }
+    filtered = {
+        path
+        for pattern in _triggers(_load())["pull_request"]["paths"]
+        for path in ROOT.glob(pattern)
+    }
+    assert {"kiro_crew.apps.agent_mcp_policy_entry", "kiro_crew.apps.audit_sdk"} <= tables
+    assert sorted(module for module in tables if _module_file(module) not in filtered) == []
 
 
 # ── Tracking, executed for real ──────────────────────────────────────────────

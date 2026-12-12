@@ -44,6 +44,27 @@ describe('queuedReason', () => {
     const generic = queuedReason(null, null)
     expect(new Set([personal, crew, generic]).size).toBe(3)
   })
+
+  it('shows the running count behind the wait when capacity has one', () => {
+    expect(queuedReason('principal_active_limit', capacity)).toBe('Your limit: 2 of 2 running')
+    expect(queuedReason('crew_active_limit', { ...capacity, limiting_scope: 'crew' })).toBe('Crew limit: 8 of 8 running')
+    expect(queuedReason('principal_active_limit', null)).toBe('Waiting on your limit')
+  })
+
+  it('never reports the reader\'s own limit for another person\'s queued message', () => {
+    const bare = { ...capacity, limiting_scope: null }
+    const crewRoom = { ...bare, crew: { ...bare.crew, active: 3 } }
+    expect(queuedReason(null, crewRoom, false)).toBeNull()
+    expect(queuedReason('principal_active_limit', capacity, false)).toBeNull()
+    expect(queuedReason(null, bare, false)).toBe('Crew limit: 8 of 8 running')
+  })
+
+  it('names the full scope when the queued record carries no reason', () => {
+    const bare = { ...capacity, limiting_scope: null }
+    expect(queuedReason(null, bare)).toBe('Your limit: 2 of 2 running')
+    const crewFull = { ...bare, principal: { ...bare.principal, active: 1 } }
+    expect(queuedReason(null, crewFull)).toBe('Crew limit: 8 of 8 running')
+  })
 })
 
 describe('operation transitions', () => {
@@ -62,14 +83,14 @@ describe('SessionCreatorByline', () => {
   const bob: SessionAttribution = { creator: human('p_bob', 'Bob'), trigger: null } as unknown as SessionAttribution
 
   it('names the creator, and reads You for the viewer', () => {
-    render(<SharedCrewBylineContext.Provider value={{ hidden: false, viewerId: 'p_me' }}><SessionCreatorByline attribution={bob} /></SharedCrewBylineContext.Provider>)
+    render(<SharedCrewBylineContext.Provider value={{ hidden: false, viewerIds: ['p_me'] }}><SessionCreatorByline attribution={bob} /></SharedCrewBylineContext.Provider>)
     expect(screen.getByTestId('session-creator-byline')).toHaveTextContent('Bob')
-    expect(creatorLabel(bob, 'p_bob')).not.toBe(creatorLabel(bob, 'p_me'))
+    expect(creatorLabel(bob, ['p_me', 'p_bob'])).not.toBe(creatorLabel(bob, ['p_me']))
   })
 
   it('draws nothing on a personal Crew or without attribution', () => {
     const { container } = render(
-      <SharedCrewBylineContext.Provider value={{ hidden: true, viewerId: '' }}>
+      <SharedCrewBylineContext.Provider value={{ hidden: true, viewerIds: [] }}>
         <SessionCreatorByline attribution={bob} />
         <SessionCreatorByline attribution={null} />
       </SharedCrewBylineContext.Provider>,

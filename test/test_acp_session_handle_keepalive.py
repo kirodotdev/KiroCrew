@@ -24,7 +24,7 @@ from kiro_crew.acp import session_handle
 from kiro_crew.acp.liveness import VERDICT_DEAD, VERDICT_UNKNOWN, ToolCallState
 from kiro_crew.acp.session_handle import AcpSessionHandle, WatchdogSettings
 from kiro_crew.acp.session_provider import AcpSessionProvider
-from kiro_crew.acp.types import STOP_REASON_TOOL_STALL
+from kiro_crew.acp.types import STOP_REASON_TOOL_STALL, JsonRpcMessage
 from kiro_crew.testing.wait import await_until
 
 # Binary fractions, so the clock's sums are exact.
@@ -54,7 +54,8 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
 
 class _TickingQueue:
     """Silent queue: each poll advances the clock one tick, then calls *touch*
-    (at most *touches* times; None for every poll), then times out."""
+    (at most *touches* times; None for every poll), then times out. A frame put
+    on it (the answer to a cancel) is read first, without a tick."""
 
     def __init__(
         self, clock: _Clock, touch: Callable[[], None] | None = None, touches: int | None = None
@@ -63,9 +64,12 @@ class _TickingQueue:
         self._touch = touch
         self._left = touches
         self.touched_at: list[float] = []
+        self._items: list[JsonRpcMessage] = []
 
     async def get(self):
         await asyncio.sleep(0)
+        if self._items:
+            return self._items.pop(0)
         self._clock.now += _TICK
         if self._touch is not None and (self._left is None or self._left > 0):
             self._touch()
@@ -74,8 +78,11 @@ class _TickingQueue:
                 self._left -= 1
         raise asyncio.TimeoutError
 
+    def put_nowait(self, item: JsonRpcMessage) -> None:
+        self._items.append(item)
+
     def qsize(self) -> int:
-        return 0
+        return len(self._items)
 
 
 def _settings() -> WatchdogSettings:
@@ -108,14 +115,16 @@ def _blocked_in_tool(session_id: str, rt: MagicMock) -> AcpSessionHandle:
     return handle
 
 
-def _record_cancel(rt: MagicMock, clock: _Clock) -> dict[str, float]:
+def _record_cancel(handle: AcpSessionHandle, clock: _Clock) -> dict[str, float]:
     cancelled_at: dict[str, float] = {}
 
     async def _note(method, *args, **kwargs):
-        if method == "session/cancel":
-            cancelled_at.setdefault("t", clock.now)
+        if method == "session/cancel" and "t" not in cancelled_at:
+            cancelled_at["t"] = clock.now
+            # The engine ends the cancelled prompt (request 1), as kiro-cli does.
+            handle._queue.put_nowait(JsonRpcMessage(id=1, result={"stopReason": "cancelled"}))
 
-    rt.send_notification = AsyncMock(side_effect=_note)
+    handle._runtime.send_notification = AsyncMock(side_effect=_note)
     return cancelled_at
 
 
@@ -129,7 +138,7 @@ async def test_a_silent_tool_without_keepalive_is_cancelled_at_the_window(clock)
     """Control: the harness really reaches the tool-stall cancel, on time."""
     rt = _runtime(clock)
     handle = _blocked_in_tool("sA", rt)
-    cancelled_at = _record_cancel(rt, clock)
+    cancelled_at = _record_cancel(handle, clock)
 
     events = await _drain(handle, _TickingQueue(clock), timeout=_WINDOW * 4)
 
@@ -143,7 +152,7 @@ async def test_keepalive_through_the_provider_keeps_a_blocking_tool_alive(clock)
     rt = _runtime(clock)
     handle = _blocked_in_tool("sA", rt)
     provider = AcpSessionProvider(handle, rt)
-    cancelled_at = _record_cancel(rt, clock)
+    cancelled_at = _record_cancel(handle, clock)
 
     queue = _TickingQueue(clock, provider.touch_activity)
     events = await _drain(handle, queue, timeout=_WINDOW * 4)
@@ -159,7 +168,7 @@ async def test_the_window_runs_again_once_the_pings_stop(clock):
     lands one window after the last touch, not one window after the start."""
     rt = _runtime(clock)
     handle = _blocked_in_tool("sA", rt)
-    cancelled_at = _record_cancel(rt, clock)
+    cancelled_at = _record_cancel(handle, clock)
     queue = _TickingQueue(clock, handle.note_keepalive, touches=32)
 
     events = await _drain(handle, queue, timeout=_WINDOW * 8)
@@ -175,7 +184,7 @@ async def test_a_co_tenant_keepalive_does_not_defer_this_session(clock):
     rt = _runtime(clock)
     mine = _blocked_in_tool("sA", rt)
     neighbour = AcpSessionProvider(_blocked_in_tool("sB", rt), rt)
-    cancelled_at = _record_cancel(rt, clock)
+    cancelled_at = _record_cancel(mine, clock)
 
     events = await _drain(mine, _TickingQueue(clock, neighbour.touch_activity), timeout=_WINDOW * 4)
 
@@ -193,7 +202,7 @@ async def test_a_keepalive_during_the_oracle_check_prevents_the_cancel(clock):
     """
     rt = _runtime(clock)
     handle = _blocked_in_tool("sA", rt)
-    cancelled_at = _record_cancel(rt, clock)
+    cancelled_at = _record_cancel(handle, clock)
     entered, release = asyncio.Event(), asyncio.Event()
     calls = {"n": 0}
 
@@ -227,6 +236,8 @@ class _ScriptedQueue(_TickingQueue):
 
     async def get(self):
         await asyncio.sleep(0)
+        if self._items:
+            return self._items.pop(0)
         self._clock.now += _TICK
         self._polls += 1
         action = self._script.get(self._polls)
@@ -246,7 +257,7 @@ async def test_a_keepalive_during_a_consumer_park_counts_only_the_park_after_it(
     """
     rt = _runtime(clock)
     handle = _blocked_in_tool("sA", rt)
-    cancelled_at = _record_cancel(rt, clock)
+    cancelled_at = _record_cancel(handle, clock)
 
     def _park() -> None:
         handle._parked_since = clock.now

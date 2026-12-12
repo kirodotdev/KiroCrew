@@ -267,6 +267,47 @@ async def test_an_aged_member_without_a_store_is_checked_by_one_stat_not_read(
 
 
 @pytest.mark.asyncio
+async def test_a_recap_reads_only_the_crew_boards_that_have_a_store(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recap's item lookup passes a member with no store on one stat; the item a
+    sub-conductor's store binds is still found, and an off-board session still has none."""
+    from kiro_crew.dashboard.handlers import crew_worker_recap, work_ledger_board
+
+    closed = [f"c{i}" for i in range(3, 53)]
+    world.tree.set(
+        {"root": None, "w1": "root", "c1": "root", "c2": "c1", **dict.fromkeys(closed, "root")}
+    )
+    wl.ensure_conductor("root")
+    _bind("c1", "it_0000c001", "Check the links", "c2")
+    stores = ["c1", "root"]
+    boards: list[str] = []
+    task_records = work_ledger_board.task_records
+
+    def counted(ledger: str, *a: Any, **k: Any) -> Any:
+        boards.append(ledger)
+        return task_records(ledger, *a, **k)
+
+    monkeypatch.setattr(work_ledger_board, "task_records", counted)
+
+    async def recap(worker: str) -> dict[str, Any]:
+        app = web.Application()
+        app["state"] = world._state()
+        req = make_mocked_request(
+            "GET", "/x", app=app, match_info={"slot": "root", "worker": worker}
+        )
+        resp = await crew_worker_recap.api_crew_worker_recap(req)
+        assert resp.status == 200, resp.text
+        return json.loads(resp.text)
+
+    assert (await recap(closed[-1]))["ledger_item"] == ""
+    assert sorted(boards) == stores
+    boards.clear()
+    assert (await recap("c2"))["ledger_item"] == "it_0000c001"
+    assert sorted(boards) == stores
+
+
+@pytest.mark.asyncio
 async def test_a_member_store_another_process_creates_shows_once_the_bound_passes(
     world: _World, monkeypatch: pytest.MonkeyPatch, clock: list[float]
 ) -> None:

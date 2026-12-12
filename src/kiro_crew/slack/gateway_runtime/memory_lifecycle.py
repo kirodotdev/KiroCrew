@@ -203,8 +203,8 @@ def _stop_memory_startup(self: GatewayOrchestrator) -> None:
     """Called off-loop; an in-flight initializer owns its own final close."""
     self._memory_repair_stop.set()
     # End the memory graph's build children now and remove their files. Only for
-    # promptness: a child this misses exits when its stdin pipe closes. Not on
-    # Windows, whose plain child finishes its one build.
+    # promptness: a child this misses exits when its stdin pipe closes, on Windows
+    # when this gateway's pid is gone.
     try:
         from kiro_crew.memory_graph_files import child_tied_to_gateway
 
@@ -566,9 +566,10 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
     from kiro_crew.memory_graph_files import child_tied_to_gateway
 
     def start_graph_build() -> None:
-        # The memory graph's layout of each open store with memories, built once
-        # before its Graph tab is first opened and adopted once it exits
-        # (memory_graph_service.start_due_build). The service admits no child after
+        # The memory graph's layout of each store with memories, open in this
+        # gateway or not, built once before its Graph tab is first opened and
+        # adopted once it exits, the store written last first and a capped number
+        # per start (memory_graph_service.start_due_build). The service admits no child after
         # the stop signal; this keeps a pass queued before the stop
         # from opening store files while the stop closes them.
         if self._memory_repair_stop.is_set():
@@ -577,7 +578,12 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
         from kiro_crew.memory_graph_service import start_due_build
         from kiro_crew.memory_provider.resolver import builtin_background_allowed
         from kiro_crew.memory_startup import require_memory_ready
-        from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, require_memory_store
+        from kiro_crew.memory_stores import (
+            DEFAULT_MEMORY_STORE,
+            active_store_names,
+            require_memory_store,
+            resolve_store_path,
+        )
 
         def admitted(name: str) -> bool:
             # The store resolver's check that the repair pass makes of a store,
@@ -594,11 +600,24 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
         named = dict(cached_vector_store_entries())
         named.pop(DEFAULT_MEMORY_STORE, None)
         default = getattr(self, "vector_memory", None)
-        stores = [
+        stores: list[tuple[str, Any]] = [
             (name, store)
             for name, store in [(DEFAULT_MEMORY_STORE, default), *sorted(named.items())]
             if getattr(store, "_db_path", None) is not None
         ]
+        # Every other store too, by its database path: the pass builds it without
+        # opening it, and its first graph read reconciles it (start_due_build).
+        # No stat here: the pass stats only a store it has still to ask, and a
+        # missing database is never built.
+        for name in active_store_names():
+            if name == DEFAULT_MEMORY_STORE or name in named:
+                continue
+            try:
+                db_path = resolve_store_path(name)
+            except Exception:  # noqa: BLE001 -- skipped this pass, as an unusable store
+                logger.debug("Memory graph build skips store %s", name, exc_info=True)
+                continue
+            stores.append((name, db_path))
         start_due_build(
             stores,
             lambda name: builtin_background_allowed(None if name == DEFAULT_MEMORY_STORE else name),
@@ -620,8 +639,7 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
             if not self._memory_repair_stop.is_set():
                 logger.warning("Memory embedding repair deferred", exc_info=True)
         # Once the boot's migration and re-embedding are over, so a layout is not
-        # built from vectors about to change. Never on Windows, which builds a
-        # layout at its first open.
+        # built from vectors about to change.
         migrating = self._auto_migrate_task is not None and not self._auto_migrate_task.done()
         if child_tied_to_gateway() and not migrating and not reembed_progress().is_active():
             try:
@@ -647,7 +665,11 @@ async def _start_embeddings(self: GatewayOrchestrator) -> None:
     The embed_fn_factory is wired unconditionally so that _try_embed()
     lazily rebinds embed_fn once the model file lands — no gateway
     restart required. If the model is already present (common case after
-    first boot), embed_fn is bound immediately.
+    first boot), embed_fn is bound immediately. Otherwise it is bound when the
+    background download lands, because nothing else is sure to: session-start
+    recall embeds only through a bound embed_fn and never reaches that lazy
+    rebind, and the repair loop binds a store only when it has a row with no
+    vector, so a fresh install would rank session-start memory by keyword.
     """
     self.vector_memory.embed_fn_factory = make_sync_embed_fn
     if model_file_present():
@@ -666,6 +688,33 @@ async def _start_embeddings(self: GatewayOrchestrator) -> None:
             "memory falls back to keyword search until ready"
         )
     self._model_download_task = start_background_model_download()
+    if self._model_download_task is None:
+        return
+
+    def _bind_when_downloaded(task: "asyncio.Task[bool]") -> None:
+        """Bind embed_fn on every open store once the model file is in place.
+
+        Binding loads nothing: the first embed, or the early load at admission,
+        loads the model. A store that opens after the download binds itself.
+        """
+        if task.cancelled():
+            return
+        failure = task.exception()
+        if failure is not None:
+            # Reading the exception marks it retrieved, so asyncio will not report
+            # it when the task is collected: leave the trace here.
+            logger.debug("Embedding model download raised", exc_info=failure)
+            return
+        if not task.result():
+            return
+        from kiro_crew.context import cached_vector_store_entries
+        from kiro_crew.vector_memory_runtime.embedding import bind_embed_fn_where_unset
+
+        stores = [self.vector_memory, *(store for _name, store in cached_vector_store_entries())]
+        if bind_embed_fn_where_unset(stores, make_sync_embed_fn()):
+            logger.info("In-process embeddings ready (model downloaded)")
+
+    self._model_download_task.add_done_callback(_bind_when_downloaded)
 
 
 async def _auto_migrate_memory(self: GatewayOrchestrator) -> None:

@@ -74,6 +74,7 @@ def held_posture(slot: Any) -> Posture:
 def inherit_posture(child: Any, creator: Any) -> None:
     """Give a just-made *child* what *creator* carries, marked as inherited."""
     child._trust = trust_carries(creator)
+    child._trust_owner_set = False
     child._trust_card_scoped = False
     child._trust_reads = bool(getattr(creator, "_trust_reads", False))
     child._posture_inherited = True

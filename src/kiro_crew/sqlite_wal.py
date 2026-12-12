@@ -10,6 +10,15 @@ opener of the same new file running the same pragma -- the switch fails at once 
 ``enable_wal`` reads the mode first and returns when it is already ``wal``; otherwise
 it retries the switch while the failure is a lock conflict, until its deadline.
 
+On a network filesystem (NFS, SMB, Amazon EFS) ``enable_wal`` keeps the rollback
+journal instead, and moves a file already in WAL back to it. WAL maps the ``-shm``
+index into every opener's memory and trusts POSIX locks to say when that index may
+be reset (https://www.sqlite.org/wal.html, "WAL does not work over a network
+filesystem"). When a network mount loses a lock, another opener resets the ``-shm``
+while this process still maps it, and the next read of the mapping kills the
+process with SIGBUS. The rollback journal maps nothing. A WAL file another
+connection holds there fails the open, as a held lock on the switch into WAL does.
+
 ``keep_wal_on_close``, ``close_keeping_wal`` and ``truncate_wal_before_close`` stop
 a closing connection from deleting a ``-wal`` that another process may still be
 writing through.
@@ -54,15 +63,36 @@ def enable_wal(
     other error is raised at once. The returned mode is what SQLite kept, which is
     not ``wal`` where WAL is unavailable (an in-memory database); callers that
     ignored the pragma's result before may ignore it here too.
+
+    On a network filesystem the file keeps its rollback journal mode, and a file
+    already in WAL is moved out of it (see the module docstring).
     """
     row = conn.execute("PRAGMA journal_mode").fetchone()
-    if row is not None and str(row[0]).lower() == "wal":
+    mode = str(row[0]).lower() if row is not None else ""
+    network_file = _network_file(conn)
+    if network_file:
+        if mode != "wal":
+            return mode
+        return _leave_wal(conn, network_file, timeout_secs=timeout_secs, clock=clock, sleep=sleep)
+    if mode == "wal":
         return "wal"
+    return _switch(conn, "wal", timeout_secs=timeout_secs, clock=clock, sleep=sleep)
+
+
+def _switch(
+    conn: Any,
+    wanted: str,
+    *,
+    timeout_secs: float,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+) -> str:
+    """Set ``journal_mode`` to *wanted*, retrying a lock conflict until the deadline."""
     deadline = clock() + timeout_secs
     wait = _FIRST_WAIT_SECS
     while True:
         try:
-            row = conn.execute("PRAGMA journal_mode=WAL").fetchone()
+            row = conn.execute(f"PRAGMA journal_mode={wanted.upper()}").fetchone()
         except _OPERATIONAL_ERRORS as exc:
             # SQLITE_BUSY reads "database is locked"; SQLITE_LOCKED reads
             # "database table is locked" or "database schema is locked".
@@ -72,7 +102,65 @@ def enable_wal(
             sleep(min(wait, remaining))
             wait = min(wait * 2, _MAX_WAIT_SECS)
             continue
-        return str(row[0]).lower() if row is not None else "wal"
+        return str(row[0]).lower() if row is not None else wanted
+
+
+def _network_file(conn: Any) -> str:
+    """*conn*'s main database file when it is on a network mount, else ``""``.
+
+    Only a positive answer counts: an in-memory database, a path that cannot be
+    read, or a mount the detector cannot classify keeps WAL, as before.
+    """
+    try:
+        row = conn.execute("PRAGMA database_list").fetchone()
+    except Exception:  # no path to classify: keep the default
+        return ""
+    path = str(row[2]) if row is not None and row[2] else ""
+    if not path:
+        return ""
+    return path if _network_verdict(Path(path)) is True else ""
+
+
+def _network_verdict(path: Path) -> bool | None:
+    """The task store's ``detect_network_filesystem`` answer for *path*."""
+    # Deferred, not circular: this leaf helper is imported by every WAL store and by
+    # the session index's spawn child, which should not load the task store to start.
+    from kiro_crew.taskq.store import detect_network_filesystem
+
+    return detect_network_filesystem(path)
+
+
+def _leave_wal(
+    conn: Any,
+    path: str,
+    *,
+    timeout_secs: float,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+) -> str:
+    """Move *conn*'s database from WAL to the rollback journal; return the mode kept.
+
+    Leaving WAL needs every other connection to the file closed. A lock conflict is
+    retried until *timeout_secs* have passed, then raised: a store must not serve a
+    network file through WAL, so the open fails and the next one tries again.
+    """
+    try:
+        mode = _switch(conn, "delete", timeout_secs=timeout_secs, clock=clock, sleep=sleep)
+    except _OPERATIONAL_ERRORS:
+        logger.warning(
+            "%s is on a network filesystem, where WAL can crash the process, and another "
+            "connection holds it in WAL; it opens once that connection closes. Move "
+            "KIROCREW_HOME to a local disk.",
+            path,
+        )
+        raise
+    logger.warning(
+        "%s is on a network filesystem: journal_mode=%s instead of WAL, which needs "
+        "local shared memory. Move KIROCREW_HOME to a local disk for the default.",
+        path,
+        mode,
+    )
+    return mode
 
 
 def keep_wal_on_close(conn: Any) -> bool:

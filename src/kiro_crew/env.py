@@ -14,7 +14,7 @@ import subprocess
 import sys
 import sysconfig
 import threading
-from collections.abc import Iterable, Mapping, MutableMapping
+from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -93,6 +93,9 @@ _EXTRA_PATH_DIRS = (
 # contributed dir ``exec``s a bare tool name against the CHILD's PATH, so
 # resolution alone would exit rc=127. :func:`mcp_runtime_path` wraps
 # :func:`augmented_path` rather than altering it, and nothing is persisted.
+# gatewayd composes no platform, so its own registry is empty: the manager hands
+# it the gateway's under :data:`REGISTERED_PATH_DIRS_ENV`, and gatewayd appends
+# them (:func:`adopt_registered_path_dirs`) after a backend's declared ``env.PATH``.
 # Exception 2, the agent child (kiro-cli): see :func:`append_mcp_path_dirs`.
 # A script or command cron child gets the same PATH as the agent child
 # (``cron_script_child_env._clean_cron_env``).
@@ -183,6 +186,41 @@ def register_mcp_path_dirs(*dirs: str) -> tuple[str, ...]:
         merged = _dedup_dirs([*_registered_path_dirs, *accepted])
         _registered_path_dirs = tuple(merged)
     return tuple(accepted)
+
+
+#: The env key gatewayd is handed this process's :func:`register_mcp_path_dirs`
+#: registry under, joined with :data:`os.pathsep`.
+REGISTERED_PATH_DIRS_ENV = "KIROCREW_MCP_REGISTERED_PATH_DIRS"
+
+
+def hand_registered_path_dirs(env: MutableMapping[str, str]) -> None:
+    """Set :data:`REGISTERED_PATH_DIRS_ENV` in a gatewayd spawn *env* to this registry.
+
+    gatewayd composes no platform, so a backend whose spec declares ``env.PATH``
+    would miss these dirs (:func:`adopt_registered_path_dirs`). An inherited value
+    is dropped, and nothing is set when the registry is empty. A validated entry
+    holds no path separator, so the join round-trips.
+    """
+    env.pop(REGISTERED_PATH_DIRS_ENV, None)
+    if _registered_path_dirs:
+        env[REGISTERED_PATH_DIRS_ENV] = os.pathsep.join(_registered_path_dirs)
+
+
+#: The registered dirs gatewayd was handed (:func:`adopt_registered_path_dirs`).
+_handed_path_dirs: tuple[str, ...] = ()
+
+
+def adopt_registered_path_dirs(value: str | None) -> None:
+    """Keep the registered dirs gatewayd was handed (gatewayd only).
+
+    :func:`mcp_search_path` appends them after every entry it composed, so they
+    reorder nothing and only supply names found nowhere else. The entries are
+    validated again, as any registration is.
+    """
+    global _handed_path_dirs
+    if value:
+        accepted = _validated_bin_dirs(value.split(os.pathsep), REGISTERED_PATH_DIRS_ENV)
+        _handed_path_dirs = tuple(_dedup_dirs(accepted))
 
 
 def publish_config_path_dirs(values: object) -> None:
@@ -1192,12 +1230,15 @@ def mcp_search_path(env_path: str) -> str:
     Contributed dirs sit BETWEEN the spec's own entries and the generic
     augmentation: a spec's pinned toolchain still wins, while an explicitly
     named dir outranks the built-in guesses. ``dedup_path`` collapses overlap.
+    In gatewayd the handed registered dirs (:func:`adopt_registered_path_dirs`)
+    follow every other entry.
     """
     extra = _extra_mcp_path_dirs()
     if not extra:
         # Byte-identical to the unextended path when nothing is contributed, so
-        # an install that never uses the setting cannot be perturbed by it.
-        return spec_env_path(env_path)
+        # an install that never uses the setting cannot be perturbed by it; in
+        # gatewayd any handed dirs still trail it.
+        return _appended_dirs(spec_env_path(env_path), _handed_path_dirs)
     if not isinstance(env_path, str):
         logger.debug("ignoring non-string MCP spec PATH: %s", type(env_path).__name__)
         env_path = ""
@@ -1206,7 +1247,7 @@ def mcp_search_path(env_path: str) -> str:
         *extra,
         augmented_path(os.environ.get("PATH", "")),
     ]
-    return dedup_path(os.pathsep.join(filter(None, parts)))
+    return _appended_dirs(dedup_path(os.pathsep.join(filter(None, parts))), _handed_path_dirs)
 
 
 def resolved_command_casing(path: str | None) -> str:
@@ -1306,11 +1347,14 @@ def append_mcp_path_dirs(path: str) -> str:
     else. Every existing entry, an empty (cwd) one too, is kept verbatim. Computed
     per spawn, stored nowhere. A ``~user`` entry may block on lookup: run off-loop.
     """
+    return _appended_dirs(path, _dedup_dirs(_extra_mcp_path_dirs()))
+
+
+def _appended_dirs(path: str, dirs: Sequence[str]) -> str:
+    """*path* with each of *dirs* it lacks appended; every entry of *path* kept verbatim."""
     present = {os.path.normcase(os.path.normpath(p)) for p in path.split(os.pathsep) if p}
     norm = os.path.normcase
-    added = [
-        d for d in _dedup_dirs(_extra_mcp_path_dirs()) if norm(os.path.normpath(d)) not in present
-    ]
+    added = [d for d in dirs if norm(os.path.normpath(d)) not in present]
     return os.pathsep.join([p for p in (path, *added) if p]) if added else path
 
 
@@ -1414,10 +1458,10 @@ _SPEC_ENV_DENIED_PREFIXES: tuple[str, ...] = (
 # ``dict(os.environ)``), so a gateway-authored ``KIROCREW_*`` value is INHERITED
 # either way. Denying it here removes only a config file's ability to OVERRIDE
 # one — exactly the capability being abused, and nothing else. Kiro Crew's own
-# spawn paths set these variables directly on the child env
-# (``apps.backend``'s ``KIROCREW_APP_NAME``, the gateway's
-# ``KIROCREW_MCP_TARGET_*``), never by declaring them in an ``mcpServers``
-# ``env`` block, so no first-party surface depends on the overlay either.
+# spawn paths set these variables directly on the child env (``apps.backend``'s
+# ``KIROCREW_APP_NAME``, the gateway's ``KIROCREW_MCP_TARGET_*``). App MCP
+# registration also puts some in an app entry's ``env`` (the host CLI pin's home,
+# the app's name and data folder); a server this sanitizes starts without them.
 #
 # Prefix-matched case-insensitively, like the loader set above.
 _SPEC_ENV_RESERVED_PREFIXES: tuple[str, ...] = ("KIROCREW_",)

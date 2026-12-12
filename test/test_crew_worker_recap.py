@@ -96,6 +96,8 @@ def recap(monkeypatch):
     monkeypatch.setattr(crew_workers, "_deny_app_caller", _allow)
     monkeypatch.setattr(crew_workers, "require_owner_dashboard_request", _allow)
     monkeypatch.setattr(crew_workers, "_closed_workers", lambda root, live: [])
+    # The faked boards stand for stores on disk: the lookup reads only a store that exists.
+    monkeypatch.setattr(crew_workers, "_store_present", lambda ledger: True)
     monkeypatch.setattr(
         crew_workers, "_ledger_work_items", lambda board: {"m1": _ITEM} if board == MATE else {}
     )
@@ -209,6 +211,7 @@ async def test_report_text_is_redacted(recap, monkeypatch):
     )
     monkeypatch.setattr(crew_workers, "_ledger_work_items", lambda board: {"m1": item})
     body = json.loads((await _get(recap, _state(_TREE), MATE, "m1")).text)
+    assert body["ledger_item"] == "it_cccc3333"
     assert secret not in body["summary"]
 
 

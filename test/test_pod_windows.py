@@ -1074,3 +1074,17 @@ def test_an_ascii_refusal_reads_the_same_in_the_oem_page(monkeypatch):
     _child_writing(b"Access is denied.", monkeypatch)
     monkeypatch.setattr(win, "_script_encoding", lambda: "cp437")
     assert win._schtasks_raw("schtasks.exe", "/Query").stderr == "Access is denied."
+
+
+def test_stop_reports_refused_probe_without_traceback(cfg, monkeypatch):
+    _child_writing(b"ERROR: Access is denied.", monkeypatch)
+    monkeypatch.setattr(win, "_script_encoding", lambda: "cp437")
+    monkeypatch.setattr(win, "require_backend", _REAL_REQUIRE_BACKEND)
+    monkeypatch.setattr(win, "IS_WINDOWS", True)
+    monkeypatch.setattr(win, "_PROBE_OK", False)
+    monkeypatch.setattr(win, "schtasks_bin", lambda: r"C:\Windows\System32\schtasks.exe")
+    done = win.stop(cfg, "demo")
+    assert done.returncode == 1
+    assert "pod 'demo':" in done.stderr
+    assert "Access is denied." in done.stderr
+    assert "HOME and remaining task/run evidence were preserved" in done.stderr

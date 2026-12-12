@@ -79,15 +79,17 @@ vi.mock('../api/client', () => ({
       'chatSlotWorkspace', 'models', 'planFromChat', 'renameSlot',
       'resolveApproval', 'screenshot', 'slackChannels', 'slackLink', 'spawnList',
       'stopChatSlot', 'uploadFiles', 'voiceSynthesize', 'workspaces', 'chatSlots',
-      'notifications', 'status', 'generateTitle', 'chatFolders', 'setSlotColor', 'setSlotColorHex', 'chatSlotProject'].map(k => [k, vi.fn().mockResolvedValue(
+      'notifications', 'status', 'generateTitle', 'chatFolders', 'setSlotColor', 'setSlotColorHex', 'chatSlotProject'].map(k => [k, vi.fn(async () => (
+      // A new object per call: the store freezes what it is given, so one shared
+      // answer would reach the next test frozen.
       k === 'chatSlotDetail' ? { messages: [], has_more: false, total: 0 }
         : k === 'chatFolders' ? [
           { id: 'f-parent', name: 'Parent', parent_id: null, default_agent: 'folder-agent', project_dir: '/work/repo' },
           { id: 'f-child', name: 'Child', parent_id: 'f-parent', default_agent: '', project_dir: '' },
         ]
         : k === 'createChatSlot' ? { key: 'slot-new', title: '' }
-        : {},
-    )]),
+        : {}
+    ))]),
   ),
 }))
 
@@ -99,7 +101,7 @@ Object.defineProperty(window, 'matchMedia', {
     addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
   })),
 })
-globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({}) }) as never
+globalThis.fetch = vi.fn(async () => ({ ok: true, json: () => Promise.resolve({}) })) as never
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as never
 
 import ChatPage from '../pages/ChatPage'
@@ -185,8 +187,6 @@ describe('ChatPage mobile header: new session in the same folder', () => {
       { id: 'f-parent', name: 'Parent', parent_id: null, default_agent: 'folder-agent', project_dir: '/work/repo' },
       { id: 'f-child', name: 'Child', parent_id: 'f-parent', default_agent: '', project_dir: '', default_prompt: 'Triage the queue' },
     ])
-    // A fresh slot: createSlot writes onto the object the create resolves with.
-    ;(api.createChatSlot as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ key: 'slot-new', title: '' })
     const setItem = vi.spyOn(Storage.prototype, 'setItem')
     try {
       renderChat({ key: 'slot-0', title: 'Session 0', folder_id: 'f-child' })
@@ -323,8 +323,6 @@ describe('ChatPage mobile header: new session in the same folder', () => {
 
   it('names the stale folder project directory like the drawer does', async () => {
     const stale = Object.assign(new Error('Not a directory'), { name: 'ApiError' })
-    // A fresh slot object: the shared mock value is frozen by an earlier test's store.
-    ;(api.createChatSlot as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ key: 'slot-new', title: '' })
     ;(api.chatSlotProject as unknown as ReturnType<typeof vi.fn>).mockRejectedValueOnce(stale)
     renderChat({ key: 'slot-0', title: 'Session 0', folder_id: 'f-child' })
     await waitFor(() => expect(api.chatFolders).toHaveBeenCalled())
