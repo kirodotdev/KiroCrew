@@ -1122,7 +1122,8 @@ class TestDurableWritesUseTheRotatedKey:
         "_handle_compact": False,
         "_handle_model": False,
         "_apply_model": False,
-        "_apply_agent": False,
+        # ``_apply_agent`` delegates to it, for ``/agent`` and ``/bots`` alike.
+        "_apply_pick": False,
         "_callback_session_key": False,
     }
 
@@ -1161,7 +1162,7 @@ class TestDurableWritesUseTheRotatedKey:
         assert owned >= {
             "_handle_model",
             "_apply_model",
-            "_apply_agent",
+            "_apply_pick",
             "_handle_compact",
             "_handle_spawn",
             "_handle_task",
@@ -1176,6 +1177,10 @@ class TestDurableWritesUseTheRotatedKey:
             "_notify_mode",
             "_callback_session_key",
             "_refused_turn_restricted",
+            # The Bot owner gate only READS which Bot a key is; settling rotation
+            # there would refresh the idle clock for a command it then refuses.
+            "_conversation_bot",
+            "_command_target",
         }
         missing = consumers - set(self._CLASSIFIED) - exempt
         assert not missing, f"unclassified session-key consumers: {sorted(missing)}"

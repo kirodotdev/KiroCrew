@@ -20,6 +20,7 @@ from telegram_helpers import _dispatcher, _dm, _origin, _tg_origin
 from kiro_crew import safety_override_grant
 from kiro_crew.messaging.session_resume import RoutingDecision
 from kiro_crew.telegram.commands import build_help_text
+from kiro_crew.telegram.dispatch import commands as dispatch_commands
 from kiro_crew.telegram.transport import TelegramInboundMessage
 from kiro_crew.testing.clock import ManualClock
 
@@ -165,12 +166,12 @@ class TestCommandDispatchTable:
     @pytest.mark.parametrize(
         ("text", "handler", "args", "kwargs"),
         [
-            ("/compact", "_handle_compact", (_ROUTE, 7), {"session_key": None}),
+            ("/compact", "_handle_compact", (_ROUTE, 7), {"session_key": None, "target": "TARGET"}),
             (
                 "/compact keep the API decisions",
                 "_handle_compact",
                 (_ROUTE, 7),
-                {"session_key": None, "focus": "keep the API decisions"},
+                {"session_key": None, "target": "TARGET", "focus": "keep the API decisions"},
             ),
             ("/link", "_handle_link", (_ROUTE, 7), {"resumed_key": None}),
             ("/unlink", "_handle_unlink", (_ROUTE, 7), {}),
@@ -180,12 +181,23 @@ class TestCommandDispatchTable:
             ("/voice on", "_handle_voice", (_ROUTE, 7, "on", None), {}),
             ("/title T", "_handle_title", (_ROUTE, 7, "T"), {"session_key": None}),
             ("/cron list", "_handle_cron", (7, "list"), {"caller": "7", "thread": None}),
-            ("/spawn x", "_handle_spawn", (_ROUTE, 7, "x"), {"thread": None, "session_key": None}),
+            (
+                "/spawn x",
+                "_handle_spawn",
+                (_ROUTE, 7, "x"),
+                {"thread": None, "session_key": None, "user_id": 7, "target": "TARGET"},
+            ),
             (
                 "/task run s",
                 "_handle_task",
                 (7, "run s"),
-                {"route": _ROUTE, "thread": None, "session_key": None},
+                {
+                    "route": _ROUTE,
+                    "thread": None,
+                    "session_key": None,
+                    "user_id": 7,
+                    "target": "TARGET",
+                },
             ),
             ("/yolo on", "_handle_yolo", (7, "on", 7), {"thread": None}),
             (
@@ -205,6 +217,9 @@ class TestCommandDispatchTable:
             setattr(d, name, mock)
         if kwargs.get("origin") == "ORIGIN":
             kwargs = {**kwargs, "origin": _tg_origin(7, 7)}
+        if kwargs.get("target") == "TARGET":
+            # The conversation the owner gate authorized rides to the handler.
+            kwargs = {**kwargs, "target": dispatch_commands._command_target(d, self._ROUTE, None)}
 
         asyncio.run(d.handle_message(_dm(text)))
 
