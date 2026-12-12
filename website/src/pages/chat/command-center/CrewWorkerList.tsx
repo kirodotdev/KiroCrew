@@ -345,7 +345,7 @@ export function CrewPanelBack({ root }: { root: string }) {
 
 /** The side panel's Crew tab for `slot`: its root's conductor mode panel when the slot
  *  is a conductor mode root or one of its crew members, and one line saying so otherwise. */
-export function CrewWorkersTab({ slot, active, onAct }: { slot: string | null; active: boolean; onAct?: (text: string) => void }) {
+export function CrewWorkersTab({ slot, active, onAct, onOpenSteering }: { slot: string | null; active: boolean; onAct?: (text: string) => void; onOpenSteering?: () => void }) {
   const { t } = useTranslation()
   const row = useAppSelector(s => (slot ? s.dashboard.slots.find(item => item.key === slot) : undefined))
   const root = crewModeRoot(row) && row ? row.key : crewRootOf(row)
@@ -354,7 +354,7 @@ export function CrewWorkersTab({ slot, active, onAct }: { slot: string | null; a
   // A chat with messages that was just switched on is in the same gap: it already
   // runs conductor mode while the root stamp has not reached the row.
   if (!root && row && !row.crew_root && (!row.messages
-    || (!row.created_by && !row.parent && runsCrewMode(row.agent, row.agent_kind, row.crew_mode_agent)))) return <ConductorModeCrewPanel root={row.key} viewing={slot} active={active} onAct={onAct} />
+    || (!row.created_by && !row.parent && runsCrewMode(row.agent, row.agent_kind, row.crew_mode_agent)))) return <ConductorModeCrewPanel root={row.key} viewing={slot} active={active} onAct={onAct} onOpenSteering={onOpenSteering} />
   if (!root) return <p className="p-3 text-sm text-muted" data-testid="crew-workers-none">{t('commandCenter.workers_not_crew')}</p>
-  return <ConductorModeCrewPanel root={root} viewing={slot} active={active} onAct={onAct} />
+  return <ConductorModeCrewPanel root={root} viewing={slot} active={active} onAct={onAct} onOpenSteering={onOpenSteering} />
 }
