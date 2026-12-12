@@ -370,6 +370,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SelfModuleScan,
         _shell_payload_sources,
         _static_substitution_output,
+        reads_quoted_separators,
     )
     from kiro_crew.security.argv_floor_self_python import (  # noqa: F401
         _PYTHON_ACCEPTED_NAMES,

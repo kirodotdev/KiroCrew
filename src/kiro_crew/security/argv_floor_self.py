@@ -22,6 +22,7 @@ shared name vocabulary below it, and imports no other part of the argv floor.
 
 from __future__ import annotations
 
+import functools
 import re
 import shlex
 from typing import TYPE_CHECKING, NamedTuple
@@ -83,6 +84,41 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from .shell_commands import ShellCommand
+
+
+def reads_quoted_separators(predicate: "Callable[..., bool]") -> "Callable[..., bool]":
+    """*predicate* judged on the text as given, then on the text with quoted separators masked.
+
+    The masked reading keeps a quoted ``;``, ``&``, ``|`` or newline as data
+    (``X='1;echo' <cmd>`` is one assignment, not two commands), so it refuses argv the
+    first reading cuts apart. Like ``_git_tar_read``, it masks the WHOLE command once
+    with the ssh floor's ``_mask_quoted_separators``, so quotes pair across the whole
+    line; each double-quoted ``$( )`` or backtick body is masked on its own, as the
+    command line bash runs it as (``_masked_script``), and :func:`_self_tokens`
+    restores each separator inside its word. A text the
+    mask leaves unchanged is judged once. The first reading is judged first, so nothing
+    it refuses is allowed.
+    """
+
+    @functools.wraps(predicate)
+    def wrapper(text_lower: str, *args: object, **kwargs: object) -> bool:
+        if predicate(text_lower, *args, **kwargs):
+            return True
+        if _shell_normalizer._MASK_SEPARATORS.get():
+            return False
+        flag = _shell_normalizer._MASK_SEPARATORS.set(True)
+        try:
+            masked = _shell_normalizer._masked_script(text_lower)
+            if masked == text_lower:
+                return False
+            if isinstance(raw := kwargs.get("raw_text"), str):
+                kwargs["raw_text"] = _shell_normalizer._masked_script(raw)
+            return bool(predicate(masked, *args, **kwargs))
+        finally:
+            _shell_normalizer._MASK_SEPARATORS.reset(flag)
+
+    return wrapper
+
 
 # ── Self-protection floor (argv-structural, not a regex) ──
 # The two self-protection rules below are enforced by TOKENIZING the command
@@ -263,7 +299,7 @@ def _quoted_assignment_scripts(text_lower: str) -> "list[str]":
     from .shell_commands import _CALL_VIEWS  # local: the facade serves every module name
 
     memo = _CALL_VIEWS.get()
-    key = ("quoted_assignment_scripts", text_lower)
+    key = ("quoted_assignment_scripts", text_lower, _shell_normalizer._MASK_SEPARATORS.get())
     if memo is not None and key in memo:
         return list(memo[key])
     n = _shell_normalizer
@@ -296,7 +332,8 @@ def _self_frames(
     from .shell_commands import _CALL_VIEWS  # local: the facade serves every module name
 
     memo = _CALL_VIEWS.get()
-    key = ("self_frames", text_lower, literal_single_quotes)
+    masked = _shell_normalizer._MASK_SEPARATORS.get()
+    key = ("self_frames", text_lower, literal_single_quotes, masked)
     frames = None if memo is None else memo.get(key)
     if frames is None:
         frames = _shell_payload_walk(text_lower, literal_single_quotes=literal_single_quotes)
@@ -635,7 +672,7 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
     return False
 
 
-_is_credential_mint = reads_escapes(_credential_mint_reading)
+_is_credential_mint = reads_escapes(reads_quoted_separators(_credential_mint_reading))
 
 
 def _static_substitution_output(body: str) -> str:
@@ -1092,6 +1129,7 @@ def _bare_kill_raw_bodies(source: str) -> "list[str]":
 
 
 @reads_escapes
+@reads_quoted_separators
 def _is_self_kill(text_lower: str, *, raw_text: "str | None" = None) -> bool:
     """True if *text_lower* terminates a Kiro Crew process.
 
@@ -1734,6 +1772,7 @@ def _self_subcommand_frames(text_lower: str) -> "list[list[str]]":
     return frames
 
 
+@reads_quoted_separators
 def _matches_self_subcommand(
     text_lower: str,
     spec: "tuple[object, ...]",
