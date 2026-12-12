@@ -266,6 +266,9 @@ def _never_escapes(step: Any) -> Any:
         except Exception:
             name = getattr(getattr(target, "slot", None), "key", target)
             logger.warning("worker recovery: a step for %s raised", name, exc_info=True)
+            for waiting in args[3:]:  # a Stop's tell that raised before its save: not saved
+                if isinstance(waiting, asyncio.Future):
+                    _answer(waiting, False)
             await self._missed(name, *(args[:2] or ("hold", "")))
 
     return run

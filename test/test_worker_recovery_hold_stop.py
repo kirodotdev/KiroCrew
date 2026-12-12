@@ -946,3 +946,72 @@ def test_a_stop_while_held_answers_after_its_mark_is_saved(tmp_path, monkeypatch
     assert _not_saved(out) is fails and (fails or out["info"] == "held retry dropped")
     assert SYNTHETIC_RECOVERY_KIND not in _kinds(slot) and started == []
     assert slot._dirty or not fails  # a failed save leaves it to the periodic flush
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["open_item", "load_window_off_loop"])
+async def test_a_stop_whose_tell_raises_before_its_save_is_not_answered_as_stopped(
+    tmp_path, monkeypatch, read
+):
+    """The tell's read raises before the mark is saved: the Stop is answered not saved,
+    never plain success. The retry ``_missed`` schedules writes the mark, and a restart
+    after it sends nothing."""
+    from test_dashboard_chat import TestRunChatTransientRetry as suite
+
+    from kiro_crew.acp.client import AcpError, _raise_acp_error
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard import state as dstate
+    from kiro_crew.dashboard.chat import _run_chat
+    from kiro_crew.dashboard.chat_api import turn_stop
+    from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
+
+    _bound_world(monkeypatch)
+    monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
+    state = suite._make_state(tmp_path, monkeypatch)
+    calls: list[int] = []
+
+    async def _stream(_msg):
+        calls.append(1)
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="work")
+        try:
+            _raise_acp_error(_USER_RATE_FRAME)
+        except AcpError as exc:
+            raise exc from None
+
+    suite._wire_sessions(state, suite._client(_stream))
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+    raising = {"on": False}
+    real_item, real_window = wr.open_item, dstate.load_window_off_loop
+
+    def item(*args, **kwargs):
+        if raising["on"] and read == "open_item":
+            raise OSError("ledger unreadable")
+        return real_item(*args, **kwargs)
+
+    async def window(*args, **kwargs):
+        if raising["on"] and read == "load_window_off_loop":
+            raise OSError("transcript unreadable")
+        return await real_window(*args, **kwargs)
+
+    monkeypatch.setattr(wr, "open_item", item)
+    monkeypatch.setattr(dstate, "load_window_off_loop", window)
+    with patch("kiro_crew.dashboard.chat_runner._recovery_delay", AsyncMock(return_value=None)):
+        await _run_chat(state, slot, "hello")
+        await suite._drain_bg(state)
+        rec = wr.recovery(state)
+        assert rec.due["s1"][1] == "error"
+        raising["on"] = True
+        out = await turn_stop.stop_slot_turn(state, slot, source="dashboard", escalate=False)
+        await suite._drain_bg(state)
+        assert _not_saved(out), out
+        raising["on"] = False
+        # ``_missed`` scheduled the tell again; it runs when due and writes the mark.
+        when, reason, detail = rec.due.pop("s1")
+        assert reason == "stopped"
+        await rec._resume("s1", reason, detail)
+        assert any("recovery_stop_told" in r["meta"] for r in wr._dead_rows(slot))
+        sent = len(calls)
+        await rec._resume("s1", "restart", "")  # the start-time resume after a restart
+        await suite._drain_bg(state)
+    assert len(calls) == sent

@@ -551,7 +551,9 @@ chat's give-up row (`transient_resume.stop`). The drop itself happens at once, i
 save that fails leaves the slot dirty for the periodic flush, and the Stop answers
 `stop_not_saved` (`ok: false`, the shape of a cron pause that did not save): the worker is
 stopped, and a restart before the flush lands resumes it. A tell that ends before any mark
-(the chat running again, not interrupted, a newer turn, no open item) has nothing to save. A newer turn has a newer opener, so its death goes on as itself. The work item's
+(the chat running again, not interrupted, a newer turn, no open item) has nothing to save.
+A tell that raises before its save (its item or window read) answers `stop_not_saved` too;
+`_missed` schedules it again, and that run writes the mark. A newer turn has a newer opener, so its death goes on as itself. The work item's
 text is not read: a worker's own report never meets it. The mark is never sent to the
 model (the replay reads named meta keys only). Limit: `_stopped` calls
 `save_slot_off_loop` with its default `best_effort=True`, so an I/O error such as a full
