@@ -469,6 +469,137 @@
       }
     },
     {
+      "name": "find: a negated -path is what it skips, not the query",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "find . -not -path '*/node_modules/*' -name '*.ts'"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "*.ts",
+          "path": "."
+        },
+        "more": 0,
+        "title": "Search '*.ts' in .",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "find: a pruned -path is what it skips, not the query",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "find src -path '*/__pycache__' -prune -o -name '*.py' -print"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "*.py",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search '*.py' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "find: -prune ends the AND-term wherever its name test sits",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "find . -name node_modules -type d -prune -o -name '*.js' -print"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "*.js",
+          "path": "."
+        },
+        "more": 0,
+        "title": "Search '*.js' in .",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "find: a group that prunes is what it skips, not the query",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "find . '(' -path ./a -prune ')' -o -name y -print"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "y",
+          "path": "."
+        },
+        "more": 0,
+        "title": "Search 'y' in .",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "find: only exclusions lists files",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "find . -type f ! -path './.git/*'"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "list_files",
+          "path": "."
+        },
+        "more": 0,
+        "title": "List files in .",
+        "kind": "read",
+        "derived": true
+      }
+    },
+    {
+      "name": "find -delete after an exclusion stays the raw command",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "find . -not -path './keep/*' -name '*.pyc' -delete"
+        }
+      },
+      "expect": {
+        "action": null,
+        "more": 0,
+        "title": "find . -not -path './keep/*' -name '*.pyc' -delete",
+        "kind": "execute",
+        "derived": false
+      }
+    },
+    {
+      "name": "find -exec after a pruned path stays the raw command",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "find . -path ./vendor -prune -o -name '*.tmp' -exec rm {} \\;"
+        }
+      },
+      "expect": {
+        "action": null,
+        "more": 0,
+        "title": "find . -path ./vendor -prune -o -name '*.tmp' -exec rm {} \\;",
+        "kind": "execute",
+        "derived": false
+      }
+    },
+    {
       "name": "find piped to xargs rm falls back to the raw command",
       "input": {
         "kind": "execute",

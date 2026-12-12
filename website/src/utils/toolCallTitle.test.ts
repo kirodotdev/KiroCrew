@@ -39,6 +39,49 @@ type Case = {
 
 const cases: Case[] = JSON.parse(readFileSync(FIXTURE, 'utf8')).cases
 
+describe('a find title names what it searches for, not what it skips (mirror of test_find_title_excluded_path.py)', () => {
+  const derive = (command: string) => deriveToolCallTitle({ kind: 'execute', rawInput: { command } })
+  it.each([
+    ["find . -not -path '*/node_modules/*' -name '*.ts'", "Search '*.ts' in ."],
+    ["find src -path '*/__pycache__' -prune -o -name '*.py' -print", "Search '*.py' in src"],
+    ["find . -type d -name node_modules -prune -o -type f -name '*.json' -print", "Search '*.json' in ."],
+    ["find . '(' -path ./dist -o -path ./build ')' -prune -o -name '*.js' -print", "Search '*.js' in ."],
+    ["find . -not '(' -path ./a -o -path ./b ')' -name '*.md'", "Search '*.md' in ."],
+    ["find . -path ./x -prune -o -name y -print | head", "Search 'y' in ."],
+    ["find . -path ./build -prune -or -name '*.c' -print", "Search '*.c' in ."],
+    ["find . -name node_modules -type d -prune -o -name '*.js' -print", "Search '*.js' in ."],
+    ["find . -path ./x -a -prune -o -name y -print", "Search 'y' in ."],
+    ["find . -name .git -prune -false -o -name '*.js'", "Search '*.js' in ."],
+    ["find . '(' -path ./a -prune ')' -o -name y -print", "Search 'y' in ."],
+    ["find . '(' -type d -path ./a -prune ')' -o -name y", "Search 'y' in ."],
+    ["find . '(' -path ./a -prune -o -path ./b -prune ')' -o -name y -print", "Search 'y' in ."],
+    ["find . '(' -path ./a -prune -o -name b ')' -o -name y", "Search 'b' in ."],
+    ["find . -type f ! -path './.git/*'", "List files in ."],
+    ["find . ! -name '*.pyc'", "List files in ."],
+    ["find . -path ./node_modules -prune -o -print", "List files in ."],
+    ["find . -maxdepth 1 -not -name '.*'", "List files in ."],
+    ["find . -name '*.py'", "Search '*.py' in ."],
+    ["find . -name '*.py' -not -path './venv/*'", "Search '*.py' in ."],
+    ["find . -name '*.py' -o -name '*.pyi'", "Search '*.py' in ."],
+    ["find . -not -newer x -name y", "Search 'y' in ."],
+    ["find src -type f", "List files in src"],
+    ["find . -iname readme.md", "Search 'readme.md' in ."],
+    ["find . -name a -prune", "Search 'a' in ."],
+    ["find . ! ! -name '*.py'", "Search '*.py' in ."],
+    ["find . ! '(' ! -name '*.py' ')'", "Search '*.py' in ."],
+  ])('%s', (command, want) => {
+    expect(derive(command).title).toBe(want)
+  })
+  it.each([
+    "find . \\( -path ./a -o -path ./b \\) -prune -o -name x -print",
+    "find . -not -path './keep/*' -name '*.pyc' -delete",
+    "find . -path ./vendor -prune -o -name '*.tmp' -exec rm {} \\;",
+  ])('%s keeps the raw command', command => {
+    const d = derive(command)
+    expect([d.title, d.kind, d.derived]).toEqual([command, 'execute', false])
+  })
+})
+
 describe('toolCallTitle fixture conformance', () => {
   it('has at least the corpus-shaped cases', () => {
     expect(cases.length).toBeGreaterThan(50)
