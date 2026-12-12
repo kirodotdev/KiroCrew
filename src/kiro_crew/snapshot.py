@@ -778,6 +778,13 @@ def snapshot_main(
             print(f"No snapshots found in {out}")
         return 0
 
+    # Refused BEFORE anything is staged: `_build_snapshot` would otherwise copy the
+    # whole data home and only then hit this as a FileExistsError traceback from the
+    # publish directory's mkdir.
+    if out.exists() and not out.is_dir():
+        print(f"❌ {out} is a file, not a directory; no snapshot was taken.")
+        return 1
+
     mc = _mc_dir()
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
@@ -979,7 +986,19 @@ def snapshot_main(
     # from off-host storage is not newer than the one this run just wrote. That
     # bundle holds the first slot whatever the others say, so a clock set back
     # after a future-stamped run cannot prune it either.
-    others = [p for p in out.glob("kirocrew-snapshot-*.tar.gz") if p.name != outfile.name]
+    # A zero-byte file under a bundle name is a publish reservation, not a backup:
+    # another run claims its final name with an exclusive create and replaces it
+    # with the finished tarball (`_claim_bundle_name`), and an unclean death can
+    # leave the claim behind empty. It is left out of retention ENTIRELY — counted,
+    # it would take a --keep slot and prune a restorable bundle in its favor;
+    # deleted, it would free a name a live run mid-publish still owns, letting a
+    # third run claim the same name. Empty and unowned, it is replaced by the next
+    # same-stamp run or sits inert; it is never the backup --keep promises.
+    others = [
+        p
+        for p in out.glob("kirocrew-snapshot-*.tar.gz")
+        if p.name != outfile.name and _fsize(p) > 0
+    ]
     snaps = [outfile, *newest_first(others)]
     # A run that could not carry something it was asked to does not prune by age alone:
     # with `--keep 1` an incomplete bundle would delete the last complete one. An older
