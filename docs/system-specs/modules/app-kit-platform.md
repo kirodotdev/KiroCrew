@@ -862,14 +862,19 @@ it shows one text notice above its composer, naming Sessions, while either holds
 - the newest read, not stalled, carries `needs_full_chat: true`. The slot-detail
   handler reads it on the event loop, before its off-loop render, from the same
   `slot._full_chat_waits` the slot list reads (`full_chat_waits.py`: a change
-  card the person can still act on, a live guide offer, or a parked browser
-  `ask`), so it comes from the stores that own these waits, never from rows;
+  card the person can still act on, a live guide offer, a parked browser `ask`,
+  or an open MCP question), so it comes from the stores that own these waits,
+  never from rows. An open MCP question is the future `_put_elicitation` holds
+  in `full_chat_waits.open_question` from the moment it registers the ask to
+  its `finally`, and counts only while that future is unresolved;
 - the session's turn is running and a read row has role `elicitation` with no
   `meta.resolved`.
 
 When the first holds, the notice says the session waits on something this view
-can't show or answer. When only the second holds, the question is on screen, so
-it says the question can't be answered here.
+can't show or answer. When only the second holds, or the read also carries
+`full_chat_question_only: true` (sent only when true: the one wait behind
+`needs_full_chat` is that open question), the question is on screen, so it says
+the question can't be answered here.
 
 The notice has no button or link: navigating away would drop the unsent draft
 and staged files. Rows draw as before and applying a change stays owner-only.
@@ -6827,7 +6832,8 @@ list's `needs_full_chat`, read as a literal `true`: the session waits on a chang
 person can still act on (not dismissed, and `pending`, `failed` or `applying` in a state
 the store's own expiry pass, `CardStore._refresh`, would leave as it is), a live
 guide offer (`offered`, `active` or `target_missing` before its expiry) or a browser `ask`
-parked on the live card before its deadline. `ChatEmbed` draws none of these, so a host
+parked on the live card before its deadline, or an MCP server's question nobody has
+answered yet (drawn read-only, answered only in the full chat). `ChatEmbed` answers none of these, so a host
 sends the person to the session. `dashboard/full_chat_waits.py` reads each from the store
 that owns it (`CardStore.holds_open_card`, `GuideStore.holds_live_guide`, the live hub's
 quick-ask binding), never from transcript rows, and the card and guide broadcasts and the

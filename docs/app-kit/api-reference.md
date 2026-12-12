@@ -559,10 +559,10 @@ The embed cannot show or answer a change card, a guide offer or a browser `ask`
 (sign-in, a code, taking over), and draws an MCP server's question read-only.
 While the session waits on one, it shows one text notice above the composer.
 While the transcript read's `needs_full_chat` is true (a change card the person
-can still act on, a live guide offer or a browser `ask`), it reads "This session
-is waiting on something this view can't show or answer. Open it in Sessions to
-respond." When only an MCP server's question in the read has no answer while a
-turn runs, it reads "This question can't be answered here. Answer it in
+can still act on, a live guide offer, a browser `ask` or an open MCP question), it
+reads "This session is waiting on something this view can't show or answer. Open
+it in Sessions to respond." When the only wait is an MCP server's question the read
+shows unanswered while a turn runs, it reads "This question can't be answered here. Answer it in
 Sessions." The notice is text only, with no button or link; the person answers in
 Sessions. The slot read (`GET /api/chat/slots/<key>`) carries `needs_full_chat`
 as the slot list does.
@@ -1329,8 +1329,8 @@ list holds them, live, and the acts a person takes on one from there: reply or s
 approve or reject the tool it waits on, and start a new session without leaving your page.
 Each session reads as its sidebar row does (title, agent, running, message count, newest
 message, a pending approval). `needsFullChat` is true while the session waits on something
-`ChatEmbed` cannot show or answer: a change card, a guide offer, or a browser sign-in or
-other `ask`. Send the person to the session for those, with
+`ChatEmbed` cannot show or answer: a change card, a guide offer, a browser sign-in or
+other `ask`, or an MCP server's question (a form or link the server asks first). Send the person to the session for those, with
 `useChatLauncher().openChat({ slotKey })`. A page reading `/api/chat/slots` itself finds the
 same answer in each slot's `needs_full_chat`. It turns false soon after the wait ends,
 also when a card, offer or `ask` expires with nobody acting. It needs `APP_SDK_LEVEL >= 8`, and since a host can report 8
