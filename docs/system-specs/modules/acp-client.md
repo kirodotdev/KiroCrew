@@ -1699,6 +1699,15 @@ servers besides Crew's array: `MIMOCODE_DISABLE_CLAUDE_CODE_MCP` is pinned on ev
 child (`_MIMOCODE_PINNED_ENV`), so Claude Code's `~/.claude.json` or a checkout's
 `.claude.json` cannot start a server the read-back never named.
 
+When the opencode or MiMo Code config read-back cannot run, exits non-zero or prints
+nothing parsable, its remedy (`_opencode_readback_remedy`,
+`_mimocode_readback_remedy`) says that Crew's run differs from a terminal run: it
+carries Crew's seeded permission in `OPENCODE_CONFIG_CONTENT` or
+`MIMOCODE_CONFIG_CONTENT`, a scrubbed environment and, when one is on, the sandbox
+wrap, so a plain run of the harness's `debug config` can pass where Crew's failed. It
+offers a retry in place first. The plain run comes last, and it shows only a broken
+install. The child's stderr is never quoted (`_readback_detail_with_diagnosis`).
+
 Two shared surfaces carry a MiMo Code row of their own. `agent.env` refuses the
 whole `MIMOCODE_*` namespace with the opencode one (`AGENT_ENV_DENIED_PREFIXES`,
 `config/sections_agent_env.py`): Crew hands the harness its config in
