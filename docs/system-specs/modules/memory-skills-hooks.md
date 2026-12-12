@@ -6125,7 +6125,10 @@ Model: `Qwen/Qwen3-Embedding-0.6B` Q8_0 GGUF (610MB). Apache-2.0 licensed. Serve
 
 The store's `algorithm_version` selects the update policy. V1 keeps its existing
 confidence and source precedence, direct consolidation deletion, same-value
-refresh and automatic lesson source. Semantic consolidation keeps its automatic
+refresh and automatic lesson source. A direct deletion of a non-lesson key
+compares against the value the pass's prompt showed (the snapshot's `value_json`,
+passed as `expect_value_json`), so a different value another writer stored while
+the model was thinking is kept and logged as stale-skipped. Semantic consolidation keeps its automatic
 source even at confidence 1.0. V1's audit log remains best effort.
 Member V2 keeps inferred changes and deletions as review proposals unless a
 correction has matching revision and transcript evidence. Its consolidator
