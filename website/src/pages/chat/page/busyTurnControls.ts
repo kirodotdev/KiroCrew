@@ -169,7 +169,7 @@ export function useBusyTurnControls({
     // leaves the composer draft, attachments and staged quote alone.
     const optionText = opts?.text
     // Text an external link put in the composer goes out only through the review dialog.
-    if (!optionText && !passExternalPrefillReview([activeSlot], () => steer(opts))) return false
+    if (!optionText && !passExternalPrefillReview([activeSlot], () => steer(opts), inputRef.current)) return false
     // Nothing to inject into: the composer is busy purely because background
     // sub-agents are still running for this slot (spawn_run is fire-and-forget,
     // so the parent turn already ended). The intent is the same — act on this

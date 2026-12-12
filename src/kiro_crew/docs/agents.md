@@ -91,7 +91,8 @@ tries to turn conductor mode on and is refused, the chat still opens as a plain
 chat and says so. The prompt is never
 sent for you: you read it and press Enter. Because whoever built the link chose the
 text, pressing Enter or Send on it opens a **Review this prompt** dialog first, and
-the message goes out only after you press **Submit**. **Close** (or Escape) keeps the
+the message goes out only after you press **Submit**. The dialog shows the full
+prompt as plain text in a scrollable block, so you review what you confirm. **Close** (or Escape) keeps the
 text in the box and sends nothing. The dialog appears for as long as the box holds
 text from the link, including after you edit it, and ends once you submit or
 empty the box. Text that reaches the box another way (a session link, an app,

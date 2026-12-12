@@ -369,7 +369,7 @@ export function useComposerSend({
     }
     // Text an external link put in the composer goes out only through the review dialog.
     // The held send is never isolated, so it carries no `launchOrigin` (read only on an isolated send).
-    if (!isolated && !optionText && !passExternalPrefillReview([activeSendSlot, composerSendSlot], () => send(optionText, targetSlot, steerNow, false, sendNow, onUndelivered, reportConfirmed, ownFiles))) {
+    if (!isolated && !optionText && !passExternalPrefillReview([activeSendSlot, composerSendSlot], () => send(optionText, targetSlot, steerNow, false, sendNow, onUndelivered, reportConfirmed, ownFiles), inputRef.current)) {
       composerRef.current?.voice()?.disarmForSend()
       return false
     }
