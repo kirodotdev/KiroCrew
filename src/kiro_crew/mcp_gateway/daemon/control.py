@@ -1037,8 +1037,9 @@ async def _serve_control_frame(
 
     # HTTP MCP grants (``mcp_gateway.http_front``): accepted only from the
     # process the kernel names as this daemon's owner, the gateway that minted
-    # the token, not from any same-uid peer the socket admits.
-    if register.get("type") in ("http_grant", "http_revoke"):
+    # the token, not from any same-uid peer the socket admits. A runtime fabric
+    # frame: off, neither is a control frame, as on main.
+    if register.get("type") in ("http_grant", "http_revoke") and runtime_fabric_on():
         from kiro_crew.mcp_gateway import http_front, socketsec
 
         peer_pid = socketsec.get_peer_pid(writer)

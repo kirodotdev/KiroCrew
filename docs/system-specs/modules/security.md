@@ -62,7 +62,8 @@ listener that has been ours since it was minted; a gatewayd handed none runs no 
 Linux and macOS only. The bearer token is minted per session by the gateway and is not
 the stub token; it is in no env, argv or file, and reaches gatewayd only in an
 `http_grant` frame whose peer must be the daemon's owning gateway, a narrower gate than
-the same-uid socket admits for other control frames. Grants are keyed by the token's
+the same-uid socket admits for other control frames. With the runtime fabric off,
+gatewayd treats neither `http_grant` nor `http_revoke` as a control frame, as on main. Grants are keyed by the token's
 SHA-256 and nothing logs the token. Refused with `401` and no body, before any body is
 read: no or unknown token, a foreign `Host` (DNS rebinding), any `Origin` (a browser).
 Before that check a connection can make the parser hold at most 24 headers, each with
