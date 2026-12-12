@@ -2,13 +2,14 @@
 it, and how a later change to its files is caught at start-up.
 
 ``gateway-site`` is a crew-home READONLY leaf beside ``extras``. The promote step records
-a manifest of file hashes; start-up refuses a prefix that no longer matches it.
+a manifest of file hashes; start-up refuses a prefix that does not match it.
 """
 
 from __future__ import annotations
 
 import hashlib
 import io
+import os
 import sys
 import zipfile
 from pathlib import Path
@@ -157,14 +158,69 @@ def test_a_changed_promoted_prefix_is_refused_and_logged_at_start(
     assert logged[0]["outcome"] == "denied"
 
 
-def test_bytecode_beside_promoted_sources_is_not_tampering(
+def test_start_up_removes_bytecode_so_only_verified_sources_run(
     _home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dest = _promote(_home, monkeypatch, "staging")
     cache = dest / "fakepkg" / "__pycache__"
     cache.mkdir()
     (cache / "__init__.cpython-312.pyc").write_bytes(b"\0")
+    sys.path[:] = [p for p in sys.path if p != str(dest)]
+    provisioned_prefix.add_gateway_site_to_path(_home)
+    assert not cache.exists()
+    assert str(dest) in sys.path
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+def test_a_fifo_in_the_prefix_is_reported_without_blocking(
+    _home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = _promote(_home, monkeypatch, "staging")
+    target = dest / "fakepkg" / "__init__.py"
+    target.unlink()
+    os.mkfifo(target)
+    assert provisioned_prefix.hash_tree(dest)["fakepkg/__init__.py"] == provisioned_prefix.SPECIAL
+    assert "fakepkg/__init__.py" in provisioned_prefix.tampered_files(dest)
+
+
+def test_two_promotes_at_once_keep_both_packages(
+    _home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from kiro_crew import provisioning_wheels as pw
+
+    dest = provisioned_prefix.gateway_site_dir(_home)
+    stagings = []
+    for dist in ("pkga", "pkgb"):
+        staging = _home / f"staging-{dist}"
+        staging.mkdir()
+        fn = f"{dist}-1.0-py3-none-any.whl"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(f"{dist}/__init__.py", "VALUE = 1\n")
+            zf.writestr(f"{dist}-1.0.dist-info/METADATA", f"Name: {dist}\nVersion: 1.0\n")
+        (staging / fn).write_bytes(buf.getvalue())
+        monkeypatch.setitem(pw.PINNED_WHEEL_SHA256, fn, hashlib.sha256(buf.getvalue()).hexdigest())
+        stagings.append((staging, dist))
+    errors: list[BaseException] = []
+
+    def run(staging: Path, dist: str) -> None:
+        try:
+            pw.promote_staged_wheels(staging, dest, expected_dist=dist)
+        except BaseException as exc:  # noqa: BLE001 -- reported below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=item) for item in stagings]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    assert (dest / "pkga" / "__init__.py").is_file() and (dest / "pkgb" / "__init__.py").is_file()
     assert provisioned_prefix.tampered_files(dest) == []
+    # The unpack work directory is never inside the scanned prefix.
+    assert not any(entry.name.startswith(".promote-") for entry in dest.iterdir())
 
 
 def test_a_new_verified_promote_repairs_a_tampered_prefix(

@@ -248,7 +248,6 @@ DECLARED_SITES = frozenset(
         ("pod/runtime_home.py", "write_pod_config"),
         ("portability.py", "_stage_workspace_dir_verdict"),
         ("portability.py", "apply_import_zip"),
-        ("provisioning_wheels.py", "_empty_tree_by_path"),
         ("provisioning_wheels.py", "_read_regular_file_bounded"),
         ("provisioning_wheels.py", "_reset_if_tampered"),
         ("provisioning_wheels.py", "promote_staged_wheels"),

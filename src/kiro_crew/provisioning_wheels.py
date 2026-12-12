@@ -34,6 +34,7 @@ import io
 import os
 import shutil
 import stat
+import threading
 import uuid
 import zipfile
 from pathlib import Path
@@ -151,6 +152,10 @@ MAX_WHEEL_BYTES = 256 * 1024 * 1024
 MAX_STAGED_WHEELS = 16
 MAX_STAGING_ENTRIES = 10_000
 MAX_STAGING_DEPTH = 8
+
+
+#: Serializes every promote into a prefix (see :func:`promote_staged_wheels`).
+_PROMOTE_LOCK = threading.Lock()
 
 
 class PromoteError(Exception):
@@ -341,38 +346,44 @@ def promote_staged_wheels(
         if _dist_key(dist) not in staged:
             raise PromoteError(f"the download did not include {dist}")
 
-    mkdirs_owner_only(dest_prefix)
-    _reset_if_tampered(dest_prefix)
-    # Unpack into a temporary sibling first and move the finished entries in, so a
-    # failure part-way leaves no partly unpacked package in the import prefix.
-    work = dest_prefix / f".promote-{uuid.uuid4().hex[:8]}"
-    work.mkdir(mode=0o700)
-    try:
-        for data, filename in verified:
-            _unpack_wheel_bytes(data, filename, work)
-        from kiro_crew.provisioned_prefix import (
-            add_gateway_site_to_path,
-            gateway_site_dir,
-            hash_tree,
-            record_manifest,
-        )
+    # One promote at a time: the memory-index and FAISS installers share the prefix
+    # and its manifest, so a second promote must not scan or clear the prefix while
+    # the first is moving files in.
+    with _PROMOTE_LOCK:
+        mkdirs_owner_only(dest_prefix)
+        _reset_if_tampered(dest_prefix)
+        # Unpack into a temporary sibling first and move the finished entries in, so a
+        # failure part-way leaves no partly unpacked package in the import prefix.
+        # The work directory is a sibling of the prefix, under the same sealed leaf, so the
+        # prefix's own scan never sees a half-unpacked tree.
+        work = dest_prefix.parent / f".promote-{dest_prefix.name}-{uuid.uuid4().hex[:8]}"
+        work.mkdir(mode=0o700)
+        try:
+            for data, filename in verified:
+                _unpack_wheel_bytes(data, filename, work)
+            from kiro_crew.provisioned_prefix import (
+                add_gateway_site_to_path,
+                gateway_site_dir,
+                hash_tree,
+                record_manifest,
+            )
 
-        unpacked = hash_tree(work)
-        replaced = {entry.name for entry in work.iterdir()}
-        for entry in sorted(work.iterdir()):
-            target = dest_prefix / entry.name
-            if is_link_or_junction(target):
-                unlink_link_or_junction(target)
-            elif target.is_dir():
-                shutil.rmtree(target)
-            elif target.exists():
-                target.unlink()
-            replace_with_retry(entry, target)
-        record_manifest(dest_prefix, unpacked, replaced)
-        if dest_prefix == gateway_site_dir():
-            add_gateway_site_to_path()
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+            unpacked = hash_tree(work)
+            replaced = {entry.name for entry in work.iterdir()}
+            for entry in sorted(work.iterdir()):
+                target = dest_prefix / entry.name
+                if is_link_or_junction(target):
+                    unlink_link_or_junction(target)
+                elif target.is_dir():
+                    shutil.rmtree(target)
+                elif target.exists():
+                    target.unlink()
+                replace_with_retry(entry, target)
+            record_manifest(dest_prefix, unpacked, replaced)
+            if dest_prefix == gateway_site_dir():
+                add_gateway_site_to_path()
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def _reset_if_tampered(dest_prefix: Path) -> None:

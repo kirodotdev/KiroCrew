@@ -25,7 +25,10 @@ import hashlib
 import json
 import logging
 import os
+import shutil
+import stat
 import sys
+import uuid
 from pathlib import Path, PurePosixPath
 
 logger = logging.getLogger(__name__)
@@ -73,38 +76,73 @@ def manifest_path(prefix: Path) -> Path:
     return prefix.parent / (prefix.name + MANIFEST_SUFFIX)
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+#: What :func:`hash_tree` records for an entry that is not a regular file or directory.
+#: The promote step never creates one, so either is a change.
+LINK = "link"
+SPECIAL = "special"
+
+#: The interpreter's bytecode cache directory name.
+_CACHE_DIR = "__pycache__"
+
+
+def _sha256_regular_file(path: Path) -> str:
+    """The sha256 of *path*, or :data:`LINK` / :data:`SPECIAL` when it is not a regular file.
+
+    Opened without following a link and without blocking (a FIFO with no writer would
+    hang a plain open), and the type is checked on that same descriptor.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return LINK if os.path.islink(path) else SPECIAL
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return SPECIAL
+        digest = hashlib.sha256()
+        while chunk := os.read(fd, 1024 * 1024):
             digest.update(chunk)
-    return digest.hexdigest()
+        return digest.hexdigest()
+    finally:
+        os.close(fd)
 
 
-def _is_cache(rel: str) -> bool:
-    # The interpreter writes bytecode next to the sources it imports; that is not
-    # package content and never decides what code runs when the source file is checked.
-    return "__pycache__" in PurePosixPath(rel).parts
+def clear_bytecode(root: Path) -> None:
+    """Remove every ``__pycache__`` directory under *root*.
+
+    Bytecode is not in the manifest, and the interpreter would run a cached ``.pyc``
+    whose recorded source size and time still match, so the start-up check removes the
+    caches before it accepts the prefix and the interpreter compiles the verified
+    sources again. A cache that is a link is left for :func:`hash_tree` to report.
+    shortcut: recompiles the accelerators' Python on every start; record the ``.pyc``
+    hashes too if start-up time becomes a concern.
+    """
+    for dirpath, dirnames, _ in os.walk(root):
+        if _CACHE_DIR in dirnames:
+            cache = Path(dirpath) / _CACHE_DIR
+            if not cache.is_symlink():
+                shutil.rmtree(cache, ignore_errors=True)
+        dirnames[:] = [d for d in dirnames if d != _CACHE_DIR]
 
 
 def hash_tree(root: Path) -> dict[str, str]:
-    """``{relative posix path: sha256}`` of every regular file under *root* except bytecode.
+    """``{relative posix path: sha256}`` of every file under *root* except bytecode caches.
 
-    A link is recorded as ``"link"``: the promote step never creates one, so one
-    seen later is a change.
+    A link is recorded as :data:`LINK` and any other non-regular file as
+    :data:`SPECIAL`; neither is followed or read.
     """
     found: dict[str, str] = {}
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
-        for name in (*dirnames, *filenames):
+        dirnames[:] = [d for d in dirnames if d != _CACHE_DIR]
+        for name in list(dirnames):
             full = Path(dirpath) / name
             if full.is_symlink():
-                found[full.relative_to(root).as_posix()] = "link"
+                found[full.relative_to(root).as_posix()] = LINK
+                dirnames.remove(name)
         for name in filenames:
             full = Path(dirpath) / name
-            rel = full.relative_to(root).as_posix()
-            if rel not in found and not _is_cache(rel):
-                found[rel] = _sha256_file(full)
+            found[full.relative_to(root).as_posix()] = _sha256_regular_file(full)
     return found
 
 
@@ -122,7 +160,7 @@ def record_manifest(prefix: Path, unpacked: dict[str, str], replaced_tops: set[s
         current = {}
     merged = {k: v for k, v in current.items() if PurePosixPath(k).parts[0] not in replaced_tops}
     merged.update(unpacked)
-    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     tmp.write_text(json.dumps({"files": merged}, sort_keys=True), encoding="utf-8")
     os.replace(tmp, path)
 
@@ -196,6 +234,7 @@ def add_gateway_site_to_path(home: Path | None = None) -> None:
     entry = str(prefix)
     if not prefix.is_dir():
         return
+    clear_bytecode(prefix)
     bad = tampered_files(prefix)
     if bad:
         _log_tamper(prefix, bad)

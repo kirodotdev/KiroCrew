@@ -3392,12 +3392,20 @@ only checks hashes and unpacks. The gateway's own `site-packages`, `pyvenv.cfg`,
 the start-up repair of a missing console script, a registry app's Python build step and
 the `ensurepip` bootstrap keep writing them, as they do on main. The promote step also records the sha256 of every file
 it unpacked in `<data home>/gateway-site/<cache tag>.manifest.json` (beside the prefix,
-never on `sys.path`; bytecode caches are ignored). At start
+never on `sys.path`). At start the gateway first removes every `__pycache__` under the
+prefix, so the interpreter compiles the verified sources again instead of running a cached
+`.pyc`, and a file that is a link, a FIFO or another special file is recorded as such and
+never read. Promotes are serialized (`provisioning_wheels._PROMOTE_LOCK`) and unpack into
+a sibling of the prefix, so one install's scan never sees another's half-unpacked files. At start
 (`provisioned_prefix.add_gateway_site_to_path`) the gateway re-hashes the prefix
 against that manifest; a changed, added or missing file, or a prefix with files and no
 manifest, means the prefix is NOT put on `sys.path`, a warning is logged and a
 `gateway_site_tamper` row (outcome `denied`) goes to the security log, so the
-accelerator reads as unavailable and recall uses the exact scan. A later Enable promotes the
+accelerator reads as unavailable and recall uses the exact scan. The check covers the accelerators' own files only:
+their imports (numpy, tqdm, packaging) still come from the writable `site-packages`, so the
+prefix is not a trust root for anything else. The manifest is plain JSON under the same
+sealed leaf, so it detects disk faults, a restored backup and an edit that does not also
+rewrite the manifest; a process running as the owner outside any sandbox can rewrite both. A later Enable promotes the
 pinned wheels again and clears the prefix first when it did not match, which is the
 repair. "Provisioning runs sandboxed" still holds: the download is the sandboxed step, and
 when no sandbox backend exists it is skipped, not run unsandboxed. A registry install's
