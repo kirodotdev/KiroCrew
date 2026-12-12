@@ -472,7 +472,7 @@ async def _fuzz(seed: int, kinds: list[str]) -> tuple[int, float, int, str]:
     return drift + underpriced, worst_excess, kas_wait, digest
 
 
-def test_the_budget_count_stays_honest_under_a_random_line(kas_sharing):
+def test_the_budget_count_stays_honest_under_a_random_line(kas_sharing, monkeypatch):
     """After every step of a random line (claims of KAS, claude and codex, roots and
     children, lean and engine-priced, releases, a lending parent's release, top-ups, a
     re-price, workflow claims never weighed whole) the count equals the holds and every
@@ -482,6 +482,13 @@ def test_the_budget_count_stays_honest_under_a_random_line(kas_sharing):
     step."""
     import hashlib
 
+    from kiro_crew import agent_budget
+    from kiro_crew.testing.clock import ManualClock
+
+    # The line runs on its own clock; the budget's reading age and its warm charges
+    # read ``time.monotonic`` (LIMIT_TTL_SECS, WARM_SECS), held still so no runner's
+    # speed re-reads the limit or ends a charge part-way through a line.
+    ManualClock().install(monkeypatch, agent_budget)
     mixed = [
         asyncio.run(_fuzz(seed, ["kas", "kas", "claude", "codex"])) for seed in range(FUZZ_SEEDS)
     ]
