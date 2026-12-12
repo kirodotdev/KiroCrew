@@ -1675,7 +1675,7 @@ async def self_review(
         diff = ""
         if run.branch_name:
             try:
-                diff = await git_coord.get_step_diff(run)
+                diff = await git_coord.get_step_diff(run, task)
             except Exception:
                 pass
 

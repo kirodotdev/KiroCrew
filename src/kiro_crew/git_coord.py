@@ -188,6 +188,7 @@ async def commit_step(run: Project, step: Task) -> str:
 
 async def _commit_in_turn(run: Project, step: Task) -> str:
     """Stage, commit and settle the marks, with the run's commit lock held."""
+    step.commit_sha = ""
     try:
         await _git(run.work_dir, "add", "-A")
         head_tree = (await _git(run.work_dir, "rev-parse", "HEAD^{tree}")).strip()
@@ -203,6 +204,7 @@ async def _commit_in_turn(run: Project, step: Task) -> str:
         return ""
     sha = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
     run.commit_hashes.append(sha)
+    step.commit_sha = sha
     return sha
 
 
@@ -367,11 +369,21 @@ async def get_state_summary(run: Project) -> str:
     return "\n\n".join(parts)
 
 
-async def get_step_diff(run: Project) -> str:
-    """Get the diff of the last commit (for review). Empty when git-disabled."""
+async def get_step_diff(run: Project, step: Task | None = None) -> str:
+    """The step's own commit for review, else ``HEAD~1`` against the worktree.
+
+    Empty when git-disabled.
+
+    For a *step* with a commit of its own the diff is that commit alone: steps of
+    one parallel group share the worktree, so a sibling may have committed on top
+    of it since.
+    """
     if not _git_runs_in_own_worktree(run):
         return ""
+    sha = step.commit_sha if step is not None else ""
     try:
+        if sha:
+            return await _git(run.work_dir, "diff", f"{sha}~1", sha, "--", errors="replace")
         return await _git(run.work_dir, "diff", "HEAD~1", "--", errors="replace")
     except Exception:
         return ""
