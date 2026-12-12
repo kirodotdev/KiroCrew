@@ -1787,6 +1787,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _sign,
         _signed_app_claim,
         _token_pin_key,
+        app_token_mintable,
         bind_token_ip,
         check_token_ip,
         extract_claims_from_token,

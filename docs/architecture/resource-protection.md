@@ -390,9 +390,11 @@ probe `resource_status_agent_ceiling.read_agent_ceiling()` checks whether the sl
 slice's ceiling, the host figure and the slice's `shmem` on `ResourceStatus.agent_ceiling`.
 The bell notes (`notifications/resource_pressure.py`) then say "Agent memory critically low"
 or "Agent memory tight" with the host figure beside the agents' headroom, the recovery note
-keeps the episode's wording, and the `[RESOURCES]` line, the `resource_status` tool and
-`admission_check`'s refusal reason (what a deferred cron firing reports) name the ceiling
-the same way. A host-bound reading keeps the "Host memory" wording. Shared memory
+keeps the episode's wording, and the `[RESOURCES]` line, the `resource_status` tool,
+`admission_check`'s refusal reason (what a deferred cron firing reports) and the posture
+reading a watching conductor's work-ledger wake carries (`combined_posture`, and the memory
+text of a step of decline) name the ceiling the same way. A host-bound reading keeps the
+"Host memory" wording, and the conductor wake keeps "memory N GB free". Shared memory
 is named once it holds a tenth of the ceiling (`_SLICE_SHMEM_NOTABLE_RATIO`): it is usually
 files in a tmpfs (`/dev/shm`, a tmpfs `/tmp`), charged to the slice until they are deleted,
 and no reclaim can drop it. The ample path reads nothing extra, and nothing gates on the
@@ -523,7 +525,10 @@ test homes and caches to `$KIROCREW_SCRATCH`, but only when that directory sits 
 none of the low roots share and is not low itself, since it is usually the same directory
 as `$TMPDIR`. Inodes are the usual limit on a tmpfs `/tmp`,
 because every fake HOME a test run creates there rebuilds its own bytecode, uv and npm
-caches. `posture` stays memory-only: a full `/tmp` fails writes with `ENOSPC`, which an
+caches. So the conductor wake's step of decline on disk (`_read_disk_posture`) measures what
+is short: the worst free space while any root is low on space or none is low, else the worst
+free inode percent of the roots low on inodes, and its text then says "inodes free".
+`posture` stays memory-only: a full `/tmp` fails writes with `ENOSPC`, which an
 admission gate holding back spawns would not fix. The doctor's Runtime tmpfs row adds `/tmp`
 and the same configured temp directory to the sandbox's mount-source roots when the chooser
 did not list them.
@@ -816,3 +821,6 @@ itself and the injection works as described above.
   two-worker `mc-replay` pool (`subagent_replay_scope.replay_executor`): every tab starts
   one on each connect, so a reconnect burst would otherwise hold the workers every
   `asyncio.to_thread` caller or every chat turn needs (`test/test_subagent_replay_scope.py`).
+  An app's `ctx.pods` calls (`apps.pods_sdk`) run their exchange on the four-worker
+  `mc-pods` pool, so a long lock wait never holds the gateway's shared pool
+  (`test/test_app_pods_sdk.py`).

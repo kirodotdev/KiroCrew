@@ -229,8 +229,10 @@ def test_a_retry_row_gives_a_note_only_of_the_repositorys_branch_and_a_test_path
     row["created"] = _day(13)
     # A fork's workflow writes its own record: no fork row is evidence.
     fork = {**row, "branch": "fork/crew:pr-7"}
+    # A note clears a Windows failure; a pass on a Linux shard says nothing of Windows.
+    linux = {**row, "shard": "linux-2", "head_sha": "c" * 40}
 
-    rows = [row, fork, {**row, "branch": None}, {**row, "nodeid": "a|b.py::t"}]
+    rows = [row, fork, {**row, "branch": None}, {**row, "nodeid": "a|b.py::t"}, linux]
     notes = causes.retried_notes(rows, "octo/crew")
 
     assert notes == [_retried()]

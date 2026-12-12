@@ -81,6 +81,7 @@ from kiro_crew.dashboard.session_directive_apply_slot import (
     _nothing_to_do,
     _refuse_unvouched_wake_reset,
     _reset_conversation,
+    _section_marker,
     _set_project,
     _suggest_followup,
 )
@@ -143,7 +144,7 @@ def refuse_user_origin_directive(session_key: str, kind: str) -> str:
 
 
 def person_only_directive_refuser(
-    session_key: str, refusals: list[str]
+    session_key: str, refusals: list[str], *, completed: set[str] | None = None
 ) -> Callable[[Any], Awaitable[None]]:
     """Return a ``stream_and_collect`` ``on_event`` that refuses person-only directives.
 
@@ -154,7 +155,9 @@ def person_only_directive_refuser(
     the way the dashboard's out-of-band claim names it
     (``directive_tool_from_call``), never from the result body, which a harness
     may reshape (KAS). Nothing is applied, so a forged title buys only a refusal
-    line. Every other directive is left unread.
+    line. Every other directive is left unread, except that each directive
+    tool the turn completes is added to *completed* when the caller passes one
+    (a cron turn reads ``nothing_to_do`` there to tell a quiet run).
     """
     from kiro_crew import session_directive
     from kiro_crew.agent_sdk.context import CONTEXT_EVENT_TOOL_RESULT
@@ -186,6 +189,8 @@ def person_only_directive_refuser(
         if event.tool_final:
             trusted_calls.discard(call_id)
             tool = call_tools.pop(call_id, "")
+            if tool and completed is not None:
+                completed.add(tool)
             if tool in USER_ORIGIN_DIRECTIVES:
                 refusals.append(refuse_user_origin_directive(session_key, tool))
 
@@ -431,6 +436,8 @@ async def apply_session_directive_outcome(
             result = await _apply_chat_rename(
                 state, slot, session_key, args, producer_turn_actor=producer_turn_actor
             )
+        elif kind == "section_marker":
+            result = await _section_marker(slot, session_key, args)
         elif kind == "suggest_followup":
             result = await _suggest_followup(state, slot, args)
         elif kind == "nothing_to_do":
@@ -549,6 +556,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew import (  # noqa: F401
+        validation,
+    )
     from kiro_crew.autonudge import (  # noqa: F401
         APPROVAL_STALL_REASON,
         AUTONUDGE_STOP_REASON,
@@ -571,6 +581,13 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.messaging.link import (  # noqa: F401
         is_channel_session_key,
+    )
+    from kiro_crew.security import (  # noqa: F401
+        redact_credentials,
+        redact_exfiltration_urls,
+    )
+    from kiro_crew.session_directive import (  # noqa: F401
+        SECTION_MARKER_ROLE,
     )
 
 # This module is the facade of directive application: every name is reached through it

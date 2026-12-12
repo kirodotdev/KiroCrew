@@ -1949,6 +1949,23 @@ jobs:
           CI_MAIN_RED_SKIP: ${{ needs.changes.outputs.main_red_skip }}
         run: python3 scripts/ci_main_red_skip.py summary
 
+      - name: List the files this pull request changed
+        # For the shard retry, as in backend-test-windows: a failed test in one
+        # of these files, or set up by one, is never retried, and with no file
+        # nothing is. Through ci-shell: the checkout now belongs to the tests'
+        # user, and git in a root step refuses it as dubious ownership.
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: /usr/local/bin/ci-shell {0}
+        env:
+          CHANGED_FILE: ${{ runner.temp }}/ci-shard-retry-changed.txt
+        run: |
+          # The first line is the marker the plugin requires, so an empty list
+          # is told from a file that was never written.
+          if ! { echo "# files this pull request changed"; git -c core.quotepath=off diff --no-renames --name-only HEAD^1 HEAD; } > "$CHANGED_FILE"; then
+            rm -f "$CHANGED_FILE"
+            echo "::warning::could not list the changed files; the shard retry is off for this shard."
+          fi
+
       # Experiment (#39368): each xdist worker collects the whole shard and
       # rewrites the asserts of every test file, because a fresh runner has no
       # cached pyc. This writes those pycs once, one process per core, without
@@ -2011,6 +2028,17 @@ jobs:
           # The kill switch for the sysmon core: `off` makes this run measure as a push does
           # (scripts/ci/coverage_core.py). Unset reaches the script as an empty string.
           CI_COVERAGE_SYSMON: ${{ vars.CI_COVERAGE_SYSMON }}
+          # The shard retry, as in backend-test-windows (scripts/ci_shard_retry.py):
+          # 1 to 5 failed tests are run once more in a serial pass, and the job
+          # is green only when each of them passes it. Only on `pull_request`
+          # runs. Removing the CI_SHARD_RETRY line turns the retry off.
+          CI_SHARD_RETRY: "1"
+          CI_SHARD_RETRY_EVENT: ${{ github.event_name }}
+          CI_SHARD_RETRY_RECORD: ${{ runner.temp }}/ci-shard-retry.jsonl
+          CI_SHARD_RETRY_SHARD: linux-${{ matrix.group }}
+          CI_SHARD_RETRY_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # Written by "List the files this pull request changed".
+          CI_SHARD_RETRY_CHANGED_FILES: ${{ runner.temp }}/ci-shard-retry-changed.txt
         run: |
           # Reuse payload-free progress on full, reduced and repeated leaf runs.
           # A worker crash stays red; do not replace it and lose its failure report.
@@ -2022,6 +2050,12 @@ jobs:
           PROGRESS=(-p scripts.ci_pytest_progress --ci-progress-dir="$RUNNER_TEMP/pytest-progress" --max-worker-restart=0 -p scripts.ci_faulthandler_budget --faulthandler-grace=30)
           # Every invocation below also deselects the tests red on main, if any.
           PROGRESS+=(-p scripts.ci_main_red_skip)
+          # The shard retry is loaded by the corpus gates, the reduced run and
+          # the full suite, never by the leaf changed-files loop: as on Windows,
+          # that loop is the flake check for a pull request's changed tests. In
+          # the full suite the retry adds what it covers to the shard's data,
+          # beside what the failed first try reached.
+          RETRY=(-p scripts.ci_shard_retry)
           # An explicit worker count, like the macOS lane's `-n 2`, instead of the
           # xdist budget: that budget reserves 5 GiB a worker for a FULL-suite
           # collection (at 3 GiB it granted a file shard 4 of the fleet runner's 8 cores).
@@ -2107,7 +2141,7 @@ jobs:
             if [ "${#GATES[@]}" -gt 0 ]; then
               printf '%s\n' ${GATES[@]+"${GATES[@]}"} > "$RUNNER_TEMP/leaf-gates.txt"
               echo "::group::leaf corpus gates (${#GATES[@]} file(s), shard ${{ matrix.group }}/$SHARD_COUNT)"
-              python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=120 --no-cov -m "not ipv6_required and not real_venv" \
+              python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=120 --no-cov -m "not ipv6_required and not real_venv" \
                 --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
                 --file-shard-targets="$RUNNER_TEMP/leaf-gates.txt" \
                 --file-shard-targets-sha256="$LEAF_GATES_SHA256"
@@ -2124,7 +2158,7 @@ jobs:
             exit 0
           fi
           if [ "$REDUCED" = "true" ]; then
-            python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=120 -m "not ipv6_required and not real_venv" \
+            python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=120 -m "not ipv6_required and not real_venv" \
               --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
               --no-cov \
               --file-shard-targets="$TARGETS_FILE" \
@@ -2151,7 +2185,7 @@ jobs:
           # prints nothing and the expression is the one the other arms use.
           AT_LIMIT="$(python scripts/ci/coverage_core.py lane-marker)"
           COVERAGE_LOG="$RUNNER_TEMP/pytest-coverage.log"
-          python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=120 -m "not ipv6_required and not real_venv${AT_LIMIT:+ and $AT_LIMIT}" \
+          python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=120 -m "not ipv6_required and not real_venv${AT_LIMIT:+ and $AT_LIMIT}" \
             --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
             --file-shard-pins scripts/ci_file_shard_pins.txt \
             --cov=kiro_crew \
@@ -2200,6 +2234,21 @@ jobs:
         with:
           name: linux-pytest-progress-${{ matrix.group }}
           path: ${{ runner.temp }}/pytest-progress/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload the shard retry record
+        # One JSON line per retried test with its outcome, for the test
+        # selection ledger. Uploaded from a red shard too; a shard that retried
+        # nothing has no file. No job summary step, unlike Windows: only the
+        # runner identity can write the summary, and none of its steps here runs
+        # a workspace file once the tests' user could have changed it. The
+        # tests' step log says what the retry did.
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux-shard-retry-${{ matrix.group }}
+          path: ${{ runner.temp }}/ci-shard-retry.jsonl
           if-no-files-found: ignore
           retention-days: 7
 
@@ -3496,6 +3545,7 @@ jobs:
             test/test_cron_script_hardening.py \
             test/test_snapshot_read_only_real_view.py \
             test/test_cron_store_sandbox_seal.py \
+            test/test_app_sources_seal_real_sandbox.py \
             test/test_pinned_order_real_sandbox.py \
             test/test_md_notebook_real_sandbox.py \
             test/test_app_backend_secret_files_real_sandbox.py \
@@ -3511,8 +3561,10 @@ jobs:
             test/test_sandbox_pod_host_secret_mask.py \
             test/test_connected_computers_real_sandbox.py \
             test/test_sandbox_git_control_real_sandbox.py \
+            test/test_sandbox_kiro_hook_links_real_sandbox.py \
             test/test_scratch_root_seal_real_sandbox.py \
             test/test_scratch_root_seal_locked_flags_real_sandbox.py \
+            test/test_sandbox_launcher_ssh_includes_real_sandbox.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_clone.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_commit.py \
@@ -4004,6 +4056,7 @@ jobs:
       # skip anywhere else still reds the lane.
       - name: Require every contract test to have executed
         if: always()
+        shell: /usr/local/bin/ci-shell {0}
         env:
           MEASURED_CONTRACT_FLOOR: "58"
           XFAIL_MODULE: "test.test_real_adapter_harness_probe"
@@ -5466,6 +5519,14 @@ jobs:
         # (rolldown's `includeDependenciesRecursively: false`) produced two cycles
         # with every other gate green, which is what this closes.
         run: node scripts/check-chunk-cycles.mjs
+
+      - name: English catalog split gate
+        working-directory: website
+        # Same analyze build. The build keeps in the first load only the English
+        # keys the first load's source names (scripts/lib/enCatalogSplit.mjs);
+        # this reads the chunks it EMITTED and fails when one of them names a key
+        # left out, which would show as a bare key on the first screen.
+        run: node scripts/check-en-catalog-split.mjs
 
   # The i18n render-time gate (phase 5 of the i18n plan). Every other i18n gate
   # reads SOURCE or CATALOG JSON, so three defect classes are invisible to all

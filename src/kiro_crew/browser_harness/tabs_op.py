@@ -54,6 +54,9 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
             return _ops.refusal("bad_url", "tabs new needs a `url` string")
         if url != "about:blank" and not url.lower().startswith(("http://", "https://")):
             return _ops.refusal("bad_url", f"refused non-web URL: {url[:80]}")
+        refused = None if url == "about:blank" else await _ops.refuse_before_open(ctx, url)
+        if refused is not None:
+            return refused
         await _ops._step(ctx, f"Open a new tab {url}")
         target = await ctx.helper("new_tab", url=url)
         return {"ok": True, "target_id": target}

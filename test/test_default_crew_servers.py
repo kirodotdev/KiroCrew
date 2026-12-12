@@ -1405,12 +1405,29 @@ def test_non_list_approvals_are_untouched(derive, per_tool_ceiling, allowed):
     [
         {"tools": []},
         {"mcpServers": {"kirocrew-core": _CORE, "kirocrew-cron": _CRON}},
-        {"excludedTools": ["@kirocrew-core", "@kirocrew-cron"]},
     ],
 )
 def test_no_added_servers_preserves_approvals(managed, per_tool_ceiling, changes):
     spec = {"tools": ["read"], "allowedTools": list(_APPROVALS), **changes}
     assert defaults.with_default_crew_servers("custom", spec) is spec
+    assert spec["allowedTools"] == _APPROVALS
+
+
+def test_an_opt_out_adds_nothing_and_drops_only_the_approvals_naming_it(managed, per_tool_ceiling):
+    """The opted-out servers are not added, and an approval naming one of them
+    literally goes (``without_opted_out_servers``); globs and the rest stay."""
+    spec = {
+        "tools": ["read"],
+        "allowedTools": list(_APPROVALS),
+        "excludedTools": ["@kirocrew-core", "@kirocrew-cron"],
+    }
+    out = defaults.with_default_crew_servers("custom", spec)
+    assert "mcpServers" not in out
+    assert out["allowedTools"] == [
+        ref
+        for ref in _APPROVALS
+        if ref.partition("/")[0] not in ("@kirocrew-core", "@kirocrew-cron")
+    ]
     assert spec["allowedTools"] == _APPROVALS
 
 

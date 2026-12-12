@@ -53,6 +53,7 @@ from kiro_crew.messaging.dispatch import (
     charge_turn_failure,
     consume_reinjection,
     delivery_is_muted,
+    driver_reinjection_landed,
     driver_turn_landed,
     open_turn_crew_log,
     rearm_reinjection,
@@ -264,9 +265,12 @@ async def _run_turn(
     attachment_temp_paths: list[str] = []
     attachment_images: list[str] = []
     # Post-compaction re-injection bookkeeping for the finally: whether this
-    # turn consumed the one-shot flag, and whether it landed (recorded success).
+    # turn consumed the one-shot flag, whether it landed (recorded success), and
+    # whether its context is in the conversation (``driver_reinjection_landed``,
+    # which also keeps a capped turn); the re-arm reads the last.
     _needs_reinjection = False
     _turn_landed = False
+    _reinjection_landed = False
     # The session this turn took the cancelled-turn flag from, to give it back
     # if the build is refused before the prompt goes out.
     _cancelled_from: Any = None
@@ -670,6 +674,7 @@ async def _run_turn(
         # the turn completed, so the finally must NOT restore the flag --
         # unless the user cancelled it, which discards that prompt.
         _turn_landed = driver_turn_landed(driver)
+        _reinjection_landed = driver_reinjection_landed(driver)
         if _turn_landed:
             note_turn_landed(self.sessions, session_key)
             # Per-interaction telemetry, on the landed verdict alone, on the
@@ -994,7 +999,7 @@ async def _run_turn(
             self.sessions,
             session_key,
             consumed=_needs_reinjection,
-            landed=_turn_landed,
+            landed=_reinjection_landed,
             compacted=getattr(driver, "compaction_completed", False) is True,
         )
         rollback_skill_bodies(

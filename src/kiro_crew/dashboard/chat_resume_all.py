@@ -105,6 +105,27 @@ logger = logging.getLogger(__name__)
 #: ``isChatPageSurface`` (``website/src/utils/channelOrigin.ts``): an ordinary
 #: chat (``""``) and the retired Autopilot mode it folds in.
 CHAT_PAGE_MODES = frozenset({"", "orchestrator"})
+#: The slot modes the next start resumes a restart's cut chats in
+#: (``restart_resume.resume_after_restart``): the chat page's, and a Bot's DM thread.
+RESTART_RESUME_MODES = CHAT_PAGE_MODES | {DM_SLOT_MODE}
+
+
+def restart_can_resume(slot: Any) -> bool:
+    """Whether the next start can resume *slot*'s cut turn from a restart's record.
+
+    The fixed half of what that resume reads (``collect_interrupted_idle`` with
+    :data:`RESTART_RESUME_MODES`), for a caller that asks before the restart:
+    the next start rebuilds persistent tabs only (``open_slots.json``), and a
+    relay archive, a cron run's read-only row or a slot of another mode (an
+    app's chat) is never a candidate.
+    """
+    return (
+        (getattr(slot, "mode", "") or "") in RESTART_RESUME_MODES
+        and getattr(slot, "memory_mode", "persistent") == "persistent"
+        and not is_relay_archive(slot)
+        and not is_cron_run_read_only(slot)
+    )
+
 
 #: The ``via`` recorded on each slot's ``dashboard_continue`` audit line, so a
 #: resume that came from this button can be told from a per-slot press.

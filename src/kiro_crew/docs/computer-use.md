@@ -99,6 +99,13 @@ checks that Kiro Crew runs in your signed-in desktop session; no desktop check
 runs yet. With the open-source driver, setup installs it when needed, checks the
 session, then verifies.
 
+Every computer-use call needs your signed-in Windows desktop. Kiro Crew started as
+a service, or over SSH, runs in Session 0, which has no desktop, so every call is
+refused as not supported on this platform, with the reason. That includes
+`kirocrew computer call` run from such a shell. Calls are refused the same way
+when Kiro Crew cannot read which session it runs in, and setup then says no
+desktop session was found.
+
 With the open-source driver, clicks, typing and scrolling are delivered to the
 window in the background, so your pointer does not move. Some windows (browsers,
 some toolkits) refuse background input. The agent can then click the control
@@ -107,10 +114,27 @@ scroll is reported. The agent cannot have this driver bring a window forward
 instead: input sent that way could land in a window kept on top, Kiro Crew's own
 included.
 
-Kiro Crew's own Windows driver has no per-process input delivery: a keystroke
-takes your keyboard focus and a coordinate click **moves your real cursor**. Both
-stay where the action left them. The tool result says so every time, and the
-audit log records each cursor move.
+Kiro Crew's own Windows driver has no per-process input delivery, so a keystroke
+takes your keyboard focus. A click at a point on the screen presses the control
+Windows reports there (a button, check box, radio button, list or tree item, menu
+item, tab or link) if the agent last read it there, without moving your cursor, or it is
+refused. In a web page Windows can first report a control hidden under another
+element: the click checks again before it presses, is refused when the two answers
+differ, and worked when tried again in the case that was checked. The agent is told
+which control it pressed. A right
+click on a control is refused unless the agent asks for it as a real-cursor gesture.
+Only a click or drag the agent asks for by name as a real-cursor gesture
+**moves your real cursor**, and the window under it may then come to the front
+with keyboard focus. The app a keystroke types into takes your keyboard focus, so
+its window can come to the front too. An action on a control the agent read never
+brings a window forward itself, but the app it acts on can: pressing a control in
+a background browser window brought that window to the front with keyboard focus,
+your cursor unmoved. Focus and cursor stay where the action left them. The tool
+result says when Kiro Crew moved your cursor or took your keyboard focus, but it
+does not see an app bringing itself forward, and the audit log records each
+cursor move. Because a key press takes your keyboard focus, the Setup card's
+Diagnostics list shows clicking and typing without taking focus as No on the
+built-in driver.
 
 ## Linux
 
@@ -174,6 +198,22 @@ the open-source driver there. It also needs the accessibility (AT-SPI) bus.
 If the driver cannot be used at all, every computer-use tool returns a "not
 supported on this platform" refusal that says why.
 
+## Keep the screen awake while it drives
+
+Turn on **Keep the screen awake while Computer Use runs** in Settings > Computer Use >
+**More**,
+and while the agent drives your desktop Kiro Crew keeps the computer and its display
+awake, since most of the agent's actions do not count as you being at the computer.
+It is off by default, and it does not depend on **Prevent sleep while running**.
+Only you can turn it on; an agent cannot. A hold that is already running when you
+turn it off ends within five minutes. Things go back to normal
+when the agent says it is done, five minutes after its last action if it stops
+without saying so, or when Kiro Crew stops. On a Mac or a
+Windows PC this also keeps the screen saver, and the screen lock that comes with it,
+from starting until then; on a Mac that includes a lock your organization sets. On
+Windows a lock your organization enforces after a set idle time may still apply. On
+Linux the desktop environment decides whether it honours the request.
+
 ## Troubleshooting
 
 **I turned the permission on, but the Mac card still says it is missing.**
@@ -217,6 +257,25 @@ and never tries to get around the block.
 running as a background service, which has no desktop. Start Kiro Crew from your
 signed-in Windows desktop instead, then choose **Check again**.
 
+**Windows says it is not taking input for this session.** The screen is locked,
+the session is disconnected, or a sign-in or elevation prompt is showing. Until
+that clears, Windows refuses every keystroke and every click or drag made with
+your real cursor, and a click at a point on the screen can be refused too. Each
+time it stops and tells you nothing was sent and why. Unlock the
+session, reconnect to it, or answer or close the prompt, then ask the agent to
+try again. Pressing or selecting a control the agent read, setting a field's
+value and scrolling send no keyboard or mouse input and were checked working on a
+locked screen. A click at a point the window still owns sends no mouse input
+either, so it is not stopped: on a locked screen and in a disconnected session it
+moved the selection to the item it pressed. Toggling and expanding a control are
+not stopped either, but were not checked there. Reading a window and taking a
+screenshot keep working too.
+
+**The log shows "Windows fatal exception: code 0x8001010d" after a click.**
+That line and the short stack after it are harmless: a click at a point in some
+Windows apps makes Windows raise and handle an error inside the call. It does not
+stop the click, and Kiro Crew keeps running.
+
 **Linux says no desktop session was found.** Start Kiro Crew from inside your
 graphical session, so it sees `DISPLAY` or `WAYLAND_DISPLAY` and the
 accessibility bus. A gateway started over SSH or from a system service has
@@ -241,6 +300,29 @@ and starts the walk over. It does not remove any permission you granted.
   system shows for it, such as Calculator. A path or a web address is refused on
   every platform, before anything is looked up. A command line is never run
   either: it matches no installed app's name, so nothing starts.
+- **An allowed-apps list matches installed programs.** When `allowed_apps` is not
+  empty, an entry on Windows covers a window only when the program file Windows
+  reports for it is under Program Files, System32, directly in the Windows folder
+  or in the Store package folder, the path to it goes through no link, and your
+  Windows account cannot change it or any folder that holds it, up to that install
+  folder. A folder your account owns, or could rename or give new permissions,
+  counts as one it can change, and so does one whose permissions cannot be checked.
+  Where Windows does not let your account read a folder's permissions, as with the
+  Store package folder, Kiro Crew asks Windows directly whether your account could
+  change it, without changing anything. A
+  per-user install, a copy in another folder or on another drive, a gateway running
+  with administrator rights or as 32-bit Python on 64-bit Windows, and the
+  downloaded driver are refused with a reason that says what to do: install the app
+  for all users, fix the permissions of the folder the reason names, restore the
+  default permissions of the system program that shows a window such as Settings,
+  start the app from its install folder rather than through a link, run the gateway
+  as a standard user on 64-bit Python, use the built-in driver, or empty
+  `allowed_apps` and block apps with `extra_denied_apps` instead. Under a non-empty
+  list the downloaded driver on Windows starts no app. When the built-in driver
+  cannot load, the refusal says so rather than suggesting another driver. On a
+  32-bit gateway on 64-bit Windows, windows of packaged apps such as Settings are
+  listed under their host's name rather than their title, whatever the list holds.
+  On macOS and Linux an entry still matches the app's name for now.
 
 ## How it drives a window
 

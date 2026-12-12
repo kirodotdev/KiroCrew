@@ -190,14 +190,44 @@ def _cloud_launch(args: argparse.Namespace) -> int:
     )
 
 
+# A failed call's own error that doctor's check can name the cause of: a security token the
+# Region rejects, or a program (the profile's credential helper) the CLI could not start.
+_DOCTOR_NAMES_CAUSE = (
+    "InvalidClientTokenId",
+    "UnrecognizedClientException",
+    "[Errno 2]",
+    "[WinError 2]",
+)
+
+
+def _aws_failure_line(exc: AWSError, args: argparse.Namespace) -> str:
+    """What a verb prints for a failed AWS call: the plain cause `cloud doctor` gives, if any.
+
+    Else the call's own error ("tag:GetResources failed: <stderr>"). Doctor's check runs only
+    after an error it can name the cause of, so a throttle, a permission error or a timeout
+    prints at once.
+    """
+    note = iam.plain_credential_failure(exc.returncode, exc.stderr)[1]
+    if not note and any(text in exc.stderr for text in _DOCTOR_NAMES_CAUSE):
+        try:
+            reach = iam.reachability_check(*_resolve(args))
+        except KeyboardInterrupt:
+            return str(exc)  # stopped during the check: the call's own error stands
+        helper = reach["credential_helper_missing"]
+        if reach["cause"]:
+            note = reach["note"]
+        elif helper:
+            note = iam.credential_helper_hint(helper)
+    return note or str(exc)
+
+
 def _cloud_list(args: argparse.Namespace) -> int:
     profile, region = _resolve(args)
     _note_unchosen_region(args, region, "list")
     try:
         rows = ec2.list_instances(profile, region)
     except AWSError as exc:
-        # The same plain cause `cloud doctor` gives, not "tag:GetResources failed: <stderr>".
-        ui.fail(iam.plain_credential_failure(exc.returncode, exc.stderr)[1] or str(exc))
+        ui.fail(_aws_failure_line(exc, args))
         return 1
     if not rows:
         ui.info("No KiroCrew cloud instances found.")
@@ -411,7 +441,7 @@ def _cloud_stop(args: argparse.Namespace) -> int:
     try:
         ec2.stop(tag, profile, region)
     except AWSError as exc:
-        ui.fail(str(exc))
+        ui.fail(_aws_failure_line(exc, args))
         return 1
     ui.ok(f"Stopped '{tag}'. Compute billing paused (EBS storage still bills).")
     ui.detail("Resume with: kirocrew cloud start")
@@ -424,7 +454,7 @@ def _cloud_start(args: argparse.Namespace) -> int:
     try:
         ec2.start(tag, profile, region)
     except AWSError as exc:
-        ui.fail(str(exc))
+        ui.fail(_aws_failure_line(exc, args))
         return 1
     ui.ok(f"Starting '{tag}'. It'll be reachable again shortly.")
     ui.detail("Reopen the dashboard with: kirocrew cloud connect")
@@ -725,6 +755,8 @@ def _cloud_doctor(args: argparse.Namespace) -> int:
     elif (refusal := ssm.session_manager_plugin_refusal()) is not None:
         failed = True
         ui.fail(f"session-manager-plugin found at {refusal.path} but refused: {refusal.reason}")
+        for path, reason in ssm.refused_components_to_name(refusal):
+            ui.detail(f"Refused: {path}: {reason}")
         if refusal.remedy_command:
             # Making the tree root-owned turns whatever binary is in it into an
             # accepted credential receiver, so the user confirms it is AWS's first.
@@ -783,7 +815,8 @@ def _ensure_session_manager_plugin() -> bool:
             ui.warn(ssm.session_manager_plugin_left_off_message(left_off))
         return True
     if ssm.reinstall_cannot_clear_refusal():
-        # Refused inside AWS's install tree: a reinstall rewrites the same file.
+        # Refused inside AWS's install tree in a way a reinstall does not clear,
+        # or may not: the message names the step that does.
         ui.fail(ssm.session_manager_plugin_unavailable_message())
         return False
     ui.warn("session-manager-plugin is required for SSM dashboard tunnels.")
@@ -889,7 +922,7 @@ def handle_cloud(args: argparse.Namespace) -> int:
         # Safety net for AWS failures outside an action's own try/except
         # (e.g. the ec2.describe() lookups in status/connect/login) — expired
         # SSO or throttling must render the clean one-liner, not a traceback.
-        ui.fail(str(exc))
+        ui.fail(_aws_failure_line(exc, args))
         return 1
     except KeyboardInterrupt:
         print()

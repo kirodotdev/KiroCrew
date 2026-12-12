@@ -526,7 +526,25 @@ is set, and `start()` then skips its own effort push. The config-option writes
 read their answers from the runtime, not the session queue, and wait until the
 later of 10 s and the end of the MCP wait ([acp-client](../modules/acp-client.md)).
 The `set_model` phase then records only the part of the pin's write that ran
-after `create_session` returned, without the effort write. A start the
+after `create_session` returned, without the effort write. A write of the pin's
+task still unanswered at that deadline does not hold the start: the task sets
+`PinProgress.released`, the start goes on, and the task keeps waiting for each
+answer for at most `LATE_ANSWER_BOUND` (120 s, `acp/kas_start_late_answer.py`).
+The `set_model` phase then ends at the pin's own answer when the late write is
+the effort's, else at the release. Only the pin's write and the effort after it
+wait past the deadline. The served-default switch the task makes keeps its own
+deadline, so a pin that was never written never leaves the effort to the task.
+The engine applies such a write, so an answer in that time ends it as an
+on-time one does: the session is recorded on the pin and the effort follows.
+The task holds the start's effort from its first step
+(`AcpProvider._start_effort_applied`, set by `start_pin_early`), so `start()`
+does not push it while the task waits; the task gives it back only when it wrote
+nothing. The session's teardown cancels it (`AcpSessionHandle.start_pin_task`). An
+answer that lands after a later write of the same option or of the model went
+out on the session is dropped (`AcpAnswerSuperseded`, counted per option in
+`config_writes_sent`), and the task then sends neither the served-default switch
+nor the effort over that write. A write of an unrelated option, such as
+`approveForMe`, drops nothing. A start the
 organization's sandbox rule refused runs again on a new session
 (`retried_over_loopback`) and sets the mode twice. The start holds one pin task
 (`EarlyPinSlot`), the live session's: the second `on_mode_set` cancels the
@@ -684,6 +702,15 @@ namespace mismatch). The seam heals the snapshot in place, so the validator read
 the fresh answer; a deadline miss is a retryable 400, never an acceptance on no
 evidence, and a probe failure proceeds on the snapshot as it was. The crew
 handlers run it before taking the config lock, so no probe holds the lock.
+A crew pin save retries a literal miss through the session start's fold
+(`resolve_pin_spelling_on` on the member's harness) and refuses only a pin that
+fold cannot place either. The PATCH pins keep the literal check together: they
+share one validator call site with no per-key choice, and the refusal-fallback
+swap's explicit `set_model` refuses a literal miss on kiro-cli.
+The `diagnose_settings` model-pin probe judges a Bot's own pin on the Bot's own
+harness (`crewmate_harness.crew_model_pin_backend`) against its cached list, and
+a crew row with no member id on its harness pin (or KAS when its worker spec
+forces it), else the default harness, where its chats start.
 
 The vocabulary side and the spelling side fold ids with ONE function. A pin can be
 native to a harness while spelled in another namespace's provider-id form:
@@ -699,7 +726,10 @@ warning came to name a spelling problem. It is a SPELLING fold, never a model fo
 `claude-opus-4.8` share a key, but the registry lists them as two canonical models
 and `same_registered_model` refuses to fold one onto the other -- a pin never
 resolves to its neighbour with a different context window. Two ids the registry
-cannot both place are unknown, not different, and fold on spelling alone.
+cannot both place are unknown, not different, and fold on spelling alone. The
+version-less alias fallback below keeps the window too: a pin with a `[1m]` marker
+or a 1M served window takes the alias's advertised `[1m]` spelling (`sonnet[1m]`)
+over the bare one, the id the seed's deduped list names.
 
 `resolve_wire_model_id` has one fallback past the spelling fold. An adapter can
 advertise a bare family alias (`fable`, `opus`) where a session stored the dotted
@@ -1133,9 +1163,13 @@ its own once the cache refreshes with a list that carries it.
   live session started on the old value restarts at the chat's next turn and
   never during one. A change of the Bot's effort queues it for a chat with no
   effort of its own too (none, or only a queued pick), since that chat's live
-  session runs the Bot's old level. A save that also changes the Bot's harness
-  reloads the open chat onto the new level, and that reload counts as the
-  effort's follow. A closed chat has its line patched, and a
+  session runs the Bot's old level. So does a change of the Bot's model to Auto
+  for a chat with no model of its own, whatever the Default Model is: with the
+  Default Model on Auto as well, the turn's stamp check has no inherited model to
+  compare the live session's start with (a session already on a concrete Default
+  Model restarts once). A save that also changes the Bot's harness
+  reloads the open chat onto the saved model and level, and that reload counts as
+  the follow of both. A closed chat has its line patched, and a
   tab still open on it (a workflow result tab) is cleared as an open chat is. A
   pick made in the chat afterwards wins until the next save. Only that Bot's
   `mode="member"` slots and the tabs on their line change: other chats, the sessions

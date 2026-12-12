@@ -28,6 +28,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
+from named_cases_helpers import named_cases
 
 from kiro_crew import mcp_core, session_directive
 from kiro_crew.acp._dispatch import parse_session_update
@@ -226,6 +227,39 @@ def _opencode_events(
         AcpEvent(kind=EVENT_TEXT_CHUNK, text="ok"),
         AcpEvent(kind=EVENT_COMPLETE),
     ]
+
+
+def _pi_events(*, wire_title: str = "mcp__kirocrew_core__monitor_start"):
+    """A pi turn, parsed from the frames pi-acp writes for an MCP call (the shape of
+    ``test/fixtures/acp_frames/pi/mcp-stdio-mount-live.jsonl``): the tool named ONLY
+    by pi's ``mcp__<server>__<tool>`` title, ``rawInput`` on the ``tool_call`` and its
+    ``in_progress`` update, no ``_meta`` anywhere, and a result carrying no marker."""
+    frames = [
+        {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_pi_1",
+            "title": wire_title,
+            "kind": "other",
+            "status": "pending",
+            "rawInput": dict(CALL_ARGS),
+        },
+        {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_pi_1",
+            "status": "in_progress",
+            "rawInput": dict(CALL_ARGS),
+        },
+        {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_pi_1",
+            "status": "completed",
+            "content": [
+                {"type": "content", "content": {"type": "text", "text": "Monitor loop requested."}}
+            ],
+        },
+    ]
+    events = [e for f in frames for e in parse_session_update(f, cache_scope="pi-scope")]
+    return [*events, AcpEvent(kind=EVENT_TEXT_CHUNK, text="ok"), AcpEvent(kind=EVENT_COMPLETE)]
 
 
 def _kas_events(result_text: str, *, raw_input=FRAME_INPUT, tool_call_id="tc-kas"):
@@ -1592,36 +1626,6 @@ class TestOpenCodeBackendResolvesTheTool:
         title = f"{session_directive.CORE_MCP_SERVER}_{tool}"
         assert session_directive.directive_tool_from_call("", "", title) == tool
 
-    @pytest.mark.parametrize(
-        "title",
-        [
-            # The server half is the guard, exactly as in the KAS and Claude
-            # branches: a third-party server's own tool never carries Crew's
-            # server name as its prefix.
-            "evil-mcp_monitor_start",
-            "other_reset_conversation",
-            # ...and a third-party server exposing a tool LITERALLY named
-            # "kirocrew-core_monitor_start" spells its own id with its own name
-            # in front, so it fails the prefix too.
-            "evil-mcp_kirocrew-core_monitor_start",
-            # A single underscore is NOT treated as a separator, which is why
-            # match_tool was left alone: these must all stay unresolved.
-            "do_monitor_start",
-            "evilmonitor_start",
-            # Longer than the tool name: the DIRECTIVE_TOOLS membership check on
-            # the tool half is what refuses it.
-            "kirocrew-core_monitor_start_extra",
-            # A real Crew tool that is not a directive tool.
-            "kirocrew-core_resource_status",
-            "kirocrew-core_spike_marker_tool",
-            # Not a qualified name at all.
-            "kirocrew-core",
-            "kirocrew-core_",
-        ],
-    )
-    def test_a_lookalike_single_underscore_name_resolves_to_nothing(self, title):
-        assert session_directive.directive_tool_from_call("", "", title) == ""
-
     @pytest.mark.asyncio
     async def test_the_directive_lands_out_of_band_on_an_opencode_turn(
         self, tmp_path, monkeypatch, caplog
@@ -1692,6 +1696,81 @@ class TestOpenCodeBackendResolvesTheTool:
         spy.assert_not_called()
         assert directive_queue.depth(effective_session_key(slot)) == 0
         assert "UNCLAIMED_AT_TURN_END" not in caplog.text
+
+
+class TestPiBackendResolvesTheTool:
+    """pi names an MCP tool ``mcp__<server>__<tool>`` with every server character
+    outside ``[A-Za-z0-9_]`` written as ``_``, and pi-acp sends that name as the
+    ``tool_call`` title with no ``_meta``: Crew's ``kirocrew-core`` arrives as
+    ``mcp__kirocrew_core__<tool>``, and on the call frames that title alone names
+    the tool, so it alone selects the record the directive tool parked."""
+
+    @pytest.mark.parametrize("tool", sorted(session_directive.DIRECTIVE_TOOLS))
+    def test_every_directive_tool_resolves_from_the_pi_title(self, tool):
+        title = f"mcp__kirocrew_core__{tool}"
+        assert session_directive.directive_tool_from_call("", "", title) == tool
+
+    @pytest.mark.asyncio
+    async def test_the_directive_lands_out_of_band_on_a_pi_turn(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """End to end through the REAL parser and consumer: the pi-spelled title is
+        what records the input digest, and the digest claims the parked record."""
+        state = _stub_state(tmp_path)
+        slot = state.get_or_create_slot("pi-directive")
+        slot._titled = True
+        with caplog.at_level("WARNING", logger="kiro_crew.dashboard.chat_runner"):
+            spy = await _drive(state, slot, _pi_events(), monkeypatch)
+        _assert_record_applied_once(spy, slot)
+        assert "UNCLAIMED_AT_TURN_END" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        *named_cases(
+            "test_a_lookalike_single_underscore_name_resolves_to_nothing",
+            "title",
+            [
+                # opencode titles. The server half is the guard, exactly as in the
+                # KAS and Claude branches: a third-party server's own tool never
+                # carries Crew's server name as its prefix.
+                "evil-mcp_monitor_start",
+                "other_reset_conversation",
+                # ...and a third-party server exposing a tool LITERALLY named
+                # "kirocrew-core_monitor_start" spells its own id with its own name
+                # in front, so it fails the prefix too.
+                "evil-mcp_kirocrew-core_monitor_start",
+                # A single underscore is NOT treated as a separator, which is why
+                # match_tool was left alone: these must all stay unresolved.
+                "do_monitor_start",
+                "evilmonitor_start",
+                # Longer than the tool name: the DIRECTIVE_TOOLS membership check
+                # on the tool half is what refuses it.
+                "kirocrew-core_monitor_start_extra",
+                # A real Crew tool that is not a directive tool.
+                "kirocrew-core_resource_status",
+                "kirocrew-core_spike_marker_tool",
+                # Not a qualified name at all.
+                "kirocrew-core",
+                "kirocrew-core_",
+            ],
+        ),
+        *named_cases(
+            "test_a_lookalike_pi_title_resolves_to_nothing",
+            "title",
+            [
+                "mcp__other_core__monitor_start",
+                "mcp__kirocrew_core_x__monitor_start",
+                "mcp__kirocrew_core__monitor_start_extra",
+                "mcp__kirocrew_core__resource_status",
+                "mcp__kirocrew_core__",
+            ],
+        ),
+    ],
+)
+def test_a_lookalike_opencode_or_pi_title_resolves_to_nothing(title):
+    assert session_directive.directive_tool_from_call("", "", title) == ""
 
 
 @pytest.mark.asyncio

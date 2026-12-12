@@ -35,3 +35,22 @@ def test_stop_is_registered_for_pre_exec_and_cleanup(monkeypatch: pytest.MonkeyP
 
     asyncio.run(run())
     assert stops == ["stop", "stop"]
+
+
+def test_the_display_hold_is_released_before_the_driver_stop_can_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A driver stop that waits out a desktop call must not keep the display held past exec."""
+    from kiro_crew.computer_use import display_awake
+    from kiro_crew.testing.fake_computer_use import FakeSleepInhibitor
+
+    hold = display_awake.DisplayAwakeHold(FakeSleepInhibitor)
+    display_awake.register_shared(hold)
+    released_when_the_driver_stop_began: list[bool] = []
+    monkeypatch.setattr(
+        sup_mod, "stop_shared", lambda: released_when_the_driver_stop_began.append(hold._stopped)
+    )
+
+    asyncio.run(lifecycle._stop())
+
+    assert released_when_the_driver_stop_began == [True]

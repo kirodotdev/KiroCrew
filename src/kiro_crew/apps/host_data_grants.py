@@ -23,7 +23,8 @@ the built-in version and go through the gateway"):
 
 The family is staged and explicit-only, like ``kiroOperations``: an install approves what
 the trust prompt listed, and an update that adds an entry holds it until the owner
-approves it on the app's page. Every call re-reads the live declaration, the owner's
+approves it on the app's page. An entry in ``OWNER_ONLY_ENTRIES`` is approved only by
+the owner, on a built-in too. Every call re-reads the live declaration, the owner's
 approved set and the owner's enable, and every admitted call writes exactly one Security
 Event Log row with the app as the caller, however it leaves (:func:`admitted`). Pure data
 at import, so the manifest's validation reads it
@@ -65,6 +66,14 @@ DECLARABLE: tuple[str, ...] = (
     ARTIFACTS_READ,
     *EXPORT_ENTRIES,
 )
+
+#: The entries only the owner approves, a built-in's included. A built-in's start keeps
+#: one only where the owner's stored approval already holds it
+#: (``manager.builtin_approved_grants``), and an adoption carries one held for the owner
+#: (``builtin_adoption_checks.held_outside_carried``). Each copies data the gateway cannot
+#: redact (a picture goes byte for byte), so a shipped copy never approves one on the
+#: owner's behalf.
+OWNER_ONLY_ENTRIES: tuple[str, ...] = (EXPORT_SESSIONS_ATTACHMENTS,)
 
 #: The row outcome of an admitted call that found nothing under the name it asked for.
 NOT_FOUND = "not_found"
@@ -264,6 +273,7 @@ __all__ = [
     "NOT_DECLARED",
     "NOT_ENABLED",
     "NOT_FOUND",
+    "OWNER_ONLY_ENTRIES",
     "admitted",
     "audit",
     "declared_host_data",

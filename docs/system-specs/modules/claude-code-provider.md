@@ -1377,9 +1377,12 @@ background, the prompt's answer comes first, and the child's frames and its end
 arrive after, read as an agent-started turn
 (`test/fixtures/acp_frames/claude/worker-native-tool-limits-live.jsonl`).
 
-- `subagent_update` on the parent session: the child's `sessionId`, a `title` (the
-  agent type), a `description`, and a `state` (`running`, `requires_action`, or
-  `idle` with a `stopReason`);
+- `subagent_update` on the parent session: the child's `sessionId`, a `title` and a
+  `description` (below 0.99.1 the agent type and the task; from 0.99.1 the child's
+  name or task and, when it differs, the agent type, read by the reported version
+  against `CLAUDE_ACP_SUBAGENT_TITLE_IS_TASK_MIN_VERSION`; a title with no
+  description is then the agent type, and the prompt fills the task), and a `state` (`running`,
+  `requires_action`, or `idle` with a `stopReason`);
 - `session_message` on the child session: the prompt the child was handed, whose
   `messageId` is the Agent call's `toolCallId`;
 - the child's own `tool_call`, `tool_call_update` and `agent_message_chunk` frames
@@ -1584,6 +1587,15 @@ section 5.2.1. The launch records the lifetime its environment named as
 `prompt_cache_lifetime_secs`, which idle compaction reads
 ([session.md](session.md), *Idle compaction before cache expiry*). Contract tests:
 `test/test_claude_prompt_cache_ttl.py`.
+
+claude-agent-acp also arms an idle timer of its own that sends `/compact` on an idle
+session by itself (its `IdleCompaction` class), whatever
+`session.idle_compaction` says, as a turn no Crew prompt started. Every claude
+session envelope therefore carries `idleCompaction: false` in its flag-tier
+`settings` (`_CLAUDE_ADAPTER_IDLE_COMPACTION_KEY` in `acp/client_claude_session.py`),
+which outranks every settings file: Crew's `session.idle_compaction` is the one idle
+compaction a claude chat runs. Contract tests:
+`test/test_claude_adapter_idle_compaction.py`.
 
 ### Claude's notices and mode changes
 

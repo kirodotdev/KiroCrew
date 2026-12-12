@@ -116,6 +116,7 @@ def enabled_apps(tmp_path, monkeypatch):
     monkeypatch.setattr(token_auth, "_revoked_store_singleton", None)
     monkeypatch.setattr(revocation_gen, "_gen", 0)
     monkeypatch.setattr("kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: True)
+    monkeypatch.setattr("kiro_crew.apps.manager.app_token_cutoff", lambda _n: 0.0)
     monkeypatch.setattr(token_auth_tokens, "read_app_secret", lambda _n: SECRET)
     monkeypatch.setattr(token_auth, "_sel_fn", lambda: MagicMock())
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: MagicMock())

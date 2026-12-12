@@ -95,6 +95,15 @@ let catalogLoader: CatalogLoader | null = null
 const pendingCatalogs = new Map<string, Promise<boolean>>()
 let switchSeq = 0
 
+/**
+ * Emitted on i18next when strings for the CURRENT language were added after
+ * components rendered without them (`./enRest`'s late load). `LanguageProvider`,
+ * `useLanguageGeneration` and react-i18next repaint on it as on a language
+ * change: `languageChanged` cannot carry it, because a same-language change
+ * leaves the provider's `active` state, and so its repaint, untouched.
+ */
+export const STRINGS_ADDED_EVENT = 'kirocrew:strings-added'
+
 /** Maximum time the first paint or a language switch waits for a catalog chunk. */
 export const CATALOG_LOAD_TIMEOUT_MS = 4_000
 
@@ -275,6 +284,8 @@ export function initI18n(initialLanguage?: string): typeof i18next {
       // Catalogs are registered before anything renders in their language
       // (see `ensureCatalog`), so nothing suspends.
       useSuspense: false,
+      // `useTranslation()` consumers repaint on late strings too.
+      bindI18n: `languageChanged ${STRINGS_ADDED_EVENT}`,
     },
   })
   showValuesLiterally()

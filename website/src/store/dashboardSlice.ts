@@ -1150,6 +1150,25 @@ const dashboardSlice = createSlice({
     confirmCloseHold(state, action: PayloadAction<{ key: string; requestId: string }>) {
       confirmHold(state, action.payload.key, action.payload.requestId)
     },
+    /** A close of ours is in flight through another request than the row's DELETE
+     *  (the folder cleanup's bulk close): arm the same in-flight hold
+     *  `deleteSlot.pending` arms, then `confirmCloseHold` or `releaseCloseHold`
+     *  it with the same `requestId` when the server answers. */
+    armInFlightCloseHold(state, action: PayloadAction<{ key: string; requestId: string }>) {
+      const { key, requestId } = action.payload
+      if (isUnsafeKey(key)) return
+      if (!state.closingSlots) state.closingSlots = {}
+      state.closingSlots[key] = { requestId, inFlightUntil: Date.now() + CLOSE_IN_FLIGHT_MAX_MS, graceFrames: CLOSE_CONFIRMED_GRACE_FRAMES, awaitingFetches: [], confirmedUntil: null }
+    },
+    /** Push out the in-flight deadline of a hold `armInFlightCloseHold` armed,
+     *  while its request still runs: a long bulk close outlasts one deadline.
+     *  A hold another close took over (another `requestId`) is left alone. */
+    extendInFlightCloseHold(state, action: PayloadAction<{ key: string; requestId: string }>) {
+      const { key, requestId } = action.payload
+      const hold = isUnsafeKey(key) ? undefined : state.closingSlots?.[key]
+      if (!hold || hold.requestId !== requestId || hold.inFlightUntil === null) return
+      hold.inFlightUntil = Date.now() + CLOSE_IN_FLIGHT_MAX_MS
+    },
     /** A removal the server already confirmed (no DELETE of ours in flight): arm
      *  the tombstone straight in its confirmed phase so a pre-pop straggler list cannot re-add the row. */
     armConfirmedCloseHold(state, action: PayloadAction<string>) {
@@ -1739,7 +1758,7 @@ const dashboardSlice = createSlice({
   },
 })
 
-export const { triggerRefreshExceptCatalog, sseStatus, sseYolo, setYoloDuration, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, sseSlotListHolds, setSidebarOrder, sseTodoUpdate, sseMcpReportUpdate, touchSlotActivity, setChannelTrusted, sseSlotTitle, sseSlotPatch, addSlotOptimistic, removeSlotOptimistic, releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, armConfirmedCloseHold, updateSlot, updateSlotFolder, updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, triggerRefresh, triggerLiveRefresh, triggerCronRefresh, markSlotUnread, markSlotRead, remoteSlotRead, setUpdateProgress,
+export const { triggerRefreshExceptCatalog, sseStatus, sseYolo, setYoloDuration, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, sseSlotListHolds, setSidebarOrder, sseTodoUpdate, sseMcpReportUpdate, touchSlotActivity, setChannelTrusted, sseSlotTitle, sseSlotPatch, addSlotOptimistic, removeSlotOptimistic, releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, armInFlightCloseHold, extendInFlightCloseHold, armConfirmedCloseHold, updateSlot, updateSlotFolder, updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, triggerRefresh, triggerLiveRefresh, triggerCronRefresh, markSlotUnread, markSlotRead, remoteSlotRead, setUpdateProgress,
   setDesktopUpdateAvailable, sseSlotColor, setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity, setSessionHeaderBand, setEnabledAppIds, patchSlotSourceLinks, patchSlotLink, dropSlotLinks, setPinRanks, setPendingPinOrder, setPinOrderError, setManualRanks, setPendingManualOrder, setManualOrderError } = dashboardSlice.actions
 
 export { slotSurfaceKey, slotIsRemoteBound } from './slotIdentity'

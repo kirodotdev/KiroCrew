@@ -993,10 +993,12 @@ class AcpRuntime:
 
         Such a session may still own processes in the harness tree, so
         ``session_tenancy`` proves nothing while any is listed. Only a success
-        reply removes an id: one that timed out, was refused or went out as a
-        notification stays, so this runtime gives no cleanup targets for the rest
-        of its life. A success reply is taken as the host's word that the session
-        and its processes are gone. Created on first use, like the set above.
+        reply removes an id, including a KAS delete's answer that arrives after the
+        wait ended (``_LATE_ANSWER_METHODS``). An id whose teardown was refused, went
+        out as a notification, or timed out and was never answered stays, so this
+        runtime gives no cleanup targets for the rest of its life. A success reply is
+        taken as the host's word that the session and its processes are gone.
+        Created on first use, like the set above.
         """
         found = self.__dict__.get("_unconfirmed_teardown_ids")
         if found is None:
@@ -1042,6 +1044,22 @@ class AcpRuntime:
         session id. Liveness is asked separately (:meth:`is_alive`).
         """
         return self._process_instance if self._process is not None else ""
+
+    @property
+    def config_mcp_server_names(self) -> tuple[str, ...]:
+        """The MCP servers this runtime's harness starts from its own config, by name.
+
+        The harness's answer for the last spawn
+        (:attr:`HarnessAdapter.config_mcp_server_names`); the Sessions tab names
+        them on this runtime's row.
+        """
+        return self._harness.config_mcp_server_names
+
+    @property
+    def config_mcp_servers_unnamed(self) -> int:
+        """How many more such servers the last spawn starts than
+        :attr:`config_mcp_server_names` names (its bound left them out)."""
+        return self._harness.config_mcp_servers_unnamed
 
     @property
     def acp_backend(self) -> str:

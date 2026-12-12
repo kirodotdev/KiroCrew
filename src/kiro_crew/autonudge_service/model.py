@@ -148,6 +148,22 @@ INTERRUPTED_CYCLE_REASON = "interrupted_cycle"
 # the gateway committed. Kept as evidence: the dashboard resumes it, a re-arm does not.
 UNVERIFIED_ROW_REASON = "unverified_row"
 
+#: Why an ``UNVERIFIED_ROW_REASON`` loop is held and how its owner clears it: the stop
+#: record's detail, a refused re-arm and the arm tool's preflight all say this. The two
+#: buttons are the goal popover's (``AutoNudgePopover.tsx``).
+UNVERIFIED_ROW_HOLD_DETAIL = (
+    "its saved record was changed outside the gateway, so the gateway loaded it stopped "
+    "for its owner to review; in the dashboard's goal popover, press 'Resume loop and "
+    "nudge now' to run it again or 'Clear stopped goal' to remove it, then arm again"
+)
+#: The same for a structured watch, held terminal ``blocked``: the goal popover does not
+#: resume one, its monitor card's Restart does, and a re-arm from its session replaces it.
+UNVERIFIED_WATCH_HOLD_DETAIL = (
+    "its saved record was changed outside the gateway, so the gateway loaded it stopped "
+    "for its owner to review; press 'Restart monitor' to watch it again, or arm a new "
+    "watch from its session to replace it"
+)
+
 
 def new_goal_token() -> str:
     """A fresh opaque identity for a goal write.

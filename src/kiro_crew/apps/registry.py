@@ -322,11 +322,18 @@ async def _run_app_build(
     for cmd in build_cmds:
         log_lines.append(f"Running {' '.join(cmd)} in {build_dir}...")
         # The build runs third-party hooks (npm lifecycle scripts, a pip source build).
+        # ``npm install`` and ``pip install .`` write into the checkout, which sits under
+        # the read-only ``app-sources`` root: re-open that one checkout, never the root.
+        from kiro_crew.apps.registry_pipeline import recovery as _recovery
+
         sandboxed_cmd, _cleanup = await wrap_argv_async(
             cmd,
             mode="standard",
             _prepare=wrap_argv,
             extra_hidden_dirs=await asyncio.to_thread(app_backend_secret_mask_targets),
+            extra_writable_dirs=await asyncio.to_thread(
+                _recovery.checkout_write_carveout, build_dir
+            ),
         )
         sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
         proc = await create_subprocess_limited(
@@ -733,15 +740,21 @@ if _typing.TYPE_CHECKING:
     from kiro_crew.apps.registry_pipeline.checkout import (  # noqa: F401
         _CLONE_TIMEOUT,
         _COMMIT_SHA_RE,
+        _GIT_REPO_ENV_KEYS,
         _HOOKS_NEUTRALIZER_ARGV,
         _KILL_GRACE_PERIOD,
+        _OWNER_TLS_CONFIG_KEYS,
         _STRICT_SSH_ROUTE_CODE,
         _STRICT_SSH_ROUTE_ERROR,
         _STRICT_SSH_ROUTE_REGISTRY_ERROR,
         Callable,
+        _append_git_config_pairs,
+        _clone_carveout,
+        _clone_carveout_settled,
         _clone_origin_matches,
         _clone_origin_url,
         _communicate_with_timeout,
+        _config_record,
         _ensure_directory,
         _exists_sync,
         _git_clone_or_pull,
@@ -750,14 +763,19 @@ if _typing.TYPE_CHECKING:
         _git_fetch_commit,
         _git_fetch_ref,
         _is_checkout,
+        _local_checkout,
         _mkdtemp_settled,
         _names_a_missing_ref,
         _probe_settled,
+        _read_owner_transfer_config,
         _resolved_clone_commit,
         _rmtree_force_settled,
         _rmtree_force_waiting,
         _strict_ssh_route_failure,
+        _transfer_env,
+        _trusted_git,
         _with_network_hint,
+        _with_redirect_hint,
     )
     from kiro_crew.apps.registry_pipeline.clone_metadata import (  # noqa: F401
         _HEAD_READ_LIMIT,
@@ -806,7 +824,10 @@ if _typing.TYPE_CHECKING:
         _GIT_NETWORK_FAILURE_MARKERS,
         _GIT_NO_FSMONITOR_PAIR,
         _GIT_NO_HOOKS_PAIR,
+        _GIT_NO_REDIRECTS_PAIR,
         _GIT_PROXY_FAILURE_MARKERS,
+        _GIT_REDIRECT_LABEL,
+        _GIT_REDIRECT_MARKERS,
         _GIT_REPOSITORY_NOT_FOUND_LABEL,
         _PUBLIC_GIT_HOSTS,
         _REGISTRY_FETCH_CAUSES,
@@ -818,6 +839,7 @@ if _typing.TYPE_CHECKING:
         _entry_git_url,
         _git_network_failure_hint,
         _git_output_is_auth_shaped,
+        _git_output_is_redirect,
         _git_output_is_ssh_name_unresolved,
         _git_target_has_ambiguous_scp_prefix,
         _git_target_has_ambiguous_ssh_userinfo,
@@ -945,6 +967,7 @@ if _typing.TYPE_CHECKING:
         _sweep_stale_checkouts,
         _sweep_stale_checkouts_sync,
         app_source_dir,
+        checkout_write_carveout,
         uuid,
     )
     from kiro_crew.apps.registry_pipeline.sources import (  # noqa: F401
@@ -1068,10 +1091,14 @@ if _typing.TYPE_CHECKING:
         _with_windows_longpaths,
         agent_socket_refusal,
         anonymous_git_env,
+        contextlib,
+        isolated_git_home,
+        mkdtemp,
         os,
         resolve_ssh_auth_sock,
         scrub_env,
         sys,
+        transfer_home,
     )
 else:
 

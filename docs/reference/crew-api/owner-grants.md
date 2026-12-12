@@ -139,9 +139,9 @@ Response body fields (`application/json`), [Grant](schemas.md#grant):
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `usage_7d` | array of object | no |  |
 | `monitor` | object | no |  |
-| `kind` | `remote`, `local` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. |
+| `kind` | `remote`, `local`, `installed` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. |
 | `namespace` | string | no | Stored on every record of local authorization; one fixed value, `default`, today. |
-| `expires_at` | integer | no | A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. |
+| `expires_at` | integer or null | no | A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. Null for an installed App's grant, which lasts while the App is installed (installed Apps amendment, accepted 2026-12-10). |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
 
@@ -167,7 +167,7 @@ Revoke a grant.
 | Stability | stable |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Takes effect locally first (status=revoked), then the issuer of the grant is told over the control channel. Open streams receive grant.revoked and are closed. For a grant made through local authorization (amendment, accepted by a maintainer on 2026-12-02), the host owner's credential is required and Shared Crew teammates and app tokens receive 403 owner_only; every access and refresh token under the grant is refused from the next request; a second call answers the same 200 until the grant's own expiry, then 404. Such a grant has no outside issuer to tell. For such a grant, grant.revoked is sent on the owner's instance stream once the revocation is stored, and no app reads an instance stream yet (proposed in the instance stream amendments of `GET /v1/crew/events`, 2026-12-04).
+Takes effect locally first (status=revoked), then the issuer of the grant is told over the control channel. Open streams receive grant.revoked and are closed. For a grant made through local authorization (amendment, accepted by a maintainer on 2026-12-02), the host owner's credential is required and Shared Crew teammates and app tokens receive 403 owner_only; every access and refresh token under the grant is refused from the next request; a second call answers the same 200 until the grant's own expiry, then 404. Such a grant has no outside issuer to tell. For such a grant, grant.revoked is sent on the owner's instance stream once the revocation is stored, and not on the grant's own (proposed in the instance stream amendments of `GET /v1/crew/events`, 2026-12-04).
 
 Path parameters:
 
@@ -271,9 +271,9 @@ Response body fields (`application/json`), [Grant](schemas.md#grant):
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `usage_7d` | array of object | no |  |
 | `monitor` | object | no |  |
-| `kind` | `remote`, `local` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. |
+| `kind` | `remote`, `local`, `installed` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. |
 | `namespace` | string | no | Stored on every record of local authorization; one fixed value, `default`, today. |
-| `expires_at` | integer | no | A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. |
+| `expires_at` | integer or null | no | A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. Null for an installed App's grant, which lasts while the App is installed (installed Apps amendment, accepted 2026-12-10). |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
 

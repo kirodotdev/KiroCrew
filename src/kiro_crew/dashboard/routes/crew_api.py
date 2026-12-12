@@ -70,6 +70,7 @@ from kiro_crew.dashboard.crew_api_artifacts import (
 from kiro_crew.dashboard.crew_api_bot_goals import api_bot_goals, api_bot_reports
 from kiro_crew.dashboard.crew_api_bots import api_bots
 from kiro_crew.dashboard.crew_api_chat_names import PATH as CHATS_PATH
+from kiro_crew.dashboard.crew_api_chat_turn_events import open_chat_turn_streams
 from kiro_crew.dashboard.crew_api_chats import api_chats
 from kiro_crew.dashboard.crew_api_conversation_lists import (
     api_conversation_items,
@@ -140,6 +141,9 @@ def register(app: web.Application) -> None:
     app.router.add_post("/v1/responses", api_responses)
     # One store for the four response routes: the records and the running turns.
     app[STORE_KEY] = ResponseStore()
+    # Background app updates stop ended grants through the same live-turn store.
+    if (state := app.get("state")) is not None:
+        state._crew_api_response_store = app[STORE_KEY]
     app.router.add_get("/v1/responses/{response_id}", api_response_read)
     app.router.add_get("/v1/responses/{response_id}/input_items", api_response_input_items)
     app.router.add_post("/v1/responses/{response_id}/cancel", api_response_cancel)
@@ -159,6 +163,7 @@ def register(app: web.Application) -> None:
     app.router.add_get("/v1/conversations/{conversation_id}/items", api_conversation_items)
     # The conversation store holds the streams; a request waiting on one ends at shutdown.
     app.router.add_get("/v1/crew/events", api_events)
+    app.on_startup.append(open_chat_turn_streams)
     app.on_shutdown.append(close_event_waits)
     # Read only: the Owner approval routes above keep the records and answer them.
     app.router.add_get("/v1/crew/approvals", api_approval_list)

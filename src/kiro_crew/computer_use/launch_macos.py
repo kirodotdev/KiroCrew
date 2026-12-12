@@ -139,7 +139,7 @@ _WRITE_PROBE_NAME = ".kirocrew-launch-write-probe"
 #: the same caveat. It is a narrow guard against the one shape the no-arguments rule
 #: cannot bound: a terminal takes its work from a subsequent keystroke, so launching
 #: one and then typing into it with ``computer_type_text`` would reach a shell with
-#: none of the ``BUILTIN_DENIED_RULES`` a ``bash`` tool call passes. Matched on the
+#: none of the denied-command rules a ``bash`` tool call passes. Matched on the
 #: bundle name without its suffix, case-insensitively.
 _REFUSED_BUNDLES: frozenset[str] = frozenset(
     {"terminal", "iterm", "iterm2", "xterm", "alacritty", "kitty", "wezterm", "warp", "hyper"}

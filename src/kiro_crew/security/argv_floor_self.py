@@ -22,7 +22,6 @@ shared name vocabulary below it, and imports no other part of the argv floor.
 
 from __future__ import annotations
 
-import ast
 import re
 import shlex
 from typing import TYPE_CHECKING, NamedTuple
@@ -32,6 +31,19 @@ from typing import TYPE_CHECKING, NamedTuple
 # onto the owning module's namespace, so a name bound into THIS namespace would
 # keep resolving the unpatched object and the instrument would count nothing.
 from . import shell_normalizer as _shell_normalizer
+from .argv_floor_self_python import (  # noqa: F401  (served under these names from here too)
+    _PYTHON_ACCEPTED_NAMES,
+    _PYTHON_BODY_NODE_CAP,
+    _PYTHON_INERT_CALL_NAMES,
+    _PYTHON_INERT_CTORS,
+    _PYTHON_WRITE_METHODS,
+    _assign_target_rebinds,
+    _ast_arg_is_constant,
+    _ast_call_is_inert,
+    _ast_expr_is_inert,
+    _import_rebinds_accepted_name,
+    _python_body_is_data,
+)
 from .inline_payload import (
     _INLINE_DYNAMIC_EXEC_RE,
     _decoded_b64_literal_sources,
@@ -66,6 +78,8 @@ from .shell_normalizer import (
 from .vocabulary import _KILL_BY_NAME_PROGRAMS, _SELF_NAME_RE
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from .shell_commands import ShellCommand
 
 # ── Self-protection floor (argv-structural, not a regex) ──
@@ -1285,20 +1299,15 @@ def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple
 
 
 # ── Self-protection subcommand floor (argv-structural) ──────────────────────
-# ``restart`` / ``update`` / ``gateway restart`` / ``cloud <destructive>`` each
-# run a privileged self-action. The regex tier matches these on raw text, which
-# the shell's own de-escaping defeats: ``kirocrew -\v restart`` (backslash escape
+# ``restart`` / ``update`` / ``gateway restart`` / ``cloud <destructive>`` /
+# ``grants approve|resume`` and the rest each run a privileged self-action. Shell
+# de-escaping defeats a raw-text match: ``kirocrew -\v restart`` (backslash escape
 # -> ``-v``), ``kirocrew \restart`` (escaped subcommand letter) and
 # ``kirocrew -\<newline>v restart`` (line continuation) all reach the shell as the
-# plain command but split a token in the raw string the regex sees. Matching on
-# the tokenized argv -- the same de-escaped, de-quoted view the kill/token floors
-# use (``_self_token_frames``) -- resolves every such spelling before the check.
-# The floor is a UNION with the regex tier, never a replacement: the regex still
-# catches a payload the tokenizer cannot see into (``bash -c "kirocrew restart"``)
-# and the ``python -m kiro_crew restart`` module form (``kiro.?crew`` + verb).
-_SELF_CLOUD_DESTRUCTIVE_VERBS: frozenset[str] = frozenset(
-    {"destroy", "stop", "start", "launch", "connect", "tunnel", "login", "logout"}
-)
+# plain command. Matching on the tokenized argv -- the same de-escaped, de-quoted
+# view the kill/token floors use (``_self_token_frames``) -- resolves every such
+# spelling, and these floors alone enforce them (``_SELF_PROTECTION_UNGATED_FLOOR_IDS``).
+# The per-verb predicates and their verb sets are in ``argv_floor_self_subcommand``.
 
 
 def _self_cli_operands(
@@ -1479,209 +1488,7 @@ _HEREDOC_DATA_PROGRAMS = frozenset({"cat", "tee"})
 _PYTHON_INERT_OPTIONS = frozenset({"-u", "-b", "-s"})
 
 
-#: The call names a ``python -`` body may invoke as a top-level statement and still
-#: be inert: ``print`` writes to stdout; a ``Path(...)`` / ``open(...)`` write stores
-#: text. Any other call (``os.system``, ``pickle.loads``, ``getattr``, ``exec`` …)
-#: can run text built at run time, so a body that holds one keeps the floor's read.
-_PYTHON_INERT_CALL_NAMES = frozenset({"print", "open"})
-_PYTHON_WRITE_METHODS = frozenset({"write", "write_text", "write_bytes", "writelines"})
-
-
-def _ast_arg_is_constant(node: "ast.AST") -> bool:
-    """True if *node* is a literal: a constant, or a list/tuple/set/dict of literals.
-
-    A keyword or f-string whose value is built from a call is not constant, so a
-    ``write_text(f"{os.system(x)}")`` argument fails here and the body is not data.
-    """
-    if isinstance(node, ast.Constant):
-        return True
-    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
-        return all(_ast_arg_is_constant(elt) for elt in node.elts)
-    if isinstance(node, ast.Dict):
-        return all(
-            k is not None and _ast_arg_is_constant(k) and _ast_arg_is_constant(v)
-            for k, v in zip(node.keys, node.values)
-        )
-    if isinstance(node, ast.JoinedStr):  # f-string: inert only if every piece is
-        for v in node.values:
-            if isinstance(v, ast.Constant):
-                continue
-            # A replacement field: its value AND its (possibly nested) format spec must
-            # both be constant -- ``f"{1:{os.system(x)}}"`` hides a call in the spec.
-            if not isinstance(v, ast.FormattedValue) or not _ast_arg_is_constant(v.value):
-                return False
-            if v.format_spec is not None and not _ast_arg_is_constant(v.format_spec):
-                return False
-        return True
-    return False
-
-
-#: Constructors a ``python -`` body may call and still be inert: they build a path
-#: or file handle, they run nothing. A write goes through :data:`_PYTHON_WRITE_METHODS`.
-_PYTHON_INERT_CTORS = frozenset({"path", "open", "pathlib"})
-
-
-def _ast_call_is_inert(call: "ast.Call") -> bool:
-    """True if *call* only prints or writes, with inert arguments.
-
-    ``print(...)`` / ``open(...)`` by bare name, and a ``<obj>.write*(...)`` where
-    *obj* is an inert expression (``Path("x").write_text("y")``,
-    ``open("x").write("y")``). Every argument is checked by :func:`_ast_expr_is_inert`,
-    so no argument can carry a value a run-time call produced.
-    """
-    func = call.func
-    if isinstance(func, ast.Name):
-        ok_target = func.id in _PYTHON_INERT_CALL_NAMES
-    elif isinstance(func, ast.Attribute) and func.attr in _PYTHON_WRITE_METHODS:
-        ok_target = _ast_expr_is_inert(func.value)
-    else:
-        return False
-    if not ok_target:
-        return False
-    args = [*call.args, *(kw.value for kw in call.keywords)]
-    return all(_ast_expr_is_inert(a.value if isinstance(a, ast.Starred) else a) for a in args)
-
-
-def _ast_expr_is_inert(node: "ast.AST") -> bool:
-    """True if evaluating *node* reaches no run-time program.
-
-    A literal, a name, an attribute READ of an inert expression, or a call that is
-    ONLY a ``Path(...)`` / ``open(...)`` constructor or an inert ``print`` / write.
-    Any other call -- a bare name call, a method call that is not a write
-    (``os.system(...)``, ``x.decode()``) -- is NOT inert, so it can never ride on an
-    assignment's right-hand side or a write's argument.
-    """
-
-    if _ast_arg_is_constant(node) or isinstance(node, ast.Name):
-        return True
-    if isinstance(node, ast.Attribute):
-        return _ast_expr_is_inert(node.value)
-    if isinstance(node, ast.BinOp):  # "a" + str(path) style joins of inert parts
-        return _ast_expr_is_inert(node.left) and _ast_expr_is_inert(node.right)
-    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
-        return all(_ast_expr_is_inert(elt) for elt in node.elts)
-    if isinstance(node, ast.Call):
-        func = node.func
-        if isinstance(func, ast.Name) and func.id in _PYTHON_INERT_CTORS:
-            # Path(...) / open(...) build a path or handle and run nothing; its own
-            # arguments are checked here and nowhere else.
-            args = [*node.args, *(kw.value for kw in node.keywords)]
-            return all(
-                _ast_expr_is_inert(a.value if isinstance(a, ast.Starred) else a) for a in args
-            )
-        # ``print(...)`` / ``<inert>.write*(...)``: _ast_call_is_inert already checked
-        # every argument, so it is NOT re-walked here (that double walk is exponential
-        # in nesting depth -- GPT 6.1 F3).
-        return _ast_call_is_inert(node)
-    return False
-
-
-def _python_body_is_data(body: str) -> bool:
-    """True if every statement of a Python program on stdin only stores or prints.
-
-    Parsed with :mod:`ast`, an ALLOWLIST of provably inert statements: an import that
-    rebinds no accepted name, an assignment whose value evaluates no run-time program
-    and whose target is not an accepted name, and a bare ``print`` / ``open`` /
-    ``Path(...).write*`` call on inert arguments. A body with any other call
-    (``os.system``, ``pickle.loads``, ``getattr``, ``exec``), a name that shadows
-    ``print`` / ``open`` / ``path`` (``from os import system as print`` -- GPT 6.1
-    F1), a decorator, a function or class body, or a syntax error keeps the floor's
-    old read. Python has no backtick of its own, but an opaque call can reach a shell
-    at run time, so the name is matched identical and lower-cased (the floor
-    lower-cases its input). A parse or a classification that exhausts the recursion
-    limit (a deeply nested expression -- GPT 6.1 F2) is treated as not data, never as
-    a crash, and the tree is capped first so the walk is bounded.
-    """
-    try:
-        tree = ast.parse(body)
-        if sum(1 for _ in ast.walk(tree)) > _PYTHON_BODY_NODE_CAP:
-            return False  # too large to classify cheaply: keep the old read
-        for stmt in tree.body:
-            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-                if _import_rebinds_accepted_name(stmt):
-                    return False
-                continue
-            if isinstance(stmt, ast.Pass):
-                continue
-            if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                if _assign_target_rebinds(stmt):
-                    return False  # a later print(...) could call the rebound target
-                # An annotation is evaluated at run time (``x: os.system('…') = 1``).
-                annotation = getattr(stmt, "annotation", None)
-                if annotation is not None and not _ast_expr_is_inert(annotation):
-                    return False
-                value = stmt.value
-                if value is None or _ast_expr_is_inert(value):
-                    continue
-                return False
-            if isinstance(stmt, ast.Expr):
-                node = stmt.value
-                if _ast_arg_is_constant(node):  # a bare literal or docstring
-                    continue
-                if isinstance(node, ast.Call) and _ast_call_is_inert(node):
-                    continue
-                return False
-            return False  # if/for/while/def/class/with/try/import-star etc.
-    except (SyntaxError, ValueError, RecursionError):
-        return False
-    return True
-
-
-#: An ``ast.walk`` node count above which a ``python -`` body is not classified but
-#: kept under the old read: a deep tree is unusual for a data script and bounds the
-#: recursive inert walk well under the recursion limit.
-_PYTHON_BODY_NODE_CAP = 2000
-
-
-#: Names that, once rebound, let a later ``print(...)`` / ``open(...)`` / ``Path(...)``
-#: call reach something other than the inert builtin the allowlist assumes.
-_PYTHON_ACCEPTED_NAMES = _PYTHON_INERT_CALL_NAMES | _PYTHON_INERT_CTORS
-
-
-def _import_rebinds_accepted_name(stmt: "ast.AST") -> bool:
-    """True if an import binds an accepted name to something other than its builtin.
-
-    ``from os import system as print`` makes a later ``print(...)`` run ``os.system``;
-    ``import os as open`` shadows ``open``. An ``as`` alias onto an accepted name is
-    always a rebind. A plain import whose bound leaf is accepted (``import print``) is
-    one too, with the single exception of ``from pathlib import Path`` -- the real
-    inert path type the allowlist expects. Names are matched lower-cased, as the floor
-    lower-cases its whole input before this runs."""
-    module = getattr(stmt, "module", None)  # ImportFrom source, else None
-    for alias in getattr(stmt, "names", []):
-        if alias.asname and alias.asname in _PYTHON_ACCEPTED_NAMES:
-            return True
-        if alias.asname:
-            continue  # aliased to a non-accepted name: shadows nothing here
-        leaf = alias.name.split(".")[0]
-        if leaf in _PYTHON_ACCEPTED_NAMES and not (module == "pathlib" and alias.name == "path"):
-            return True
-    return False
-
-
-def _assign_target_rebinds(stmt: "ast.AST") -> bool:
-    """True unless every assignment target is a bare local ``ast.Name`` that is not an
-    accepted name.
-
-    A tuple/list/starred target (``print, _ = os.system, 0``) can rebind an accepted
-    name, and an attribute or subscript target (``builtins.print = os.system``,
-    ``d['x'] = ...``) mutates an object the allowlist cannot track, so any target that
-    is not a plain non-accepted ``Name`` keeps the body under the old read."""
-    targets = getattr(stmt, "targets", None) or [getattr(stmt, "target", None)]
-
-    def _bad(target: "ast.AST | None") -> bool:
-        if isinstance(target, (ast.Tuple, ast.List)):
-            return any(_bad(elt) for elt in target.elts)
-        if isinstance(target, ast.Starred):
-            return _bad(target.value)
-        if isinstance(target, ast.Name):
-            return target.id in _PYTHON_ACCEPTED_NAMES
-        return True  # Attribute, Subscript, or anything unexpected: not provably safe
-
-    return any(_bad(t) for t in targets)
-
-
-def _heredoc_data_view(text_lower: str) -> str:
+def _heredoc_data_view(text_lower: str, *, python_programs: bool = False) -> str:
     """*text_lower* with each heredoc body that no shell or program runs blanked out.
 
     A body is data when bash expands nothing in it (a quoted tag, or no ``$``,
@@ -1701,6 +1508,13 @@ def _heredoc_data_view(text_lower: str) -> str:
     any heredoc tag carries ``$`` / quote / backslash machinery the reader and bash
     read differently (:func:`_any_decorated_heredoc_tag`).
     Read on the text as typed, before continuations are joined, as bash reads it.
+
+    *python_programs* is for the ssh-to-self floor, which never reads Python: it
+    judges no ``python -c`` program, so a ``python -`` body that calls
+    ``os.system`` reaches it no more than the same code under ``-c`` does. There a
+    Python reading its program from stdin (:func:`_python_stdin_program`) makes the
+    body data whatever its statements call, and a stored script's body is data
+    whatever it calls. Every other guard above still holds.
     """
     if "<<" not in text_lower:
         return text_lower
@@ -1744,12 +1558,13 @@ def _heredoc_data_view(text_lower: str) -> str:
             _PYTHON_PROGRAM_RE.match(argv[0]) is not None
             and all(word.lower() in _PYTHON_INERT_OPTIONS for word in options)
         )
+        python = python or (python_programs and _python_stdin_program(argv))
         if argv[0] not in _HEREDOC_DATA_PROGRAMS and not python:
             continue
         for doc in cmd.heredocs:
             if not doc.quoted and any(ch in doc.body for ch in "$`\\"):
                 continue
-            if python and not _python_body_is_data(doc.body):
+            if python and not python_programs and not _python_body_is_data(doc.body):
                 continue
             if cmd is stored and any(
                 ln.lstrip(" \t\f").startswith("#") and "coding" in ln
@@ -1781,6 +1596,33 @@ def _is_plain_cd(cmd: "ShellCommand", text_lower: str) -> bool:
         and not cmd.redirects
         and _lines_read_as_typed(text_lower)
     )
+
+
+#: A ``timeout`` duration: a number with an optional ``s`` / ``m`` / ``h`` / ``d`` unit.
+_TIMEOUT_DURATION_RE = re.compile(r"\A[0-9]+(?:\.[0-9]+)?[smhd]?\Z")
+
+
+def _python_stdin_program(argv: "list[str]") -> bool:
+    """True if *argv* is a Python that reads its program from stdin.
+
+    An optional ``timeout DURATION`` first, which runs the rest with the same stdin
+    and ``PATH``; then ``python`` as a bare word or a plain path ending in that
+    name (:func:`_is_plain_path`, ``.venv/bin/python``); then only
+    :data:`_PYTHON_INERT_OPTIONS` and an optional ``-``. A script, ``-c``, ``-m``
+    or ``-i`` is not this. A path may name a file an earlier call wrote, as a bare
+    word may name one in a ``PATH`` directory; no single line can both write and
+    run it here, because the view takes a reader only as the line's one command or
+    after a plain ``cd`` (:func:`_is_plain_cd`).
+    """
+    if len(argv) >= 3 and argv[0] == "timeout" and _TIMEOUT_DURATION_RE.match(argv[1]):
+        argv = argv[2:]
+    program = argv[0]
+    if "/" in program and not _is_plain_path(program):
+        return False
+    if _PYTHON_PROGRAM_RE.match(program.rsplit("/", 1)[-1]) is None:
+        return False
+    options = argv[1:-1] if argv[-1] == "-" else argv[1:]
+    return all(word.lower() in _PYTHON_INERT_OPTIONS for word in options)
 
 
 def _is_stored_script(store: "ShellCommand", run: "ShellCommand", text_lower: str) -> bool:
@@ -1876,13 +1718,19 @@ def _self_subcommand_frames(text_lower: str) -> "list[list[str]]":
     return frames
 
 
-def _matches_self_subcommand(text_lower: str, spec: "tuple[object, ...]") -> bool:
+def _matches_self_subcommand(
+    text_lower: str,
+    spec: "tuple[object, ...]",
+    words_match: "Callable[[list[str]], bool] | None" = None,
+) -> bool:
     """True if the product CLI is invoked with leading operand words *spec*.
 
     Covers the direct form (``kirocrew`` as the argv program) and the module form
     (``python -m kiro_crew``), collecting operands after the CLI/module so the same
     shell de-escaping the regex tier cannot see is caught for both -- e.g.
     ``python -m kiro_crew -\\v restart``, which the interpreter-position regex misses.
+    With *words_match*, that callable decides instead, given every word the CLI
+    receives with its ``-`` words kept, for a grammar whose flags take values.
     """
     if not _self_floor_can_fire(text_lower):
         return False
@@ -1908,56 +1756,17 @@ def _matches_self_subcommand(text_lower: str, spec: "tuple[object, ...]") -> boo
                 command_disqualified=disqualified,
             ):
                 continue
-            if any(
-                _operands_lead_with(_self_cli_operands(tokens, prog_idx, glued_words=g), spec)
-                for g in (False, True)
-            ):
-                return True
+            for g in (False, True):
+                if words_match is None:
+                    hit = _operands_lead_with(
+                        _self_cli_operands(tokens, prog_idx, glued_words=g), spec
+                    )
+                else:
+                    words = _self_cli_operands(tokens, prog_idx, glued_words=g, keep_options=True)
+                    hit = words_match(words)
+                if hit:
+                    return True
     return False
-
-
-def _is_self_restart(text_lower: str) -> bool:
-    """``kirocrew restart`` behind any shell dressing of interposed flags."""
-    return _matches_self_subcommand(text_lower, ("restart",))
-
-
-def _is_self_update(text_lower: str) -> bool:
-    """``kirocrew update`` behind any shell dressing of interposed flags."""
-    return _matches_self_subcommand(text_lower, ("update",))
-
-
-def _is_self_gateway_restart(text_lower: str) -> bool:
-    """``kirocrew gateway restart`` behind any shell dressing of interposed flags."""
-    return _matches_self_subcommand(text_lower, ("gateway", "restart"))
-
-
-def _is_self_cloud_destructive(text_lower: str) -> bool:
-    """``kirocrew cloud <destructive>`` behind any shell dressing of interposed flags."""
-    return _matches_self_subcommand(text_lower, ("cloud", _SELF_CLOUD_DESTRUCTIVE_VERBS))
-
-
-def _is_self_stop(text_lower: str) -> bool:
-    """``kirocrew stop`` behind any shell dressing of interposed flags."""
-    return _matches_self_subcommand(text_lower, ("stop",))
-
-
-def _is_self_service_uninstall(text_lower: str) -> bool:
-    """``kirocrew service uninstall`` behind interposed shell dressing.
-
-    The ``service uninstall`` subcommand stops the gateway's service and removes it,
-    so it belongs with the stop family rather than the restart one.
-    """
-    return _matches_self_subcommand(text_lower, ("service", "uninstall"))
-
-
-def _is_self_skills_authority_retire(text_lower: str) -> bool:
-    """``kirocrew skills authority-retire`` behind interposed shell dressing."""
-    return _matches_self_subcommand(text_lower, ("skills", "authority-retire"))
-
-
-def _is_self_cron_remove(text_lower: str) -> bool:
-    """``kirocrew cron remove`` behind interposed shell dressing."""
-    return _matches_self_subcommand(text_lower, ("cron", "remove"))
 
 
 _DEV_MODE_CONFIRM_FLAG = "--confirm-out-of-install-root"

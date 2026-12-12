@@ -39,6 +39,7 @@ _READERS = {
     "messaging/outbound_files.py::extract_local_refs": "cuts through _apply_cuts, which joins overlapping cuts",
     "messaging/outbound_files.py::hide_local_refs": "cuts through _apply_cuts, which joins overlapping cuts",
     "messaging/outbound_files.py::hide_complete_local_refs": "cuts through _apply_cuts, which joins overlapping cuts",
+    "messaging/part_local_refs.py::hide_part_local_refs": "asks whether any destination failed to walk",
     "whatsapp/turn_renderer.py::_image_cut_start": "reads where the run of spans reaching the end starts",
 }
 

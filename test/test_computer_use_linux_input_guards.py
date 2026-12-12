@@ -32,10 +32,10 @@ from test_computer_use_linux_driver import (
 )
 
 from kiro_crew.computer_use import atspi_tree as at
+from kiro_crew.computer_use import launch_linux
 from kiro_crew.computer_use import linux_driver as ld
 from kiro_crew.computer_use import x11_input
 from kiro_crew.computer_use import x11_wire as xw
-from kiro_crew.computer_use.driver_runtime import linux_apps
 from kiro_crew.computer_use.index import SnapshotIndex
 from kiro_crew.computer_use.linux_session import X11Session
 from kiro_crew.computer_use.service import ComputerUseService
@@ -58,7 +58,7 @@ LABEL = "gnome-calculator"
 
 @pytest.fixture(autouse=True)
 def _no_flatpak(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
-    _floor_monkeypatch.setattr(linux_apps, "flatpak_app_id", lambda pid, **_kw: "")
+    _floor_monkeypatch.setattr(launch_linux, "flatpak_app_id", lambda pid, **_kw: "")
 
 
 @pytest.fixture

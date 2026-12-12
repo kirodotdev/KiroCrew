@@ -40,6 +40,7 @@ from kiro_crew.acp.types import (
     EVENT_TOOL_RESULT,
     AcpEvent,
 )
+from kiro_crew.dashboard.chat_turn.directives import unverified_directive_notice
 from kiro_crew.dashboard.session_directive_apply import DirectiveOutcome
 
 # ── Part 1: ACP identity plumbing ─────────────────────────────────────────────
@@ -522,6 +523,49 @@ class TestChatRunnerDirectiveSeam:
         assert spy.await_count == 0
         # The third-party result reaches the transcript untouched, not as an applied outcome.
         assert _tool_result_outputs(state) == [marker]
+
+    @pytest.mark.asyncio
+    async def test_an_unverifiable_identity_drop_is_reported_to_the_caller(
+        self, tmp_path, monkeypatch
+    ):
+        """A backend emitting no ``_meta.kiro`` must not read as success.
+
+        The operator gets a SEL ``denied`` row and a warning, but the AGENT saw only
+        the tool's own deliberately non-committal text, so a directive this build
+        cannot carry looked exactly like one that landed.
+        """
+        state = _stub_state(tmp_path)
+        slot = state.get_or_create_slot("no-identity")
+        slot._titled = True
+        marker = session_directive.encode("section_marker", {"label": "item-42"}, "drawn")
+        events = [
+            # No mcp_server_name: the identity channel this backend never emits.
+            AcpEvent(
+                kind=EVENT_TOOL_CALL,
+                tool_call_id="tc-blind",
+                title="Drawing a section marker",
+                tool_name="section_marker",
+            ),
+            AcpEvent(
+                kind=EVENT_TOOL_RESULT,
+                tool_call_id="tc-blind",
+                tool_output=marker,
+                tool_final=True,
+            ),
+            AcpEvent(kind=EVENT_COMPLETE),
+        ]
+        spy = await _drive(state, slot, events, monkeypatch)
+        # Positive control: the note must not be papering over an APPLIED
+        # directive -- the gate still has to refuse.
+        spy.assert_not_called()
+        outputs = _tool_result_outputs(state)
+        expected = unverified_directive_notice("section_marker")
+        assert any(
+            expected in o for o in outputs
+        ), f"the caller was not told the drop; outputs were {outputs!r}"
+        assert not any(
+            session_directive.has_marker(o) for o in outputs
+        ), f"the raw marker leaked into the transcript: {outputs!r}"
 
     @pytest.mark.parametrize("carded", [True, False], ids=["with-card", "no-card"])
     @pytest.mark.asyncio

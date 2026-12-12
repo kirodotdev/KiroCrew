@@ -67,7 +67,7 @@ cron resume <id>
 
 | Type | Syntax | Example |
 |------|--------|---------|
-| Interval | MCP `every=<seconds>` or CLI `--every <seconds>` | `every=300` (5 min, minimum 60s) |
+| Interval | MCP `every=<seconds>` or CLI `--every <seconds>` (or with a unit: `90s`, `30m`, `1h`, `1d`) | `every=300` or `--every 5m` (5 min, minimum 60s) |
 | One-shot | MCP or `POST /api/crons` `at=<Unix timestamp>`, `delay=<seconds>`, or `at_time=<human time>`; CLI `--at <timestamp or time string>` | `at_time="tomorrow 9am"` |
 | Cron expression | MCP `cron_expr=<5-field expression>` or CLI `--cron <expression>` | `cron_expr="0 9 * * 1-5"` (weekdays 9am) |
 
@@ -175,6 +175,8 @@ Each run of a script cron starts a new Python process that boots Kiro Crew befor
 
 On Linux and macOS the script body runs in a sandbox that hides credential directories such as `~/.aws` and `~/.kube`, and every process it starts runs inside that same sandbox, including a local MCP server it calls with `ctx.call_tool`. A remote (URL) server is called from the script's own process, inside the same sandbox; `kirocrew cron preview` calls it the same way, outside the sandbox like the rest of a preview. A vault secret granted to the job (`secret_env`) reaches the script as an environment variable, never as a file. So a program that reads its credential from a file the sandbox hides cannot read it from a script cron. `kirocrew cron preview` runs the script outside this sandbox, so a preview can read a file the scheduled run cannot. Run that job as an agent cron instead, whose commands run at the `agent.sandbox` [tier](configuration.md#sandbox), or [outside Kiro Crew](#a-long-job-that-must-outlive-the-chat).
 
+A script can manage other cron jobs, with `ctx.call_tool("kirocrew-cron", "cron_add", {...})` or by running `kirocrew cron add|update|remove|pause|resume` itself. The job store is read-only inside the sandbox, so from a script those commands are sent to the gateway as the script's own cron tool calls. They act as the script's job: a job it adds is owned by `cron:<job id>`, and it can update, pause, resume or remove only the jobs it owns, on this run or a later one. `kirocrew cron adopt`, and `--project-path`, `--managed-by` and `--header`, are refused there; run them from your own terminal. A `--command` job carries no job identity, so `kirocrew cron` writes from one are refused.
+
 A script can also drive dashboard sessions. Each method raises `RuntimeError` carrying the gateway's reason when the gateway refuses or cannot be reached:
 
 - `ctx.list_session_folders()` returns the dashboard's session folders. Each folder carries its `id` and `parent_id` (empty for a top-level folder), so a script can find an existing child folder before creating one.
@@ -237,6 +239,8 @@ A job a Bot makes with `cron_add` runs on that Bot's worker, so it also follows 
 
 The dashboard and Slack `cron list` command show the next scheduled run time for each job, making it easy to see when jobs will fire next.
 
+On the Schedule page the Next Run column counts down while the page stays open, and says **now** once a run is due. A job added, paused, changed or removed from another process, such as `kirocrew cron add` in a terminal, appears on an open Schedule page within about 30 seconds, when the gateway next reads the job store; the page does not need to be reopened.
+
 ## Silent Mode
 
 Jobs with `silent: true` suppress auto-delivery to Slack and dashboard. The agent decides when to notify using the `send_message` MCP tool. Useful for monitoring jobs that should only alert when something changes.
@@ -271,7 +275,7 @@ A job's `message` is a prompt: at each run an agent reads it and acts on it, wit
 
 ### A New Chat per Run (`new_chat_per_run`)
 
-A stateless job has no chat tab: its result reaches the bell, Slack and the job's History, but there is no conversation to reply in. Reopened from History, such a run's transcript is read-only: it can be read but not replied to, so start a new chat to follow up on it. Set `new_chat_per_run: true` to give every run its own tab, `Cron: <name> | <run time>`, on that run's own fresh session. Open it and reply like any other chat, for example to approve a draft the run wrote; the next run starts clean in a tab of its own.
+A stateless job has no chat tab: its result reaches the bell, Slack and the job's runs on the Schedule page (**Executions**), but there is no conversation to reply in, and its run transcripts are not listed in the sidebar's Older sessions pane. Reopened from the command palette's recent sessions, such a run's transcript is read-only: it can be read but not replied to, so start a new chat to follow up on it. Set `new_chat_per_run: true` to give every run its own tab, `Cron: <name> | <run time>`, on that run's own fresh session. Open it and reply like any other chat, for example to approve a draft the run wrote; the next run starts clean in a tab of its own.
 
 ```
 cron_add(
@@ -385,6 +389,10 @@ The CLI has no flag for this. `kirocrew cron add` leaves `strict_schedule` at it
 
 `kirocrew cron add --managed-by <key>` registers a job for an external installer. The key is unique across the store: a second add with the same key is refused, so a re-install runs `kirocrew cron remove --managed-by <key>` first and then adds again. `kirocrew cron list` prints the key as `managed by: <key>`.
 
+### Where jobs are stored
+
+Kiro Crew keeps scheduled jobs in `~/.kiro/crew/cron-store/crons.json`. Before 0.15 they were in `~/.kiro/crew/crons.json`. The first time 0.15 or later starts, or changes a job, it moves the file to the new place, and nothing is left at the old one. A script that read the old path now finds no jobs, so point it at the new path. To go back to an older build, copy `~/.kiro/crew/cron-store/crons.json` to `~/.kiro/crew/crons.json`. When you upgrade again, Kiro Crew keeps `cron-store/crons.json` and sets the old-path file aside in `~/.kiro/crew/cron-history/migrated/`. To keep job changes made on the older build, copy `crons.json` over `cron-store/crons.json` before you start the new version.
+
 ### Which chat session owns a job
 
 A job's `session_key` names the chat session it belongs to, and that one field carries one meaning: it is also where the job's output is delivered (`session="origin"` sends and script results both resolve a slot from it). A job created outside a chat — `kirocrew cron add`, the dashboard Schedule page, an onboarding import — therefore has no owning session, which is truthful rather than a defect: there is no chat to deliver into.
@@ -405,7 +413,7 @@ kirocrew cron adopt <id> --release                        # back to operator-onl
 
 Adopting makes that session able to manage the job **and** the destination for its results — for this field those are the same fact. Ownership is asserted by the operator, so the CLI is deliberately the only surface that can write it: the MCP `cron_update` tool and the dashboard `PATCH` cannot, or a session could repoint where another job's output lands.
 
-Because an agent can reach the CLI through bash, that restriction is enforced rather than assumed: `cron adopt` is covered by the `self-protection-cron-adopt` denied-command rule, so a session cannot claim a job for itself by shelling out. Like every built-in rule it is default-ON and can be turned off in Settings → Security.
+Because an agent can reach the CLI through bash, that restriction is enforced rather than assumed: `cron adopt` is covered by the `self-protection-cron-adopt` denied-command rule, so a session cannot claim a job for itself by shelling out once that rule is on. Like every built-in rule it ships off; turn it on in Settings → Security.
 
 That rule is **best-effort against a shell-capable agent, not an invariant**. It guards the command. The store itself, `~/.kiro/crew/cron-store/crons.json`, is read-only to the agent's sandbox; outside a sandbox a direct edit of the file sets the same field without the rule ever matching, and the regex tier cannot see a spelling the shell has yet to expand (`$K cron adopt`) any more than it can for the rest of the catalog. The control that does not depend on spelling is the structural one: `session_key` is not writable through MCP `cron_update` or the dashboard `PATCH` at all.
 

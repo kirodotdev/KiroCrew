@@ -4,7 +4,7 @@ import type { ComposerHandle } from '../../../chat-core/composer/Composer'
 import type { ComposerDraftStore } from '../../../chat-core/composer/draftStore'
 import type { MessageQuote } from '../../../chat-core/composer/messageQuote'
 import { buildOutgoingTurn, isEmptyTurn } from '../../../chat-core/composer/outgoingTurn'
-import { takeDictated, wantsDictationNote } from '../../../chat-core/composer/dictationProvenance'
+import { noteDictatedSend, takeDictated, wantsDictationNote } from '../../../chat-core/composer/dictationProvenance'
 import { mintSendId, type SendReceipt } from '../../../chat-core/transport/sendTurn'
 import type { UseMessageQuote } from '../../../chat-core/composer/useMessageQuote'
 import { isNonInteractiveQueued, isSystemDelivery } from '../../../components/QueueStack'
@@ -290,6 +290,7 @@ export function useBusyTurnControls({
     // races chat_done falls onto — so the bubble is resolvable by id identity
     // whichever path the server took (#6075).
     const steerSendId = mintSendId()
+    if (wasDictated) noteDictatedSend(steerSendId)
     // Drain the per-frame chunk buffer first: a pre-steer chunk still pending
     // in useWebSocket's buffer means appendMessage's finalize-on-steer finds
     // no streaming row to freeze, so that text would flush BELOW this card

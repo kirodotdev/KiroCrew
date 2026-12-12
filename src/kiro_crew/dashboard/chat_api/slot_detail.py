@@ -35,6 +35,7 @@ if TYPE_CHECKING:
         chunk_generation,
         default_row_cls,
         deny_app_slot_access,
+        durable_row_count,
         effective_session_key,
         folder_principal,
         history_corpus_unreadable,
@@ -49,6 +50,7 @@ if TYPE_CHECKING:
         slot_not_found,
         stop_declined_armed,
     )
+    from kiro_crew.dashboard.full_chat_waits import waits_on_question_only
 
 
 async def api_chat_slots(request: web.Request) -> web.Response:
@@ -902,9 +904,13 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
             # session. But disk can grow beyond the window (a concurrent writer,
             # a foreign append, or a persistence race). Detect and include any
             # rows the in-memory window is missing.
-            # Safety: skip when the slot has unflushed rows or pending rewrites.
+            # Safety: skip while a turn runs, and when the slot has unflushed rows or
+            # pending rewrites. A turn saves its rows before it appends the turn-end
+            # ``done`` row, and no save writes a transient row, so only durable rows
+            # past the saved window count as unsaved.
             _slot_idle = (
-                len(mem_msgs) <= getattr(slot, "_disk_window_len", 0)
+                not durable_row_count(mem_msgs[getattr(slot, "_disk_window_len", 0) :])
+                and not getattr(slot, "turn_running", False)
                 and not getattr(slot, "_pending_rewrite", False)
                 and not getattr(slot, "_dirty_flag", False)
             )
@@ -923,22 +929,23 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 current_mem = list(slot.messages)
                 # Post-await re-check: slot may have gained unflushed rows.
                 _slot_idle = (
-                    len(current_mem) <= getattr(slot, "_disk_window_len", 0)
+                    not durable_row_count(current_mem[getattr(slot, "_disk_window_len", 0) :])
+                    and not getattr(slot, "turn_running", False)
                     and not getattr(slot, "_pending_rewrite", False)
                     and not getattr(slot, "_dirty_flag", False)
                 )
-                if _slot_idle and len(disk_msgs) > len(current_mem):
+                # The transcript holds the window's durable rows, one line each.
+                durable = [m for m in current_mem if m.get("role") not in _TRANSIENT_ROLES]
+                if _slot_idle and len(disk_msgs) > len(durable):
                     # Validate alignment: if rotation shifted offsets, the disk
                     # prefix does not match memory — skip reconciliation to
                     # avoid appending the wrong slice.
                     _aligned = True
-                    if current_mem and disk_msgs:
-                        # Spot-check last memory row against its expected disk position.
-                        last_mem = current_mem[-1]
+                    if durable and disk_msgs:
+                        # Spot-check the last durable row against its expected disk position.
+                        last_mem = durable[-1]
                         disk_at = (
-                            disk_msgs[len(current_mem) - 1]
-                            if len(current_mem) <= len(disk_msgs)
-                            else None
+                            disk_msgs[len(durable) - 1] if len(durable) <= len(disk_msgs) else None
                         )
                         if disk_at and (
                             last_mem.get("ts", "") != disk_at.get("ts", "")
@@ -950,7 +957,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                     else:
                         # Disk has rows the window does not — reconcile by appending
                         # the missing tail to the slot and returning the union.
-                        fresh = disk_msgs[len(current_mem) :]
+                        fresh = disk_msgs[len(durable) :]
                         for msg in fresh:
                             role = msg.get("role", "assistant")
                             cls = msg.get("cls") or default_row_cls(role)
@@ -981,6 +988,10 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                         slot._resumed_count = len(slot.messages)
                         slot._disk_window_len = len(slot.messages)
                         slot._dirty = False
+                        # The last save may have kept these rows as another writer's
+                        # lines and cached them; drop that cache so the next save
+                        # matches them against the window instead of writing them twice.
+                        slot._frozen_prefix_cache = None
                         # Use the full disk corpus (which includes the prefix
                         # plus the reconciled tail) rather than slot.messages,
                         # because slot.append may have trimmed the head under
@@ -1385,6 +1396,9 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     # session waits on something only the full chat shows.
     full_chat_waits = slot._full_chat_waits
     needs_full_chat = full_chat_waits(key) is True if full_chat_waits is not None else False
+    # Whether that wait is only an MCP question, which ChatEmbed draws read-only and
+    # names in its own words.
+    question_only = needs_full_chat and waits_on_question_only(state, slot)
     # The work the session still owns, the closed list ``session_status`` reports:
     # a turn can end while its sub-agents run, so ``running`` alone reads idle for
     # a session that will still report back. An in-memory read, on the loop like
@@ -1558,6 +1572,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 "stop_state": stop_state,
                 "stop_declined": stop_declined,
                 "needs_full_chat": needs_full_chat,
+                **({"full_chat_question_only": True} if question_only else {}),
                 "activity": activity,
                 **({"thinking": _redact_for_display(live_thinking)} if live_thinking else {}),
             }

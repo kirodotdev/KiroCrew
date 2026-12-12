@@ -28,10 +28,7 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # (pid + random part) and the gateway's pid, all derived by the gateway
         # (`memory_graph_service._start_build`). stdin is a pipe the gateway writes,
         # carrying nothing (off Windows its end-of-file ends the child); stdout and
-        # stderr are DEVNULL. Untied (a test's choice): the fixed module
-        # `kiro_crew.memory_graph_layout build`, the store database and a pid-named
-        # work file, with stdin, stdout and stderr DEVNULL. No agent or model text
-        # reaches argv, env or cwd.
+        # stderr are DEVNULL. No agent or model text reaches argv, env or cwd.
         "memory_graph_layout.py::spawn_rebuild",
         # `kirocrew eval run --suite tasks` (rfc-builtin-eval.md §3-§5). Every argv
         # below is built by the runner from fixed strings, the suite's case files
@@ -106,6 +103,9 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # it is not a child spawn (the helper it hands off to is audited apart).
         "cli_desktop_update.py::apply_after_stop",
         "cli_desktop_update.py::update_desktop_install",
+        # asyncio.run drives the owner's `security ssh-ports` keystone write in-process;
+        # it is not a child spawn.
+        "cli_security_ssh_ports.py::_write",
         # asyncio.run drives the CLI loop in-process; it is not a child spawn.
         "remote_session/client.py::main",
         "remote_session/worker.py::main",
@@ -541,6 +541,14 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # ~/.ssh and credential helpers, which the sandbox hides.
         "apps/git_install.py::_run_clone",
         "apps/git_install.py::_cloned_head",
+        # Reads the owner's own TLS and credential-helper keys from their global
+        # and system git config, for an owner-designated registry transfer only.
+        # Fixed list argv (`git config --get <constant key>` and one constant
+        # `--get-regexp`), the validated absolute git, a neutral temp cwd, and no
+        # repository in scope, so nothing an agent or a repository supplies
+        # reaches the spawn. NOT sandbox-routed because it reads the owner's
+        # config, which the sandbox hides.
+        "apps/registry_pipeline/checkout.py::_config",
         # The SINGLE shared gh spawn chokepoint (github_runner.run_gh), serving
         # the app registry's private fetch (`gh_credential`), an app's
         # `ctx.github_cli` (`github_cli_sdk`), and any future gh caller.
@@ -695,10 +703,13 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # reaches either argv. `_run_tool` runs `lipo -create`/`lipo -archs` for
         # `make_universal_node`, called only by packaging/build-desktop.sh at build
         # time: the paths are the installed Node and the other arch's sha256-pinned
-        # Node, both under the build's own staging root.
+        # Node, both under the build's own staging root. `_store_source_one_byte` runs
+        # the same probed Node with `--check` on a temp file it wrote in the staging
+        # tree, from a pinned-sha256 source.
         "acp/kas_bundle.py::_open_tar",
         "acp/kas_bundle.py::_probe_node",
         "acp/kas_bundle.py::_run_tool",
+        "acp/kas_bundle.py::_store_source_one_byte",
         # The registry loopback site (Crew's own MCP servers on a KAS session under
         # an MCP registry). `_Bridge.start` runs one session's recorded launch of
         # a Crew control-plane server: only a `KIROCREW_BIN_MCP_SERVERS` name is
@@ -982,8 +993,8 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # Linux app launch: the argv is the Exec line of a root-owned desktop entry
         # in a root-owned system directory, resolved to a root-owned program, with
         # every field code removed; the caller supplies only the NAME that selects
-        # the entry (pinned by test_computer_use_linux_apps.py).
-        "computer_use/driver_runtime/linux_apps.py::spawn_detached",
+        # the entry (pinned by test_computer_use_launch_linux.py).
+        "computer_use/launch_linux.py::spawn_detached",
         # NOT subprocess spawns: the AST heuristic matches ``asyncio.run``
         # (attribute ``run`` on base ``asyncio``). Both sites drive an in-process
         # coroutine from the loop-less CLI entry point; the network I/O is
@@ -1233,11 +1244,11 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # `--`. Must NOT be sandboxed: it reads the real checkout's git metadata.
         # It does carry `git_neutralizer_env()`, so repo config cannot make these
         # reads exec a program (`core.fsmonitor` and friends are pinned).
+        # Its `check-attr -z --stdin filter diff`, fed the tracked path list on
+        # stdin, reads attributes and runs no driver. With the nested probe's
+        # `run=` set, every git goes through that runner instead (the backend
+        # SDK's sandboxed one).
         "platform/update_governance.py::_git_probe",
-        # Same trusted (or caller's) git, fixed argv `check-attr -z --stdin filter
-        # diff` fed the tracked path list on stdin: reads attributes, runs no
-        # driver, the probe's env. Same classification as `_git_probe`.
-        "platform/update_governance.py::_bound_driver_names",
         # `git config --system|--global --includes -z --get-all safe.directory`,
         # run so `git_command_env` can forward those values after it stops git
         # reading the home's config files. Fixed list-argv (no shell=True), no

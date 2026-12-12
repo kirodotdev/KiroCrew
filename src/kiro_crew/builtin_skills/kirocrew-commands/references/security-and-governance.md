@@ -37,11 +37,23 @@ already-running app record -- restart it.
 | `kirocrew telemetry enable` | Turn local metric recording and the anonymous beacon back on |
 | `kirocrew security audit` | Scan conversation history for suspicious tool usage |
 | `kirocrew security deny-list` | Show active deny patterns |
+| `kirocrew security ssh-ports list` | Show the owner's listed loopback ports that are tunnels to other machines |
+| `kirocrew security ssh-ports add PORT` | List a loopback tunnel port (1-65535, not 22); runs only from the owner's own terminal and refuses inside the agent sandbox |
+| `kirocrew security ssh-ports remove PORT` | Stop listing a loopback tunnel port; runs only from the owner's own terminal and refuses inside the agent sandbox |
 | `kirocrew security events` | Show recent security event log entries (last 20) |
 | `kirocrew security events -n 50` | Show N entries |
 | `kirocrew security events --by-type` | Count and stored bytes per event type, most bytes first |
 | `kirocrew security verify` | Verify security event log HMAC integrity |
 | `kirocrew security report --out FILE` | Write one owner-only evidence file of the security facts; changes no security setting |
+| `kirocrew grants` | Answer an app's grant request and manage its grants, from a terminal (the machine owner only) |
+| `kirocrew grants requests` | List the grant requests that wait for an answer (`--json` for JSON) |
+| `kirocrew grants show REQUEST_ID` | Show one grant request: who asks, and for what |
+| `kirocrew grants approve REQUEST_ID` | Approve one request; asks you to type the code the app shows, in an interactive terminal. Flags: `--scope SCOPE` (repeatable; with none, every scope the app asked for except `bots:chat`), `--bot BOT` (repeatable; default none), `--entitlement NAME` (repeatable; default none), `--memory read\|read_write\|none` (default `read`), `--no-chat-titles`. An agent's shell is refused this command and its `--help`, so tell the user the exact command to run in their own terminal |
+| `kirocrew grants deny REQUEST_ID` | Deny one request (`--yes` skips the confirmation prompt) |
+| `kirocrew grants list` | List the grants apps hold, active and paused (`--status active\|paused`, `--json` for JSON) |
+| `kirocrew grants pause GRANT_ID` | Pause one grant: its credential is refused until it is resumed. It needs an interactive terminal and does not run from an agent session, so tell the user the exact command to run in their own terminal |
+| `kirocrew grants resume GRANT_ID` | Resume one paused grant; shows it and asks first (`--yes` skips the question). An agent's shell is refused this command and its `--help`, so tell the user the exact command to run in their own terminal |
+| `kirocrew grants revoke GRANT_ID` | Revoke one grant for good; shows it and asks first (`--yes` skips the question). It needs an interactive terminal and does not run from an agent session, so tell the user the exact command to run in their own terminal |
 | `kirocrew eval` | Run smoke test evaluation (~30s) |
 | `kirocrew eval memory_recall_basic` | Run specific scenario by name |
 | `kirocrew eval --all` | Run all scenarios (slow) |

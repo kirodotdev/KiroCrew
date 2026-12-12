@@ -11,7 +11,8 @@ import './all'
 import { LanguageProvider, useLanguage } from './LanguageProvider'
 import { LANG_STORAGE_KEY } from './detect'
 import { api } from '../api/client'
-import { i18next } from './index'
+import { i18next, STRINGS_ADDED_EVENT } from './index'
+import { i18nT } from './t'
 
 const changeLanguageControl = vi.hoisted(() => ({
   call: vi.fn<(code: string) => Promise<boolean>>(),
@@ -174,6 +175,28 @@ describe('LanguageProvider', () => {
       await waitFor(() => expect(document.documentElement.lang).toBe(expected))
     },
   )
+
+  it('repaints an i18nT-only component when late strings for the current language land', async () => {
+    // What ./enRest does when the deferred English keys arrive after a stall:
+    // register them, then emit STRINGS_ADDED_EVENT. The language never changes,
+    // so `languageChanged` could not repaint this component.
+    const key = 'pages.lateStringsProbe.title'
+    function Label() {
+      return <span data-testid="late">{i18nT(key)}</span>
+    }
+    wrap(<Label />)
+    await waitFor(() => expect(document.documentElement.lang).toBe('en'))
+    expect(screen.getByTestId('late')).toHaveTextContent(key)
+
+    act(() => {
+      i18next.addResourceBundle('en', 'translation', { pages: { lateStringsProbe: { title: 'Real text' } } }, true, true)
+    })
+    // Registering alone repaints nothing: the bare key stays until the event.
+    expect(screen.getByTestId('late')).toHaveTextContent(key)
+
+    act(() => { i18next.emit(STRINGS_ADDED_EVENT) })
+    expect(screen.getByTestId('late')).toHaveTextContent('Real text')
+  })
 
   it('is inert but does not crash outside a provider', () => {
     // An isolated component test shouldn't have to mount the provider.

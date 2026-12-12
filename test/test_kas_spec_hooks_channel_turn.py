@@ -131,7 +131,7 @@ def wire(monkeypatch) -> SimpleNamespace:
     async def _no_refusal(_event):
         return None
 
-    async def _steer(_provider, _title, reason, *, cause, bound_secs):
+    async def _steer(_provider, _title, reason, *, cause, bound_secs, reason_sent=False):
         seen.steers.append((reason, cause))
         return ""
 
@@ -238,7 +238,7 @@ class _Provider:
     async def approve_tool(self, request_id, **_kw):
         self.approved.append(request_id)
 
-    async def reject_tool(self, request_id):
+    async def reject_tool(self, request_id, reason: str = ""):
         self.rejected.append(request_id)
 
 

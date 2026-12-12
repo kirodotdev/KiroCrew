@@ -23,6 +23,7 @@ export interface DisclosedPermissions {
   mcpInventory?: boolean
   sandboxedChildren?: boolean
   githubCli?: string[]
+  crewApi?: string[]
   awsCli?: string[]
   workflows?: string[]
   members?: boolean
@@ -34,7 +35,7 @@ export interface DisclosedPermissions {
 
 type TrustGrants = Pick<
   TrustAppTarget,
-  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'awsCli' | 'workflows' | 'members' | 'unattended' | 'slack' | 'pods' | 'hostData'
+  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'crewApi' | 'awsCli' | 'workflows' | 'members' | 'unattended' | 'slack' | 'pods' | 'hostData'
 >
 
 /**
@@ -68,6 +69,7 @@ export function trustGrants(permissions: DisclosedPermissions | undefined, agent
     pods: permissions?.pods === true,
     ...(tools.length ? { agentTools: tools } : {}),
     githubCli: permissions?.githubCli,
+    crewApi: permissions?.crewApi,
     awsCli: permissions?.awsCli,
     workflows: permissions?.workflows,
     hostData: permissions?.hostData,

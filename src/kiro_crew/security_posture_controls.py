@@ -429,10 +429,11 @@ _CONTROLS: tuple[PostureControl, ...] = (
         label="Denied commands",
         unit="built-in rules",
         summary=(
-            "Destructive and credential-exfiltrating shell operations blocked at the "
-            "PreToolUse gate. Configurable below; policy-pinned rules cannot be turned "
-            "off. The count is the SHIPPED catalogue -- the set actually enforced is "
-            "this minus any rule disabled below, so it can be smaller."
+            "Destructive and credential-exfiltrating shell operations the PreToolUse "
+            "gate can block. Every built-in rule ships off; the owner turns each on "
+            "below, and policy-pinned rules cannot be turned off. The count is the "
+            "SHIPPED catalogue -- the set actually enforced is the rules turned on, "
+            "pinned or floor-enforced, so it is usually smaller."
         ),
         source="src/kiro_crew/security/denied_rules_catalog.py",
         items_fn=_denied_command_items,

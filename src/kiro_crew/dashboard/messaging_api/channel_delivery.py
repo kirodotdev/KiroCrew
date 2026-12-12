@@ -883,8 +883,20 @@ async def _send_to_channel_target(
             source="dashboard",
             resources=f"channel={channel_type} parts={len(parts)}",
         )
+        # Worded as the owner-DM and own-conversation legs word it: a raise or an
+        # empty id cannot tell a refusal from an answer lost after the platform
+        # stored the part, and earlier parts may have landed, so "delivery failed"
+        # would have the caller send the whole message again.
         return web.json_response(
-            {"error": "delivery failed", "code": "channel_delivery_failed"}, status=502
+            {
+                "error": (
+                    f"channel delivery to {channel_type} was not confirmed; the message "
+                    "may or may not be in the conversation, so check it before sending "
+                    "it again"
+                ),
+                "code": "channel_delivery_failed",
+            },
+            status=502,
         )
     _sel().log_api_access(
         caller=session_key,

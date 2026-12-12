@@ -200,15 +200,17 @@ def kiro_cli_signed_out(*, environ: Mapping[str, str], home: Path) -> bool:
     identity store was read and holds no login. Every unknown answers False, so
     a store that will not open, or a login this reader cannot identify, keeps
     the relay. Blocking file IO, SEL-audited by the store reader; inside
-    ``lts_sign_in.one_kiro_cli_store_read`` one read answers every call.
+    ``lts_sign_in.one_kiro_cli_store_read`` one read answers every call, and the
+    readiness service's read of an unchanged store answers it too
+    (``kiro_prerequisite.store_identity_fingerprint``).
     """
     try:
         if kiro_cli_api_key_set(environ):
             return False
         from kiro_crew.kiro_prerequisite import (
-            identity_fingerprint,
             identity_store_is_relocated,
             kiro_identity_store_path,
+            store_identity_fingerprint,
         )
 
         # A store moved off the fixed anchor is not read here, so an empty
@@ -219,7 +221,7 @@ def kiro_cli_signed_out(*, environ: Mapping[str, str], home: Path) -> bool:
 
         def _read() -> tuple[str, bool]:
             definitive: list[bool] = []
-            fingerprint = identity_fingerprint(path, definitive=definitive)
+            fingerprint = store_identity_fingerprint(path, definitive=definitive)
             return fingerprint, definitive == [True]
 
         fingerprint, definitive = sign_in.kiro_cli_identity_read(path, _read)

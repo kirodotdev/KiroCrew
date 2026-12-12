@@ -950,6 +950,9 @@ class CardLifecycle:
         for task in (self.worker, self._derived_worker):
             if task is not None:
                 await asyncio.gather(task, return_exceptions=True)
+                # gather() on a task already done returns without yielding, so the
+                # task's own discard callback can still be queued here.
+                self.state._background_tasks.discard(task)
 
     def seed_open_sessions(self) -> None:
         """Enabling and post-restore bootstrap are events; GET never calls this.

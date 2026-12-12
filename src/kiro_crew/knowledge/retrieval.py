@@ -11,7 +11,7 @@ import sys
 import threading
 from collections import defaultdict
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, NamedTuple
 
 from .._sqlite_compat import fts5_cjk_match_groups, is_cjk_char, sqlite3
 from .embedder import embedder_signature
@@ -1013,8 +1013,18 @@ _MATRIX_CACHE_MAX_ENTRIES = 2
 # The cap on everything the cache retains (matrices, norms, ids), across all
 # entries. A library past it is scored the streaming way rather than held.
 _MATRIX_CACHE_MAX_BYTES = 512 * 1024 * 1024
-# key -> (fingerprint, ids, matrix, norms, retained bytes)
-_matrix_cache: dict[tuple, tuple[tuple, list[str], Any, Any, int]] = {}
+
+
+class _MatrixEntry(NamedTuple):
+    generation: int
+    #: ``None`` (with no matrix or norms) marks an uncacheable result.
+    ids: list[str] | None
+    matrix: Any
+    norms: Any
+    retained_bytes: int
+
+
+_matrix_cache: dict[tuple, _MatrixEntry] = {}
 _matrix_cache_lock = threading.Lock()
 _matrix_build_locks: dict[str, threading.Lock] = {}
 # _build_matrix's answer for a result it will not cache: too big to hold, mixed
@@ -1040,8 +1050,8 @@ def _cached_matrix(store: Any, sql: str, params: list, q_len: int):
         return None
     with _matrix_cache_lock:
         hit = _matrix_cache.get(key)
-        if hit is not None and hit[0] == gen:
-            return None if hit[1] is None else (hit[1], hit[2], hit[3])
+        if hit is not None and hit.generation == gen:
+            return None if hit.ids is None else (hit.ids, hit.matrix, hit.norms)
         build_lock = _matrix_build_locks.setdefault(db_path, threading.Lock())
     # One build per database at a time: concurrent first searches on the same
     # library wait for one read instead of each reading the whole table, and a
@@ -1050,8 +1060,8 @@ def _cached_matrix(store: Any, sql: str, params: list, q_len: int):
         gen = _vector_generation(store)
         with _matrix_cache_lock:
             hit = _matrix_cache.get(key)
-            if hit is not None and hit[0] == gen:
-                return None if hit[1] is None else (hit[1], hit[2], hit[3])
+            if hit is not None and hit.generation == gen:
+                return None if hit.ids is None else (hit.ids, hit.matrix, hit.norms)
         # The generation is read in the build's own snapshot, so the entry is
         # stamped with exactly the rows it holds: a write that lands during the
         # read moves the live generation past it and the next search rebuilds.
@@ -1060,10 +1070,15 @@ def _cached_matrix(store: Any, sql: str, params: list, q_len: int):
             _matrix_cache.pop(key, None)
             if built is None or snap_gen is None:
                 return None if built is None or built is _UNCACHEABLE else built[:3]
-            entry = (snap_gen, None, None, None, 0) if built is _UNCACHEABLE else (snap_gen, *built)
+            if built is _UNCACHEABLE:
+                entry = _MatrixEntry(snap_gen, ids=None, matrix=None, norms=None, retained_bytes=0)
+            else:
+                ids, matrix, norms, retained = built
+                entry = _MatrixEntry(snap_gen, ids, matrix, norms, retained_bytes=retained)
             while _matrix_cache and (
                 len(_matrix_cache) >= _MATRIX_CACHE_MAX_ENTRIES
-                or sum(e[4] for e in _matrix_cache.values()) + entry[4] > _MATRIX_CACHE_MAX_BYTES
+                or sum(e.retained_bytes for e in _matrix_cache.values()) + entry.retained_bytes
+                > _MATRIX_CACHE_MAX_BYTES
             ):
                 _matrix_cache.pop(next(iter(_matrix_cache)))
             _matrix_cache[key] = entry

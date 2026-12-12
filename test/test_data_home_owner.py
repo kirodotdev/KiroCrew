@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import faulthandler
 import os
 import sys
 from pathlib import Path
@@ -210,7 +211,7 @@ def _start_gateway(monkeypatch, found: data_home_owner.DataHomeAccess) -> object
         cli.platform_compat, "limit_malloc_arenas", cli.platform_compat.MallocArenaCap
     )
     # The gateway path arms faulthandler on the real stderr descriptor.
-    monkeypatch.setattr(cli.faulthandler, "enable", lambda: None)
+    monkeypatch.setattr(faulthandler, "enable", lambda *a, **k: None)
     monkeypatch.setattr(cli.asyncio, "run", lambda *a, **k: pytest.fail("the gateway ran"))
     with pytest.raises(SystemExit) as excinfo:
         cli.main()

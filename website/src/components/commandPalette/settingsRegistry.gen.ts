@@ -1809,10 +1809,10 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.session_folder_root"
   },
   {
-    "id": "chat.open-sidebar-sessions-in-a-session-tab",
-    "label": "Open Sidebar Sessions in a Session Tab",
+    "id": "chat.open-sessions-in-their-own-tab",
+    "label": "Open Sessions in Their Own Tab",
     "labelKey": "pages.settings.chatPanel.sidebar_click_opens_tab",
-    "hint": "A click opens the session in its own session tab instead of replacing the active tab's session.",
+    "hint": "A session you open from the sidebar, or a new chat, opens in its own tab instead of replacing the active tab's session.",
     "tab": "chat",
     "type": "toggle",
     "occurrence": 1,
@@ -2618,6 +2618,16 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1
   },
   {
+    "id": "computer-use.keep-the-screen-awake-while-computer-use-runs",
+    "label": "Keep the screen awake while Computer Use runs",
+    "labelKey": "pages.settings.computerUsePanel.keep_the_screen_awake_while_computer_use_runs",
+    "description": "Also stops the screen saver and screen lock from starting, including one your organization sets on a Mac.",
+    "hint": "Keeps the display on while the agent drives your desktop, and for up to five minutes after its last action.",
+    "tab": "computer-use",
+    "type": "toggle",
+    "occurrence": 1
+  },
+  {
     "id": "computer-use.max-tree-nodes",
     "label": "Max tree nodes",
     "labelKey": "pages.settings.computerUsePanel.max_tree_nodes",
@@ -2952,6 +2962,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.developer.featurePreviewsTab.pod_host_sign_in",
     "description": "Dev Fleet test machines sign in as you, unless they have their own sign-in. Their chats count against your plan.",
     "hint": "Your long-term sign-in stays on this computer. Test machines that run the Kiro CLI or have their own sign-in keep signing in on their own. Dev Fleet never uses a company sign-in.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
+    "id": "developer.let-installed-apps-chat-with-your-bots",
+    "label": "Let installed Apps chat with your Bots",
+    "labelKey": "pages.developer.featurePreviewsTab.installed_app_crew_api",
+    "hint": "Apps can use only the Bots you tick on each App's page. Turn this switch off to stop every App's access at once.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -4291,6 +4313,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "configKey": "skills.approval_required"
+  },
+  {
+    "id": "voice.auto-speak-only-replies-to-dictated-messages",
+    "label": "Auto-speak only replies to dictated messages",
+    "labelKey": "pages.settings.voicePanel.auto_speak_only_replies_to_dictated_messages",
+    "tab": "voice",
+    "type": "toggle",
+    "occurrence": 1
   },
   {
     "id": "voice.auto-speak-responses",

@@ -277,6 +277,7 @@ The gateway stopped serving this session, for a stated reason.
 |---|---|---|---|---|
 | `reason` | string | required | The gateway's own end reason, verbatim. The format names these four without clamping them, so a reader handles an unlisted one. | `reset`, `destroyed`, `destroyed_sid_retained`, `superseded` |
 | `successor` | string | with `superseded` | The session id of the slot's unit whose `session/carried` entries took over this unit's slot state. | |
+| `by` | string | with `removed`, optional | `self` when the session closed its own tab (`session_close` naming the caller). That close cancels the caller's own turn, so `session_status` does not read that cancelled turn as cut-off work. Absent on every other close. | `self` |
 
 **Invariants** — **Not the end of the file.** Entries from turns already in flight
 may land after it. `superseded` is written only once a later unit of the same slot

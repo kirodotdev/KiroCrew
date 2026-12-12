@@ -363,6 +363,7 @@ from kiro_crew.messaging.dispatch import (
     consume_reinjection,
     open_turn_crew_log,
     rearm_reinjection,
+    reinjection_landed,
     rollback_skill_bodies,
     stop_reason_landed,
 )
@@ -589,6 +590,7 @@ from kiro_crew.slack.gateway_runtime.cron_verdict import (
     _SUCCESS_REMINDER_SECS,
     _VOLATILE_RE,
     _annotate_partial_block,
+    _cron_quiet_end,
     _cron_stopped_early,
     _dedup_text,
     _GateTally,
@@ -853,6 +855,7 @@ class GatewayOrchestrator:
     _batch_progress: dict[str, dict]
     _cron_injecting: dict[str, int]
     _cron_runs_holding: set[asyncio.Task[Any]]
+    _cron_fires_in_flight: set[asyncio.Task[Any]]
     _inline_parked: dict[Any, list[_ParkedCompletion]]
     _inline_tasks: set[asyncio.Task[Any]]
     _running_script_ids: set[str]

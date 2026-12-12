@@ -26,7 +26,6 @@
  3 apps/routes_registry.py
  2 artifacts_disk.py
  1 auth/company_sign_in.py
- 2 aws_consent.py
  1 browser_harness/frames.py
  1 browser_harness/ops.py
  1 browser_harness/quick_ask.py
@@ -74,7 +73,6 @@
  1 dashboard/handlers/worktree.py
  1 dashboard/handlers_instances_peer.py
  4 dashboard/local_authorization.py
- 1 dashboard/lts_gate_middleware.py
  1 dashboard/messaging_api/discord_settings.py
  1 dashboard/messaging_api/proactive_send.py
  1 dashboard/messaging_api/slack_workspace.py
@@ -107,7 +105,6 @@
  1 knowledge/readers.py
  1 lts_gate.py
  1 lts_sign_in.py
- 1 lts_signin_gateway.py
  1 mcp_gateway/resolve_once.py
  1 member_essential_context.py
  1 member_memory_auth.py

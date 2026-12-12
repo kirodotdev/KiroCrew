@@ -24,6 +24,8 @@ const ComputerUseSetupDialog = lazy(() =>
 const QK = ['computer-use-config']
 /** The locked-by-policy note under the enable, which the switch's description points at. */
 const LOCKED_NOTE_ID = 'computer-use-locked-note'
+/** The locked-by-policy note under Keep the screen awake. */
+const KEEP_AWAKE_LOCKED_NOTE_ID = 'keep-screen-awake-locked-note'
 
 const GRANTED = 'granted'
 const DARWIN = 'macos'
@@ -222,6 +224,8 @@ export function ComputerUsePanel() {
   const locked = cfg?.locked_by_policy === true
   // No policy term can lift the lock: the note names the edition, not a policy.
   const editionLock = locked && cfg?.locked_by_edition === true
+  // A policy can forbid keeping the screen awake while Computer Use stays allowed.
+  const keepAwakeLocked = cfg?.keep_screen_awake_locked_by_policy === true
   const save = (patch: Partial<ComputerUseConfigSave>) => {
     setSaveError('')
     saveMut.mutate(patch)
@@ -420,6 +424,23 @@ export function ComputerUsePanel() {
             <p className="m-0 pb-2 text-[13px] text-muted">{i18nT('pages.settings.computerUsePanel.computer_use_lets_the_agent_read_any_app_window')}</p>
             {cfg.platform === WINDOWS && (
               <p className="m-0 pb-2 text-[13px] text-muted">{i18nT('pages.settings.computerUsePanel.on_windows_keystrokes_take_your_keyboard_focus')}</p>
+            )}
+            {/* Owner-only, default off: it also holds off the screen saver and its lock. */}
+            {/* no-config-key: keystone computer_use.json field, not a config path */}
+            <SettingsToggle
+              label={i18nT('pages.settings.computerUsePanel.keep_the_screen_awake_while_computer_use_runs')}
+              description={i18nT('pages.settings.computerUsePanel.keeps_the_display_on_while_the_agent_drives_your_summary')}
+              hint={i18nT('pages.settings.computerUsePanel.keeps_the_display_on_while_the_agent_drives_your')}
+              checked={cfg.keep_screen_awake}
+              onChange={v => save({ keep_screen_awake: v })}
+              disabled={busy || keepAwakeLocked}
+              describedBy={keepAwakeLocked ? KEEP_AWAKE_LOCKED_NOTE_ID : undefined}
+            />
+            {keepAwakeLocked && (
+              <div id={KEEP_AWAKE_LOCKED_NOTE_ID} className="flex items-center gap-2 pb-2 text-[12px] text-muted" data-testid="keep-screen-awake-locked-note">
+                <LockedByPolicyBadge />
+                <span>{lockedNote()}</span>
+              </div>
             )}
             {/* Purely visual, and only where it can draw (macOS). */}
             {cfg.cursor_motion_supported && (

@@ -988,3 +988,167 @@ class TestCrewmateCreateCardModelPin:
         )
         assert status == 400 and body["code"] == "invalid_model"
         assert "broken" not in KiroCrewConfig.load().agents
+
+
+# Neutral ids the registry does not know, so only the spelling fold judges them.
+_PAIR_ROWS = ("pairtest-model-7[low]", "pairtest-model-7[max]")
+_DASHED_ROWS = ("pairtest-model-5-5", "global.pairtest.pairtest-model-5-5[1m]")
+_BARE_ROWS = ("pairtest-vendor/pairtest-model-3",)
+
+
+def _refused(rows: tuple[str, ...]) -> str:
+    return (
+        f"'pairtest-model-9' is not available on your account; choose one of: "
+        f"{', '.join(rows)}, or 'auto'."
+    )
+
+
+def _rows_provider(backend: str, rows: tuple[str, ...]) -> SimpleNamespace:
+    """A live provider on *backend* advertising *rows*."""
+    return SimpleNamespace(
+        client=SimpleNamespace(backend=backend),
+        available_models=lambda: [{"modelId": m} for m in rows],
+    )
+
+
+def _bot(harness: str, **fields: str) -> str:
+    """One stored Bot whose harness pin is *harness* ("" inherits the Bot route)."""
+    from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+
+    cfg = KiroCrewConfig.load()
+    cfg.agent.member_acp_backend = ACP_BACKEND_KAS
+    cfg.agents["bot"] = KiroCrewAgentConfig(
+        kiro_agent="kirocrew",
+        workspace="default",
+        memory_store="default",
+        acp_backend=harness,
+        **fields,
+    )
+    cfg.save()
+    return "bot"
+
+
+async def _put(backend: str, rows: tuple[str, ...], body: dict) -> tuple[int, dict]:
+    app = _crud_app()
+    app["state"] = SimpleNamespace(
+        sessions=SimpleNamespace(active_providers=lambda: [_rows_provider(backend, rows)])
+    )
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.put("/api/agents/bot", json=body)
+        return resp.status, await resp.json()
+
+
+class TestCrewSaveAcceptsWhatTheSessionStartRuns:
+    """A crew pin save refuses only what the session start's spelling fold cannot place.
+
+    The session start (``apply_configured_model``) retries a literal miss through
+    ``resolve_pin_spelling_on`` and runs what it places, and the crew editor's
+    ``pin_served_as`` readout answers through the same fold.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("harness", "rows", "field", "pin"),
+        [
+            # A pair-id harness advertises one row per model x effort while its
+            # ``model`` option takes the bare id.
+            pytest.param("codex", _PAIR_ROWS, "model", "pairtest-model-7", id="codex-bare-model"),
+            pytest.param(
+                "codex", _PAIR_ROWS, "worker_model", "pairtest-model-7", id="codex-bare-worker"
+            ),
+            # Another harness's dotted spelling of a model this one lists dashed.
+            pytest.param(
+                "claude", _DASHED_ROWS, "model", "pairtest-model-5.5", id="claude-dotted-spelling"
+            ),
+            # A stale provider qualifier on a model the Bot route lists bare.
+            pytest.param(
+                "",
+                _BARE_ROWS,
+                "model",
+                "openrouter::pairtest-vendor/pairtest-model-3",
+                id="kas-provider-prefixed",
+            ),
+        ],
+    )
+    async def test_a_pin_the_fold_places_is_saved(self, harness, rows, field, pin):
+        from kiro_crew.agent_sdk.drivers.acp import model_is_unusable, resolve_pin_spelling_on
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        backend = harness or ACP_BACKEND_KAS
+        # Precondition: the literal check misses and the session start's fold places it.
+        assert model_is_unusable(pin, list(rows))
+        assert resolve_pin_spelling_on(pin, list(rows), backend)
+        _bot(harness)
+
+        status, body = await _put(backend, rows, {field: pin})
+
+        assert status == 200, body
+        assert getattr(KiroCrewConfig.load().agents["bot"], field) == pin
+
+    @pytest.mark.asyncio
+    async def test_a_harness_move_keeps_a_pin_the_new_harness_folds(self):
+        # The move target is a harness the host's sandbox floor never refuses.
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        _bot("", model="pairtest-model-5.5", worker_model="pairtest-model-5.5")
+
+        status, body = await _put("claude", _DASHED_ROWS, {"acp_backend": "claude"})
+
+        assert status == 200, body
+        assert KiroCrewConfig.load().agents["bot"].acp_backend == "claude"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("harness", "rows", "stored", "body", "code"),
+        [
+            pytest.param(
+                "codex", _PAIR_ROWS, {}, {"model": "pairtest-model-9"}, "invalid_model", id="model"
+            ),
+            pytest.param(
+                "codex",
+                _PAIR_ROWS,
+                {},
+                {"worker_model": "pairtest-model-9"},
+                "invalid_worker_model",
+                id="worker",
+            ),
+            pytest.param(
+                "claude",
+                _DASHED_ROWS,
+                {"model": "pairtest-model-9"},
+                {"acp_backend": "claude"},
+                "invalid_model",
+                id="harness-move",
+            ),
+        ],
+    )
+    async def test_a_pin_no_spelling_places_is_still_refused(
+        self, harness, rows, stored, body, code
+    ):
+        _bot("" if "acp_backend" in body else harness, **stored)
+
+        status, reply = await _put(harness, rows, body)
+
+        assert status == 400
+        assert reply == {"error": _refused(rows), "code": code}
+
+    def test_a_config_role_pin_keeps_the_literal_check(self):
+        """``agent.refusal_fallback_model``'s swap sends the stored id through an
+        explicit ``set_model``, which refuses a literal miss on kiro-cli with no fold,
+        so the config PATCH validator still judges the literal id."""
+        from kiro_crew.dashboard.handlers.core import _validate_role_model
+
+        provider = _rows_provider(ACP_BACKEND_KIRO, _BARE_ROWS)
+        request = SimpleNamespace(
+            app={
+                "state": SimpleNamespace(
+                    sessions=SimpleNamespace(active_providers=lambda: [provider])
+                )
+            }
+        )
+
+        reason = _validate_role_model(
+            "openrouter::pairtest-vendor/pairtest-model-3", request, backend=ACP_BACKEND_KIRO
+        )
+
+        assert reason is not None and "is not available on your account" in reason

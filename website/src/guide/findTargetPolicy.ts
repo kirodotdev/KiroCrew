@@ -32,7 +32,7 @@
  */
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
 import type { SettingEntry } from '../components/commandPalette/settingsTypes'
-import { i18next } from '../i18n/index'
+import { i18next, STRINGS_ADDED_EVENT } from '../i18n/index'
 import { GUIDE_CAUTION_LOCATIONS, GUIDE_PLANS } from '../uiLocations/guidePlans.gen'
 import { closestRegistered, registeredId } from '../uiLocations/targetRegistry'
 import { GUIDE_CAUTION_ATTR, GUIDE_TRUST_ROOT_ATTR } from './trustRoot'
@@ -102,6 +102,9 @@ interface Template { parts: string[]; key: string }
 
 let reverse: { store: unknown; lng: string; map: Map<string, string[]>; templates: Template[] } | null = null
 registerModuleStateReset(() => { reverse = null })
+// Late strings for the same language and store (i18n/enRest.ts) change neither
+// key above, so they drop the index themselves.
+i18next.on(STRINGS_ADDED_EVENT, () => { reverse = null })
 
 const noSpace = (s: string) => s.replace(/\s+/g, '')
 /** Markup a `<Trans>` value carries around its parts (`<mono>`, `<1/>`): not part of the shown name. */

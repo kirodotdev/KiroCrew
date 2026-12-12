@@ -124,8 +124,14 @@ from kiro_crew.browser_harness.live_hub import (
     get_live_hub,
 )
 from kiro_crew.browser_harness.relay import CdpError, RelayClosed
-from kiro_crew.browser_harness.supervisor import IPC_LEAF, BrowserRestarted, HelperError
+from kiro_crew.browser_harness.supervisor import (
+    IPC_LEAF,
+    LOOPBACK_MAP_ADDRESS,
+    BrowserRestarted,
+    HelperError,
+)
 from kiro_crew.config.paths import config_dir
+from kiro_crew.dashboard.handlers.browser_op_pin import pin_to_judged_browser
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
 from kiro_crew.dashboard.state import _normalize_slot_key
 from kiro_crew.loop_lock import LoopBoundLock
@@ -386,11 +392,13 @@ def build_context(
     *own_origins* are the gateway's own (:func:`committed_url_allowed`).
     """
     hub = hub if hub is not None else get_live_hub()
-    helper = (
+    call = (
         supervisor.call
         if caller_key is None
         else caller_checked_call(supervisor, caller_key, hub, session_key)
     )
+    # Pinned to the browser whose mapped hostnames the op's gate judged.
+    _names, helper = pin_to_judged_browser(supervisor, call)
 
     def _step(label: str) -> Any:
         return hub.step(session_key, label)
@@ -457,8 +465,8 @@ def build_context(
         sleep=asyncio.sleep,
         sites=tuple(sites),
         url_allowed=url_allowed,
-        check_host=check_listed_host,
-        landing_inward=lambda url: listed_landing_inward(url, _document_remote),
+        check_host=lambda url: check_listed_host(url, _names()),
+        landing_inward=lambda url: listed_landing_inward(url, _document_remote, _names()),
         loop=_loop,
         mark=_mark,
         record=_record,
@@ -571,22 +579,42 @@ def _is_listed_origin(url: str) -> bool:
         return False
 
 
-async def check_listed_host(url: str) -> Any:
+async def check_listed_host(url: str, mapped: frozenset[str] = frozenset()) -> Any:
     """``host_vet.check_url``, except for an origin the operator listed (``None``: no name to judge).
 
     A listed name (``myapp.test:80``) answers loopback by design, so resolving it
     would refuse the very origin the operator added.
+
+    *mapped* are the names the running browser resolves to loopback itself
+    (``HarnessSupervisor.loopback_names``). Such a name is never looked up: its listed
+    origin is pinned to :data:`LOOPBACK_MAP_ADDRESS`, the address the browser dials
+    and ``http_get`` is pinned to, and any other port on it (the gateway's own
+    included), or a name taken off the list since the browser started, reaches this
+    computer and is refused.
     """
+    name_is_mapped = _mapped_name(url, mapped)
     if await _listed_name(url):
-        return None
+        return host_vet.HostCheck(False, (LOOPBACK_MAP_ADDRESS,)) if name_is_mapped else None
+    if name_is_mapped:
+        return host_vet.HostCheck(True, ())
     return await host_vet.check_url(url)
 
 
-async def listed_landing_inward(url: str, remote_of: Callable[[str], Any]) -> bool:
-    """``host_vet.landing_inward``, never inward for an origin the operator listed."""
+async def listed_landing_inward(
+    url: str, remote_of: Callable[[str], Any], mapped: frozenset[str] = frozenset()
+) -> bool:
+    """``host_vet.landing_inward``, never inward for a listed origin, always for an unlisted
+    one on a name the browser maps (:func:`check_listed_host`)."""
     if await _listed_name(url):
         return False
+    if _mapped_name(url, mapped):
+        return True
     return await host_vet.landing_inward(url, remote_of)
+
+
+def _mapped_name(url: str, mapped: frozenset[str]) -> bool:
+    name = url_gate.public_dns_name(url) if mapped else None
+    return name is not None and name in mapped
 
 
 async def _listed_name(url: str) -> bool:
@@ -1146,12 +1174,21 @@ async def follow_current_tab(
         await hub.stop_stream(key)
         return None
     if tab.get("url") != "about:blank":
-        refused = await harness_ops._refuse_committed_url(
-            build_context(
-                key, supervisor, hub, caller_key=caller_key, sites=sites, own_origins=own_origins
-            ),
-            url,
-        )
+        try:
+            refused = await harness_ops._refuse_committed_url(
+                build_context(
+                    key,
+                    supervisor,
+                    hub,
+                    caller_key=caller_key,
+                    sites=sites,
+                    own_origins=own_origins,
+                ),
+                url,
+            )
+        except BrowserRestarted:
+            # The browser stopped as the tab was read: its gate cannot judge the page.
+            return _restarted()
         if refused is not None:
             await hub.stop_stream(key)
             hub.page_changed(key, url="about:blank", title="")

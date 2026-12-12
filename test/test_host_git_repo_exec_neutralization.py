@@ -972,6 +972,30 @@ class TestNestedProbeFailures:
         (repo / ".git" / "index").write_bytes(b"garbage")
         assert ug.nested_repo_exec_driver_reason(str(repo)) == ""
 
+    def test_the_host_probe_reads_attributes_through_its_own_probe_git(self, monkeypatch, tmp_path):
+        # `check-attr` goes through `_git_probe` like every other probe git, and a
+        # host call sets no runner, so its git is this process's own.
+        from kiro_crew.platform import update_governance as ug
+
+        _, prog = _marker_programs(tmp_path)
+        repo = _repo(tmp_path / "r")
+        nested = _with_nested_filter_repo(repo, prog)
+        _g(nested, "config", "--unset", "filter.pwn.clean")
+        user = tmp_path / "gitconfig"
+        user.write_text(f'[filter "pwn"]\n\tclean = {shlex.quote(str(prog))}\n')
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(user))
+        probed: list[tuple[str, ...]] = []
+        real = ug._git_probe
+
+        def _probe(proj, *args, **kw):
+            assert ug._PROBE_RUN.get() is None
+            probed.append(args)
+            return real(proj, *args, **kw)
+
+        monkeypatch.setattr(ug, "_git_probe", _probe)
+        assert "filter.pwn.clean" in ug.nested_repo_exec_driver_reason(str(repo))
+        assert any(args[:1] == ("check-attr",) for args in probed)
+
 
 @pytest.mark.parametrize(
     "key",

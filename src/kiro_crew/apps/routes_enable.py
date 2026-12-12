@@ -372,6 +372,14 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             )
             return web.json_response(result.to_dict(), status=400)
 
+        # Enabling a replacement install can revoke an older running turn's grant.
+        try:
+            from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_of_ended_grants
+
+            await stop_turns_of_ended_grants(request)
+        except Exception as exc:  # noqa: BLE001 - the enable is already committed
+            logger.warning("could not stop ended Crew API turns (%s)", type(exc).__name__)
+
         resp: dict[str, Any] = result.to_dict()
         if grants_consent and grants_consent.get("browserRecipeWatch"):
             # A watch with nothing to run has ended; the new yes starts it again.
@@ -401,6 +409,10 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             # call is queued after this handler returns, so a demotion could scrub in
             # between and the queued write would restore the dead url.
             resp["registration"] = reg.to_dict()
+            # A declared skill registration left out: the enable landed, so each is
+            # a warning the dashboard and the CLI show, not only a log line.
+            for line in reg.left_out:
+                resp.setdefault("warnings", []).append(_redact_warning(line))
             if backend:
                 resp["backend"] = backend.to_dict()
             # A native-Windows exec backend is refused with the same None as "no
@@ -447,6 +459,12 @@ async def handle_enable_app(request: web.Request) -> web.Response:
                 # `disable_app` fails closed (an unrecorded disable, an unrevoked
                 # host-exec grant), so only its result may say the app is off.
                 if disabled.ok:
+                    try:
+                        await stop_turns_of_ended_grants(request)
+                    except Exception as exc:  # noqa: BLE001 - the disable is committed
+                        logger.warning(
+                            "could not stop ended Crew API turns (%s)", type(exc).__name__
+                        )
                     error = "onEnable script failed — app remains disabled"
                 else:
                     error = _redact_warning(
@@ -511,6 +529,10 @@ async def handle_enable_app(request: web.Request) -> web.Response:
                     hs = hooks_result["health_status"]
                     if "issues" in hs:
                         hs["issues"] = [_redact_warning(i) for i in hs["issues"]]
+                # A cron entry registration refused: the enable landed, so each is
+                # a warning the dashboard and the CLI show, not only a log line.
+                for line in hooks_result.pop("crons_refused", ()):
+                    resp.setdefault("warnings", []).append(_redact_warning(line))
                 resp["hooks"] = hooks_result
         except Exception as exc:
             logger.warning("Hook execution failed for %s: %s", name, exc)
@@ -584,6 +606,20 @@ async def handle_enable_app(request: web.Request) -> web.Response:
         # The approval: a note asking for what is now approved stops asking.
         await permissions_waiting_note.publish(request.app.get("state"), name)
     return web.json_response(resp)
+
+
+async def _stop_crew_api_turns(request: web.Request, name: str) -> None:
+    """Stop the running Crew API turns of *name*'s grant, which its disable paused."""
+    from kiro_crew.apps.crew_api_grant import installed_grant_id
+    from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_of_grant
+
+    grant_id = await asyncio.to_thread(installed_grant_id, name)
+    if grant_id is None:
+        return
+    try:
+        await stop_turns_of_grant(request, grant_id)
+    except Exception as exc:  # noqa: BLE001 - the disable is done; its token is refused
+        logger.warning("could not stop %s's Crew API turns (%s)", name, type(exc).__name__)
 
 
 async def handle_disable_app(request: web.Request) -> web.Response:
@@ -673,6 +709,7 @@ async def handle_disable_app(request: web.Request) -> web.Response:
             )
             return web.json_response(result.to_dict(), status=400)
         _unregister_notification_channels(request, name)
+        await _stop_crew_api_turns(request, name)
 
         # Run builtin on_disable hook if available. `name` is the manifest name
         # (hyphenated, e.g. `aws-control`) while `BUILTIN_NAMES` and the

@@ -309,7 +309,7 @@ class TestUpdateApp:
 
         def _register(name: str) -> SimpleNamespace:
             calls.append("register")
-            return SimpleNamespace(to_dict=dict, mcp_servers=[])
+            return SimpleNamespace(to_dict=dict, mcp_servers=[], left_out=[])
 
         monkeypatch.setattr(routes_mod, "is_registry_source", lambda s: True)
         monkeypatch.setattr(routes_mod, "registry_name_from_source", lambda s: APP)
@@ -738,7 +738,7 @@ class TestUpdateApp:
             resp = await client.post(f"/api/apps/{APP}/update", json={})
             assert resp.status == 200
 
-        resync.assert_awaited_once_with(APP, scheduler)
+        resync.assert_awaited_once_with(APP, scheduler, [])
 
     @pytest.mark.asyncio
     async def test_update_without_a_scheduler_registers_no_crons(

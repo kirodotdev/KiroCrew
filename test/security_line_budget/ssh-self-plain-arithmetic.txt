@@ -1,0 +1,2 @@
++136
+The ssh-to-self floor reads a plain $(( )) arithmetic body as one word: the body scan (_plain_arithmetic_end), the squeeze of its blanks before the walk (_squeeze_plain_arithmetic) with its Windows and case guards, the reader pass that limits the squeeze to a $(( bash expands so a quoted name keeps its spelling (_expanded_dollar_offsets, _body_stored_in_file), and the facade names.

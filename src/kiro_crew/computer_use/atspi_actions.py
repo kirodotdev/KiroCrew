@@ -666,7 +666,12 @@ def insert_text(
         if reply != (True,):
             raise ComputerUseError(ERR_TEXT_REFUSED.format(app=app_label, index=index))
         removed = selected[1] - selected[0]
-    position = selected[0] if selected is not None else (caret if 0 <= caret <= before else before)
+    if selected is not None:
+        position = selected[0]
+    elif 0 <= caret <= before:
+        position = caret
+    else:
+        position = before
     try:
         accepted = _insert(client, ref, position, text, length, deadline)
     except (DBusTimeout, DBusConnectionLost) as exc:

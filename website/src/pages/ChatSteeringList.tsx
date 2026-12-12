@@ -56,10 +56,13 @@ function reachesLine(file: ChatSteeringFile): string {
 }
 
 /** The pure, data-in list, kept apart from the fetch so tests render it directly.
- *  *onSwitch* receives a row the person switched; without it no switch renders. */
-export function ChatSteeringListView({ data, onSwitch }: {
+ *  *onSwitch* receives a row the person switched; without it no switch renders.
+ *  *noProject*: the chat has no project bound. A running session's working folder
+ *  can still give Project rows; with none, the list says project steering is off. */
+export function ChatSteeringListView({ data, onSwitch, noProject = false }: {
   data: ChatSteering
   onSwitch?: (file: ChatSteeringFile, off: boolean) => void
+  noProject?: boolean
 }) {
   const headingId = useId()
   return (
@@ -68,6 +71,9 @@ export function ChatSteeringListView({ data, onSwitch }: {
         {i18nT('pages.chatSteering.heading')}
       </h3>
       <p className="m-0 mt-1 text-[12px] text-muted">{i18nT('pages.chatSteering.intro')}</p>
+      {noProject && !data.files.some(f => f.source === 'project') && (
+        <p className="m-0 mt-1 text-[12px] text-warn-text">{i18nT('pages.chatSteering.no_project')}</p>
+      )}
       {onSwitch && data.files.some(f => f.switch === 'on' || f.switch === 'off') && (
         // The switch changes what the next session start (or compaction) sends;
         // text a running conversation already holds stays in it.
@@ -161,6 +167,7 @@ export function ChatSteeringList({ slot, revision }: { slot: string; revision?: 
       <ChatSteeringListView
         data={data}
         onSwitch={typeof api.chatSlotSteeringSwitch === 'function' ? onSwitch : undefined}
+        noProject={!project}
       />
     </>
   )

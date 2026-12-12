@@ -100,7 +100,7 @@ class TestVoiceConfig:
         if cfg.exists():
             assert "{}" not in cfg.read_text()
 
-    @pytest.mark.parametrize("field", ["enabled", "autoSpeak"])
+    @pytest.mark.parametrize("field", ["enabled", "autoSpeak", "autoSpeakAfterDictation"])
     @pytest.mark.parametrize("bad", ["false", "true", 0, 1, {}, []])
     @pytest.mark.asyncio
     async def test_non_boolean_flag_is_rejected_not_coerced(
@@ -146,6 +146,7 @@ class TestVoiceConfig:
         mock_vc = MagicMock(
             global_enabled=True,
             auto_speak=False,
+            auto_speak_after_dictation=False,
             provider="polly",
             default_voice="Joanna",
             default_engine="neural",
@@ -178,6 +179,7 @@ class TestVoiceConfig:
         mock_vc = MagicMock(
             global_enabled=True,
             auto_speak=False,
+            auto_speak_after_dictation=False,
             provider="system",
             default_voice="Ruth",
             default_engine="generative",
@@ -263,6 +265,7 @@ class TestVoiceConfig:
         mock_vc = MagicMock(
             global_enabled=True,
             auto_speak=False,
+            auto_speak_after_dictation=False,
             provider="system",
             default_voice="Ruth",
             default_engine="generative",

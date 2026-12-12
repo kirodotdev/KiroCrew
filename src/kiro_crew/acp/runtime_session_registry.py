@@ -27,7 +27,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import TYPE_CHECKING, Any
+import time
+from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import kas_registry_loopback
 from kiro_crew.acp import kas_mcp_apps as _kas_mcp_apps
@@ -168,6 +169,33 @@ def _queued_behind_note(ahead: list[tuple[str, float]]) -> str:
 # loop), so a healthy runtime acks well under this bound; a slow/dead one must
 # not turn teardown into a multi-second stall.
 _TERMINATE_TIMEOUT = 5.0
+
+
+def _when_answered_late(exc: BaseException, what: str, then: Callable[[], None]) -> None:
+    """Run *then* if the request *exc* timed out on is answered with success later.
+
+    ``_send_and_await`` keeps listening for a teardown verb it lists in
+    ``_LATE_ANSWER_METHODS`` and hands the caller the request's future as
+    ``late_answer``. Any other failure carries none. A late error answer and the
+    runtime's death run nothing, so the caller's unconfirmed state and retry stand.
+    """
+    late = getattr(exc, "late_answer", None)
+    if late is None:
+        return
+    since = time.monotonic()
+
+    def settle(answer: "asyncio.Future[Any]") -> None:
+        if answer.cancelled() or answer.exception() is not None:
+            return
+        logger.info(
+            "%s answered %.1fs after the %gs wait ended",
+            what,
+            time.monotonic() - since,
+            _TERMINATE_TIMEOUT,
+        )
+        then()
+
+    late.add_done_callback(settle)
 
 
 def session_activity_at(self: AcpRuntime, session_id: str) -> float | None:
@@ -343,7 +371,12 @@ async def terminate_session(self: AcpRuntime, session_id: str) -> None:
                         timeout=_TERMINATE_TIMEOUT,
                     )
                     self._unconfirmed_teardowns.discard(session_id)
-            except Exception:
+            except Exception as exc:
+                _when_answered_late(
+                    exc,
+                    f"the teardown of {session_id}",
+                    lambda: self._unconfirmed_teardowns.discard(session_id),
+                )
                 logger.debug(
                     "session teardown failed for %s (runtime dead/slow); "
                     "proceeding with local unregister",
@@ -724,31 +757,40 @@ def _mcp_init_progress(self: AcpRuntime, expected: Any, *, queued_behind: bool =
 
     Reports are runtime-wide rather than per-session: a request that never
     answered has no session id to match its frames against, so a concurrent
-    init is called out in the text instead of being silently folded in. What
-    keeps that bounded to the CONCURRENT inits is that a start whose caller
-    already gave up keeps its own frames on its :class:`StartCollector`
-    instead of here — un-keyed by name, they would otherwise be read as this
-    attempt's progress and hide the servers that never reported.
+    init is called out in the text instead of being silently folded in. A
+    start whose caller already gave up counts as one of those: its
+    :class:`StartCollector` keeps its own frames, but while this init is open
+    the same frames are staged here as well, and un-keyed by name they would
+    otherwise be read as this attempt's progress and hide the servers that
+    never reported.
     Likewise the staging deque is bounded, so on a very large fleet the
     reported count is a floor, not an exact tally.
+
+    Each server is named by its LAST frame, as the session's own report keeps
+    it (:class:`McpSessionReport`): ``failure`` then ``initialized`` is the
+    normal shape of a server that needed authorization, so a server that came
+    up is not named failed or awaiting authorization for what it said before.
+    Frames of different sessions (a frame with no session id is a source of
+    its own) are folded apart and the worst state wins.
     """
     roster = [
         _sanitize_progress_name(str(e.get("name") or ""))
         for e in (expected if isinstance(expected, list) else [])
         if isinstance(e, dict) and e.get("name")
     ]
-    ready: list[str] = []
-    failed: list[str] = []
-    failure_text: dict[str, str] = {}
-    awaiting_auth: list[str] = []
+    # The last frame wins within one session. Across sessions (another start's
+    # frames share this deque) the worst state wins, so a server another
+    # session brought up never hides a failure this start may own. A frame
+    # with no session id is a source of its own.
+    by_session: dict[tuple[str, str], tuple[str, str]] = {}
     for msg in self._pending_init_notifications:
         params = msg.params if isinstance(msg.params, dict) else {}
         name = _sanitize_progress_name(str(params.get("serverName") or params.get("name") or ""))
         if not name:
             continue
+        key = (str(params.get("sessionId") or ""), name)
         if msg.is_method(METHOD_MCP_SERVER_INITIALIZED):
-            if name not in ready:
-                ready.append(name)
+            by_session[key] = ("ready", "")
         elif msg.is_method(METHOD_MCP_SERVER_INIT_FAILURE):
             # A failed server's error text can carry connection strings or
             # tokens from its startup, so it takes the same scrub the
@@ -757,15 +799,30 @@ def _mcp_init_progress(self: AcpRuntime, expected: Any, *, queued_behind: bool =
 
             err = redact(str(params.get("error") or ""))
             err = _strip_unprintable(" ".join(err.split()))[:_MCP_PROGRESS_ERROR_CAP]
-            if name not in failed:
-                failed.append(name)
+            by_session[key] = ("failed", err)
+        elif msg.is_method(METHOD_MCP_OAUTH_REQUEST):
+            by_session[key] = ("auth", "")
+    rank = {"ready": 1, "auth": 2, "failed": 3}
+    state: dict[str, str] = {}
+    failure_text: dict[str, str] = {}
+    for (_sid, name), (kind, err) in by_session.items():
+        held = rank.get(state.get(name, ""), 0)
+        if rank[kind] > held or (rank[kind] == held and err and not failure_text.get(name)):
+            state[name] = kind
             if err:
                 failure_text[name] = err
-        elif msg.is_method(METHOD_MCP_OAUTH_REQUEST):
-            if name not in awaiting_auth:
-                awaiting_auth.append(name)
+            else:
+                failure_text.pop(name, None)
+    ready = [n for n, s in state.items() if s == "ready"]
+    failed = [n for n, s in state.items() if s == "failed"]
+    awaiting_auth = [n for n, s in state.items() if s == "auth"]
 
     reported = set(ready) | set(failed)
+    # A start whose caller gave up is still in flight on the host: its collector
+    # owns the unanswered request, and while this init is open the frames its
+    # session sends land in the same deque (``_stage_init_frame``). This start's
+    # own collector is registered only after this text is built.
+    in_flight = self._session_inits_in_flight + len(self._start_collectors)
     parts: list[str] = []
     if roster:
         # Count only reports that belong to the roster. kiro-cli initializes
@@ -781,7 +838,7 @@ def _mcp_init_progress(self: AcpRuntime, expected: Any, *, queued_behind: bool =
         silent = [n for n in roster if n not in reported]
         if silent:
             parts.append(f"no report from {_capped_names(silent)}")
-        elif not set(failed) & set(roster) and not queued_behind:
+        elif not set(failed) & set(roster) and not queued_behind and in_flight <= 1:
             # Every roster member reported READY. A member that reported an
             # init failure counts as reported (so it is never chased as
             # silent) but is named under ``failed:`` below, and the stall
@@ -789,6 +846,8 @@ def _mcp_init_progress(self: AcpRuntime, expected: Any, *, queued_behind: bool =
             # withheld then. It is withheld too when the start was sent
             # behind unanswered requests: the budget may have gone to those
             # before this start ran at all, which is not "later in startup".
+            # And it is withheld while another start is in flight: the reports
+            # may all be that start's, so they prove nothing about this one.
             parts.append(MCP_ROSTER_COMPLETE_NOTE)
     else:
         # No roster to attribute against: these reports belong to the agent
@@ -804,11 +863,8 @@ def _mcp_init_progress(self: AcpRuntime, expected: Any, *, queued_behind: bool =
         )
     if awaiting_auth:
         parts.append(f"awaiting authorization: {_capped_names(awaiting_auth)}")
-    if self._session_inits_in_flight > 1:
-        parts.append(
-            f"{self._session_inits_in_flight} session inits in flight, "
-            "so these reports are runtime-wide"
-        )
+    if in_flight > 1:
+        parts.append(f"{in_flight} session inits in flight, so these reports are runtime-wide")
     return "; ".join(parts)
 
 

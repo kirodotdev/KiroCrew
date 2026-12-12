@@ -187,12 +187,13 @@ def set_mirror_opt_out(self: SessionManager, key: str, opted_out: bool) -> None:
     dashboard link is a direct instruction and :meth:`set_mirror_link` never
     reads it.
     """
+    bucket = _opt_out_key(key)
     with self._session_map.batched_save():
-        self._session_map.set_flag(_opt_out_key(key), MIRROR_OPT_OUT_FLAG, opted_out)
+        self._session_map.set_flag(bucket, MIRROR_OPT_OUT_FLAG, opted_out)
         # Retire a refusal an earlier build stored under the generation key,
         # so it cannot outlive a withdrawal made through the bucket.
         legacy = canonical_key(key)
-        if legacy != _opt_out_key(key):
+        if legacy != bucket:
             self._session_map.set_flag(legacy, MIRROR_OPT_OUT_FLAG, False)
 
 
@@ -215,9 +216,7 @@ def mirror_opt_out(self: SessionManager, key: str) -> bool:
     if self._session_map.get_flag(bucket, MIRROR_OPT_OUT_FLAG):
         return True
     legacy = canonical_key(key)
-    if legacy == bucket:
-        return False
-    if not self._session_map.get_flag(legacy, MIRROR_OPT_OUT_FLAG):
+    if legacy == bucket or not self._session_map.get_flag(legacy, MIRROR_OPT_OUT_FLAG):
         return False
     with self._session_map.batched_save():
         self._session_map.set_flag(bucket, MIRROR_OPT_OUT_FLAG, True)

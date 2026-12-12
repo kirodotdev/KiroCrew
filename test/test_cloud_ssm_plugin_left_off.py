@@ -344,3 +344,62 @@ def test_doctor_runs_no_sweep(host, monkeypatch, capsys):
 
     assert (engine.tool_spawn_env(head), set(engine._REFUSED_AWS_BIN_DIRS)) == before
     assert str(folder) in engine.tool_spawn_env(head)["PATH"].split(os.pathsep)
+
+
+_STRICT_LEFT_OFF = engine.AwsToolLeftOff(
+    "/usr/local/bin/session-manager-plugin",
+    "/usr/local/bin",
+    "the aws at /usr/local/bin/aws in it was refused: "
+    "path must be canonical and contain no symlinks",
+    False,
+)
+
+
+def test_the_strict_check_left_off_step_names_its_own_rules(host, monkeypatch):
+    """Under the strict policy no other account is part of the refusal: root alone and links are."""
+    monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: True)
+
+    message = ssm.session_manager_plugin_left_off_message(_STRICT_LEFT_OFF)
+
+    assert message.startswith(
+        "Ask the administrator of the computer that runs the gateway to make the folder "
+        "/usr/local/bin, every folder above it and the aws and session-manager-plugin in it "
+        "changeable only by root, with no symbolic links. Until then, "
+    )
+    assert "other accounts" not in message
+    assert message.endswith(f"What the folder check found: {_STRICT_LEFT_OFF.reason}.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("strict", "code"), [(True, "strict_policy"), (False, "")])
+async def test_preflight_says_when_the_strict_check_left_the_folder_off(
+    host, monkeypatch, strict, code
+):
+    monkeypatch.setattr(ssm, "session_manager_plugin_installed", lambda: True)
+    monkeypatch.setattr(ssm, "session_manager_plugin_left_off", lambda: _STRICT_LEFT_OFF)
+    monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: strict)
+
+    body = await _preflight(monkeypatch, host)
+
+    assert body.get("session_manager_plugin_left_off_folder") == "/usr/local/bin"
+    assert body.get("session_manager_plugin_left_off_code") == code
+
+
+def test_the_strict_check_connect_error_names_its_own_rules(host, monkeypatch):
+    """The connect error for a folder the strict check refuses gives the doctor's strict
+    step: no other account is part of that refusal, so blaming one cannot clear it."""
+    folder = _folder(host / "bin")
+    left_off = engine.AwsToolLeftOff(
+        str(folder / _PLUGIN), str(folder), "path must be canonical and contain no symlinks", True
+    )
+    monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: True)
+    monkeypatch.setattr(ssm, "session_manager_plugin_left_off", lambda: left_off)
+
+    message = token_mint.left_off_plugin_folder("").message
+
+    assert message.endswith(
+        "To fix it, ask the administrator of the computer that runs the gateway to make that "
+        "folder, every folder above it and the aws and session-manager-plugin in it changeable "
+        "only by root, with no symbolic links."
+    )
+    assert "other accounts" not in message

@@ -44,7 +44,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from kiro_crew import platform_compat
+from kiro_crew import kas_record_files, platform_compat
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import data_home
 
@@ -93,6 +94,33 @@ _monotonic = time.monotonic
 #: Whether this process has warned about entries waiting on a backend that is not
 #: selected. Once per process, because the sweep runs on every cleanup tick.
 _stranded_warned = False
+
+#: The backend this process's sweep served on its last tick; ``None`` before the first.
+_swept_backend: str | None = None
+
+
+def sweeps(backend: str) -> bool:
+    """Whether this process's sweep deletes entries released on *backend*.
+
+    A caller that would leave a delete to the sweep instead of sending it asks
+    first: the sweep acts only on entries of the selected ``agent.acp_backend``, so
+    a KAS session on a gateway whose main backend is another one keeps its in-line
+    delete. Before the first tick, and in a process with no cleanup loop, the answer
+    is no.
+    """
+    return _swept_backend is not None and _swept_backend == backend
+
+
+def swept_elsewhere(backend: str) -> bool:
+    """Whether this process's sweep has run and serves a backend other than *backend*.
+
+    An entry released on *backend* would then wait until that backend is selected
+    again, so a caller that can still send the delete itself sends it as well.
+    Before the first tick the answer is no, unlike :func:`sweeps`: a caller that
+    leaves the delete to the sweep because sending it in-line can be cut off keeps
+    doing so until a tick says which backend is selected.
+    """
+    return _swept_backend is not None and _swept_backend != backend
 
 
 @dataclass(frozen=True)
@@ -299,20 +327,37 @@ async def sweep(sessions: Any, backend: str) -> int:
     the log. No further delete starts once ``_SWEEP_BUDGET_SECS`` of deletes have
     passed, and the rest wait for the next tick. Each delete waits up to
     ``_DELETE_TIMEOUT_SECS``; one that fails is due again ``_RETRY_AFTER_SECS``
-    later. Returns how many records were deleted.
+    later. On KAS a record no engine holds is first removed from disk
+    (``kas_record_files``) and never reaches the engine. Returns how many records
+    were deleted.
     """
     found = await asyncio.to_thread(due)
     _warn_if_stranded(found, backend)
     entries = [e for e in found if e.backend == backend][:_SWEEP_BATCH]
     if not entries:
         return 0
-    handle = await sessions.get_bg_session()
     deleted = 0
+    if backend == ACP_BACKEND_KAS:
+        # A record no engine holds is removed from disk, as the engine's own delete
+        # removes it, without the whole-store read that delete costs
+        # (``kas_record_files``). The rest go to the engine below.
+        answers = await asyncio.to_thread(
+            kas_record_files.delete_unheld, [e.session_id for e in entries]
+        )
+        for entry in entries:
+            if answers.get(entry.session_id) in (kas_record_files.DELETED, kas_record_files.ABSENT):
+                await asyncio.to_thread(forget, entry.session_id, delete_at=entry.delete_at)
+                deleted += 1
+        entries = [e for e in entries if answers.get(e.session_id) == kas_record_files.ENGINE]
+        if not entries:
+            logger.info("released sessions: deleted %d record(s) that were due", deleted)
+            return deleted
+    handle = await sessions.get_bg_session()
     try:
         # A provider-shaped background session has no runtime to send the verb on.
         runtime = getattr(handle, "_runtime", None)
         if runtime is None or runtime.acp_backend != backend:
-            return 0
+            return deleted
         started = _monotonic()
         for entry in entries:
             if _monotonic() - started >= _SWEEP_BUDGET_SECS:
@@ -346,10 +391,13 @@ async def sweep_on_tick(sessions: Any) -> None:
     is the one ``agent.acp_backend`` names as the tick runs. A failed sweep is
     logged and tried again on the next tick, as the other hooks' failures are.
     """
+    global _swept_backend
+    backend = sessions._cfg.agent.acp_backend
+    _swept_backend = backend
     if sessions.admission_closed:
         return
     try:
-        await sweep(sessions, sessions._cfg.agent.acp_backend)
+        await sweep(sessions, backend)
     except Exception:
         logger.warning("released-session sweep failed; will retry next tick", exc_info=True)
 

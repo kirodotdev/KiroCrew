@@ -681,6 +681,7 @@ async def test_a_conversation_an_app_starts_is_announced_to_the_owner_alone(clie
 async def test_pausing_a_grant_stops_the_turn_the_route_started_for_it(client) -> None:
     view = {
         "grant_id": GRANT,
+        "kind": "local",
         "namespace": "default",
         "client_id": "notely-desktop",
         "client_name": "Notely",

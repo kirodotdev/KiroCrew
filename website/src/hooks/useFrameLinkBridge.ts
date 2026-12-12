@@ -368,6 +368,7 @@ export function useFrameLinkBridge(
     key: `${frameKeyOf(frame)} ${url}`,
     url,
     frame,
+    inPlace: !tab && wouldOpenInternalLink(url),
     onOpen: () => {
       setChip(null)
       go(url, tab)

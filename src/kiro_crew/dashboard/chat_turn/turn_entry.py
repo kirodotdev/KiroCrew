@@ -147,6 +147,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     state = turn.state
     turn_exit = turn.turn_exit
     turn_exit.depth = _prompt_depth
+    turn_exit.monitor_wake = turn.monitor_completion is not None
     # Who caused this turn, for the session ledger. Bound COMPLETELY here, before
     # anything that can fail: ``_queue_recovery`` stamps this value, and the
     # handlers that call it also serve failures raised during pre-turn setup --
@@ -1039,7 +1040,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     _needs_reinjection = False
     turn._needs_reinjection = _needs_reinjection
     # Set ONLY where the turn is recorded as successful. _turn_settle_debts restores
-    # the re-injection flag when this is still False, which covers every
+    # the re-injection flag when this is still False (and when the copy did not
+    # land on a landed turn, _copy_landed), which covers every
     # non-landing exit — the early `return`s (stale-recover, tool-stall, error
     # re-queue), every `except` arm, and a hard CancelledError — not just the
     # graceful-cancel and empty-re-queue paths that reach the success check.

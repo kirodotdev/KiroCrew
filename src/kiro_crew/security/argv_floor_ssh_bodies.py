@@ -3,10 +3,11 @@
 A ``$( )`` or backtick body is a command line bash runs before the outer command, and
 the static splice in ``argv_floor_ssh`` reads only its first command (``$(echo hi; ssh
 <this host> id)`` splices to ``hi``). So each body bash runs -- unquoted, inside double
-quotes, in an unquoted heredoc, nested, or inside a ``bash -c`` / ``sh -c`` / ``eval`` /
-here-string payload -- is judged here as a command line of its own, with
-``_is_ssh_to_self``. Quote state, comments and heredoc spans come from the shared shell
-reader. This reading only adds refusals on top of the line's own verdict.
+quotes, in an unquoted heredoc, nested, inside a ``bash -c`` / ``sh -c`` / ``eval`` /
+here-string payload, or in a function body a call on the line or in a judged body binds
+-- is judged here as a command line of its own, with ``_is_ssh_to_self``. Quote state,
+comments and heredoc spans come from the shared shell reader. This reading only adds
+refusals on top of the line's own verdict.
 
 ``kiro_crew.security.argv_floor`` serves every name defined here, and a patch through it
 reaches this module (:mod:`kiro_crew._facade_mirror`). This module reads the ssh floor in
@@ -22,10 +23,13 @@ from .argv_floor_ssh import (
     _EMPTY_EXPANSION_RE,
     _HEREDOC_RESET,
     _MAIN_READING,
+    _function_call_binds_self,
     _is_ssh_to_self,
     _may_name_ssh_verb,
     _resolve_line_assignments,
     _splice_static_substitutions,
+    _squeeze_plain_arithmetic,
+    _ssh_floor_source_text,
     _unsubstituted,
 )
 from .argv_floor_ssh_written import _written_scripts
@@ -147,6 +151,27 @@ def _substitution_reaches_self(text_lower: str, raw_text: "str | None" = None) -
         # body holding ``<<`` gets no here-document data view.
         if judge and _is_ssh_to_self(view, raw_text=None if "<<" in view else cased_view):
             return True
+        # Here-document text is data to the readings below, blanked out of the walk as in
+        # ``_live_substitutions``.
+        scan = text
+        docs = read_commands(text, heredocs=True) if "<<" in text else []
+        for doc in [doc for cmd in docs for doc in cmd.heredocs]:
+            blank = "".join(c if c == "\n" else " " for c in text[doc.start : doc.end])
+            scan = scan[: doc.start] + blank + scan[doc.end :]
+        # A call binds its arguments into a function body (``f(){ echo $(...); }; f
+        # <host>``) and bash runs the bound body: on the line and on each text judged here,
+        # read it as a payload is read, so each body nested in it is judged.
+        bound: list[str] = []
+        if judge or text == text_lower:
+            source = _ssh_floor_source_text(_squeeze_plain_arithmetic(scan, None)[0])
+            # Past its definition or call cap the binder fails closed, as on the line,
+            # where only a text that may name an ssh verb is bound.
+            if _function_call_binds_self(source, bound_out=bound) and _may_name_ssh_verb(source):
+                return True
+        for found in bound:
+            if (found, None, False) not in seen:
+                seen.add((found, None, False))
+                work.append((found, None, False, True))
         if live:
             # A payload with no substitution opener holds no body; the line's own
             # frame walk already judges the payload itself.
@@ -162,14 +187,8 @@ def _substitution_reaches_self(text_lower: str, raw_text: "str | None" = None) -
             # escaped openers live (``eval "echo \$(...)"``), and no frame walk judges it:
             # read the text again with each escaped ``$(`` or backtick opener inside double
             # quotes unescaped, as bash hands it on. Single-quoted and ANSI-C text keeps its
-            # backslashes, and so does a heredoc body, blanked out of the walk as in
-            # ``_live_substitutions``.
+            # backslashes, and so does a heredoc body, blanked above.
             if "\\$(" in text or "\\`" in text:
-                scan = text
-                docs = read_commands(text, heredocs=True) if "<<" in text else []
-                for doc in [doc for cmd in docs for doc in cmd.heredocs]:
-                    blank = "".join(c if c == "\n" else " " for c in text[doc.start : doc.end])
-                    scan = scan[: doc.start] + blank + scan[doc.end :]
                 down = "".join(
                     (
                         step.char
@@ -314,7 +333,7 @@ def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bo
             and "\r" not in text_lower
             and not any("<<" in ln and ln.endswith("\\") for ln in text_lower.split("\n"))
         ):
-            view = _heredoc_data_view(cased).lower()
+            view = _heredoc_data_view(cased, python_programs=True).lower()
         # Body bounds are found on the words as written (bash closes a heredoc only on its
         # tag with case); a message line's body is read to its ``)`` when the flag cuts text.
         same = cased if cased is not None and len(cased) == len(text_lower) else None

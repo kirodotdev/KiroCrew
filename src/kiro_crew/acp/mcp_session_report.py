@@ -1178,8 +1178,8 @@ class McpSessionReport:
         return self.unreported(self.declared)
 
     def unreported(self, names: tuple[str, ...]) -> tuple[str, ...]:
-        """*names* with no ready, failed or awaiting-authorization report yet, in order."""
-        reported = {*self._ready, *self._failed, *self._awaiting_auth}
+        """*names* with no ready, failed, awaiting-authorization or disabled report yet, in order."""
+        reported = {*self._ready, *self._failed, *self._awaiting_auth, *self._host_disabled}
         return tuple(name for name in names if name not in reported)
 
     def declared_never_reported(self) -> tuple[str, ...]:
@@ -1195,7 +1195,7 @@ class McpSessionReport:
         return tuple(missing)
 
     def declared_not_ready(self) -> tuple[str, ...]:
-        """Declared servers this session cannot use: failed, awaiting auth or unreported.
+        """Declared servers this session cannot use: failed, awaiting auth, disabled or unreported.
 
         Servers past the cap are not tracked, so nothing can say they are ready:
         they are counted as one trailing entry rather than read as fine.
@@ -1399,9 +1399,8 @@ class McpSessionReport:
         return changed
 
     def has_reported(self, name: Any) -> bool:
-        """True when *name* is in any bucket: it sent a frame of its own."""
-        clean = sanitize_sink_text(str(name or ""), _NAME_CAP)
-        return any(clean in b for b in (self._ready, self._failed, self._awaiting_auth))
+        """True when the report holds a settled state for *name* (see :meth:`unreported`)."""
+        return not self.unreported((sanitize_sink_text(str(name or ""), _NAME_CAP),))
 
     def server_claim(self, name: str) -> str:
         """Whether this session holds the server *name*, as far as the report can tell.
@@ -1424,8 +1423,10 @@ class McpSessionReport:
 
         Each lands in the FAILED bucket with :data:`NOT_MOUNTED_REASON`, so every
         reader of that bucket (the MCP panel, :meth:`problem_summary`) shows it
-        with no new field. A server that already reported, in any bucket, is
-        left alone: its own frame is better evidence than the broker's silence.
+        with no new field. A server that already reported (:meth:`has_reported`)
+        is left alone: its own frame is better evidence than the broker's silence.
+        The finding lands outside any frame, after a reader may already follow
+        the report, so a change is announced through :attr:`on_change` here.
         Returns the names recorded.
         """
         recorded: list[str] = []
@@ -1435,10 +1436,12 @@ class McpSessionReport:
             name = sanitize_sink_text(raw, _NAME_CAP)
             if not name or name in recorded:
                 continue
-            if any(name in b for b in (self._ready, self._failed, self._awaiting_auth)):
+            if self.has_reported(name):
                 continue
             if self._record(_ACTION_INIT_FAILURE, name, NOT_MOUNTED_REASON):
                 recorded.append(name)
+        if recorded:
+            self._announce()
         return recorded
 
     def record_sign_in_asked(self, names: Any) -> list[str]:
@@ -1570,7 +1573,7 @@ class McpSessionReport:
             for name, status, needs_sign_in, error in snapshot.servers:
                 if needs_sign_in or (status == "failed" and name in self._unauthorized):
                     action = _ACTION_OAUTH
-                elif status in ("failed", "disabled"):
+                elif status == "failed":
                     action = _ACTION_INIT_FAILURE
                 elif status == "connected":
                     action = _ACTION_INITIALIZED
@@ -1579,7 +1582,13 @@ class McpSessionReport:
                     self._forget_sign_in_suspected(name)
                     # A reconnect is pending, not the old connection or failure. A
                     # server awaiting sign-in stays: its consent link is still open.
-                    for bucket in (self._ready, self._failed):
+                    # A disabled one is switched off, not failed: ``_host_disabled``
+                    # holds it (``not_ready``'s ``disabled``), so it leaves every bucket.
+                    leaves: tuple[list[str], ...] = (self._ready, self._failed)
+                    if status == "disabled":
+                        leaves = (*leaves, self._awaiting_auth)
+                        self._start_timed_out.discard(name)
+                    for bucket in leaves:
                         if name in bucket:
                             bucket.remove(name)
                             changed = True

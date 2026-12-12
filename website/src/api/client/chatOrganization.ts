@@ -80,12 +80,26 @@ export function createChatOrganizationEndpoints({ post, del, patch, j, jfetch: f
      *  without changing anything; top-level folders are spared unless asked.
      *  A real run passes the previewed `ids` and deletes only those still empty.
      *  `root` limits it to that folder's tree, settings included, and its dry
-     *  run previews the tree with its sessions already closed. */
-    cleanupChatFolders: (opts: { dryRun?: boolean; includeTopLevel?: boolean; ids?: string[]; root?: string }) =>
-      post('/api/chat/folders/cleanup', { dry_run: !!opts.dryRun, include_top_level: !!opts.includeTopLevel, ...(opts.ids ? { ids: opts.ids } : {}), ...(opts.root ? { root: opts.root } : {}) }).then(j) as Promise<{
+     *  run previews the tree with its sessions already closed. With `root`,
+     *  `close` names the sessions the server closes first, as their ✕ does;
+     *  `closeOnly` closes them and deletes no folder. */
+    cleanupChatFolders: (opts: { dryRun?: boolean; includeTopLevel?: boolean; ids?: string[]; root?: string; close?: string[]; incarnations?: Record<string, string>; closeOnly?: boolean }) =>
+      post('/api/chat/folders/cleanup', {
+        dry_run: !!opts.dryRun,
+        include_top_level: !!opts.includeTopLevel,
+        ...(opts.ids ? { ids: opts.ids } : {}),
+        ...(opts.root ? { root: opts.root } : {}),
+        ...(opts.close?.length ? { close: opts.close } : {}),
+        ...(opts.incarnations && Object.keys(opts.incarnations).length ? { incarnations: opts.incarnations } : {}),
+        ...(opts.closeOnly ? { close_only: true } : {}),
+      }).then(j) as Promise<{
         ok: boolean
         ids?: string[]
         deleted?: string[]
+        /** With `close`: the sessions the server closed, workers included. */
+        closed?: string[]
+        /** With `close`: the sessions that stayed open. */
+        stayed_open?: string[]
         count: number
         archived?: Record<string, number>
         /** A root dry run whose root stays: why. */

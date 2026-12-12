@@ -1,7 +1,7 @@
 """A worker that ESCAPED the backend's process group still has to be stopped.
 
 ``ProcessGroup.terminate`` sweeps the group, and a kiro-cli worker is not in it: it spawns
-with ``start_new_session`` (``acp/runtime.py:1321``), so it ``setsid``s into a group of its own
+with ``start_new_session`` (``acp.launch.launch``), so it ``setsid``s into a group of its own
 and no ``killpg`` of the backend's group can reach it. That is deliberate and the drain is the
 mechanism -- ``BACKEND_DRAIN_SECS`` is sized so the backend's own SIGTERM handler can reap its
 workers, and killing one mid-turn is exactly what the long drain exists to prevent.

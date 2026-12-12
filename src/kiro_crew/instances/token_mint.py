@@ -840,7 +840,8 @@ def left_off_plugin_folder(refused_plugin: str) -> RefusedAws:
         directory,
         f"the gateway leaves {directory} off ssh's PATH ({left_off.reason}), so a program "
         "the ProxyCommand runs from it by name is not found, session-manager-plugin at "
-        f"{left_off.path} included. {cloud_ssm.LEFT_OFF_NEXT_STEP}",
+        f"{left_off.path} included. To fix it, ask the administrator of the computer that "
+        f"runs the gateway to {cloud_ssm.left_off_step('that folder')}",
         _executables_in(directory),
     )
 
@@ -878,6 +879,20 @@ def proxy_tool_missing_cause(
         if _refusal_hides(low, child_path, refused):
             return refused.message
     return proxy_tool_missing_message(child_path)
+
+
+def with_proxy_output(cause: str, refused_plugin: str, output: str) -> str:
+    """*cause* (:func:`proxy_tool_missing_cause`), then the ProxyCommand's own *output*.
+
+    Not when the cause is *refused_plugin* itself: the proxy's output is then its
+    own "not installed, run setup" line, which contradicts the refusal and whose
+    setup reinstalls the refused file, so it goes to the log at warning level,
+    where a cause read wrongly from it can still be checked.
+    """
+    if refused_plugin and cause == refused_plugin:
+        logger.warning("ProxyCommand output behind a refused session-manager-plugin: %s", output)
+        return cause
+    return f"{cause}: {output}"
 
 
 def _redacted_output_tail(stdout: str, limit: int = _OUTPUT_TAIL_CHARS) -> str:
@@ -1046,7 +1061,7 @@ async def mint_remote_token(
             cause = proxy_tool_missing_cause(
                 low, env.get("PATH", ""), refused, refused_aws, plugin_dir
             )
-            detail = f"{cause}: {detail}"
+            detail = with_proxy_output(cause, refused, detail)
         raise TokenMintError(f"remote token mint on {ssh_host} exited {proc.returncode}: {detail}")
 
     token = parse_token_from_stdout(stdout)

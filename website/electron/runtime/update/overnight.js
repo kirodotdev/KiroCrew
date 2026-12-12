@@ -26,9 +26,9 @@
  * Guards: at most one restart per night (a record in the app's store); the
  * staged build must differ from the running one; a build that did not come in
  * (the app started again on the version it left) is never tried again without a
- * person; an install that cannot update silently (a .deb or .rpm asks for a
- * password, the Windows installer shows its own window) is never started
- * unattended, and installs on the person's quit; only the gateway this app runs is read, so a remote crew's switch
+ * person; a .deb or .rpm install, which asks for a password, is never started
+ * unattended and installs on the person's quit (the Windows installer runs
+ * overnight, showing its own progress window: see installsUnattended); only the gateway this app runs is read, so a remote crew's switch
  * never drives this app.
  *
  * Time zone: the gateway's `overnight_update_tz` when it names a zone this

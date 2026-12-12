@@ -433,10 +433,10 @@ async def _bang_stop(
     )
     if outcome != "compacting" and _orch is not None:
         _unmark_dropped(_orch, dropping)
-    # If stop_turn returned "idle" (no active turn), neither callback
-    # fired — dismiss the stale "Stopping…" ephemeral explicitly.
+    # "idle": no callback fired; a session still held is most often a prompt being built.
     if outcome == "idle":
-        await slack.post_message(channel, "Nothing running.", reply_ts)
+        notice = "⏹ Execution stopped." if sessions.is_busy(session_key) else "Nothing running."
+        await slack.post_message(channel, notice, reply_ts)
     elif outcome == "compacting":
         # The race decline arms the marker too: the reply promises that a
         # repeat forces, so the repeat must find one -- after the reply

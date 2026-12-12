@@ -585,12 +585,28 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 logger.warning(
                     "session-directive NO CALL INPUT for %s: the frame "
                     "carries the marker sentinel but no tool_call / "
-                    "tool_call_update for tool_call_id=%s carried "
-                    "rawInput, so no input digest exists to claim on. "
-                    "This backend is not emitting the call's arguments.",
+                    "tool_call_update for tool_call_id=%s carried both "
+                    "rawInput and an identity naming a kirocrew-core "
+                    "directive tool (its _meta pair, Claude's stamp or its "
+                    "wire title), so no input digest exists to claim on. "
+                    "This backend is not emitting the call's arguments, or "
+                    "it names the tool in a way Crew does not read.",
                     session_key,
                     event.tool_call_id,
                 )
+            # The SEL row and the warnings above reach an operator. A
+            # directive tool whose identity this backend dropped returns
+            # only its own non-committal text, so the AGENT would read a
+            # directive this build cannot carry as one that landed. A
+            # shell's stdout or another server's result is shown as is.
+            _seen_server, _seen_name = _seen_tool_identity.get(event.tool_call_id, ("", ""))
+            if not _seen_server and _seen_name in session_directive.DIRECTIVE_TOOLS:
+                _out = _redact_tool_field(
+                    session_directive.strip_marker(_out)
+                    + "\n\n"
+                    + unverified_directive_notice(_seen_name)
+                )
+                _dir_consumed_out[event.tool_call_id] = _out
     if not _dir_tool and event.tool_call_id in _dir_consumed_out:
         # A LATER frame for a directive we already consumed: replay
         # the output we produced instead of letting the raw marker

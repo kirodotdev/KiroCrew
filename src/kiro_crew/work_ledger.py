@@ -1085,6 +1085,10 @@ from kiro_crew.work_ledger_records import (  # noqa: E402, F401
 )
 from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
     _EVENT_ID_SHAPE,
+    _PENDING_CLOSE_MEMO,
+    _PENDING_CLOSE_MEMO_LOCK,
+    _PENDING_CLOSE_MEMO_MAX,
+    _PENDING_CLOSE_SETTLED_NS,
     CLOSE_RETIRE_REASONS,
     CODE_RETIRED_HISTORY_FULL,
     CREW_STATES,
@@ -1099,9 +1103,11 @@ from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
     _board_dirs,
     _crew_seen_recently,
     _has_pending_close,
+    _items_stamp,
     _open_remote_items,
     _require_peer_text,
     _trim_history,
+    _walk_pending_close,
     apply_remote_bind,
     apply_remote_destroy,
     apply_remote_report,
