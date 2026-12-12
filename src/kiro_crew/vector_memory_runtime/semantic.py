@@ -142,43 +142,6 @@ def _scoring_row_tokens(scoring: _SemanticScoringSet):
     return row_tokens
 
 
-#: The character after a backslash in a JSON string escape, and what the pair stands for.
-_JSON_ESCAPED = {'"': '"', "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
-_HEX_DIGITS = "0123456789abcdefABCDEF"
-
-
-def _decode_json_escapes(text: str) -> str:
-    """*text* with each JSON string escape decoded in place; any other backslash stays.
-
-    The text is cut at every backslash and read left to right: an empty piece is an
-    escaped backslash, whose following piece is plain text; any other piece opens
-    with the character its backslash escapes.
-    """
-    parts = text.split("\\")
-    out = [parts[0]]
-    at, count = 1, len(parts)
-    while at < count:
-        part = parts[at]
-        at += 1
-        if not part:
-            out.append("\\")
-            if at < count:
-                out.append(parts[at])
-                at += 1
-            continue
-        char = _JSON_ESCAPED.get(part[0])
-        if char is not None:
-            out.append(char)
-            out.append(part[1:])
-        elif part[0] == "u" and len(part) >= 5 and not part[1:5].strip(_HEX_DIGITS):
-            out.append(chr(int(part[1:5], 16)))
-            out.append(part[5:])
-        else:
-            out.append("\\")
-            out.append(part)
-    return "".join(out)
-
-
 def _scoring_value_text(value_json: object) -> str:
     """The lowercased text of a stored ``value_json`` the V1 scorer reads words from.
 
@@ -191,20 +154,8 @@ def _scoring_value_text(value_json: object) -> str:
     """
     text = str(value_json)
     if "\\" in text:
-        text = _decode_json_escapes(text)
+        text = memory_v2.decode_json_escapes(text)
     return text.lower()
-
-
-def _visible_text(value_json: str) -> str:
-    """The text of a stored value the member algorithm and the fact gate read words from.
-
-    ``memory_v2.visible_json`` writes the value with ``json.dumps`` again, so a line
-    break, a tab or a control character is an escape in it and ``alpha\\nbravo`` reads
-    as the words ``alpha`` and ``nbravo``. Each escape is decoded in place; case is
-    left to the reader's own term rules.
-    """
-    text = memory_v2.visible_json(value_json)
-    return _decode_json_escapes(text) if "\\" in text else text
 
 
 def _scoring_term_index(store: VectorMemoryStore, scoring: _SemanticScoringSet, identities):
@@ -1442,7 +1393,7 @@ def semantic_candidates_v2(
         blob = row.get("embedding")
         comparable = query_embedding is not None and blob and len(blob) == len(query_embedding) * 4
         cosine = round(similarity(row), 4) if comparable else None
-        visible_value = _visible_text(row["value_json"])
+        visible_value = memory_v2.visible_text(row["value_json"])
         if row["key"] in identities:
             row["identity"] = identities[row["key"]]
         text = f"{store._fact_label(row).replace('.', ' ').replace('_', ' ')} {visible_value}"

@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew import memory_v2
+from kiro_crew.memory_index import recall_rows, store_index
 from kiro_crew.vector_memory import VectorMemoryStore
 from kiro_crew.vector_memory_runtime import semantic, text_scoring
 
@@ -190,3 +192,73 @@ def test_the_fact_gate_names_a_plain_row_and_leaves_out_a_row_without_the_word(
     context = store.get_semantic_context("bravo", relevance_rule="enforce")
     assert "case_plain." in context
     assert "case_other." not in context
+
+
+def _member_store(path: Path, values: dict) -> VectorMemoryStore:
+    store = _store(path, values)
+    store._memory_version = 2
+    return store
+
+
+def _indexed(store: VectorMemoryStore, mode: str = "on") -> store_index.StoreIndex:
+    """The store's memory index, built in this thread so a test waits on nothing."""
+    pytest.importorskip("usearch")
+    store._index_settings = store_index.IndexSettings(mode=mode)
+    index = store_index.index_for(store)
+    assert index is not None and index._ensure_log()
+    index.in_child = False
+    index._building = True
+    index._build()
+    assert index._ready, index._failed
+    return index
+
+
+def _keys(rows: list) -> list[str]:
+    return [str(row["key"]) for row in rows]
+
+
+@pytest.mark.parametrize("name", sorted(_ESCAPED))
+def test_the_memory_index_names_the_rows_the_scan_admits(tmp_path: Path, opened, name) -> None:
+    """With ``memory.index.mode: on`` the member algorithm reads only the rows the index names.
+    The index cuts a row's words from the text admission reads, so both give the same rows."""
+    values = {name: _ESCAPED[name], "plain": "alpha bravo", "other": "alpha charlie"}
+    store = opened(_member_store(tmp_path / "mem.db", values))
+    scanned = _keys(store._semantic_candidates_v2("bravo"))
+    assert f"project.case_{name}.fact" in scanned
+    _indexed(store)
+    named = recall_rows.fact_candidates(store, "bravo", None)
+    assert named.answers and named.ids == {f"project.case_{name}.fact", "project.case_plain.fact"}
+    assert _keys(store._semantic_candidates_v2("bravo")) == scanned
+    assert recall_rows.fact_candidates(store, "nbravo", None).ids == set()
+
+
+def test_shadow_counts_no_miss_for_a_word_after_an_escape(tmp_path: Path, opened) -> None:
+    store = opened(_member_store(tmp_path / "mem.db", _ESCAPED))
+    index = _indexed(store, "shadow")
+    assert len(store._semantic_candidates_v2("bravo")) == len(_ESCAPED)
+    assert index.shadow["semantic"] == [len(_ESCAPED), 0]
+
+
+def test_an_index_built_from_the_escaped_text_is_rebuilt(
+    tmp_path: Path, opened, monkeypatch
+) -> None:
+    """A build whose words were cut from the escaped text holds ``nbravo`` for the row. It
+    records another ``DOC_WORDS``, so it is not read as current: recall scans until the rebuild."""
+    store = opened(_member_store(tmp_path / "mem.db", {"newline": "alpha\nbravo"}))
+
+    def escaped(key: str, value_json: str, identity: dict | None) -> str:
+        return f"{key.replace('.', ' ').replace('_', ' ')} {memory_v2.visible_json(value_json)}"
+
+    with monkeypatch.context() as earlier:
+        earlier.setattr(store_index, "fact_search_text", escaped)
+        earlier.setattr(store_index, "DOC_WORDS", "w1")
+        index = _indexed(store)
+        assert recall_rows.fact_candidates(store, "bravo", None).ids == set()
+    scheduled: list[bool] = []
+    index._schedule_build = lambda: scheduled.append(True)  # type: ignore[method-assign]
+    assert recall_rows.fact_candidates(store, "bravo", None).ids is None
+    assert scheduled
+    assert _keys(store._semantic_candidates_v2("bravo")) == ["project.case_newline.fact"]
+    index._building = True
+    index._build()
+    assert recall_rows.fact_candidates(store, "bravo", None).ids == {"project.case_newline.fact"}
