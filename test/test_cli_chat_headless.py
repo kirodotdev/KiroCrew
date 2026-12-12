@@ -247,8 +247,12 @@ def test_classify_failure():
 
 
 def test_exit_codes_are_distinct():
-    assert len(set(h.STATUS_EXIT.values())) == len(h.STATUS_EXIT)
+    # `detached` is a successful start, so it shares done's 0; every other way a
+    # run ends has a code of its own.
+    ends = {k: v for k, v in h.STATUS_EXIT.items() if k != "detached"}
+    assert len(set(ends.values())) == len(ends)
     assert h.STATUS_EXIT["done"] == 0 and h.STATUS_EXIT["asked"] == 3
+    assert h.STATUS_EXIT["detached"] == h.EXIT_DONE
 
 
 # ---------- the run loop ----------
@@ -1446,3 +1450,293 @@ def test_a_continued_conductor_is_done_only_after_this_turns_items(monkeypatch):
     assert r.items == {"total": 2, "terminal": 2, "open": 0}
     # Five polls (the fifth sees it accepted), then the stop's own re-read of the list.
     assert gw.i == 5
+
+
+# ---------- --detach ----------
+class DetachGateway(FakeGateway):
+    """A detached run reads only the chat's detail: each read is the next state.
+
+    A state's ``rows`` are the rows the seed's turn wrote before its last one, and
+    its ``above`` the rows of an earlier turn, above the seed's user row.
+    """
+
+    def call(self, method, path, body=None, timeout=60):
+        if path == f"/api/chat/slots/{ROOT}" and method == "GET":
+            self.i = min(self.i + 1, len(self.states) - 1)
+            detail = super().call(method, path, body, timeout)
+            user, *turn = detail["messages"]
+            state = self.states[self.i]
+            rows = [*state.get("above", []), user, *state.get("rows", []), *turn]
+            return dict(detail, messages=rows)
+        return super().call(method, path, body, timeout)
+
+
+#: The seed's turn is admitted and the agent ran its first tool step.
+RUNNING = {
+    "row": {"running": True},
+    "detail": {"running": True, "activity": ["turn"]},
+    "rows": [{"role": "tool", "content": "read_file"}],
+}
+#: The slot reads as running, the agent has written nothing yet: the backend spawn,
+#: its handshake or the MCP readiness wait.
+SPAWNING = {"row": {"running": True}, "detail": {"running": True, "activity": ["turn"]}}
+
+
+def _owned_run_calls(gw):
+    """Every request that would stop, disarm or close a chat."""
+    return [c for c in gw.calls if c[0] == "DELETE" or "stop" in c[1] or "autonudge" in c[1]]
+
+
+def test_detach_parses_and_is_headless_only():
+    o = h.options_from_args(_parse(["--headless", "-m", "x", "--detach"]))
+    assert o.detach is True
+    assert h.options_from_args(_parse(["--headless", "-m", "x"])).detach is False
+    assert h.refuse_headless_flags_without_headless(_parse(["-m", "x", "--detach"])) == "--detach"
+
+
+@pytest.mark.parametrize(
+    "extra, flag",
+    [
+        (["--until-done"], "--until-done"),
+        (["--idle-grace", "5"], "--idle-grace"),
+        (["--timeout", "60"], "--timeout"),
+        (["--budget", "3"], "--budget"),
+        (["--keep-open"], "--keep-open"),
+        (["--continue-slot", "chat-1-1"], "--continue-slot"),
+        (["--timeout", "0"], "--timeout"),
+        (["--budget", "0"], "--budget"),
+        (["--idle-grace", "0"], "--idle-grace"),
+    ],
+)
+def test_detach_refuses_the_flags_only_a_watched_run_keeps(extra, flag):
+    with pytest.raises(h.UsageError, match=f"--detach takes no {flag}"):
+        h.options_from_args(_parse(["--headless", "-m", "x", "--detach", *extra]))
+
+
+def test_detach_returns_once_the_turn_runs_and_stops_nothing(monkeypatch):
+    # The conductor's first turn is running: the run is handed to the gateway.
+    gw = DetachGateway([RUNNING], slot_extra={"crew_mode_agent": "kirocrew-conductor"})
+    r = _run(_opts(mode="conductor", approval_mode="trust", detach=True), gw, monkeypatch)
+    assert (r.status, r.started, r.completed, r.slot) == ("detached", True, False, ROOT)
+    assert r.to_json()["exit_code"] == h.EXIT_DONE
+    assert ("POST", "/api/chat/mode", {"slot": ROOT, "mode": "trust"}) in gw.calls
+    seed = next(c for c in gw.calls if c[1] == "/api/chat?ws=1")
+    assert seed[2]["unattended"] is True and seed[2]["run_id"] == r.run_id
+    assert _owned_run_calls(gw) == []
+    assert gw.i == 0  # one read after the seed, then out
+    assert not any(c[1].startswith("/api/chat/slots?") for c in gw.calls[-2:])
+
+
+def test_detach_counts_an_answer_already_in_as_started(monkeypatch):
+    # A fast turn can finish before the first read: its answer is the start.
+    gw = DetachGateway([REPLY])
+    r = _run(_opts(detach=True), gw, monkeypatch)
+    assert r.status == "detached" and _owned_run_calls(gw) == []
+
+
+def test_detach_waits_through_a_turn_that_has_not_started_yet(monkeypatch):
+    gw = DetachGateway([{"row": {}}, {"row": {}}, RUNNING])
+    r = _run(_opts(detach=True), gw, monkeypatch)
+    assert r.status == "detached" and gw.i == 2 and _owned_run_calls(gw) == []
+
+
+def test_detach_waits_while_the_turn_is_admission_queued(monkeypatch):
+    queued = {"row": {}, "detail": {"running": True, "admission_queued": True}}
+    gw = DetachGateway([queued, RUNNING])
+    r = _run(_opts(detach=True), gw, monkeypatch)
+    assert r.status == "detached" and gw.i == 1 and _owned_run_calls(gw) == []
+
+
+def test_detach_waits_past_a_running_skill_load_until_the_agent_writes(monkeypatch):
+    skill_load = {
+        "role": "system",
+        "content": "Loaded skill(s) via `$`: writing-tests",
+        "meta": {"kind": "skill_load"},
+    }
+    loading = dict(SPAWNING, rows=[skill_load])
+    streaming = dict(
+        SPAWNING,
+        rows=[skill_load, {"role": "streaming", "content": "Reading the repository"}],
+    )
+    gw = DetachGateway([loading, streaming])
+    r = _run(_opts(detach=True), gw, monkeypatch)
+    assert (r.status, r.started) == ("detached", True)
+    assert gw.i == 1 and _owned_run_calls(gw) == []
+
+
+def test_detach_closes_a_running_skill_load_at_the_start_deadline(monkeypatch):
+    loading = dict(
+        SPAWNING,
+        rows=[
+            {
+                "role": "system",
+                "content": "Loaded skill(s) via `$`: writing-tests",
+                "meta": {"kind": "skill_load"},
+            }
+        ],
+    )
+    gw = DetachGateway([loading])
+    r = _run(_opts(detach=True), gw, monkeypatch, poll_secs=30.0)
+    assert (r.status, r.started) == ("error", False)
+    assert r.wall_s >= h._DETACH_START_SECS and "did not start" in r.error
+    assert ("POST", f"/api/chat/slots/{ROOT}/stop", {}) in gw.calls
+    assert ("DELETE", f"/api/chat/slots/{ROOT}", None) in gw.calls
+
+
+def test_detach_closes_an_admission_queued_chat_at_the_start_deadline(monkeypatch):
+    queued = {"row": {}, "detail": {"running": True, "admission_queued": True}}
+    gw = DetachGateway([queued])
+    r = _run(_opts(detach=True), gw, monkeypatch, poll_secs=30.0)
+    assert r.status == "error" and "did not start" in r.error
+    assert ("DELETE", f"/api/chat/slots/{ROOT}", None) in gw.calls
+
+
+def test_detach_closes_the_chat_when_the_seed_is_refused(monkeypatch):
+    gw = DetachGateway([{"row": {}, "role": "system", "text": "blocked: that prompt is off"}])
+    r = _run(_opts(approval_mode="trust", detach=True), gw, monkeypatch)
+    assert r.status == "error" and "blocked" in r.error
+    assert ("POST", f"/api/chat/slots/{ROOT}/stop", {}) in gw.calls
+    assert ("DELETE", f"/api/chat/slots/{ROOT}", None) in gw.calls
+
+
+def test_detach_trusts_one_read_not_a_stale_running_row(monkeypatch):
+    # The slot list still says running, but the chat's own read says the turn was
+    # refused and is over: that one read decides, and the chat is closed.
+    refused = {
+        "row": {"running": True},
+        "detail": {"running": False},
+        "role": "system",
+        "text": "blocked: that prompt is off",
+    }
+    gw = DetachGateway([refused])
+    r = _run(_opts(detach=True), gw, monkeypatch)
+    assert r.status == "error" and "blocked" in r.error
+    assert ("DELETE", f"/api/chat/slots/{ROOT}", None) in gw.calls
+
+
+def test_detach_waits_past_a_running_slot_until_the_agent_writes(monkeypatch):
+    gw = DetachGateway([SPAWNING, SPAWNING, RUNNING])
+    r = _run(_opts(detach=True), gw, monkeypatch)
+    assert (r.status, r.started) == ("detached", True)
+    assert gw.i == 2 and _owned_run_calls(gw) == []
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        {"rows": [{"role": "tool_call", "content": "shell"}]},
+        {"rows": [{"role": "tool_result", "content": "ok"}]},
+        {"rows": [{"role": "streaming", "content": "Reading the repo first"}]},
+        {"rows": [{"role": "permission", "content": "shell: ls"}]},
+        {"rows": [{"role": "elicitation", "content": "Pick a workspace"}]},
+        {"detail": {"running": True, "thinking": "reading the repo"}},
+    ],
+    ids=["tool_call", "tool_result", "streaming", "permission", "elicitation", "thinking"],
+)
+def test_detach_counts_the_agents_first_output_as_started(monkeypatch, first):
+    gw = DetachGateway([dict(SPAWNING, **first)])
+    r = _run(_opts(detach=True), gw, monkeypatch)
+    assert r.status == "detached" and gw.i == 0 and _owned_run_calls(gw) == []
+
+
+@pytest.mark.parametrize(
+    "text, status, code",
+    [
+        ("Error: not signed in to the backend", "not_signed_in", h.EXIT_NOT_SIGNED_IN),
+        ("Error: sandbox unavailable on this host", "sandbox_refused", h.EXIT_SANDBOX),
+        ("mcp_readiness_timeout: the agent's MCP servers did not start", "error", h.EXIT_ERROR),
+    ],
+)
+def test_detach_stops_a_turn_that_fails_before_the_agent_runs(monkeypatch, text, status, code):
+    # Running from admission through the backend spawn, then the turn fails there:
+    # the error row is the run's result, and the chat is stopped and closed.
+    failed = {"row": {}, "role": "error", "text": text}
+    gw = DetachGateway([SPAWNING, SPAWNING, failed])
+    r = _run(_opts(detach=True), gw, monkeypatch)
+    assert (r.status, r.started, r.to_json()["exit_code"]) == (status, False, code)
+    assert gw.i == 2 and text in r.error
+    assert ("POST", f"/api/chat/slots/{ROOT}/stop", {}) in gw.calls
+    assert ("DELETE", f"/api/chat/slots/{ROOT}", None) in gw.calls
+
+
+def test_detach_hands_over_an_answer_that_streams_past_the_start_deadline(monkeypatch):
+    # The first read lands at the start deadline and shows the answer still
+    # streaming, with no finished row and no thinking: its live text is the
+    # start, so the run detaches and nothing is closed.
+    streaming = dict(SPAWNING, rows=[{"role": "streaming", "content": "Step one"}])
+    gw = DetachGateway([streaming])
+    r = _run(_opts(detach=True), gw, monkeypatch, poll_secs=h._DETACH_START_SECS)
+    assert (r.status, r.started) == ("detached", True)
+    assert r.wall_s >= h._DETACH_START_SECS
+    assert gw.i == 0 and _owned_run_calls(gw) == []
+
+
+def test_detach_does_not_count_an_empty_streaming_row(monkeypatch):
+    gw = DetachGateway([dict(SPAWNING, rows=[{"role": "streaming", "content": ""}])])
+    r = _run(_opts(detach=True), gw, monkeypatch, poll_secs=30.0)
+    assert r.status == "error" and "did not start" in r.error
+
+
+def test_detach_reads_only_rows_after_the_seed(monkeypatch):
+    # A row above the seed's user row is not this turn's output.
+    gw = DetachGateway([dict(SPAWNING, above=[{"role": "tool", "content": "old"}])])
+    r = _run(_opts(detach=True), gw, monkeypatch, poll_secs=30.0)
+    assert r.status == "error" and "did not start" in r.error
+
+
+def test_detach_closes_a_running_chat_the_agent_never_writes_to(monkeypatch):
+    gw = DetachGateway([SPAWNING])
+    r = _run(_opts(detach=True), gw, monkeypatch, poll_secs=30.0)
+    assert (r.status, r.started) == ("error", False) and "did not start" in r.error
+    assert r.wall_s >= h._DETACH_START_SECS
+    assert ("POST", f"/api/chat/slots/{ROOT}/stop", {}) in gw.calls
+    assert ("DELETE", f"/api/chat/slots/{ROOT}", None) in gw.calls
+
+
+def test_detach_closes_the_chat_when_the_turn_never_starts(monkeypatch):
+    gw = DetachGateway([{"row": {}}])
+    r = _run(_opts(detach=True), gw, monkeypatch, poll_secs=30.0)
+    assert r.status == "error" and "did not start" in r.error
+    assert r.wall_s >= h._DETACH_START_SECS
+    assert ("DELETE", f"/api/chat/slots/{ROOT}", None) in gw.calls
+
+
+def test_detach_interrupted_before_the_turn_starts_stops_the_chat(monkeypatch):
+    class Interrupting(DetachGateway):
+        def call(self, method, path, body=None, timeout=60):
+            if path == f"/api/chat/slots/{ROOT}" and method == "GET" and self.i < 0:
+                self.i = 0  # one Ctrl-C, while the run waits for its turn to start
+                raise KeyboardInterrupt
+            return super().call(method, path, body, timeout)
+
+    gw = Interrupting([{"row": {}}])
+    r = _run(_opts(detach=True), gw, monkeypatch)
+    assert r.status == "interrupted"
+    assert ("DELETE", f"/api/chat/slots/{ROOT}", None) in gw.calls
+
+
+def test_detach_is_not_refused_by_remote_dispatch(monkeypatch):
+    # The refusal exists because this CLI could not stop a remote worker on a cap;
+    # a detached run stops nothing, so it starts.
+    cfg = SimpleNamespace(
+        agent=SimpleNamespace(crew_mode_agent=""),
+        work_ledger=SimpleNamespace(remote_dispatch=True),
+    )
+    gw = DetachGateway([RUNNING])
+    r = _run(_opts(detach=True), gw, monkeypatch, cfg=cfg)
+    assert r.status == "detached" and r.slot == ROOT
+
+
+def test_main_detach_prints_the_slot_and_exits_0(monkeypatch, capsys):
+    seen = {}
+
+    def fake_run(opts, client, cfg):
+        seen["detach"] = opts.detach
+        return h.Result(status="detached", slot=ROOT, started=True, mode=opts.mode)
+
+    monkeypatch.setattr(h, "run", fake_run)
+    monkeypatch.setattr("kiro_crew.port_resolution.resolve_client_port", lambda port=None: 1)
+    code = h.main(_parse(["--headless", "-m", "go", "--detach", "--json"]))
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert code == 0 and seen["detach"] is True
+    assert (out["status"], out["exit_code"], out["slot"]) == ("detached", 0, ROOT)
