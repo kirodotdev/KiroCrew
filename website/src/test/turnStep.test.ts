@@ -2,9 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   READING_LINE_TOLERANCE_PX,
+  notifyTurnStep,
+  peekTurn,
   readingPosition,
   registerTurnStepper,
   stepTurn,
+  subscribeTurnStep,
   turnStepTarget,
 } from '../pages/chat/turnStep'
 
@@ -99,5 +102,35 @@ describe('the turn-stepper seam', () => {
     stepTurn(1)
     expect(second).toHaveBeenCalledWith(1)
     expect(first).not.toHaveBeenCalled()
+  })
+
+  it('peeks nothing while no stepper, or one without a peek, is registered', () => {
+    expect(peekTurn(1)).toBeNull()
+    unregister = registerTurnStepper(() => true)
+    expect(peekTurn(1)).toBeNull()
+  })
+
+  it('hands the direction to the registered peek, and a stale unregister leaves the newer peek', () => {
+    const peek = vi.fn((dir: -1 | 1) => (dir > 0 ? { id: 't2', label: 'second' } : null))
+    const dropFirst = registerTurnStepper(() => true, () => ({ id: 't1', label: 'first' }))
+    unregister = registerTurnStepper(() => true, peek)
+    dropFirst()
+    expect(peekTurn(1)).toEqual({ id: 't2', label: 'second' })
+    expect(peekTurn(-1)).toBeNull()
+    unregister()
+    unregister = null
+    expect(peekTurn(1)).toBeNull()
+  })
+
+  it('tells each subscriber of a registration, an unregister and a notify until it unsubscribes', () => {
+    const heard = vi.fn()
+    const unsubscribe = subscribeTurnStep(heard)
+    const drop = registerTurnStepper(() => true)
+    notifyTurnStep()
+    drop()
+    expect(heard).toHaveBeenCalledTimes(3)
+    unsubscribe()
+    notifyTurnStep()
+    expect(heard).toHaveBeenCalledTimes(3)
   })
 })

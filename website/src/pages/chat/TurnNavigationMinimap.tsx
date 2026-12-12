@@ -1,10 +1,11 @@
 import { OverlayPortal } from '../../components/overlayRoot'
 import { sliceCodePoints } from '../../utils/codePoints'
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from 'react'
 import type { ChatSection } from '../../hooks/useChatNavigation'
 import type { MinimapSide } from './ChatSettings'
 import { i18nT } from '../../i18n/t'
 import { fmtRelative } from '../../i18n/format'
+import { useCoarsePointer } from '../../hooks/useCoarsePointer'
 import { stripMd } from '../../components/notifications/notifMeta'
 
 const MIN_TURNS = 2
@@ -80,7 +81,7 @@ function bucketOfTurn(buckets: TurnBucket[], turnIndex: number): number {
   return found
 }
 
-function constrainedContentRect(scroller: HTMLDivElement): DOMRect | null {
+function constrainedContentRect(scroller: HTMLElement): DOMRect | null {
   // ChatPage stamps `data-content-column` on the row wrapper it constrains to
   // `--mc-content-width`; that is the deliberate contract this probe reads.
   const mountedRow = scroller.querySelector<HTMLElement>('[data-display-index]')
@@ -104,7 +105,7 @@ function constrainedContentRect(scroller: HTMLDivElement): DOMRect | null {
 
 /** Whether the hosting edge has free space between the pane edge and the
  *  content column. */
-function hasSafeGutter(scroller: HTMLDivElement, side: MinimapSide): boolean {
+function hasSafeGutter(scroller: HTMLElement, side: MinimapSide): boolean {
   if (window.innerWidth < MD_BREAKPOINT_PX) return false
   if (scroller.clientWidth < MIN_PANE_WIDTH_PX) return false
   const scrollerRect = scroller.getBoundingClientRect()
@@ -113,6 +114,15 @@ function hasSafeGutter(scroller: HTMLDivElement, side: MinimapSide): boolean {
   return side === 'right'
     ? scrollerRect.left + scroller.clientWidth - contentRect.right >= MIN_GUTTER_PX
     : contentRect.left - scrollerRect.left >= MIN_GUTTER_PX
+}
+
+/** The one rule for whether the rail is drawn beside a scroller: at least two
+ *  turns, a fine pointer, and a safe gutter on the configured side (which also
+ *  needs the `md` window width and a pane of at least the minimum width). Only
+ *  the rail measures with it, on its own triggers, and reports the outcome
+ *  through `onDrawnChange`. */
+export function turnRailDrawn(scroller: HTMLElement, side: MinimapSide, turnCount: number, coarsePointer: boolean): boolean {
+  return turnCount >= MIN_TURNS && !coarsePointer && hasSafeGutter(scroller, side)
 }
 
 /** Marker length in px: the scrubbed marker grows and the neighbours taper
@@ -146,6 +156,9 @@ interface TurnNavigationMinimapProps {
   /** Hosting pane edge. The right-edge variant replaces the native scrollbar
    *  while the rail is shown. */
   side?: MinimapSide
+  /** Told whether the rail is drawn each time that changes, and `false` on
+   *  unmount. The "Next prompt" control shows only while this reads false. */
+  onDrawnChange?: (drawn: boolean) => void
 }
 
 export default function TurnNavigationMinimap({
@@ -154,10 +167,11 @@ export default function TurnNavigationMinimap({
   onNavigate,
   windowed,
   side = 'left',
+  onDrawnChange,
 }: TurnNavigationMinimapProps) {
   const [hasGutter, setHasGutter] = useState(false)
   const [focused, setFocused] = useState(false)
-  const [coarsePointer, setCoarsePointer] = useState(false)
+  const coarsePointer = useCoarsePointer()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   // Buckets with a turn currently on screen — the in-view highlight, and where
   // keyboard browsing starts (at the last of them, the reading position).
@@ -242,14 +256,6 @@ export default function TurnNavigationMinimap({
   }, [buckets, clearClose, items, placePreview])
 
   useEffect(() => {
-    const query = window.matchMedia?.('(pointer: coarse)')
-    const update = () => setCoarsePointer(!!query?.matches)
-    update()
-    query?.addEventListener?.('change', update)
-    return () => query?.removeEventListener?.('change', update)
-  }, [])
-
-  useEffect(() => {
     if (selectedId !== null && !items.some(item => item.id === selectedId)) setSelectedId(null)
   }, [items, selectedId])
 
@@ -279,7 +285,7 @@ export default function TurnNavigationMinimap({
     const measure = () => {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
-        const gutter = hasSafeGutter(scroller, side)
+        const gutter = turnRailDrawn(scroller, side, itemsRef.current.length, coarsePointer)
         setHasGutter(gutter)
         // Right edge only: the rail replaces the native scrollbar while shown.
         // `scrollbarWidth` is not a property TranscriptScrollShell claims, so
@@ -346,6 +352,14 @@ export default function TurnNavigationMinimap({
 
   useEffect(() => () => { clearClose(); clearOpen() }, [clearClose, clearOpen])
 
+  // Report the decision the render below makes, in the commit that makes it,
+  // so the control and the rail change in one paint.
+  const drawn = items.length >= MIN_TURNS && hasGutter && !coarsePointer
+  const onDrawnChangeRef = useRef(onDrawnChange)
+  onDrawnChangeRef.current = onDrawnChange
+  useLayoutEffect(() => { onDrawnChangeRef.current?.(drawn) }, [drawn])
+  useLayoutEffect(() => () => onDrawnChangeRef.current?.(false), [])
+
   // ---- Drag-to-scrub: hold the pointer down and drag along the rail to
   // scroll the chat live. Pointer capture engages only once a drag actually
   // crosses a marker (capturing on pointerdown retargets the derived click
@@ -396,7 +410,7 @@ export default function TurnNavigationMinimap({
     try { buttonRef.current?.releasePointerCapture(event.pointerId) } catch { /* noop */ }
   }, [])
 
-  if (items.length < MIN_TURNS || !hasGutter || coarsePointer) return null
+  if (!drawn) return null
   const activeBucket = selected === null ? null : buckets[selected]
   const active = activeBucket ? items[activeBucket.first] : null
   const activeMeta = activeBucket

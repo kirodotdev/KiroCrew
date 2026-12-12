@@ -13,6 +13,10 @@
  *
  * One stepper at a time: the single-chat page is the only host, and a host that
  * unregisters only clears its own registration.
+ *
+ * A reader that shows where the next step goes (the next-prompt control) asks
+ * the stepper's own peek, and subscribes to hear when that answer may have
+ * changed: a registration, a step, or a run of steps the stepper forgot.
  */
 
 export type TurnStepDirection = -1 | 1
@@ -20,18 +24,42 @@ export type TurnStepDirection = -1 | 1
 /** Steps the transcript; returns whether it claimed the keystroke. */
 export type TurnStepper = (dir: TurnStepDirection) => boolean
 
-let activeStepper: TurnStepper | null = null
+/** The turn a step in `dir` would land on now, or null when it has nowhere to go. */
+export type TurnStepPeek = (dir: TurnStepDirection) => { id: string; label: string } | null
 
-export function registerTurnStepper(stepper: TurnStepper): () => void {
-  activeStepper = stepper
+let active: { stepper: TurnStepper; peek?: TurnStepPeek } | null = null
+const listeners = new Set<() => void>()
+
+export function registerTurnStepper(stepper: TurnStepper, peek?: TurnStepPeek): () => void {
+  const entry = { stepper, peek }
+  active = entry
+  notifyTurnStep()
   return () => {
-    if (activeStepper === stepper) activeStepper = null
+    if (active !== entry) return
+    active = null
+    notifyTurnStep()
   }
 }
 
 /** Step the registered transcript. `false` when none is registered or it has no turns. */
 export function stepTurn(dir: TurnStepDirection): boolean {
-  return activeStepper ? activeStepper(dir) : false
+  return active ? active.stepper(dir) : false
+}
+
+/** Where a step in `dir` would land now; null when no stepper with a peek is registered. */
+export function peekTurn(dir: TurnStepDirection): { id: string; label: string } | null {
+  return active?.peek?.(dir) ?? null
+}
+
+/** Call `listener` whenever {@link peekTurn}'s answer may have changed. Returns the unsubscribe. */
+export function subscribeTurnStep(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
+/** Tell the subscribers that {@link peekTurn}'s answer may have changed. */
+export function notifyTurnStep(): void {
+  for (const listener of [...listeners]) listener()
 }
 
 /**
