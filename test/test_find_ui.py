@@ -758,6 +758,20 @@ def test_another_languages_question_words_are_dropped_in_that_language() -> None
     assert top["id"] == "chat.older-sessions"
 
 
+def test_ukrainian_question_words_are_dropped_in_ukrainian() -> None:
+    asked = ui_index.find_ui("Де мої навички?", "uk")
+    assert asked["status"] != "no_match"
+    bare = ui_index.find_ui("навички", "uk")
+    assert [r["id"] for r in asked["results"]] == [r["id"] for r in bare["results"]]
+
+
+def test_a_ukrainian_label_with_an_apostrophe_is_found_as_typed() -> None:
+    typed = ui_index.find_ui("пам'ять", "uk")
+    assert typed["status"] != "no_match"
+    stored = ui_index.find_ui("пам\u2019ять", "uk")
+    assert typed["results"][0]["id"] == stored["results"][0]["id"]
+
+
 def test_malformed_terms_make_the_index_unavailable(tmp_path: Path) -> None:
     real = json.loads(ui_index.INDEX_PATH.read_text(encoding="utf-8"))
     real["locations"][0]["terms"] = {"en": "old chats"}

@@ -602,6 +602,7 @@ _MISSING_LABELS: Final[Mapping[str, str]] = {
     "ja": "最新ではありません",
     "ko": "최신 아님",
     "it": "non aggiornato",
+    "uk": "не актуально",
 }
 
 #: The words an agentic cell past its ``stale_after`` carries beside its value, one per
@@ -657,6 +658,10 @@ _STALE_LABELS: Final[Mapping[str, Mapping[str, str]]] = {
     "it": {
         "aged": "aggiornato {age} · al Bot è chiesto di aggiornarlo",
         "plain": "potrebbe non essere aggiornato · al Bot è chiesto di aggiornarlo",
+    },
+    "uk": {
+        "aged": "оновлено {age} · Bot попросили оновити",
+        "plain": "може бути застарілим · Bot попросили оновити",
     },
 }
 

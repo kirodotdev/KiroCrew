@@ -85,8 +85,8 @@ seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
 - **Never format a date, number, or sort order without naming a locale.** Route
   through the `src/i18n/format.ts` seam; naming a locale explicitly IS the opt-out.
   CI-gated, and the failure (a Chinese UI rendering `7/30/2026`) ships silently.
-- **Never hardcode a user-facing English string.** The dashboard ships in 12
-  languages; add a catalog key. CI-gated.
+- **Never hardcode a user-facing English string.** The dashboard ships in
+  several languages; add a catalog key. CI-gated.
 - **Data fetching is React Query**, never `useState` + `useEffect`. Follow the
   existing query-key convention.
 - **Animation is Framer Motion.**

@@ -22,7 +22,7 @@
  * with no character of the target script in it is not in the target language. This is
  * decidable from the codepoints alone.
  *
- * `untranslated-english` covers the five Latin-script locales, where that question
+ * `untranslated-english` covers the Latin-script locales, where that question
  * cannot be asked of the alphabet at all — `de` and English share it. It fires when the
  * value is typographically identical to the English source, or when English function
  * words outnumber the target's by 3:1. Both need a length floor: below six words the
@@ -57,7 +57,7 @@ const SCRIPT_RANGES = {
 /**
  * The script a translation of each of these locales must actually be written in.
  * A locale absent from this map is never judged by `untranslated-script` — that
- * includes `en`, the generated pseudolocale, and the five Latin-script locales.
+ * includes `en`, the generated pseudolocale, and the Latin-script locales.
  */
 export const TARGET_SCRIPTS = {
   bn: ['Bengali'],
@@ -65,6 +65,7 @@ export const TARGET_SCRIPTS = {
   ja: ['Hiragana', 'Katakana', 'Han'],
   ko: ['Hangul'],
   ru: ['Cyrillic'],
+  uk: ['Cyrillic'],
   'zh-CN': ['Han'],
 }
 

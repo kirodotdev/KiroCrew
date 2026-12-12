@@ -16,7 +16,7 @@ import { describe, expect, it } from 'vitest'
 import { i18next } from '../i18n/all'
 
 const SRC = path.resolve(__dirname, '..')
-const LANGS = ['de', 'es', 'fr', 'it', 'pt', 'ru', 'ja', 'ko', 'zh-CN', 'hi', 'bn']
+const LANGS = ['de', 'es', 'fr', 'it', 'pt', 'ru', 'ja', 'ko', 'zh-CN', 'hi', 'bn', 'uk']
 const HOW = 'pages.devFleetPage.row_actions_how_to'
 const t = (lng: string, key: string) => i18next.getFixedT(lng)(key) as string
 

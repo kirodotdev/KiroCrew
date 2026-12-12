@@ -484,7 +484,7 @@ describe("WorkflowsRuns — Cancel names", () => {
 
   // The accessible name must contain the visible label (WCAG 2.5.3), so a
   // voice-control user who says what they see still reaches the button.
-  it.each(["en", "bn", "de", "es", "fr", "hi", "it", "ja", "ko", "pt", "ru", "zh-CN"])(
+  it.each(["en", "bn", "de", "es", "fr", "hi", "it", "ja", "ko", "pt", "ru", "uk", "zh-CN"])(
     "each Cancel's accessible name contains its visible label in %s",
     async (lng) => {
       await i18next.changeLanguage(lng);

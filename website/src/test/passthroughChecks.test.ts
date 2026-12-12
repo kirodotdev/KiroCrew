@@ -44,6 +44,7 @@ describe('untranslated-script — a value must carry its locale’s script', () 
       'zh-CN': '主机内存不足，请避免并行任务',
       ko: '호스트 메모리가 부족합니다',
       ru: 'Недостаточно памяти на хосте',
+      uk: 'На хості недостатньо пам’яті',
       hi: 'होस्ट मेमोरी कम है',
       bn: 'হোস্ট মেমরি কম আছে',
     }
@@ -167,7 +168,7 @@ describe('untranslated-english — a Latin-script value must not read as English
   })
 
   it('never judges English, the pseudolocale, or a non-Latin locale', () => {
-    for (const lang of ['en', 'en-XA', 'ja', 'zh-CN', 'ru', 'ko', 'hi', 'bn']) {
+    for (const lang of ['en', 'en-XA', 'ja', 'zh-CN', 'ru', 'uk', 'ko', 'hi', 'bn']) {
       expect(flagsEnglish(LONG_EN, lang), lang).toBe(false)
     }
   })
