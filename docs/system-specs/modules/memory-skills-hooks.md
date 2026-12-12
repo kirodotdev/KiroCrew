@@ -421,7 +421,7 @@ names only the root paths.
 The index file and its `-wal`/`-shm` sidecars are restricted to the owner once per store open: on POSIX each is opened `O_NOFOLLOW` (a planted link is refused, not followed) and `fchmod`-ed to `0600`, on Windows `restrict_to_owner` applies; the pass runs before SQLite opens them and again for what SQLite just created, and a failure is retried on the next open.
 
 **No WAL on a network filesystem.** Every store that switches into WAL through
-`sqlite_wal.enable_wal` (`memory.db` and a member's store, the session search index,
+`sqlite_wal.enable_wal` (`memory.db`, a member's store when it is created, the session search index,
 the session vectors, the skill search index, the chat search cache, the knowledge
 library) keeps the rollback journal when the task store's `detect_network_filesystem`
 says its file is on a network mount (NFS, SMB, Amazon EFS), and moves a file already
