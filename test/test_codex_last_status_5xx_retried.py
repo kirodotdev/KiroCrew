@@ -57,6 +57,28 @@ FINAL = {
         _frame({"errorKind": "unknown"}, "Internal error: API Error: 400 Input is too long."),
         PROVIDER_ERROR_UNKNOWN,
     ),
+    # A frame naming a non-429 4xx beside a colon-spelled 5xx is the 4xx's refusal.
+    "401-then-502": (_frame("status: 401 then upstream status: 502"), PROVIDER_ERROR_UNKNOWN),
+    "403-prior-503": (
+        _frame("http status: 403 (prior attempt status: 503)"),
+        PROVIDER_ERROR_UNKNOWN,
+    ),
+    "400-earlier-502": (
+        _codex("400 Bad Request; earlier status: 502"),
+        PROVIDER_ERROR_UNKNOWN,
+    ),
+    "json-403-then-502": (_frame('{"status": 403} last status: 502'), PROVIDER_ERROR_UNKNOWN),
+    "http11-400-then-502": (_frame("HTTP/1.1 400; last status: 502"), PROVIDER_ERROR_UNKNOWN),
+    "http11-409-then-502": (
+        _frame("HTTP/1.1 409 Conflict; last status: 502"),
+        PROVIDER_ERROR_UNKNOWN,
+    ),
+    # A stray 4xx number that is no status still turns the colon reading off.
+    "502-attempt-of-400": (
+        _codex("502 Bad Gateway (attempt 1 of 400)"),
+        PROVIDER_ERROR_UNKNOWN,
+    ),
+    "502-tokens-400": (_codex("502 Bad Gateway; tokens 400-"), PROVIDER_ERROR_UNKNOWN),
     "auth": (
         _frame("AccessDeniedException: last status: 503 Service Unavailable"),
         PROVIDER_ERROR_AUTH,

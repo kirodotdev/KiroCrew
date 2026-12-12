@@ -31,6 +31,7 @@ from kiro_crew.acp.oversized_request_errors import (
     _RE_OVERSIZED_REQUEST,
     _is_request_size_exceeded,
 )
+from kiro_crew.acp.plain_throttle_errors import _RE_4XX_NOT_429, plain_word_throttle
 from kiro_crew.acp.proxy_refusal import _is_proxy_refusal, drop_proxy_refusal_lines
 from kiro_crew.acp.structured_error_data import provider_data_text
 from kiro_crew.acp.transport_errors_model import (
@@ -72,21 +73,7 @@ from kiro_crew.credential_errors import is_credential_propagation_delay
 _RE_THROTTLE_NAMED = re.compile(
     r"\b(ThrottlingException|TooManyRequestsException|ServiceQuotaExceededException)\b"
 )
-# A harness that relays the provider's 429 in plain words carries no other
-# throttle token: HTTP 429's reason phrase "Too many requests", Bedrock's token-rate
-# "Too many tokens" (Claude Code: "API Error: 429 Too many tokens, please wait
-# before trying again."), and "rate-limited" / "rate limits" (GitHub Copilot).
-# A few known "too many ..." wordings name a size ("too many tokens in the prompt",
-# "too many tokens: size limit exceeded") or a long quota window ("too many tokens
-# per day"): those are refusals a retry cannot fix, not throttles, and
-# classify_provider_error has no size branch ahead of this pattern. "per minute"
-# or "in the last minute" is still a throttle.
-_RE_THROTTLE_GENERIC = re.compile(
-    r"\b(rate.?limit(?:s|ed|ing)?|throttl(?:e|ed|ing)|too\s+many\s+(?:requests|tokens)"
-    r"(?!\s*:\s*(?:size|total\s+number)\b|\s+per\s+(?:day|week|month)\b"
-    r"|\s+in\s+(?:the|this|your)\s+(?:prompt|request|batch|input)\b))\b",
-    re.IGNORECASE,
-)
+_RE_THROTTLE_GENERIC = re.compile(r"\b(rate.?limit|throttl(?:e|ed|ing))\b", re.IGNORECASE)
 
 
 _RE_AUTH = re.compile(
@@ -106,9 +93,14 @@ _RE_5XX_NAMED = re.compile(
 # Code's own retries are spent as "API Error: Repeated 529 Overloaded errors",
 # which the named "overloaded error" token above catches. "status:" is Codex's
 # spelling once its own retries are spent ("exceeded retry limit, last status:
-# 502 Bad Gateway"): for 502 and 504 the code is that frame's only 5xx signal.
+# 502 Bad Gateway"): for 502 and 504 the code is that frame's only 5xx signal. The
+# colon spelling counts only in a frame with no 4xx number other than 429
+# ("status: 401 then upstream status: 502" reads by the other branches alone).
 _RE_5XX_STATUS = re.compile(
-    r"(?:HTTP|status:?|API\s+Error:)\s*(?:code\s*)?(?:50[0234]|529)\b", re.IGNORECASE
+    r"(?:HTTP|status|API\s+Error:)\s*(?:code\s*)?(?:50[0234]|529)\b"
+    rf"|\A(?![\s\S]*?(?:{_RE_4XX_NOT_429.pattern}))[\s\S]*?"
+    r"\bstatus:\s*(?:code\s*)?(?:50[0234]|529)\b",
+    re.IGNORECASE,
 )
 _RE_CONNECTION = re.compile(
     r"\bE(?:CONNREFUSED|CONNRESET|CONNABORTED|TIMEDOUT|PIPE|HOSTUNREACH|AI_AGAIN)\b"
@@ -193,6 +185,23 @@ def _is_session_expired(haystack: str) -> bool:
         or _RE_SESSION_EXPIRED.search(haystack)
         or _RE_INVALID_BEARER.search(haystack)
     )
+
+
+def _throttle_match(haystack: str) -> re.Match[str] | None:
+    """The throttle token in *haystack*, or None: the one throttle test both
+    readers and the formatter apply, at the same place in their precedence.
+
+    A named exception or ``_RE_THROTTLE_GENERIC`` matches anywhere. A plain-word
+    429 (:func:`plain_word_throttle`) is read ahead of the auth branches, so it
+    answers None for any frame those branches claim: an auth exception or an
+    expired session keeps its own verdict and wording.
+    """
+    match = _RE_THROTTLE_NAMED.search(haystack) or _RE_THROTTLE_GENERIC.search(haystack)
+    if match is not None:
+        return match
+    if _RE_AUTH.search(haystack) or _is_session_expired(haystack):
+        return None
+    return plain_word_throttle(haystack)
 
 
 def is_auth_failure_output(haystack: str) -> bool:
@@ -405,7 +414,7 @@ def _is_transient_raw_error(error: object, available_models: Sequence[str] | Non
         # No entitlement check is possible (the wording names no model), but
         # the bounded retry budget caps the cost if one ever slips through.
         return True
-    if _RE_THROTTLE_NAMED.search(haystack) or _RE_THROTTLE_GENERIC.search(haystack):
+    if _throttle_match(haystack):
         return True
     if is_credential_propagation_delay(haystack):
         # Transient: the credential is valid, IAM has just not propagated it yet.
@@ -489,7 +498,7 @@ def classify_provider_error(haystack: str, *, data: str | None = None) -> Provid
         return ProviderErrorClass(PROVIDER_ERROR_MALFORMED_REQUEST, False, "malformed request")
     if _RE_MODEL_UNAVAILABLE.search(data_field) or _RE_MODEL_TEMP_UNAVAILABLE.search(data_field):
         return ProviderErrorClass(PROVIDER_ERROR_MODEL_UNAVAILABLE, True, "model unavailable")
-    match = _RE_THROTTLE_NAMED.search(text) or _RE_THROTTLE_GENERIC.search(text)
+    match = _throttle_match(text)
     if match:
         return ProviderErrorClass(PROVIDER_ERROR_THROTTLE, True, match.group(0))
     if is_credential_propagation_delay(text):
