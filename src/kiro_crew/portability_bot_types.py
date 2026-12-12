@@ -3,7 +3,8 @@
 An instance import restores each Bot in parts (its roster entry, its DM-thread
 binding, its crewmate file, its dashboard and its briefing) and reports one
 :class:`PartOutcome` per part. The statuses, reasons and notices below are the
-closed vocabulary the import summary and the Portability tab read; nothing else
+closed vocabulary of the import summary (the Portability tab's per-Bot lines come
+in a follow-up); nothing else
 may appear in a row. Every function here is pure (``raw_entry_slug`` reads only the
 slug rule of ``kiro_crew.members``; :func:`read_fd_at_most` reads only the descriptor
 it is given).

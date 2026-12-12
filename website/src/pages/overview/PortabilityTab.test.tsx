@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 
 import PortabilityTab, { IMPORT_RESULT_KEY, agentsFolderHeader, chatImportLines, importedItemCount, keptSettingsFiles, refusalText, settingsFileLabel, refusedItems, unbundledTemplates } from './PortabilityTab'
 import { __resetUiPrefsSyncForTests, resumeUiPrefsSync } from '../../lib/uiPrefs'
@@ -739,7 +738,7 @@ describe('PortabilityTab replace-import confirmation', () => {
   })
 })
 
-describe('PortabilityTab Bot results', () => {
+describe('PortabilityTab Bot results before the per-Bot lines', () => {
   beforeEach(() => {
     localStorage.clear()
     sessionStorage.clear()
@@ -767,139 +766,122 @@ describe('PortabilityTab Bot results', () => {
     await screen.findByText(/Import complete/)
   }
 
+  function refusedLines(): string[] {
+    return screen.queryAllByTestId('portability-import-refused').map(n => n.textContent ?? '')
+  }
+
+  function countLine(count: number): HTMLElement {
+    return screen.getByText(i18nT('pages.overview.portabilityTab.import_complete_restart_gateway', { count }))
+  }
+
   const whole = { slug: 'bea', roster: 'added', binding: 'rebuilt', crewmate_file: 'written', dashboard: 'restored', reasons: [], notices: [] }
 
-  it('shows a Bot that is not whole as a failure, and its notices, orphans and counts as caveats', async () => {
-    await importWith({
-      items: ['config (restored)'],
-      refused_merges: ['bots'],
-      bots: [
-        { ...whole, bot: 'Ada', slug: 'ada', binding: 'not_rebuilt', reasons: ['no_member_id'], notices: ['rules_not_carried'] },
-        { ...whole, bot: 'Bea' },
-      ],
-      bot_transcripts_orphaned: [{ slug: 'cid', generation: 1, candidates: [] }],
-      sessions_member_withheld: 1,
-      bot_dashboards_not_carried: true,
-    })
-    const refused = screen.getAllByTestId('portability-import-refused').map(n => n.textContent ?? '')
-    expect(refused.some(t => t.includes('Bot “Ada” was imported without everything it had. Missing: DM thread link.'))).toBe(true)
-    expect(refused.some(t => t.includes('Bea'))).toBe(false)
-    // The per-Bot lines are the Bot report: no "left unchanged: bots" line beside them.
-    expect(refused.some(t => t.includes('left unchanged'))).toBe(false)
-    expect(screen.getAllByTestId('portability-import-warning').map(n => n.textContent)).toEqual([
-      'The rules of Bot “Ada” were not carried. Set them again on this computer.',
-      'Bot chats not imported, because their Bot was not added here, its DM thread link could not be restored, or they belong to an earlier memory setup of that Bot: cid.',
-      'This archive comes from an earlier version and carries no Bot dashboards.',
-    ])
-  })
-
-  it('adds no Bot line when every Bot is whole', async () => {
-    await importWith({ items: ['config (restored)'], bots: [{ ...whole, bot: 'Bea', briefing: 'none' }] })
-    expect(screen.queryByTestId('portability-import-refused')).toBeNull()
-    expect(screen.queryByTestId('portability-import-warning')).toBeNull()
-  })
-
-  it('shows a Bot restore that failed as a whole, and does not count its item as imported', async () => {
+  it('leaves the per-Bot report lines out of the count', async () => {
     await importWith({
       items: ['config (restored)', 'sessions/x (failed: e)', 'bots (failed: OSError)'],
       report_items: ['bots (failed: OSError)'],
       refused_merges: ['bots'],
       bots_failed: 'OSError',
     })
-    const refused = screen.getAllByTestId('portability-import-refused').map(n => n.textContent ?? '')
-    expect(refused.some(t => t.includes('Bot data could not be restored: OSError.'))).toBe(true)
-    expect(refused.some(t => t.includes('left unchanged'))).toBe(false)
-    // config and the sessions item count; the report line does not.
-    expect(screen.getByText(i18nT('pages.overview.portabilityTab.import_complete_restart_gateway', { count: 2 }))).toBeTruthy()
-  })
-})
-
-describe('PortabilityTab agent file held by another Bot', () => {
-  const originalLocation = window.location
-  const REVIEW_PATH = '/capabilities?tab=crews&crew=Comet%20%26%20Co&pane=capabilities'
-  const held = {
-    bot: 'Comet & Co', slug: 'comet-co', roster: 'imported', binding: 'rebuilt', crewmate_file: 'not_written',
-    dashboard: 'restored', reasons: ['held_by_other_bot'], part_reasons: { crewmate_file: 'held_by_other_bot' },
-    in_roster: true, notices: [],
-  }
-
-  beforeEach(() => {
-    localStorage.clear()
-    sessionStorage.clear()
-    __resetUiPrefsSyncForTests()
-    Object.defineProperty(window, 'location', { configurable: true, value: { ...originalLocation, reload: vi.fn() } })
+    expect(countLine(2)).toBeTruthy()
+    // A failed Bot step shows only the refused line; the exception name is only in its items line.
+    const refused = refusedLines()
+    expect(refused.some(t => t.includes('left unchanged') && t.includes('bots'))).toBe(true)
+    expect(refused.some(t => t.includes('OSError'))).toBe(false)
   })
 
-  afterEach(() => {
-    Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
-    vi.unstubAllGlobals()
-    sessionStorage.clear()
-    __resetUiPrefsSyncForTests()
+  it('reports a Bot that did not arrive whole only as Bots left unchanged', async () => {
+    const line = 'bot Ada (not whole: binding not rebuilt: no_member_id)'
+    await importWith({
+      items: ['config (restored)', line],
+      report_items: [line],
+      refused_merges: ['bots'],
+      bots: [{ ...whole, bot: 'Ada', slug: 'ada', binding: 'not_rebuilt', reasons: ['no_member_id'] }],
+    })
+    const refused = refusedLines()
+    expect(refused.some(t => t.includes('left unchanged') && t.includes('bots'))).toBe(true)
+    expect(refused.some(t => t.includes('Ada'))).toBe(false)
+    expect(countLine(1)).toBeTruthy()
   })
 
-  /** Where the router is now, so a test reads the navigation the button made. */
-  function Landed() {
-    const { pathname, search } = useLocation()
-    return <div data-testid="landed">{`${pathname}${search}`}</div>
-  }
-
-  function renderRouted() {
-    return render(
-      <MemoryRouter initialEntries={['/settings/imports']}>
-        <Routes>
-          <Route path="/settings/imports" element={<PortabilityTab />} />
-          <Route path="/capabilities" element={<Landed />} />
-        </Routes>
-      </MemoryRouter>,
-    )
-  }
-
-  async function importWith(summary: Record<string, unknown>) {
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify(
-      url.includes('preview')
-        ? { ok: true, manifest: { version: 1, created_at: 't', hostname: 'h', user: 'u', contents: {} } }
-        : { ok: true, summary },
-    ), { status: 200 })))
-    const view = renderRouted()
-    const input = screen.getByLabelText(/choose import file/i) as HTMLInputElement
-    fireEvent.change(input, { target: { files: [new File(['PK'], 'e.zip')] } })
-    const importButton = screen.getByRole('button', { name: /^import$/i })
-    await waitFor(() => expect((importButton as HTMLButtonElement).disabled).toBe(false))
-    fireEvent.click(importButton)
-    await screen.findByText(/Import complete/)
-    return view
-  }
-
-  it('shows the held line with a button that opens the Bot\'s agent file for review', async () => {
-    await importWith({ items: ['config (restored)'], bots: [held] })
-    const notice = screen.getByTestId('portability-import-agent-file-held')
-    expect(notice.textContent).toContain(
-      'Bot “Comet & Co” runs on an agent file this import did not write, which was already on this computer. Check what it allows before you use this Bot.',
-    )
-    // It is its own notice, never one of the refused-item lines.
-    expect(screen.queryByTestId('portability-import-refused')).toBeNull()
-    fireEvent.click(within(notice).getByRole('button', { name: 'Review its agent file' }))
-    expect((await screen.findByTestId('landed')).textContent).toBe(REVIEW_PATH)
+  it('shows no line for an archive Bot the roster step chose not to add', async () => {
+    const line = 'bot Ada (not whole: roster skipped: name_taken)'
+    await importWith({
+      items: ['config (restored)', line],
+      report_items: [line],
+      bots: [{ ...whole, bot: 'Ada', slug: 'ada', roster: 'skipped', reasons: ['name_taken'], part_reasons: { roster: 'name_taken' } }],
+    })
+    expect(refusedLines()).toEqual([])
+    expect(screen.queryByTestId('portability-import-warning')).toBeNull()
+    expect(countLine(1)).toBeTruthy()
   })
 
-  it('carries the held Bots across the reload and still offers the review button', async () => {
-    localStorage.setItem('mc-ui-prefs-synced', '{}')
-    const view = await importWith({ items: ['ui-prefs (restored)'], ui_prefs_restored: true, bots: [held] })
-    await waitFor(() => expect(window.location.reload).toHaveBeenCalledTimes(1))
-    expect(JSON.parse(sessionStorage.getItem(IMPORT_RESULT_KEY) ?? 'null')?.held).toEqual(['Comet & Co'])
-    view.unmount()
-    vi.unstubAllGlobals()
-    renderRouted()
-    const notice = screen.getByTestId('portability-import-agent-file-held')
-    fireEvent.click(within(notice).getByRole('button', { name: 'Review its agent file' }))
-    expect((await screen.findByTestId('landed')).textContent).toBe(REVIEW_PATH)
+  it('reports a Bot skipped because the archive config did not install as Bots left unchanged', async () => {
+    const line = 'bot Ada (not whole: roster skipped: config_rejected)'
+    await importWith({
+      items: ['config (restored)', line],
+      report_items: [line],
+      refused_merges: ['bots'],
+      bots: [{ ...whole, bot: 'Ada', slug: 'ada', roster: 'skipped', reasons: ['config_rejected'], part_reasons: { roster: 'config_rejected' } }],
+    })
+    expect(refusedLines().some(t => t.includes('left unchanged') && t.includes('bots'))).toBe(true)
   })
 
-  it('shows the held line without the button where there is no router to navigate with', async () => {
-    sessionStorage.setItem(IMPORT_RESULT_KEY, JSON.stringify({ msg: 'Import complete (1 item).', warnings: [], errors: [], held: ['Ada'] }))
-    render(<PortabilityTab />)
-    const notice = screen.getByTestId('portability-import-agent-file-held')
-    expect(notice.textContent).toContain('Bot “Ada” runs on an agent file this import did not write')
-    expect(within(notice).queryByRole('button', { name: 'Review its agent file' })).toBeNull()
+  it('reports a Bot on an agent file the import did not write only as Bots left unchanged', async () => {
+    const line = 'bot Comet (not whole: crewmate file not written: held_by_other_bot)'
+    await importWith({
+      items: ['config (restored)', line],
+      report_items: [line],
+      refused_merges: ['bots'],
+      bots: [{
+        ...whole, bot: 'Comet', slug: 'comet', roster: 'imported', crewmate_file: 'not_written',
+        reasons: ['held_by_other_bot'], part_reasons: { crewmate_file: 'held_by_other_bot' }, in_roster: true,
+      }],
+    })
+    const refused = refusedLines()
+    expect(refused.some(t => t.includes('left unchanged') && t.includes('bots'))).toBe(true)
+    expect(refused.some(t => t.includes('Comet'))).toBe(false)
+    expect(screen.queryByTestId('portability-import-agent-file-held')).toBeNull()
+  })
+
+  it('shows no line for a Bot notice', async () => {
+    const line = 'bot Bea (notice: rules_not_carried)'
+    await importWith({
+      items: ['config (restored)', line],
+      report_items: [line],
+      bots: [{ ...whole, bot: 'Bea', notices: ['rules_not_carried'] }],
+    })
+    expect(refusedLines()).toEqual([])
+    expect(screen.queryByTestId('portability-import-warning')).toBeNull()
+  })
+
+  it('shows no line for withheld Bot chats, Bot dashboards an old archive lacks or the Bot counts past the cap', async () => {
+    const lines = [
+      'bots (3 more not listed)',
+      'bot dashboards (not carried: the archive was made before Bot stores)',
+      'bots (2 more had rules or goals that were not carried)',
+      'bots (1 more had added abilities that were not carried)',
+    ]
+    await importWith({
+      items: ['config (restored)', ...lines],
+      report_items: lines,
+      bots: [{ ...whole, bot: 'Bea' }],
+      bots_more: 3,
+      bot_transcripts_orphaned: [{ slug: 'cid', generation: 1, candidates: [] }],
+      bot_transcripts_orphaned_more: 5,
+      sessions_added: 1,
+      sessions_skipped_existing: 0,
+      sessions_member_withheld: 1,
+      bot_dashboards_not_carried: true,
+      member_records_not_carried_more: 2,
+      crewmate_files_customised_more: 1,
+    })
+    expect(refusedLines()).toEqual([])
+    expect(screen.queryByTestId('portability-import-warning')).toBeNull()
+    // The chats line counts the chats; it says nothing of the withheld Bot chats.
+    expect(screen.getAllByTestId('portability-import-chats').map(n => n.textContent)).toEqual([
+      i18nT('pages.overview.portabilityTab.import_chats_result', { added: 1, existing: 0 }),
+    ])
+    expect(countLine(1)).toBeTruthy()
   })
 })

@@ -2019,8 +2019,8 @@ summary are byte-identical to one built without the Bot work.
   keeps, so there the
   archive's `mate` is held ([crew-mode](crew-mode.md)). A Replace installs the archive config as
   given and rewrites nothing in it; a Bot whose crewmate file is held by another Bot
-  is reported `crewmate_file` `not_written` / `held_by_other_bot`, and the tab says
-  it runs on an agent file this import did not write. When this import installed `config.json` (Replace, or a Merge into an
+  is reported `crewmate_file` `not_written` / `held_by_other_bot`, with one `items`
+  line saying so. When this import installed `config.json` (Replace, or a Merge into an
   install with none), the imported Bots are every agent of that config;
   `portability_bots.merge_roster_step` takes `config_installed`, which `_merge_settings`
   reports only after the write landed, and a Merge that neither kept nor installed
@@ -2086,7 +2086,7 @@ summary are byte-identical to one built without the Bot work.
   merge (`portability_bot_bindings.binding_ladder`) are passed to
   `rebuild_bindings(verdicts=...)` rather than judged again. It never raises past
   `apply_import_zip`: a failure of the whole step sets `bots_failed` to the
-  exception class name, and the Portability tab shows it as an error line.
+  exception class name, and appends `bots` to `refused_merges`.
 
 The summary gains `summary.bots`: at most `MAX_BOT_ROWS` (200) rows; Bots past that
 are only counted, in `bots_more`. One
@@ -2127,14 +2127,14 @@ carried, and a manifest with either
 `_more` count adds one line with that count. Archive-authored text is clipped with
 `portability_templates._clip`. Every per-Bot report line goes to `summary.items`
 AND to `summary.report_items` (`portability_bots.report_lines`); the Portability tab
-shows them and leaves exactly the `report_items` entries out of its applied count.
-The tab decides each per-part line, and between "was not added" and "could not be
-set up" (`import_bot_not_set_up`), from a row's `part_reasons` and `in_roster`;
-`no_member_id` is a not-added reason. When `in_roster` is true and the roster
-part gives no reason, the line says the Bot could not be set up
-(`import_bot_not_set_up_no_reason`). A row without those keys (an older summary)
-falls back to the reasons list. Either way the tab says "was not added" only for a
-not-added reason, and "could not be set up" otherwise. The missing-agent-template warning
+leaves exactly the `report_items` entries out of its applied count. The tab has no
+per-Bot lines yet: it shows a Bot that makes the import refused, and a failed Bot
+step, only through `bots` in `refused_merges` (its `import_items_refused` line, "left
+unchanged", inexact for a Bot that was installed), and nothing for an archive Bot the
+roster step chose not to add (a reason in `NOT_ADDED_REASONS`), a notice, withheld
+Bot chats, missing Bot dashboards or the `_more` counts. The `items` lines are only
+in the import's JSON response (`summary`), which no screen and no CLI command shows
+yet. `no_member_id` is a not-added reason. The missing-agent-template warning
 (`portability_templates.missing_crew_templates`) looks for each agent file in both
 `kiro_agents_dir()` and `mate_agents_dir()`, as the loader resolves agent files, so a
 Bot running on its crewmate file is never warned about.

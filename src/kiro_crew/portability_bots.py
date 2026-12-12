@@ -842,7 +842,8 @@ def restore_bots(
 def report_lines(summary: dict, lines: Iterable[str]) -> None:
     """Append the Bot report *lines* to ``summary["items"]`` and list them in ``report_items``.
 
-    ``items`` is what the CLI prints. ``report_items`` holds exactly these strings,
+    ``items`` is the import's result list, returned in its JSON response (no CLI
+    command runs this import). ``report_items`` holds exactly these strings,
     so the Portability tab can leave them out of its count of restored items
     without matching their text. Set (empty) whenever the Bot step ran.
     """

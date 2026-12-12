@@ -6211,11 +6211,8 @@ the seeded file is minimal and `kept`. A Merge does not add an archive Bot whose
 crewmate file that is not its own by the same rule (`crewmate_name_held`, roster
 `held_by_other_bot`). A Replace installs the archive config as given and rewrites
 nothing in it: a Bot whose crewmate file is held by another Bot is reported
-`crewmate_file` `not_written` / `held_by_other_bot`, and the Portability tab says the
-Bot runs on an agent file this import did not write (`import_bot_agent_file_held`),
-with one button, "Review its agent file" (`import_bot_agent_file_review`), that opens
-that Bot's crewmate editor at its capabilities
-(`/capabilities?tab=crews&crew=<name>&pane=capabilities`).
+`crewmate_file` `not_written` / `held_by_other_bot`; the Bot runs on an agent file
+this import did not write, and its `items` line says the crewmate file was not written.
 The owner record is read by `mate_config._read_owners` through
 `_read_owner_bytes` (a pinned parent, a no-follow open of a regular file only, without
 blocking, at most `MAX_OWNERS_BYTES`) and decoded as strict UTF-8. The import decides
