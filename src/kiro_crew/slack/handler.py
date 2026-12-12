@@ -1109,25 +1109,6 @@ async def handle_message(
     ):
         await _sc_turn_gate.run_slack_message(handle_message, _sc_args)
         return
-    # A shared user at the ``chat`` trust level runs no tools: every entry here (a
-    # queued message, an OPTIONS or modal answer) takes their own tool-less turn
-    # instead. After ``_sc_args``, which must name only the parameters.
-    from kiro_crew.slack.shared_chat_turn import served_as_chat_user
-
-    if await served_as_chat_user(
-        slack,
-        sessions,
-        channel,
-        text,
-        thread_ts,
-        msg_ts,
-        user_id,
-        review=channel_activation == ACTIVATION_REVIEW,
-        context_builder=context_builder,
-        user_display_name=user_display_name,
-        start_priority=start_priority,
-    ):
-        return
     Stats().inc_message_received()
     _t0 = time.monotonic()
     # reply_ts is the true Slack thread timestamp (used for posting replies and
@@ -1152,6 +1133,26 @@ async def handle_message(
         await channel_inbound_permitted("slack") and not channel_refusal(channel, caller=user_id)
     ):
         logger.info("slack inbound dropped: denied by channels governance policy")
+        return
+
+    # A shared user at the ``chat`` trust level runs no tools: every entry here (a
+    # queued message, an OPTIONS or modal answer) takes their own tool-less turn
+    # instead, after the channel-governance gate above.
+    from kiro_crew.slack.shared_chat_turn import served_as_chat_user
+
+    if await served_as_chat_user(
+        slack,
+        sessions,
+        channel,
+        text,
+        thread_ts,
+        msg_ts,
+        user_id,
+        review=channel_activation == ACTIVATION_REVIEW,
+        context_builder=context_builder,
+        user_display_name=user_display_name,
+        start_priority=start_priority,
+    ):
         return
 
     await _hydrate_thread_overrides(session_key, conversation_log)

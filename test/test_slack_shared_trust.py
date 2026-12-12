@@ -598,3 +598,36 @@ def test_a_chat_user_never_claims_a_channel_bot_or_conductor(monkeypatch):
     may_claim.assert_not_awaited()
     claim.assert_not_awaited()
     slack.post_message.assert_not_awaited()
+
+
+def test_a_withdrawn_channel_starts_no_chat_turn(monkeypatch):
+    _install(monkeypatch, trust="chat")
+    chat = AsyncMock()
+    monkeypatch.setattr(shared_chat_turn, "run_shared_chat_turn", chat)
+    monkeypatch.setattr(handler, "channel_refusal", lambda *a, **k: "withdrawn")
+    asyncio.run(handler.handle_message(MagicMock(), MagicMock(), "C1", "hi", None, KEY_TS, FRIEND))
+    chat.assert_not_awaited()
+
+
+def test_thread_follow_admits_a_reply_in_a_chat_users_own_session(monkeypatch):
+    from kiro_crew.slack import events_inbound
+
+    key = shared_chat_turn.chat_session_key(FRIEND, "C1", KEY_TS)
+    sessions = MagicMock(get_session_for_thread=MagicMock(return_value=None))
+    sessions.has_session = lambda k: k == key
+    orch = SimpleNamespace(sessions=sessions, conv_log=None)
+    monkeypatch.setattr("kiro_crew.slack.events.sel", lambda: MagicMock())  # the facade
+
+    def _admits(sender):
+        return events_inbound._thread_follow_admits(
+            orch,
+            thread_follow=True,
+            activation="mention",
+            thread_ts=KEY_TS,
+            text="and then?",
+            sender_id=sender,
+            channel="C1",
+        )
+
+    assert _admits(FRIEND)
+    assert not _admits(PAL)  # another person's reply is not theirs to follow
