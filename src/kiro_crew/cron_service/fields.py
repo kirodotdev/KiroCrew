@@ -113,24 +113,29 @@ def cron_session_cwd(job: CronJob, resolved_cwd: str | None) -> str | None:
 
 
 # Shown verbatim under the Schedule form's Save button, so it names the rule
-# and the next step rather than only the refusal.
+# and the next step rather than only the refusal. A switch is named by the
+# form's label, with the field the CLI and the tools take in parentheses.
 _CHAT_FOLDER_NEEDS_PERSISTENT = (
-    "Filing runs into a chat folder needs a chat tab to file: a stateless job "
-    "has one only when it starts each run in a new chat. Clear the chat folder, "
-    "keep the session, or turn new_chat_per_run on."
+    "Filing runs into a chat folder needs a chat tab to file: a job on a fresh "
+    "session each run has one only when it starts each run in a new chat. Clear "
+    'the chat folder, turn off "Fresh session each run" (persistent_session), '
+    'or turn on "Start each run in a new chat" (new_chat_per_run).'
 )
 
 _NEW_CHAT_PER_RUN_NEEDS_STATELESS = (
-    "A new chat per run needs a fresh session per run: set persistent_session "
-    "to false, or turn new_chat_per_run off."
+    '"Start each run in a new chat" (new_chat_per_run) needs a fresh session '
+    'per run: turn on "Fresh session each run" (persistent_session false), or '
+    "turn the new chat per run off."
 )
 
 # Each run keeps a tab, and every tab counts against the dashboard's live-tab
 # ceiling, so the switch is held to jobs that run at most once a day.
 _NEW_CHAT_PER_RUN_TOO_OFTEN = (
-    "A new chat per run is for jobs that run at most once a day: every run "
-    "keeps a chat tab. Use a schedule with at least 24 hours between runs, "
-    "or turn new_chat_per_run off."
+    '"Start each run in a new chat" (new_chat_per_run) is for jobs that run at '
+    "most once a day: every run keeps a chat tab. Use a schedule with at least "
+    "24 hours between runs, or turn it off. For a job that runs more often, "
+    '"Fresh session each run" (persistent_session false) gives each run a '
+    "fresh session without a chat tab."
 )
 
 _NOTIFY_ONLY_MESSAGE_ONLY = (
