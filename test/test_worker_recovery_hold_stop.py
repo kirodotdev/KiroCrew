@@ -848,3 +848,101 @@ async def test_a_stop_on_the_idle_bound_worker_drops_its_scheduled_resume(tmp_pa
     assert len(calls) == 2 and "s1" not in rec.due
     assert rung == ["chat_stopped_error"]
     assert len(filed) == 1 and wr.WHY["stopped"] in filed[0], filed
+
+
+class _HeldSave:
+    """The strict save a Stop answers after (``save_slot_off_loop(best_effort=False)``),
+    held open until the test lets it return or fail; every other save goes on."""
+
+    def __init__(self, monkeypatch, fails: bool) -> None:
+        from kiro_crew.dashboard import chat_persistence
+
+        self.entered, self.release, self.fails = asyncio.Event(), asyncio.Event(), fails
+        real = chat_persistence.save_slot_off_loop
+
+        async def save(state, slot, *args, best_effort: bool = True, **kwargs):
+            if best_effort:
+                return await real(state, slot, *args, best_effort=best_effort, **kwargs)
+            self.entered.set()
+            await self.release.wait()
+            if self.fails:
+                raise OSError("disk full")
+            return True
+
+        monkeypatch.setattr(chat_persistence, "save_slot_off_loop", save)
+
+    async def answer_after(self, stop) -> dict:
+        """Run *stop*; it must not answer while the save is held open."""
+        task = asyncio.ensure_future(stop)
+        await asyncio.wait_for(self.entered.wait(), 30)
+        await asyncio.sleep(0)
+        assert not task.done(), "the Stop answered before its save returned"
+        self.release.set()
+        return await asyncio.wait_for(task, 30)
+
+
+def _not_saved(out: dict) -> bool:
+    return out.get("ok") is False and out.get("code") == "stop_not_saved"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True], ids=["saved", "not-saved"])
+async def test_an_idle_stop_answers_after_its_mark_is_saved(tmp_path, monkeypatch, fails):
+    """A due resume dropped by Stop: the answer waits for the save of the row it marks.
+    A save that fails is answered as not saved; the resume stays dropped, the slot dirty."""
+    from test_dashboard_chat import TestRunChatTransientRetry as suite
+
+    from kiro_crew.acp.client import AcpError, _raise_acp_error
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat import _run_chat
+    from kiro_crew.dashboard.chat_api import turn_stop
+    from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
+
+    _bound_world(monkeypatch)
+    monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
+    state = suite._make_state(tmp_path, monkeypatch)
+
+    async def _stream(_msg):
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="work")
+        try:
+            _raise_acp_error(_USER_RATE_FRAME)
+        except AcpError as exc:
+            raise exc from None
+
+    suite._wire_sessions(state, suite._client(_stream))
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+    with patch("kiro_crew.dashboard.chat_runner._recovery_delay", AsyncMock(return_value=None)):
+        await _run_chat(state, slot, "hello")
+        await suite._drain_bg(state)
+        rec = wr.recovery(state)
+        assert rec.due["s1"][1] == "error"
+        held = _HeldSave(monkeypatch, fails)
+        slot._dirty = False
+        out = await held.answer_after(
+            turn_stop.stop_slot_turn(state, slot, source="dashboard", escalate=False)
+        )
+        await suite._drain_bg(state)
+    assert _not_saved(out) is fails and (fails or out["info"] == "held retry dropped")
+    assert "s1" not in rec.due and slot._dirty is fails
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["saved", "not-saved"])
+def test_a_stop_while_held_answers_after_its_mark_is_saved(tmp_path, monkeypatch, fails):
+    """The held retry dropped by Stop: answered once the marked row's save returned."""
+    from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+
+    state, slot, turn, started = _setup(tmp_path, monkeypatch)
+
+    async def main() -> dict:
+        rec = await _held(turn)
+        held = _HeldSave(monkeypatch, fails)
+        slot._dirty = False
+        out = await held.answer_after(stop_slot_turn(state, slot))
+        await rec._release_hold(slot.key)
+        return out
+
+    out = asyncio.run(main())
+    assert _not_saved(out) is fails and (fails or out["info"] == "held retry dropped")
+    assert SYNTHETIC_RECOVERY_KIND not in _kinds(slot) and started == []
+    assert slot._dirty or not fails  # a failed save leaves it to the periodic flush

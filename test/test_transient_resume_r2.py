@@ -192,7 +192,8 @@ def test_an_act_inside_the_continue_window_wins(
 
     def inside(s: _ChatSlot, st: Any) -> None:
         if act == "stop":
-            seen["dropped"] = wr.stop_held(st, s)  # the idle-slot Stop route
+            # The idle-slot Stop route's drop (``stop_held``'s first step, synchronous).
+            seen["dropped"] = bool(tr.stop(wr.recovery(st), s))
         elif act == "switch_off":
             on["v"] = False
         elif act == "question":

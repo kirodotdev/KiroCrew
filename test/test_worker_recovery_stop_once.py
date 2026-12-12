@@ -14,6 +14,7 @@ sign-in, as the recovery's loop and the sign-in poll would.
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from kiro_crew.dashboard import worker_recovery as wr
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: The runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -262,9 +264,15 @@ async def test_a_turn_a_person_starts_after_an_idle_stop_dies_as_itself(tmp_path
         await suite._drain_bg(state)
         death_calls = len(calls)
         held.set()
-        await turn_stop.stop_slot_turn(state, slot, source="dashboard", escalate=False)
+        # The Stop answers once its tell has saved the mark, and that tell waits here
+        # for the person's turn: the Stop drops the waits, then the person sends.
+        stop = asyncio.ensure_future(
+            turn_stop.stop_slot_turn(state, slot, source="dashboard", escalate=False)
+        )
+        await asyncio.sleep(0)
         await _run_chat(state, slot, "try again")  # before the Stop's tell has run
         person_ran.set()
+        await asyncio.wait_for(stop, FALLBACK_TIMEOUT_SECS)
         await suite._drain_bg(state)
         before = len(calls)
         mode["fail"] = False

@@ -171,7 +171,8 @@ def test_stop_during_the_wait_drops_the_resume(started) -> None:
     slot = _died_slot()
     state = _state(slot)
     rec = _die(state, slot)
-    assert wr.stop_held(state, slot) is True
+    with patch.object(wr, "save_now", AsyncMock(return_value=True)):  # the row lands
+        assert asyncio.run(wr.stop_held(state, slot)) is True
     assert slot.key not in rec.due and slot.key not in rec.chat_waits
     assert _rows(slot, TRANSIENT_NOTICE_THROTTLE_GIVE_UP) == 1
     _fire(state, slot)
@@ -489,3 +490,38 @@ async def test_a_stop_before_the_card_keeps_the_bell_and_schedules_no_resume(run
     assert rung == ["chat_stopped_error"]
     assert seen["ctx"].slot.key not in rec.due
     assert seen["ctx"].slot.key not in rec.chat_waits
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["saved", "not-saved"])
+def test_a_stop_during_the_wait_answers_after_the_give_up_row_is_saved(fails) -> None:
+    """An unbound chat's pending resume dropped by Stop: answered once the give-up row's
+    strict save returned; a failed save answers as not saved and leaves the slot dirty."""
+    from kiro_crew.dashboard import chat_persistence
+
+    slot = _died_slot()
+    state = _state(slot)
+    rec = _die(state, slot)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def save(_state, _slot, *_a, best_effort: bool = True, **_kw) -> bool:
+        assert best_effort is False  # the strict save the Stop answers after
+        entered.set()
+        await release.wait()
+        if fails:
+            raise OSError("disk full")
+        return True
+
+    async def main() -> bool | None:
+        task = asyncio.ensure_future(wr.stop_held(state, slot))
+        await asyncio.wait_for(entered.wait(), 30)
+        await asyncio.sleep(0)
+        assert not task.done(), "the Stop answered before its save returned"
+        release.set()
+        return await asyncio.wait_for(task, 30)
+
+    slot._dirty = False
+    with patch.object(chat_persistence, "save_slot_off_loop", save):
+        answered = asyncio.run(main())
+    assert answered is (not fails)
+    assert slot.key not in rec.due and slot.key not in rec.chat_waits
+    assert slot._dirty or not fails  # a failed save leaves it to the periodic flush

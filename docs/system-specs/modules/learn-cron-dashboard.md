@@ -542,10 +542,16 @@ queued entry carrying parked work (reached from `continue_slot_turn` and from th
 signed-out queue start). A Stop there finds no entry and does not stop that resume.
 A told Stop marks the dead turn's newest row with meta
 after its newest turn opener (`meta.recovery_stop_told`, set in `_Recovery._stopped` and
-saved with `save_slot_off_loop` before the bell), and it is read at one place, `_resume`,
+saved before the bell by `save_now`, a strict `save_slot_off_loop`), and it is read at one
+place, `_resume`,
 for every reason: a turn whose rows after its opener carry the mark sends nothing and
 says nothing more, not on a timer, not when the sign-in returns, not after a gateway
-start. A newer turn has a newer opener, so its death goes on as itself. The work item's
+start. The Stop answers only once the row that carries it is saved: that mark, or an unbound
+chat's give-up row (`transient_resume.stop`). The drop itself happens at once, in memory. A
+save that fails leaves the slot dirty for the periodic flush, and the Stop answers
+`stop_not_saved` (`ok: false`, the shape of a cron pause that did not save): the worker is
+stopped, and a restart before the flush lands resumes it. A tell that ends before any mark
+(the chat running again, not interrupted, a newer turn, no open item) has nothing to save. A newer turn has a newer opener, so its death goes on as itself. The work item's
 text is not read: a worker's own report never meets it. The mark is never sent to the
 model (the replay reads named meta keys only). Limit: `_stopped` calls
 `save_slot_off_loop` with its default `best_effort=True`, so an I/O error such as a full
