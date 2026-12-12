@@ -66,9 +66,6 @@ def _audited(harness, outcome: str) -> list[int]:
 
 
 def test_cancelled_queued_calls_do_not_fill_the_busy_queue(monkeypatch):
-    # The cap the loop enforces with the runtime fabric off (main's 32); the module
-    # constant carries the fabric's larger bound.
-    monkeypatch.setattr(mcp_shared, "PENDING_CALLS_MAX", 32)
     call_tool, started, release = _slow_then_echo()
     harness = _LoopHarness(monkeypatch, call_tool)
     try:

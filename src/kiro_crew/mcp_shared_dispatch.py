@@ -37,6 +37,7 @@ from kiro_crew.mcp_shared_calls import (
     DEFERRED_PARKED_MAX,
     DEFERRED_STEP_STUCK_SECS,
     DEFERRED_STEP_WORKERS,
+    FABRIC_PENDING_CALLS_MAX,
     INFLIGHT_REPORT_SECS,
     OFFLOAD_STEP_WORKERS,
     PENDING_CALLS_MAX,
@@ -1566,9 +1567,7 @@ def _run_stdio_dispatch_loop(
                     # at dispatch time via _cancelled_ids, or at the cap: a cancelled
                     # call is no load, so it is settled then and holds no slot.
                     elif method == "tools/call" and req_id is not None:
-                        # Off, main's bound, 32 (a lower patched bound still holds).
-                        off_cap = min(PENDING_CALLS_MAX, 32)
-                        cap = PENDING_CALLS_MAX if runtime_fabric_on() else off_cap
+                        cap = FABRIC_PENDING_CALLS_MAX if runtime_fabric_on() else PENDING_CALLS_MAX
                         if len(_pending_calls) >= cap:
                             _settle_cancelled_pending()
                         if len(_pending_calls) >= cap:

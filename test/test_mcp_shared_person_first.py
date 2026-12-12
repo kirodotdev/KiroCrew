@@ -128,7 +128,7 @@ def test_the_shared_queues_hold_a_fleet_of_conductors() -> None:
     """4 conductors x 1000 workers: a full queue refuses a call (17 conductors of
     100 calls passed the old 1024; 64 parked calls refused a dispatch that had
     already acted). Both bounds sit past such a fleet, so calls wait."""
-    from kiro_crew.mcp_shared_calls import DEFERRED_PARKED_MAX, PENDING_CALLS_MAX
+    from kiro_crew.mcp_shared_calls import DEFERRED_PARKED_MAX, FABRIC_PENDING_CALLS_MAX
 
-    assert PENDING_CALLS_MAX >= 16 * 4000
+    assert FABRIC_PENDING_CALLS_MAX >= 16 * 4000
     assert DEFERRED_PARKED_MAX >= 4 * 4000
