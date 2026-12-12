@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import _sqlite_compat, diagnose_probes, sqlite_wal
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from kiro_crew.vector_memory import (
     VectorMemoryStore,
     create_member_database,
@@ -123,7 +124,7 @@ def test_a_member_reopen_on_a_network_mount_keeps_the_wal_a_lockless_writer_uses
         [sys.executable, "-c", _MEMBER_REOPEN_ON_NETWORK, str(db), second_driver],
         cwd=tmp_path,
         check=True,
-        timeout=120,
+        timeout=FALLBACK_TIMEOUT_SECS,
         env=os.environ.copy(),
     )
 
