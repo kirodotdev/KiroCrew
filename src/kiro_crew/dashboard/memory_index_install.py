@@ -35,11 +35,7 @@ import os
 from typing import Any
 
 from kiro_crew.apps.registry import minimal_env
-from kiro_crew.dashboard.handlers.memory import (
-    _ensure_pip_available,
-    _pip_env,
-    _redact_pip_stderr,
-)
+from kiro_crew.dashboard.handlers.memory import _ensure_pip_available, _redact_pip_stderr
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.memory_index import store_index
 from kiro_crew.platform_compat import is_bundled_interpreter, isolated_python_argv, kill_and_reap
@@ -103,7 +99,7 @@ async def _pip_install() -> str:
         promote_staged_wheels,
         reset_staging_dir,
     )
-    from kiro_crew.sandbox_site_prefix import gateway_site_dir, provisioning_staging_dir
+    from kiro_crew.provisioned_prefix import gateway_site_dir, provisioning_staging_dir
 
     staging = provisioning_staging_dir("usearch")
     try:
@@ -125,7 +121,7 @@ async def _pip_install() -> str:
             stderr=asyncio.subprocess.PIPE,
             # The same allowlist as the faiss-cpu download: no channel tokens or
             # owner id reach a child that runs packaging code.
-            env=await asyncio.to_thread(_pip_env, minimal_env()),
+            env=minimal_env(),
         )
         try:
             _, stderr = await asyncio.wait_for(proc.communicate(), timeout=INSTALL_TIMEOUT_SECS)

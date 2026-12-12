@@ -77,16 +77,6 @@ def _plain_gateway_checkout(_floor_monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _plain_gateway_venv(_floor_monkeypatch):
-    """Pin the gateway's provisioning prefix.
-
-    The provisioning prefix stays under the active crew home, where the resolver puts it.
-    """
-    gateway_site = os.path.join(str(config_dir()), "gateway-site")
-    _floor_monkeypatch.setattr(sandbox, "_resolved_gateway_site_targets", lambda: (gateway_site,))
-
-
-@pytest.fixture(autouse=True)
 def _hooks_dir_as_the_live_home_spells_it(_floor_monkeypatch):
     """Pin the user's hooks directory to the one spelling a live host gives it.
 
@@ -535,9 +525,8 @@ class TestLeafOnlyNamesHaveNoBetterHold:
 
     #: Crew-home names the plan spells at fewer homes than the rest: the
     #: relocated home's ``run``, whose default-home spelling is the
-    #: ``<isolated>`` line above; and ``gateway-site``, the provisioning prefix the
-    #: running gateway imports from, which exists only under the active home.
-    FEWER_SPELLINGS: frozenset[str] = frozenset({"<crew>/run", "<crew>/gateway-site"})
+    #: ``<isolated>`` line above.
+    FEWER_SPELLINGS: frozenset[str] = frozenset({"<crew>/run"})
 
     @staticmethod
     def _observed() -> dict[str, dict[str, int]]:

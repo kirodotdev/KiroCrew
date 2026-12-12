@@ -933,32 +933,13 @@ async def api_memory_embedding_status(request: web.Request) -> web.Response:
     )
 
 
-def _bundled_pip_wheel_or_none() -> str:
-    """The pip wheel CPython's ``ensurepip`` ships, as a path, when pip is not installed.
-
-    ``""`` when pip already imports or no wheel ships. pip runs straight from that
-    wheel on ``PYTHONPATH``, the way ``ensurepip`` itself does, so nothing is written
-    into the interpreter's ``site-packages``: the download stays one pinned wheel fetch.
-    """
-    try:
-        import pip  # noqa: F401
-
-        return ""
-    except ImportError:
-        pass
-    from kiro_crew.apps.backend_runtime.provisioning import _bundled_pip_wheel
-
-    wheel = _bundled_pip_wheel()
-    return str(wheel) if wheel is not None else ""
-
-
 async def _ensure_pip_available() -> tuple[bool, str]:
-    """Whether pip can run for the accelerator download, as ``(ok, error_message)``.
-
-    Some packaged or minimal Python runtimes ship without an installed pip. They
-    still carry ``ensurepip``'s bundled pip wheel, which :func:`_pip_env` puts on
-    the download's ``PYTHONPATH``; nothing is installed. ``error_message`` is empty
-    on success.
+    """Ensure pip is importable in the runtime interpreter.
+    Some packaged or minimal Python runtimes ship without pip, so a bare
+    ``sys.executable -m pip install`` fails with "No module named pip" and the
+    faiss-cpu install below never runs. Bootstrap pip via ``ensurepip`` (shipped
+    with CPython) first. No-op when pip already imports. Returns
+    ``(ok, error_message)`` — ``error_message`` is empty on success.
     """
     try:
         import pip  # noqa: F401
@@ -966,23 +947,52 @@ async def _ensure_pip_available() -> tuple[bool, str]:
         return True, ""
     except ImportError:
         pass
-    if await asyncio.to_thread(_bundled_pip_wheel_or_none):
+    try:
+        sandboxed_argv, cleanup = await wrap_argv_async(
+            isolated_python_argv("-m", "ensurepip", "--upgrade"),
+            mode="standard",
+            _prepare=wrap_argv,
+        )
+    except SandboxUnavailableError as exc:
+        # Fail-closed sandbox (any host with no OS backend). Report it as a
+        # normal not-ok result: the caller resets the setup status and returns a
+        # 500, so an escaping exception can never leave the non-terminal
+        # "installing_faiss" latched and 409 every later Enable click.
+        return False, f"pip bootstrap could not run in a sandbox: {exc}"
+    sandboxed_argv = cgroup_scope_argv(sandboxed_argv)  # cgroup DoS ceiling
+    try:
+        proc = await create_subprocess_limited(
+            *sandboxed_argv,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            # don't leak secrets to pip subprocesses (same reason and same
+            # helper as the sibling pip spawn in apps/backend_runtime/provisioning.py): `standard`
+            # mode scrubs only _SENSITIVE_ENV_PREFIXES, and on a host where no
+            # launcher runs at all nothing else strips the gateway's channel
+            # tokens or owner id from a child that executes packaging code.
+            env=minimal_env(),
+        )
+        try:
+            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
+        except asyncio.TimeoutError:
+            await kill_and_reap(proc)
+            logger.warning("ensurepip bootstrap timed out")
+            return False, "pip bootstrap (ensurepip) timed out"
+        except asyncio.CancelledError:
+            await kill_and_reap(proc)
+            raise
+        if proc.returncode != 0:
+            logger.warning("ensurepip bootstrap failed: %s", _redact_pip_stderr(stderr))
+            return False, "pip bootstrap (ensurepip) failed"
+        importlib.invalidate_caches()
+        logger.info("Bootstrapped pip via ensurepip")
         return True, ""
-    return False, "pip is not available: this Python has neither pip nor ensurepip's pip wheel"
-
-
-def _pip_env(base: dict[str, str]) -> dict[str, str]:
-    """The environment for a sandboxed pip download.
-
-    *base* (the caller's :func:`minimal_env`: no channel tokens or owner id reach a
-    child that runs packaging code), plus ``ensurepip``'s bundled pip wheel at the
-    front of ``PYTHONPATH`` when the interpreter has no pip installed.
-    """
-    env = dict(base)
-    wheel = _bundled_pip_wheel_or_none()
-    if wheel:
-        env["PYTHONPATH"] = os.pathsep.join(p for p in (wheel, env.get("PYTHONPATH")) if p)
-    return env
+    finally:
+        if cleanup:
+            try:
+                os.unlink(cleanup)
+            except OSError:
+                pass
 
 
 async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
@@ -1135,7 +1145,7 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
             )
 
             try:
-                from kiro_crew.sandbox_site_prefix import provisioning_staging_dir
+                from kiro_crew.provisioned_prefix import provisioning_staging_dir
 
                 await asyncio.to_thread(require_pinned_wheel_for_host, "faiss-cpu")
                 _staging = provisioning_staging_dir("faiss-cpu")
@@ -1206,7 +1216,7 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                         # pip.conf (HOME is kept) or by hand -- faiss is an
                         # accelerator and recall falls back to the stdlib cosine
                         # path, which is the cheaper side of this trade.
-                        env=await asyncio.to_thread(_pip_env, minimal_env()),
+                        env=minimal_env(),
                     )
                     try:
                         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
@@ -1239,7 +1249,7 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                             PromoteError,
                             promote_staged_wheels,
                         )
-                        from kiro_crew.sandbox_site_prefix import gateway_site_dir
+                        from kiro_crew.provisioned_prefix import gateway_site_dir
 
                         try:
                             await asyncio.to_thread(

@@ -133,10 +133,6 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     # The internal-sandbox switch rides the same field and is pinned off the same way.
     monkeypatch.setattr(sandbox, "_resolved_kiro_internal_settings_targets", lambda: [])
     monkeypatch.setattr(sandbox, "_resolved_kiro_hooks_targets", lambda: [])
-    # The gateway provisioning prefix resolves under this machine's data home, so pin it
-    # off to keep the golden machine-independent; test_sandbox_site_prefix_seal covers the
-    # seal. Same reasoning as the site-packages directories pinned off above.
-    monkeypatch.setattr(sandbox, "_resolved_gateway_site_targets", lambda: ())
     monkeypatch.setattr(sandbox, "carveout_chain_has_planted_link", lambda _path: False)
     # The seal-parent walk stops inside the pinned root, so no golden names this machine.
     walk = sandbox._literal_ancestor_guards

@@ -78,7 +78,6 @@ from kiro_crew import (
     sandbox_slice,
     sandbox_spawn,
     sandbox_staging,
-    sandbox_startup_seals,
     sandbox_tiers,
     sandbox_unavailable,
     sandbox_workspace,
@@ -100,7 +99,6 @@ _CARVED: dict[str, ModuleType] = {
     m.__name__: m
     for m in (
         sandbox_leaves,
-        sandbox_startup_seals,
         sandbox_tiers,
         sandbox_precreate,
         sandbox_seals,
@@ -164,7 +162,6 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _CREW_SANDBOX_VISIBLE_LEAVES _crew_home_entries _CREW_HIDDEN_DIRS _CREW_READONLY_TARGETS
         _CREW_CHILD_WITHHELD_LEAVES _CREW_CHILD_READABLE_LEAVES crew_host_runtime_leaves
         """.split()),
-    "kiro_crew.sandbox_startup_seals": ("_resolved_gateway_site_targets",),
     "kiro_crew.sandbox_tiers": tuple("""
         _resolved_kiro_agents_targets _resolved_mate_ledger_targets
         _PACKAGED_INSTALL_DIR_NAMES install_root_targets_for
@@ -435,7 +432,6 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
             "kiro_crew.sandbox_seals",
             "kiro_crew.sandbox_seatbelt",
             "kiro_crew.sandbox_staging",
-            "kiro_crew.sandbox_startup_seals",
             "kiro_crew.sandbox_tiers",
             "kiro_crew.sandbox_workspace",
         }

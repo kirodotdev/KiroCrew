@@ -134,7 +134,6 @@ logger = logging.getLogger(__name__)
 #: indexes them, so no reader can find one half-built.
 _CARVED_OWNERS: tuple[str, ...] = (
     "kiro_crew.sandbox_leaves",
-    "kiro_crew.sandbox_startup_seals",
     "kiro_crew.sandbox_tiers",
     "kiro_crew.sandbox_precreate",
     "kiro_crew.sandbox_seals",
@@ -741,9 +740,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _sweep_legacy_md_notebook_temps,
         _sweep_one_md_notebook_state_dir,
         live_target_pointer_unfitness,
-    )
-    from kiro_crew.sandbox_startup_seals import (  # noqa: F401
-        _resolved_gateway_site_targets,
     )
     from kiro_crew.sandbox_tiers import (  # noqa: F401
         _AGENT_DENIED_ENV_KEYS,

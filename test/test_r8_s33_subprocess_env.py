@@ -58,20 +58,6 @@ _GIT_SUPPRESSION = {
 
 
 @pytest.fixture(autouse=True)
-def _every_pinned_wheel_fits_this_host(_floor_monkeypatch):
-    """Answer the pinned-wheel host check with "fits", so the download path runs on any host.
-
-    The check reads this machine's platform tags, and a developer's macOS 14 or old-glibc
-    host has no pinned faiss-cpu wheel; ``test_provisioning_wheels_host.py`` pins it.
-    """
-    from kiro_crew import provisioning_wheels
-
-    _floor_monkeypatch.setattr(
-        provisioning_wheels, "require_pinned_wheel_for_host", lambda dist: None
-    )
-
-
-@pytest.fixture(autouse=True)
 def _parent_home(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """Give the parent a ``HOME`` so the pass-through assertion measures the allowlist.
 
@@ -207,17 +193,30 @@ def _fake_proc(returncode: int) -> MagicMock:
     return proc
 
 
-# memory_embeddings.py -- the pip download environment and spawn
-def test_pip_download_env_is_scrubbed(monkeypatch):
-    """``memory._pip_env`` (the download's environment) keeps the scrub when it adds
-    ensurepip's bundled pip wheel for an interpreter with no pip."""
+# memory_embeddings.py -- the two pip spawns
+def test_pip_bootstrap_spawn_env_is_scrubbed(monkeypatch):
+    """``memory._ensure_pip_available`` runs ``python -m ensurepip``."""
     from kiro_crew.dashboard.handlers import memory
 
     monkeypatch.setenv(_PLANTED_KEY, _PLANTED_VALUE)
-    monkeypatch.setattr(memory, "_bundled_pip_wheel_or_none", lambda: "/py/pip.whl")
-    env = memory._pip_env(memory.minimal_env())
-    assert env["PYTHONPATH"].startswith("/py/pip.whl")
-    _assert_scrubbed_and_usable({"env": env}, "memory._pip_env")
+    # A None entry in sys.modules makes ``import pip`` raise ImportError, which
+    # is the branch that spawns, without touching the real package.
+    monkeypatch.setitem(sys.modules, "pip", None)
+
+    async def _no_launcher(argv, *a, **kw):
+        return list(argv), None
+
+    monkeypatch.setattr(memory, "wrap_argv_async", _no_launcher)
+    monkeypatch.setattr(memory, "cgroup_scope_argv", lambda argv: list(argv))
+
+    async def _capture(*args, **kwargs):
+        raise _Captured(kwargs)
+
+    monkeypatch.setattr(memory, "create_subprocess_limited", _capture)
+
+    with pytest.raises(_Captured) as excinfo:
+        asyncio.run(memory._ensure_pip_available())
+    _assert_scrubbed_and_usable(excinfo.value.kwargs, "memory._ensure_pip_available")
 
 
 def test_faiss_install_spawn_env_is_scrubbed(monkeypatch):

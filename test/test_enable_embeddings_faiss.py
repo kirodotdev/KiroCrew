@@ -701,62 +701,59 @@ class TestEnsurePipBootstrap:
         mock_exec.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_runs_from_the_bundled_wheel_when_pip_missing(self) -> None:
-        # pip absent but ensurepip's wheel ships -> ok, and nothing is spawned:
-        # pip runs from the wheel on PYTHONPATH, nothing is installed.
+    async def test_bootstraps_pip_when_missing(self) -> None:
+        # pip absent -> ensurepip runs; success returns ok.
+        proc = _mock_proc(rc=0)
         with patched_sys_modules({"pip": None}), \
-             patch(f"{_MOD}._bundled_pip_wheel_or_none", return_value="/py/ensurepip/_bundled/pip-25.whl"), \
-             patch("asyncio.create_subprocess_exec") as mock_exec:
+             patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)), \
+             patch("asyncio.create_subprocess_exec", return_value=proc) as mock_exec:
             ok, err = await mem_mod._ensure_pip_available()
-            env = mem_mod._pip_env({"PATH": "/usr/bin", "PYTHONPATH": "/keep"})
         assert ok is True
         assert err == ""
-        mock_exec.assert_not_called()
-        assert env["PYTHONPATH"].split(os.pathsep) == ["/py/ensurepip/_bundled/pip-25.whl", "/keep"]
-        assert env["PATH"] == "/usr/bin"
+        argv = mock_exec.call_args[0]
+        assert "ensurepip" in argv
+        assert "--upgrade" in argv
 
     @pytest.mark.asyncio
-    async def test_pip_env_is_unchanged_when_pip_is_installed(self) -> None:
-        with patch(f"{_MOD}._bundled_pip_wheel_or_none", return_value=""):
-            assert mem_mod._pip_env({"PATH": "/usr/bin"}) == {"PATH": "/usr/bin"}
-
-    @pytest.mark.asyncio
-    async def test_returns_error_when_neither_pip_nor_wheel(self) -> None:
+    async def test_returns_error_when_ensurepip_fails(self) -> None:
+        # pip absent and ensurepip exits non-zero -> ok=False with a message.
+        proc = _mock_proc(rc=1, stderr=b"ensurepip is not available")
         with patched_sys_modules({"pip": None}), \
-             patch(f"{_MOD}._bundled_pip_wheel_or_none", return_value=""), \
-             patch("asyncio.create_subprocess_exec") as mock_exec:
+             patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)), \
+             patch("asyncio.create_subprocess_exec", return_value=proc):
             ok, err = await mem_mod._ensure_pip_available()
         assert ok is False
-        assert "pip is not available" in err
-        mock_exec.assert_not_called()
+        assert "ensurepip" in err
 
     @pytest.mark.asyncio
-    async def test_enable_returns_500_when_pip_unavailable(self, tmp_path: Path) -> None:
-        # End-to-end: faiss missing AND no pip -> handler 500s before attempting
-        # the faiss download, with status reset to idle.
+    async def test_enable_returns_500_when_pip_bootstrap_fails(self, tmp_path: Path) -> None:
+        # End-to-end: faiss missing AND pip bootstrap fails -> handler 500s
+        # before attempting the faiss install, with status reset to idle.
         cfg_path = tmp_path / "kirocrew.json"
         cfg_path.write_text("{}", encoding="utf-8")
+        # faiss_available=False, but do NOT inject a fake pip -> force the
+        # bootstrap path; make ensurepip (the only subprocess) fail.
         store = MagicMock()
         store.embed_fn = None
         store.load_faiss_index = MagicMock()
+        proc = _mock_proc(rc=1, stderr=b"ensurepip is not available")
 
         with patch(f"{_MOD}.model_download_manager", return_value=_mock_mgr()), \
              patch(f"{_MOD}.model_file_present", return_value=True), \
              patch(f"{_MOD}.KiroCrewConfig.load", return_value=MagicMock()), \
              patch(f"{_MOD}.config_path", return_value=cfg_path), \
-             patch("asyncio.create_subprocess_exec") as mock_exec, \
+             patch("asyncio.create_subprocess_exec", return_value=proc), \
              patched_sys_modules({"faiss": None, "pip": None}), \
-             patch(f"{_MOD}._bundled_pip_wheel_or_none", return_value=""), \
              patch(f"{_MOD}._get_vector_store", return_value=store), \
              patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)):
             async with TestClient(TestServer(_make_app())) as c:
                 resp = await c.post("/api/memory/enable-embeddings")
                 assert resp.status == 500
                 body = await resp.json()
-                assert "pip is not available" in body["error"]
-        mock_exec.assert_not_called()
+                assert "pip bootstrap" in body["error"]
+
         assert mem_mod._embedding_setup_status["step"] == "idle"
-        assert "pip is not available" in str(mem_mod._embedding_setup_status["error"])
+        assert "pip bootstrap" in str(mem_mod._embedding_setup_status["error"])
 
 
 class TestSetMigratedFailClosed:
