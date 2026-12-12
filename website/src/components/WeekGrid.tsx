@@ -3,6 +3,7 @@ import type { CronJob } from '../types'
 import { browserTimeZone, convertCronTime, hourFractionInTz, jobSourceZone, todayCronDowInTz } from '../utils/tz'
 import { fmtDateFields, fmtWeekday } from '../i18n/format'
 import { i18nT } from '../i18n/t'
+import { DOW_NAMES } from '../utils/cronUtils'
 
 /** Grid columns, Monday-first. `DAY_COUNT` carries the index contract that
  *  CRON_TO_GRID maps into; `dayLabel(i)` renders the localized name. Splitting
@@ -134,7 +135,9 @@ export function parseCronSlots(job: CronJob, renderTz: string, now: Date = new D
   const parts = expr.split(/\s+/)
   if (parts.length !== 5) return []
 
-  const [minF, hourF, domF, monF, dowF] = parts
+  const [minF, hourF, domF, monF, rawDowF] = parts
+  // croniter reads `mon-fri`; spell the weekday names as numbers so the field parses.
+  const dowF = rawDowF.replace(/[a-z]+/gi, n => { const i = DOW_NAMES[n.toUpperCase()]; return i === undefined ? n : String(i) })
   const minutes = parseField(minF, 0, 59)
   const hours = parseField(hourF, 0, 23)
   const rawDows = parseField(dowF, 0, 7)
@@ -182,7 +185,8 @@ function expandRange(s: string, min: number, max: number): number[] {
   const m = s.match(/^(\d+)-(\d+)$/)
   // Day-of-week only (max 7): a range may end on Sunday written as 0 (`5-0`), croniter reads that as 7.
   if (m) { const a = parseInt(m[1]), b = parseInt(m[2]); return range(a, max === 7 && a > 0 && b === 0 ? 7 : b) }
-  const n = parseInt(s)
+  // Digits only: `5#2` and `5L` are not the plain day 5.
+  const n = /^\d+$/.test(s) ? parseInt(s) : NaN
   return !isNaN(n) && n >= min && n <= max ? [n] : []
 }
 
