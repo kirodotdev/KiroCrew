@@ -31,6 +31,9 @@ import zhCN from '../i18n/locales/zh-CN.json'
  * fixture only ever moves something.
  */
 
+/** The run button. Its info tip is a button too, so the run button is found by name. */
+const runButton = () => screen.getByRole('button', { name: /^(File existing sessions|Filing\.\.\.)$/ })
+
 function report(over: Partial<BackfillReport> = {}): BackfillReport {
   return {
     folder_name: 'Slack',
@@ -98,7 +101,7 @@ describe('ChannelFolderBackfill', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderButton({ namespace: 'telegram' })
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
     const [url, init] = fetchMock.mock.calls[0]
@@ -123,7 +126,7 @@ describe('ChannelFolderBackfill', () => {
     )
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     expect(await screen.findByText('Standup')).toBeTruthy()
     expect(screen.getByText('Release plan')).toBeTruthy()
@@ -141,7 +144,7 @@ describe('ChannelFolderBackfill', () => {
     )
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     expect(await screen.findByText(/Moved 1 session into the Slack folder\./)).toBeTruthy()
   })
@@ -155,7 +158,7 @@ describe('ChannelFolderBackfill', () => {
     vi.stubGlobal('fetch', answer(report({ moved })))
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     expect(await screen.findByText('Chat 0')).toBeTruthy()
     // Eight named up front, so the panel's own controls stay on screen.
@@ -185,7 +188,7 @@ describe('ChannelFolderBackfill', () => {
     vi.stubGlobal('fetch', answer(report({ moved })))
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     expect(await screen.findByText('Chat 7')).toBeTruthy()
     expect(screen.queryByTestId('backfill-expand')).toBeNull()
@@ -198,7 +201,7 @@ describe('ChannelFolderBackfill', () => {
     )
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     expect(await screen.findByText(/Untitled Slack session/i)).toBeTruthy()
   })
@@ -207,7 +210,7 @@ describe('ChannelFolderBackfill', () => {
     vi.stubGlobal('fetch', answer(report({ moved: [] })))
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     expect(await screen.findByText(/Nothing to move/i)).toBeTruthy()
     expect(screen.queryByTestId('backfill-result')).toBeNull()
@@ -217,7 +220,7 @@ describe('ChannelFolderBackfill', () => {
     vi.stubGlobal('fetch', answer(report({ reason: 'not_configured' })))
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     expect(await screen.findByText(/Save the folder name first/i)).toBeTruthy()
   })
@@ -229,7 +232,7 @@ describe('ChannelFolderBackfill', () => {
     )
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     expect(await screen.findByText(/No folder named Team chat exists yet/i)).toBeTruthy()
   })
@@ -242,7 +245,7 @@ describe('ChannelFolderBackfill', () => {
     vi.stubGlobal('fetch', answer(report({ reason: 'unavailable' })))
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     expect(await screen.findByTestId('backfill-store-failure')).toBeTruthy()
   })
@@ -251,7 +254,7 @@ describe('ChannelFolderBackfill', () => {
     vi.stubGlobal('fetch', answer(report({ reason: 'not_configured' })))
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     expect(await screen.findByText(/Save the folder name first/i)).toBeTruthy()
     expect(screen.queryByTestId('backfill-store-failure')).toBeNull()
@@ -272,7 +275,7 @@ describe('ChannelFolderBackfill', () => {
     )
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     expect(await screen.findByText(/12 still unfiled/i)).toBeTruthy()
     // It says WHY a second click helps, and it must not claim anything failed.
@@ -301,7 +304,7 @@ describe('ChannelFolderBackfill', () => {
     )
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     expect(await screen.findByText(/Could not move 4 sessions/i)).toBeTruthy()
     expect(screen.getByTestId('backfill-write-failures')).toBeTruthy()
@@ -329,7 +332,7 @@ describe('ChannelFolderBackfill', () => {
     )
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     // Leads with the failure and names BOTH effects of another click: the reader
     // could not tell from the previous wording whether one more click continues,
@@ -363,7 +366,7 @@ describe('ChannelFolderBackfill', () => {
     )
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     // The note must say the folder went away DURING the run. The
     // not-created-yet wording would contradict the receipt sitting under it.
@@ -394,7 +397,7 @@ describe('ChannelFolderBackfill', () => {
     vi.stubGlobal('fetch', answer(report({ reason: 'all_failed', remaining: 3, failed: 3 })))
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     expect(await screen.findByText(/Could not move 3 sessions/i)).toBeTruthy()
     expect(screen.getByTestId('backfill-write-failures')).toBeTruthy()
@@ -421,7 +424,7 @@ describe('ChannelFolderBackfill', () => {
     )
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     expect(
       await screen.findByText(/The Slack folder was removed while this ran, so nothing was filed/i),
@@ -441,7 +444,7 @@ describe('ChannelFolderBackfill', () => {
     vi.stubGlobal('fetch', answer(report({ reason: 'folder_missing' })))
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     expect(await screen.findByText(/No folder named Slack exists yet/i)).toBeTruthy()
     expect(screen.queryByText(/was removed while this ran/i)).toBeNull()
@@ -469,7 +472,7 @@ describe('ChannelFolderBackfill', () => {
     )
     const { container } = renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
     await screen.findByTestId('backfill-result')
 
     const alerts = Array.from(container.querySelectorAll('[role="alert"]'))
@@ -497,7 +500,7 @@ describe('ChannelFolderBackfill', () => {
     vi.stubGlobal('fetch', answer(report({ reason: 'all_failed', remaining: 2, failed: 2 })))
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     const notices = await screen.findByTestId('backfill-notices')
     const failure = screen.getByTestId('backfill-write-failures')
@@ -524,7 +527,7 @@ describe('ChannelFolderBackfill', () => {
     )
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     expect(await screen.findByText(/must be moved by hand/i)).toBeTruthy()
     expect(screen.queryByText(/will appear inside/i)).toBeNull()
@@ -561,7 +564,7 @@ describe('ChannelFolderBackfill', () => {
       )
       renderButton()
 
-      fireEvent.click(screen.getByRole('button'))
+      fireEvent.click(runButton())
       await screen.findByTestId('backfill-result')
 
       expect(invalidated, 'the folder list must be invalidated').toContain('["chat-folders"]')
@@ -589,7 +592,7 @@ describe('ChannelFolderBackfill', () => {
     )
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     expect(await screen.findByText(/hosts this dashboard/i)).toBeTruthy()
     expect(screen.getByText(/Open the dashboard there and click again/i)).toBeTruthy()
@@ -610,10 +613,10 @@ describe('ChannelFolderBackfill', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
     expect(await screen.findByText('Standup')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
     await waitFor(() => expect(screen.queryByText('Standup')).toBeNull())
     await act(async () => {
       release({ ok: true, status: 200, json: () => Promise.resolve(report({ moved: [] })) })
@@ -648,14 +651,14 @@ describe('ChannelFolderBackfill', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
     expect(await screen.findByText('Standup')).toBeTruthy()
     // On the CURRENT run the failure count still renders, and the headline is
     // already the instruction (without the "earlier run" demarcation).
     expect(screen.getByTestId('backfill-write-failures')).toBeTruthy()
     expect(screen.getByText(/Move 2 sessions back by hand\./)).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
     expect(await screen.findByText('Retro')).toBeTruthy()
 
     // The first run's names are still on the card, with the note that explains
@@ -717,11 +720,11 @@ describe('ChannelFolderBackfill', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
     expect(await screen.findByText('Standup')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
     expect(await screen.findByText('Release plan')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
     expect(await screen.findByText(/Nothing to move/i)).toBeTruthy()
 
     expect(screen.getAllByTestId('backfill-stranded-result')).toHaveLength(2)
@@ -753,11 +756,11 @@ describe('ChannelFolderBackfill', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
     expect(await screen.findByText('Standup')).toBeTruthy()
     const before = screen.getByTestId('backfill-result')
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
     expect(await screen.findByText('Retro')).toBeTruthy()
 
     expect(screen.getByTestId('backfill-stranded-result')).toBe(before)
@@ -779,10 +782,10 @@ describe('ChannelFolderBackfill', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
     expect(await screen.findByText(/so nothing was filed/i)).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
     expect(await screen.findByText('Retro')).toBeTruthy()
 
     expect(screen.queryByTestId('backfill-stranded-result')).toBeNull()
@@ -796,10 +799,10 @@ describe('ChannelFolderBackfill', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
-    await waitFor(() => expect(screen.getByRole('button')).toBeDisabled())
-    fireEvent.click(screen.getByRole('button'))
+    await waitFor(() => expect(runButton()).toBeDisabled())
+    fireEvent.click(runButton())
     expect(fetchMock).toHaveBeenCalledTimes(1)
     await act(async () => {
       release({ ok: true, status: 200, json: () => Promise.resolve(report()) })
@@ -811,8 +814,8 @@ describe('ChannelFolderBackfill', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderButton({ disabled: true })
 
-    expect(screen.getByRole('button')).toBeDisabled()
-    fireEvent.click(screen.getByRole('button'))
+    expect(runButton()).toBeDisabled()
+    fireEvent.click(runButton())
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })
@@ -972,7 +975,7 @@ describe('ChannelFolderBackfill on an expired session', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
@@ -985,7 +988,7 @@ describe('ChannelFolderBackfill on an expired session', () => {
     const fetchMock = denyWithExhaustedRefresh()
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith('/api/auth/refresh', expect.anything()),
@@ -996,7 +999,7 @@ describe('ChannelFolderBackfill on an expired session', () => {
     denyWithExhaustedRefresh()
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     await waitFor(() => expect(banner()).not.toBeNull())
     expect(isAuthBannerShown()).toBe(true)
@@ -1013,7 +1016,7 @@ describe('ChannelFolderBackfill on an expired session', () => {
     denyWithExhaustedRefresh()
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     const notice = await screen.findByTestId('session-folder-backfill-error')
     expect(notice.textContent).toBe(enManual.api.client.session_expired_sign_in_again)
@@ -1041,7 +1044,7 @@ describe('ChannelFolderBackfill on an expired session', () => {
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(response(403, remote))))
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     const notice = await screen.findByTestId('session-folder-backfill-error')
     expect(notice.textContent).toBe(remote.error)
@@ -1060,7 +1063,7 @@ describe('ChannelFolderBackfill on an expired session', () => {
     )
     renderButton()
 
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(runButton())
 
     const notice = await screen.findByTestId('session-folder-backfill-error')
     expect(notice.textContent).toBe(en.pages.settings.botChannelPanel.backfill_unavailable)

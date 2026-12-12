@@ -7,6 +7,7 @@ import { api } from '../../../api/client'
 import { mergeIntoDraft } from '../../../utils/chatDrafts'
 import { i18nT } from '../../../i18n/t'
 import type { FollowupStartMode } from '../../../components/FollowUpCard'
+import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 
 interface FollowupCardActionsOptions {
   dispatch: AppDispatch
@@ -32,8 +33,8 @@ export function useFollowupCardActions({
   // routes, in useFollowupStarts, pre-fill the new session or, with one-click
   // send on, send there). `setPendingInput` is consumed by
   // usePendingInputIntake (called from ChatPage), which drops the text into the
-  // composer and flags the prefill hint — the same path the Projects page and
-  // command palette use, so there is one prefill mechanism, not a parallel one.
+  // composer and flags the prefill hint — the same path the Projects page uses,
+  // so there is one prefill mechanism, not a parallel one.
   //
   // Live per-slot card timestamps, read inside async actions without making them
   // depend on (and re-create on) every card change.
@@ -108,6 +109,11 @@ export function useFollowupCardActions({
 // a route change while the card itself lives on in Redux: a click on a remounted
 // card must not run the same prompt in a second session.
 const pendingFollowupStarts = new Set<string>()
+/** Test seam: no follow-up start in flight, as at load. */
+function __resetFollowupStartsForTests(): void {
+  pendingFollowupStarts.clear()
+}
+registerModuleStateReset(__resetFollowupStartsForTests)
 
 interface FollowupStartsOptions {
   activeSlot: string | null

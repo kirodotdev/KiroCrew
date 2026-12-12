@@ -3,7 +3,7 @@
  * waits for review (GET /api/security/config-pending `count > 0`), named for that
  * cause, and stays dark at 0. Same dot the update nudge uses.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
 import { i18nT } from '../i18n/t'
 import { renderWithProviders } from './helpers'
@@ -60,10 +60,6 @@ const state = {
 const dotName = () => i18nT('pages.settings.securityPanel.configPending.nav_dot')
 
 describe('Settings nav dot for settings files changed outside the dashboard', () => {
-  beforeEach(() => {
-    localStorage.setItem('mc-last-version', '0.12.0')
-  })
-
   it('lights, named for the review, while a file is pending', async () => {
     pending.count = 1
     renderWithProviders(<App />, { route: '/chat', preloadedState: state })

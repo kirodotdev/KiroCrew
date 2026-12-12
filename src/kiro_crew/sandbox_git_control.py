@@ -65,6 +65,7 @@ fails with ``EXDEV``; ``mv`` falls back to copying.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import stat
@@ -157,6 +158,40 @@ _MAX_CONFIG_TARGETS = 256
 #: How long git may take to list them; a slower read refuses the launch.
 _GIT_CONFIG_TIMEOUT_S = 10
 
+#: The last kept walk per checkout layout: ``((git, env), states, included, hooks paths)``.
+_CLOSURES: dict[tuple[str, ...], tuple] = {}
+
+
+def _config_state(path: str) -> tuple[object, ...] | None:
+    """What the include walk reads at *path*, taken before git reads it.
+
+    ``()`` when *path* is not a regular file, which the walk skips. Else the file's
+    device, inode, change time and a digest of its bytes, so a rewrite within one
+    timestamp tick and content put back after a change both read as different.
+    ``None`` when it cannot be read in full: a walk holding one is not kept.
+    """
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return ()
+    except (OSError, ValueError):
+        return ()
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_CONFIG_BYTES:
+            return None
+        data = bounded_read_fd(fd, _MAX_CONFIG_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(data) > _MAX_CONFIG_BYTES:
+        return None
+    return info.st_dev, info.st_ino, info.st_ctime_ns, hashlib.sha256(data).digest()
+
 
 def _config_closure(
     configs: list[str], worktree_root: str, gitdir: str, common: str
@@ -177,6 +212,12 @@ def _config_closure(
     that cannot be started, does not answer in time or dies on a signal raises too: a
     sandboxed agent shares the gateway's uid and process namespace, so it could stop
     that git to leave an include unsealed for the next spawn.
+
+    The answer is kept per checkout and given again, with no git run, while the same
+    git and environment would list it and every path the walk looked at still has the
+    :func:`_config_state` taken before git read it: an equal state is an equal walk.
+    A walk that raised, read a state of ``None`` or whose git exited with an error is
+    not kept, so the next spawn walks again.
     """
     import subprocess
 
@@ -195,6 +236,12 @@ def _config_closure(
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CONFIG_GLOBAL=os.devnull,
     )
+    walk = (*configs, worktree_root, gitdir, common)
+    kept = _CLOSURES.get(walk)
+    if kept and kept[0] == (git, env) and all(_config_state(p) == s for p, s in kept[1]):
+        return list(kept[2]), list(kept[3])
+    states: list[tuple[str, tuple[object, ...] | None]] = []
+    listed_cleanly = True
     included: list[str] = []
     hooks_paths: list[str] = []
     # Every existing include is also listed ON ITS OWN, whatever its condition says
@@ -204,7 +251,10 @@ def _config_closure(
     visited: set[str] = set()
     while queue and len(visited) < _MAX_CONFIG_FILES:
         config = queue.pop(0)
-        if config in visited or not os.path.isfile(config):
+        if config in visited:
+            continue
+        states.append((config, _config_state(config)))
+        if not os.path.isfile(config):
             continue
         visited.add(config)
         if os.path.getsize(config) > _MAX_CONFIG_BYTES:
@@ -227,6 +277,8 @@ def _config_closure(
             _refuse_unreadable_config(config, _UNLISTED)
         if proc.returncode < 0:
             _refuse_unreadable_config(config, _UNLISTED)
+        # 1 is git's answer for "no key matched"; any other non-zero is an error.
+        listed_cleanly = listed_cleanly and proc.returncode in (0, 1)
         fields = proc.stdout.decode("utf-8", errors="surrogateescape").split("\0")
         for origin, entry in zip(fields[0::2], fields[1::2]):
             key, _, value = entry.partition("\n")
@@ -241,10 +293,15 @@ def _config_closure(
                     queue.append(target)
             if len(included) + len(hooks_paths) > _MAX_CONFIG_TARGETS:
                 _refuse_unreadable_config(config)
-    unread = [c for c in queue if c not in visited and os.path.isfile(c)]
+    left = [c for c in queue if c not in visited]
+    states.extend((c, _config_state(c)) for c in left)
+    unread = [c for c in left if os.path.isfile(c)]
     if unread:
         _refuse_unreadable_config(unread[0])
-    return included, list(dict.fromkeys(hooks_paths))
+    hooks_paths = list(dict.fromkeys(hooks_paths))
+    if listed_cleanly and all(s is not None for _, s in states):
+        _CLOSURES[walk] = ((git, env), tuple(states), tuple(included), tuple(hooks_paths))
+    return included, hooks_paths
 
 
 #: Why a config git did not finish listing refuses the launch.

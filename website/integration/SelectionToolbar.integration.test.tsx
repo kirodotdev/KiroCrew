@@ -132,7 +132,9 @@ describe('SelectionToolbar', () => {
     act(() => { vi.advanceTimersByTime(60) })
 
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
-    fireEvent.keyUp(document, { key: 'Escape' })
+    // A real press: the toolbar answers the keydown, through the Escape stack (#25202).
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    fireEvent.keyUp(document.body, { key: 'Escape' })
     expect(screen.queryByRole('button', { name: 'Copy' })).not.toBeInTheDocument()
   })
 

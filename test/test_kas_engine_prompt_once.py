@@ -4,7 +4,11 @@ The engine is handed the prompt on the ``customAgents`` definition. From KAS 0.6
 it applies that prompt, so the runtime records it (``template://<agent>#prompt``) and
 a Bot's first message keeps only the header of its ``#prompt`` essential document. An
 engine below that release, or one whose release cannot be read, records nothing and
-the message keeps the whole document. The session head stays on the relay.
+the message keeps the whole document. The session head stays on the relay. A spec
+still pointing at the managed contract file is sent the managed stub on every route,
+so the session-start block is that contract's one copy, and a person's own prompt that
+carries Kiro Crew's placeholders is sent as that block renders it, so the block is left
+out (kirodotdev/KiroCrew#13305).
 
 The worker case is driven through the real pieces: the engine route's own spawn
 plan, a real ``AcpRuntime`` session against a stub engine, the real message builder
@@ -16,6 +20,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import member_essential_context_helpers
@@ -40,6 +45,7 @@ from kiro_crew.acp.types import (
     STOP_REASON_END_TURN,
     AcpEvent,
 )
+from kiro_crew.agent import _prompt_path
 from kiro_crew.agent_parts.spec_build import _NATIVE_PROMPT_STUB
 
 #: A test-owned home and a Bot whose essentials the builder renders.
@@ -85,7 +91,7 @@ def _crews_own_engine(monkeypatch, tmp_path, version: str) -> None:
     monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: True)
     monkeypatch.setattr(acp_kas_bundle, "installed_bundle", lambda: bundle)
     monkeypatch.setattr(acp_kas_bundle, "engine_roots", lambda: [engine])
-    monkeypatch.setattr(kas_harness, "ensure_engine_bundle_cache", lambda argv: None)
+    monkeypatch.setattr(kas_harness, "ensure_engine_bundle_cache", lambda argv, **_kw: None)
 
 
 async def _first_message_on_the_wire(env, runtime, handle) -> str:
@@ -178,3 +184,148 @@ async def test_a_default_chat_on_crews_own_engine_keeps_its_head_in_the_message(
     (prompt,) = [a["prompt"] for a in extras.custom_agents if a["id"] == "kirocrew"]
     assert prompt == _NATIVE_PROMPT_STUB
     assert session_head.parse(prompt) == ()
+
+
+@pytest.mark.parametrize("where", ["current", "older-install"])
+@pytest.mark.asyncio
+async def test_a_spec_on_the_managed_pointer_is_sent_the_stub(
+    crew_agent, tmp_path, monkeypatch, where  # noqa: F811
+):
+    """An owned member that kept the managed ``file://`` pointer: the wire carries the
+    stub, not the contract file's raw text, and a pointer whose older install is gone
+    names no unread prompt file, since the session does not run on that file."""
+    pointer = (
+        _prompt_path() if where == "current" else tmp_path / "gone" / ".kirocrew" / "prompt.md"
+    )
+    (crew_agent / "owned.json").write_text(
+        json.dumps({"name": "owned", "prompt": f"file://{pointer}", "tools": ["fs_read"]}),
+        encoding="utf-8",
+    )
+    _crews_own_engine(monkeypatch, tmp_path, KAS_PIN_VERSION)
+    harness = kas_harness.KasHarness()
+    await harness.resolve_spawn(
+        SpawnContext(agent="owned", work_dir=str(tmp_path), model=None, environ={}, home=tmp_path)
+    )
+    extras = await harness.session_extras(
+        "owned", work_dir=str(tmp_path), session_key="dashboard:owned"
+    )
+    own = extras.custom_agents[0]
+    assert (own["id"], own["prompt"]) == ("owned", _NATIVE_PROMPT_STUB)
+    assert "prompt file" not in extras.withheld_credentials_notice
+
+
+def test_only_the_sessions_own_entry_is_sent_the_stub():
+    """A sub-agent target, or the engine's helper copied from the own entry, gets no
+    session-start block, so each keeps the text it was projected with."""
+    from kiro_crew.acp.kas_prompt import with_managed_stub
+
+    spec = {"prompt": f"file://{_prompt_path()}"}
+    own = {"id": "owned", "prompt": "contract text"}
+    helper = {"id": "helper", "prompt": "contract text\n\nchild note"}
+    target = {"id": "reviewer", "prompt": "You review."}
+    unread = [Path("prompt.md")]
+    sent = with_managed_stub([own, helper, target], "owned", spec, unread)
+    assert sent == [{**own, "prompt": _NATIVE_PROMPT_STUB}, helper, target]
+    assert unread == []
+    # Led by another agent, or a spec with a prompt of its own: left as it is.
+    for agents, spec_prompt in (([target], spec["prompt"]), ([own], "You are Kiro.")):
+        kept = [Path("prompt.md")]
+        assert with_managed_stub(agents, "owned", {"prompt": spec_prompt}, kept) is agents
+        assert kept == [Path("prompt.md")]
+
+
+#: A person's own persona that carries two of Kiro Crew's placeholders.
+PLACEHOLDER_PERSONA = (
+    "You are {bot_name}, the release-notes writer. Hand at most {{MAX_SUBAGENTS}} "
+    "sub-agents one entry each."
+)
+
+
+@pytest.mark.parametrize("spelling", ["inline", "file"])
+@pytest.mark.asyncio
+async def test_a_persona_with_crews_placeholders_reaches_the_model_once_filled(
+    crew_agent, tmp_path, monkeypatch, spelling  # noqa: F811
+):
+    """KAS is handed the persona as the session-start block renders it, so the block
+    that would repeat it is left out and no placeholder reaches the model unfilled.
+    The configured Bot name fills it where no config watcher runs (a CLI chat)."""
+    from test_context_native_prompt_once import BLOCK, _kas_provider
+
+    from kiro_crew import agent_sdk
+    from kiro_crew import context as ctx
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.context import ContextBuilder
+    from kiro_crew.memory import MemoryStore
+    from kiro_crew.skills import SkillsLoader
+
+    cfg = KiroCrewConfig()
+    cfg.agent.bot_name = "Ada"
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda _cls, *a, **k: cfg))
+    monkeypatch.setattr(ctx.live, "snapshot", lambda: None)
+    persona = crew_agent / "writer.md"
+    persona.write_text(PLACEHOLDER_PERSONA, encoding="utf-8")
+    prompt = PLACEHOLDER_PERSONA if spelling == "inline" else f"file://{persona}"
+    (crew_agent / "writer.json").write_text(
+        json.dumps({"name": "writer", "prompt": prompt, "tools": ["fs_read"]}), encoding="utf-8"
+    )
+    # The message builder reads the same spec by name.
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    monkeypatch.setattr("kiro_crew.agent.KIRO_AGENTS_DIR", crew_agent)
+    monkeypatch.setattr("kiro_crew.agent_discovery._KIRO_AGENTS_DIR", crew_agent)
+    monkeypatch.setattr(agent_sdk, "context_provider_of", lambda value: value)
+    _crews_own_engine(monkeypatch, tmp_path, KAS_PIN_VERSION)
+    harness = kas_harness.KasHarness()
+    await harness.resolve_spawn(
+        SpawnContext(agent="writer", work_dir=str(tmp_path), model=None, environ={}, home=tmp_path)
+    )
+    extras = await harness.session_extras(
+        "writer", work_dir=str(tmp_path), session_key="cli:writer"
+    )
+    wire = extras.custom_agents[0]["prompt"]
+    assert wire.startswith("You are Ada, the release-notes writer. Hand at most ")
+    assert "{" not in wire
+    # The runtime records that wire prompt; the session start, built as the CLI
+    # builds it, then sends no copy.
+    builder = ContextBuilder(
+        memory=MemoryStore(workspace=tmp_path / "ws"),
+        skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
+        bot_name=cfg.agent.bot_name,
+    )
+    msg, _ = builder.build_message(
+        "hello",
+        True,
+        "cli:writer",
+        agent="writer",
+        context_provider=_kas_provider({"template://writer#prompt": wire}),
+    )
+    assert BLOCK not in msg
+    assert "release-notes writer" not in msg
+
+
+def test_only_the_own_entry_whose_block_repeats_it_is_sent_the_render(monkeypatch):
+    """A sub-agent target and the engine's helper keep their text, and so does an own
+    entry whose block already leaves its text out (no placeholder, or a shipped
+    conductor's widget pointer), the default agent, and a Bot's own session, whose
+    essentials compare the raw text."""
+    from kiro_crew.acp.kas_prompt import with_rendered_prompt
+    from kiro_crew.acp.types import PROVIDER_LABEL_KAS
+
+    own = {"id": "writer", "prompt": PLACEHOLDER_PERSONA}
+    helper = {"id": "helper", "prompt": PLACEHOLDER_PERSONA}
+    target = {"id": "reviewer", "prompt": "You review for {bot_name}."}
+    sent = with_rendered_prompt([own, helper, target], "writer", "cli:writer", PROVIDER_LABEL_KAS)
+    assert sent[0]["id"] == "writer" and "{" not in sent[0]["prompt"]
+    assert sent[1:] == [helper, target]
+    for agents, agent in (
+        ([target], "writer"),
+        ([{"id": "writer", "prompt": PERSONA}], "writer"),
+        ([{"id": "kirocrew-conductor", "prompt": PERSONA}], "kirocrew-conductor"),
+        ([{"id": "kirocrew", "prompt": "You are {bot_name}."}], "kirocrew"),
+    ):
+        assert with_rendered_prompt(agents, agent, "dashboard:x", PROVIDER_LABEL_KAS) is agents
+    monkeypatch.setattr(
+        "kiro_crew.execution_context.read_session_execution",
+        lambda _key: SimpleNamespace(member_id="bot-1"),
+    )
+    kept = [own]
+    assert with_rendered_prompt(kept, "writer", "dashboard:bot", PROVIDER_LABEL_KAS) is kept

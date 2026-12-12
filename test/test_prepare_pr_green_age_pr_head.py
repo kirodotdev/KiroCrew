@@ -25,6 +25,8 @@ import pytest
 import test_prepare_pr_green_age as green_age_tests
 from test_prepare_pr_green_age import Pair, _commit, _git, _git_runs_in, _run_main, _seed, _write
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 # The fixtures, bound for this module.
 mod = green_age_tests.mod
 pair = green_age_tests.pair
@@ -36,7 +38,9 @@ _KINDS = {"src/kiro_crew/ledger/kinds.py": "KINDS = ('a',)\n"}
 
 
 def _git_version() -> tuple[int, int]:
-    out = subprocess.run(["git", "--version"], capture_output=True, check=True).stdout.decode()
+    out = subprocess.run(
+        ["git", "--version"], capture_output=True, check=True, timeout=FALLBACK_TIMEOUT_SECS
+    ).stdout.decode()
     m = re.search(r"(\d+)\.(\d+)", out)
     assert m, out
     return int(m.group(1)), int(m.group(2))

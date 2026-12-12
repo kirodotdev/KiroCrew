@@ -637,6 +637,23 @@ def monitor_stall_reason(state: MonitorState, *, now: float) -> str:
     return MONITOR_STOP_VERDICT_STALL if _stall_tripped(state, now=now) else ""
 
 
+def monitor_supplemental_stop_reason(observation: MonitorObservation) -> str:
+    """The reason a stop on a failed checks or review-thread read is filed under.
+
+    A readable subject keeps its own classification (``checks_incomplete``, say)
+    in ``reason_code`` when only a supplemental read failed, and
+    :func:`_supplemental_provider_error_decision` is what stops it. Filed under
+    that classification, the stop would name a normal pending state; it is filed
+    as ``provider_<kind>``, the code a failed primary read of the same kind gets.
+    Empty for an observation with no supplemental failure. Callers ask it after
+    :func:`monitor_stall_reason`; a budget stop never asks it, because both
+    callers file that stop under :func:`monitor_budget_reason` before probing or
+    in an arm of its own.
+    """
+    error = observation.supplemental_provider_error
+    return f"provider_{error.value}" if error is not None else ""
+
+
 def _provider_error_decision(
     state: MonitorState,
     observation: MonitorObservation,

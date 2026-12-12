@@ -569,14 +569,18 @@ describe('ProjectsPage — renaming a run', () => {
 
 describe('ProjectsPage — header actions for a planned run', () => {
   const planned = () => mkRun({ status: 'planned' })
+  const launchWindow = () => window as Window & { __mc_chat_launch?: { message?: string; ts?: number } }
+  afterEach(() => { delete launchWindow().__mc_chat_launch })
 
-  it('hands the plan to chat', async () => {
+  it('launches the plan into chat as text the person did not write', async () => {
     resetApi([planned()])
     const { store } = renderWithProviders(<ProjectsPage />)
     const header = await openRun()
     fireEvent.click(within(header).getByRole('button', { name: 'Chat' }))
     await waitFor(() => expect(api.planContext).toHaveBeenCalledWith('run-1'))
-    await waitFor(() => expect(store.getState().chat.pendingInput).toContain('PLAN CONTEXT'))
+    // A launch, which the routed chat sends as context, not the composer's own send.
+    await waitFor(() => expect(launchWindow().__mc_chat_launch?.message).toContain('PLAN CONTEXT'))
+    expect(store.getState().chat.pendingInput).toBeNull()
   })
 
   it('does not push to chat when no plan context comes back', async () => {
@@ -587,6 +591,7 @@ describe('ProjectsPage — header actions for a planned run', () => {
     fireEvent.click(within(header).getByRole('button', { name: 'Chat' }))
     await waitFor(() => expect(api.planContext).toHaveBeenCalledTimes(1))
     expect(store.getState().chat.pendingInput).toBeNull()
+    expect(launchWindow().__mc_chat_launch).toBeUndefined()
   })
 
   it('discards the plan and returns to the compose panel', async () => {

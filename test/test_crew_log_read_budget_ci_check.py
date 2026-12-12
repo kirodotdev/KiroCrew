@@ -103,12 +103,12 @@ def test_the_check_is_on_exactly_when_the_switch_is(request):
     [
         ("test_x.py", True),
         ("conftest_floor_tmp.py", True),
-        ("apps/builtins/issue_radar/tests/test_x.py", True),
+        ("apps/builtins/auto_improvement/tests/test_x.py", True),
         ("crew_log_core_helpers.py", True),
         ("cli.py", False),
         ("heapq.py", False),
         ("crew_log/read.py", False),
-        ("apps/builtins/issue_radar/backend/crew_store_log.py", False),
+        ("apps/builtins/dev_fleet/fleet_state.py", False),
     ],
 )
 def test_a_site_path_is_a_test_read_only_when_it_names_test_code(path, is_test):

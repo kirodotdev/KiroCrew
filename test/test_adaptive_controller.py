@@ -180,7 +180,9 @@ def _clean(t: float, **over: object) -> Sample:
 def _work(t: float, **over: object) -> Sample:
     """Corroborated WORK pressure (timeouts on two MCP servers): what cuts the
     exec cap, which never reads loop lag or free memory."""
-    base: dict[str, object] = dict(attributable_timeout_rate=0.4, slow_or_failing_keys=2)
+    base: dict[str, object] = dict(
+        attributable_timeout_rate=0.4, attributable_timeouts=2, slow_or_failing_keys=2
+    )
     base.update(over)
     return _clean(t, **base)
 
@@ -249,6 +251,7 @@ class TestActuators:
                 queued=20,
                 healthy_in_flight=running - timed_out,
                 attributable_timeout_rate=timed_out / running,
+                attributable_timeouts=timed_out,
                 slow_or_failing_keys=2,
             )
 
@@ -618,6 +621,7 @@ class TestTick:
                 completions=changed + 1,
                 loop_lag_ms=400.0 if pressure else 5.0,
                 attributable_timeout_rate=0.4 if pressure else 0.0,
+                attributable_timeouts=2 if pressure else 0,
                 slow_or_failing_keys=2 if pressure else 0,
                 healthy_in_flight=0,
             )

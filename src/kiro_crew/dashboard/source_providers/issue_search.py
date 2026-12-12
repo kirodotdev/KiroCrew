@@ -927,10 +927,12 @@ def _gitlab_summary(query: IssueQuery, item: dict[str, Any]) -> dict[str, Any] |
     if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
         return None
     state = "closed" if item.get("state") == "closed" else "open"
+    # A self-managed instance under a relative URL root keeps that root.
+    url_root = hosts._gitlab_url_root(query.host)
     return {
         "provider": "gitlab",
         # Built from the validated host and project, never from web_url.
-        "url": f"https://{query.host}/{query.scope}/-/issues/{number}",
+        "url": f"https://{query.host}{url_root}/{query.scope}/-/issues/{number}",
         "key": f"#{number}",
         "number": number,
         "title": str(item.get("title") or ""),
@@ -1412,10 +1414,11 @@ async def search_issues(body: Any, *, refresh: bool = False) -> dict[str, Any]:
     # Load the host allowlists off the loop before validation reads them.
     await hosts.ensure_gitlab_hosts_loaded()
     provider, query = parse_issue_query(body)
-    return await cache.search_issues(
-        query.cache_key(),
-        lambda: provider.fetch(query),
-        lambda rows: provider.project(query, rows),
-        finish_issue_list,
-        refresh=refresh,
-    )
+    with runner._cli_needed_notice(query.provider, "issues"):
+        return await cache.search_issues(
+            query.cache_key(),
+            lambda: provider.fetch(query),
+            lambda rows: provider.project(query, rows),
+            finish_issue_list,
+            refresh=refresh,
+        )

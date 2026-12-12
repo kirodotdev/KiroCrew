@@ -84,7 +84,6 @@ describe('DeveloperPanel', () => {
 
     it('renders the preview toggles under their group headings', () => {
       renderPanel()
-      expect(screen.getByText('Unfinished features. Turn one on to try it.')).toBeInTheDocument()
       for (const name of ['Crew and bots', 'Chats and Dashboards', 'Engines and Workspaces', 'Publishing and Sign-in']) {
         expect(screen.getByRole('heading', { name })).toBeInTheDocument()
       }
@@ -170,7 +169,7 @@ describe('DeveloperPanel', () => {
         ),
       ).toBeInTheDocument()
       expect(screen.queryByText(/connects to a crew on another machine/)).not.toBeInTheDocument()
-      expect(screen.getByTitle(/already reaches a crew on another machine/)).toBeInTheDocument()
+      expect(screen.getByTitle(/^Starts a gateway on this machine when the app opens\./)).toBeInTheDocument()
       // A hand-run tunnel alone is refused as a foreign holder (#3810 review),
       // so the copy must say the crew is saved for the port AND name where
       // the app-held tunnel is switched on.

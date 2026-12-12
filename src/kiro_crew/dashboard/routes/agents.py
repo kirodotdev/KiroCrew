@@ -111,6 +111,9 @@ def register(app: web.Application) -> None:
     # An app's wake (`permissions.bots: wake`, handlers/members_app.py): app tokens only.
     app.router.add_post("/api/members/{slug}/wake", handlers.api_member_wake)
     app.router.add_put("/api/members/{slug}/rules", handlers.api_member_rules_put)
+    # A Bot's own Soul (owner only; handlers/members_soul.py).
+    app.router.add_get("/api/members/{slug}/soul", handlers.api_member_soul_get)
+    app.router.add_put("/api/members/{slug}/soul", handlers.api_member_soul_put)
     # A Bot's held limits and their release (owner or Shared Crew teammate only).
     app.router.add_get(
         "/api/members/{slug}/held-limits", member_held_limits.api_member_held_limits_get

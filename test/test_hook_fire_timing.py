@@ -286,18 +286,54 @@ async def test_a_fast_event_logs_no_event_warning(clock, store, monkeypatch, cap
 
 
 @pytest.mark.asyncio
-async def test_one_slow_hook_logs_both_the_hook_and_the_event_line(
-    clock, store, monkeypatch, caplog
-):
+async def test_one_slow_hook_alone_logs_only_its_own_line(clock, store, monkeypatch, caplog):
     _each_hook_takes(monkeypatch, clock, _SLOW_SECS)
     caplog.set_level(logging.INFO)
 
     await store.fire(HOOK_EVENT_PRE_TOOL_USE, tool_name="fs_write")
 
     (hook_line,) = _slow_warnings(caplog)
-    assert "gov_hook=2000ms" in hook_line.getMessage()
+    assert "guard (PreToolUse) took 2000ms: " in hook_line.getMessage()
+    assert _event_warnings(caplog) == []
+
+
+@pytest.mark.asyncio
+async def test_one_slow_hook_and_slow_time_outside_it_log_both_lines(
+    clock, store, monkeypatch, caplog
+):
+    _each_hook_takes(monkeypatch, clock, _SLOW_SECS)
+    _slow_persist(monkeypatch, clock, store)
+    caplog.set_level(logging.INFO)
+
+    await store.fire(HOOK_EVENT_PRE_TOOL_USE, tool_name="fs_write")
+
     (event_line,) = _event_warnings(caplog)
-    assert "took 2000ms; hooks=1: guard=2000ms; other=0ms" in event_line.getMessage()
+    assert "took 4000ms; hooks=1: guard=2000ms; other=2000ms" in event_line.getMessage()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "slow_hook, totals",
+    [("guard", "guard=2000ms, guard-2=100ms"), ("guard-2", "guard=100ms, guard-2=2000ms")],
+)
+async def test_one_slow_hook_among_several_logs_the_event_line(
+    slow_hook, totals, clock, store, monkeypatch, caplog
+):
+    _add_guards(store, 1)
+
+    def one_is_slow(_session_key, hook):
+        clock.now += _SLOW_SECS if hook.name == slow_hook else 0.1
+        return None
+
+    monkeypatch.setattr("kiro_crew.hook_event_governance.hook_refusal", one_is_slow)
+    caplog.set_level(logging.INFO)
+
+    await store.fire(HOOK_EVENT_PRE_TOOL_USE, tool_name="fs_write")
+
+    (hook_line,) = _slow_warnings(caplog)
+    assert f"{slow_hook} (PreToolUse) took 2000ms: " in hook_line.getMessage()
+    (event_line,) = _event_warnings(caplog)
+    assert f"took 2100ms; hooks=2: {totals}; other=0ms" in event_line.getMessage()
 
 
 @pytest.mark.asyncio
@@ -364,12 +400,16 @@ async def test_a_slow_event_cancelled_mid_hook_still_logs_the_event_line(
     import asyncio
     import threading
 
+    _add_guards(store, 1)
     loop = asyncio.get_running_loop()
     started = asyncio.Event()
     release = threading.Event()
 
-    def slow(_session_key, _hook):
-        clock.now += _SLOW_SECS
+    def slow(_session_key, hook):
+        if hook.name == "guard":
+            clock.now += 0.5
+            return None
+        clock.now += 0.6
         loop.call_soon_threadsafe(started.set)
         release.wait(30)
         return None
@@ -386,7 +426,7 @@ async def test_a_slow_event_cancelled_mid_hook_still_logs_the_event_line(
         release.set()
 
     (event_line,) = _event_warnings(caplog)
-    assert "took 2000ms; hooks=1: guard=2000ms" in event_line.getMessage()
+    assert "took 1100ms; hooks=2: guard=500ms, guard-2=600ms" in event_line.getMessage()
 
 
 _HOP_MARKER: ContextVar[str] = ContextVar("hop_marker", default="")

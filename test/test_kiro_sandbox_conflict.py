@@ -285,7 +285,7 @@ class TestSessionStartErrorCarriesTheHint:
         client = AcpClient(work_dir=tmp_path)
         frame = _error_frame(7)
 
-        async def _one(timeout=0.0):
+        async def _one(timeout=0.0, *, check_cancel=True):
             return frame
 
         client._read_message = _one  # type: ignore[assignment]
@@ -309,7 +309,7 @@ class TestSessionStartErrorCarriesTheHint:
         client = AcpClient(work_dir=tmp_path)
         frame = _error_frame(8)
 
-        async def _one(timeout=0.0):
+        async def _one(timeout=0.0, *, check_cancel=True):
             return frame
 
         client._read_message = _one  # type: ignore[assignment]
@@ -328,7 +328,7 @@ class TestSessionStartErrorCarriesTheHint:
         client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_DEEPSEEK)
         frame = _error_frame(10)
 
-        async def _one(timeout=0.0):
+        async def _one(timeout=0.0, *, check_cancel=True):
             return frame
 
         client._read_message = _one  # type: ignore[assignment]
@@ -346,7 +346,7 @@ class TestSessionStartErrorCarriesTheHint:
         client = AcpClient(work_dir=tmp_path)
         frame = _error_frame(9)
 
-        async def _one(timeout=0.0):
+        async def _one(timeout=0.0, *, check_cancel=True):
             return frame
 
         client._read_message = _one  # type: ignore[assignment]

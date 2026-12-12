@@ -59,20 +59,20 @@ class LessonWriteOutcome(str, Enum):
 class EpisodicWriteOutcome(str, Enum):
     """What an episodic write DID, for callers that must tell refusals apart.
 
-    ``write_episodic`` returns ``False`` for both refusals. A caller that
-    records refused rows as handled (the ops-mission-control ledger cursor) must
-    retry an ``AT_CAPACITY`` refusal once space frees, but never a final one, so
-    it needs the cause the store decided, not a guess made afterwards.
+    ``write_episodic`` returns ``False`` for every refusal. A caller that
+    records refused rows as handled (a cursor over its own source rows) must
+    retry an ``AT_CAPACITY`` refusal once space frees, but never a final one, and
+    a copy counts a ``DUPLICATE`` as already there, so each needs the cause the
+    store decided, not a guess made afterwards.
     """
 
     WRITTEN = "written"
-    #: Treated as final: an active row already has this text (prefix/exact dedup)
-    #: or a similar vector (similarity conflict), or the text itself is
-    #: unacceptable (length bounds, injection screen). Only the text refusals are
-    #: final in fact; a dedup or similarity refusal can change once the colliding
-    #: row is tombstoned, and a caller that cursors ``REFUSED`` (the ledger
-    #: indexer) accepts losing that later retry.
+    #: The text itself is unacceptable (length bounds, injection screen): final.
     REFUSED = "refused"
+    #: An active row already has this text (prefix/exact dedup) or a similar
+    #: vector (similarity conflict). Treated as final by the ledger indexer; it
+    #: can change once the colliding row is tombstoned, a retry it accepts losing.
+    DUPLICATE = "duplicate"
     #: A merge-only (``preserve_existing``) write found a full V1 store.
     AT_CAPACITY = "at_capacity"
 
@@ -152,6 +152,12 @@ class LessonWriteResult:
     #: ``ENRICHED``. The chat row for a saved lesson carries it so the dashboard
     #: can open that row. ``None`` on every outcome that wrote nothing.
     key: str | None = None
+    #: On ``UNCHANGED``, the semantic key of the stored row that already holds this
+    #: exact rule, so a caller can act on the lesson as stored (pinned memory pins
+    #: it). ``None`` on every other outcome, ``DEDUPED`` included: a row that contains
+    #: the rule or is close to it can say the opposite. ``key`` keeps meaning "the
+    #: row this call wrote".
+    match_key: str | None = None
 
     def __bool__(self) -> bool:
         """``wrote`` -- the exact predicate the old ``bool`` return answered.

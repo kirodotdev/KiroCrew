@@ -71,6 +71,10 @@ export interface ConnectionStatus {
    *  backend that drops a remote MCP entry's `oauth` block (KAS today). Present
    *  only when true. A caveat only: Connect stays, the mint runs on Kiro CLI. */
   backendLacksOauth?: boolean
+  /** True on a `backendLacksOauth` row that turning MCP sign-in by Kiro Crew on
+   *  would serve: its preview is off and can be turned on, and chats run on a
+   *  backend that reaches it. Present only when true. */
+  crewSignInOffered?: boolean
   /** True on a connected row while chats run on KAS. Present only when true. */
   signInInChat?: boolean
   /** True while Crew holds this sign-in: `dashboard.feature_previews.crew_oauth` on

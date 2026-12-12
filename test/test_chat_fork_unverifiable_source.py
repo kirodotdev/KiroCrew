@@ -9,6 +9,7 @@ session, and a retry succeeds once the read works.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from unittest.mock import MagicMock
 
@@ -55,7 +56,7 @@ def _fork_logs(caplog) -> str:
 async def test_an_unreadable_source_identity_refuses_with_a_retryable_cause(
     tmp_path, monkeypatch, caplog
 ):
-    state, _slot = _seeded(tmp_path)
+    state, _slot = await asyncio.to_thread(_seeded, tmp_path)
     log = state.conversation_log
     real_status = log.get_metadata_status
 
@@ -81,7 +82,7 @@ async def test_an_unreadable_source_identity_refuses_with_a_retryable_cause(
 
 @pytest.mark.asyncio
 async def test_a_deleted_source_keeps_the_delete_wording(tmp_path):
-    state, _slot = _seeded(tmp_path)
+    state, _slot = await asyncio.to_thread(_seeded, tmp_path)
     assert state.conversation_log.delete_session("dashboard:parent") is True
 
     status, body = await _fork(state)
@@ -106,7 +107,7 @@ async def test_the_acknowledgment_refusal_rolls_back_and_names_the_real_cause(
 ):
     """The re-probe after the destination save refuses and removes the child for
     both answers; only the wording follows the answer."""
-    state, _slot = _seeded(tmp_path)
+    state, _slot = await asyncio.to_thread(_seeded, tmp_path)
     before = {p.resolve() for p in tmp_path.rglob("*.jsonl")}
     answers = iter([DeleteWitness.PRESENT])
     monkeypatch.setattr(

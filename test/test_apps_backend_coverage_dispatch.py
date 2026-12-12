@@ -780,7 +780,9 @@ class TestSpawnEnvironment:
             "kiro_crew.dashboard.token_auth.replace_legacy_app_secret",
             lambda name: "s3cr3t" if name == "envapp" else "",
         )
-        monkeypatch.setenv("KIROCREW_PROJECT_DIR", "/checkout")
+        # An absolute checkout on every platform: a drive-less one is qualified on Windows.
+        checkout = str(spawn_root / "checkout")
+        monkeypatch.setenv("KIROCREW_PROJECT_DIR", checkout)
         monkeypatch.setenv("KIROCREW_EDITION_DIR", "/edition")
         monkeypatch.setenv("KIROCREW_DEVFLEET_REPO", "/opt/kirocrew")
         monkeypatch.setenv("KIROCREW_DEVFLEET_BIN_GH", "/opt/bin/gh")
@@ -788,7 +790,7 @@ class TestSpawnEnvironment:
         with pytest.raises(_StopSpawn):
             bmod._start_app_backend_body("envapp", _manifest("server.py"))
         env = seen["kwargs"]["env"]
-        assert env["KIROCREW_PROJECT_DIR"] == "/checkout"
+        assert env["KIROCREW_PROJECT_DIR"] == checkout
         assert env["KIROCREW_EDITION_DIR"] == "/edition"
         assert env["KIROCREW_DEVFLEET_REPO"] == "/opt/kirocrew"
         assert env["KIROCREW_DEVFLEET_BIN_GH"] == "/opt/bin/gh"
@@ -803,6 +805,38 @@ class TestSpawnEnvironment:
         with pytest.raises(_StopSpawn):
             bmod._start_app_backend_body("nosecret", _manifest("server.py"))
         assert "KIROCREW_PROXY_SECRET" not in seen["kwargs"]["env"]
+
+    def test_the_executable_check_settings_reach_the_backend(
+        self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The backend SDK's ``vetted_executable`` reads them, and minimal_env() strips them."""
+        from kiro_crew.config.loader import workspace_root
+
+        (spawn_root / "server.py").write_text("x = 1\n")
+        monkeypatch.setenv("KIROCREW_PROVIDER_BIN_STRICT", "yes")
+        monkeypatch.setenv("KIROCREW_WORKSPACE", str(spawn_root / "workspace"))
+        seen = _capture_popen(monkeypatch)
+        with pytest.raises(_StopSpawn):
+            bmod._start_app_backend_body("checkapp", _manifest("server.py"))
+        env = seen["kwargs"]["env"]
+        # The mode as the gateway resolved it, not the operator's spelling of it, and the
+        # workspace root as the gateway resolves it.
+        assert env["KIROCREW_PROVIDER_BIN_STRICT"] == "1"
+        assert env["KIROCREW_WORKSPACE"] == str(workspace_root())
+
+    def test_the_relaxed_default_is_told_explicitly_and_no_checkout_is_invented(
+        self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A child reads an absent mode as unknown and checks strictly, so relaxed is "0"."""
+        (spawn_root / "server.py").write_text("x = 1\n")
+        monkeypatch.delenv("KIROCREW_PROVIDER_BIN_STRICT", raising=False)
+        monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
+        seen = _capture_popen(monkeypatch)
+        with pytest.raises(_StopSpawn):
+            bmod._start_app_backend_body("checkapp", _manifest("server.py"))
+        env = seen["kwargs"]["env"]
+        assert env["KIROCREW_PROVIDER_BIN_STRICT"] == "0"
+        assert "KIROCREW_PROJECT_DIR" not in env
 
     def test_an_audit_sink_failure_does_not_block_the_spawn(
         self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch

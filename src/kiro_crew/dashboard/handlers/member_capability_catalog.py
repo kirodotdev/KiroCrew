@@ -76,7 +76,7 @@ def gateway_matches(params: dict[str, Any]) -> set[str]:
     the gateway's own entry, re-read now (``_find_server_spec_anywhere``, the MCP
     page's lookup), enabled, and equal key for key to what a file takes from it
     (``transport_for_file``: command, args, env, headers, cwd and every other key),
-    as it is or with its env and header values masked (:func:`mask_settings`).
+    as it is or as :func:`mask_settings` shows it on a card.
     A changed ``env`` or ``cwd``, or an entry the user switched off, is not this
     gateway's server. Blocking.
     """
@@ -97,16 +97,25 @@ def gateway_matches(params: dict[str, Any]) -> set[str]:
 
 #: Transport keys whose values may hold a credential (an API key in env, a token in headers).
 _SETTINGS_KEYS = ("env", "headers")
-#: What a card shows for a set env or header value: the mask every capability view
-#: shows (``agent_capabilities.safe_view``), which the capability editor refuses as a value.
+#: What a card shows for a set env or header value, or a url the views hide: the mask
+#: every capability view shows (``agent_capabilities.safe_view``), which the capability
+#: editor refuses as a value.
 SETTING_MASK = "[REDACTED]"
 
 
 def mask_settings(transport: Any) -> Any:
-    """*transport* with each set env and header value shown as :data:`SETTING_MASK`."""
+    """*transport* with each set env and header value shown as :data:`SETTING_MASK`.
+
+    A ``url`` the capability views hide whole (``agent_capabilities.safe_view``:
+    user info, a query string, an address that does not parse, or a credential-shaped
+    string or setting value inside it) is shown as the mask too, so a card can name
+    the server without its address.
+    """
     if not isinstance(transport, dict):
         return transport
-    return {
+    from kiro_crew.agent_capabilities import safe_view
+
+    masked = {
         k: (
             {n: SETTING_MASK if x else x for n, x in v.items()}
             if k in _SETTINGS_KEYS and isinstance(v, dict)
@@ -114,12 +123,19 @@ def mask_settings(transport: Any) -> Any:
         )
         for k, v in transport.items()
     }
+    if isinstance(transport.get("url"), str) and safe_view(transport).get("url") == SETTING_MASK:
+        masked["url"] = SETTING_MASK
+    return masked
 
 
 def masks_settings(entry: Any) -> bool:
-    """Whether *entry* shows any env or header value as :data:`SETTING_MASK`."""
-    return isinstance(entry, dict) and any(
-        isinstance(entry.get(k), dict) and SETTING_MASK in entry[k].values() for k in _SETTINGS_KEYS
+    """Whether *entry* shows its ``url`` or any env or header value as :data:`SETTING_MASK`."""
+    return isinstance(entry, dict) and (
+        entry.get("url") == SETTING_MASK
+        or any(
+            isinstance(entry.get(k), dict) and SETTING_MASK in entry[k].values()
+            for k in _SETTINGS_KEYS
+        )
     )
 
 
@@ -142,7 +158,7 @@ def _carries_settings(transport: dict[str, Any] | None) -> bool:
     """Whether a gateway server's transport may hold a credential its masked card would show.
 
     The masking every capability view uses (``agent_capabilities.safe_view``)
-    would hide more than its env and header values: a credential passed as an
+    would hide more than its env and header values and its address: a credential passed as an
     argument (``--api-key <value>``, ``--token=<value>``, ``-e NAME=<value>``),
     or an env value repeated in an argument, is caught there.
     """
@@ -159,8 +175,9 @@ def gateway_entry_behind(name: str, shown: Any) -> dict[str, Any] | None:
     What a card's apply records in place of the masked entry it carries, so the
     values come from this gateway's own config and never from a request body.
     ``None`` unless :func:`resolve_server` would put exactly *shown* on a card
-    now: the server is gone or switched off, carries a credential outside its
-    setting values, or its launch line or setting keys differ. Blocking.
+    now: the server is gone or switched off, carries a credential its masked
+    card would show, or what that card shows of its launch line or settings
+    differs. Blocking.
     """
     from kiro_crew import template_mcp_additions as additions
 
@@ -253,8 +270,14 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
         except WorkerKitUnreadable as exc:
             logger.warning("worker kit of %s unreadable: %s", member, exc)
             return _deny(409, "worker_kit_unreadable", "your worker's settings cannot be read now")
+        found = await asyncio.to_thread(catalog_mod.lookup, spec, query)
+        unusable, omitted = await _unusable(request.app, member, spec)
+        if unusable:
+            found["unusable"] = await asyncio.to_thread(_unusable_rows, unusable)
+        if omitted:
+            found["unusable_omitted"] = omitted
         _audit(sk, OP_FIND_CAPABILITIES, "ok")
-        return web.json_response(await asyncio.to_thread(catalog_mod.lookup, spec, query))
+        return web.json_response(found)
     if not await asyncio.to_thread(_is_mate, member):
         return _no_file()
     service = _service(request.app)
@@ -268,6 +291,14 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
         "worker": catalog_mod.worker_has(spec, catalog),
         "gateway": await asyncio.to_thread(catalog_mod.gateway_lacks, spec, catalog),
     }
+    unusable, omitted = await _unusable(request.app, member, spec)
+    if unusable:
+        rows = await asyncio.to_thread(_unusable_rows, unusable)
+        for row in answer["worker"]["servers"]:
+            if row["name"] in rows:
+                row.update(rows[row["name"]])
+    if omitted:
+        answer["unusable_omitted"] = omitted
     query = query.strip()
     if query:
         found = await search_registry(query, limit=_REGISTRY_LIMIT)
@@ -286,6 +317,39 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
     )
     _audit(sk, OP_FIND_CAPABILITIES, "ok")
     return web.json_response(answer)
+
+
+async def _unusable(
+    app: Any, member: str, spec: dict[str, Any]
+) -> tuple[dict[str, dict[str, str]], dict[str, int]]:
+    """``{server: {key: how}}`` for *spec*'s servers a worker of *member* cannot use, and
+    ``{worker key: N}`` for each worker whose report cut N more it knows of.
+
+    Read from *spec* itself, then from *member*'s open worker sessions' MCP reports
+    (``mate_capability_catalog.worker_unusable``, ``unusable_omitted``), so a worker
+    that has not started or has closed is still answered. The live reports are read
+    on the loop, where the slots live; the spec's answer reads config, off it.
+    """
+    from kiro_crew.dashboard.crewmate_dispatch_capabilities import live_worker_reports
+
+    state = app.get("state") if hasattr(app, "get") else None
+    # With no gateway state the spec's own answer still holds.
+    reports = live_worker_reports(state, member) if state is not None else {}
+    unusable = await asyncio.to_thread(catalog_mod.worker_unusable, spec, reports, member)
+    return unusable, catalog_mod.unusable_omitted(reports)
+
+
+def _unusable_rows(unusable: dict[str, dict[str, str]]) -> dict[str, dict[str, Any]]:
+    """Per server: ``unusable_in`` (worker key -> how) and, where one exists, ``fix``,
+    the link where the person fixes it (``mate_capability_catalog.fix_link``). Blocking."""
+    rows: dict[str, dict[str, Any]] = {}
+    for name, sessions in unusable.items():
+        row: dict[str, Any] = {"unusable_in": sessions}
+        fix = catalog_mod.fix_links(sessions, name)
+        if fix:
+            row["fix"] = fix
+        rows[name] = row
+    return rows
 
 
 async def _resolve(request: web.Request) -> tuple[str, str]:
@@ -357,7 +421,8 @@ async def resolve_server(
     official registry's install plan for *registry_id*, the spec
     ``/api/mcp/discover/install`` would write, under the name that install would
     give it. A card's params reach the agent that asked, so a gateway entry's env
-    and header values come back masked (:func:`mask_settings`; the apply step
+    and header values, and a url ``safe_view`` hides whole, come back
+    masked (:func:`mask_settings`; the apply step
     fills them in, :func:`gateway_entry_behind` or
     :func:`gateway_transport_behind`), and one carrying any other
     credential, such as an argument, is refused (``carries_settings``, with
@@ -473,6 +538,20 @@ async def additions_to_draft(
         ) from None
     has = catalog_mod.worker_has(spec, catalog)
     have_servers = {s["name"] for s in has["servers"]}
+    unusable, _omitted = await _unusable(app, member, spec)
+
+    async def _has_server(server: str) -> catalog_mod.AdditionError:
+        # The spec has it. A live worker whose session cannot use it is told apart,
+        # because asking for it again cannot help (``worker_unusable``).
+        if server not in unusable:
+            return catalog_mod.AdditionError("already_has", f"the worker already has {server}")
+        # Every worker's reason and every place to fix it, not only the first worker's.
+        how = catalog_mod.joined_how(unusable[server])
+        fix = await asyncio.to_thread(catalog_mod.fix_links, unusable[server], server)
+        return catalog_mod.AdditionError(
+            "not_loaded", catalog_mod.already_has_not_loaded(server, how), fix=fix
+        )
+
     have_skills = set(has["skills"])
     ops: list[dict[str, Any]] = []
     origins: dict[str, dict[str, str]] = {}
@@ -494,13 +573,13 @@ async def additions_to_draft(
         name, source = addition.get("server"), addition.get("source")
         tools = _auto_approve(addition)
         if source == catalog_mod.SOURCE_GATEWAY and isinstance(name, str) and name in have_servers:
-            raise catalog_mod.AdditionError("already_has", f"the worker already has {name}")
+            raise await _has_server(name)
         hint = "tell the user to add it in your advanced settings"
         name, transport, origin = await resolve_server(
             name, source, addition.get("registry_id"), settings_hint=hint
         )
         if name in have_servers:
-            raise catalog_mod.AdditionError("already_has", f"the worker already has {name}")
+            raise await _has_server(name)
         ops.extend(catalog_mod.addition_operations(name, transport, tools))
         origins[name] = origin
     out: dict[str, Any] = {"operations": ops}

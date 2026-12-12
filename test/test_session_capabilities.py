@@ -247,6 +247,7 @@ def dashboard_capability_world(world, tmp_path, monkeypatch):
     monkeypatch.setattr(chat_runner, "generate_session_summary", AsyncMock())
     monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
     monkeypatch.setattr(chat_runner, "_prewarm_allowance", lambda: 1)
+    monkeypatch.setattr(chat_runner, "_prewarm_start_allowance", lambda: 1)
     monkeypatch.setattr(chat_runner, "_armed_prefetches", {})
     monkeypatch.setattr(chat_runner, "_arm_generation", 0)
     monkeypatch.setattr(chat_runner, "_eager_spawn_sem", asyncio.Semaphore(1))
@@ -951,7 +952,12 @@ async def test_http_reports_observed_runtime_without_applying_preview(world):
         return await handler(request)
 
     app = web.Application(middlewares=[identity])
-    app["state"] = SimpleNamespace(owner_id="owner", sessions=manager, push_refresh=lambda _: None)
+    app["state"] = SimpleNamespace(
+        owner_id="owner",
+        sessions=manager,
+        push_refresh=lambda _: None,
+        _agent_folder_signatures={},
+    )
     app[_SERVICE] = service
     register(app)
     endpoint = "/api/agents/A/capabilities"

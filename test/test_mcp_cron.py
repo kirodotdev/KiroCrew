@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.mcp_cron import _call_tool_inner
 
 
@@ -73,7 +74,8 @@ class TestCronAddChannelCapture:
         assert "Added job" in result
 
         # Job should be in tmp_path, not ~/.kirocrew
-        crons_file = tmp_path / "crons.json"
+        crons_file = tmp_path / _CRONS_FILE
+        crons_file.parent.mkdir(parents=True, exist_ok=True)
         assert crons_file.exists(), "crons.json not written to KIROCREW_HOME directory"
 
         from kiro_crew.cron import CronService

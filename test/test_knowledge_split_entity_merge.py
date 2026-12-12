@@ -177,7 +177,11 @@ def test_a_mutual_pair_merges_once_and_keeps_the_older_entity(store, caplog):
     with caplog.at_level("WARNING", logger="kiro_crew.knowledge.entity_resolution"):
         assert merge_split_entities(store) == 1
     assert _entity_ids(store) == {korean}
-    assert [r.message for r in caplog.records if r.levelname == "WARNING"] == []
+    assert [
+        r.message
+        for r in caplog.records
+        if r.name == "kiro_crew.knowledge.entity_resolution" and r.levelname == "WARNING"
+    ] == []
 
 
 def test_a_mutual_pair_keeps_the_newer_entity_when_only_it_keeps_every_name(store):

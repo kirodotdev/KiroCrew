@@ -1,5 +1,5 @@
-"""The denied-command tier's config resolution: the keystone opt-out state, the
-governance force-pin, and the effective regex set and operator notes the gate
+"""The denied-command tier's config resolution: the keystone state (which built-in
+rules the owner turned on or off, and their own rules), the governance force-pin, and the effective regex set and operator notes the gate
 passes to ``PolicyAuthority.is_denied``.
 
 Composed onto ``kiro_crew.hooks``; see :mod:`kiro_crew.hook_runtime`.
@@ -38,13 +38,16 @@ def _governance_pinned_command_ids(ctx: object) -> set[str]:
     """
     from kiro_crew.platform.context import PlatformCompositionError
 
+    # A profile that could not be loaded may have pinned a pin-only row and lost
+    # its bind, so no bound-profile deny plane enforces it: refuse those rows.
+    unloadable = security.unloadable_profile_pin_ids()
     try:
-        return security.pinned_builtin_command_ids()
+        return security.pinned_builtin_command_ids() | unloadable
     except PlatformCompositionError:
         raise
     except Exception:
         logger.debug("governance pin resolution failed", exc_info=True)
-        return set()
+        return unloadable
 
 
 def _publish_denied_state(key: str, text: str | None, gen: int) -> None:
@@ -72,22 +75,24 @@ def record_denied_state_save(path: object, text: str) -> None:
 
 
 def load_denied_commands_state() -> dict:
-    """Read the keystone ``denied_commands.json`` opt-out state (fail-soft to {}).
+    """Read the keystone ``denied_commands.json`` state (fail-soft to {}).
 
-    The opt-out state (``{disable_all, disabled_ids, user_added}``) lives in a
+    The state (``{enabled_ids, disable_all, disabled_ids, user_added}``) lives in a
     keystone trust-root file the agent cannot write, NOT in ``config.json``.
-    Returns ``{}`` (= no opt-out, all built-ins enforced) if the file is absent,
-    unreadable, or not a JSON object — fail-safe for a deny gate. A file saved
-    with a leading UTF-8 byte-order mark is read like the same file without it.
-    A file that is present but unusable logs a WARNING: the user's own
-    ``user_added`` rules drop out of the gate, and that must not happen quietly.
+    Returns ``{}`` (= the default: no built-in rule turned on, only governance pins
+    and the floors enforced) if the file is absent, unreadable, or not a JSON
+    object. A file saved with a leading UTF-8 byte-order mark is read like the
+    same file without it. A file that is present but unusable logs a WARNING: the
+    owner's ``user_added`` rules and the built-in rules they turned on drop out of
+    the gate, and that must not happen quietly.
 
     A read that RAISES (a Windows sharing violation that outlasts the retry, or any
     other I/O error) is not an empty file: it serves the last state this process
-    parsed from the same path, so the gate keeps the user's rules. It serves only
-    that state's ``user_added`` rules, with every built-in enforced: an opt-out
-    that cannot be re-read is not applied. Only with no earlier good read does it
-    fall back to ``{}``.
+    parsed from the same path, so the gate keeps the owner's rules. It serves that
+    state's ``user_added`` rules and, as ``enabled_ids``, the built-in rules it had
+    turned on (its ``enabled_ids`` less its ``disabled_ids``, none under
+    ``disable_all``), so a read that fails turns no rule on or off. Only with no
+    earlier good read does it fall back to ``{}``.
     """
     from kiro_crew.config import loosening_provenance
     from kiro_crew.config.loader import denied_commands_path
@@ -112,14 +117,14 @@ def load_denied_commands_state() -> dict:
             last_good = _DENIED_STATE_LAST_GOOD.get(key)
         if last_good is not None:
             logger.warning(
-                "denied_commands.json could not be read (%s); keeping the last user-added "
-                "deny rules read from it, with every built-in rule enforced.",
+                "denied_commands.json could not be read (%s); keeping the last deny rules "
+                "read from it.",
                 type(exc).__name__,
             )
-            return {"user_added": loads_user_json(last_good).get("user_added", [])}
+            return _last_good_rules(loads_user_json(last_good))
         logger.warning(
-            "denied_commands.json could not be read (%s); its user-added deny rules are "
-            "not applied, built-in rules stay enforced. Fix or re-save the file.",
+            "denied_commands.json could not be read (%s); its deny rules are not applied, "
+            "only governance pins and the always-on floors are. Fix or re-save the file.",
             type(exc).__name__,
         )
         return {}
@@ -132,20 +137,39 @@ def load_denied_commands_state() -> dict:
     except Exception as exc:
         _publish_denied_state(key, None, gen)
         logger.warning(
-            "denied_commands.json could not be read (%s); its user-added deny rules are "
-            "not applied, built-in rules stay enforced. Fix or re-save the file.",
+            "denied_commands.json could not be read (%s); its deny rules are not applied, "
+            "only governance pins and the always-on floors are. Fix or re-save the file.",
             type(exc).__name__,
         )
         return {}
     if not isinstance(raw, dict):
         _publish_denied_state(key, None, gen)
         logger.warning(
-            "denied_commands.json is not a JSON object; its user-added deny rules are "
-            "not applied, built-in rules stay enforced. Fix or re-save the file."
+            "denied_commands.json is not a JSON object; its deny rules are not applied, "
+            "only governance pins and the always-on floors are. Fix or re-save the file."
         )
         return {}
     _publish_denied_state(key, text, gen)
     return raw
+
+
+def _last_good_rules(raw: object) -> dict:
+    """The rules a last good state enforced: its ``user_added`` and the built-ins it turned on.
+
+    ``enabled_ids`` carries only the rows that state resolved to on, so neither
+    its ``disabled_ids`` nor its ``disable_all`` is needed to read it right, and
+    neither is served.
+    """
+    parsed = HooksConfig.from_dict({"denied_commands": raw if isinstance(raw, dict) else {}})
+    on = security.owner_enabled_rule_ids(
+        parsed.denied_commands_enabled_ids,
+        parsed.denied_commands_disabled_ids,
+        parsed.denied_commands_disable_all,
+    )
+    served: dict = {"user_added": raw.get("user_added", []) if isinstance(raw, dict) else []}
+    if on:
+        served["enabled_ids"] = [i for i in parsed.denied_commands_enabled_ids if i in on]
+    return served
 
 
 def hooks_config_from_config_dict(hooks_section: dict) -> HooksConfig:
@@ -172,7 +196,7 @@ def hooks_config_from_config_dict(hooks_section: dict) -> HooksConfig:
 
 
 def splice_denied_commands(base: HooksConfig, denied_state: dict | None = None) -> HooksConfig:
-    """Return *base* with only its denied-command opt-out fields taken from the keystone.
+    """Return *base* with only its denied-command fields taken from the keystone.
 
     The deny ceiling and the flat hook keys come from different files -- the
     agent-unwritable ``denied_commands.json`` and operator-editable
@@ -188,6 +212,7 @@ def splice_denied_commands(base: HooksConfig, denied_state: dict | None = None) 
     parsed = HooksConfig.from_dict({"denied_commands": state})
     return dataclasses_replace(
         base,
+        denied_commands_enabled_ids=parsed.denied_commands_enabled_ids,
         denied_commands_disabled_ids=parsed.denied_commands_disabled_ids,
         denied_commands_disable_all=parsed.denied_commands_disable_all,
         denied_commands_user_added=parsed.denied_commands_user_added,
@@ -201,8 +226,10 @@ def resolve_effective_denied_regexes(
 
     Same resolution as ``HookManager._effective_denied`` but usable by callers
     that hold a config rather than a HookManager (e.g. cron command vetting in
-    ``mcp_cron``). Honors the user opt-out (disable_all / disabled_ids /
-    user_added) with governance pins force-re-added (tightest-wins).
+    ``mcp_cron``). A built-in rule is on only while the owner turned it on
+    (``enabled_ids``, less ``disabled_ids``, none under ``disable_all``); the
+    owner's ``user_added`` rules apply, and governance pins are force-added
+    (tightest-wins).
 
     ``include_governance_pins=False`` resolves the set the USER's own opt-out
     state would produce on its own. Enforcement must never use it — dropping
@@ -217,6 +244,7 @@ def resolve_effective_denied_regexes(
         config.denied_commands_disable_all,
         [p.pattern for p in config.denied_commands_user_added if p.enabled],
         _governance_pinned_command_ids(ctx) if include_governance_pins else (),
+        enabled_ids=config.denied_commands_enabled_ids,
     )
 
 
@@ -258,14 +286,33 @@ def effective_denied_regexes_from_config() -> list[str]:
     """Resolve the effective denied set from on-disk state.
 
     Convenience for surfaces with neither a HookManager nor a parsed config in
-    hand (cron vetting). The denied-command opt-out state comes from the keystone
-    ``denied_commands.json`` (NOT config.json). Fail-soft: on any load error,
-    falls back to the full built-in set (fail-closed — safer for a deny gate) so
-    a glitch can never silently drop enforcement.
+    hand (cron vetting). The denied-command state comes from the keystone
+    ``denied_commands.json`` (NOT config.json). Fail-soft: on any load error, falls
+    back to the default set, the ceiling's pins (``default_effective_denied``), so a
+    glitch turns no built-in rule on and never drops a pin.
     """
     try:
         cfg = HooksConfig.from_dict({"denied_commands": load_denied_commands_state()})
         return resolve_effective_denied_regexes(cfg)
     except Exception:
         logger.debug("effective denied-set load failed; failing closed", exc_info=True)
-        return security.compute_effective_denied(security.BUILTIN_DENIED_RULES, (), False, (), ())
+        return security.default_effective_denied()
+
+
+def owner_enabled_builtin_ids() -> frozenset[str]:
+    """The built-in rule ids the owner turned on in the keystone, read now.
+
+    For a surface with no HookManager that applies only the built-in rules
+    (computer-use typed text). Fail-soft to the default, no rule turned on.
+    Synchronous: it reads the keystone file, so an async caller offloads it.
+    """
+    try:
+        cfg = HooksConfig.from_dict({"denied_commands": load_denied_commands_state()})
+    except Exception:
+        logger.debug("denied-command state load failed; no rule turned on", exc_info=True)
+        return frozenset()
+    return security.owner_enabled_rule_ids(
+        cfg.denied_commands_enabled_ids,
+        cfg.denied_commands_disabled_ids,
+        cfg.denied_commands_disable_all,
+    )

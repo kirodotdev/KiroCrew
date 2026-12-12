@@ -17,8 +17,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from chat_test_helpers import _make_state
 
+from kiro_crew import mcp_session_once
 from kiro_crew.dashboard import chat_handlers as ch
 from kiro_crew.dashboard import session_control as sc
+from kiro_crew.dashboard import session_control_replay
 from kiro_crew.dashboard.chat_utils import (
     _MANUAL_RESUME_MSG,
     SESSION_START_FAILED_KIND,
@@ -40,6 +42,10 @@ _START_TIMEOUT = "Request initialize timed out after 90s"
 @pytest.fixture(autouse=True)
 def _enabled(_floor_monkeypatch):
     _floor_monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
+    _floor_monkeypatch.setattr(mcp_session_once, "LOST_REPLY_PAUSE_SECS", 0.0)
+    session_control_replay.reset_for_tests()
+    yield
+    session_control_replay.reset_for_tests()
 
 
 @pytest.fixture
@@ -357,7 +363,10 @@ def _call_tool(reply: dict):
 
 def test_tool_carries_the_verified_key_and_reports_the_retry():
     out, (post,) = _call_tool({"ok": True, "target": "chat-2"})
-    assert (post.path, post.body) == ("/api/session-control/retry", {"target": "chat-2"})
+    once_fields = {"request_id", "request_attempt"}
+    sent = {k: v for k, v in post.body.items() if k not in once_fields}
+    assert (post.path, sent) == ("/api/session-control/retry", {"target": "chat-2"})
+    assert post.body["request_attempt"] == 0 and len(post.body["request_id"]) == 32
     assert post.session_key == _VERIFIED
     assert "Retry started in `chat-2`" in out
 
@@ -371,3 +380,123 @@ def test_tool_reports_a_refusal_as_an_error():
     )
     assert out.startswith("Error: could not retry that session's turn")
     assert "nothing to retry" in out
+
+
+_LOST = {"error": "timed out", "transport_error": True}
+
+
+def test_a_lost_reply_is_resent_under_one_id_and_reports_the_retry():
+    replies = iter([_LOST, {"ok": True, "target": "chat-2", "replay": "replayed"}])
+
+    def _answer(request):
+        reply = next(replies)
+        if reply.get("replay"):
+            reply = {**reply, "request_id": request.body["request_id"], "replay_attempt": 0}
+        return reply
+
+    dash = InMemoryDashboardClient({"POST /api/session-control/retry": _answer})
+    out = TABLE.call(
+        "session_retry", {"target": "chat-2"}, ToolContext(dash, Caller.strict(_VERIFIED))
+    )
+    first, resent = dash.requests
+    assert first.body["request_id"] == resent.body["request_id"]
+    assert (first.body["request_attempt"], resent.body["request_attempt"]) == (0, 1)
+    assert "Retry started in `chat-2`" in out and "twice" not in out
+
+
+def test_a_retry_lost_on_every_try_says_not_to_retry_again():
+    dash = InMemoryDashboardClient({"POST /api/session-control/retry": _LOST})
+    out = TABLE.call(
+        "session_retry", {"target": "chat-2"}, ToolContext(dash, Caller.strict(_VERIFIED))
+    )
+    assert "Do NOT retry it again" in out
+    assert len(dash.requests) == mcp_session_once.LOST_REPLY_ATTEMPTS
+    assert len({post.body["request_id"] for post in dash.requests}) == 1
+    assert [post.body["request_attempt"] for post in dash.requests] == [0, 1, 2]
+
+
+def test_a_resend_the_gateway_ran_again_is_reported_as_a_possible_double():
+    replies = iter([_LOST, {"ok": True, "target": "chat-2"}])
+    dash = InMemoryDashboardClient({"POST /api/session-control/retry": lambda _r: next(replies)})
+    out = TABLE.call(
+        "session_retry", {"target": "chat-2"}, ToolContext(dash, Caller.strict(_VERIFIED))
+    )
+    assert "may have been retried twice" in out
+
+
+def _route_request(state, caller, body: dict) -> MagicMock:
+    request = MagicMock()
+    request.app = {"state": state}
+    request.path = "/api/session-control/retry"
+    request.method = "POST"
+    request.query = {}
+    request.headers = {"X-Session-Key": _key(caller)}
+    request.get = lambda key, default=None: (
+        True if key in ("internal_auth", "peer_verified") else default
+    )
+
+    async def _json():
+        return dict(body)
+
+    request.json = _json
+    return request
+
+
+def test_a_resend_of_the_same_id_retries_the_turn_once(tmp_path, monkeypatch):
+    """The first retry's turn failed again before the resend: still one retry."""
+    runs: list[dict] = []
+
+    async def _retry(_state, **kwargs):
+        runs.append(kwargs)
+        return {"ok": True, "target": "chat-2"}
+
+    monkeypatch.setattr(sc, "retry_target", _retry)
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    body = {"target": "chat-2", "request_id": "0123456789abcdef0123456789abcdef"}
+
+    async def _twice():
+        first = await handlers_sc.api_session_control_retry(_route_request(state, caller, body))
+        resent = await handlers_sc.api_session_control_retry(_route_request(state, caller, body))
+        return first, resent
+
+    first, resent = (json.loads(r.body) for r in asyncio.run(_twice()))
+    assert len(runs) == 1
+    assert (first["replay"], resent["replay"]) == ("first", "replayed")
+
+
+@pytest.mark.parametrize("keyed", [True, False], ids=["one-request-id", "no-request-id"])
+def test_a_retried_turn_that_fails_again_is_started_once_per_request_id(
+    tmp_path, dispatched, keyed
+):
+    """The real retry, a second failure, then the same post again.
+
+    With one request id the resend is answered from the first retry and nothing new
+    is queued; without one (how the tool posted before) the repeat retries again.
+    """
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    target = state.get_or_create_slot("chat-2")
+    _failed(target)
+    body = {"target": "chat-2"}
+    if keyed:
+        body["request_id"] = "0123456789abcdef0123456789abcdef"
+
+    async def _retry_fail_again_resend():
+        first = await handlers_sc.api_session_control_retry(_route_request(state, caller, body))
+        target._queue.clear()
+        target.append("inject", "[Continue]", "msg msg-inject", meta={"injectKind": "recovery"})
+        target.append("error", "the retried turn failed again", "msg msg-err-2")
+        resent = await handlers_sc.api_session_control_retry(_route_request(state, caller, body))
+        return first, resent
+
+    first, resent = asyncio.run(_retry_fail_again_resend())
+    assert first.status == 200, first.body
+    assert resent.status == 200, resent.body
+    if keyed:
+        assert json.loads(resent.body)["replay"] == "replayed"
+        dispatched.started.assert_awaited_once()
+        assert list(target._queue) == []
+    else:
+        assert dispatched.started.await_count == 2
+        assert len(target._queue) == 1

@@ -163,11 +163,10 @@ class TestUpdateConfigLocked:
         cfg = tmp_path / "config.json"
         original = json.dumps({"unchanged": True})
         cfg.write_text(original)
-        mtime_before = cfg.stat().st_mtime_ns
+        # Set the mtime an hour back, so any rewrite would move it.
+        mtime_before = cfg.stat().st_mtime_ns - 3600 * 10**9
+        os.utime(cfg, ns=(mtime_before, mtime_before))
 
-        import time
-
-        time.sleep(0.01)  # ensure mtime would change if written
         result = update_config_locked(cfg, mutate=lambda d: None, stamp_meta=False)
 
         assert result == {"unchanged": True}

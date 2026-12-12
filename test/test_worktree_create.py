@@ -42,6 +42,7 @@ from kiro_crew.dashboard.handlers.worktree import (
     _worktree_probe_failure_is_empty_scope,
     api_worktree_create,
 )
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from kiro_crew.validation import FOLLOWUP_BRANCH_RE, is_valid_followup_branch
 
 
@@ -150,6 +151,7 @@ def _git(*args: str, cwd) -> None:
         text=True,
         encoding="utf-8",
         env=_fixture_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 
@@ -290,9 +292,9 @@ def _repo_template(tmp_path_factory):
 def repo(tmp_path, request):
     """A minimal git repo with one commit on branch `main`.
 
-    Requests :func:`sandbox_can_exec` so every git-touching test skips (rather
-    than fails) on a host where isolation cannot be established — see that
-    fixture for why the backend probe is not sufficient.
+    Calls :func:`_require_sandbox_exec` first so every git-touching test skips
+    (rather than fails) on a host where isolation cannot be established — see that
+    helper for why the backend probe is not sufficient.
 
     The template is resolved through ``request.getfixturevalue`` AFTER that skip
     check, not as a parameter: pytest sets a declared fixture up before the body
@@ -548,6 +550,7 @@ class TestNoRepositoryCodeExecution:
             cwd=str(repo),
             capture_output=True,
             check=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         assert marker.exists(), "harness is broken: the hook never fired even unguarded"
 
@@ -1145,6 +1148,53 @@ class TestRound9Hardening:
             wt._run_git(["--version"], os.getcwd())
         assert seen["mode"] == "strict"
 
+    @pytest.mark.parametrize("windows", [True, False])
+    def test_git_lifts_the_path_length_limit_on_windows_only(self, monkeypatch, windows):
+        """Git for Windows refuses a path past 260 characters without `core.longpaths`,
+        so a worktree holding a deep tracked path could be neither made nor removed.
+        The argv on every other platform stays as it was."""
+        from kiro_crew import platform_compat
+        from kiro_crew.dashboard.handlers import worktree as wt
+
+        seen: dict = {}
+
+        def fake_spawn(argv, mode="standard", **kw):
+            seen["argv"] = list(argv)
+            return list(argv), {}, None
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+        monkeypatch.setattr(wt, "config_hook_disable_args_sandboxed", lambda *a, **kw: ())
+        monkeypatch.setattr(wt, "sandboxed_spawn_argv", fake_spawn)
+        monkeypatch.setattr(
+            wt, "run_limited", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, b"", b"")
+        )
+        args = ["worktree", "add", "--detach", "deep", "HEAD"]
+        wt._run_git(args, os.getcwd())
+        longpaths = ["-c", "core.longpaths=true"] if windows else []
+        assert seen["argv"] == ["git", *wt._git_no_repo_code(), *longpaths, *args]
+
+    @pytest.mark.parametrize("windows", [True, False])
+    def test_the_code_channel_capped_reader_lifts_it_on_windows_too(self, monkeypatch, windows):
+        """The code channel's capped reader builds its own argv and reads a worktree the
+        runner above made, so it needs the key to read a deep file there."""
+        from kiro_crew import platform_compat
+        from kiro_crew.dashboard.handlers import worktree as wt
+        from kiro_crew.slack.code_channels.workspace import git_ops
+
+        seen: dict = {}
+
+        def fake_spawn(argv, mode="standard", **kw):
+            seen["argv"] = list(argv)
+            raise RuntimeError("captured")
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+        monkeypatch.setattr(git_ops, "config_hook_disable_args_sandboxed", lambda *a, **kw: ())
+        monkeypatch.setattr(git_ops, "sandboxed_spawn_argv", fake_spawn)
+        with pytest.raises(git_ops.SandboxUnavailable):
+            git_ops.run_git_capped(["diff"], os.getcwd(), cap=10)
+        longpaths = ["-c", "core.longpaths=true"] if windows else []
+        assert seen["argv"] == ["git", *wt._git_no_repo_code(), *longpaths, "diff"]
+
     def test_launcher_isolation_failure_is_a_refusal_not_a_git_error(self):
         """A sandbox that cannot establish isolation IN THE CHILD must not read as
         a git error.
@@ -1257,6 +1307,7 @@ class TestResolveBaseRef:
                 text=True,
                 encoding="utf-8",
                 env=_fixture_git_env(),
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         monkeypatch.setattr(wt_mod, "_run_git", run_git)

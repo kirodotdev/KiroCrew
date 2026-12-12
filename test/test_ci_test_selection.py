@@ -215,10 +215,10 @@ def test_bounded_returns_the_value_or_reraises_the_error() -> None:
 
 
 def test_module_names_and_grep_patterns() -> None:
-    assert cts.module_name("src/kiro_crew/acp/mod.py") == "kiro_crew.acp.mod"
-    assert cts.module_name("src/kiro_crew/acp/__init__.py") == "kiro_crew.acp"
-    assert cts.module_name("test/acp_client_helpers.py") == "acp_client_helpers"
-    assert cts.module_name("README.md") is None
+    assert cts.ctm.module_name("src/kiro_crew/acp/mod.py") == "kiro_crew.acp.mod"
+    assert cts.ctm.module_name("src/kiro_crew/acp/__init__.py") == "kiro_crew.acp"
+    assert cts.ctm.module_name("test/acp_client_helpers.py") == "acp_client_helpers"
+    assert cts.ctm.module_name("README.md") is None
     fixed, confirm, wrapped = cts.name_patterns(["kiro_crew.acp.mod", "helpers"])
     assert fixed == ["helpers", "kiro_crew.acp", "kiro_crew.acp.mod"]
     assert cts.name_patterns([]) == ([], re.compile(r"(?!)"), re.compile(r"(?!)"))
@@ -321,6 +321,32 @@ def test_git_grep_and_ls_files_read_the_tracked_test_tree(
     ]
     with pytest.raises(subprocess.CalledProcessError):
         cts.git_grep(["x"], plain)
+
+
+def test_grep_rows_keep_a_path_that_holds_a_line_break_whole() -> None:
+    out = "test/test_a\nb.py\0import x\ntest/test_c\u2028d.py\0from y import (\f\n"
+    assert cts.grep_rows(out) == [
+        ("test/test_a\nb.py", "import x"),
+        ("test/test_c\u2028d.py", "from y import (\f"),
+    ]
+    assert cts.grep_rows("") == []
+
+
+def test_git_grep_finds_a_test_whose_name_holds_a_line_separator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """U+2028 is a legal file name character on every platform, and str.splitlines
+    breaks at it, which cut the name in two and lost the file."""
+    _isolate_git(tmp_path, monkeypatch)
+    name = "test/test_a\u2028b.py"
+    (tmp_path / "test").mkdir()
+    (tmp_path / name).write_text("from kiro_crew.acp import mod\n", encoding="utf-8")
+    for argv in (["git", "init", "-q"], ["git", "add", "."]):
+        subprocess.run(
+            argv, cwd=tmp_path, check=True, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+        )
+    assert cts.git_grep(["kiro_crew.acp.mod"], tmp_path) == {name}
+    assert cts.git_grep(["kiro_crew.acp.mod"], tmp_path, within=[name]) == {name}
 
 
 def test_checked_in_rates_make_only_g_skippable() -> None:

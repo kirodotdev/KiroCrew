@@ -79,9 +79,7 @@ def _tagged(message: str) -> AcpError:
     return err
 
 
-# ---------------------------------------------------------------------------
 # _cron_auth_expiry decides from typed data only
-# ---------------------------------------------------------------------------
 
 
 class TestCronAuthExpiryClassifier:
@@ -188,9 +186,7 @@ class TestCronAuthExpiryClassifier:
         assert not _cron_auth_expiry(job, _tagged("Your session has expired."))
 
 
-# ---------------------------------------------------------------------------
 # record_failure(auth_expiry=True): counted, never pauses, backs off
-# ---------------------------------------------------------------------------
 
 
 class TestAuthExpiryFailureModel:
@@ -310,9 +306,7 @@ class TestAuthExpiryAlertThreshold:
         assert _failure_alert_due(job, streak, auth_expiry=auth_expiry) is due
 
 
-# ---------------------------------------------------------------------------
 # Through CronService: a signed-out job is never auto-paused
-# ---------------------------------------------------------------------------
 
 
 class TestAuthFailureNoPauseIntegration:

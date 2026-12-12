@@ -22,8 +22,10 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import conductor_patrol, ledger_wake, mcp_core, mcp_work, work_verify
+from kiro_crew import conductor_patrol, ledger_wake, mcp_core, mcp_work, mcp_work_once, work_verify
 from kiro_crew.validation import ValidationError
+
+_RESEND_FIELDS = (mcp_work_once.REQUEST_ID_FIELD, mcp_work_once.ATTEMPT_FIELD)
 
 ITEM_A = "it_0000000a"
 ITEM_B = "it_0000000b"
@@ -570,10 +572,12 @@ def writes(monkeypatch):
     seen: list[tuple[str, dict[str, Any], str]] = []
     refuse: dict[str, dict[str, Any]] = {}
 
-    def _post(path: str, payload: dict[str, Any], *, session_key: str) -> dict[str, Any]:
+    def _post(path: str, payload: dict[str, Any], *, session_key: str, **_: Any) -> dict[str, Any]:
         refusal = refuse.get(payload["action"])
         if refusal is not None:
             return refusal
+        # The per-write resend id is ``test_work_report_lost_reply``'s subject.
+        payload = {k: v for k, v in payload.items() if k not in _RESEND_FIELDS}
         seen.append((path, dict(payload), session_key))
         state = payload.get("state", "open")
         return {"action": payload["action"], "item": {"item_id": ITEM_A, "state": state}}

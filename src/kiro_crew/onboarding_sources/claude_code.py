@@ -3,7 +3,8 @@
 Reads ``settings.json`` / ``settings.local.json`` and the sibling
 ``~/.claude.json`` for workspaces, MCP servers and settings, then each declared
 workspace's own ``.claude/`` configs, skills and ``CLAUDE.md``. ``CLAUDE.md``
-and ``rules/*.md`` are instructions; ``memory/`` and the per-project memory
+(also a workspace's ``.claude/CLAUDE.md``) and ``rules/*.md`` (also a workspace's
+``.claude/rules/*.md``) are instructions; ``memory/`` and the per-project memory
 dirs under ``projects/`` are memories. Workspaces come from explicit
 configuration only -- session transcripts are never read.
 """
@@ -85,9 +86,18 @@ def _scan_claude(scan: _Scan) -> None:
             suffixes=(".md", ".markdown"),
         )
     ]
-    instruction_paths += [
-        (Path(workspace) / "CLAUDE.md", Path(workspace)) for workspace in sorted(workspaces)
-    ]
+    for workspace in sorted(workspaces):
+        base = Path(workspace)
+        instruction_paths += [(base / "CLAUDE.md", base), (base / ".claude" / "CLAUDE.md", base)]
+        instruction_paths += [
+            (path, base)
+            for path in _walk_files(
+                base / ".claude" / "rules",
+                scan,
+                "instructions",
+                suffixes=(".md", ".markdown"),
+            )
+        ]
     _add_instruction_files(scan, instruction_paths)
     settings: dict[str, Any] = {}
     for config in configs:

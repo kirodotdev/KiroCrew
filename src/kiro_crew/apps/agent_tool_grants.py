@@ -5,8 +5,8 @@ tools the app serves from its own process. A first-party app's tools are listed 
 ``kirocrew-core`` with no grant (``apps/app_agent_tools.py``). A third-party app's tool
 is listed there only when the owner approved its entry in this family.
 
-One entry is one tool: ``<tool name>@<digest>``. The digest is the first 12 hex
-characters of SHA-256 over the canonical JSON of the block's route and the tool's
+One entry is one tool: ``<tool name>@<digest>``. The digest is the whole SHA-256
+(64 hex characters) over the canonical JSON of the block's route and the tool's
 title, description, input schema, ``timeoutSeconds``, ``result``, ``strictSession`` and
 ``maxResultChars``. A change to any of them is a new entry, so an update that changes
 a tool holds it back exactly like one that adds a tool, and the owner approves it
@@ -32,8 +32,10 @@ from kiro_crew.apps.manifest_agent_tools import AgentToolDecl, AgentToolsConfig
 #: The manifest key, and the grant family that stores its entries.
 GRANT_FAMILY = "agentTools"
 AGENT_TOOL_GRANT_FAMILIES = (GRANT_FAMILY,)
-#: Hex characters of the digest an entry carries.
-DIGEST_CHARS = 12
+#: Hex characters of the digest an entry carries: the whole SHA-256. The app author
+#: writes both sides of an update, so a shorter prefix lets them search for two
+#: declarations that share one entry, and an update would then skip the owner's approval.
+DIGEST_CHARS = 64
 
 
 def tool_entry(route: str, decl: AgentToolDecl) -> str:

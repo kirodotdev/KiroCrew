@@ -13,6 +13,7 @@ import {
 import { Badge } from '../../components/ui'
 import { SettingsSection, SettingsCard } from '../../components/settings'
 import InfoTip from '../../components/InfoTip'
+import TruncatedText from '../../components/TruncatedText'
 import {
   api, type GovernanceDistributionData, type GovernancePolicyData, type GovernanceScope,
   type GovernanceScopeDetail,
@@ -267,8 +268,8 @@ function GovernanceRow({ row }: { row: GovernanceScope }) {
           <>
             {/* min-w-0 + truncate so a long posture value shrinks/ellipsizes on
                 narrow (mobile) widths rather than overflowing; the full value
-                stays available via the title tooltip. */}
-            <span className="text-[12px] text-text-strong text-right truncate" title={label}>{label}</span>
+                shows in the tip. */}
+            <TruncatedText full={label} className="text-[12px] text-text-strong text-right" />
             <InfoTip text={i18nT(tipKey)} />
           </>
         ) : (

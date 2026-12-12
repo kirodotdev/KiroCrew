@@ -1560,6 +1560,57 @@ describe('SessionAutomationPopover', () => {
     await waitFor(() => expect(api.monitorClear).toHaveBeenCalledWith('monitor-1'))
   })
 
+  it('names the missing provider tool and its fix on a setup stop', () => {
+    renderPopover({
+      ...activeMonitor,
+      active: false,
+      terminal: { outcome: 'blocked', reason: 'provider_setup', stoppedAt: 1_800_000_100 },
+    })
+
+    expect(screen.getByTestId('monitor-provider-setup-hint').textContent).toContain(
+      'Kiro Crew could not find or run the gh command-line tool on this computer, '
+      + 'or does not trust the copy it found. Install it or check where it is installed, '
+      + 'sign in with gh auth login, then restart the monitor.',
+    )
+  })
+
+  it('shows no setup hint for a kind with no known tool or another stop', () => {
+    const { rerenderAutomation } = renderPopover({
+      ...activeMonitor,
+      monitorKind: 'bitbucket_pull_request',
+      active: false,
+      terminal: { outcome: 'blocked', reason: 'provider_setup', stoppedAt: 1_800_000_100 },
+    } as StructuredMonitor)
+    expect(screen.queryByTestId('monitor-provider-setup-hint')).toBeNull()
+
+    rerenderAutomation({
+      ...activeMonitor,
+      active: false,
+      terminal: { outcome: 'blocked', reason: 'provider_authentication', stoppedAt: 1_800_000_100 },
+    } as StructuredMonitor)
+    expect(screen.queryByTestId('monitor-provider-setup-hint')).toBeNull()
+  })
+
+  it('keeps Restart and Clear outside the body that scrolls on a setup stop', () => {
+    renderPopover({
+      ...activeMonitor,
+      active: false,
+      terminal: { outcome: 'blocked', reason: 'provider_setup', stoppedAt: 1_800_000_100 },
+    })
+
+    // jsdom lays nothing out, so this pins the structure: the hint scrolls, and
+    // the row the hint sends the reader to sits beside that body, not in it.
+    const body = screen.getByTestId('monitor-provider-setup-hint').closest('.overflow-y-auto')
+    const restart = screen.getByRole('button', { name: 'Restart monitor' })
+    const clear = screen.getByRole('button', { name: 'Clear stopped monitor' })
+    expect(body).toHaveClass('min-h-0')
+    expect(body).not.toContainElement(restart)
+    expect(body).not.toContainElement(clear)
+    expect(restart.closest('.overflow-y-auto')).toBeNull()
+    expect(body?.parentElement).toHaveClass('flex', 'flex-col', 'max-h-[min(80vh,42rem)]')
+    expect(body?.parentElement).toContainElement(restart)
+  })
+
   it('lets a confirm on the clear be cancelled without erasing anything', () => {
     renderPopover({
       ...activeMonitor,

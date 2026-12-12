@@ -55,9 +55,7 @@ from kiro_crew.platform.governance import (
 )
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Archetype 1 — ScopedRuleset (Rule 1)
-# ──────────────────────────────────────────────────────────────────────────
 class TestScopedRuleset:
     def test_allow_mode_permits_only_listed(self):
         r = ScopedRuleset(mode=MODE_ALLOW, allow=("read", "grep"))
@@ -153,9 +151,7 @@ class TestMcpMatcher:
         assert not r.permits(ref).permitted
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Archetype 2 — OrdinalControl
-# ──────────────────────────────────────────────────────────────────────────
 class TestOrdinalControl:
     def test_rank_orders_by_strictness(self):
         off = OrdinalControl("sandbox", "off")
@@ -193,9 +189,7 @@ class TestOrdinalControl:
         )
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Archetype 3 — CapabilityGate
-# ──────────────────────────────────────────────────────────────────────────
 class TestCapabilityGate:
     def test_enabled_composes_by_and(self):
         on = CapabilityGate(enabled=True)
@@ -255,9 +249,7 @@ class TestCapabilityGate:
         assert composed.permits_scope_item("cwd_roots", "/a").permitted
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Archetype 4 — ScopedMap
-# ──────────────────────────────────────────────────────────────────────────
 class TestScopedMap:
     def test_members_allowlist(self):
         m = ScopedMap(members=ScopedRuleset(MODE_ALLOW, ("slack",)))
@@ -395,9 +387,7 @@ class TestScopedMap:
         assert not resolve(ceiling, None, "channels", "telegram").permitted
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Loader — precedence + fail-closed (mirrors admission)
-# ──────────────────────────────────────────────────────────────────────────
 class TestLoader:
     def test_absent_returns_none(self, monkeypatch, tmp_path):
         monkeypatch.delenv("KIROCREW_SECURITY_POLICY", raising=False)
@@ -591,9 +581,7 @@ class TestBootFlagCoercion:
             assert boot.fail_closed is True
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Policy / Profile parsing
-# ──────────────────────────────────────────────────────────────────────────
 class TestParsing:
     def test_full_policy_parses(self):
         body = _policy_body(
@@ -663,9 +651,7 @@ class TestParsing:
             parse_profile({"name": "p", "bind": {"type": "galaxy"}})
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Evaluator — truth table + E1..E13 conformance vectors
-# ──────────────────────────────────────────────────────────────────────────
 class TestResolveTruthTable:
     """The worked truth table from the spec (single ScopedRuleset item)."""
 
@@ -823,9 +809,7 @@ class TestConformanceVectors:
         assert not resolve(ceiling, profile, "capabilities.cron", "anything").permitted
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # assert_governance_floor — boot-time anti-weakening
-# ──────────────────────────────────────────────────────────────────────────
 class TestFloor:
     def test_profile_looser_ordinal_aborts(self):
         ceiling = parse_policy(_policy_body(approval_mode="interactive"))
@@ -849,9 +833,7 @@ class TestFloor:
             assert_governance_floor(ceiling, profile)
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # deny_all fallback + inheritance
-# ──────────────────────────────────────────────────────────────────────────
 class TestDenyAllAndInheritance:
     def test_deny_all_profile_denies_everything(self):
         p = deny_all_profile()
@@ -880,9 +862,7 @@ class TestDenyAllAndInheritance:
         assert not resolve(None, merged, "tools", "execute_bash").permitted
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # THE EXTENSIBILITY / DECOUPLING ACCEPTANCE CRITERION
-# ──────────────────────────────────────────────────────────────────────────
 class TestExtensibility:
     """A brand-new governed scope is added and resolved with ZERO evaluator edits.
 

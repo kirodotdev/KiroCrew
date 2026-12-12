@@ -124,28 +124,18 @@ class TestIfModifiedSince:
         req = _req(**{"If-Modified-Since": formatdate(self.MTIME - 60, usegmt=True)})
         assert is_not_modified(req, '"x"', last_modified=self.MTIME) is False
 
-    def test_ignored_when_if_none_match_present(self) -> None:
+    @pytest.mark.parametrize(
+        "if_none_match",
+        [
+            pytest.param('"stale"', id="if_none_match_present"),
+            pytest.param("garbage", id="malformed_if_none_match_present"),
+            pytest.param("", id="empty_if_none_match_present"),
+        ],
+    )
+    def test_ignored_when(self, if_none_match) -> None:
         req = _req(
             **{
-                "If-None-Match": '"stale"',
-                "If-Modified-Since": formatdate(self.MTIME, usegmt=True),
-            }
-        )
-        assert is_not_modified(req, '"x"', last_modified=self.MTIME) is False
-
-    def test_ignored_when_malformed_if_none_match_present(self) -> None:
-        req = _req(
-            **{
-                "If-None-Match": "garbage",
-                "If-Modified-Since": formatdate(self.MTIME, usegmt=True),
-            }
-        )
-        assert is_not_modified(req, '"x"', last_modified=self.MTIME) is False
-
-    def test_ignored_when_empty_if_none_match_present(self) -> None:
-        req = _req(
-            **{
-                "If-None-Match": "",
+                "If-None-Match": if_none_match,
                 "If-Modified-Since": formatdate(self.MTIME, usegmt=True),
             }
         )

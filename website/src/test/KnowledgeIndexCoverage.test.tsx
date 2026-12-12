@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, fireEvent, act, within } from '@testing-library/react'
+import { render, renderHook, screen, waitFor, fireEvent, act, within } from '@testing-library/react'
 import { confirmAction } from './confirmAction'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -376,6 +377,33 @@ describe('KnowledgePage — keyboard shortcuts', () => {
     expect(await screen.findByText('1 selected')).toBeInTheDocument()
     fireEvent.keyDown(document.body, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByText('1 selected')).not.toBeInTheDocument())
+  })
+
+  it('through the Escape stack (#25202): a layer over the page closes first, the next Escape clears the selection, and neither press goes further', async () => {
+    // A listener that acts only on an unclaimed press, as the notification
+    // banner does, registered before the page as the banner is.
+    const unclaimed = vi.fn()
+    const onUnclaimed = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) unclaimed() }
+    window.addEventListener('keydown', onUnclaimed)
+    try {
+      render(<KnowledgePage />, { wrapper: Wrapper })
+      await searchFor('ledger')
+      await userEvent.click(await screen.findByLabelText('Select Quarterly ledger notes'))
+      expect(await screen.findByText('1 selected')).toBeInTheDocument()
+      act(() => { (document.activeElement as HTMLElement | null)?.blur() })
+      const closeFlyout = vi.fn()
+      const flyout = renderHook(({ open }) => useEscapeLayer(open, closeFlyout, ESCAPE_PRIORITY.flyout), { initialProps: { open: true } })
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(closeFlyout).toHaveBeenCalledTimes(1)
+      expect(screen.getByText('1 selected')).toBeInTheDocument()
+      flyout.rerender({ open: false })
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByText('1 selected')).not.toBeInTheDocument())
+      expect(unclaimed).not.toHaveBeenCalled()
+      flyout.unmount()
+    } finally {
+      window.removeEventListener('keydown', onUnclaimed)
+    }
   })
 })
 

@@ -96,9 +96,7 @@ class TestFindBrew:
             assert find_brew() is None
 
 
-# ---------------------------------------------------------------------------
 # availability_detail / is_available
-# ---------------------------------------------------------------------------
 class TestIsAvailable:
     def test_disabled(self):
         cfg = SttConfig(enabled=False)
@@ -297,9 +295,7 @@ class TestAvailabilityDetail:
         assert detail.code == stt.CODE_EXTRA_MISSING
 
 
-# ---------------------------------------------------------------------------
 # _whisper_language
-# ---------------------------------------------------------------------------
 
 
 class TestWhisperLanguage:
@@ -348,9 +344,7 @@ class TestWhisperLanguage:
         assert transcribe._whisper_language(configured) == ""
 
 
-# ---------------------------------------------------------------------------
 # _pcm_from_wav
-# ---------------------------------------------------------------------------
 
 
 class TestPcmFromWav:
@@ -516,9 +510,7 @@ class TestPcmFromWav:
         assert transcribe._pcm_from_wav(str(tmp_path / "absent.wav")) is None
 
 
-# ---------------------------------------------------------------------------
 # Slack voice-memo adapter
-# ---------------------------------------------------------------------------
 
 
 class TestTranscribeFiles:
@@ -631,9 +623,7 @@ class TestTranscribeFiles:
         assert result == []
 
 
-# ---------------------------------------------------------------------------
 # client.py: download_file
-# ---------------------------------------------------------------------------
 
 
 class TestSlackClientDownloadFile:
@@ -683,9 +673,7 @@ class TestSlackClientDownloadFile:
             await client.download_file("https://example.com/f", "/tmp/out")
 
 
-# ---------------------------------------------------------------------------
 # SttConfig
-# ---------------------------------------------------------------------------
 
 
 class TestSttConfig:
@@ -757,9 +745,7 @@ class TestSttConfig:
         assert not hasattr(SttConfig(), retired_field)
 
 
-# ---------------------------------------------------------------------------
 # The two provider-independent guards
-# ---------------------------------------------------------------------------
 
 
 class TestSensitivePathGuard:

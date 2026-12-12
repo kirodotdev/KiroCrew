@@ -65,14 +65,17 @@ query. That reattachment is AWS Control's own code, not an SDK hook.
 
 ### Code Review Sage review runs
 
-Code Review Sage implements its own durable review-run registry. Its backend
+Code Review Sage implements its own durable review-run registry. It runs from
+its own repository, `KiroCrewCaptain/kirocrew-app-code-review-sage`, at the
+commit its adoption pin names (`src/kiro_crew/apps/adoption-pins.json`); the
+paths below are in that repository. Its backend
 stores lightweight run descriptors in `_RUNS`, writes the registry to
-`runs.json`, and reloads it at startup (`_RUNS` in `src/kiro_crew/apps/builtins/code_review_sage/backend/routes.py`;
-`_runs_file`, `_save_runs`, and `_load_runs` in `src/kiro_crew/apps/builtins/code_review_sage/backend/routes_parts/registry.py`). On load,
+`runs.json`, and reloads it at startup (`_RUNS` in `backend/routes.py`;
+`_runs_file`, `_save_runs`, and `_load_runs` in `backend/routes_parts/registry.py`). On load,
 `_load_runs` marks a persisted `running` review as `interrupted` because the
 in-process driver did not survive the restart. The test
 `test_orphaned_running_becomes_interrupted_on_load` enforces that recovery
-rule (`src/kiro_crew/apps/builtins/code_review_sage/tests/test_backend_routes.py`).
+rule (`tests/test_backend_routes.py`).
 
 That recovery is load-bearing: leaving an orphaned run marked running would
 advertise work that no process can complete and could block follow-up actions.
@@ -158,9 +161,10 @@ Builtin apps are mounted on the catch-all `/:builtinApp/*` route, and
 (`website/src/App.tsx`, builtin-app `Route`; `website/src/apps/BuiltinAppRoute.tsx`,
 `BuiltinAppRoute`). The host does not provide a builtin-app sub-route contract.
 
-Apps can already read URL search parameters: `CodeReviewSagePage` calls
-`useSearchParams` to select an initial run (`website/src/apps/code-review-sage/CodeReviewSagePage.tsx`,
-`CodeReviewSagePage`). The App SDK does not namespace, serialize, or synchronize
+Apps can already read URL search parameters: `CodeReviewSagePage` reads the
+`run` query parameter once, with `URLSearchParams` on `window.location.search`,
+to select an initial run (`ui/src/CodeReviewSagePage.tsx` in the app's
+repository, `CodeReviewSagePage`). The App SDK does not namespace, serialize, or synchronize
 view keys for apps, so each app that needs URL-backed state must define that
 contract itself.
 

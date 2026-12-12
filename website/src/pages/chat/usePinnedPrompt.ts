@@ -441,11 +441,18 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
     // strip's OWN rect, so whatever a host renders there is measured rather than
     // assumed. A row without a strip falls back to the fold itself. The strip is
     // a direct child of the user root (UserMessage renders it beside the
-    // bubble), never something found inside the bubble — see `userRoot`.
+    // bubble), never something found inside the bubble — see `userRoot`. The
+    // row's pinned mark (`data-message-pinned-mark`, the same kind of direct
+    // child) sits between the bubble and the strip, so it goes under the card
+    // first; it is measured too, so it never stays visible under the card.
     const strip = userRoot
       ? Array.from(userRoot.children).find(c => c.hasAttribute('data-message-actions')) ?? null
       : null
     const stripBottom = strip ? strip.getBoundingClientRect().bottom : null
+    const mark = userRoot
+      ? Array.from(userRoot.children).find(c => c.hasAttribute('data-message-pinned-mark')) ?? null
+      : null
+    const markBottom = mark ? mark.getBoundingClientRect().bottom : null
     // Against the card's LIVE bottom — the one read of the live card this
     // geometry makes. The resting-height rule below exists because the card's
     // size must not feed the geometry that SETS the card's size; this flag only
@@ -470,6 +477,7 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
     const stripUncovered = stripBottom != null
       ? stripBottom > cardBottom + 0.5
       : liveH != null
+    const markCovered = markBottom != null && markBottom <= cardBottom + 0.5
     // The SETTLED resting height, never the live card rect.
     //
     // The card grows past its resting size in two states — the hover peek
@@ -517,6 +525,7 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
       liveH,
       maxH,
       stripUncovered,
+      markCovered,
     }))
   }, [requiresMountedHandoff, scrollerRef, setPinned])
   // How far the title row and the pinned card reach down over the scroller,
@@ -524,20 +533,23 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
   // sticky header stops at (CodeBlock). The card's part is its displayed
   // height (byline included, so an expanded or peeked card counts in full),
   // floored by the collapsed `bannerH` before the card has laid out, plus the
-  // band's padding: the opaque mask's bottom. Published after every recompute,
-  // including the card's ResizeObserver ones, so a scroller that mounts, a fold
-  // that moves or a card that expands is picked up on the next one, and written
-  // only when the value changes: every row inherits the property, so a write
-  // restyles all of them. A card being pushed out or folding paints over a
-  // stuck header for those frames, as it does over any row.
+  // band's padding: the opaque mask's bottom. A card the next prompt is pushing
+  // up takes its push off, as PinnedPrompt takes it off the mask, so the line
+  // rises with the card instead of leaving the block above showing under it.
+  // Published after every recompute, including the card's ResizeObserver ones,
+  // so a scroller that mounts, a fold that moves or a card that expands is
+  // picked up on the next one, and written only when the value changes: every
+  // row inherits the property, so a write restyles all of them. A card that is
+  // folding paints over a stuck header for those frames, as it does over any row.
   const publishTopInset = useCallback(() => {
     const el = scrollerRef.current
     const foldTop = pinFoldRef.current?.getBoundingClientRect().top
     if (!el || foldTop == null) return
     const bannerH = pinnedRef.current?.bannerH
+    const push = pinnedRef.current?.push ?? 0
     const cardH = bannerH == null ? null : Math.max(pinCardRef.current?.getBoundingClientRect().height ?? 0, bannerH)
     const fold = foldTop - el.getBoundingClientRect().top
-    const inset = cardH == null ? fold : fold + pinPushTravel(cardH) + ROW_PAD_Y
+    const inset = cardH == null ? fold : fold + pinPushTravel(cardH) + ROW_PAD_Y - push
     const value = `${Math.max(0, Math.round(inset))}px`
     if (el.style.getPropertyValue('--mc-transcript-top-inset') !== value) el.style.setProperty('--mc-transcript-top-inset', value)
   }, [scrollerRef])

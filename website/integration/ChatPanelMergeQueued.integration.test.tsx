@@ -3,6 +3,9 @@ import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
 import { ChatPanel } from '../src/pages/settings/ChatPanel'
+// ChatPanel reads the Chat/CLI mode for its Transcript toggle; renderWithProviders
+// already supplies the ThemeProvider.
+import { UIModeProvider } from '../src/hooks/useUIMode'
 import { server } from './mocks/server'
 import { http, HttpResponse } from 'msw'
 
@@ -23,14 +26,14 @@ describe('ChatPanel – Merge Queued Messages', () => {
   })
 
   it('renders the Merge Queued Messages toggle', async () => {
-    renderWithProviders(<ChatPanel />, { route: '/settings?tab=chat&sub=composer' })
+    renderWithProviders(<UIModeProvider><ChatPanel /></UIModeProvider>, { route: '/settings?tab=chat&sub=composer' })
     await waitFor(() => {
       expect(screen.getByText('Merge Queued Messages')).toBeInTheDocument()
     })
   })
 
   it('toggle is off by default', async () => {
-    renderWithProviders(<ChatPanel />, { route: '/settings?tab=chat&sub=composer' })
+    renderWithProviders(<UIModeProvider><ChatPanel /></UIModeProvider>, { route: '/settings?tab=chat&sub=composer' })
     await waitFor(() => {
       expect(screen.getByText('Merge Queued Messages')).toBeInTheDocument()
     })
@@ -48,7 +51,7 @@ describe('ChatPanel – Merge Queued Messages', () => {
     )
 
     const user = userEvent.setup()
-    renderWithProviders(<ChatPanel />, { route: '/settings?tab=chat&sub=composer' })
+    renderWithProviders(<UIModeProvider><ChatPanel /></UIModeProvider>, { route: '/settings?tab=chat&sub=composer' })
     await waitFor(() => {
       expect(screen.getByText('Merge Queued Messages')).toBeInTheDocument()
     })

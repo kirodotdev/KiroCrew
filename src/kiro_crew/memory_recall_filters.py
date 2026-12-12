@@ -47,6 +47,11 @@ _NAMES = ("kind", "since", "until", "as_of")
 _AS_OF: contextvars.ContextVar[datetime | None] = contextvars.ContextVar(
     "recall_as_of", default=None
 )
+#: The share one recall attempt has open: its store and the ineligible-id sets that store
+#: has read so far. ``None`` outside a share.
+_ELIGIBILITY_SHARE: contextvars.ContextVar[tuple[Any, dict] | None] = contextvars.ContextVar(
+    "recall_eligibility_share", default=None
+)
 
 
 def parse_instant(value: Any, name: str) -> datetime:
@@ -153,6 +158,32 @@ def as_of_scope(filters: RecallFilters | None) -> Iterator[None]:
         _AS_OF.reset(token)
 
 
+@contextlib.contextmanager
+def eligibility_share(store: VectorMemoryStore) -> Iterator[None]:
+    """Let one recall attempt on *store* read each set of ineligible ids once.
+
+    Inside the share, ``store._eligible_rows`` called twice with the same identities (the
+    lesson block and the lesson total of one recall) asks the database once and hands the
+    second call the first call's answer. Every call opens a fresh share, also inside an
+    open one, and the outer share returns when the inner one ends, so a recall started from
+    inside another reads for itself. Eligibility depends on the clock and on a recall's
+    ``as_of``, so a share ends with its attempt.
+    """
+    token = _ELIGIBILITY_SHARE.set((store, {}))
+    try:
+        yield
+    finally:
+        _ELIGIBILITY_SHARE.reset(token)
+
+
+def shared_eligibility(store: VectorMemoryStore) -> dict | None:
+    """The answers the open share holds for *store*, keyed by the as-of instant and the
+    identities asked about. ``None`` outside a share and for any other store, where every
+    read goes to the database."""
+    share = _ELIGIBILITY_SHARE.get()
+    return share[1] if share is not None and share[0] is store else None
+
+
 def _written_at(store: VectorMemoryStore, kind: str, row: dict) -> datetime | None:
     """When the content of a ranked row was written: a fact's ``updated_at``, an episode's
     ``created_at``. An upsert moves a fact's ``updated_at`` and keeps its ``created_at``,
@@ -173,13 +204,44 @@ def _written_at(store: VectorMemoryStore, kind: str, row: dict) -> datetime | No
     return _stored_instant(found[0]) if found else None
 
 
+_ID_CHUNK = 500
+
+
+def _validity_rows(store: VectorMemoryStore, kind: str, rows: list[dict]) -> dict[str, dict]:
+    """The status and validity window of each row's record, read in one query per chunk.
+
+    A record with no metadata row is absent from the result and counts as eligible."""
+    ids = list(
+        dict.fromkeys(
+            record_meta.record_id_for(kind, row["id"] if kind == "episode" else row["key"])
+            for row in rows
+        )
+    )
+    found: dict[str, dict] = {}
+    with store._db_lock:
+        for start in range(0, len(ids), _ID_CHUNK):
+            chunk = ids[start : start + _ID_CHUNK]
+            marks = ", ".join("?" for _ in chunk)
+            for record_id, status, valid_from, valid_until in store.db.execute(
+                "SELECT record_id, status, valid_from, valid_until FROM memory_record_meta "
+                f"WHERE record_id IN ({marks})",
+                chunk,
+            ):
+                found[record_id] = {
+                    "status": status,
+                    "valid_from": valid_from,
+                    "valid_until": valid_until,
+                }
+    return found
+
+
 def narrow(
     store: VectorMemoryStore, rows: list[dict], kind: str, filters: RecallFilters
 ) -> list[dict]:
     """The *rows* of a ranked candidate list that satisfy the time filters, in rank order."""
     if not filters.timed:
         return rows
-    kept = []
+    written_at: list[tuple[dict, datetime]] = []
     for row in rows:
         written = _written_at(store, kind, row)
         if written is None:
@@ -188,15 +250,18 @@ def narrow(
             continue
         if filters.until is not None and written >= filters.until:
             continue
-        if filters.as_of is not None:
-            identity = row["id"] if kind == "episode" else row["key"]
-            with store._db_lock:
-                metadata = record_meta.get_record_metadata(
-                    store.db, record_meta.record_id_for(kind, identity)
-                )
-            if not record_meta.eligible(metadata, now=filters.as_of.isoformat()):
-                continue
-            if not metadata.get("valid_from") and written > filters.as_of:
-                continue
+        written_at.append((row, written))
+    if filters.as_of is None:
+        return [row for row, _ in written_at]
+    windows = _validity_rows(store, kind, [row for row, _ in written_at])
+    stamp = filters.as_of.isoformat()
+    kept = []
+    for row, written in written_at:
+        identity = row["id"] if kind == "episode" else row["key"]
+        metadata = windows.get(record_meta.record_id_for(kind, identity), {})
+        if not record_meta.eligible(metadata, now=stamp):
+            continue
+        if not metadata.get("valid_from") and written > filters.as_of:
+            continue
         kept.append(row)
     return kept

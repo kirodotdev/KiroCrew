@@ -11,6 +11,8 @@ from types import SimpleNamespace
 import pytest
 from test_coder_session_launch import PEM_BEGIN_RSA, PEM_END_RSA, _plain_git_repo
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 
 @pytest.mark.parametrize("deleted", [False, True])
 def test_git_blob_reads_stay_bounded_and_send_no_over_cap_body(tmp_path, monkeypatch, deleted):
@@ -288,6 +290,7 @@ def test_a_mode_only_change_shows_git_mode_lines(tmp_path):
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
     assert real.startswith(patch)
     (root / "tracked.sh").write_text("echo bye\n", encoding="utf-8")
@@ -331,6 +334,7 @@ def test_a_staged_chmod_shows_where_git_does_not_trust_the_mode_bit(tmp_path):
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
     assert "old mode 100644\nnew mode 100755\n" in real
     assert "old mode 100644\nnew mode 100755\n" in _gateway_diff(root, "tracked.sh")
@@ -367,6 +371,7 @@ def test_a_pure_rename_of_a_binary_file_shows_no_content_change(tmp_path):
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
     assert "rename from logo.png" in real and "Binary files" not in real
     patch = _gateway_diff(root, "moved.png", "logo.png")

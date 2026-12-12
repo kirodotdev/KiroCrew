@@ -304,7 +304,7 @@ class TestLLMPoolEffort:
             result = await pool._create_worker()
 
         worker_type.assert_called_once_with(
-            sandbox_mode="auto", effort="high", acp_backend=ACP_BACKEND_KIRO
+            sandbox_mode="auto", effort="high", acp_backend=ACP_BACKEND_KIRO, backend_key=None
         )
         assert result is fake_worker
 

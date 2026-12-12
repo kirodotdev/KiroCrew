@@ -18,8 +18,10 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.config.loader import config_dir
+from kiro_crew.cron import CronStoreUnreadable
 from kiro_crew.cron_script import resolve_script_path
 from kiro_crew.dashboard.handlers.cron_shared import (
+    _cron_unreadable_response,
     _invalid_path_id_response,
     _refuse_foreign_app_job,
     _sel,
@@ -183,6 +185,12 @@ async def api_cron_script_source(request: web.Request) -> web.Response:
     # have been minted by another process and not yet be in the cache snapshot.
     job = await state.crons.get_job_async(job_id)
     if not job:
+        # The lookup above refreshed the unreadable-store latch: an unreadable store loads
+        # as an empty list, so a missing job there is not a job that never existed.
+        try:
+            state.crons.raise_if_store_unreadable()
+        except CronStoreUnreadable as exc:
+            return _cron_unreadable_response(exc)
         return web.json_response({"error": "job not found", "code": "job_not_found"}, status=404)
     if not job.script:
         return web.json_response({"error": "job has no script", "code": "no_script"}, status=404)

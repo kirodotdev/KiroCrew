@@ -100,7 +100,7 @@ describe('ChatInput — the project pill is its own group', () => {
     expect(pill).toHaveClass(...divider)
     expect(pill.previousElementSibling).toBe(screen.getByRole('button', { name: 'Agent: kirocrew' }))
     expect([...pill.querySelectorAll('button')]).toEqual([
-      screen.getByTestId('composer-project-chip'), screen.getByRole('button', { name: 'Copy branch name main' }),
+      screen.getByTestId('composer-project-chip'), screen.getByRole('button', { name: 'Copy Git branch main' }),
     ])
   })
 

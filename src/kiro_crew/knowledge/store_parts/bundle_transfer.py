@@ -695,7 +695,10 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
                     _validated_embedding_sig(item.get("embedding_sig")),
                     item.get("status", "active"),
                     item.get("created_at", now),
-                    now,
+                    # The exported stamp, not the import clock: ``created_at <>
+                    # updated_at`` is how dedup and the extraction backfill tell an
+                    # item the person edited, so an unedited item stays unedited.
+                    item.get("updated_at") or item.get("created_at", now),
                 ),
             )
             if cursor.rowcount > 0:

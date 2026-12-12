@@ -9,6 +9,7 @@ import {
   type ChannelFolderBackfillReport,
 } from '../../api/client'
 import { Btn } from '../../components/ui'
+import InfoTip from '../../components/InfoTip'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
 import { invalidateFoldersWhenIdle } from '../../api/chatFoldersWrite'
@@ -130,15 +131,15 @@ export function ChannelFolderBackfill(props: {
 
   return (
     <div className="mt-4" data-testid={testId}>
-      <p className="text-[12.5px] text-muted mt-0 mb-2">
-        {i18nT('pages.settings.botChannelPanel.backfill_existing_desc', { folder: folderName })}
-      </p>
-      <Btn onClick={run} disabled={disabled || pending}>
-        <FolderInput size={13} />
-        {pending
-          ? i18nT('pages.settings.botChannelPanel.backfill_running')
-          : i18nT('pages.settings.botChannelPanel.backfill_existing')}
-      </Btn>
+      <div className="flex items-center gap-1.5">
+        <Btn className="whitespace-nowrap" onClick={run} disabled={disabled || pending}>
+          <FolderInput size={13} />
+          {pending
+            ? i18nT('pages.settings.botChannelPanel.backfill_running')
+            : i18nT('pages.settings.botChannelPanel.backfill_existing')}
+        </Btn>
+        <InfoTip text={i18nT('pages.settings.botChannelPanel.backfill_existing_desc', { folder: folderName })} placement="top" />
+      </div>
       {/* ONE list for the current run and the kept receipts, because React only
           preserves a node whose key stays put in the same parent. Two sibling
           slots -- `{report && ...}` then `{stranded.map(...)}` -- unmount the

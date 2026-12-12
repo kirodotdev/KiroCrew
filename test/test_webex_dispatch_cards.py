@@ -32,9 +32,7 @@ from kiro_crew.webex import transport_dispatch as webex_dispatch
 from kiro_crew.webex.client import WebexInbound
 from kiro_crew.webex.transport_dispatch import WebexDispatcher
 
-# ------------------------------------------------------------------
 # Tests: Adaptive Card presses
-# ------------------------------------------------------------------
 
 
 def _press(

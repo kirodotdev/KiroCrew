@@ -9,13 +9,15 @@ read goes here.
 
 ``kiro_crew.security.argv_floor`` serves every name defined here, and a patch through it
 reaches this module (:mod:`kiro_crew._facade_mirror`). This module reads only the standard
-library; ``argv_floor_ssh`` re-exports these names, so every caller keeps importing them
-from there.
+library and the gate call's substitution budget (:mod:`kiro_crew.security.call_views`);
+``argv_floor_ssh`` re-exports these names, so every caller keeps importing them from there.
 """
 
 from __future__ import annotations
 
 import re
+
+from .call_views import substitution_budget
 
 # Same-line literal shell assignments.  bash substitutes ``$a`` /
 # ``${a}`` from an assignment earlier on the SAME line before exec, so
@@ -125,6 +127,7 @@ def _resolve_line_assignments(text: str, cased: "str | None" = None) -> str:
         assignments.append((m.end(), name, m.group(3)))
     if not assignments:
         return text
+    charge = substitution_budget(("line", text, aligned))
 
     # bash resolves a reference to the LAST same-line assignment of that name, so
     # one forward pointer over the assignments gives each reference its value as
@@ -143,6 +146,7 @@ def _resolve_line_assignments(text: str, cased: "str | None" = None) -> str:
         name = aligned[start:end] if aligned is not None else (match.group(1) or match.group(2))
         if name not in last_value:
             return match.group(0)
-        return last_value[name]
+        value = last_value[name]
+        return value if charge(len(value) - len(match.group(0))) else match.group(0)
 
     return _VAR_REFERENCE_RE.sub(_substitute, text)

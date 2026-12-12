@@ -362,6 +362,37 @@ def test_the_fire_backstop_judges_the_slots_app_record(monkeypatch: Any) -> None
     assert _app_loops().app_disabled_for_slot(_slot("gone", "uninstalled-app")) is False
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_disabled_check_reads_no_manifest_for_a_record_that_leaves_consent_open(
+    enabled: bool, monkeypatch: Any
+) -> None:
+    import json
+
+    from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_dir
+    from kiro_crew.apps.manifest import AppManifest
+
+    # A record with no consent key beside a manifest that declares the grant: the
+    # consent check would open app.json, but the check reads only the enabled state.
+    root = app_dir(APP)
+    root.mkdir(parents=True, exist_ok=True)
+    manifest = {"name": APP, "version": "1.0.0", "displayName": APP, "description": "d"}
+    manifest["permissions"] = {"sessionApproval": True}
+    (root / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
+    record = {"name": APP, "version": "1.0.0", "enabled": enabled}
+    (root / INSTALLED_META_FILENAME).write_text(json.dumps(record), encoding="utf-8")
+    reads: list[str] = []
+    real = AppManifest.from_json_file.__func__
+
+    def counting(cls: type[AppManifest], path: Any) -> AppManifest:
+        reads.append(str(path))
+        return real(cls, path)
+
+    monkeypatch.setattr(AppManifest, "from_json_file", classmethod(counting))
+
+    assert _app_loops().app_disabled_for_slot(_slot(OWN, APP)) is (not enabled)
+    assert reads == []
+
+
 def _torn_record(app: str, text: str = '{"enabled": true,') -> None:
     from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_dir
 

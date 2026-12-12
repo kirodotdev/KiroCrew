@@ -36,6 +36,7 @@ _ZERO_TOOL_OPTIONS = {
     "tools": [],
     "strictMcpConfig": True,
     "allowDangerouslySkipPermissions": False,
+    "settings": {"idleCompaction": False},
 }
 
 #: What a claude session asks for beside its options (``acp.raw_sdk_tasks``).
@@ -254,10 +255,9 @@ def test_the_capture_was_recorded_under_the_shipped_options(tmp_path):
     client = AcpClient(work_dir=tmp_path, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
     client._spec_zero_tools = True
     shipped = dict(client._claude_session_meta()["claudeCode"]["options"])
-    # The capture was recorded without ``settingsDelivery``, which names how
-    # settings reach the CLI and mounts or withholds no tool. The options that keep
-    # every tool out are the rest.
-    assert shipped.pop("settingsDelivery") == "argv"
+    # The adapter's idle compaction switch is the one key recorded after the
+    # capture; it turns a timer off and grants no tool.
+    assert shipped.pop("settings") == {"idleCompaction": False}
     assert meta["options"] == shipped
     assert {"Bash", "Write", "WebFetch"} <= set(meta["allow"])
 

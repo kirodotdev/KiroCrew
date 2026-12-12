@@ -144,6 +144,11 @@ def is_running(self: CronService, job_id: str) -> bool:
     return job_id in self._claims
 
 
+def claimed_run_count(self: CronService) -> int:
+    """How many runs are claimed now, from the claim to their end, a jitter wait included."""
+    return len(self._claims)
+
+
 def _claim_run(self: CronService, job_id: str, trigger: str) -> _RunClaim:
     """Claim ``job_id`` for a new run and return the claim (:meth:`RunClaims.claim`).
 

@@ -345,132 +345,26 @@ test("a throwing onInstallFailed cannot swallow the error state", async () => {
   assert.ok(states.includes("error"), "the UI must still hear about the failure");
 });
 
-// --------------------------------------------------------------------------
-// Windows session-end notice: shutdown/restart/logout must notify the user
-// that an update is waiting, because before-quit is never emitted on those paths.
-//
-// WHY a notice, not a quitAndInstall: the NSIS installer extracts files with
-// nsisunz::Unzip directly into $INSTDIR (no backup, no rollback). Windows gives
-// each process a default shutdown window of a few seconds; a ~350 MB bundle copy
-// takes far longer. A mid-install kill leaves $INSTDIR with a mix of old and new
-// files — the app may not launch. A Windows toast notification is safe: it is
-// handled by a system service, persists in Action Center across the session
-// boundary, and the user sees it at next login.
-// --------------------------------------------------------------------------
-
-test("session-end shows a notification on win32 when an update is staged", async () => {
-  const { deps, calls, emit, hasWindowOnce, fireWindowOnce } = makeDeps();
+// Windows session-end: updates are silent, so a staged update arms no
+// session-end toast. It still never installs at session end (the NSIS installer
+// extracts into $INSTDIR with no rollback, and Windows kills a process within a
+// few seconds), and the next quit still installs it.
+test("session-end on win32 neither notifies nor installs, and the next quit still installs", async () => {
+  const { deps, calls, emit, hasWindowOnce, fireAppOnce } = makeDeps();
   deps.osPlatform = "win32";
   initAutoUpdate(deps);
   emit("update-downloaded", { version: "2.0.0" });
 
-  assert.ok(hasWindowOnce("session-end"), "session-end handler must be armed after update-downloaded on win32");
+  assert.ok(!hasWindowOnce("session-end"), "no session-end notice is armed");
+  assert.strictEqual(calls.notifications.length, 0, "updates are silent: no OS notification");
+  assert.strictEqual(calls.quitAndInstall.length, 0, "nothing installs before a quit");
 
-  fireWindowOnce("session-end");
-
-  // Shows a notification; does NOT call quitAndInstall (no partial-install risk).
-  assert.strictEqual(calls.quitAndInstall.length, 0, "session-end must NOT call quitAndInstall: partial NSIS install is unsafe");
-  assert.ok(calls.notifications.length >= 1, "a notification must be shown to inform the user");
-  assert.match(
-    calls.notifications[calls.notifications.length - 1].body,
-    /quit.*tray|tray.*quit|quit.*menu|menu.*quit/i,
-    "notification must tell the user to quit from the tray or menu",
-  );
-});
-
-test("session-end handler is NOT armed on darwin", async () => {
-  const { deps, emit, hasWindowOnce } = makeDeps();
-  // deps.osPlatform already "darwin"
-  initAutoUpdate(deps);
-  emit("update-downloaded", { version: "2.0.0" });
-
-  assert.ok(!hasWindowOnce("session-end"), "session-end must NOT be armed on darwin");
-});
-
-test("session-end respects auto-download opt-out: no notification when auto-download is off for auto-staged update", async () => {
-  // sessionEndPendingNotice mirrors deferredInstallOnQuit: when the stage is
-  // automatic AND the user turned off auto-download, the notification must not
-  // fire — deferredInstallOnQuit would skip the install, so "quit from tray"
-  // would send the user on a futile trip.
-  const { deps, calls, emit, fireWindowOnce } = makeDeps();
-  deps.osPlatform = "win32";
-  let autoPref = true;
-  deps.getAutoDownloadPreference = () => autoPref; // live ref so amend after init works
-  initAutoUpdate(deps);
-
-  // Trigger auto-download path (update-available with pref=true sets downloadWasAutomatic).
-  emit("update-available", { version: "2.0.0" });
-  autoPref = false; // user turns off auto-download
-  emit("update-downloaded", { version: "2.0.0" }); // stagedWasAutomatic=true
-
-  fireWindowOnce("session-end");
-  assert.strictEqual(calls.notifications.length, 0, "session-end must not notify when auto-download is off for an auto-staged update");
-});
-
-test("session-end fires when update is staged; no notification when no update", async () => {
-  const { deps, calls, emit, fireWindowOnce } = makeDeps();
-  deps.osPlatform = "win32";
-  initAutoUpdate(deps);
-  // No update-downloaded: updateReady is false.
-  // session-end handler is not even registered (no update-downloaded event);
-  // firing does nothing.
-  fireWindowOnce("session-end");
-  assert.strictEqual(calls.notifications.length, 0, "no notification without a staged update");
-});
-
-test("retraction (update-not-available) disarms the session-end handler on win32", async () => {
-  const { deps, emit, hasWindowOnce } = makeDeps();
-  deps.osPlatform = "win32";
-  initAutoUpdate(deps);
-  emit("update-downloaded", { version: "2.0.0" });
-
-  assert.ok(hasWindowOnce("session-end"), "precondition: session-end armed after download");
-
-  emit("update-not-available");
-
-  assert.ok(!hasWindowOnce("session-end"), "session-end handler must be removed on retraction");
-});
-
-test("session-end notice and deferred before-quit install are independent", async () => {
-  // session-end shows a notice; the user can still quit from tray (before-quit)
-  // and get the full install — both handlers remain active concurrently.
-  const { deps, calls, emit, hasWindowOnce, fireWindowOnce, fireAppOnce } = makeDeps();
-  deps.osPlatform = "win32";
-  initAutoUpdate(deps);
-  emit("update-downloaded", { version: "2.0.0" });
-
-  // Simulate session-end while both handlers are armed.
-  fireWindowOnce("session-end");
-  assert.strictEqual(calls.quitAndInstall.length, 0, "session-end must not install");
-  assert.ok(calls.notifications.length >= 1, "session-end must notify");
-
-  // before-quit is still armed; firing it should install normally.
-  // deferredInstallOnQuit uses an async IIFE that awaits the freshness gate and
-  // then stopGateway before calling quitAndInstall, so drain several turns of
-  // the event loop after firing.
   fireAppOnce("before-quit");
   for (let i = 0; i < 8; i += 1) {
     await new Promise((resolve) => setImmediate(resolve));
   }
-  assert.strictEqual(calls.quitAndInstall.length, 1, "before-quit after session-end must still install");
-});
-
-test("disarm removes the session-end listener from the window it was registered on, even after the main window changes", async () => {
-  const { deps, emit, hasWindowOnce } = makeDeps();
-  deps.osPlatform = "win32";
-  // initAutoUpdate captures the provider once, so swap what it returns, not the provider.
-  const firstWindowProvider = deps.getMainWindow;
-  let windowNow = null;
-  deps.getMainWindow = () => windowNow || firstWindowProvider();
-  initAutoUpdate(deps);
-  emit("update-downloaded", { version: "2.0.0" });
-  assert.ok(hasWindowOnce("session-end"), "precondition: session-end armed on the first window");
-
-  // The main window is recreated: getMainWindow() now returns a different object.
-  windowNow = { once: () => {}, removeListener: () => {}, isDestroyed: () => false };
-
-  emit("update-not-available");
-  assert.ok(!hasWindowOnce("session-end"), "the listener on the original window must be removed, not leaked");
+  assert.strictEqual(calls.quitAndInstall.length, 1, "the next quit installs the stage");
+  assert.strictEqual(calls.notifications.length, 0, "and says nothing while it does");
 });
 
 // TEMPORAL contract, quit half. Squirrel.Mac stages the update INSIDE
@@ -579,7 +473,7 @@ test("TEMPORAL: the app is NOT force-exited while the installer is still working
   }
 });
 
-test("Windows uses visible native progress and leaves a recovery notification", async () => {
+test("Windows uses visible native progress and raises no notification", async () => {
   const { deps, calls, emit, fireAppOnce } = makeDeps();
   deps.osPlatform = "win32";
   const u = initAutoUpdate(deps);
@@ -591,9 +485,7 @@ test("Windows uses visible native progress and leaves a recovery notification", 
     [[false, false]],
     "Windows must not pass /S, and no force-run: the update-only NSIS path owns the visible progress and the user opens the app again",
   );
-  assert.strictEqual(calls.notifications.length, 1);
-  assert.match(calls.notifications[0].body, /Start menu/i);
-  assert.doesNotMatch(calls.notifications[0].body, /several minutes|reopen automatically/i);
+  assert.strictEqual(calls.notifications.length, 0, "updates are silent: no OS notification");
   assert.strictEqual(
     calls.states.find((state) => state.state === "downloaded").installHandoff,
     "windows-installer",
@@ -715,8 +607,7 @@ test("TEMPORAL: a quit while Squirrel stages a manual install is held, not obeye
 
   assert.strictEqual(fireQuit(), true, "a quit before the installer takes over kills the stage -- it must be held");
   assert.strictEqual(fireQuit(), true, "a second quit in the same window must be held too");
-  const notices = calls.notifications.filter((n) => n.title === "Finishing the update");
-  assert.strictEqual(notices.length, 1, "say once why the app did not quit");
+  assert.strictEqual(calls.notifications.length, 0, "the held quit raises no notification");
 });
 
 test("TEMPORAL: once the installer takes over, quits are no longer held", async () => {

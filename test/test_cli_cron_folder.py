@@ -120,9 +120,7 @@ def _seed_job(name: str, folder_id: str = "") -> str:
     return svc.add_job(name, "go", every_secs=300, folder_id=folder_id).id
 
 
-# ---------------------------------------------------------------------------
 # cron add --folder
-# ---------------------------------------------------------------------------
 
 
 class TestCliAddFolder:
@@ -230,9 +228,7 @@ class TestCliAddFolder:
         assert _folders_file().read_bytes() == before
 
 
-# ---------------------------------------------------------------------------
 # cron update --folder
-# ---------------------------------------------------------------------------
 
 
 class TestCliUpdateFolder:
@@ -303,9 +299,7 @@ class TestCliUpdateFolder:
         assert [j.folder_id for j in _jobs("still-filed")] == ["aaaa1111"]
 
 
-# ---------------------------------------------------------------------------
 # cron list: folder column and --folder filter (read-only)
-# ---------------------------------------------------------------------------
 
 
 def _list(folder=None) -> argparse.Namespace:
@@ -392,9 +386,7 @@ class TestCliListFolder:
         assert "pass the folder id" in capsys.readouterr().err
 
 
-# ---------------------------------------------------------------------------
 # One resolver, one create endpoint: the CLI and the MCP tools share them
-# ---------------------------------------------------------------------------
 
 
 class TestSharedWritePath:
@@ -444,9 +436,7 @@ class TestSharedWritePath:
         assert cli[0] == "" and "pass the folder id" in (cli[1] or "")
 
 
-# ---------------------------------------------------------------------------
 # _create_cron_folder: the CLI's transport to the dashboard endpoint
-# ---------------------------------------------------------------------------
 
 
 class _Resp:
@@ -530,9 +520,7 @@ class TestCreateCronFolderTransport:
         assert _folders_file().read_bytes() == before
 
 
-# ---------------------------------------------------------------------------
 # Parser: the flags exist and the old "no create" promise is gone
-# ---------------------------------------------------------------------------
 
 
 class TestParser:

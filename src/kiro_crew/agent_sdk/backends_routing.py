@@ -67,7 +67,7 @@ from kiro_crew.agent_sdk.backends import (
 #   paths, pinned to ``default`` mode (``AcpClient._claude_session_meta``,
 #   ``_pin_claude_starting_mode``). No write tool exists for an allow rule to
 #   pre-approve, and the ``ask`` rules override ``default`` mode's silent in-cwd
-#   reads. Captured on claude-agent-acp 0.107.0
+#   reads. Captured on claude-agent-acp 0.113.0
 #   (``test/fixtures/acp_frames/claude/side-read-no-ask-live.jsonl`` and
 #   ``side-read-ask-live.jsonl``): without the rules four in-cwd reads ran unasked;
 #   with them all five asked. Its routing (``Routing.SEEDED_SETTINGS``) is declared
@@ -77,7 +77,7 @@ from kiro_crew.agent_sdk.backends import (
 #   gets its own goose home (``GOOSE_PATH_ROOT``,
 #   ``acp.harness.goose.build_side_goose_root``): the user's config linked in except
 #   ``permission.yaml``, ``config.yaml`` copied with ``extensions`` replaced by
-#   ``summon`` and ``extensionmanager`` switched off, no MCP server. Measured on goose 1.50.1: with ``permission.yaml`` allowing ``shell``,
+#   ``summon`` and ``extensionmanager`` switched off, no MCP server. Measured on goose 1.61.1: with ``permission.yaml`` allowing ``shell``,
 #   ``tree``, ``analyze`` and ``read_image``, every tool called on the separate home
 #   asked and a rejected ``shell`` write left no file; on the user's home the same
 #   call ran unasked. A read is proved only from the (extension, tool) pairs
@@ -89,7 +89,7 @@ from kiro_crew.agent_sdk.backends import (
 # * deepseek: not through ``DSH_PERMISSION_MODE``, which denies instead of asking
 #   and so leaves no READ_ONLY decision or SEL row. Crew's verified gate plugin
 #   turns every stock dsh ``tools/pre-execute`` allow into ``ask``.
-#   Captured on dsh 0.2.0-rc.2 with the composed plugin
+#   Captured on dsh 0.2.2-rc.5 with the composed plugin
 #   (``test/fixtures/acp_frames/deepseek/side-read-only-live.jsonl``): ``read``,
 #   ``grep``, ``glob``, ``write``, ``bash`` and an unknown ``mcp__probe__read`` all
 #   asked; rejected writes and commands left no file. Only stock dsh-owned
@@ -181,6 +181,17 @@ ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL: FrozenSet[str] = frozenset({ACP_BAC
 # the oracle-driven tool-stall rules alone: with no such field a quiet MCP call
 # reads as a built-in and would get the built-in's five-minute bound.
 ACP_BACKENDS_TOOL_SILENCE_TIMER: FrozenSet[str] = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
+
+# Backends whose ACP stream reports a stubbed ``kirocrew-core`` ``spawn_sub_agents``
+# call the way a relayed mark is confirmed (``kiro_crew.spawn_call_receipts``): the
+# ``tool_call`` frame names the server and tool in ``_meta.kiro.mcpServerName`` and
+# ``_meta.kiro.toolName``, and the terminal ``tool_call_update`` under the same
+# ``toolCallId`` carries the MCP result text in ``rawOutput``
+# (``acp_frames/kiro/spec-servers-off-wire-live.jsonl``). Only a member's parent holds
+# a brokered reply's relayed mark. KAS is not a member: it names the server in
+# ``_meta.kiro.serverName`` and its result frames were not checked. On any other
+# harness a brokered reply's completions are delivered, as before.
+ACP_BACKENDS_SPAWN_CALL_RECEIPTS: FrozenSet[str] = frozenset({ACP_BACKEND_KIRO})
 
 # Backends whose sub-agent calls the direct ``AcpClient`` tells apart from the
 # parent's (``acp.client_permissions._is_child_permission_frame``): a frame under a
@@ -382,8 +393,8 @@ ACP_BACKENDS_CREW_FIRES_SPEC_OBSERVER_HOOKS = ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS
 #: runs on a goose home Crew builds for the spawn
 #: (``acp.harness.goose.build_session_goose_root``): no ``permission.yaml``, so no
 #: ``user.always_allow`` entry skips the request, and ``summon`` (``delegate``,
-#: whose sub-agent asks for nothing) and ``extensionmanager`` switched off.
-#: Measured on goose 1.50.1 on that home, with the user's ``permission.yaml``
+#: whose sub-agent's calls name no tool) and ``extensionmanager`` switched off.
+#: Measured on goose 1.61.1 on that home, with the user's ``permission.yaml``
 #: allowing ``shell`` and ``write``: every ``shell`` and ``write`` call sent
 #: ``session/request_permission``. A session restored from before still carries
 #: ``delegate``; its own request names the ``summon`` extension, which the client
@@ -745,7 +756,10 @@ ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST: dict = {
 #: session there if the HARNESS moves itself, which is why a member here is watched
 #: for the whole session (``AcpClient._tripwire_session_config``): a
 #: ``config_option_update`` reporting the permission option off its required value,
-#: or a ``current_mode_update`` naming one of these modes, stops the harness. Copilot
+#: or a ``current_mode_update`` naming one of these modes, stops the harness. For a
+#: member whose permission option IS ``mode`` (Antigravity), a ``current_mode_update``
+#: naming any mode other than the required one stops it, so this row is not what
+#: decides there. Copilot
 #: CLI 1.0.100's ``autopilot`` mode is described by the harness as one that "enables
 #: allow-all and runs until task completion without user interaction", and a
 #: ``mode`` write of it was measured turning ``allow_all`` on. Crew never writes a
@@ -768,14 +782,25 @@ def session_config_drift_issue(backend: str, update: object) -> str:
     if forbidden is None or not isinstance(update, dict):
         return ""
     kind = update.get("sessionUpdate")
+    option_id, required = ACP_BACKEND_PERMISSION_CONFIG.get(backend, ("", ""))
     if kind == "current_mode_update":
         mode = update.get("currentModeId")
+        if option_id == "mode":
+            # The routed value IS a session mode, so every other mode id is drift: an
+            # allowlist of one. A list of the modes known to approve tools would pass a
+            # mode a later release adds or renames (the agy CLI calls its auto-approve
+            # modes ``accept-edits`` and ``auto``).
+            if mode != required:
+                return (
+                    f"the harness switched itself to mode {mode!r}; "
+                    f"Kiro Crew requires {required!r}"
+                )
+            return ""
         if isinstance(mode, str) and mode in forbidden:
             return f"the harness switched itself to mode {mode!r}, which approves tools on its own"
         return ""
     if kind != "config_option_update":
         return ""
-    option_id, required = ACP_BACKEND_PERMISSION_CONFIG.get(backend, ("", ""))
     options = update.get("configOptions")
     if not option_id or not isinstance(options, list):
         return ""

@@ -7,6 +7,10 @@ import type { useTouchPushToTalk } from '../../hooks/useTouchPushToTalk'
 import type { ComposerVoiceInputProps } from '../../chat-core/composer/Composer'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
+import { isRelayedPane } from '../../lib/basePath'
+
+/** A relayed pane is an opaque frame that cannot capture audio, so it shows no mic. */
+const MIC_REFUSED = isRelayedPane()
 
 /* The composer's voice controls: the capture status (hold-to-talk cancel
    cue, dictation panel or status bar), the hold target, and the mic. State
@@ -239,6 +243,7 @@ export function MicButton({ voiceHoldMode, voiceRecording, micIsModeSwitch, tran
   /** The push-to-talk key as an `aria-keyshortcuts` value; absent when no key applies. */
   micKeyShortcuts?: string
 }) {
+  if (MIC_REFUSED) return null
   return (
     <button
       type="button"

@@ -1149,12 +1149,13 @@ class TestRetiredCuratedStateCleanup:
         assert st.shown_docs == data["shown_docs"]
 
     def test_app_owned_doc_is_not_a_core_tip_source(self) -> None:
-        """The Issue Radar Pipeline doc ships, but core can neither scan nor serve it."""
+        """The Issue Radar Pipeline doc left with the app, and core neither scans nor serves it."""
         from kiro_crew.tips import _BUNDLED_CATALOG_FILE, _scan_docs_catalog
         from kiro_crew.tips_allowlist import TIP_DOC_ALLOWLIST
 
         doc = "issue-radar-pipeline.md"
-        assert (Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "docs" / doc).is_file()
+        docs = Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "docs"
+        assert not (docs / doc).exists()
         assert doc not in TIP_DOC_ALLOWLIST
         bundled = json.loads(_BUNDLED_CATALOG_FILE.read_text(encoding="utf-8"))
         assert doc not in {e["doc"] for e in bundled["entries"]}

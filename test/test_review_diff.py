@@ -1,14 +1,17 @@
 """`.github/scripts/review_diff.py`: the diff the AI review lanes read.
 
 The builder prints `git diff --no-color <range>` with the body of each whole-file
-deletion off the security-relevant paths replaced by a stub. These cases run it
-against a real repository (the omission rules), read the real gate lists (the kept
-set), and read the lanes' workflows (every lane runs the base commit's copy, and a
-raw `git diff` survives only as the bootstrap branch).
+deletion off the security-relevant paths replaced by a stub, and each locale catalog
+hunk that removes lines and adds none replaced by a stub plus one list of the key
+paths removed. These cases run it against a real repository (the omission rules),
+read the real gate lists (the kept set), and read the lanes' workflows (every lane
+runs the base commit's copy, and a raw `git diff` survives only as the bootstrap
+branch).
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -359,6 +362,244 @@ class TestTheBuiltDiff:
         assert "Binary files " not in text
         err = capsys.readouterr().err
         assert err.count("cannot read attributes from the base commit") == 1, err
+
+
+# ── removal-only locale catalog hunks ──────────────────────────────────────────
+
+LOCALES = "website/src/i18n/locales"
+#: A removal-only hunk, then a hunk that edits a value.
+EN = f"{LOCALES}/en.json"
+#: The same removal and nothing else, so the same key paths.
+DE = f"{LOCALES}/de.json"
+#: The removal and an edited value next to it, in ONE hunk.
+FR = f"{LOCALES}/fr.json"
+#: A removal-only hunk in a catalog that is not JSON before the change.
+IT = f"{LOCALES}/it.json"
+#: A removal-only hunk that moves a key instead of removing whole entries.
+PT = f"{LOCALES}/pt.json"
+#: The same removal as DE, in a file that is not a catalog.
+NOT_CATALOGS = ("website/src/data/catalog.json", f"{LOCALES}/extra/de.json")
+#: What EN's and DE's removal-only hunks remove.
+RADAR_KEYS = ["apps.radar", "apps.radar.count_one", "apps.radar.count_other", "apps.radar.title"]
+_HUNK = re.compile(r"(?m)^(?=@@ )")
+_KEY_LINE = "[review-diff] removed key: "
+_HUNK_STUB = (
+    "[review-diff] hunk omitted: {path} removes lines and adds none (removed lines: {removed})"
+)
+#: PT before and after: dropping the `inner` object's two brace lines moves
+#: `apps.radar.inner.name` to `apps.radar.name`, and the file stays valid JSON.
+PT_BEFORE = (
+    "{\n"
+    '  "apps": {\n'
+    '    "radar": {\n'
+    '      "title": "Radar title pt",\n'
+    '      "inner": {\n'
+    '        "name": "Inner name pt"\n'
+    "      }\n"
+    "    }\n"
+    "  }\n"
+    "}\n"
+)
+PT_AFTER = PT_BEFORE.replace('      "inner": {\n', "").replace("      }\n", "")
+
+
+def _catalog(lang: str) -> dict:
+    """A catalog in the locale files' shape: nested objects of strings."""
+    fillers = {f"filler_{i}": f"Filler {i} {lang}" for i in range(10)}
+    return {
+        "apps": {
+            "keep": f"Kept title {lang}",
+            "radar": {
+                "title": f"Radar title {lang}",
+                "count_one": f"{{{{count}}}} radar item {lang}",
+                "count_other": f"{{{{count}}}} radar items {lang}",
+            },
+            "tail": f"Tail {lang}",
+        },
+        "common": {**fillers, "changed": f"Old wording {lang}"},
+    }
+
+
+def _dump(catalog: dict) -> str:
+    return json.dumps(catalog, indent=2, ensure_ascii=False) + "\n"
+
+
+def _without_radar(catalog: dict, **apps: str) -> dict:
+    out = json.loads(json.dumps(catalog))
+    del out["apps"]["radar"]
+    out["apps"].update(apps)
+    return out
+
+
+def _catalog_changes() -> dict[str, tuple[str, str]]:
+    """Each changed file's text before and after."""
+    en, de, fr, it = (_catalog(lang) for lang in ("en", "de", "fr", "it"))
+    en_after = _without_radar(en)
+    en_after["common"]["changed"] = "New wording en"
+    comment = "{\n  // not JSON: a catalog carries no comment\n"
+    changes = {
+        EN: (_dump(en), _dump(en_after)),
+        DE: (_dump(de), _dump(_without_radar(de))),
+        FR: (_dump(fr), _dump(_without_radar(fr, tail="Tail fr, edited"))),
+        IT: (
+            _dump(it).replace("{\n", comment, 1),
+            _dump(_without_radar(it)).replace("{\n", comment, 1),
+        ),
+        PT: (PT_BEFORE, PT_AFTER),
+    }
+    for rel in NOT_CATALOGS:
+        other = _catalog(Path(rel).parent.name)
+        changes[rel] = (_dump(other), _dump(_without_radar(other)))
+    return changes
+
+
+@pytest.fixture(scope="module")
+def catalog_world(tmp_path_factory: pytest.TempPathFactory, mod) -> dict:
+    repo = _Repo(tmp_path_factory.mktemp("review-diff-catalogs") / "repo")
+    bare = repo.commit({"README.md": "r\n"})
+    changes = _catalog_changes()
+    before: dict[str, str | bytes | None] = {
+        rel: (ROOT / rel).read_text(encoding="utf-8") for rel in GATE_LISTS
+    }
+    before.update({rel: text for rel, (text, _after) in changes.items()})
+    base = repo.commit(before)
+    head = repo.commit({rel: text for rel, (_before, text) in changes.items()})
+    rng = f"{base}..{head}"
+    built = mod.build(rng, base, cwd=str(repo.path), env=repo.env).decode("utf-8")
+    return {
+        "repo": repo,
+        "bare": bare,
+        "rng": rng,
+        "built": built,
+        "raw": _rendered_diff(repo, mod, base, rng),
+    }
+
+
+@_real_git
+class TestTheCatalogHunks:
+    def test_a_removal_only_hunk_is_a_stub_and_a_hunk_that_adds_keeps_its_body(
+        self, catalog_world: dict
+    ) -> None:
+        header, removal, edit = _HUNK.split(_section(catalog_world["raw"], EN))
+        assert "\n+" not in removal and "\n+" in edit, (removal, edit)
+        stub = _HUNK_STUB.format(path=EN, removed=5)
+        assert _section(catalog_world["built"], EN) == f"{header}{stub}\n{edit}"
+        assert '\n+    "changed": "New wording en"\n' in edit
+
+    def test_the_removed_key_paths_are_listed_once_and_no_value_is(
+        self, catalog_world: dict
+    ) -> None:
+        built = catalog_world["built"]
+        lines = built.split("\n")
+        assert lines[0].startswith(
+            f"[review-diff] 2 hunks in the locale catalogs ({LOCALES}/*.json) below remove lines"
+            " and add none"
+        ), lines[0]
+        # EN and DE both remove the four keys; each is listed once, in order, up top.
+        listed = [_KEY_LINE + key for key in RADAR_KEYS]
+        assert lines[1 : len(listed) + 1] == listed
+        assert [ln for ln in lines if ln.startswith(_KEY_LINE)] == listed
+        assert lines[len(listed) + 1].startswith("diff --git ")
+        assert _section(built, DE).endswith(_HUNK_STUB.format(path=DE, removed=5) + "\n")
+        for lang in ("en", "de"):
+            assert f"Radar title {lang}" not in built
+            assert f"radar items {lang}" not in built
+
+    def test_a_hunk_that_removes_and_adds_keeps_its_body(self, catalog_world: dict) -> None:
+        built = _section(catalog_world["built"], FR)
+        assert built == _section(catalog_world["raw"], FR)
+        assert '\n-      "title": "Radar title fr",\n' in built
+        assert '\n+    "tail": "Tail fr, edited"\n' in built
+
+    @pytest.mark.parametrize("path", NOT_CATALOGS)
+    def test_a_file_that_is_not_a_catalog_is_untouched(
+        self, catalog_world: dict, path: str
+    ) -> None:
+        built = _section(catalog_world["built"], path)
+        assert built == _section(catalog_world["raw"], path)
+        assert '\n-      "title": "Radar title ' in built
+
+    @pytest.mark.parametrize("path", (IT, PT))
+    def test_a_catalog_hunk_that_is_not_whole_entries_keeps_its_body(
+        self, catalog_world: dict, path: str
+    ) -> None:
+        raw = _section(catalog_world["raw"], path)
+        # The control: every hunk removes lines and adds none, so only the parse keeps it.
+        assert all("\n+" not in hunk for hunk in _HUNK.split(raw)[1:]), raw
+        assert _section(catalog_world["built"], path) == raw
+
+    def test_every_other_byte_is_gits(self, catalog_world: dict) -> None:
+        raw, built = _sections(catalog_world["raw"]), _sections(catalog_world["built"])
+        assert [s.split("\n", 1)[0] for s in raw] == [s.split("\n", 1)[0] for s in built]
+        stubbed = {f"diff --git a/{rel} b/{rel}" for rel in (EN, DE)}
+        for want, got in zip(raw, built):
+            if want.split("\n", 1)[0] not in stubbed:
+                assert got == want, want.split("\n", 1)[0]
+
+    def test_a_base_commit_without_the_gate_lists_stubs_nothing(
+        self, catalog_world: dict, mod
+    ) -> None:
+        repo = catalog_world["repo"]
+        rng, bare = catalog_world["rng"], catalog_world["bare"]
+        got = mod.build(rng, bare, cwd=str(repo.path), env=repo.env)
+        assert got.decode("utf-8") == catalog_world["raw"]
+
+
+_CATALOG_SECTION = (
+    f"diff --git a/{DE} b/{DE}\nindex 1111111..2222222 100644\n--- a/{DE}\n+++ b/{DE}\n"
+).encode("ascii")
+_BEFORE = b'{\n  "a": "A",\n  "b": "B",\n  "c": "C"\n}\n'
+_REMOVES_A = b'@@ -1,3 +1,2 @@\n {\n-  "a": "A",\n   "b": "B",\n'
+
+
+def test_a_removal_of_whole_entries_is_stubbed_with_its_keys(mod) -> None:
+    section, stubbed, keys = mod.stub_catalog_hunks(
+        _CATALOG_SECTION + _REMOVES_A, DE, lambda: _BEFORE
+    )
+    stub = _HUNK_STUB.format(path=DE, removed=1).encode("ascii")
+    assert section == _CATALOG_SECTION + stub + b"\n"
+    assert (stubbed, keys) == (1, {"a"})
+
+
+@pytest.mark.parametrize(
+    ("hunk", "before"),
+    (
+        pytest.param(
+            b'@@ -1,4 +1,2 @@\n {\n-  "a": "A",\n   "b": "B",\n', _BEFORE, id="miscounted"
+        ),
+        pytest.param(_REMOVES_A, _BEFORE.replace(b'"C"', b'"C",'), id="not-json-before"),
+        pytest.param(_REMOVES_A, _BEFORE.replace(b'"A"', b'"Z"'), id="lines-not-the-blobs"),
+        pytest.param(_REMOVES_A, b"\xff" + _BEFORE, id="not-utf-8"),
+        pytest.param(
+            b'@@ -3,3 +3,2 @@\n   "b": "B",\n-  "c": "C"\n }\n', _BEFORE, id="leaves-a-comma"
+        ),
+        pytest.param(b'@@ -1,2 +1,1 @@\n-{\n   "a": "A",\n', _BEFORE, id="removes-a-brace"),
+    ),
+)
+def test_a_catalog_hunk_the_builder_cannot_prove_whole_keeps_its_body(
+    mod, hunk: bytes, before: bytes
+) -> None:
+    """Fails closed: the lane sees more, never less."""
+    section = _CATALOG_SECTION + hunk
+    assert mod.stub_catalog_hunks(section, DE, lambda: before) == (section, 0, set())
+
+
+def test_a_catalog_that_cannot_be_read_keeps_its_body(mod) -> None:
+    def unreadable() -> bytes:
+        raise mod.GitError("git cat-file exited 128")
+
+    section = _CATALOG_SECTION + _REMOVES_A
+    assert mod.stub_catalog_hunks(section, DE, unreadable) == (section, 0, set())
+
+
+def test_a_catalog_is_read_only_for_a_hunk_that_adds_nothing(mod) -> None:
+    """A change that only adds keys, the common one, costs no blob read."""
+
+    def unread() -> bytes:
+        raise AssertionError("read the catalog for a hunk that adds a line")
+
+    section = _CATALOG_SECTION + b'@@ -1,2 +1,3 @@\n {\n+  "new": "N",\n   "a": "A",\n'
+    assert mod.stub_catalog_hunks(section, DE, unread) == (section, 0, set())
 
 
 # ── the kept set, from the real gate lists ─────────────────────────────────────

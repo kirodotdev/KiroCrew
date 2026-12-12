@@ -1,6 +1,6 @@
 """``AcpClient.new_conversation``: a fresh claude conversation on the live adapter.
 
-The replies are the ones claude-agent-acp 0.107.0 gave on one process
+The replies are the ones claude-agent-acp 0.113.0 gave on one process
 (``acp_frames/claude/new-conversation-live.jsonl``): ``session/close`` answers ``{}``
 and ``session/new`` answers a new id. The settings seed and the array are prepared
 again before the old session is closed, the new session is set up as a cold start sets

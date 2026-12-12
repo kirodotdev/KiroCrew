@@ -833,7 +833,7 @@ async def test_pending_extraction_rechecks_its_actual_transcript(
                 if mutation == "edit":
                     rows = log.read_messages(KEY)
                     rows[-1]["content"] = "That replacement was only a hypothetical example."
-                    log.rewrite_session(KEY, rows)
+                    await asyncio.to_thread(log.rewrite_session, KEY, rows)
                 elif mutation == "delete":
                     assert log.delete_session(KEY)
                 elif mutation == "withdraw":

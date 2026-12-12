@@ -35,7 +35,6 @@ class _Runtime:
         self.acp_backend = ACP_BACKEND_GOOSE
         self.initialize_result: dict[str, Any] = {"protocolVersion": 1}
         self.is_alive = lambda: True
-        self.is_cloud_sandbox = False
         self.answer: asyncio.Future = asyncio.get_running_loop().create_future()
         self.requests: list[tuple[str, dict]] = []
         self.forgotten: list[asyncio.Future] = []

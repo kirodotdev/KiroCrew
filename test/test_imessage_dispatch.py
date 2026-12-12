@@ -44,7 +44,7 @@ class FakeProvider:
     def has_active_turn(self) -> bool:
         return self._active
 
-    async def steer(self, text: str) -> bool:
+    async def steer(self, text: str, *, origin: str = "user") -> bool:
         self.steered.append(text)
         return True
 
@@ -237,6 +237,35 @@ class TestStop:
         await dispatcher.handle_message(_inbound("/cancel"))
         assert client.sent == ["ℹ️ No reply is running."]
         assert sessions.acquired == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("still_held", "reply"),
+        [
+            # A turn still building its prompt holds the session with no provider
+            # turn; the recorded Stop ends it before the prompt goes out.
+            (True, "⏹ Stopping the reply in progress…"),
+            # The turn finished during the cancel and gave the session back.
+            (False, "ℹ️ No reply is running."),
+        ],
+    )
+    async def test_stop_on_a_no_turn_cancel_follows_whether_the_session_is_still_held(
+        self, still_held: bool, reply: str
+    ) -> None:
+        dispatcher, client, sessions = _dispatcher()
+        key = dispatcher._session_key(HANDLE)
+
+        class NoTurn(FakeProvider):
+            async def cancel(self, *, wait_ack_timeout: float) -> str:
+                self.cancels.append(wait_ack_timeout)
+                if not still_held:
+                    sessions.busy.discard(key)
+                return "no_turn"
+
+        sessions.busy.add(key)
+        sessions.providers[key] = NoTurn(active=False)
+        await dispatcher.handle_message(_inbound("/stop"))
+        assert client.sent == [reply]
 
     def test_only_the_whole_message_is_a_stop(self) -> None:
         # "/cancel my 3pm meeting" is an instruction for the agent, not a stop.

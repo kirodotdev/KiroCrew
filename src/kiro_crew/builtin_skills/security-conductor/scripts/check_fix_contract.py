@@ -25,7 +25,7 @@ So the conductor declares it. Before a fixer is dispatched it writes
 
 and this script asserts the fix against it::
 
-    python3 check_fix_contract.py --worktree DIR --base origin/main [--contract PATH]
+    python3 check_fix_contract.py --worktree DIR --base refs/remotes/origin/main [--contract PATH]
 
 ``allowed_paths`` and ``forbidden_paths`` are repository-relative PREFIXES, matched
 as whole path segments: ``test/`` covers ``test/test_x.py`` and
@@ -101,6 +101,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -136,13 +137,29 @@ UNTRACKED_RESIDUE = (".kiro", ".kirocrew.breadcrumb")
 #: ``test/test_s10_*.py`` report honoured.
 POC_PATTERNS = ("test/test_s*_*.py", "test/test_secaudit*.py")
 
-#: The revision a fix is assumed to have branched from when neither the caller nor
-#: the contract names one.
-DEFAULT_BASE = "origin/main"
+#: The revision a fix is assumed to have branched from when the caller names none.
+#: Spelled in full: git reads a short ``origin/main`` as a local branch or tag of
+#: that name first, and one at the fix's own tip would drop every committed change
+#: from the judged range.
+DEFAULT_BASE = "refs/remotes/origin/main"
 
 #: How long git gets to answer. Bounded because a hung child would hold the
 #: conductor open with no verdict, which is worse than a named unreadable.
 GIT_TIMEOUT = 60
+
+#: Windows only: how long a timed-out git's pipes are read once its tree was ended.
+DRAIN_TIMEOUT = 5
+
+IS_WINDOWS = sys.platform == "win32"
+_STDLIB_RUN = subprocess.run
+
+#: Literals, never a path built from the environment: a bare name is searched in
+#: the current directory first on Windows.
+_TASKKILL_CANDIDATES = (
+    "C:\\Windows\\System32\\taskkill.exe",
+    "C:\\Windows\\Sysnative\\taskkill.exe",
+    "C:\\WINNT\\System32\\taskkill.exe",
+)
 
 
 def is_git_worktree(directory: Path) -> bool:
@@ -282,6 +299,89 @@ def is_poc_shaped(path: str) -> bool:
     return any(fnmatch.fnmatch(path, pattern) for pattern in POC_PATTERNS)
 
 
+def _system_dir() -> str | None:
+    """The Windows system directory, from ``GetSystemDirectoryW``; None elsewhere."""
+    try:
+        # Deferred: only this Windows lookup needs it, and a minimal Python can lack it.
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(260)
+        size = ctypes.windll.kernel32.GetSystemDirectoryW(buf, 260)  # type: ignore[attr-defined]
+    except (AttributeError, ImportError, OSError):
+        return None
+    return buf.value if 0 < size < 260 else None
+
+
+def _kill_tree(process: subprocess.Popen) -> None:
+    """End ``process`` and what it started: ``taskkill /T /F`` by absolute path,
+    the direct kill when that fails."""
+    found = _system_dir()
+    candidates = ((os.path.join(found, "taskkill.exe"),) if found else ()) + _TASKKILL_CANDIDATES
+    taskkill = next((c for c in candidates if os.path.isfile(c)), None)
+    if taskkill is not None:
+        try:
+            done = subprocess.run(
+                [taskkill, "/T", "/F", "/PID", str(process.pid)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=DRAIN_TIMEOUT,
+            )
+            if done.returncode == 0:
+                return
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        process.kill()
+    except OSError:
+        pass
+
+
+def _run_captured(argv: list[str], timeout: int) -> subprocess.CompletedProcess:
+    """``subprocess.run`` capturing text, whose timeout also returns the call on Windows.
+
+    There CPython's timeout kills only the direct child and then reads the pipes
+    with no bound, and the real ``git.exe`` behind Git for Windows' ``cmd\\git.exe``
+    launcher still holds them. So on Windows the tree is ended, the pipes are read
+    for :data:`DRAIN_TIMEOUT`, and the same ``TimeoutExpired`` is raised.
+    """
+    if not IS_WINDOWS or subprocess.run is not _STDLIB_RUN:
+        # A test's stand-in for ``subprocess.run`` keeps answering the spawn.
+        return subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    process = subprocess.Popen(
+        argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        _kill_tree(process)
+        try:
+            drained = process.communicate(timeout=DRAIN_TIMEOUT)
+            exc.stdout, exc.stderr = drained  # type: ignore[assignment]
+        except subprocess.TimeoutExpired:
+            pass
+        process.poll()
+        raise
+    except BaseException:
+        # Any other interruption (a Ctrl-C) ends the whole tree too, or a
+        # grandchild keeps running.
+        _kill_tree(process)
+        raise
+    return subprocess.CompletedProcess(argv, process.wait(), stdout, stderr)
+
+
 def run_git(worktree: Path, args: list[str]) -> tuple[bool, str, str]:
     """One read-only git call. ``(ok, stdout, problem)``.
 
@@ -292,14 +392,7 @@ def run_git(worktree: Path, args: list[str]) -> tuple[bool, str, str]:
     """
     argv = ["git", "-C", str(worktree), *args]
     try:
-        completed = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=GIT_TIMEOUT,
-        )
+        completed = _run_captured(argv, GIT_TIMEOUT)
     except OSError as exc:
         return False, "", f"git could not be run ({exc})"
     except subprocess.TimeoutExpired:

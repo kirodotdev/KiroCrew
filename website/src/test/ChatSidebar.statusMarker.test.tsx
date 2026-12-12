@@ -339,8 +339,9 @@ describe('chat sidebar — status marker leads the secondary line', () => {
     // A shield, not a bare dot: an owed decision earns a shape of its own, and the
     // accent "your turn" dot is the only bare dot left. A shield also reads as
     // "permission" rather than "message", which is what an approval actually is —
-    // it gates a tool call, it is not something to reply to.
-    expect(line.querySelector('.lucide-shield-check')).toBeTruthy()
+    // it gates a tool call, it is not something to reply to. It is the alert
+    // shield: a check mark would read as "already approved".
+    expect(line.querySelector('.lucide-shield-alert')).toBeTruthy()
     expect(line.querySelector('.rounded-full')).toBeNull()
   })
 

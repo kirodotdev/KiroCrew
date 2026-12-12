@@ -9,42 +9,27 @@ import { server } from './mocks/server'
 import { installOpenPressTracking, openPressFailure, releaseOpenPress } from './openPress'
 import actWarningBaseline from './act-warning-baseline.json'
 import { initI18n, i18next } from '../src/i18n'
-import { __resetStagingForTests } from '../src/components/pierreStaging'
 import { clearSideChatDrafts } from '../src/chat-core/composer/sideChatDrafts'
-import { __resetSharedUnreadQueueForTests } from '../src/store/dashboard/unread'
+import { runModuleStateResets } from '../src/lib/moduleStateReset'
 import { __setFeaturePreviewLockKnownForTests } from '../src/utils/editionLocks'
-import { __resetUploadQueueForTests } from '../src/utils/uploadQueue'
-import { __resetReadGateForTests } from '../src/api/readGate'
 
-// The Pierre mount queue is MODULE state — in a browser that is per-page, but a
-// vitest worker runs many test files in one process, so without this a file that
-// exhausts the eager budget leaves the NEXT file's code blocks and diff rows
-// queued behind an idle callback nobody flushes. They then render their plain
-// stand-in forever and assertions looking for highlighted output fail in a file
-// that passes perfectly on its own. Reset per test: one test is one "page".
-beforeEach(() => { __resetStagingForTests() })
+// Module state (a cache, a queue, a latch) lives as long as the test file, so state
+// one test leaves would reach the next test and its result would depend on order.
+// Every module that keeps such state (the Pierre mount queue, the upload queue, the
+// read gate, ...) registers its `__reset…ForTests` seam with src/lib/moduleStateReset
+// when it loads, and this runs them all before each test: one test is one "page".
+// Registered first, so the Feature Previews lock below is set after the resets.
+beforeEach(() => { runModuleStateResets() })
 
 // Side Chat drafts are MODULE state too (chat-core/composer/sideChatDrafts): they exist
 // so a draft survives the panel unmounting, which within one test file means a
 // draft typed in one test would greet the next test's freshly mounted panel.
 // Same rule: one test is one "page".
 beforeEach(() => { clearSideChatDrafts() })
-// markSlotUnread queues its shared-record write on a timer; drop a previous
-// test's queue so it cannot land in this test's storage.
-beforeEach(() => { __resetSharedUnreadQueueForTests() })
 // The Feature Previews lock is MODULE state (utils/editionLocks): a test starts on a
 // dashboard whose gateway already answered as oss, so conductor mode is on.
 // A test of the not-yet-known state turns it off in its own body.
 beforeEach(() => { __setFeaturePreviewLockKnownForTests(true) })
-// The upload in-flight limit is MODULE state (utils/uploadQueue): a request a
-// previous test left on the wire would hold one of its places, and the next
-// test's files would wait behind it. One test is one "page".
-beforeEach(() => { __resetUploadQueueForTests() })
-// The read gate is MODULE state (api/readGate): a read a previous test left
-// unanswered keeps its place, and once every place is held the next test's
-// reads wait behind it and reach fetch after its own requests. One test is one
-// "page".
-beforeEach(() => { __resetReadGateForTests() })
 
 // The chat page's side panel health check (hooks/useSidePanelHealth) reads the
 // open panel's box SIDE_PANEL_HEALTH_DELAY_MS after it opens and closes a panel

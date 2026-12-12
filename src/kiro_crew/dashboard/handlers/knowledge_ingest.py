@@ -40,6 +40,7 @@ from kiro_crew.dashboard.handlers.knowledge_sync import (
     _set_sync_status,
     _source_row,
 )
+from kiro_crew.dashboard.handlers.office_slides import _KeyedLocks
 from kiro_crew.dashboard.upload_limits import bytes_to_mb_figure, knowledge_upload_max_bytes
 from kiro_crew.knowledge.ingestion import FileTooLargeError, ImportChunkBudgetError, _redact
 from kiro_crew.knowledge.readers import FileReader
@@ -47,6 +48,14 @@ from kiro_crew.knowledge.store import _ACCOUNT_BOUND_SOURCE_TYPE
 from kiro_crew.zip_vet import ZipInventoryRejected, vet_zip_inventory
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
+
+#: One lock per re-used upload row, held from an upload's row re-read through its
+#: ingest. Two uploads of one file name share the ``upload://<name>`` row, and an
+#: ingest replaces the item group it read at its gate: unserialised, a second
+#: gate that runs before the first ingest has written reads that same stale group,
+#: and both versions stay searchable. Waiting, not refusing, so the
+#: later upload replaces the earlier one exactly as two uploads apart do.
+_UPLOAD_ROW_LOCKS = _KeyedLocks()
 
 
 async def ingest_text(request: web.Request) -> web.Response:
@@ -257,7 +266,7 @@ async def ingest_file(request: web.Request) -> web.Response:
         # are still in memory, so rejected content never reaches the filesystem.
         # Cleanup on cancellation is the helper's, not this function's -- see
         # part_stream's docstring.
-        await part_stream.stream_part_to_file(
+        written = await part_stream.stream_part_to_file(
             field,  # type: ignore[arg-type]
             staged,
             max_bytes=max_ingest_bytes,
@@ -272,6 +281,15 @@ async def ingest_file(request: web.Request) -> web.Response:
         _sel_log("ingest", filename=filename, outcome="rejected")
         return web.json_response(
             {"error": f"file content does not match its type: {ext}"}, status=400
+        )
+    # An empty file holds no document. Ingested, it would replace a same-named
+    # document's items with none and leave a row reading ``synced``. The agent's
+    # document add refuses empty content with the same error text.
+    if written == 0:
+        _remove_staged_file(staged)
+        _sel_log("ingest", filename=filename, outcome="rejected", reason="empty_file")
+        return web.json_response(
+            {"error": "content is required", "code": "content_required"}, status=400
         )
 
     # Bound before the try so the handler's own failure path can reclaim it even
@@ -331,8 +349,11 @@ async def ingest_file(request: web.Request) -> web.Response:
             # nothing is re-created behind a delete, and the client already
             # holds an id that the delete answered for.
             try:
-                async with pipeline.ingestion_in_flight():
+                async with pipeline.ingestion_in_flight(), contextlib.AsyncExitStack() as row:
                     gate_taken.set()
+                    # After the hand-off, so the response does not wait: an earlier
+                    # upload of this name still ingesting finishes first.
+                    await row.enter_async_context(_UPLOAD_ROW_LOCKS.hold(src_id))
                     # Off-loop: the store hands out one connection per thread.
                     if await asyncio.to_thread(_source_row, store, src_id) is None:
                         logger.info("Upload: source %s removed before ingest; skipping", src_id)

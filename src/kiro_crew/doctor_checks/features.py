@@ -24,6 +24,8 @@ from kiro_crew import cli_doctor
 from kiro_crew.doctor_checks import confinement
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from kiro_crew.config import KiroCrewConfig
 
 
@@ -77,6 +79,57 @@ _FFMPEG_WINDOWS_HINT = (
     f"download the audio decoder from the dashboard ({_STT_SETTINGS_PATH}), "
     "or install ffmpeg into %ProgramFiles%\\ffmpeg\\bin"
 )
+
+
+def _embedding_model_refusal(path: Path) -> list[str]:
+    """The reasons the loader refuses the model file at *path*; empty when it does not.
+
+    Asks the loader's own file check (:func:`_model_file_stamp_unaliased`), which opens
+    the file and judges it but loads nothing, and returns the text of what it logs.
+    A file the check cannot open is not a refusal: the model row already says so.
+    """
+    from kiro_crew.embeddings import _model_file_stamp_unaliased
+
+    held = logging.handlers.BufferingHandler(capacity=16)
+    loader_log = logging.getLogger("kiro_crew.embeddings")
+    saved_level, saved_propagate = loader_log.level, loader_log.propagate
+    if not loader_log.isEnabledFor(logging.ERROR):
+        loader_log.setLevel(logging.ERROR)
+        loader_log.propagate = False
+    loader_log.addHandler(held)
+    try:
+        refused = _model_file_stamp_unaliased(path) is None
+    except OSError:
+        refused = False
+    finally:
+        loader_log.removeHandler(held)
+        loader_log.setLevel(saved_level)
+        loader_log.propagate = saved_propagate
+    if not refused:
+        return []
+    return [r.getMessage() for r in held.buffer if r.levelno >= logging.ERROR]
+
+
+def _doctor_model_refused(path: Path, issues: list[str]) -> None:
+    """Print the ``model load`` row when the loader refuses the model file at *path*.
+
+    The loader logs the refusal and returns no model, after which every memory is
+    stored without a vector and recall reads words only. Nothing else reports it.
+    Skipped while an Ollama server makes the vectors, since the file is not opened then.
+    """
+    from kiro_crew.embeddings import ollama_backend_selected
+
+    if ollama_backend_selected():
+        return
+    reasons = _embedding_model_refusal(path)
+    if not reasons:
+        return
+    print("  model load:  ❌ the loader refuses this model file")
+    for reason in reasons:
+        print(f"               {reason}")
+    print("               Until it loads, meaning-based recall, duplicate folding and the lesson")
+    print("               topic index fall back to word matching, and new memories get no vector.")
+    issues.append("embedding model refused")
 
 
 def _doctor_vector_memory(issues: list[str]) -> None:
@@ -217,11 +270,13 @@ def _doctor_vector_memory(issues: list[str]) -> None:
         elif cli_doctor.model_file_present():
             print(f"  model:       ✅ {_custom.path} (custom)")
             print(f"  vector space: {_custom.model_id} @ {_custom.dim}d")
+            _doctor_model_refused(_custom.path, issues)
         else:
             print(f"  model:       ❌ custom model not readable: {_custom.path}")
             issues.append("custom embedding model unreadable")
     elif cli_doctor.model_file_present():
         print(f"  model:       ✅ {cli_doctor.default_model_path()}")
+        _doctor_model_refused(cli_doctor.default_model_path(), issues)
     else:
         print("  model:       ⏹ not downloaded yet (downloads in background on gateway start)")
         cli_doctor._doctor_model_url_reachable(issues)
@@ -388,17 +443,19 @@ def _doctor_speech_to_text(cfg: KiroCrewConfig, issues: list[str]) -> None:
 
 
 def _doctor_saved_prompts() -> None:
-    """Render the ``Saved prompts`` section, only when a built-in command shadows one.
+    """Render the ``Saved prompts`` section, only when a prompt there cannot run.
 
     A ``slash_command`` prompt named after a built-in command never runs: typing
-    the name runs the command. That is a rename for the user, never an issue.
-    The file's stem is a reserved token, so the printed name holds only letters,
-    digits and hyphens.
+    the name runs the command. A prompt saved as UTF-16 or UTF-32 is never read
+    as one. Each is a rename or a re-save for the user, never an issue. Each
+    printed token is token-shaped, so it holds only letters, digits and
+    hyphens; the file name is printed as it is on disk.
     """
     from kiro_crew import quick_prompts
 
     shadowed = quick_prompts.reserved_user_prompts()
-    if not shadowed:
+    wide = quick_prompts.wide_encoded_user_prompts()
+    if not shadowed and not wide:
         return
     print("\nSaved prompts")
     for path in shadowed:
@@ -410,3 +467,6 @@ def _doctor_saved_prompts() -> None:
         # Lowercase: a prompt is read as ``<token>.md``, so ``Fork-prompt.md``
         # would still not load on a case-sensitive filesystem.
         print(f"               Fix: rename the file, for example to {token[1:]}-prompt.md")
+    for path, reason in wide:
+        token = f"/{path.stem.lower()}"
+        print(f"  {token + ':':<13}⚠  ~/.kiro/prompts/{path.name} never runs as {token}: {reason}")

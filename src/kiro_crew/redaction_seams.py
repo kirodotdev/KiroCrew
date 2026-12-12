@@ -77,6 +77,7 @@ OUTPUT_SEAMS: Mapping[str, str] = MappingProxyType(
             "dashboard's send and update handlers, a Slack code channel's display sink "
             "(slack.code_channels.surface.display_text: its wrap-up, pickers and cards) and "
             "a channel file upload's comment or caption (dashboard.file_api.channel_upload), "
+            "an app's own Slack posts and edits (apps.slack_sdk._scrub, ctx.slack), "
             "and the channel sinks themselves, so a post made inside another seam (the "
             "owner's chat turn) is still a channel post: every MessagingTransport's sends "
             "(messaging.transport), the Slack renderers (slack.format.render_for_slack, "
@@ -147,6 +148,7 @@ SEAM_SITES: Mapping[str, tuple[str, ...]] = MappingProxyType(
         ),
         TRANSCRIPT: ("dashboard/slot_persistence/message_entries.py",),
         CHANNELS: (
+            "apps/slack_sdk.py",
             "dashboard/chat_turn/recipient.py",
             "dashboard/chat_turn/tool_rows.py",
             "dashboard/file_api/channel_upload.py",
@@ -225,6 +227,10 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
         "dashboard/handlers/updates_streams.py": (
             "_stream_safe: the live log stream and its ring replay reach every dashboard-user "
             "socket, a relayed teammate's and a log-scoped app's among them"
+        ),
+        "dashboard/instance_pane_body_redaction.py": (
+            "redact_body: a text or JSON body a remote crew returns through the pane relay "
+            "goes to a capability holder's browser, never the remote owner alone"
         ),
         "dashboard/redaction_audience.py": (
             "for_socket, SseEvents and redaction_audience_middleware: what a socket, a chat "

@@ -168,10 +168,9 @@ async def enabled_refusal() -> web.Response | None:
             "ok": False,
             "code": "app_not_enabled",
             "error": (
-                "dev-fleet is not enabled. Turn the Dev Fleet app on in the "
-                "dashboard App Store before using the pod tools. (If it was "
-                "enabled before this version, re-enable it once so the "
-                "host-exec grant is recorded.)"
+                "Turn the Dev Fleet app on in the dashboard App Store (if it "
+                "already shows on, turn it off and on again), then try again. "
+                "Dev Fleet holds no grant to start pods on this machine yet."
             ),
         },
         status=403,
@@ -338,10 +337,11 @@ async def _run_op(op: Callable[[], Awaitable[dict[str, Any]]]) -> dict[str, Any]
     before any operation reads the repository, so every agent verb shares one lazy
     gateway entry point.
     """
-    from kiro_crew.apps.builtins.dev_fleet import repository
+    from kiro_crew.apps.builtins.dev_fleet import pod_trust, repository
 
     try:
         await repository.ensure_main_repo_discovered()
+        await pod_trust.adopt_existing()
         return await op()
     except repository.RepoUnavailable as exc:
         return {"ok": False, "repo_unavailable": True, "error": str(exc)}

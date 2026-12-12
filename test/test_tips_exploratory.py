@@ -60,6 +60,7 @@ def test_exploratory_ids_never_collide_with_curated_ids() -> None:
     "entry",
     [
         {"id": "Bad Id", "body": "b", "requires": [], "source": "https://x"},
+        {"id": "ok\n", "body": "b", "requires": [], "source": "https://x"},
         {"id": "ok", "body": "", "requires": [], "source": "https://x"},
         {"id": "ok", "body": "two\nlines", "requires": [], "source": "https://x"},
         {"id": "ok", "body": "b", "requires": ["no-such-key"], "source": "https://x"},

@@ -271,7 +271,7 @@ class TestUserDataSizeWithPackages:
     def test_worst_case_packages_fit_under_the_ceiling(self):
         # The existing size guard renders every !Sub variable at its worst
         # case; ExtraPackages must have an entry sized to its MaxLength.
-        from test_cloud_ec2 import TestUserDataSize
+        from test_cloud_ec2_userdata_size import TestUserDataSize
 
         guard = TestUserDataSize()
         assert len(guard._WORST_CASE["ExtraPackages"]) >= ec2.EXTRA_PACKAGES_MAX_LEN

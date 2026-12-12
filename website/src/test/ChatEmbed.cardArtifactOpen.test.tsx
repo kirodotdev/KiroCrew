@@ -47,9 +47,11 @@ const CARDS = [
       role: 'system', cls: '', ts: '2026-01-01T00:00:02Z', content: 'Loaded skills: alpha, beta',
       meta: { kind: 'skill_load', skills: [{ name: 'alpha', body: `Alpha links ${LINK}` }, { name: 'beta', body: 'Beta body' }] },
     },
-    open: () => {
+    // The rows are drawn once React applies the toggle's store change, which
+    // can land after the click returns, so the row is found by waiting for it.
+    open: async () => {
       fireEvent.click(screen.getByTestId('skill-load-card-toggle'))
-      fireEvent.click(screen.getByRole('button', { name: 'alpha' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'alpha' }))
     },
   },
 ]
@@ -85,7 +87,7 @@ describe('ChatEmbed card artifact links, clicked through the real transcript', (
   it.each(CARDS)('the $card opens its artifact link through onArtifactOpen', async ({ row, open }) => {
     const onArtifactOpen = vi.fn()
     const { container } = await mount(row, <ChatEmbed slotKey="s" onArtifactOpen={onArtifactOpen} />)
-    open()
+    await open()
     const anchor = await anchorIn(container)
     const click = new MouseEvent('click', { bubbles: true, cancelable: true })
     act(() => { anchor.dispatchEvent(click) })

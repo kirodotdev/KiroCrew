@@ -293,6 +293,11 @@ async def create_bound(
         code = _response_code(refusal) if refusal is not None else ""
         raise err(409, code or "crew_log_off", "this conductor has no crew log unit to record into")
     item = await open_unbound_item(board, item_id)
+    # A new binding starts from a fresh record, as after a retire (whose record stays):
+    # with none, its first pull is floored on a released local worker's last report.
+    async with _board_lock(board):
+        if await asyncio.to_thread(work_ledger.read_remote_state, board, item.item_id) is None:
+            await asyncio.to_thread(_store, board, item.item_id, _fresh_record())
     body = dict(create)
     body["work_item"] = {
         "conductor_key": board,

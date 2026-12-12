@@ -294,6 +294,35 @@ def test_the_ps1_guard_covers_install_ps1():
     assert INSTALL_PS1 in _PS1_SCRIPTS
 
 
+# Windows PowerShell 5.1 turns a stderr line from a native command whose output is
+# redirected into a terminating error under "Stop" (PowerShell 7 does not), so a pip
+# warning would end install.ps1 before the exit-code check that should decide.
+_EXIT_CHECKED_NATIVE_CALLS = ("& $candidate -c ", "& $PyExe -m pip install ")
+
+
+def test_install_ps1_runs_exit_checked_native_calls_under_continue():
+    """Each such call sees "Continue"; the script-level "Stop" is restored after."""
+    preference, outer = None, None
+    calls = []
+    for line in _lines(INSTALL_PS1):
+        if line.startswith("function ") and not line.rstrip().endswith("}"):
+            outer = preference
+        elif line == "}" and outer is not None:
+            preference, outer = outer, None
+        match = re.fullmatch(r'\s*\$ErrorActionPreference = "(\w+)"\s*', line)
+        if match:
+            preference = match.group(1)
+        elif line.lstrip().startswith(_EXIT_CHECKED_NATIVE_CALLS):
+            calls.append((line.strip(), preference))
+    for prefix in _EXIT_CHECKED_NATIVE_CALLS:
+        assert any(call.startswith(prefix) for call, _ in calls), prefix
+    offenders = [call for call, seen in calls if seen != "Continue"]
+    assert not offenders, "these calls end the script on a stderr line in PS 5.1:\n" + "\n".join(
+        offenders
+    )
+    assert preference == "Stop", "install.ps1 leaves its own preference lowered"
+
+
 # dep_sync: the in-process editable reinstall also reuses the venv
 
 

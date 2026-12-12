@@ -19,6 +19,7 @@ import pytest
 from conftest import make_dir_link
 from kiro_crew import cli_doctor
 from kiro_crew.doctor_checks import resources as doctor_resources
+from kiro_crew.taskq import store as taskq_store
 
 
 class TestManagedServicePolicyDoctor:
@@ -1329,7 +1330,10 @@ class TestRuntimeTmpfs:
         # Names added after the facade split live on the family module only.
         monkeypatch.setattr(doctor_resources, "_measured_tmp_roots", lambda: list(usage_by_root))
         # The real roots are host directories; never scan them from a test.
-        monkeypatch.setattr(doctor_resources, "_kirocrew_test_homes", lambda root: (0, False))
+        monkeypatch.setattr(
+            doctor_resources, "_top_level_dirs_holding", lambda root, *m: (0, False), raising=False
+        )
+        monkeypatch.setattr(taskq_store, "_linux_mount_type", lambda path: "ext4")
         return ["pre-existing"]
 
     def test_healthy_roots_pass(self, monkeypatch, capsys) -> None:
@@ -1424,7 +1428,7 @@ class TestRuntimeTmpfs:
 
     def test_low_root_names_leftover_test_homes(self, monkeypatch, capsys) -> None:
         issues = self._arrange(monkeypatch, {"/tmp": (86.0, 2.0, 20000, 0)})
-        monkeypatch.setattr(doctor_resources, "_kirocrew_test_homes", lambda root: (47, False))
+        monkeypatch.setattr(doctor_resources, "_top_level_dirs_holding", lambda r, *m: (47, False))
         cli_doctor._doctor_runtime_tmpfs(issues)
         out = capsys.readouterr().out
         assert "/tmp: ⚠" in out and "low on inodes" in out
@@ -1434,7 +1438,7 @@ class TestRuntimeTmpfs:
 
     def test_capped_test_home_count_says_at_least(self, monkeypatch, capsys) -> None:
         issues = self._arrange(monkeypatch, {"/tmp": (86.0, 2.0, 20000, 0)})
-        monkeypatch.setattr(doctor_resources, "_kirocrew_test_homes", lambda root: (3, True))
+        monkeypatch.setattr(doctor_resources, "_top_level_dirs_holding", lambda r, *m: (3, True))
         cli_doctor._doctor_runtime_tmpfs(issues)
         assert "at least 3 top-level dirs" in capsys.readouterr().out
 
@@ -1443,8 +1447,8 @@ class TestRuntimeTmpfs:
         scanned: list[str] = []
         monkeypatch.setattr(
             doctor_resources,
-            "_kirocrew_test_homes",
-            lambda root: scanned.append(root) or (0, False),
+            "_top_level_dirs_holding",
+            lambda root, *m: scanned.append(root) or (0, False),
         )
         cli_doctor._doctor_runtime_tmpfs(issues)
         assert scanned == []
@@ -1454,17 +1458,87 @@ class TestRuntimeTmpfs:
             (tmp_path / name / ".cache" / "kirocrew").mkdir(parents=True)
         (tmp_path / "plain-dir" / ".cache").mkdir(parents=True)
         (tmp_path / "a-file").write_text("x")
-        assert doctor_resources._kirocrew_test_homes(str(tmp_path)) == (2, False)
+        assert self._test_homes(str(tmp_path)) == (2, False)
 
     def test_test_homes_scan_stops_at_the_cap(self, monkeypatch, tmp_path) -> None:
         for i in range(5):
             (tmp_path / f"home{i}" / ".cache" / "kirocrew").mkdir(parents=True)
         monkeypatch.setattr(doctor_resources, "_TEST_HOME_SCAN_CAP", 3)
-        count, capped = doctor_resources._kirocrew_test_homes(str(tmp_path))
+        count, capped = self._test_homes(str(tmp_path))
         assert capped and count == 3
 
     def test_test_homes_unreadable_root_counts_zero(self, tmp_path) -> None:
-        assert doctor_resources._kirocrew_test_homes(str(tmp_path / "absent")) == (0, False)
+        assert self._test_homes(str(tmp_path / "absent")) == (0, False)
+
+    @staticmethod
+    def _test_homes(root: str) -> tuple[int, bool]:
+        return doctor_resources._top_level_dirs_holding(root, doctor_resources._TEST_HOME_MARKER)
+
+    def test_tmpfs_root_names_checkouts_and_venvs(self, monkeypatch, capsys) -> None:
+        issues = self._arrange(monkeypatch, {"/tmp": (60.0, 90.0, 500000, 0)})
+        monkeypatch.setattr(taskq_store, "_linux_mount_type", lambda path: "tmpfs")
+        markers: list[tuple] = []
+        monkeypatch.setattr(
+            doctor_resources,
+            "_top_level_dirs_holding",
+            lambda root, *m: markers.append(m) or (2, False),
+            raising=False,
+        )
+        cli_doctor._doctor_runtime_tmpfs(issues)
+        out = capsys.readouterr().out
+        assert "/tmp: ✅" in out
+        assert "2 top-level dirs here look like git checkouts or virtual environments" in out
+        assert "held in RAM" in out and "$KIROCREW_SCRATCH" in out
+        assert markers == [((".git",), ("pyvenv.cfg",))]
+        assert issues == ["pre-existing"]
+
+    def test_low_tmpfs_root_names_checkouts_before_other_entries(self, monkeypatch, capsys) -> None:
+        issues = self._arrange(monkeypatch, {"/tmp": (3.0, 90.0, 500000, 0)})
+        monkeypatch.setattr(taskq_store, "_linux_mount_type", lambda path: "tmpfs")
+        monkeypatch.setattr(
+            doctor_resources, "_top_level_dirs_holding", lambda r, *m: (5, True), raising=False
+        )
+        cli_doctor._doctor_runtime_tmpfs(issues)
+        out = capsys.readouterr().out
+        line = "at least 5 top-level dirs here look like git checkouts"
+        assert line in out
+        assert out.index(line) < out.index("Other entries belong to other applications")
+        assert len(issues) == 2
+
+    def test_tmpfs_root_without_checkouts_prints_nothing_more(self, monkeypatch, capsys) -> None:
+        issues = self._arrange(monkeypatch, {"/tmp": (60.0, 90.0, 500000, 0)})
+        monkeypatch.setattr(taskq_store, "_linux_mount_type", lambda path: "tmpfs")
+        cli_doctor._doctor_runtime_tmpfs(issues)
+        out = capsys.readouterr().out
+        assert "/tmp: ✅" in out and "git checkouts" not in out
+        assert issues == ["pre-existing"]
+
+    def test_disk_backed_root_is_not_scanned_for_checkouts(self, monkeypatch, capsys) -> None:
+        issues = self._arrange(monkeypatch, {"/tmp": (60.0, 90.0, 500000, 0)})
+        scanned: list[str] = []
+        monkeypatch.setattr(
+            doctor_resources,
+            "_top_level_dirs_holding",
+            lambda root, *m: scanned.append(root) or (2, False),
+            raising=False,
+        )
+        cli_doctor._doctor_runtime_tmpfs(issues)
+        assert scanned == []
+        assert "git checkouts" not in capsys.readouterr().out
+
+    def test_dirs_holding_counts_clones_worktrees_and_venvs(self, tmp_path) -> None:
+        (tmp_path / "clone" / ".git").mkdir(parents=True)
+        (tmp_path / "worktree").mkdir()
+        (tmp_path / "worktree" / ".git").write_text("gitdir: /elsewhere\n")
+        (tmp_path / "venv").mkdir()
+        (tmp_path / "venv" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        (tmp_path / "plain-dir").mkdir()
+        (tmp_path / "a-file").write_text("x")
+        if os.name != "nt":
+            # A Windows junction is a directory to DirEntry; the section runs on Linux only.
+            os.symlink(tmp_path / "clone", tmp_path / "link-to-clone")
+        found = doctor_resources._top_level_dirs_holding(str(tmp_path), (".git",), ("pyvenv.cfg",))
+        assert found == (3, False)
 
     def test_usage_reads_statvfs_and_counts_sandbox_entries(self, monkeypatch, tmp_path) -> None:
         # Only the sandbox launcher's own mount-source dirs count; a foreign

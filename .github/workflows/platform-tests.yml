@@ -287,6 +287,16 @@ jobs:
         # dumped to stderr naming the frame (scripts/ci_faulthandler_budget.py).
         # Never a fixed faulthandler_timeout: a dump of a thread still running
         # Python can segfault the worker, so it must not fire inside a budget.
+        #
+        # --file-shard-pins reads the LINUX pin file. Path-hash alone left shard 2
+        # the slowest on 10 of 10 nightlies from 12-03 to 12-09 (41-53 minutes
+        # against 18-45 for the rest) and cancelled at the 60-minute cap on run
+        # 48257135015. The Linux weights replayed on the hash split predict this
+        # lane's shard shape (shard 2 1.39x the mean, measured 1.40x; shard 3
+        # 0.80x, measured 0.79x), while the Windows pins replayed on them leave
+        # 1.23x, so Linux is the measured proxy until this lane uploads its own
+        # per-file timings. The pins move which shard owns a file, never whether
+        # it is collected, so test/macos-collect-ignore.txt still applies.
         env:
           PYTHONUNBUFFERED: "1"
         run: |
@@ -307,6 +317,7 @@ jobs:
             --no-cov --max-worker-restart=0 \
             -p scripts.ci_faulthandler_budget --faulthandler-grace=30 \
             --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
+            --file-shard-pins scripts/ci_file_shard_pins.txt \
             2>&1 | tee "shard-macos-${{ matrix.group }}.log"
 
       # The log carries pytest's own `FAILED <nodeid> - <msg>` summary lines, so a

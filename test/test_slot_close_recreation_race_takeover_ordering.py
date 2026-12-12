@@ -952,7 +952,9 @@ async def test_handover_append_does_not_duplicate_rows_rotated_into_archives(tmp
     assert await save_slot_off_loop(state, slot, force=True)
     # One foreign append pushes the file over budget: rotation archives the
     # head and keeps the newest rows live. The window still holds all of them.
-    state.conversation_log.append(history_key, "assistant", "FOREIGN " + "y" * 40)
+    await asyncio.to_thread(
+        state.conversation_log.append, history_key, "assistant", "FOREIGN " + "y" * 40
+    )
     live = state.conversation_log.read_messages_chained(history_key)
     rotated = state.conversation_log.read_rotated_messages_chained(history_key)
     assert rotated, "the staging must have rotated rows into an archive"

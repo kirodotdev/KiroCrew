@@ -7,6 +7,7 @@
 import { createSlotDraftStore } from './slotDraftStore'
 import { forgetSendRecovery } from './sendRecoveryStore'
 import { DRAFT_MAX_ENTRIES, DRAFT_MAX_STORE_BYTES, DRAFT_TTL_MS, DRAFT_SAVE_DEBOUNCE_MS } from './draftConstants'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export { DRAFT_MAX_ENTRIES, DRAFT_TTL_MS, DRAFT_SAVE_DEBOUNCE_MS }
 export const DRAFTS_KEY = 'mc-chat-drafts'
@@ -29,7 +30,7 @@ export const DRAFTS_KEY = 'mc-chat-drafts'
 // user-visible copy.
 const PARAGRAPH_BREAK = '\n\n'
 
-/** The trailing newline run at the end of a draft, and nothing before it.
+/** `text` without the trailing newline run at its end, and nothing before it.
  *
  *  Deliberately NOT `/\s+$/`. Two trailing SPACES are a Markdown hard line break,
  *  so a blanket trailing-whitespace strip rewrites the last line of a draft the
@@ -37,12 +38,23 @@ const PARAGRAPH_BREAK = '\n\n'
  *  below is not the place to edit it. Only the trailing NEWLINES have to go, and
  *  only because the paragraph break is about to supply them.
  *
- *  The match therefore STARTS at a newline. Letting it open with `[^\S\n]*`
- *  instead reaches back across the spaces that precede the first newline and
- *  eats exactly the hard break this exists to protect — `"line  \n"` came out as
- *  `"line"`. Whitespace that follows a newline is inside the run and does go;
- *  `\r?` keeps a CRLF draft from leaving its `\r` behind. */
-const TRAILING_NEWLINES = /(?:\r?\n[^\S\n]*)+$/
+ *  The cut therefore STARTS at the first newline of the trailing whitespace.
+ *  Starting it at the first whitespace instead reaches back across the spaces
+ *  that precede that newline and eats exactly the hard break this exists to
+ *  protect — `"line  \n"` would come out as `"line"`. Whitespace that follows a
+ *  newline is inside the run and does go, and a `\r` just before the first
+ *  newline goes too, so a CRLF draft does not leave its `\r` behind.
+ *
+ *  A scan, not a regex: the equivalent `/(?:\r?\n[^\S\n]*)+$/` can split a run
+ *  of CRLFs in exponentially many ways, so a few dozen CRLFs followed by more
+ *  text hang the tab. */
+export function trimTrailingNewlines(text: string): string {
+  let start = text.length
+  while (start > 0 && /\s/.test(text[start - 1])) start--
+  const nl = text.indexOf('\n', start)
+  if (nl < 0) return text
+  return text.slice(0, nl > start && text[nl - 1] === '\r' ? nl - 1 : nl)
+}
 
 export function mergeIntoDraft(draft: string | null | undefined, prompt: string): string {
   const existing = draft ?? ''
@@ -52,7 +64,18 @@ export function mergeIntoDraft(draft: string | null | undefined, prompt: string)
   // prose, but the composer merges whatever the server hands back and an edited
   // queue entry can be emptied to nothing.
   if (!prompt.trim()) return existing
-  return existing.replace(TRAILING_NEWLINES, '') + PARAGRAPH_BREAK + prompt
+  return trimTrailingNewlines(existing) + PARAGRAPH_BREAK + prompt
+}
+
+/** Put `text` in front of whatever the composer already holds, which follows
+ *  whole after a paragraph break. For a token that only works at the start of a
+ *  message (`@prompt`, `@knowledge`), which `mergeIntoDraft`'s append would
+ *  turn into plain text. */
+export function putFirstInDraft(draft: string | null | undefined, text: string): string {
+  const existing = draft ?? ''
+  if (!existing.trim()) return text
+  if (!text.trim()) return existing
+  return trimTrailingNewlines(text) + PARAGRAPH_BREAK + existing
 }
 
 /** Add a dashboard page's reply to the composer, after anything already there.
@@ -77,7 +100,7 @@ export function mergeReplyIntoDraft(draft: string | null | undefined, reply: str
  *  character left out here belongs to no draft. */
 export function appendTypedText(existing: string, typed: string): string {
   if (!existing.trim()) return existing + typed
-  return existing.replace(TRAILING_NEWLINES, '') + PARAGRAPH_BREAK + typed
+  return trimTrailingNewlines(existing) + PARAGRAPH_BREAK + typed
 }
 
 /**
@@ -217,5 +240,7 @@ export function takeDraftApplied(slot: string, text: string): string[] {
 
 export const loadDrafts = store.load
 export const saveDrafts = store.save
+export const draftStamp = store.stamp
 export const draftsSaveFailed = store.lastSaveFailed
 export const __resetForTests = (): void => { appliedIds.clear(); store.__resetForTests() }
+registerModuleStateReset(__resetForTests)

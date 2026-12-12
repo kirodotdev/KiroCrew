@@ -397,7 +397,8 @@ export interface SharedCrewActivityFrame {
   type: 'shared_crew.activity'
   session_key: string
   activity: Activity
-  /** Set when this tab's draft is empty, which releases its typing lease. A
-   *  content-free flag: the draft itself never leaves the tab. */
-  draft?: 'empty'
+  /** `empty` when this tab's draft is empty, which releases its typing lease;
+   *  `open` while it is not, so an app send that asked to wait for drafts
+   *  waits. A content-free flag: the draft itself never leaves the tab. */
+  draft?: 'empty' | 'open'
 }

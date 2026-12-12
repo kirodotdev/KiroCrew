@@ -26,6 +26,7 @@ from kiro_crew import cron_inflight
 from kiro_crew.cron import CronJob, CronService, CronStoreUnreadable
 from kiro_crew.cron_history import CronHistoryStore, CronRunRecord
 from kiro_crew.cron_service.execution import interruption_note
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard import crash_dump_store
 from kiro_crew.stall_attribution import attribute_dump, describe
 from kiro_crew.testing.wait import finished
@@ -110,7 +111,7 @@ class TestBreaker:
             assert "loop-stall watchdog" in paused.last_error
             assert f"kirocrew cron resume {job.id}" in paused.last_error
             # Persisted, so a reload sees the pause.
-            raw = json.loads((tmp_path / "crons.json").read_text(encoding="utf-8"))
+            raw = json.loads((tmp_path / _CRONS_FILE).read_text(encoding="utf-8"))
             (rec,) = [r for r in raw["jobs"] if r["id"] == job.id]
             assert rec["auto_paused"] is True
             # The marker was consumed -- the breaker acted on it, and the verdict

@@ -4,7 +4,8 @@
 the same ``gh`` binary and token, so they read ``gh`` stderr the same way and
 honour the same process-wide ``github:api`` cooldown. Both facts live here
 once, together with the predicate that tells one monitor's own cooldown skip
-from a refusal the host gave; each monitor keeps only its own result type.
+from a refusal the host gave and the classifier for an exception the runner
+raised; each monitor keeps only its own result type.
 
 Parsing itself is ``taskq.adapters.github.parse_gh_stderr`` (the dependency
 coordinator's adapter): this module maps the adapter's category onto the
@@ -63,6 +64,45 @@ def classify_cli_error(raw: str) -> ProviderErrorKind:
     from kiro_crew.taskq.adapters.github import parse_gh_stderr
 
     return PROVIDER_KIND_BY_CATEGORY[parse_gh_stderr(raw).category]
+
+
+def _transient_os_error(error: BaseException | None) -> bool:
+    """Classify bounded host-pressure and connection failures as retryable."""
+    import errno
+
+    return isinstance(error, OSError) and error.errno in {
+        errno.EAGAIN,
+        errno.EMFILE,
+        errno.ENFILE,
+        errno.ENOMEM,
+        errno.ECONNRESET,
+        errno.ETIMEDOUT,
+    }
+
+
+def provider_exception_kind(error: BaseException) -> ProviderErrorKind:
+    """A runner exception -> TRANSIENT or SETUP, never another kind.
+
+    The imports are local so this module keeps importing only
+    ``monitoring.models`` at load time.
+    """
+    import subprocess
+
+    from kiro_crew.github_runner import SetupError
+
+    if isinstance(error, subprocess.TimeoutExpired):
+        return ProviderErrorKind.TRANSIENT
+    if isinstance(error, FileNotFoundError):
+        return ProviderErrorKind.SETUP
+    if isinstance(error, SetupError):
+        return (
+            ProviderErrorKind.TRANSIENT
+            if _transient_os_error(error.__cause__)
+            else ProviderErrorKind.SETUP
+        )
+    if _transient_os_error(error):
+        return ProviderErrorKind.TRANSIENT
+    return ProviderErrorKind.SETUP
 
 
 def shared_cooldown(now: float) -> float | None:

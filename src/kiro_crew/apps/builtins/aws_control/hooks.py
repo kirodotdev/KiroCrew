@@ -37,6 +37,11 @@ from typing import Any
 from kiro_crew import aws_consent
 from kiro_crew.apps.builtins.aws_control.backend import accounts as accounts_mod
 from kiro_crew.apps.builtins.aws_control.backend import backup as backup_mod
+from kiro_crew.apps.builtins.aws_control.backend.state_pool import (
+    run_state_write,
+    start_state_pool,
+    stop_state_pool,
+)
 from kiro_crew.apps.job_sdk import JobError, UnknownJobKind, get_sdk
 
 logger = logging.getLogger(__name__)
@@ -127,7 +132,7 @@ async def _run_once(sdk: Any) -> None:
         # nightly must stay silent. The record is cleared below the moment a key
         # resolves again.
         if await asyncio.to_thread(backup_mod.nightly_enabled_any_account):
-            should_warn = await asyncio.to_thread(backup_mod.record_nightly_no_key_skip)
+            should_warn = await run_state_write(backup_mod.record_nightly_no_key_skip)
             if should_warn:
                 logger.warning(
                     "aws-control nightly: no working AWS key, so the nightly backup "
@@ -140,14 +145,14 @@ async def _run_once(sdk: Any) -> None:
             # Nothing is scheduled, so a standing streak is over: drop its record
             # so the accounts read stops serving it and a nightly turned on later
             # starts a fresh streak that warns.
-            await asyncio.to_thread(backup_mod.clear_nightly_no_key_skip)
+            await run_state_write(backup_mod.clear_nightly_no_key_skip)
             logger.info("aws-control nightly: no healthy registered key; skipping")
         return
     profile, region = resolved
     # A key resolved, so a standing "no working key" skip streak (if any) is over:
     # drop the install-global record before anything else, so the backup status
     # read stops reporting a skip the moment backups can run again.
-    await asyncio.to_thread(backup_mod.clear_nightly_no_key_skip)
+    await run_state_write(backup_mod.clear_nightly_no_key_skip)
     # Backup state is keyed per account, so the loop resolves which
     # account the default profile is actually pointing at right now. The snapshot
     # above has a TTL, so this live probe is what the account id may be trusted
@@ -231,7 +236,7 @@ async def _run_once(sdk: Any) -> None:
         raise
     except Exception as exc:
         for kind in due_kinds:
-            await asyncio.to_thread(_nightly_setup_failure, account, kind, exc, witnesses[kind])
+            await run_state_write(_nightly_setup_failure, account, kind, exc, witnesses[kind])
         logger.warning("aws-control nightly: drive lookup failed", exc_info=True)
         return
     if not bucket:
@@ -347,11 +352,17 @@ async def _register_job_runners(ctx: Any) -> None:
 
 
 async def on_startup(ctx: Any) -> None:
-    """Register the backup runners, then start the nightly loop.
+    """Build the state pool, register the backup runners, then start the nightly loop.
+
+    The backup state writes' own pool is built before the runners, off the event
+    loop (``state_pool.start_state_pool``).
 
     Idempotent across enable/disable cycles.
     """
     global _task
+    # The backup state writes' own pool. A pool that cannot be built is logged,
+    # and the writes then run as before.
+    await start_state_pool()
     # Before the guard below: a re-enable brings a new JobSDK that has no runners.
     await _register_job_runners(ctx)
     if _task is not None and not _task.done():
@@ -377,9 +388,13 @@ async def on_shutdown(ctx: Any) -> None:  # noqa: ARG001 — kept for the hook A
     finishes, into the owner's own bucket, and the SEL record above says it did.
     Revoking that would mean tracking and terminating the CLI subprocess itself,
     which this hook does not do.
+
+    The backup state writes' own pool is shut down without waiting: a write
+    already running finishes, and a queued write still runs.
     """
     global _task
     backup_mod.signal_stop()
     if _task is not None:
         _task.cancel()
         _task = None
+    stop_state_pool()

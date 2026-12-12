@@ -4,7 +4,7 @@
  *  (./rows) and its one `actions` object; the row's memo compares both. */
 import { useRef, useEffect, memo, useMemo, useContext } from 'react'
 import { motion } from 'framer-motion'
-import { X, Pin, VolumeX, EyeOff, VenetianMask, MoreVertical, CornerDownRight, Split, Loader, Loader2, Bot, ExternalLink, Workflow, TriangleAlert, Goal, MessageCircleQuestionMark, Hourglass, GripVertical, Moon } from 'lucide-react'
+import { X, Pin, VolumeX, EyeOff, VenetianMask, MoreVertical, CornerDownRight, Split, Loader, Loader2, Bot, ExternalLink, Workflow, TriangleAlert, Goal, MessageCircleQuestionMark, Hourglass, GripVertical, Moon, Clock } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
 import { useAppDispatch, useAppSelector, type RootState } from '../../store'
@@ -28,10 +28,11 @@ import SessionActionsMenu from '../../components/SessionActionsMenu'
 import { ChannelBrandIcon } from '../../components/ChannelBrandIcon'
 import { RemoteCrewChip } from '../../components/RemoteCrewChip'
 import { DndDraggable, DndDroppable } from '../../components/dnd'
+import { RowInsertionLine } from './dnd/targets'
 import { normalizeRunSessionKey } from '../../components/workflows/runModel'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import type { ChatTag } from '../../types'
-import { hasLiveSessionWork } from '../chat/sessionLane'
+import { hasLiveSessionWork, hasRunningWork } from '../chat/sessionLane'
 import { crewWorkCounts, useCrewWorkClock } from '../../lib/crewWork'
 import { attentionGlyph } from '../../lib/attentionIcon'
 import { isMemoryWait, queuedWaitText } from '../chat/subagentQueuedReason'
@@ -155,7 +156,9 @@ const COMPACT_LIVE_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['goal_loop', '
  *  server-supplied status (`kind: 'thinking'` with its own `label`) passes through,
  *  and a `tool` phase honors `simplifiedToolNames`, as the transcript's tool pill
  *  does. The generic copy covers whatever resolves to nothing (an early `idle`). */
-function slotStatusText(detail: ToolStatusDetail | undefined, compacting: boolean, simplifiedToolNames: boolean, uiLang: string): string {
+function slotStatusText(detail: ToolStatusDetail | undefined, compacting: boolean, simplifiedToolNames: boolean, uiLang: string, queued = false): string {
+  // A turn still waiting in Shared Crew fair admission has not started.
+  if (queued) return i18nT('sharedCrew.queued_send')
   return compacting ? i18nT('pages.chat.chatFooter.compacting') : toolStatusLabel(detail, simplifiedToolNames, uiLang) || i18nT('pages.chatSidebar.thinking')
 }
 
@@ -395,7 +398,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
   useCrewWorkClock(s.crew_work ? [s.crew_work] : [])
   // A Crew Mode root whose own turn is idle is still working while one of its
   // crew members runs; its conductor mode tag flows for either. Only crew roots scan.
-  const crewWorking = useAppSelector(st => crewRoot && (hasLiveSessionWork(s) || openedSessionRunning(st.dashboard.slots, s.key)))
+  const crewWorking = useAppSelector(st => crewRoot && (hasRunningWork(s) || openedSessionRunning(st.dashboard.slots, s.key)))
   const goalLoop = automation?.kind === 'legacy_goal_loop' ? automation : undefined
   const monitor = automation?.kind === 'structured_monitor' ? automation : null
   // {count, name, phase} of this slot's running workflow fan-out, or undefined.
@@ -703,12 +706,13 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // status still shows, and between cycles it falls back to the last message.
     // Reads the RAW `s.running`, not `runningSet`: the widened flag includes this
     // very loop, and an idle-between-cycles row must show its last message.
+    const queuedForAdmission = !!s.running && !!s.admission_queued
     const goalLoopDetail = wfActive
       ? wfActive.label
       : subagentCount > 0
         ? subagentLabel
         : s.running
-          ? slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang)
+          ? slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang, queuedForAdmission)
           : snapshotOnlyLiveWork
             ? snapshotLiveWorkLabel
             : (s.last_message || '')
@@ -991,17 +995,17 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         // A spinner, not a pulsing dot: "actively working" is the one state
         // with a definite direction, and rotation reads as progress where a
         // fading dot reads as a mere marker.
-        key: 'running',
+        key: queuedForAdmission ? 'admission_queued' : 'running',
         when: isRunning && (!monitorOwnsRunning || s.running),
         build: () => {
-          const text = slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang)
+          const text = slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang, queuedForAdmission)
           // `title` because this is the one status text that is unbounded — a tool
           // phase can name a long command — and the line truncates. The gutter
           // glyph used to carry that tooltip, so it has to move with it, or a
           // truncated tool status becomes unreadable rather than abbreviated.
           return (
             <div className={ROW_STATUS_LINE_ACCENT_CLS} title={text}>
-              <Loader size={ROW_ICON_PX} className="shrink-0 text-accent animate-spin" aria-hidden />{text}
+              {queuedForAdmission ? <Clock size={ROW_ICON_PX} className="shrink-0" aria-hidden /> : <Loader size={ROW_ICON_PX} className="shrink-0 text-accent animate-spin" aria-hidden />}{text}
             </div>
           )
         },
@@ -1100,6 +1104,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         case 'subagents': return subagentLabel
         case 'snapshot_live_work': return snapshotLiveWorkLabel
         case 'running': return slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang)
+        case 'admission_queued': return i18nT('sharedCrew.queued_send')
         default: return ''
       }
     }
@@ -1207,12 +1212,10 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // the TagPopover context). This row only supplies the one genuinely
     // surface-specific bit — Rename drives this component's inline row-edit state.
     //
-    // The menus are built once per change of what they read, not per render. A
-    // row re-renders every time its paint position moves (`orderStamp`, which
-    // drives the layout spring), so a pin or a new chat re-renders the ~45 rows
-    // below it. Building the ⋯ dropdown and the context-menu content on each of
-    // those renders costs ~200 Radix fibers per row, about 90% of a pin's
-    // render work, and none of it depends on position. An unchanged element is
+    // The menus are built once per change of what they read, not per render.
+    // Building the ⋯ dropdown and the context-menu content costs ~200 Radix
+    // fibers per row, and a row re-renders for many reasons none of them
+    // depend on (a divider moving, a status flip). An unchanged element is
     // skipped by React, and each menu still re-renders from its own store and
     // context subscriptions.
     const rowKey = s.key
@@ -1522,11 +1525,8 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
               not by the tint alone. */}
           {isCrewParent && <span className="sr-only" data-testid="crew-parent-hint">{i18nT('components.crewMode.parent_row_hint')}</span>}
           {isPinnedDropOver && activeDraggedKey !== null && activeDraggedKey !== s.key && (
-            <span
-              data-testid={isPinned ? 'pinned-session-insertion' : 'manual-session-insertion'}
-              aria-hidden="true"
-              className={`absolute left-3 right-3 h-0.5 rounded-full bg-accent pointer-events-none z-20 ${(isPinned ? activeDraggedPinnedIndex < pinnedOrderIndex : activeDraggedDrawnIndex < drawnOrderIndex) ? '-bottom-[1px]' : '-top-[1px]'}`}
-            />
+            <RowInsertionLine pinned={isPinned} joining={isPinned && activeDraggedPinnedIndex < 0}
+              below={isPinned ? activeDraggedPinnedIndex < pinnedOrderIndex : activeDraggedDrawnIndex < drawnOrderIndex} />
           )}
           {/* Held-modifier digit badge: while the chat-jump modifier is down,
            *  the first nine sessions in shortcut order show the digit that

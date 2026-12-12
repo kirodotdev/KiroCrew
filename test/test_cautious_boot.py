@@ -39,9 +39,7 @@ from kiro_crew.dashboard.crash_dump_store import (
     record_healthy_boot,
 )
 
-# ---------------------------------------------------------------------------
 # Helpers
-# ---------------------------------------------------------------------------
 
 
 class _DashCfg:
@@ -115,9 +113,7 @@ def _reset_decision_cache():
     cautious_boot._reset_for_tests()
 
 
-# ---------------------------------------------------------------------------
 # _evaluate — decision matrix
-# ---------------------------------------------------------------------------
 
 
 class TestEvaluate:
@@ -203,9 +199,7 @@ class TestEvaluate:
         assert d.active
 
 
-# ---------------------------------------------------------------------------
 # initialize / pause_before — async plumbing
-# ---------------------------------------------------------------------------
 
 
 class TestInitializeAndPause:
@@ -279,9 +273,7 @@ class TestInitializeAndPause:
         assert messages == ["cautious boot: pausing 0s before starting session restore"]
 
 
-# ---------------------------------------------------------------------------
 # Config plumbing
-# ---------------------------------------------------------------------------
 
 
 class TestConfigKey:
@@ -298,10 +290,8 @@ class TestConfigKey:
         assert _safe_bool(None, True) is True
 
 
-# ---------------------------------------------------------------------------
 # The previous instance's readiness — a stall during startup and a stall after
 # hours of service must not be treated the same.
-# ---------------------------------------------------------------------------
 
 
 def _create_owned_dump(

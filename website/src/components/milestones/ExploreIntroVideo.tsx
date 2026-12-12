@@ -7,6 +7,7 @@ import type { FeatureVideo, FeatureVideoLibrary } from '../../api/client/feature
 import { useAppSelector } from '../../store'
 import ErrorNotice from '../ErrorNotice'
 import { recordError } from '../../utils/errorReport'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** Share of the clip after which it counts as watched. */
 const SEEN_AT = 0.8
@@ -22,6 +23,7 @@ let sessionPick: string | null = null
 export function __resetExploreVideoPick() {
   sessionPick = null
 }
+registerModuleStateReset(__resetExploreVideoPick)
 
 /**
  * One clip from *videos*, the unfinished ones the server listed. The first call

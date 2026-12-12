@@ -393,6 +393,8 @@ async def test_stop_during_set_model_abandons_the_replay(tmp_path, monkeypatch):
         if i["kind"] == SYNTHETIC_RECOVERY_KIND and i["content"] == "first message"
     ], _inserts
     assert not slot.replays.armed(_MA)
+    # No replay runs, so the next genuine turn's restore probe is not skipped.
+    assert slot._model_access_swap_unserved is False
 
 
 def _record_inserts(monkeypatch, slot) -> list[dict]:
@@ -680,6 +682,7 @@ async def test_soft_stop_after_enqueue_drops_the_recovery_at_dequeue(tmp_path, m
     # A swap has already run: the flag is used, the recovery is queued, and the
     # enqueue stop-gen was snapshotted.
     slot._model_access_fallback_used = True
+    slot._model_access_swap_unserved = True
     _arm_ma_replay(
         slot,
         slot.queue_insert(
@@ -695,11 +698,13 @@ async def test_soft_stop_after_enqueue_drops_the_recovery_at_dequeue(tmp_path, m
 
     dispatched = await _start_next_queued_turn(state, slot)
 
-    # The stopped replay was dropped, not dispatched, and the one-shot refunded.
+    # The stopped replay was dropped, not dispatched, the one-shot refunded and
+    # the restore probe's skip dropped with it.
     assert dispatched is False
     assert not [q for q in slot._queue if q.get("kind") == SYNTHETIC_RECOVERY_KIND]
     assert not slot.replays.armed(_MA)
     assert slot._model_access_fallback_used is False
+    assert slot._model_access_swap_unserved is False
 
 
 @pytest.mark.asyncio

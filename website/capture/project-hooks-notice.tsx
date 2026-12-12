@@ -46,7 +46,7 @@ const SOURCE =
 const TEXT: Record<string, string> = {
   off: `ℹ Project hooks are off for this folder. ${SOURCE} Open Show commands to read them first.`,
   on: `ℹ Project hooks are running because you turned them on for this folder. ${SOURCE}`,
-  kiro_cli: `ℹ Project hooks are running because you trusted this folder in kiro-cli. ${SOURCE} Turn off stops them in Crew only; kiro-cli's trust is unchanged.`,
+  kiro_cli: `ℹ Project hooks are running because you trusted this folder in kiro-cli. ${SOURCE} Turn off stops them in Kiro Crew only; kiro-cli's trust is unchanged.`,
 }
 
 const row = (state: string): ChatMessage =>

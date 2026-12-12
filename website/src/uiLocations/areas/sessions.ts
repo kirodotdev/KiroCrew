@@ -238,9 +238,10 @@ export const LOCATIONS = {
       ],
     }],
   },
+  // The row menu's Title submenu row: Rename is the first item inside it.
   'sessions.row-menu.rename': {
     kind: 'menu-item',
-    label: { from: 'text', key: 'components.sessionActionsMenu.rename' },
+    label: { from: 'text', key: 'components.sessionActionsMenu.title_menu' },
     terms: {
       en: ['rename a chat', 'rename a session', 'change the name of a chat', 'change a session title', 'rename a conversation'],
       'zh-CN': ['重命名会话', '给会话改名', '修改会话标题', '重命名聊天', '改会话名字'],

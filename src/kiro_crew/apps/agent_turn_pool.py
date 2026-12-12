@@ -35,6 +35,14 @@ fixes what the app must not choose:
 * **Events the app may see.** ``on_event`` gets one :class:`TurnEvent` per tool the
   agent calls: the kind, the tool's title through the credential redactor and cut to
   :data:`MAX_EVENT_TITLE_CHARS`, and the step count. Never the tool's input or output.
+* **What it spent, and its limits (level 43).** :class:`PooledTurn` carries the credits
+  the backend billed and the agent's steps. A task may carry a tool allowlist that only
+  narrows the agent's own tools, and a step and a credit cap that stop it
+  (``agent_turn_limits``).
+* **Unattended (level 44).** For an app that declares ``permissions.unattended``, a task
+  may run unattended: a call is approved only when its tool is on the allowlist, every
+  path it touches is inside the task's work dir and ``POLICY ∩ PROFILE`` does not deny
+  it, and every other one is refused, never asked (``agent_turn_unattended``).
 
 Every refusal raises after one Security Event Log denial row (``agent_turn``), as the
 level-2 turn's spawn refusal does. Nothing here names an app.
@@ -48,17 +56,19 @@ import logging
 import os
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.apps.agent_turn_limits import TaskControls
 from kiro_crew.apps.agent_turn_sdk import (
     _ONESHOT_LABEL_RE,
     DEFAULT_CANCEL_ACK_SECS,
     AgentTurnRefused,
     _own_agent_by_session,
 )
+from kiro_crew.apps.worker_auto_approve import MAX_GRANT_TTL_SECS
 
 if TYPE_CHECKING:
     from kiro_crew.apps.agent_turn_sdk import AgentTurnSDK
@@ -143,10 +153,17 @@ class TurnEvent:
 
 @dataclass(frozen=True)
 class PooledTurn:
-    """What one pooled task answered: the reply, and its resume id (``""`` when none)."""
+    """What one pooled task answered: the reply, its resume id (``""`` when none), what it
+    spent and, when a cap stopped it, which (level 43)."""
 
     reply: str
     resume: str = ""
+    #: The credits the backend billed for the task (Kiro and KAS bill in credits).
+    credits: float = 0.0
+    #: The agent's steps: its tool calls, each counted once.
+    turns: int = 0
+    #: ``""``, or ``agent_turn_limits.STOP_MAX_TURNS`` / ``STOP_MAX_CREDITS``.
+    stopped: str = ""
 
 
 def _refuse(app: str, agent: str, reason: str) -> AgentTurnRefused:
@@ -286,6 +303,10 @@ class AgentTurnPool:
         timeout_secs: float | None = None,
         cancel_ack_secs: float = DEFAULT_CANCEL_ACK_SECS,
         keep_transcript: bool = False,
+        tools: Sequence[str] | None = None,
+        unattended: bool = False,
+        max_turns: int | None = None,
+        max_credits: float | None = None,
     ) -> PooledTurn:
         """Run *text* as one task on a session of its own and return what it answered.
 
@@ -299,9 +320,20 @@ class AgentTurnPool:
         ignored. With *keep_transcript*, a task that answers keeps its transcript and
         :attr:`PooledTurn.resume` names the gateway's record of it.
 
-        Raises :class:`AgentTurnRefused` for a work dir or a spawn ceiling that refuses,
-        ``ValueError`` for a malformed label, model or effort (each after a denial
-        row), ``asyncio.TimeoutError`` for the budget and ``TurnRefused`` for admission.
+        Level 43 (``agent_turn_limits``): *tools* is an allowlist that narrows the
+        agent's own tools, and a call off it is refused; *max_turns* caps the agent's
+        steps and *max_credits* the credits billed, and either stops the task, which
+        :attr:`PooledTurn.stopped` then names. Level 44 (``agent_turn_unattended``): with
+        *unattended* (an app that declares ``permissions.unattended``), a call on the
+        allowlist whose every path is inside the work dir (a directory under the app's
+        data directory, never the data directory itself) and that the hook gate does not
+        deny is approved without a prompt, and every other call is refused, never asked.
+        *tools* needs *agent*; *unattended* needs *agent* and *work_dir*.
+
+        Raises :class:`AgentTurnRefused` for a work dir, a spawn ceiling, an allowlist
+        or an unattended grant that refuses, ``ValueError`` for a malformed label, model,
+        effort, allowlist or cap (each after a denial row), ``asyncio.TimeoutError`` for
+        the budget and ``TurnRefused`` for admission.
         """
         sdk = self._sdk
         app = sdk.app_name
@@ -316,6 +348,27 @@ class AgentTurnPool:
                 raise _bad_value(app, agent, "the effort is not a reasoning-effort level")
         if on_event is not None and not callable(on_event):
             raise TypeError("on_event must be callable")
+        try:
+            controls = TaskControls.build(
+                app,
+                tools=tools,
+                unattended=unattended,
+                max_turns=max_turns,
+                max_credits=max_credits,
+            )
+        except ValueError as exc:
+            raise _bad_value(app, agent, str(exc)) from None
+        if controls.needs_spec:
+            if not agent:
+                raise _bad_value(app, agent, "an allowlisted or unattended task names its agent")
+            reason = await asyncio.to_thread(controls.spec_refusal, agent)
+            if reason:
+                raise _refuse(app, agent, reason)
+        if controls.unattended:
+            if sdk._hooks() is None:
+                raise _refuse(app, agent, "no tool gate can judge an unattended task's calls")
+            if work_dir is None:
+                raise _refuse(app, agent, "an unattended task names its work dir")
         open_kwargs: dict[str, Any] = {}
         if model:
             open_kwargs["model"] = model
@@ -323,25 +376,49 @@ class AgentTurnPool:
             open_kwargs["reasoning_effort_override"] = effort
         if work_dir is not None:
             cwd, reason = await asyncio.to_thread(work_dir_refusal, sdk._data_dir, work_dir)
+            if not reason and controls.unattended:
+                from kiro_crew.apps.agent_turn_unattended import work_dir_root_refusal
+
+                reason = await asyncio.to_thread(work_dir_root_refusal, sdk._data_dir, cwd)
             if reason:
                 raise _refuse(app, agent, reason)
-            open_kwargs["cwd"] = cwd
-        observer = _tool_observer(app, on_event) if on_event is not None else None
+            open_kwargs["cwd"] = controls.root = cwd
+        feed = _tool_observer(app, on_event) if on_event is not None else None
         key = sdk.check_key(f"{app}-{label}-{uuid.uuid4().hex}")
         await self._bound.acquire()
         try:
+            if work_dir is not None:
+                # Checked again once a place is taken: a work dir swapped for a link
+                # during the wait would move the session, and the boundary, elsewhere.
+                again, reason = await asyncio.to_thread(work_dir_refusal, sdk._data_dir, work_dir)
+                if reason or again != open_kwargs["cwd"]:
+                    raise _refuse(app, agent, reason or "the work dir moved while the task waited")
+            if controls.unattended:
+                # Held only once a place is taken, so its TTL is not spent waiting for one.
+                ttl = MAX_GRANT_TTL_SECS if timeout_secs is None else timeout_secs + 60.0
+                reason = await asyncio.to_thread(
+                    controls.hold_grant, key, min(float(ttl), float(MAX_GRANT_TTL_SECS))
+                )
+                if reason:
+                    raise _refuse(app, agent, reason)
             return await self._run_task(
                 key,
                 text,
                 agent=agent,
                 open_kwargs=open_kwargs,
-                observer=observer,
+                observer=_observers(controls.observe, feed),
                 timeout_secs=timeout_secs,
                 cancel_ack_secs=cancel_ack_secs,
                 keep_transcript=keep_transcript,
+                controls=controls,
             )
         finally:
-            self._bound.release()
+            try:
+                # The unattended grant ends on every path, a refusal before the session
+                # opens included; close is idempotent.
+                await controls.close()
+            finally:
+                self._bound.release()
 
     async def _run_task(
         self,
@@ -354,6 +431,7 @@ class AgentTurnPool:
         timeout_secs: float | None,
         cancel_ack_secs: float,
         keep_transcript: bool,
+        controls: TaskControls,
     ) -> PooledTurn:
         sdk = self._sdk
         sessions = sdk._manager()
@@ -366,26 +444,52 @@ class AgentTurnPool:
                 cancel_ack_secs=cancel_ack_secs,
                 open_kwargs=open_kwargs,
                 observer=observer,
+                controls=controls,
             )
             resume = (
                 await _keep_resumable(sdk.app_name, sessions, key, provider)
                 if keep_transcript
                 else ""
             )
-            return PooledTurn(reply=reply, resume=resume)
+            return PooledTurn(
+                reply=reply,
+                resume=resume,
+                credits=controls.credits,
+                turns=controls.steps,
+                stopped=controls.stopped,
+            )
         finally:
             from kiro_crew.apps.agent_launch import unbind_session_app_agent
             from kiro_crew.skill_scope_pin import pin_session_skill_spec
 
-            # The key is never used again, so its own-agent verdict, its binding to
-            # the registered spec and its skill pin go with it.
-            _own_agent_by_session.pop(key, None)
             try:
-                await sessions.destroy(key)
-            except Exception:
-                logger.debug("%s: pooled session destroy failed", sdk.app_name, exc_info=True)
-            unbind_session_app_agent(key)
-            pin_session_skill_spec(key, None)
+                # A stop's cancel settles, and the unattended grant ends, before the
+                # session does.
+                await controls.close()
+            finally:
+                # The key is never used again, so its own-agent verdict, its binding
+                # to the registered spec and its skill pin go with it, a cancel of the
+                # caller's during the settle included.
+                _own_agent_by_session.pop(key, None)
+                try:
+                    await sessions.destroy(key)
+                except Exception:
+                    logger.debug("%s: pooled session destroy failed", sdk.app_name, exc_info=True)
+                unbind_session_app_agent(key)
+                pin_session_skill_spec(key, None)
+
+
+def _observers(
+    *observers: Callable[[Any], Awaitable[None]] | None,
+) -> Callable[[Any], Awaitable[None]]:
+    """One raw-event observer that awaits each of *observers* in turn (``None`` skipped)."""
+    present = [observer for observer in observers if observer is not None]
+
+    async def _observe(event: Any) -> None:
+        for observer in present:
+            await observer(event)
+
+    return _observe
 
 
 def _keep_transcript(provider: Any) -> None:

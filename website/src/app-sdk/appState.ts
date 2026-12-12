@@ -9,6 +9,7 @@
  * second line.
  */
 import { useSyncExternalStore } from 'react'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** The window event `useWebSocket` dispatches for each `app_state` frame: `{ app, enabled, seq, boot }`. */
 export const APP_STATE_EVENT = 'mc:app-state'
@@ -50,3 +51,4 @@ export function __resetAppStateForTests(): void {
   seen.clear()
   for (const l of listeners) l()
 }
+registerModuleStateReset(__resetAppStateForTests)

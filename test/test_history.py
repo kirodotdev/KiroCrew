@@ -249,7 +249,6 @@ class TestConversationLog:
         """Session file without metadata line should still work."""
         log = ConversationLog(base_dir=tmp_path)
         path = tmp_path / "t1.jsonl"
-        # Write messages without metadata
         path.write_text(json.dumps({"role": "user", "content": "hi", "ts": "2026-01-01"}) + "\n")
         messages = log._read_messages("t1")
         assert len(messages) == 1

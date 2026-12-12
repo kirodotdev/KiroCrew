@@ -198,6 +198,12 @@ class _SessionMapPort(Protocol):
 
     async def aclose(self) -> None: ...
 
+    #: Written only over the sid the entry holds: a teardown tells the map not to
+    #: resume a session whose engine record it deletes (``kas_record_retirement``).
+    def mark_sid_unlanded(self, key: str, sid: str) -> bool: ...
+
+    async def aflush(self) -> None: ...
+
 
 class _BackgroundRuntime(Protocol):
     def has_active_or_initializing_sessions(self) -> bool: ...
@@ -257,7 +263,13 @@ class SessionLifecycleOwner(Protocol):
 
     def _is_continuable_key(self, key: str) -> bool: ...
 
-    def clear_queue(self, key: str, owned_by: Callable[[dict], bool] | None = None) -> None: ...
+    def clear_queue(
+        self,
+        key: str,
+        owned_by: Callable[[dict], bool] | None = None,
+        *,
+        only: tuple[Any, ...] | None = None,
+    ) -> None: ...
 
     def release(self, key: str) -> None: ...
 

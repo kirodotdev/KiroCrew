@@ -1,4 +1,5 @@
 import { addTab, isBottomTerminalOpen, toggleBottomTerminal } from '../hooks/useBottomTerminal'
+import { registerModuleStateReset } from './moduleStateReset'
 
 /**
  * The KEYBOARD path for toggling the docked terminal — the nav rail's button
@@ -76,3 +77,4 @@ export function newTerminalByChord(cwd?: string): void {
 
 /** Test-only: clear the remembered element between cases. */
 export function __resetTerminalChordFocus(): void { openedFrom = null }
+registerModuleStateReset(__resetTerminalChordFocus)

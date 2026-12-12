@@ -26,6 +26,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from pathlib import Path
@@ -62,6 +63,7 @@ from kiro_crew.dashboard.handlers.core import _hot_apply_after_write
 from kiro_crew.dashboard.handlers.messaging import is_direct_local_request
 from kiro_crew.hidden_leaf_staging import EnvStagingRefused, publish_env
 from kiro_crew.weixin.client import ILINK_BASE_URL, WeixinClient
+from kiro_crew.weixin.client import _resolve_proxy as _resolve_weixin_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -427,7 +429,9 @@ async def weixin_qr_start(request: web.Request) -> web.Response:
             {"error": "read-only from remote sessions (local machine only)"}, status=403
         )
     _prune_sessions()
-    client = WeixinClient(token="", base_url=ILINK_BASE_URL)
+    # Reading the OS proxy settings blocks, so it runs off the loop.
+    proxy = await asyncio.to_thread(_resolve_weixin_proxy) or ""
+    client = WeixinClient(token="", base_url=ILINK_BASE_URL, proxy=proxy)
     try:
         await client.connect()
         resp = await client.get_bot_qrcode()
@@ -599,6 +603,26 @@ async def weixin_config_get(request: web.Request) -> web.Response:
     )
 
 
+# The two shapes an iLink peer id takes: ``wxid_…`` and ``<opaque>@im.<kind>``
+# (``…@im.wechat`` for a person, ``…@im.bot`` for a bot identity).
+_ILINK_PEER_ID = re.compile(r"(?:wxid_[A-Za-z0-9_-]+|[^\s@]+@im\.[A-Za-z0-9.]+)\Z")
+
+
+def _is_ilink_peer_id(value: str) -> bool:
+    """True when *value* has the shape of an id iLink reports for a sender.
+
+    The transport matches an inbound sender against the allow-list by exact
+    string, so an entry of any other shape -- the WeChat handle shown in a
+    profile, a nickname, a phone number -- can never match and would leave the
+    allow-list authorizing nobody.
+    """
+    return _ILINK_PEER_ID.match(value) is not None
+
+
+class _InvalidAllowedUserId(Exception):
+    """A save tried to ADD an allow-list entry that is not an iLink peer id."""
+
+
 async def weixin_config_save(request: web.Request) -> web.Response:
     """PUT /api/weixin/config — persist policy fields to config.json.
 
@@ -644,9 +668,18 @@ async def weixin_config_save(request: web.Request) -> web.Response:
             if "dm_policy" in body:
                 wx["dm_policy"] = str(body["dm_policy"])
             if "allowed_user_ids" in body:
-                wx["allowed_user_ids"] = [
-                    str(u).strip() for u in body["allowed_user_ids"] if str(u).strip()
-                ]
+                wanted = [str(u).strip() for u in body["allowed_user_ids"] if str(u).strip()]
+                # Only an entry this save ADDS is checked. The panel sends the
+                # whole list on every change, so refusing an entry that is
+                # already stored would also refuse the save that removes it, or
+                # that removes or adds anything beside it. Read here, inside the
+                # locked read-modify-write, so it is the list this save replaces.
+                stored = wx.get("allowed_user_ids")
+                kept = {str(u).strip() for u in stored} if isinstance(stored, list) else set()
+                for user_id in wanted:
+                    if user_id not in kept and not _is_ilink_peer_id(user_id):
+                        raise _InvalidAllowedUserId(user_id)
+                wx["allowed_user_ids"] = wanted
             if "session_folder" in body:
                 wx["session_folder"] = session_folder
             return data
@@ -661,6 +694,17 @@ async def weixin_config_save(request: web.Request) -> web.Response:
             )
         except ConfigReadError:
             return web.json_response({"error": "config.json is corrupt"}, status=500)
+        except _InvalidAllowedUserId as exc:
+            return web.json_response(
+                {
+                    "error": (
+                        f"invalid WeChat user id: {exc} (expected the iLink id of the "
+                        "sender, such as ...@im.wechat, not a WeChat handle)"
+                    ),
+                    "code": "invalid_id",
+                },
+                status=400,
+            )
         wx = data["weixin"]
 
         # Create the configured session folder now, on this user-initiated save,

@@ -28,9 +28,7 @@ from aws_control_routes_helpers import (
 from kiro_crew.apps.builtins.aws_control.backend import routes as routes_mod
 from kiro_crew.deploy.engine import AWSError
 
-# ---------------------------------------------------------------------------
 # Drive folder create
-# ---------------------------------------------------------------------------
 
 
 class TestDriveFolderCreate:
@@ -87,9 +85,7 @@ class TestDriveFolderCreate:
         assert resp.status == 502
 
 
-# ---------------------------------------------------------------------------
 # Drive folder delete (recursive)
-# ---------------------------------------------------------------------------
 
 
 class TestDriveFolderDelete:
@@ -149,10 +145,8 @@ class TestDriveFolderDelete:
         assert resp.status == 502
 
 
-# ---------------------------------------------------------------------------
 # Drive share — success + validation edges (missing-object + governance + backup
 # section covered in test_aws_control_app.py)
-# ---------------------------------------------------------------------------
 
 
 class TestDriveShare:
@@ -328,9 +322,7 @@ class TestDriveShare:
         assert "[ not json" not in json.dumps(body)
 
 
-# ---------------------------------------------------------------------------
 # Shares list + forget
-# ---------------------------------------------------------------------------
 
 
 class TestSharesListForget:

@@ -17,9 +17,7 @@ from kiro_crew.eventlog.service import MemberEventLogService
 from kiro_crew.projection import ProjectionRegistry
 
 
-# ---------------------------------------------------------------------------
 # MemberLog
-# ---------------------------------------------------------------------------
 def _log(tmp_path, slug="alice"):
     return MemberLog(slug)
 
@@ -174,9 +172,7 @@ def test_history_newest_first_and_before(tmp_path):
     assert [e["seq"] for e in h2] == [2, 1]
 
 
-# ---------------------------------------------------------------------------
 # Projections
-# ---------------------------------------------------------------------------
 def _registry():
     reg = ProjectionRegistry()
     for u in all_units():
@@ -276,9 +272,7 @@ def test_disposer_removes_unit():
     assert types.PROJ_DRIVING not in reg.snapshot("alice")["values"]
 
 
-# ---------------------------------------------------------------------------
 # Service
-# ---------------------------------------------------------------------------
 def test_service_ensure_append_snapshot(tmp_path, monkeypatch):
     import kiro_crew.members as members
 
@@ -854,9 +848,7 @@ class TestEnsureCostsAStatOnARepeat:
         assert types.MEMBER_BINDING in etypes, etypes
 
 
-# ---------------------------------------------------------------------------
 # MemberLog: publishing the header, and the failures a real filesystem hands back
-# ---------------------------------------------------------------------------
 def test_create_is_a_no_op_when_another_writer_published_first(tmp_path, monkeypatch):
     """Two spawns can call ``create`` for the same member at once.
 

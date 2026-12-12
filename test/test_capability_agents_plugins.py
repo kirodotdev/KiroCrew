@@ -180,6 +180,7 @@ class _FakeRequest:
 class _FakeState:
     def __init__(self) -> None:
         self.refreshed: List[str] = []
+        self._agent_folder_signatures: dict = {}
 
     def push_refresh(self, what: str) -> None:
         self.refreshed.append(what)

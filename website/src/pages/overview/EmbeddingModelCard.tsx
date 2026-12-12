@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Cpu, CheckCircle, Loader2 } from 'lucide-react'
 import { api } from '../../api/client'
 import { Card, CardTitle, Btn, Input, Badge } from '../../components/ui'
+import InfoTip from '../../components/InfoTip'
 import EmbeddingSetupStatus from './EmbeddingSetupStatus'
 import Modal from '../../components/Modal'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -306,9 +307,7 @@ export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: 
   return (
     <>
       <Card data-testid="embed-model-card">
-        <CardTitle><Cpu className="lucide-inline" /> {i18nT('pages.overview.embedModel.title')}</CardTitle>
-        {/* A <p>, so a grouped Settings frame lifts it out of the box beside the title. */}
-        <p className="text-[13px] text-muted mb-3">{i18nT('pages.overview.embedModel.subtitle')}</p>
+        <CardTitle><Cpu className="lucide-inline" /> {i18nT('pages.overview.embedModel.title')} <InfoTip text={i18nT('pages.overview.embedModel.subtitle')} /></CardTitle>
         <EmbeddingSetupStatus />
 
         {/* Active model */}
@@ -326,9 +325,12 @@ export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: 
         </div>
 
         {/* Path field */}
-        <label className="block text-[11px] text-muted mb-1" htmlFor={EMBED_MODEL_PATH_ID}>
-          {i18nT('pages.overview.embedModel.path_label')}
-        </label>
+        <div className="flex items-center gap-1 mb-1">
+          <label className="block text-[11px] text-muted" htmlFor={EMBED_MODEL_PATH_ID}>
+            {i18nT('pages.overview.embedModel.path_label')}
+          </label>
+          <InfoTip text={i18nT('pages.overview.embedModel.path_hint')} />
+        </div>
         <Input
           id={EMBED_MODEL_PATH_ID}
           aria-invalid={statusPathError ? true : undefined}
@@ -340,7 +342,6 @@ export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: 
           onChange={(e: React.ChangeEvent<HTMLInputElement>) => { touchedRef.current = true; checkSeq.current++; setChecking(false); setTouched(true); setPath(e.target.value); setChecked(null) }}
           onBlur={check}
         />
-        <div className="text-[11px] text-muted mt-1">{i18nT('pages.overview.embedModel.path_hint')}</div>
 
         {/* No hand-off: navigating away would discard unsaved memory edits elsewhere on this tab. */}
         <ErrorNotice

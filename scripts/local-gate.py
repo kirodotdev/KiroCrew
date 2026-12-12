@@ -37,11 +37,18 @@ Contract
   ratchet or boundary guard fails on files it never names. It costs minutes, so the
   inner loop leaves it off and runs it before a push. The kirocrew-prepare-pr
   profile's backend gate runs the same tier
-  (``run_scoped_tests.py --surface backend --tree-scans``).
+  (``run_scoped_tests.py --surface backend --tree-scans``). For a change under
+  ``website/`` the tier also adds every frontend spec that lists a directory
+  (``run_scoped_tests.frontend_tree_scan_targets``: node's fs directory readers, a
+  glob, ``import.meta.glob``, or a ``website/`` module that uses one), such as
+  ``settingsConfigKey.test.ts``, which holds every panel under ``website/src`` to a
+  baseline and imports none of them; the profile's frontend gate passes the same flag.
 - The frontend runner starts the lockfile's own vitest
   (``node ./node_modules/vitest/vitest.mjs`` from ``website/``), so it never fetches a
-  package or runs a global one. With that vitest not installed, a diff that touched no frontend file skips
-  the frontend set with a note (CI still runs it); a frontend diff fails
+  package or runs a global one. With that vitest not installed, or an install that is
+  not the one ``website/package-lock.json`` locks (``check_website_install.py``), a
+  diff that touched no frontend file skips
+  the frontend set with a note (CI still runs it); a frontend diff or ``--full`` fails
   closed: exit 2, run nothing, and say to run ``npm ci``.
 - There is NO automatic path to a full suite. Not for a meta change, not for a
   diff touching both surfaces, not for a large related set (its size is printed
@@ -119,9 +126,11 @@ from run_scoped_tests import (  # noqa: E402  (path set immediately above)
     frontend_argv,
     VITEST_ENTRY,
     pytest_worker_env,
+    frontend_tree_scan_tier,
     related_targets,
     tree_scan_tier,
 )
+from check_website_install import install_mismatch  # noqa: E402  (path set immediately above)
 
 
 def _load_base_ref():
@@ -240,6 +249,9 @@ def _backend_full(plan: Plan) -> None:
 
 
 def _frontend_full(plan: Plan) -> None:
+    install_problem = frontend_install_problem()
+    if install_problem is not None:
+        raise GateCannotSee(f"cannot run the frontend full suite (exit 2): {install_problem}")
     plan.add("frontend (full)", ["npm", "test"], _REPO_ROOT / "website")
 
 
@@ -260,17 +272,28 @@ def _resolve_command(cmd: list[str]) -> list[str]:
     return [launcher, *cmd[1:]]
 
 
-def _add_tree_scans(plan: Plan, paths: list[str], related: list[str]) -> None:
-    """Append the whole-tree guards the diff needs (``run_scoped_tests.tree_scan_tier``).
+def _add_tree_scans(
+    plan: Plan, paths: list[str], backend_related: list[str], frontend_related: list[str]
+) -> None:
+    """Append the whole-tree guards the diff needs, on each surface.
 
     A guard over a whole tree fails on a file it never names, so the related set
     cannot reach it. This is the ``--tree-scans`` tier: costlier than the related
-    set, so it is opt-in rather than part of every inner-loop run.
+    set, so it is opt-in rather than part of every inner-loop run. The backend half
+    is ``run_scoped_tests.tree_scan_tier``, the frontend half
+    ``run_scoped_tests.frontend_tree_scan_tier``.
     """
-    targets, note = tree_scan_tier(paths, related)
+    targets, note = tree_scan_tier(paths, backend_related)
     plan.notes.append(note)
     if targets:
         _add_batches(plan, "backend (tree scans)", argv_batches(backend_argv, targets), _REPO_ROOT)
+    targets, note = frontend_tree_scan_tier(paths, frontend_related)
+    if not targets:
+        plan.notes.append(note)
+        return
+    # The frontend tier comes only with a change under website/, so the website
+    # install is checked as it is for a frontend diff's related set.
+    _add_frontend(plan, "frontend (tree scans)", targets, note, surface_changed=True)
 
 
 def _add_related(plan: Plan, surface: str, paths: list[str], surface_changed: bool) -> list[str]:
@@ -289,6 +312,14 @@ def _add_related(plan: Plan, surface: str, paths: list[str], surface_changed: bo
         plan.notes.append(f"{surface}: {verdict}")
         _add_batches(plan, "backend (related)", argv_batches(backend_argv, targets), _REPO_ROOT)
         return targets
+    _add_frontend(plan, "frontend (related)", targets, f"{surface}: {verdict}", surface_changed)
+    return targets
+
+
+def _add_frontend(
+    plan: Plan, label: str, targets: list[str], note: str, surface_changed: bool
+) -> None:
+    """Append frontend *targets* under *label*, or say why this host cannot run them."""
     try:
         # `frontend_argv` resolves node to an absolute launcher itself, so
         # `_resolve_command` sees a non-launcher argv[0] and leaves it alone.
@@ -297,30 +328,40 @@ def _add_related(plan: Plan, surface: str, paths: list[str], surface_changed: bo
         # No Node on this box. That is an environment gap, not a reason to
         # discard the backend set already in the plan: say so, run what can run,
         # and leave these specs to CI, which runs them regardless.
-        plan.notes.append(f"{surface}: {verdict} -- NOT RUN HERE: {exc}; CI runs them")
-        plan.skipped.append(surface)
-        return targets
-    if not frontend_dependencies_installed():
-        # Node is here but the website's vitest is not (a fresh worktree, or a
-        # partial install).
+        plan.notes.append(f"{note} -- NOT RUN HERE: {exc}; CI runs them")
+        if "frontend" not in plan.skipped:
+            plan.skipped.append("frontend")
+        return
+    install_problem = frontend_install_problem()
+    if install_problem is not None:
+        # Node is here but the website's install is not the locked one (a fresh
+        # worktree, a partial install, or one older than the lockfile).
         # A diff that never touched the frontend still has CI's cross-surface
         # specs selected; skipping them here loses nothing CI does not run.
         # A frontend diff left untested locally would be a silent pass.
         if surface_changed:
             raise GateCannotSee(
-                f"cannot run the {surface} related set (exit 2): {_NO_NODE_MODULES}"
+                f"cannot run the {label} set (exit 2): {install_problem}"
             )
-        plan.notes.append(f"{surface}: {verdict} -- NOT RUN HERE: {_NO_NODE_MODULES}; CI runs them")
-        plan.skipped.append(surface)
-        return targets
-    plan.notes.append(f"{surface}: {verdict}")
-    _add_batches(plan, "frontend (related)", batches, _REPO_ROOT / "website")
-    return targets
+        plan.notes.append(f"{note} -- NOT RUN HERE: {install_problem}; CI runs them")
+        if "frontend" not in plan.skipped:
+            plan.skipped.append("frontend")
+        return
+    plan.notes.append(note)
+    _add_batches(plan, label, batches, _REPO_ROOT / "website")
 
 
-def frontend_dependencies_installed() -> bool:
-    """True when ``npm ci`` installed the vitest entry point the frontend runner starts."""
-    return (_REPO_ROOT / "website" / VITEST_ENTRY).is_file()
+def frontend_install_problem() -> str | None:
+    """Why the website gates cannot run on this install, or None when they can.
+
+    The vitest entry point the frontend runner starts must be there, and the
+    install must be the one ``website/package-lock.json`` locks: an install older
+    than a package main added fails on that import, which reads as a branch failure.
+    """
+    website = _REPO_ROOT / "website"
+    if not (website / VITEST_ENTRY).is_file():
+        return _NO_NODE_MODULES
+    return install_mismatch(website)
 
 
 def _add_batches(plan: Plan, label: str, batches: list[list[str]], cwd: Path) -> None:
@@ -545,10 +586,10 @@ def build_plan(args: argparse.Namespace) -> Plan:
         f" (frontend={frontend} meta={meta} backend={backend})"
     )
     try:
-        related = _add_related(plan, "backend", paths, backend)
-        _add_related(plan, "frontend", paths, frontend)
+        backend_related = _add_related(plan, "backend", paths, backend)
+        frontend_related = _add_related(plan, "frontend", paths, frontend)
         if args.tree_scans:
-            _add_tree_scans(plan, paths, related)
+            _add_tree_scans(plan, paths, backend_related, frontend_related)
     except SelectionUntrustworthy as exc:
         raise GateCannotSee(f"cannot select related tests -- running nothing (exit 2): {exc}") from exc
     return plan
@@ -570,7 +611,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tree-scans", action="store_true",
                         help="also run every backend test that scans a whole tree when "
                              "the diff touches anything outside website/, plus CI's "
-                             "leaf-lane gates for a test/ change (a pre-push tier)")
+                             "leaf-lane gates for a test/ change, and every frontend spec "
+                             "that lists a directory when it touches website/ (a pre-push tier)")
     parser.add_argument("--fail-fast", action="store_true",
                         help="stop at the first failing command instead of running the rest")
     args = parser.parse_args(argv)

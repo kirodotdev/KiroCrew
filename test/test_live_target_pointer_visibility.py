@@ -10,7 +10,7 @@ That refusal is right. Its VISIBILITY was not:
   stopped starting -- and the shapes that trigger it are ordinary operation for something
   else on the host (``cp -al``, rsnapshot, a dotfile manager keeping the pointer as a
   link), so nobody did anything wrong and nobody has a reason to read that log;
-* on the CLI the refusal is not in the ``AcpError`` hierarchy, so ``_stream_and_print``'s
+* on the CLI the refusal is not in the ``AcpError`` hierarchy, so ``_send_and_print``'s
   handler never saw it and it escaped as a stack trace that reads as a Kiro Crew crash;
 * nothing named the condition BEFORE a spawn tried and failed.
 

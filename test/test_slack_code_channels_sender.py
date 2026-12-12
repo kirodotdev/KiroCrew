@@ -275,11 +275,13 @@ async def test_the_session_user_row_stores_the_sender_as_meta() -> None:
         )
     first, second, queued, opener = slot.append.call_args_list
     assert first.args[:2] == ("user", "hi")
-    assert first.kwargs["meta"] == {"slack_sender": SENDER}
-    assert second.kwargs.get("meta") is None  # no sender: no key at all
+    # Beside it every row carries the route's own stamp for the agent (``slack_user``).
+    assert first.kwargs["meta"]["slack_sender"] == SENDER
+    assert "slack_sender" not in second.kwargs["meta"]  # no sender: no key at all
     assert queued.args[:2] == ("user", "queued")
-    assert queued.kwargs["meta"] == {"slack_sender": SENDER}
-    assert opener.kwargs["meta"] == {"slack_sender": SENDER, "slack_request": "C0ORIGIN:1.0"}
+    assert queued.kwargs["meta"]["slack_sender"] == SENDER
+    assert opener.kwargs["meta"]["slack_sender"] == SENDER
+    assert opener.kwargs["meta"]["slack_request"] == "C0ORIGIN:1.0"
     assert slot.queue_append.call_count == 2
     assert slot.queue_append.call_args.kwargs["meta"]["slack_request"] == "C0ORIGIN:1.0"
 
@@ -342,7 +344,7 @@ async def test_a_queued_message_turn_row_carries_its_sender(
 
 
 @pytest.mark.parametrize("same_sender", [True, False])
-async def test_a_merged_row_names_a_sender_only_when_all_agree(
+async def test_queued_messages_share_a_row_only_when_one_person_sent_them(
     drain_fixture: Any, monkeypatch: pytest.MonkeyPatch, same_sender: bool
 ) -> None:
     from test_responsive_chat import _busy
@@ -354,11 +356,13 @@ async def test_a_merged_row_names_a_sender_only_when_all_agree(
     await _queue_from_slack(state, slot, "first", SENDER)
     await _queue_from_slack(state, slot, "second", SENDER if same_sender else other)
     row = await _drain(state, slot, monkeypatch)
-    assert "first" in row["content"] and "second" in row["content"]
+    assert row["meta"]["slack_sender"] == SENDER
     if same_sender:
-        assert row["meta"]["slack_sender"] == SENDER
+        assert "first" in row["content"] and "second" in row["content"]
     else:
-        assert "slack_sender" not in row["meta"]  # never one person's name on two people's words
+        # Never one person's name on two people's words: the other's start their own turn.
+        assert row["content"] == "first"
+        assert [entry["content"] for entry in slot._queue] == ["second"]
 
 
 async def test_an_edited_queued_message_drops_the_sender(

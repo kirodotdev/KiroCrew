@@ -11,7 +11,7 @@ The first tests run the REAL path: a real ``SessionManager`` and provider factor
 spawning the packaged fake ACP backend as a real child process, with its native
 store emulation on (``fake_acp_backend.NATIVE_STORE_ENV``). That records the
 request each turn would send -- the whole conversation, as a model sees it -- with
-the serving process's pid, and deletes a record only on KAS's
+the id of the process that served it, and deletes a record only on KAS's
 ``_kiro/session/delete``. The rest pin the seams one at a time.
 """
 
@@ -117,7 +117,7 @@ async def test_back_to_back_jobs_each_send_only_their_own_prompt_on_one_runtime(
     assert jobs[0] in first["request"]
     assert jobs[0] not in second["request"]
     # One process served both jobs: the context was cleared, the runtime kept.
-    assert first["pid"] == second["pid"]
+    assert first["process"] == second["process"]
     # Each job's record is gone once the job ends; only the empty conversation
     # the next job will use is left.
     assert first["sid"] not in records_after[0]
@@ -148,7 +148,7 @@ async def test_a_failed_new_conversation_falls_back_to_a_fresh_runtime(
     first, second = _requests(store)
     assert second["turn"] == 1
     assert jobs[0] not in second["request"]
-    assert first["pid"] != second["pid"]
+    assert first["process"] != second["process"]
     assert any("reset to a new runtime" in r.getMessage() for r in caplog.records)
 
 
@@ -198,7 +198,7 @@ async def test_skill_judges_each_send_only_their_own_prompt_on_bg(tmp_path, monk
     assert [r["turn"] for r in (dedupe, merge, title)] == [1, 1, 1]
     assert "DEDUPE" not in merge["request"]
     assert "DEDUPE" not in title["request"] and "MERGE-BODY" not in title["request"]
-    assert dedupe["pid"] == merge["pid"] == title["pid"]
+    assert dedupe["process"] == merge["process"] == title["process"]
 
 
 @pytest.mark.asyncio
@@ -218,7 +218,7 @@ async def test_the_reset_fallback_on_bg_does_not_resume_the_judges_history(tmp_p
     dedupe, merge, title = _requests(store)
     assert [merge["turn"], title["turn"]] == [1, 1]
     assert "DEDUPE" not in title["request"] and "MERGE-BODY" not in title["request"]
-    assert dedupe["pid"] != merge["pid"]
+    assert dedupe["process"] != merge["process"]
 
 
 # ── background_turn seams ──

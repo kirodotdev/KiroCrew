@@ -362,6 +362,10 @@ async function postShutdown({
   // True for a stop the user chose (Quit). The body then says so, and the gateway
   // ends the YOLO and chat trust it would keep across any other exit.
   userStop = false,
+  // True when the app relaunches right after this stop. The gateway then records
+  // the chats it cuts as a planned restart's, so the next start resumes them even
+  // on the same build.
+  restart = false,
 }) {
   const target = dialTarget(backendUrl);
   if (!target || !kirocrewHome) return false;
@@ -379,7 +383,9 @@ async function postShutdown({
   let u;
   try { u = new URL(`${target.origin}/api/shutdown`); } catch { return false; }
 
-  const body = userStop ? JSON.stringify({ user_stop: true }) : "";
+  const body = userStop
+    ? JSON.stringify({ user_stop: true })
+    : restart ? JSON.stringify({ restart: true }) : "";
   const attempt = (secret) => new Promise((resolve) => {
     const headers = { "X-Local-Secret": secret };
     if (body) {
@@ -614,6 +620,8 @@ async function stopGatewayGracefully(
     termGraceMs = survivorGraceMs,
     // A stop the user chose (Quit): passed to postShutdown, see there.
     userStop = false,
+    // A stop before the app's own relaunch: passed to postShutdown, see there.
+    restart = false,
   } = {}
 ) {
   // A Quit marks its stop first, before anything is sent, and also when the child
@@ -714,7 +722,7 @@ async function stopGatewayGracefully(
     armEscalation(deadline);
     proc.once("exit", () => { clearTimeout(killTimer); clearTimeout(hardTimer); });
     // Prefer the clean endpoint; kill only if it didn't take.
-    postShutdownFn({ backendUrl, kirocrewHome, httpMod, fsMod, pathMod, userStop }).then((ok) => {
+    postShutdownFn({ backendUrl, kirocrewHome, httpMod, fsMod, pathMod, userStop, restart }).then((ok) => {
       if (ok || proc.exitCode !== null) return;
       killWith("SIGTERM");
     });

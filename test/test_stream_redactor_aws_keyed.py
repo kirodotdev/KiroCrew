@@ -4,9 +4,8 @@ The batch AWS key-value branches redact a value only while its key label is in
 the same ``redact()`` call. The stream redactor holds a label and its value
 together up to ``_STREAM_HOLDBACK_JWT_MAX`` and fails closed past it.
 
-Tests marked with ``_structured_detectors_off`` cover the plan with the
-structured detectors off: their fixture values do not have the shape the
-structured AWS detectors require, so only main's AWS label branches redact them.
+The fixture values here do not have the shape the structured AWS detectors
+require, so only the AWS label branches redact them.
 """
 
 from __future__ import annotations

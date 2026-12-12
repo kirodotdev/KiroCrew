@@ -405,3 +405,98 @@ def test_runhandle_restore_bounds_fallback_fields() -> None:
     )
     assert len(handle.fallback_title) == 200
     assert len(handle.fallback_folder_id) == 64
+
+
+class _CountingEvents(list):
+    """An event list that counts the events a reverse walk visits."""
+
+    visits = 0
+
+    def __reversed__(self):
+        for event in list.__reversed__(self):
+            self.visits += 1
+            yield event
+
+
+class _CountingResults(dict):
+    """Agent results that count how often they are walked."""
+
+    walks = 0
+
+    def items(self):
+        self.walks += 1
+        return super().items()
+
+
+def _finished_run(index: int, steps: int) -> RunHandle:
+    rid = f"wf_{index:04d}"
+    events = _CountingEvents(
+        [
+            WorkflowEvent(rid, 0, NOW, "run_started"),
+            WorkflowEvent(rid, 1, NOW, "phase_started", {"title": "Review"}),
+        ]
+    )
+    for i in range(steps):
+        events.append(WorkflowEvent(rid, len(events), NOW, "agent_started"))
+        events.append(WorkflowEvent(rid, len(events), NOW, "agent_finished"))
+    events.append(WorkflowEvent(rid, len(events), NOW, "run_finished"))
+    handle = RunHandle(run_id=rid, name="d", status=STATUS_FINISHED, events=events)
+    handle.agent_results = _CountingResults({i: f"answer {i}" for i in range(steps)})
+    return handle
+
+
+def test_a_repeat_list_walks_no_unchanged_run() -> None:
+    handles = [_finished_run(i, steps=20) for i in range(20)]
+    reg = RunRegistry(max_runs=len(handles))
+    for handle in handles:
+        reg.register(handle, persist=False)
+    first = reg.list()
+    for handle in handles:
+        handle.events.visits = 0
+        handle.agent_results.walks = 0
+
+    assert reg.list() == first
+    assert sum(h.events.visits for h in handles) == 0
+    assert sum(h.agent_results.walks for h in handles) == 0
+
+
+def test_every_change_to_a_run_reaches_the_next_list() -> None:
+    handle = RunHandle(
+        run_id="wf_live",
+        name="d",
+        driver="task",
+        events=[
+            WorkflowEvent("wf_live", 0, NOW, "run_started"),
+            WorkflowEvent("wf_live", 1, NOW, "phase_started", {"title": "One"}),
+        ],
+    )
+    reg = RunRegistry()
+    reg.register(handle, persist=False)
+
+    def progress() -> tuple:
+        (row,) = reg.list()
+        return row["phase"], row["last_log"], row["ended_at"]
+
+    assert progress() == ("One", "", None)
+    reg.record_event("wf_live", WorkflowEvent("wf_live", 2, NOW, "phase_started", {"title": "Two"}))
+    reg.record_event("wf_live", WorkflowEvent("wf_live", 3, NOW, "log", {"message": "half"}))
+    assert progress() == ("Two", "half", None)
+    reg.mark_terminal("wf_live", STATUS_FAILED, error="x")
+    assert progress() == ("Two", "half", NOW)
+    reg.record_event("wf_live", WorkflowEvent("wf_live", 4, "2026-06-18T00:01:00Z", "run_failed"))
+    assert progress() == ("Two", "half", "2026-06-18T00:01:00Z")
+    assert reg.reopen_host_run("wf_live", persist=False)
+    assert progress() == ("Two", "half", None)
+    handle.events.pop()
+    handle.events.append(WorkflowEvent("wf_live", 3, NOW, "log", {"message": "again"}))
+    assert progress() == ("Two", "again", None)
+    first, *_, last = handle.events
+    handle.events = [
+        first,
+        WorkflowEvent("wf_live", 1, NOW, "phase_started", {"title": "Three"}),
+        WorkflowEvent("wf_live", 2, NOW, "agent_started"),
+        last,
+    ]
+    assert progress() == ("Three", "again", None)
+    handle.events = handle.events[:1]
+    assert progress() == ("", "", None)

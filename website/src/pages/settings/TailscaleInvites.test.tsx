@@ -473,6 +473,21 @@ describe('an invite row', () => {
     expect(screen.queryByText(/carol@example.com loses access/)).toBeNull()
   })
 
+  it('shows a cut-off name and address in the tip on keyboard focus, never in a native title', () => {
+    const alias = 'Sam Example from the platform reliability team, second laptop'
+    const email = 'sam.example.platform-reliability@subsidiary.example.com'
+    mountRow(invite({ id: '9', alias, email }))
+    for (const text of [alias, email]) {
+      const line = screen.getByText(text)
+      expect(line.getAttribute('title')).toBe('')
+      expect(line.getAttribute('tabindex')).toBe('0')
+      fireEvent.focus(line)
+      expect(screen.getByRole('tooltip').textContent).toBe(text)
+      fireEvent.blur(line)
+      expect(screen.queryByRole('tooltip')).toBeNull()
+    }
+  })
+
   it('offers no Resend for a link invite', () => {
     mountRow(invite({ id: '8', kind: 'link', email: '' }))
     expect(screen.getByText('Invite link')).toBeInTheDocument()

@@ -31,9 +31,7 @@ import pytest
 
 from kiro_crew.apps.builtins.dev_fleet import fleet_state, live, repository, runtime, worktree_ops
 
-# ---------------------------------------------------------------------------
 # Fixtures
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture(autouse=True)
@@ -91,9 +89,7 @@ def _stub_successful_remove(monkeypatch, tmp_path):
     return wt_path
 
 
-# ---------------------------------------------------------------------------
 # Removal must refuse while _wt_lock(name) is held (rebase lock)
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -170,9 +166,7 @@ async def test_remove_proceeds_after_rebase_lock_released(monkeypatch, tmp_path)
     assert result["ok"] is True, f"released lock should not block removal: {result!r}"
 
 
-# ---------------------------------------------------------------------------
 # Direct removal must hold _MAKE_LIVE_LOCK across protection check
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

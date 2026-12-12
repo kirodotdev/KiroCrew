@@ -166,7 +166,8 @@ async def test_the_send_route_parks_what_it_delivered(monkeypatch):
     resp = await handler.api_session_control_send(request)
 
     assert resp.status == 200
-    # Parked under the target as the call spelled it, leading space and all.
+    # Claimed by the call's raw arguments: the selector cleans the leading space
+    # as the schema does, so either spelling claims it.
     assert session_send_receipts.claim(
         "chat-1", session_send_receipts.selector(" Planner", "go")
     ) == {"outcome": "steered", "target": "chat-9"}
@@ -434,6 +435,7 @@ def test_receipts_share_the_directive_mechanism_but_not_its_records():
         "@kirocrew-dashboard/session_send",
         "Running: @kirocrew-dashboard/session_send",
         "mcp__kirocrew-dashboard__session_send",
+        "mcp__kirocrew_dashboard__session_send",
         "kirocrew-dashboard_session_send",
     ],
 )

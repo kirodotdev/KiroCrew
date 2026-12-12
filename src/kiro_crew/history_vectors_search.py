@@ -27,7 +27,7 @@ import logging
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Container, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
@@ -500,6 +500,9 @@ def meaning_route(
     scored: Sequence[tuple[Any, ...]],
     limit: int,
     accept: Callable[[dict], bool] | None = None,
+    rowids: Mapping[str, Any] | None = None,
+    *,
+    indexable: Container[str] | None = None,
 ) -> tuple[list[Routed], dict[str, bool]] | None:
     """The routed rows of one search and their ``semantic`` flag, or ``None``.
 
@@ -507,11 +510,15 @@ def meaning_route(
     or the query holds an excluded term or a quoted phrase, which the vector leg
     cannot honour. *window* is the keyword search's own window, *scored* its ranked
     ``(..., meta, needs_snippet)`` tuples, and *accept* the caller's own filter on a
-    window row, which :meth:`VectorLeg.rank` asks before its cap.
+    window row, which :meth:`VectorLeg.rank` asks before its cap. *rowids* are the
+    search's fresh index rows: the keyword top's folded text is read from the index
+    when a row vouches for it, as scoring read it, since the search has already
+    dropped that session's fold memo.
 
     Coverage is counted over the window's visible sessions, the ones the chunk pass
     indexes, so a store holding more sessions than the window can still reach
-    ``SEMANTIC_MIN_COVERAGE``.
+    ``SEMANTIC_MIN_COVERAGE``. *indexable*, when given, holds the keys the chunk pass
+    embeds: a window that reaches past them (a folder scope) counts only those.
     """
     from kiro_crew.history_derivation import is_incognito_transcript
 
@@ -533,11 +540,12 @@ def meaning_route(
     if not hits:
         return None
     visible = set(candidates)
+    counted = visible if indexable is None else {key for key in visible if key in indexable}
     try:
-        indexed = len(visible & projection.vector_store.embedded_keys(signature, current_chunker()))
+        indexed = len(counted & projection.vector_store.embedded_keys(signature, current_chunker()))
     except Exception:  # noqa: BLE001 -- unknown coverage reads as none built
         indexed = 0
-    coverage = indexed / len(visible) if visible else 0.0
+    coverage = indexed / len(counted) if counted else 0.0
     # The route is decided from visible keyword rows alone: a private session must
     # not take the keyword top's held row, decide the literal check, or move any
     # visible row. The private rows the keyword path would return (its first
@@ -546,8 +554,8 @@ def meaning_route(
     private = [
         Routed(entry[-2], TEXT, None) for entry in scored[:limit] if entry[-2]["key"] not in visible
     ]
-    top_folded = projection._log._folded_content(keyword[0]["key"])[1] if keyword else None
+    top_folded = projection._folded_for(keyword[0]["key"], rowids or {})[1] if keyword else None
     routed = route(keyword, hits, metas, literal=is_literal(query, top_folded), coverage=coverage)
     return routed[: limit - len(private)] + private, {
-        "complete": bool(visible) and indexed >= len(visible)
+        "complete": bool(counted) and indexed >= len(counted)
     }

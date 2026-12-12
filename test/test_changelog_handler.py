@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -194,8 +193,12 @@ async def test_api_releases_does_not_freeze_the_event_loop(monkeypatch):
     long as it takes. A ticker measures that directly: with the work in a
     thread it keeps counting; on the loop it cannot run at all.
     """
+    loop_ticked = threading.Event()
+
     def slow_read() -> str:
-        time.sleep(0.3)
+        # Stays busy until the loop has ticked. On the loop thread no tick can
+        # come, so the wait runs out and the read fails.
+        assert loop_ticked.wait(timeout=30), "the loop never ticked while the read ran"
         return "## [0.1.2] — 2026-07-30\n\nnotes\n"
 
     monkeypatch.setattr(updates, "_read_changelog", slow_read)
@@ -208,6 +211,8 @@ async def test_api_releases_does_not_freeze_the_event_loop(monkeypatch):
         while True:
             await asyncio.sleep(0.01)  # flake-ok: tick interval; the tick count is the measurement
             ticks += 1
+            if ticks >= 3:
+                loop_ticked.set()
 
     task = asyncio.create_task(ticker())
     try:
@@ -216,6 +221,4 @@ async def test_api_releases_does_not_freeze_the_event_loop(monkeypatch):
         task.cancel()
 
     assert resp.status == 200
-    # ~30 ticks fit in 0.3s; a frozen loop yields 0. The floor is deliberately
-    # far below the expectation so a loaded runner cannot fail it.
     assert ticks >= 3, f"event loop was starved during the parse (ticks={ticks})"

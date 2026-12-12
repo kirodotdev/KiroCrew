@@ -10,7 +10,8 @@ under the launch rules the session and gateway paths apply: a muted or registry
 entry is refused, so is a remote entry the bridge cannot call as configured
 (:func:`_refuse_uncallable_remote`), and ``${VAR}`` in a local server's ``env`` and
 a remote server's ``headers`` is resolved as kiro-cli resolves it.
-``KeptMcpServers.call_tool`` refuses a tool the user switched off.
+``KeptMcpServers.call_tool`` refuses a tool the user switched off, and a call the
+tool gate denies.
 
 Part of :mod:`kiro_crew.cron_script`, the import path callers, tests and docs use: it
 reaches every name here, and a patch through it reaches this module too
@@ -24,6 +25,7 @@ import json
 import logging
 import os
 import queue
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -152,7 +154,13 @@ class McpToolClient:
 
     _bridge: Any = None
     _answer_by: float | None = None
+    _server_cwd: str | None = None
     _stop_grace_secs: float = _STOP_GRACE_SECS
+    #: Held while the stderr capture is read for an error or deleted by :meth:`close`.
+    #: A call given up on reads it on its own thread once the stop closes the server's
+    #: stdout, and Windows refuses to delete a file that is still open. One lock serves
+    #: every client in the process; each hold is one tail read or one delete.
+    _capture_lock = threading.Lock()
 
     def __init__(self, server_name: str, session_key: str = "", answer_by: float | None = None):
         self._server_name = server_name
@@ -236,6 +244,11 @@ class McpToolClient:
             mode="w+", prefix="mcp-stderr-", suffix=".log", delete=False
         )
         try:
+            # A script run has no workspace, so without a cwd the server would start
+            # in the gateway's, usually the home directory. A server that indexes its
+            # working directory when it starts then walks the whole home tree on every
+            # run: builder-mcp took 18 s there and 1 s in an empty directory.
+            self._server_cwd = tempfile.mkdtemp(prefix="mcp-cwd-")
             self._proc = popen_limited(
                 sandboxed_argv,
                 stdin=subprocess.PIPE,
@@ -245,8 +258,10 @@ class McpToolClient:
                 # (it does not parse) rather than raising out of readline.
                 **UTF8_TEXT,
                 env=proc_env,
+                cwd=self._server_cwd,
             )
         except Exception:
+            self._remove_server_cwd()
             self._stderr_file.close()
             Path(self._stderr_file.name).unlink(missing_ok=True)
             if self._sandbox_cleanup:
@@ -441,7 +456,8 @@ class McpToolClient:
             msg = self._recv()
             if msg is None:
                 rc = self._proc.poll()
-                tail = self._stderr_tail()
+                with self._capture_lock:
+                    tail = self._stderr_tail()
                 raise RuntimeError(
                     f"MCP server '{name}' disconnected during '{method}' "
                     f"(rc={rc}); stderr tail: {tail or '(empty)'}"
@@ -533,6 +549,16 @@ class McpToolClient:
             if platform_compat.IS_WINDOWS:
                 # A server behind a ``.cmd`` wrapper is a grandchild terminate() misses.
                 platform_compat.kill_popen_tree(self._proc)
+                # Its closing ``kill()`` is refused on a server taskkill is already
+                # stopping, and the refusal stores the exit code, so ``wait()`` would
+                # return while the server still holds the stderr capture it inherited,
+                # which Windows will not delete. Cleared, ``wait()`` waits on the process
+                # handle ``Popen`` keeps open, so a server that has exited returns at once.
+                # shortcut: a teardown longer than the grace wait still leaves the
+                # capture, as the fallback's ``kill()`` stores the code again, so its
+                # ``wait()`` returns at once; clearing the code there too needs a bound
+                # on that wait, worth adding if Windows runs show a leftover.
+                self._proc.returncode = None
                 self._proc.wait(timeout=_STOP_GRACE_SECS)
             else:
                 # A launcher script without ``exec`` runs the server as a grandchild;
@@ -550,19 +576,27 @@ class McpToolClient:
         finally:
             stderr_file = getattr(self, "_stderr_file", None)
             if stderr_file is not None:
-                try:
-                    stderr_file.close()
-                except Exception:
-                    # A failed close must not stop the unlink below.
-                    pass
-                try:
-                    Path(stderr_file.name).unlink(missing_ok=True)
-                except OSError as exc:
-                    logger.warning(
-                        "could not delete MCP stderr capture %s: %s", stderr_file.name, exc
-                    )
+                with self._capture_lock:
+                    try:
+                        stderr_file.close()
+                    except Exception:
+                        # A failed close must not stop the unlink below.
+                        pass
+                    try:
+                        Path(stderr_file.name).unlink(missing_ok=True)
+                    except OSError as exc:
+                        logger.warning(
+                            "could not delete MCP stderr capture %s: %s", stderr_file.name, exc
+                        )
             if self._sandbox_cleanup:
                 Path(self._sandbox_cleanup).unlink(missing_ok=True)
+            self._remove_server_cwd()
+
+    def _remove_server_cwd(self) -> None:
+        """Delete the server's working directory with anything it wrote there; never raises."""
+        if self._server_cwd is not None:
+            shutil.rmtree(self._server_cwd, ignore_errors=True)
+            self._server_cwd = None
 
 
 class KeptMcpServers:
@@ -578,9 +612,10 @@ class KeptMcpServers:
     server of its own, and once both finish only one is kept. :meth:`close`
     stops every kept server and keeps none afterwards.
 
-    A call to a tool the user switched off (:func:`_switched_off_tools`) raises
+    A call to a tool the user switched off (:func:`_switched_off_tools`), or one
+    the tool gate refuses (:func:`_tool_gate_refusal`), raises
     :class:`McpToolError` before any server is taken or started. Which tools are
-    off is read once per server name for the run.
+    off is read once per server name for the run; the gate is asked on every call.
 
     *answer_by* bounds every local server's answer, the handshake included (see
     :class:`McpToolClient`); a call given up on stops its server as any other
@@ -598,6 +633,9 @@ class KeptMcpServers:
     def call_tool(self, server: str, tool: str, args: dict) -> str:
         if _tool_is_switched_off(tool, self._tools_switched_off(server)):
             raise McpToolError(f"tool '{tool}' on MCP server '{server}' is switched off")
+        refusal = _tool_gate_refusal(server, tool, args, self._session_key)
+        if refusal:
+            raise McpToolError(f"tool '{tool}' on MCP server '{server}' is refused: {refusal}")
         client = self._take_kept_client(server)
         kept = False
         try:
@@ -719,6 +757,49 @@ def _tool_is_switched_off(tool: str, entries: frozenset[str]) -> bool:
     from kiro_crew.connected_computers.mcp_filter import tool_is_turned_off
 
     return tool_is_turned_off(tool, entries)
+
+
+class _ScriptToolCall(NamedTuple):
+    """A script's ``call_tool`` request, in the fields the tool gate reads off an event.
+
+    The server and tool are the ones this process is about to call, not prose a
+    model wrote about the call, so the identity is trusted.
+    """
+
+    title: str
+    mcp_server_name: str
+    tool_name: str
+    raw_tool_params: dict
+    mcp_identity_trusted: bool = True
+
+
+def _tool_gate_refusal(server: str, tool: str, args: dict, session_key: str) -> str | None:
+    """Why the tool gate refuses this call, or ``None``; the deny verdicts a chat call gets.
+
+    :func:`kiro_crew.permission_floor.refusal_for` with the run's identity, so the
+    deny rules, the operator's ``auto_deny_tools`` and the governance ceiling and
+    cron profile all apply. Only a deny refuses: a script has no approver, so a
+    call no tier decides runs, as before. Fails closed: a gate that cannot be
+    consulted refuses.
+    """
+    # deferred for the reason given in _switched_off_tools
+    from kiro_crew.hooks import unattended_turn
+    from kiro_crew.permission_floor import refusal_for
+
+    # The title kiro-cli gives a chat MCP call, so governance classifies it as an MCP
+    # call. An ``@server/tool`` title reads as a command or a built-in tool there,
+    # which an allow-mode ``tools`` list refuses. The deny tiers read the trusted
+    # server and tool fields as well.
+    # shortcut: the title splits at its last ``__``, so a tool name containing
+    # ``__`` is judged under a different server by an allow-mode ``mcp`` ceiling,
+    # as the same chat call is; upgrade when governance reads the trusted identity
+    # in place of the title.
+    request = _ScriptToolCall(f"mcp__{server}__{tool}", server, tool, args)
+    # A cron run has nobody watching, so a governance evaluation that fails refuses
+    # the call, as on every other unattended surface. ``kirocrew cron preview`` runs
+    # with no cron key, in a terminal a person is at.
+    with unattended_turn(session_key.startswith("cron:")):
+        return refusal_for(request, session_key=session_key, security_only=False)
 
 
 def _refuse_unlaunchable(name: str, spec: dict[str, Any]) -> None:

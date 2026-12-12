@@ -90,7 +90,8 @@ jobs:
   # Over the four switches sits a CEILING, not a fifth switch: `paths`,
   # `sample` and `content` are refused while this lane already holds
   # `LANE_MAX_LIVE_RUNS` live runs of the hosted macOS pool. `label` is never refused, and neither is a
-  # re-run. See the env block on the verdict step for the measurement behind it.
+  # re-run, nor a diff that touches a `darwin_uncapped` path (it queues instead).
+  # See the env block on the verdict step for the measurement behind it.
   #
   # A FORK pull request gets only the `label` switch. `paths`, `sample` and
   # `content` are off for it: about half the suites these three started were
@@ -260,7 +261,11 @@ jobs:
               # GNU-only flag (`date -d`, `grep -P`, `sha256sum -c`) is in reach.
               - "test/test_ship_report_*.py"
               - ".github/workflows/ship-report.yml"
-              - ".github/scripts/code-review-history.sh"
+              # Every CI shell script: each one is driven by a test under
+              # test/, which runs it against the host's userland (BSD `tr`
+              # broke test_added_text_lines.py on the Dec 7 nightly). Also on
+              # `darwin_uncapped` below.
+              - ".github/scripts/*.sh"
               - "test/test_code_review_history_fetch.py"
               - "src/kiro_crew/cloud/ssm.py"
               - "test/test_cloud_ssm.py"
@@ -271,12 +276,21 @@ jobs:
               # This lane and the workflow it calls.
               - ".github/workflows/macos-on-demand.yml"
               - ".github/workflows/platform-tests.yml"
+            # A subset of `darwin` that the pool ceiling never refuses: the
+            # run waits in the macOS queue instead of being skipped. Only
+            # paths whose darwin break has already slipped past a capped PR
+            # into the nightly belong here, and every entry must also be on
+            # `darwin`. Measured 2026-11-24..12-07: 5 of 3760 merged commits
+            # touched one, about 0.7 extra suite runs a day.
+            darwin_uncapped:
+              - ".github/scripts/*.sh"
 
       - name: Combine the four switches
         id: verdict
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PATHS_HIT: ${{ steps.filter.outputs.darwin }}
+          UNCAPPED_HIT: ${{ steps.filter.outputs.darwin_uncapped }}
           LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -370,13 +384,18 @@ jobs:
             *,label,*) ;;
             ,,) ;;
             *)
+              # A `darwin_uncapped` path waits for the pool instead of being
+              # skipped: a skip there has already let a darwin break reach the
+              # nightly. Checked before the count, so it spends no API read.
+              if [ "${UNCAPPED_HIT:-false}" = "true" ]; then
+                echo "::notice::macOS suite on ${HEAD_SHA:0:12} touches a darwin_uncapped path; the pool ceiling does not apply, so it waits in the macOS queue"
               # First attempt only. A re-run must not be able to turn a RED lane
               # into a skip just because the pool happened to be busy the second
               # time; that is the same property the SHA sample protects, and it
               # only holds if the ceiling cannot move a verdict from red to
               # absent. The reverse direction is safe, so a re-run of a capped
               # run may go on to run the suite.
-              if [ "$RUN_ATTEMPT" = "1" ]; then
+              elif [ "$RUN_ATTEMPT" = "1" ]; then
                 ids=""
                 unreadable=""
                 for status in in_progress queued; do

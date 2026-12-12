@@ -601,7 +601,7 @@ async def api_project_tree(request: web.Request) -> web.Response:
     """
     state: DashboardState = request.app["state"]
     caller = request.get("user", "dashboard")
-    raw = request.query.get("path", "").strip()
+    raw = request.query.get("path", "")
     if not raw:
         return web.json_response({"error": "path required", "code": "path_required"}, status=400)
     project = await asyncio.to_thread(_match_known_project_for, _slot_project_snapshot(state), raw)

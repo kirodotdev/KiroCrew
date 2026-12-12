@@ -42,7 +42,6 @@ def _surfaced(monkeypatch, lost: list[str]) -> list[dict]:
     # the filesystem and are covered by their own tests.
     monkeypatch.setattr(chat_runner, "_surface_overlong_hook_commands", _nothing)
     monkeypatch.setattr(chat_runner, "_surface_withheld_project_hooks", _nothing)
-    monkeypatch.setattr(chat_runner, "_surface_withheld_project_hook_files", _nothing)
     client = SimpleNamespace(
         capabilities=capabilities_for(ACP_BACKEND_KAS),
         cwd="",

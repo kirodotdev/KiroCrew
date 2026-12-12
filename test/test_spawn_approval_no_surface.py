@@ -28,9 +28,7 @@ def _close_subagent_managers(close_subagent_managers):
     """Every manager built here is closed at teardown; the body is in ``conftest``."""
 
 
-# --------------------------------------------------------------------------
 # Manager-level doubles (same posture as test_subagent_spawn_approval_parked)
-# --------------------------------------------------------------------------
 
 
 def _mock_sessions() -> MagicMock:
@@ -311,9 +309,7 @@ class TestTheOtherTwoOutcomesAreUnchanged:
             await asyncio.sleep(0)
 
 
-# --------------------------------------------------------------------------
 # The probe, and the callback that consults it
-# --------------------------------------------------------------------------
 
 
 def _probe(state: object, *, slack: object = MagicMock()) -> bool:

@@ -520,6 +520,20 @@ def test_others_wrote_reads_the_stored_authors() -> None:
     assert attr.others_wrote(SimpleNamespace(messages=[owner_row, bob_row]))
 
 
+def test_a_withdrawn_steer_is_no_row_its_author_wrote() -> None:
+    owner_row = {"role": "user", "meta": {MESSAGE_AUTHOR_META_KEY: OWNER.to_public_dict()}}
+    withdrawn = {
+        "role": "user",
+        "content": "",
+        "meta": {
+            MESSAGE_AUTHOR_META_KEY: BOB.to_public_dict(),
+            "steer": True,
+            "steerState": "retracted",
+        },
+    }
+    assert not attr.others_wrote(SimpleNamespace(messages=[owner_row, withdrawn]))
+
+
 @pytest.mark.usefixtures("ample_host_resources")
 def test_a_replayed_row_that_opens_with_a_look_alike_tag_keeps_its_label(tmp_path) -> None:
     # The replay writes ``User: <content>``, so a tag a teammate typed as the first

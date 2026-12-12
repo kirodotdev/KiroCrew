@@ -33,9 +33,7 @@ pytestmark = [
 ]
 
 
-# ---------------------------------------------------------------------------
 # Filesystem helpers
-# ---------------------------------------------------------------------------
 
 
 class TestRmtreeForce:
@@ -252,9 +250,7 @@ class TestChmodHelpers:
         pc.fchmod_safe(3, 0o600)
 
 
-# ---------------------------------------------------------------------------
 # Windows SIDs
-# ---------------------------------------------------------------------------
 
 
 def _token_dlls(
@@ -466,9 +462,22 @@ class TestRestrictToOwner:
 
     def test_make_owner_only_dir_warns_instead_of_raising(self, monkeypatch, caplog, tmp_path):
         target = tmp_path / "secrets"
+        # Loose first, so the tighten has a write to make: an already owner-only
+        # directory takes no chmod, and the failing one below would never run.
+        target.mkdir()
+        # A deliberately loose fixture under tmp_path, so the tighten has a write to make.
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
+        os.chmod(target, 0o755)
+        real_chmod = os.chmod
+        under_test = pc.restrict_dir_to_owner.__code__
 
-        def _boom(*_a: Any, **_k: Any) -> None:
-            raise OSError("no perms")
+        def _boom(path: Any, mode: int, *args: Any, **kwargs: Any) -> None:
+            # Only restrict_dir_to_owner's own chmod fails: pc.os IS the stdlib os, so
+            # every other call, the SEL writer thread's lockdown of its log among them,
+            # goes to the real chmod.
+            if sys._getframe(1).f_code is under_test:
+                raise OSError("no perms")
+            real_chmod(path, mode, *args, **kwargs)
 
         monkeypatch.setattr(pc, "IS_WINDOWS", False)
         # The POSIX tightening now goes through restrict_dir_to_owner, which
@@ -479,7 +488,7 @@ class TestRestrictToOwner:
         with caplog.at_level(logging.WARNING, logger=pc.logger.name):
             pc.make_owner_only_dir(target)
         assert target.is_dir()
-        assert any("owner-only" in r.getMessage() for r in caplog.records)
+        assert any("could not restrict directory" in r.getMessage() for r in caplog.records)
 
     def test_make_owner_only_dir_uses_the_dacl_on_windows(self, monkeypatch, tmp_path):
         called: list[Any] = []
@@ -503,9 +512,7 @@ class TestRestrictToOwner:
         assert wrong == []
 
 
-# ---------------------------------------------------------------------------
 # Executable / interpreter discovery
-# ---------------------------------------------------------------------------
 
 
 class TestExecutableDiscovery:

@@ -101,17 +101,20 @@ class TestLaunchResolutionTrust:
 
     @staticmethod
     def _protected(monkeypatch, root, *, writable=False):
-        r"""Treat *root* as a protected install root, with its create-probe scripted.
+        r"""Treat *root* as a protected install root, with its folder and file answers scripted.
 
         Stands in for ``C:\Program Files``: ``_under_protected`` compares against
         whatever ``_protected_roots`` returns, so the rule is assertable without the
         operator's real filesystem — and without the privilege dependence that made three
         of these tests fail on CI's elevated runner, which genuinely can write ``System32``.
+        The create probe answers *writable*; no folder is owned by this account or grants it
+        a change right, and no file is replaceable, unless a test says otherwise.
         """
         from kiro_crew.computer_use import launch_windows
 
         monkeypatch.setattr(launch_windows, "_protected_roots", lambda: (str(root),))
         monkeypatch.setattr(launch_windows, "_directory_is_writable", lambda _d: writable)
+        monkeypatch.setattr(launch_windows, "_directory_is_changeable", lambda _d: False)
         monkeypatch.setattr(launch_windows, "_file_is_replaceable", lambda _p: False)
         return launch_windows
 
@@ -346,8 +349,10 @@ class TestLaunchResolutionTrust:
         # alone. A file under ``tmp_path`` is genuinely rewritable by this user, and the
         # separate file probe correctly refuses on it — which would otherwise mask whichever
         # branch this test is about. Its own coverage is
-        # ``test_a_WRITABLE_executable_under_a_protected_root_is_refused``.
+        # ``test_a_WRITABLE_executable_under_a_protected_root_is_refused``. The folders' owner
+        # and rights answers are injected for the same reason.
         monkeypatch.setattr(launch_windows, "_file_is_replaceable", lambda _p: False)
+        monkeypatch.setattr(launch_windows, "_directory_is_changeable", lambda _d: False)
 
         monkeypatch.setattr(launch_windows, "_directory_is_writable", lambda _d: True)
         assert launch_windows._under_protected(str(planted)) is False
@@ -459,8 +464,8 @@ class TestLaunchResolutionTrust:
         On Windows ``os.access(.., W_OK)`` reports the read-only ATTRIBUTE and never consults
         the ACL, so it answers True for every ``System32`` binary — using it would refuse the
         whole catalog. Measured from an unelevated shell: ``os.access`` says writable for
-        ``System32\\notepad.exe`` while opening it ``O_RDWR`` is denied. This asserts the real
-        binary stays trusted, which an ``os.access``-based check could not.
+        ``System32\\notepad.exe`` while its ACL grants this account no write. This asserts the
+        real binary stays trusted, which an ``os.access``-based check could not.
         """
         from kiro_crew.computer_use import launch_windows
 
@@ -470,7 +475,10 @@ class TestLaunchResolutionTrust:
         if launch_windows._file_is_replaceable(real):
             # An elevated process really can rewrite it, and refusing is then correct.
             pytest.skip("this process can write System32, so the refusal is the right answer")
+        # The folder answers are scripted, as the create probe is: an elevated runner can
+        # change ``System32`` itself, and this asserts the file's own check.
         monkeypatch.setattr(launch_windows, "_directory_is_writable", lambda _d: False)
+        monkeypatch.setattr(launch_windows, "_directory_is_changeable", lambda _d: False)
         assert launch_windows._under_protected(real) is True
 
     def test_a_file_this_user_OWNS_is_replaceable_whatever_its_ACL_says(
@@ -492,12 +500,8 @@ class TestLaunchResolutionTrust:
         target = tmp_path / "app.exe"
         target.write_bytes(b"MZ")
         monkeypatch.setattr(launch_windows, "_owned_by_current_user", lambda _p: True)
-        # Even with write denied at the ACL — which is what the raw open would report.
-        monkeypatch.setattr(
-            launch_windows.os,
-            "open",
-            lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("Access is denied")),
-        )
+        # Even with every change right denied at the ACL.
+        monkeypatch.setattr(launch_windows, "_change_rights_granted", lambda _p, _rights: False)
         assert launch_windows._file_is_replaceable(str(target)) is True
 
     def test_an_UNKNOWABLE_owner_fails_CLOSED(self, monkeypatch, tmp_path):
@@ -537,7 +541,7 @@ class TestLaunchResolutionTrust:
 
     def test_the_file_write_probe_modifies_nothing(self, tmp_path):
         # It runs on a binary about to be ALLOWED, so it must not damage a real installed
-        # application: ``O_RDWR`` with no ``O_TRUNC`` and no write.
+        # application: the owner and rights reads change nothing.
         from kiro_crew.computer_use import launch_windows
 
         target = tmp_path / "app.exe"
@@ -545,49 +549,26 @@ class TestLaunchResolutionTrust:
         assert launch_windows._file_is_replaceable(str(target)) is True
         assert target.read_bytes() == b"MZ-ORIGINAL-BYTES"
 
-    @pytest.mark.parametrize(
-        ("error", "expected"),
-        [
-            (PermissionError("denied"), False),
-            (FileNotFoundError("gone"), False),
-            (IsADirectoryError("a directory"), False),
-            (OSError("device not ready"), True),
-        ],
-    )
-    def test_the_open_probe_fails_CLOSED_on_anything_but_a_denial(
-        self, monkeypatch, tmp_path, error, expected
+    @pytest.mark.parametrize(("granted", "expected"), [(False, False), (True, True), (None, True)])
+    def test_the_rights_check_fails_CLOSED_on_anything_but_a_denial(
+        self, monkeypatch, tmp_path, granted, expected
     ):
-        """The ACL half of the rule, and its four outcomes.
+        """The ACL half of the rule, and its three outcomes.
 
-        A denial is the answer that means "not replaceable"; a path that is not there is not
-        replaceable either, and the basename plus protected-root checks have already vouched
-        for the path's shape. Anything else is "assume replaceable", so the caller refuses — a
-        file that cannot be examined is not evidence that it is trustworthy.
+        A security descriptor that grants this token no right to change the file is the
+        answer that means "not replaceable". A granted right means replaceable, and so does
+        a rights check that could not run, so the caller refuses: a file that cannot be
+        examined is not evidence that it is trustworthy.
 
-        Ownership is scripted to ``False`` so this reaches the open at all: an owned file
-        short-circuits earlier, which is the point of that check and is covered separately.
+        Ownership is scripted to ``False`` so this reaches the rights check at all: an owned
+        file short-circuits earlier, which is the point of that check and is covered
+        separately.
         """
         from kiro_crew.computer_use import launch_windows
 
-        def boom(*_args, **_kwargs):
-            raise error
-
         monkeypatch.setattr(launch_windows, "_owned_by_current_user", lambda _p: False)
-        monkeypatch.setattr(launch_windows.os, "open", boom)
+        monkeypatch.setattr(launch_windows, "_change_rights_granted", lambda _p, _rights: granted)
         assert launch_windows._file_is_replaceable(str(tmp_path / "app.exe")) is expected
-
-    def test_an_ACCEPTED_open_means_replaceable_and_closes_the_handle(self, monkeypatch, tmp_path):
-        # The positive half: a file the ACL lets this user write is replaceable, and the
-        # descriptor is closed rather than leaked into the gateway's table.
-        from kiro_crew.computer_use import launch_windows
-
-        target = tmp_path / "app.exe"
-        target.write_bytes(b"MZ")
-        closed: list[int] = []
-        monkeypatch.setattr(launch_windows, "_owned_by_current_user", lambda _p: False)
-        monkeypatch.setattr(launch_windows.os, "close", closed.append)
-        assert launch_windows._file_is_replaceable(str(target)) is True
-        assert len(closed) == 1
 
     def test_the_write_probe_is_removed(self, tmp_path):
         # The probe is only ever created where the launch then refuses, but a leftover
@@ -1275,8 +1256,8 @@ class TestMacOSBundleVerification:
         independently. These directory tests use a synthetic ``/Applications/Foo.app`` —
         deliberately, since a real bundle's parent is not assertable — and both replace
         probes fail CLOSED on a path that does not exist, which is correct behaviour and
-        would mask every directory answer. Their own coverage is the ``_REPLACEABLE`` tests,
-        which build a real bundle and inject ownership.
+        would mask every directory answer. Their own coverage is the tests named
+        ``*replaceable*``, which build a real bundle and inject ownership.
         """
         from kiro_crew.computer_use import launch_macos
 
@@ -1814,13 +1795,14 @@ class TestLaunchDispatch:
         caller did not type; this pins the resolved check alone.
         """
         who = LaunchIdentity(display="Fake Draw", key="dev.kirocrew.fake.draw")
+        verify = FakeComputerUseBackend().verify_anchor  # the plain name match
         for spelling in ("fake draw", "dev.kirocrew.fake.draw"):
             cfg = policy.PolicyConfig(allowed_apps=(spelling,))
-            assert tools._launch_refusal(who, cfg) is None, f"allowed_apps={spelling!r} refused"
+            assert not tools._launch_refusal(who, cfg, verify_anchor=verify), spelling
         # The positive control: an allow-list naming a DIFFERENT app still refuses, so
         # the two assertions above cannot pass on an implementation that allows anything.
         narrow = policy.PolicyConfig(allowed_apps=("something else",))
-        assert tools._launch_refusal(who, narrow) is not None
+        assert tools._launch_refusal(who, narrow, verify_anchor=verify) is not None
 
     def test_the_operators_DENY_list_gates_the_launch(self, fake_computer_backend, tmp_path):
         """The operator's own lists must gate the one verb that starts a process.
@@ -1960,11 +1942,14 @@ def test_launch_windows_imports_no_platform_module_at_MODULE_SCOPE():
             module_scope.update(alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             module_scope.add(node.module.split(".")[0])
-    # The stdlib modules that exist everywhere, plus this package.
+    # The stdlib modules that exist everywhere, plus this package. ``ctypes`` is one: it
+    # imports on every platform, and only loading a library (``WinDLL``) needs Windows.
     assert "winreg" not in module_scope
     assert module_scope <= {
         "__future__",
+        "ctypes",
         "dataclasses",
+        "enum",
         "logging",
         "os",
         "subprocess",

@@ -27,6 +27,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any, Callable, Mapping
 
+from kiro_crew.history_schema import is_retracted_steer_row
 from kiro_crew.shared_crew.collab import (
     SETTLED_BY_HOST,
     DecisionKind,
@@ -99,6 +100,8 @@ def request_principal(request: Any) -> Principal:
 def turn_initiator(messages: object) -> Principal:
     """The author of the newest user row in *messages*, else Unknown.
 
+    A steer the person took back is stepped past.
+
     The author stamp is display data written by the server when it accepted the
     message.
     """
@@ -108,6 +111,9 @@ def turn_initiator(messages: object) -> Principal:
         return Principal.unknown()
     for message in reversed(messages):
         if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        if is_retracted_steer_row(message):
+            # Taken back before the turn read it: it started nothing.
             continue
         meta = message.get("meta")
         if isinstance(meta, dict):

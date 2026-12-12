@@ -78,9 +78,9 @@ def _register_skills(
         # the app's name that empty dir masks it: ``_ensure_builtin_skills`` copies
         # at gateway start, app registration runs after, and the mkdir then leaves a
         # directory whose ``SKILL.md`` is gone — so every SOP the app's cron prompts
-        # point at silently does not exist on disk. Observed with ops-mission-control,
-        # whose skill ships under ``builtin_skills/`` precisely because a builtin's
-        # app dir is never copied into the data home.
+        # point at silently does not exist on disk. A former built-in whose skill
+        # shipped under ``builtin_skills/`` (Ops Mission Control's did, because a
+        # builtin's app dir is never copied into the data home) shares its name so.
         return registered
 
     skills_root = _skills_dir()
@@ -183,8 +183,9 @@ def _deregister_skills(app_name: str) -> int:
     skill's real directory, not an app-owned link farm. Blowing it away deletes a
     shipped skill and every SOP under it, leaving the app's cron prompts pointing at
     missing files — silently, since a missing skill file is not an error anywhere.
-    Real case: ops-mission-control, whose skill ships under ``builtin_skills/``
-    because a builtin app's own directory is never copied into the data home.
+    Real case: a former built-in whose skill shipped under ``builtin_skills/`` (Ops
+    Mission Control's did), because a builtin app's own directory is never copied
+    into the data home.
     """
     skills_root = _skills_dir()
     app_skills_dir = skills_root / app_name

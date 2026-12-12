@@ -35,10 +35,11 @@ describe('ChatInput — the focus prefetch goes through the bounded client', () 
     mockApi.skills.mockImplementation(() =>
       new Promise((_res, rej) =>
         setTimeout(() => rej(new DOMException('deadline exceeded', 'TimeoutError')), 5)))
-    renderWithProviders(<ChatInput value="" onChange={vi.fn()} onSend={vi.fn()} />)
+    const { queryClient } = renderWithProviders(<ChatInput value="" onChange={vi.fn()} onSend={vi.fn()} />)
     fireEvent.focus(screen.getByLabelText('Message input'))
     await waitFor(() => expect(mockApi.skills).toHaveBeenCalled())
     // Settling is the whole point; an unhandled rejection here would fail the run.
-    await new Promise(r => setTimeout(r, 30))
+    // The deadline rejection settles the read: nothing is left fetching.
+    await waitFor(() => expect(queryClient.isFetching({ queryKey: ['skills'] })).toBe(0))
   })
 })

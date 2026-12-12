@@ -46,7 +46,8 @@ from kiro_crew.sandbox_leaves import (
 #:    * ``aws_service_consent.json`` — ``aws_consent._read_all`` returns ``{}`` for
 #:      both absent and empty, so every service stays unconfirmed;
 #:    * ``denied_commands.json`` — ``hooks.load_denied_commands_state`` returns ``{}``
-#:      for both, so nothing is opted out (criterion 2 is argued at its entry);
+#:      for both, so no built-in rule is turned on and only the floors and pins
+#:      apply, the shipped default (criterion 2 is argued at its entry);
 #:    * ``decisions_consent.json`` — ``decisions.consent.load_state`` reads ``{}``
 #:      as NOT CONSENTED, which is what an absent keystone means;
 #:    * ``memory_provider_consent.json`` — ``memory_provider.consent.read_grants``
@@ -166,6 +167,11 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # seal skips the directory until that first write, and a sandboxed shell could
     # create it and plant the ``kirocrew`` every later PATH lookup finds first.
     "kirocrew-bin",
+    # The cron store directory. An empty directory reads as a store with no jobs,
+    # exactly as an absent one, and the bind is live, so every save the gateway
+    # makes is seen. Without pre-creation a sandbox could create the name and put
+    # a job in it before the gateway's first save.
+    "cron-store",
     # The redaction allow-list, on the same argument: no file means no host
     # allowed, which is what an empty directory means too, and the bind is live.
     "redaction-allow",
@@ -250,6 +256,7 @@ _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "models",
     "kirocrew-bin",
     "redaction-allow",
+    "cron-store",
     "host-exec-grants",
     "worktree-leftovers",
     "pi-gate",
@@ -341,6 +348,10 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
     "kirocrew-bin": (
         "sealed kirocrew link",
         "the agent could choose the kirocrew every later PATH lookup runs",
+    ),
+    "cron-store": (
+        "sealed cron store",
+        "the agent could schedule work of its own choosing, with its own approval mode",
     ),
     "redaction-allow": (
         "sealed redaction allow-list",
@@ -574,6 +585,13 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
     # stop. An empty lock file is absent-equivalent by definition: its content
     # is never read, only its identity is locked.
     "agent_model_state.json.lock",
+    # The Connections tool-alias ownership record. Criterion 1: ``alias_record.load_claimed``
+    # reads ``{}`` (no matching ``version``) as no claim, exactly as it reads an absent
+    # file. Criterion 2: a reader frozen at ``{}`` claims nothing, so the rebuild keeps
+    # every alias rather than deleting one, the direction ``alias_record`` invariant 4
+    # already takes. The record is written only when the alias map changes, and only by
+    # the gateway, so the file seal rarely sees a rename.
+    "connections-tool-aliases.json",
 )
 
 #: The one masked leaf that carries its own argument (see the sibling-gap note

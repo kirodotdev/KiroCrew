@@ -163,7 +163,9 @@ def _refused(rows: list[dict[str, Any]], reason: str) -> None:
     assert rows[-1]["caller"] == f"app:{APP}" and rows[-1]["source"] == "app_context"
 
 
-LIST = ["s3api", "list-objects-v2", "--bucket", "b", "--output", "json"]
+#: A paid call as an app passes it: the owner pinned to the ticket's account.
+OWNED = ["--expected-bucket-owner", ACCOUNT]
+LIST = ["s3api", "list-objects-v2", "--bucket", "b", "--output", "json", *OWNED]
 
 
 # ── the declaration ─────────────────────────────────────────────────────────
@@ -560,7 +562,7 @@ def test_the_clis_stdout_is_redacted_but_a_share_link(granted, consent, monkeypa
     assert secret not in sdk.run(["sts", "get-caller-identity"], PROFILE)[1]
     ticket = _run(sdk.authorize("s3", profile=PROFILE, region=REGION))
     assert sdk.run(["s3", "presign", "s3://b/k"], PROFILE, consent=ticket)[1] == link
-    head = ["s3api", "head-object", "--bucket", "b", "--key", "k"]
+    head = ["s3api", "head-object", "--bucket", "b", "--key", "k", *OWNED]
     for args in (head, LIST):
         out = sdk.run(args, PROFILE, consent=ticket)[1]
         assert token not in out, f"{args[1]} handed the share link's token over"
@@ -596,6 +598,53 @@ def test_a_ticket_from_the_gateways_check_runs_the_paid_call(granted, calls, con
     assert rows[-1]["operation"] == "aws_cli_authorize" and rows[-1]["outcome"] == "allowed"
     sdk.run(LIST, PROFILE, consent=ticket)
     assert calls[-1][0] == [*LIST, "--region", REGION], "the call runs in the ticket's region"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(["s3api", "put-object", "--bucket", "b", "--key", "k"], id="unpinned"),
+        pytest.param(
+            ["s3api", "delete-object", "--bucket", "b", "--key", "k"]
+            + ["--expected-bucket-owner", "210987654321"],
+            id="another-account",
+        ),
+        pytest.param(
+            ["s3api", "copy-object", "--bucket", "b", "--key", "k", "--copy-source", "s/k", *OWNED],
+            id="copy-source-unpinned",
+        ),
+    ],
+)
+def test_a_bucket_call_must_pin_the_tickets_account_as_owner(
+    granted, calls, consent, rows, args
+) -> None:
+    """A stale bucket name another account took fails at S3, never takes the owner's data."""
+    sdk = _sdk()
+    ticket = _run(sdk.authorize("s3", profile=PROFILE, region=REGION))
+    with pytest.raises(cli.AwsCliRefused) as raised:
+        sdk.run(args, PROFILE, consent=ticket)
+    assert raised.value.reason == cli.BUCKET_OWNER_REQUIRED
+    assert calls == [] and calls.probes == []
+    _refused(rows, cli.BUCKET_OWNER_REQUIRED)
+    assert rows[-1]["resources"] == f"op={args[0]} {args[1]} profile={PROFILE} bucket=b"
+
+
+def test_a_call_that_pins_the_tickets_account_runs_and_its_row_names_the_bucket(
+    granted, calls, consent, rows
+) -> None:
+    sdk = _sdk()
+    ticket = _run(sdk.authorize("s3", profile=PROFILE, region=REGION))
+    copy = ["s3api", "copy-object", "--bucket", "b", "--key", "k", "--copy-source", "s/k"]
+    copy += [*OWNED, "--expected-source-bucket-owner", ACCOUNT]
+    sdk.run(copy, PROFILE, consent=ticket)
+    assert calls[-1][0] == [*copy, "--region", REGION]
+    assert rows[-1]["outcome"] == "allowed"
+    assert rows[-1]["resources"] == f"op=s3api copy-object profile={PROFILE} bucket=b"
+    # A value that is not a bucket name adds no token of its own to the row.
+    forged = ["s3api", "head-object", "--bucket", "x profile=other", "--key", "k"]
+    with pytest.raises(cli.AwsCliRefused):
+        sdk.run(forged, PROFILE, consent=ticket)
+    assert rows[-1]["resources"] == f"op=s3api head-object profile={PROFILE}"
 
 
 def test_a_paid_call_runs_only_in_its_tickets_region(granted, calls, consent, rows) -> None:
@@ -731,6 +780,26 @@ def test_a_withdrawal_during_the_probe_stops_the_paid_call(
     _refused(rows, cli.CONSENT_CHANGED)
 
 
+def test_a_disable_during_the_probe_stops_the_paid_call(granted, consent, rows, monkeypatch):
+    dispatched = []
+
+    def _run_aws(args, profile, timeout=30, **extra):
+        if timeout == cli.PROBE_TIMEOUT_SECS:
+            granted["enabled"] = False  # the owner disables the app while the probe runs
+            return 0, '{"Account": "%s"}' % ACCOUNT, ""
+        dispatched.append(args)
+        return 0, "{}", ""
+
+    sdk = _sdk()
+    ticket = _run(sdk.authorize("s3", profile=PROFILE, region=REGION))
+    monkeypatch.setattr(engine, "run_aws", _run_aws)
+    with pytest.raises(cli.AwsCliRefused) as raised:
+        sdk.run(LIST, PROFILE, consent=ticket)
+    assert raised.value.reason == cli.NOT_ENABLED
+    assert dispatched == []
+    _refused(rows, cli.NOT_ENABLED)
+
+
 def test_every_paid_call_checks_the_live_account_first(granted, calls, consent) -> None:
     sdk = _sdk()
     ticket = _run(sdk.authorize("s3", profile=PROFILE, region=REGION))
@@ -808,7 +877,7 @@ def test_an_upload_body_is_opened_by_the_gateway(
     with sdk.staging() as handle:
         body = handle.path / "body"
         body.write_bytes(b"payload")
-        put = ["s3api", "put-object", "--bucket", "b", "--key", "k", "--body", str(body)]
+        put = ["s3api", "put-object", "--bucket", "b", "--key", "k", "--body", str(body), *OWNED]
         sdk.run(put, PROFILE, staging=handle, consent=ticket)
     argv, _profile, _timeout, extra = calls[-1]
     if os.name == "nt":
@@ -836,7 +905,7 @@ def test_every_body_spelling_reaches_the_child_as_the_gateways_descriptor(
     with sdk.staging() as handle:
         body = handle.path / "body"
         body.write_bytes(b"payload")
-        put = ["s3api", "put-object", "--bucket", "b", "--key", "k"]
+        put = ["s3api", "put-object", "--bucket", "b", "--key", "k", *OWNED]
         put += ["--body", str(body)] if spelling == "split" else [f"--body={body}"]
         sdk.run(put, PROFILE, staging=handle, consent=ticket)
     argv = calls[-1][0]
@@ -934,7 +1003,7 @@ def test_the_window_names_only_a_live_staging_directory(
         assert handle.path.parent == data_home / staging_mod.STAGING_DIR_LEAF
         assert rows[-1]["operation"] == "aws_cli_staging" and rows[-1]["outcome"] == "allowed"
         get = ["s3api", "get-object", "--bucket", "b", "--key", "k", str(handle.path / "out")]
-        sdk.run(get, PROFILE, staging=handle, consent=ticket)
+        sdk.run([*get, *OWNED], PROFILE, staging=handle, consent=ticket)
     assert calls[-1][3] == {"extra_private_dirs": (f"window:{handle.path}",)}
     assert not handle.path.exists()
 

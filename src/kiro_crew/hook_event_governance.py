@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -166,30 +166,53 @@ def hook_refusal(session_key: str, hook: object) -> "str | None":
     from kiro_crew.edition_locks import locked_off
     from kiro_crew.platform.context import PlatformCompositionError
 
-    name = hook_policy_name(hook)
-    stable = hook_stable_name(hook)
     lts = locked_off()
-    try:
+
+    def ask(asked: str) -> object:
         from kiro_crew.platform.governance_profiles import vet_and_audit
 
-        # Audited both ways, once per name: a grant on this list is a permission
-        # decision too, and the outcome is read from exactly these answers.
-        decisions = [
-            vet_and_audit(
-                SCRIPT_HOOKS_SCOPE,
-                f"hooks:{asked}",
-                session_key=session_key,
-                tool_name=f"run_script_hook:{asked}",
-                log_warning=False,
-                fail_closed=lts,
-            )
-            for asked in ((name, stable) if stable else (name,))
-        ]
+        return vet_and_audit(
+            SCRIPT_HOOKS_SCOPE,
+            f"hooks:{asked}",
+            session_key=session_key,
+            tool_name=f"run_script_hook:{asked}",
+            log_warning=False,
+            fail_closed=lts,
+        )
+
+    try:
+        return _name_refusal(hook, ask)
     except PlatformCompositionError:
         raise
     except Exception:
         logger.debug("hook name governance unavailable", exc_info=True)
         return "script_hooks governance unavailable (fail-closed)" if lts else None
+
+
+def hook_refusal_without_audit(session_key: str, hook: object) -> "str | None":
+    """What :func:`hook_refusal` answers, without a decision row per name.
+
+    An evaluation error refuses in every edition. Blocking: call off the event loop.
+    """
+
+    def ask(asked: str) -> object:
+        from kiro_crew.platform.governance_profiles import governance_permits
+
+        return governance_permits(
+            SCRIPT_HOOKS_SCOPE,
+            f"hooks:{asked}",
+            session_key=session_key,
+            log_warning=False,
+            fail_closed=True,
+        )
+
+    return _name_refusal(hook, ask)
+
+
+def _name_refusal(hook: object, ask: Callable[[str], object]) -> "str | None":
+    name = hook_policy_name(hook)
+    stable = hook_stable_name(hook)
+    decisions = [ask(asked) for asked in ((name, stable) if stable else (name,))]
     binding = [d for d in decisions if _binds(d)]
     if binding or not any(getattr(d, "permitted", False) for d in decisions):
         also = f" (also {stable!r})" if stable else ""
