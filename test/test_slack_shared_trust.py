@@ -490,25 +490,44 @@ def test_a_linked_thread_sends_a_chat_user_to_their_own_turn(monkeypatch, level,
         slack.post_message.assert_not_awaited()
 
 
-def test_the_native_path_tells_a_chat_user_and_runs_nothing(monkeypatch):
+def _served(monkeypatch, user, *, review):
+    ran: list = []
+
+    async def _chat(*a, **k):
+        ran.append(a)
+
+    monkeypatch.setattr(shared_chat_turn, "run_shared_chat_turn", _chat)
+    slack = MagicMock(post_message=AsyncMock())
+    served = asyncio.run(
+        shared_chat_turn.served_as_chat_user(
+            slack, MagicMock(), "C1", "hi", None, KEY_TS, user, review=review
+        )
+    )
+    return served, ran, slack
+
+
+def test_the_native_path_hands_a_chat_user_to_the_toolless_turn(monkeypatch):
     from kiro_crew.slack.shared_access import SHARED_CHAT_UNSERVED_TEXT
 
     _install(monkeypatch, trust="chat")
-    slack = MagicMock(post_message=AsyncMock())
-    assert asyncio.run(shared_chat_turn.refused_on_native_path(slack, "C1", KEY_TS, FRIEND))
+    served, ran, slack = _served(monkeypatch, FRIEND, review=False)
+    assert served and len(ran) == 1 and not slack.post_message.await_count
+    # A review-mode channel holds replies for the owner; the tool-less turn does not.
+    served, ran, slack = _served(monkeypatch, FRIEND, review=True)
+    assert served and ran == []
     slack.post_message.assert_awaited_once_with("C1", SHARED_CHAT_UNSERVED_TEXT, KEY_TS)
     _install(monkeypatch, trust="prompt")
-    assert not asyncio.run(shared_chat_turn.refused_on_native_path(slack, "C1", KEY_TS, FRIEND))
-    assert not asyncio.run(shared_chat_turn.refused_on_native_path(slack, "C1", KEY_TS, OWNER))
+    assert _served(monkeypatch, FRIEND, review=False)[:2] == (False, [])
+    assert _served(monkeypatch, OWNER, review=False)[:2] == (False, [])
 
 
-def test_every_native_entry_refuses_a_chat_user_before_anything_runs(monkeypatch):
+def test_every_native_entry_hands_a_chat_user_off_before_anything_runs(monkeypatch):
     _install(monkeypatch, trust="chat")
-    slack = MagicMock(post_message=AsyncMock())
+    chat = AsyncMock()
+    monkeypatch.setattr(shared_chat_turn, "run_shared_chat_turn", chat)
     sessions = MagicMock()
-    asyncio.run(handler.handle_message(slack, sessions, "C1", "run ls", None, KEY_TS, FRIEND))
-    slack.post_message.assert_awaited_once()
-    assert "chat-only" in slack.post_message.await_args.args[1]
+    asyncio.run(handler.handle_message(MagicMock(), sessions, "C1", "pick A", None, KEY_TS, FRIEND))
+    chat.assert_awaited_once()
     sessions.get_or_create.assert_not_called()
 
 
@@ -562,3 +581,20 @@ def test_a_code_channels_opener_at_chat_level_drives_nothing(monkeypatch, level,
     assert opener_admitted(channel, FRIEND) is admitted
     # A Conductor thread admits every shared user, chat included.
     assert opener_admitted(conductor, FRIEND) is True
+
+
+def test_a_chat_user_never_claims_a_channel_bot_or_conductor(monkeypatch):
+    from kiro_crew.slack import channel_handler
+
+    _install(monkeypatch, trust="chat")
+    may_claim, claim = AsyncMock(return_value=True), AsyncMock(return_value=False)
+    monkeypatch.setattr(channel_handler, "may_claim", may_claim)
+    monkeypatch.setattr(channel_handler, "claim", claim)
+    slack = MagicMock(post_message=AsyncMock())
+    outcome = asyncio.run(
+        handler.route_linked_thread("hello", "slack:t1", FRIEND, "C1", slack, "t1")
+    )
+    assert outcome is handler.LinkedRoute.UNROUTED
+    may_claim.assert_not_awaited()
+    claim.assert_not_awaited()
+    slack.post_message.assert_not_awaited()

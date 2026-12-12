@@ -1109,12 +1109,24 @@ async def handle_message(
     ):
         await _sc_turn_gate.run_slack_message(handle_message, _sc_args)
         return
-    # A shared user at the ``chat`` trust level runs no tools, and this native path
-    # has no tool-less turn: every entry (direct, queued, a button re-dispatch) is
-    # refused here. After ``_sc_args``, which must name only the parameters.
-    from kiro_crew.slack.shared_chat_turn import refused_on_native_path
+    # A shared user at the ``chat`` trust level runs no tools: every entry here (a
+    # queued message, an OPTIONS or modal answer) takes their own tool-less turn
+    # instead. After ``_sc_args``, which must name only the parameters.
+    from kiro_crew.slack.shared_chat_turn import served_as_chat_user
 
-    if await refused_on_native_path(slack, channel, thread_ts or msg_ts, user_id):
+    if await served_as_chat_user(
+        slack,
+        sessions,
+        channel,
+        text,
+        thread_ts,
+        msg_ts,
+        user_id,
+        review=channel_activation == ACTIVATION_REVIEW,
+        context_builder=context_builder,
+        user_display_name=user_display_name,
+        start_priority=start_priority,
+    ):
         return
     Stats().inc_message_received()
     _t0 = time.monotonic()

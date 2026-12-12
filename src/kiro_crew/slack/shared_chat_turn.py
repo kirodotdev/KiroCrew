@@ -88,12 +88,28 @@ async def run_shared_chat_turn(
     )
 
 
-async def refused_on_native_path(slack: Any, channel: str, reply_ts: str, user_id: str) -> bool:
-    """Whether *user_id* is a ``chat`` user, told so, on the native path.
+async def served_as_chat_user(
+    slack: Any,
+    sessions: Any,
+    channel: str,
+    text: str,
+    thread_ts: str | None,
+    msg_ts: str,
+    user_id: str,
+    *,
+    review: bool,
+    context_builder: Any = None,
+    user_display_name: str | None = None,
+    start_priority: StartPriority = StartPriority.BACKGROUND,
+) -> bool:
+    """Whether *user_id* is a ``chat`` user, whose message the native path handed off.
 
-    The native path (a review-mode channel, or ``messaging.use_transport`` off) runs
-    tools through the owner's agent and has no tool-less turn, so a ``chat`` user is
-    answered with :data:`SHARED_CHAT_UNSERVED_TEXT` and nothing runs.
+    The native path (``handle_message``: a queued message, an OPTIONS or modal
+    answer, a review-mode channel, ``messaging.use_transport`` off) runs the owner's
+    tooled agent, so a ``chat`` user's message goes to :func:`run_shared_chat_turn`
+    instead. A review-mode channel holds every reply for the owner's sign-off, which
+    the tool-less turn does not do, so there they get
+    :data:`SHARED_CHAT_UNSERVED_TEXT` and nothing runs.
     """
     from kiro_crew.config.sections_slack import SHARED_TRUST_CHAT
     from kiro_crew.slack.handler import shared_trust_of
@@ -101,6 +117,20 @@ async def refused_on_native_path(slack: Any, channel: str, reply_ts: str, user_i
 
     if shared_trust_of(user_id) != SHARED_TRUST_CHAT:
         return False
-    if slack is not None:
-        await slack.post_message(channel, SHARED_CHAT_UNSERVED_TEXT, reply_ts)
+    if review:
+        if slack is not None:
+            await slack.post_message(channel, SHARED_CHAT_UNSERVED_TEXT, thread_ts or msg_ts)
+        return True
+    await run_shared_chat_turn(
+        slack,
+        sessions,
+        channel,
+        text,
+        thread_ts,
+        msg_ts,
+        user_id,
+        context_builder=context_builder,
+        user_display_name=user_display_name,
+        start_priority=start_priority,
+    )
     return True
