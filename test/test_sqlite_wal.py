@@ -21,7 +21,7 @@ from kiro_crew import sqlite_wal
 # The library the stores open their files with: a second SQLite library in this
 # process keeps its own lock table, so its locks would be invisible to the store.
 from kiro_crew._sqlite_compat import sqlite3
-from kiro_crew.vector_memory import VectorMemoryStore
+from kiro_crew.vector_memory import VectorMemoryStore, create_member_database, open_member_database
 
 
 class _FakeTime:
@@ -309,6 +309,104 @@ class TestMemoryStoreOpen:
             store.close()
         assert str(mode).lower() == "delete"
         assert not Path(f"{db}-shm").exists()
+
+    @pytest.mark.parametrize(("verdict", "kept"), [(True, "delete"), (False, "wal"), (None, "wal")])
+    def test_an_existing_member_store_in_wal_reopens_by_the_network_check(
+        self, tmp_path: Path, mount_type, verdict, kept
+    ) -> None:
+        db = _member_db(tmp_path, made_on_network=False)
+        assert _journal_mode(db) == "wal"
+        mount_type["verdict"] = verdict
+        store = open_member_database(db, member_id="alice", store_id="member-alice")
+        try:
+            mode = store.db.execute("PRAGMA journal_mode").fetchone()[0]
+            shm_while_open = Path(f"{db}-shm").exists()
+            assert (
+                store.set_semantic("project.note", "kept", 1, "user_explicit", defer_embedding=True)
+                is None
+            )
+            found = store.get_semantic("project.note")
+        finally:
+            store.close()
+        assert str(mode).lower() == kept
+        assert shm_while_open == (kept == "wal")
+        assert found is not None and found["key"] == "project.note"
+        assert _journal_mode(db) == kept
+
+    def test_a_held_member_store_fails_the_open_then_moves_once_free(
+        self, tmp_path: Path, mount_type, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        db = _member_db(tmp_path, made_on_network=False)
+        holder = sqlite3.connect(db, isolation_level=None, timeout=0)
+        holder.execute("SELECT count(*) FROM member_database").fetchone()
+        fake = _FakeTime()
+        monkeypatch.setattr(
+            sqlite_wal,
+            "enable_wal",
+            functools.partial(sqlite_wal.enable_wal, clock=fake.clock, sleep=fake.sleep),
+        )
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                open_member_database(db, member_id="alice", store_id="member-alice")
+            assert sum(fake.sleeps) == pytest.approx(5.0)
+            assert _journal_mode(db) == "wal"
+        finally:
+            holder.close()
+        store = open_member_database(db, member_id="alice", store_id="member-alice")
+        store.close()
+        assert _journal_mode(db) == "delete"
+
+    def test_rows_only_in_a_member_stores_wal_survive_the_move(
+        self, tmp_path: Path, mount_type
+    ) -> None:
+        db = _member_db(tmp_path, made_on_network=False)
+        mount_type["verdict"] = False
+        store = open_member_database(db, member_id="alice", store_id="member-alice")
+        crashed = tmp_path / "member-crashed" / "memory.db"
+        crashed.parent.mkdir()
+        try:
+            for n in range(3):
+                assert (
+                    store.set_semantic(f"project.n{n}", n, 1, "user_explicit", defer_embedding=True)
+                    is None
+                )
+            # A copy taken while the rows are only in the -wal: what a killed writer leaves.
+            crashed.write_bytes(db.read_bytes())
+            Path(f"{crashed}-wal").write_bytes(Path(f"{db}-wal").read_bytes())
+        finally:
+            store.close()
+        assert Path(f"{crashed}-wal").stat().st_size > 0
+        mount_type["verdict"] = True
+        store = open_member_database(crashed, member_id="alice", store_id="member-alice")
+        try:
+            mode = store.db.execute("PRAGMA journal_mode").fetchone()[0]
+            keys = sorted(row["key"] for row in store.search_semantic("project."))
+        finally:
+            store.close()
+        assert str(mode).lower() == "delete"
+        assert keys == ["project.n0", "project.n1", "project.n2"]
+        assert not Path(f"{crashed}-wal").exists()
+
+    @pytest.mark.parametrize("verdict", [True, False, None])
+    def test_a_member_store_in_the_rollback_journal_is_not_moved_into_wal(
+        self, tmp_path: Path, mount_type, verdict
+    ) -> None:
+        db = _member_db(tmp_path, made_on_network=True)
+        assert _journal_mode(db) == "delete"
+        mount_type["verdict"] = verdict
+        store = open_member_database(db, member_id="alice", store_id="member-alice")
+        store.close()
+        assert _journal_mode(db) == "delete"
+
+
+def _member_db(tmp_path: Path, *, made_on_network: bool) -> Path:
+    """A member store provisioned while the mount check answers *made_on_network*."""
+    db = tmp_path / "member-alice" / "memory.db"
+    db.parent.mkdir()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sqlite_wal, "_network_verdict", lambda path: made_on_network)
+        create_member_database(db, member_id="alice", store_id="member-alice")
+    return db
 
 
 def _wal_db(tmp_path: Path) -> tuple[Path, stdlib_sqlite3.Connection]:

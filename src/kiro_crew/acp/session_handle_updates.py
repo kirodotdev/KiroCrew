@@ -11,7 +11,8 @@ Instance fields written: ``_input_wait_emitted``,
 ``_native_child_call_subtask``, ``_native_child_tool_call_ids``, ``_prompt_or_tool_seen``, ``_stale_eligible``,
 ``_status_rejected``, ``_tool_dispatched``, ``_tool_output_seen``, ``last_infra_error``.
 
-Instance fields read: ``_hook_tasks``, ``_park_state``, ``_parked_total``, ``_runtime``, ``_session_id``,
+Instance fields read: ``_hook_tasks``, ``_kas_subagent_roster``, ``_park_state``, ``_parked_total``,
+``_runtime``, ``_session_id``,
 ``_tool_call_cache_overflow``, ``_tool_call_diff_path``,
 ``_tool_call_harness_tool_name``, ``_tool_call_identity_unreadable``,
 ``_tool_call_input_redacted``, ``_tool_call_inputs``, ``_tool_call_is_shell``,
@@ -44,6 +45,7 @@ from kiro_crew.acp.liveness import (
     classify_interactive_command,
     steady_now,
 )
+from kiro_crew.acp.session_handle_native_children import closed_child_sid
 from kiro_crew.acp.turn_park import MODEL_WRITING_UPDATE, note_park_state
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
@@ -117,10 +119,25 @@ def _no_tool_in_flight(self: AcpSessionHandle) -> bool:
     tool-stall recovery, the same window any opaque in-flight tool gets.
     The stale clock gives up nothing it could prove. A KAS hook request still being
     answered (``_hook_tasks``) is the engine waiting on Kiro Crew, so it counts too.
+
+    A native KAS sub-agent still running is a call in flight too. Its spawn
+    frame (``kind: agent-subtask``) and a pipeline frame feed the roster
+    (``_handle_kas_subagent``) and never reach the tracker, so the tracker
+    alone would read a turn whose sub-agent runs a quiet call as a model wait.
+    A roster row whose card the dashboard still shows as running
+    (:func:`closed_child_sid` reads it, ``pending`` and ``in_progress``
+    included) keeps the turn on the tool branch, judged like any opaque call.
+
+    shortcut: a spawn the roster refuses to admit (past
+    ``NATIVE_CHILD_ROSTER_CAP`` in one turn, an over-long id or the parent's
+    own) has no row, so its turn stays on the stale clock as before this
+    rule; latch it like ``evicted`` if a real turn ever reaches that cap.
     """
     if getattr(self, "_hook_tasks", None):
         return False
-    return not self._tool_tracker.any_active and not self._tool_tracker.evicted
+    if self._tool_tracker.any_active or self._tool_tracker.evicted:
+        return False
+    return all(closed_child_sid(row) for row in self._kas_subagent_roster.values())
 
 
 def _release_settled_tool_call(self: AcpSessionHandle, update: object, scope: str) -> None:
@@ -455,6 +472,11 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 # A pipeline frame names no subtask of its own, so it is
                 # stamped here as well as by note_kas_subtask_frame above.
                 self.note_subagent_frame()
+                # The spawn is the turn's call in flight until its roster row
+                # settles: the same hand-off a terminal tool result makes.
+                idle = self._no_tool_in_flight()
+                self._tool_dispatched = not idle
+                self._stale_eligible = idle
                 return kas_sub_events
             _child_prefix = self._build_child_tool_activity_prefix(update)
             if _child_prefix:

@@ -281,19 +281,29 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: (``security.argv_floor_self`` sits at the line cap), which ``argv_floor_self`` imports;
 #: the module count rose by that one file, which imports only ``ast``. The other servers had
 #: room.
+#: Raised by 1 for ``mcp-core`` (530 to 531): the per-verb CLI subcommand floor predicates
+#: live in the new owner ``security.argv_floor_self_subcommand`` (``security.argv_floor_self``
+#: sits at the line cap), which the facade imports with the rest of its owners; the module
+#: count rose by that one file and nothing new loads. ``mcp-dashboard`` loads the same
+#: facade and had no room left, so it rose by the same one file (384 to 385). The other
+#: servers had room.
 #: At the top-up onto main 88cc630f0f4 that raise by 1 holds too: 534 + 1 = 535.
 #: Raised by 2 for ``mcp-dashboard`` (384 to 386) at the same top-up: main's list loads 384
 #: (``config.live``, ``worker_guidance`` and ``security.argv_floor_self_python`` among them)
 #: and the runtime fabric adds ``config.sections_agent_permissions`` and
 #: ``session_directive``; 386 measured on the merged tree.
+#: At the top-up onto main b938e1cb56f both raises hold: 535 + 1 = 536 for ``mcp-core``
+#: and 386 + 1 = 387 for ``mcp-dashboard``, measured on the merged tree. The other
+#: servers had no room left there, so each rose by that one file too: ``mcp-cron`` 388,
+#: ``mcp-guide`` 382, ``mcp-mate`` 386, ``mcp-work`` 383, ``mcp-panel`` 459.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 535,
-    "mcp-cron": 387,
-    "mcp-guide": 381,
-    "mcp-mate": 385,
-    "mcp-work": 382,
-    "mcp-panel": 458,
-    "mcp-dashboard": 386,
+    "mcp-core": 536,
+    "mcp-cron": 388,
+    "mcp-guide": 382,
+    "mcp-mate": 386,
+    "mcp-work": 383,
+    "mcp-panel": 459,
+    "mcp-dashboard": 387,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
@@ -479,9 +489,12 @@ def test_the_live_hint_readers_are_inside_cores_budget(
 #: main's handlers load 316, the fabric adds five (``config.sections_agent_permissions``,
 #: ``sandbox_slice_reclaim`` and the three ``mcp_shared_dispatch_*`` owners); 321 measured on
 #: the merged tree.
+#: Raised by 1 for ``mcp-cron`` (321 to 322) at the top-up onto main b938e1cb56f: main's
+#: new owner ``security.argv_floor_self_subcommand`` loads with the handlers; 322 measured
+#: on the merged tree.
 HANDLER_MODULE_CEILING = {
     "mcp-computer": 320,
-    "mcp-cron": 321,
+    "mcp-cron": 322,
     "mcp-crew-log": 320,
     "mcp-debug": 320,
     "mcp-guide": 351,

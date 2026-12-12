@@ -42,6 +42,11 @@ already-running app record -- restart it.
 | `kirocrew security events --by-type` | Count and stored bytes per event type, most bytes first |
 | `kirocrew security verify` | Verify security event log HMAC integrity |
 | `kirocrew security report --out FILE` | Write one owner-only evidence file of the security facts; changes no security setting |
+| `kirocrew grants` | Answer an app's request to use this Kiro Crew, from a terminal (the machine owner only) |
+| `kirocrew grants requests` | List the grant requests that wait for an answer (`--json` for JSON) |
+| `kirocrew grants show REQUEST_ID` | Show one grant request: who asks, and for what |
+| `kirocrew grants approve REQUEST_ID` | Approve one request; asks you to type the code the app shows, in an interactive terminal. Flags: `--scope SCOPE` (repeatable; with none, every scope the app asked for except `bots:chat`), `--bot BOT` (repeatable; default none), `--entitlement NAME` (repeatable; default none), `--memory read\|read_write\|none` (default `read`), `--no-chat-titles`. An agent's shell is refused this command and its `--help`, so tell the user the exact command to run in their own terminal |
+| `kirocrew grants deny REQUEST_ID` | Deny one request (`--yes` skips the confirmation prompt) |
 | `kirocrew eval` | Run smoke test evaluation (~30s) |
 | `kirocrew eval memory_recall_basic` | Run specific scenario by name |
 | `kirocrew eval --all` | Run all scenarios (slow) |

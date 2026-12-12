@@ -488,8 +488,9 @@ class TestCommandReplies:
         )
         sess._busy = True
         # Every other message keeps the strict gate, a cancel word Telegram does
-        # not spell and a stop addressed to another bot included.
-        for text in ("hello", "!stop", "/stop now", "/stop@OtherBot"):
+        # not spell, a stop addressed to another bot and one after this bot's
+        # leading @handle included.
+        for text in ("hello", "!stop", "/stop now", "/stop@OtherBot", "@KiroCrewBot /stop"):
             asyncio.run(d.handle_message(_dm(text)))
         assert cli.sent == [] and sess._gp.cancelled == 0
         asyncio.run(d.handle_message(_dm("/cancel@KiroCrewBot")))

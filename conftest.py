@@ -399,6 +399,7 @@ from conftest_floor_restores import (  # noqa: E402,F401 -- bound for pytest and
     _join_install_receipt_workers,
     _join_node_compile_prewarm,
     _join_test_loop_executor,
+    _lift_truststore_injection,
     _live_embed_evictors,
     _live_telemetry_consent_workers,
     _no_leaked_embed_evictor,
@@ -456,20 +457,28 @@ from conftest_floor_services import (  # noqa: E402,F401 -- bound for pytest and
 # Temp directories: run naming, the tempfile redirect, the residue report.
 from conftest_floor_tmp import (  # noqa: E402,F401 -- bound for pytest and for tests
     _SHORT_TMP_ROOT_ENV,
+    _TMP_CREATOR_BASE,
+    _TMP_CREATORS,
+    _TMP_ELSEWHERE,
     _TMP_ENV_VARS,
     _TMP_PER_TEST,
     _TMP_PER_TEST_ENV,
+    _TMP_RECORD_FULL,
     _TMP_RESIDUE_STRICT_ENV,
+    _TMP_TEST_STARTS,
     _check_the_checkout,
     _checkout_start,
     _CheckoutStart,
     _create_tmp_root,
+    _note_test_start,
+    _note_tmp_creator,
     _prefer_short_tmp_base,
     _redirect_tempfile_base,
     _remove_tree,
     _root_residue_leaves,
     _runner_owned,
     _stop_git_discovery_above_the_temp_roots,
+    _tmp_births,
     _tmp_residue,
     _tmp_residue_report,
 )
@@ -1282,6 +1291,7 @@ def pytest_runtest_setup(item):
     every test in the run. A probe failure is swallowed either way -- a host genuinely
     without a sandbox must still run the tests that do not need one.
     """
+    _lift_truststore_injection()
     _determinism_floors_begin(item)
     _resume_crew_log_eager_fold()
     _publish_runner_timeout(_runner_timeout_secs(item))
@@ -1412,42 +1422,6 @@ _AUDIT = _AuditState()
 _AUDIT_INSTALLED = False
 
 
-#: The session temp base ``_isolate_tempfile_base`` owns while it is live, else "".
-_TMP_CREATOR_BASE = ""
-
-#: Entry name directly under that base -> (nodeid of the test running or last run when
-#: ``tempfile`` made it, whether that test was still running, the creating thread's name
-#: when it was not the main thread). The thread matters because a thread one test left
-#: running can create during a LATER test, which the nodeid alone would blame. Bounded so
-#: a suite that makes many bare temp dirs cannot grow it without limit; past the cap a
-#: residue entry is simply reported without a creator, as it was before this existed.
-_TMP_CREATORS: dict[str, tuple[str, bool, str]] = {}
-_TMP_CREATORS_CAP = 200_000
-
-
-def _note_tmp_creator(args: tuple) -> None:
-    """Record which test ``tempfile`` was serving when it made an entry under the base.
-
-    The residue report runs at SESSION teardown, so on its own it can only name the last
-    test a worker ran -- almost never the culprit -- and the per-test mode that does name
-    it changes timing enough that a leak which shows on one CI run in three never shows
-    under it. This answers the same question in the run that leaks, at the cost of a dict
-    entry per bare temp entry. Any thread counts, which is the point: an entry made after
-    its test finished names a thread or callback that test left running.
-    """
-    base = _TMP_CREATOR_BASE
-    if not base or len(_TMP_CREATORS) >= _TMP_CREATORS_CAP:
-        return
-    try:
-        head, name = os.path.split(args[0])
-    except Exception:  # noqa: BLE001 - an audit hook must never break the call it watches
-        return
-    if head == base:
-        thread = threading.current_thread()
-        thread_name = "" if thread is threading.main_thread() else thread.name
-        _TMP_CREATORS[name] = (_AUDIT.nodeid, _AUDIT.active, thread_name)
-
-
 def _install_determinism_audit_hook() -> None:
     global _AUDIT_INSTALLED
     if _AUDIT_INSTALLED:
@@ -1460,7 +1434,7 @@ def _determinism_audit_hook(event: str, args: tuple) -> None:
     if event not in _HOOKED_EVENTS:
         return
     if event in _TMP_AUDITED_EVENTS:
-        _note_tmp_creator(args)
+        _note_tmp_creator(args, _AUDIT.nodeid, _AUDIT.active)
         return
     state = _AUDIT
     if not state.active:
@@ -1495,6 +1469,7 @@ def _determinism_floors_begin(item) -> None:
     state.network_ok = item.get_closest_marker("real_network") is not None
     state.strict_net = os.environ.get(_NET_STRICT_ENV) == "1"
     state.seen = {}
+    _note_test_start(item.nodeid, time.time())  # flake-ok: compared with file times
     state.active = True
 
 
@@ -1665,17 +1640,19 @@ def _isolate_tempfile_base(tmp_path_factory):
     # temp root, and pruning that mirror would delete every concurrent run's bytecode.
     _RUN_TEMP_ROOTS.append(str(base))
     _redirect_tempfile_base(base)
-    global _TMP_CREATOR_BASE
     # ``tempfile.tempdir`` verbatim: it is the ``dir`` every bare call joins its name to.
-    _TMP_CREATOR_BASE = tempfile.tempdir
+    # Per-test mode names the culprit by its own base, so nothing is recorded there.
+    _TMP_CREATOR_BASE[0] = "" if _TMP_PER_TEST else (tempfile.tempdir or "")
     previous_ceiling = os.environ.get("GIT_CEILING_DIRECTORIES")
     _stop_git_discovery_above_the_temp_roots(base, tmp_path_factory)
     try:
         yield base
     finally:
-        _TMP_CREATOR_BASE = ""
-        creators = dict(_TMP_CREATORS)
-        _TMP_CREATORS.clear()
+        _TMP_CREATOR_BASE[0] = ""
+        creators, elsewhere = dict(_TMP_CREATORS), dict(_TMP_ELSEWHERE)
+        starts = list(_TMP_TEST_STARTS)
+        for record in (_TMP_CREATORS, _TMP_ELSEWHERE, _TMP_TEST_STARTS):
+            record.clear()
         if previous_ceiling is None:
             os.environ.pop("GIT_CEILING_DIRECTORIES", None)
         else:
@@ -1690,12 +1667,20 @@ def _isolate_tempfile_base(tmp_path_factory):
         # scan depth here cannot disagree with whether that fixture ever ran.
         per_test = _TMP_PER_TEST
         leaked = _tmp_residue(base, per_test=per_test)
+        births = {} if per_test else _tmp_births(base, leaked, starts)
         # Removed even when it is empty, and even when the report below raises:
         # leaving the root behind would itself be the accumulation this guards.
         _remove_tree(base)
         # No `return` here: inside `finally` it is a SyntaxWarning from Python 3.14.
         if leaked:
-            report = _tmp_residue_report(base, leaked, per_test=per_test, creators=creators)
+            report = _tmp_residue_report(
+                base,
+                leaked,
+                per_test=per_test,
+                creators=creators,
+                elsewhere=elsewhere,
+                births=births,
+            )
             if os.environ.get(_TMP_RESIDUE_STRICT_ENV):
                 raise AssertionError(report)
             warnings.warn(report, stacklevel=1)

@@ -132,6 +132,28 @@ def test_a_pid_without_a_start_id_is_not_recorded(monkeypatch):
     assert reg.resolve(os.getpid(), "kirocrew-core") is None
 
 
+def test_a_pid_without_a_start_id_is_named_in_the_notice(monkeypatch):
+    from kiro_crew.acp.session_handle_mcp import GOVERNED_DROP_REASON
+
+    line = "could not read this session's engine process start id"
+    after = kas_withheld_notice.started_without_own_notice
+    dropped = {"kirocrew-core": GOVERNED_DROP_REASON}
+    assert _record(os.getpid()) == 1
+    assert line not in after(dropped)
+    monkeypatch.setattr(reg.platform_compat, "get_process_start_id", lambda _pid: None)
+    assert _record(os.getpid()) == 0
+    # After the start, the session whose record was skipped is told why.
+    text = after(dropped)
+    assert line in text and "kirocrew-core" in text
+    # Before a start (a session that sends Crew's servers unmarked) its own
+    # register() has not run, so another session's skip is not named.
+    assert line not in kas_withheld_notice._registry_mode_notice([], ["kirocrew-core"])
+    # The next engine that gives one is recorded, and the line goes.
+    monkeypatch.setattr(reg.platform_compat, "get_process_start_id", lambda _pid: "start-2")
+    assert _record(os.getpid()) == 1
+    assert line not in after(dropped)
+
+
 def test_an_unreadable_start_id_later_prunes_the_record(monkeypatch):
     assert _record(os.getpid()) == 1
     assert os.getpid() in reg.candidate_pids()

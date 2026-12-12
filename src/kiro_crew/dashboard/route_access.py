@@ -83,6 +83,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # the internal secret for an attested session (handlers/pinned_memory.py). It
     # reads and changes only that session's pinned memory.
     ("POST", "/api/pinned-memory"): RouteAccess("memory.pinned_memory.change", UNSTABLE),
+    # Owner dashboard only (require_owner_dashboard_request in
+    # handlers/office_deck.py): a deck's bytes, served after its text is screened.
+    ("GET", "/api/file-office-deck"): RouteAccess("files.office_deck.read", UNSTABLE),
     # Owner or the session itself.
     ("PUT", "/api/lessons/trigger"): RouteAccess("lessons.trigger", UNSTABLE),
     # App token, owner dashboard or internal caller may read (apps/browser_sites_routes.py).

@@ -285,5 +285,8 @@
  * Level 87 adds the backend SDK's `spawn_python`, the backend's own interpreter on a file
  * whose SHA-256 it pinned, at the calling process's own confinement; a page gains nothing
  * at that level.
+ * Level 89 adds the backend SDK's `write_tier_home_paths` and `harness_permission_leaves`,
+ * the gateway's write-only tier and the harness permission files a mask of it leaves out;
+ * a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 87
+export const APP_SDK_LEVEL = 89

@@ -314,6 +314,7 @@ from kiro_crew.config.sections_dashboard_hosts import (  # noqa: F401
     _coerce_gitlab_url_root,
     _coerce_jira_hosts,
     _coerce_link_patterns,
+    browser_local_hostnames,
     coerce_browser_local_origins,
     gitlab_host_authorities,
     gitlab_url_root_segments,

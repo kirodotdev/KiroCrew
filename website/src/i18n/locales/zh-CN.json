@@ -8485,6 +8485,7 @@
     "chatSteering": {
       "heading": "此聊天中的 Steering",
       "intro": "Steering 文件是智能体遵循的规则。这里列出 {{productName}} 预计此聊天会收到的文件。",
+      "no_project": "未加载项目 Steering：此聊天没有项目。",
       "empty": "没有适用于此聊天的 Steering 文件。",
       "source_global": "全局",
       "source_project": "项目",

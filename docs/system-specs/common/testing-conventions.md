@@ -1587,7 +1587,7 @@ teardown on an over-budget read at a product site not listed in
 `test/conftest_floor_read_budget.py`, unless its module resets the budget in its own
 fixture.
 
-Eleven members are there for a different reason, a **process-global** that any testpath
+Twelve members are there for a different reason, a **process-global** that any testpath
 can poison for every test after it, which is the same failure shape as host mutation
 one scope down:
 
@@ -1597,6 +1597,27 @@ one scope down:
   refusal on a host whose sandbox works. Warming at setup rather than once per session
   is what makes it order-independent: the six `test_sandbox_*.py` files legitimately
   reset that cache in their own teardown.
+* `pytest_runtest_setup` also lifts a truststore injection, first
+  (`_lift_truststore_injection`). Importing `kiro_crew.cli`, `kiro_crew.__main__` or
+  `kiro_crew.mcp_gateway.gatewayd` runs the TLS prelude, which on macOS calls
+  `truststore.inject_into_ssl()`: `ssl.SSLContext` and urllib3's copy of it name
+  truststore's subclass for the rest of the process. Production runs the prelude at each
+  entry point before it imports anything that binds the class; a worker runs it when
+  collection reaches the first file that imports one of those modules, and a module
+  imported earlier keeps the standard-library class.
+  `botocore.httpsession` binds it at import, so every context it builds afterwards is a
+  standard-library instance whose `options` setter looks `SSLContext` up in `ssl`'s
+  globals, finds truststore's subclass, resolves back to itself and recurses. macOS shard
+  3 collected `test_bedrock_kb_credential_stall.py` (`boto3`, through `bedrock_kb`) before
+  `test_cli_agent_validate.py` (the CLI), and every botocore client
+  `test_decisions_impl_sagemaker.py` built failed with `RecursionError` on both workers;
+  an in-process TLS server fails the other way, because truststore verifies the peer
+  inside `wrap_socket` (#50852). The target is the standard library's class, not what the
+  test inherited, because the injection usually happens during collection, so every test
+  inherits it, and the hook runs before the item's fixtures of every scope. It undoes the
+  injection with truststore's own `extract_from_ssl()` and leaves `_ssl_compat`'s record
+  that it injected, so the prelude does not inject again. A test needs no
+  `extract_from_ssl()` of its own to build a standard-library context.
 * `_no_leaked_telemetry_exporter` fails the test that leaves an OTel exporter thread
   running. See the Rules entry — that thread makes the sandbox probe's fork child
   multithreaded, which the kernel answers with an EINVAL the probe used to cache as
@@ -2488,6 +2509,26 @@ measures, never above.
 
   That mode is off by default because a directory per test is exactly the per-test cost
   the fixture audit below exists to avoid.
+
+  Without that mode, each name carries a creator note from the worker's `tempfile`
+  audit hook (`test/conftest_floor_tmp.py`):
+
+  | Note | Meaning |
+  |---|---|
+  | `made by tempfile during <test>` | that test made it |
+  | `... on thread '<name>' ...` | a thread made it, maybe one an earlier test left running |
+  | `... after <test> finished: a thread or callback it left running` | made between tests |
+  | `... before the first test (collection or a session fixture)` | made before any test |
+  | `..., through another spelling of this base: <path>` | the call reached the base through another path string (a `\\?\` prefix, an 8.3 short name) |
+  | `not made by tempfile in this worker: a child process, or a direct mkdir/open` | no `tempfile` call in the worker made it |
+
+  The last note adds `created <UTC>, while or after <test> ran` (or `before the first
+  test`): the entry's creation time and the test that had started last then. Linux has
+  no creation time, so there it reads `last changed`, which can name a later test. If
+  the creator record filled up, the note says so, because then a worker call may have
+  made the entry. Start the hunt at the named test, not at the one the error is attached
+  to. A child that is killed before its `finally` runs leaves its temp dirs behind, so
+  check whether that test kills a child that makes them.
 
 - **A missing host capability is guarded on the TEST, never deselected on the file.**
   `--deselect` is the wrong tool three ways: it is invisible in the run output, it takes

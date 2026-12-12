@@ -2258,6 +2258,17 @@ abstraction Slack uses, so one bot serves many parallel, topic-scoped sessions
   long-press-Reply is how a Telegram user addresses a bot without typing its handle.
   Both inputs are unresolved until `getMe` lands, and the gate answers False rather
   than True in that window so `mention` cannot behave as `always` at startup.
+- **A command after the bot's own leading `@handle` is still a command.** In a
+  `mention` Topic the typed handle is how a person addresses the bot, so
+  `@ThisBot /stop` reaches the command table: `command_after_leading_mention`
+  (`telegram/commands.py`) drops ONE leading token when it is this bot's handle
+  (case-blind) and what follows is a command or a `/queue` / `/steer` directive,
+  only on a text-only message that is not a queue-drain replay. Any other message
+  keeps its mention, and the activation gate above still reads the message as sent.
+  A sender this step serves could type the bare command anyway, so it reads the
+  token rather than the entities. The channels-governance cancel exemption judges
+  the text as sent too, so on a governed-off channel `@ThisBot /stop` is dropped
+  like any other message that is not a pure cancel.
 - **A host-wide LISTING also needs an UNAMBIGUOUS OWNER**, not just a DM. With more
   than one entry in `telegram.allowed_user_ids` the listing is refused and audited
   (`no_unambiguous_owner`), because an allow-list is a list of people permitted to
