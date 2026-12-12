@@ -40,6 +40,16 @@ from kiro_crew.testing.wait import finished
 # The agent budget runs only with the Runtime Fabric preview on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
+
+@pytest.fixture(autouse=True)
+def _budget_reads_the_planted_free_memory(monkeypatch):
+    """These cases plant the budget's free-memory reading, which it takes off a Mac only
+    (``AgentBudget.limit``: a Mac's reading is never taken), so each runs as off a Mac."""
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_MACOS", False)
+
+
 HEAVY = (EVERY_SERVER_WEIGHT, OWN_ENGINE_WEIGHT)
 PRIORITIES = (PRIORITY_PERSON, PRIORITY_CONDUCTOR, PRIORITY_CHILD, PRIORITY_BACKGROUND)
 SLICE_MAX_MIB = 25_245
