@@ -149,10 +149,25 @@ def _folded(path: str) -> str:
 #: the gateway's environment. Never sent without a card.
 _PSEUDO_FS: tuple[str, ...] = () if os.name == "nt" else ("/proc", "/sys", "/dev")
 
+#: gcloud's credential folders, named by its environment instead of the home, as
+#: ``(variable, leaf)``: ``CLOUDSDK_CONFIG`` and, on Windows, ``%APPDATA%\\gcloud``.
+#: With gh's (``env_config_dirs.GH_CONFIG_ENV``) they are the folders
+#: ``strict_dirs()`` cannot name, since it holds home-relative names only. They feed
+#: this screen alone and hide nothing from the sandbox.
+_GCLOUD_CONFIG_ENV = (("CLOUDSDK_CONFIG", ""), ("APPDATA", "gcloud"))
+
+
+def _env_strict_dirs() -> list[str]:
+    """The gh and gcloud folders the environment names (``env_named_dirs``)."""
+    from kiro_crew.env_config_dirs import GH_CONFIG_ENV, env_named_dirs
+
+    return [str(p) for p in env_named_dirs((*GH_CONFIG_ENV, *_GCLOUD_CONFIG_ENV))]
+
 
 def _strict_hidden(path: str) -> bool:
-    """Whether *path* is in a folder the strict sandbox hides (``strict_dirs()``), or in
-    a kernel pseudo file system (:data:`_PSEUDO_FS`).
+    """Whether *path* is in a folder the strict sandbox hides (``strict_dirs()``), in a
+    credential folder the environment names (:func:`_env_strict_dirs`), or in a kernel
+    pseudo file system (:data:`_PSEUDO_FS`).
 
     The floor's own sensitive list fences only some files of those folders (a
     ``~/.config/gh`` token, a ``~/.docker`` or ``~/.kube`` file beside the config),
@@ -166,7 +181,7 @@ def _strict_hidden(path: str) -> bool:
     home = os.path.expanduser("~")
     seen = {_folded(os.path.abspath(path)), _folded(os.path.realpath(path))}
     roots = [os.path.join(home, rel) for rel in _sandbox_policy().strict_dirs()]
-    for root in [*roots, *_PSEUDO_FS]:
+    for root in [*roots, *_env_strict_dirs(), *_PSEUDO_FS]:
         for base in {_folded(os.path.abspath(root)), _folded(os.path.realpath(root))}:
             if any(c == base or c.startswith(base + os.sep) for c in seen):
                 return True
