@@ -545,25 +545,36 @@ class TestBroadcastSchema:
                 SESSION_BROADCAST_SCHEMA,
             )
 
-    def test_an_oversized_target_list_is_refused_at_the_schema(self) -> None:
+    @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+    def test_an_oversized_target_list_is_refused_at_the_schema(self, request, fabric) -> None:
         """Refused with the field named, rather than after a round trip.
 
-        Sized FROM the schema's bound, the runtime fabric's (the widest the verb
-        ever takes). A literal here is the second number the constant's own comment
-        warns about: raise the cap and a hardcoded list falls under it, so the test
-        keeps passing while exercising no refusal at all.
+        Sized FROM the schema's bound in force: the runtime fabric's with it on,
+        main's with it off (``fabric_fields.narrowed``). A literal here is the second
+        number the constant's own comment warns about: raise the cap and a hardcoded
+        list falls under it, so the test keeps passing while exercising no refusal.
         """
-        from kiro_crew.validation_parts.input_bounds import FABRIC_MAX_BROADCAST_TARGETS
+        from kiro_crew.validation_parts.input_bounds import (
+            FABRIC_MAX_BROADCAST_TARGETS,
+            MAX_BROADCAST_TARGETS,
+        )
 
-        with pytest.raises(ValidationError):
-            validate_tool_args(
-                {
-                    "message": "hi",
-                    "mode": "queue",
-                    "targets": [f"chat-{i}" for i in range(FABRIC_MAX_BROADCAST_TARGETS + 1)],
-                },
-                SESSION_BROADCAST_SCHEMA,
-            )
+        if fabric:
+            request.getfixturevalue("runtime_fabric_on")
+        bound = FABRIC_MAX_BROADCAST_TARGETS if fabric else MAX_BROADCAST_TARGETS
+        args = {
+            "message": "hi",
+            "mode": "queue",
+            "targets": [f"chat-{i}" for i in range(bound + 1)],
+        }
+        with pytest.raises(ValidationError, match=f"targets: exceeds max items {bound}$"):
+            validate_tool_args(dict(args), SESSION_BROADCAST_SCHEMA)
+        dash = InMemoryDashboardClient({})
+        out = TABLE.call(
+            "session_broadcast", args, ToolContext(dash, Caller.strict("dashboard:chat-1-100"))
+        )
+        assert out == f"Error: targets: exceeds max items {bound}"
+        assert dash.requests == []
 
     def test_the_schema_bounds_outside_and_the_backend_refuses_past_the_bound_in_force(
         self,
