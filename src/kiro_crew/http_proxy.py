@@ -171,10 +171,10 @@ def usable_entry(
             # included, so for aiohttp one with userinfo is unusable, not passed on.
             if for_aiohttp and "@" in proxy:
                 continue
-            # A bare ``host:port`` reads as ``http://host:port``, as the HTTP clients read it.
+            # aiohttp needs an absolute proxy URL even for a bare host:port.
             url = f"http://{proxy}"
         if _scheme(url) in _USABLE_PROXY_SCHEMES:
-            return proxy
+            return url if for_aiohttp else proxy
     return None
 
 
