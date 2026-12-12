@@ -531,9 +531,15 @@ class KasLoginService:
         store: TokenStore,
         *,
         session: aiohttp.ClientSession | None = None,
+        still_exists: Callable[[], bool] | None = None,
     ) -> None:
         self._store = store
         self._session = session
+        # A named account's sign-in rechecks, under the store's sign-out lock right
+        # before it saves, that the account still exists, so a removal
+        # (``kas_accounts.remove``, which holds that lock) cannot be undone by a
+        # sign-in already in flight. ``None`` for ``system``, which always exists.
+        self._still_exists = still_exists
         self._pending: dict[str, _PendingKind] = {}
         # login_id -> the identity slot a re-authentication replaces once its own
         # credential lands (see _persist_and_finish). Kept beside, not inside, the
@@ -1301,6 +1307,10 @@ class KasLoginService:
 
             def _compare_save_replace() -> None:
                 nonlocal refused, failed
+                if self._still_exists is not None and not self._still_exists():
+                    # The account was removed: the same terminal answer a sign-out gives.
+                    refused = "signed_out_during_login"
+                    return
                 if begun_gen is not None and self._store.signout_generation() != begun_gen:
                     refused = "signed_out_during_login"
                     return

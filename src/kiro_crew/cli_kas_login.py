@@ -166,9 +166,16 @@ def add_kas_login_parsers(sub: Any) -> None:
         default="",
         help="IAM Identity Center region (default: the Builder ID region)",
     )
+    from kiro_crew.cli_kas_accounts import add_account_flag, add_accounts_parser
+
+    add_account_flag(login, label=True)
     whoami = sub.add_parser("whoami", help="Show which Kiro identity the vault is signed in as")
     whoami.add_argument("--format", default="text", choices=("text", "json"), help="Output format")
-    sub.add_parser("logout", help="Remove every Kiro identity from Kiro Crew's vault")
+    add_account_flag(whoami)
+    add_account_flag(
+        sub.add_parser("logout", help="Remove every Kiro identity from Kiro Crew's vault")
+    )
+    add_accounts_parser(sub)
     sub.add_parser(
         "route",
         help=f"Print which program owns the Kiro sign-in here: {ROUTE_KAS_BUNDLE} or {ROUTE_KIRO_CLI}",
@@ -234,7 +241,13 @@ def _whoami(args: argparse.Namespace) -> int:
     from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
     from kiro_crew.auth.bridge import default_token_store, describe_vault_identity
     from kiro_crew.auth.whoami import resolve_signed_in, whoami_document
+    from kiro_crew.cli_kas_accounts import named_store
 
+    named = named_store(args)
+    if isinstance(named, int):
+        return named
+    if named is not None:
+        return _named_verb(lambda: _whoami_named(args, named), named)
     machine = configured_machine_auth()
     if machine is not None:
         return _whoami_machine(args, machine.token_path)
@@ -262,11 +275,45 @@ def _whoami(args: argparse.Namespace) -> int:
     return 0
 
 
-def _logout(_args: argparse.Namespace) -> int:
+def _whoami_named(args: argparse.Namespace, store: Any) -> int:
+    """``kas whoami --account <id>``: that account's own vault, and nothing else.
+
+    A named account that is not signed in exits 1; it never falls back to the
+    ``system`` vault, an API key or kiro-cli.
+    """
+    from kiro_crew.auth.bridge import describe_vault_identity
+    from kiro_crew.auth.whoami import resolve_signed_in, whoami_document
+
+    token = resolve_signed_in(store)
+    if token is None:
+        print(f"Kiro account {store.account} is not signed in.", file=sys.stderr)
+        return 1
+    doc = whoami_document(token)
+    if args.format == "json":
+        print(json.dumps(doc))
+        return 0
+    print(
+        f"Kiro account {store.account} is signed in: {doc['accountType']} "
+        f"({describe_vault_identity(store)})"
+    )
+    if doc.get("startUrl"):
+        print(f"  start URL: {doc['startUrl']}")
+    if token.profile_arn:
+        print(f"  profile:   {token.profile_arn}")
+    return 0
+
+
+def _logout(args: argparse.Namespace) -> int:
     from kiro_crew.auth.bridge import default_token_store
     from kiro_crew.auth.service import KasLoginService
     from kiro_crew.auth.store import KNOWN_IDENTITIES, TokenStoreError
+    from kiro_crew.cli_kas_accounts import named_store
 
+    named = named_store(args)
+    if isinstance(named, int):
+        return named
+    if named is not None:
+        return _named_verb(lambda: _logout_named(named), named)
     store = default_token_store()
     token = store.resolve()
     # The service's sign-out runs even over an empty vault: besides the deletes it
@@ -296,10 +343,118 @@ def _logout(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _named_verb(run: Any, store: Any) -> int:
+    """Run a named account's verb; a store that refuses (a linked level) exits 1, coded."""
+    from kiro_crew.auth.store import TokenStoreError
+
+    try:
+        return int(run())
+    except TokenStoreError as exc:
+        print(
+            f"❌ the sign-in store of Kiro account {store.account} cannot be used: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+
+
+def _logout_named(store: Any) -> int:
+    """``kas logout --account <id>``: empty that account's vault and nothing else.
+
+    No process runs on a named account yet, so nothing is retired and the
+    ``system`` sign-in is untouched.
+    """
+    from kiro_crew.auth.service import KasLoginService
+    from kiro_crew.auth.store import KNOWN_IDENTITIES, TokenStoreError
+
+    token = store.resolve()
+    identity = token.identity if token is not None else KNOWN_IDENTITIES[0]
+    try:
+        asyncio.run(KasLoginService(store).logout(identity))
+    except TokenStoreError as exc:
+        print(f"❌ sign-out did not complete: {exc}", file=sys.stderr)
+        return 1
+    if token is None:
+        print(f"Kiro account {store.account} is not signed in; nothing to sign out.")
+    else:
+        print(f"Signed out of Kiro account {store.account}.")
+    return 0
+
+
+def _login_named(args: argparse.Namespace, store: Any) -> int:
+    """``kas login --account <id>``: a device sign-in into that account's own vault."""
+    from kiro_crew import kas_accounts as accounts
+    from kiro_crew.auth.bridge import describe_vault_identity
+    from kiro_crew.auth.whoami import resolve_signed_in
+
+    if resolve_signed_in(store) is not None:
+        print(
+            f"Kiro account {store.account} is already signed in "
+            f"({describe_vault_identity(store)}). Run `kirocrew kas logout --account "
+            f"{store.account}` first to switch it."
+        )
+        return 0
+    stale = store.resolve()
+    account = store.account
+    try:
+        return asyncio.run(
+            _run_device_login(
+                store,
+                provider=args.provider,
+                start_url=args.start_url,
+                region=args.region,
+                replaces=stale.identity if stale is not None else "",
+                still_exists=lambda: accounts.exists(account),
+            )
+        )
+    except KeyboardInterrupt:
+        print("\nSign-in cancelled; nothing was stored.", file=sys.stderr)
+        return 130
+
+
+def _named_login_refused(args: argparse.Namespace) -> int:
+    """``2`` (refusal printed) when a named login's own arguments cannot sign in, else 0.
+
+    Checked before ``--label`` adds the account, so a refused login adds nothing.
+    """
+    if (getattr(args, "account", "") or "") in ("", "system"):
+        return 0
+    from kiro_crew import kas_accounts as accounts
+    from kiro_crew.auth.service import _REGION_RE, InvalidStartUrlError, _canonical_start_url
+
+    # The checks ``KasLoginService.begin_device`` makes, made here first.
+    region = (getattr(args, "region", "") or "").strip()
+    if args.provider in ("builder_id", "idc") and region and not _REGION_RE.fullmatch(region):
+        print(f"❌ not an AWS region name: {region[:64]!r}", file=sys.stderr)
+        return 2
+    if args.provider != "idc":
+        return 0
+    if not (args.start_url or "").strip():
+        print("❌ --provider idc requires --start-url", file=sys.stderr)
+        return 2
+    try:
+        _canonical_start_url(args.start_url)
+    except InvalidStartUrlError as exc:
+        print(f"❌ {exc}", file=sys.stderr)
+        return 2
+    if accounts.edition_start_url(args.start_url):
+        print("❌ named Kiro sign-ins are not offered on this start URL.", file=sys.stderr)
+        return 2
+    return 0
+
+
 def _login(args: argparse.Namespace) -> int:
     from kiro_crew.auth.bridge import default_token_store, describe_vault_identity
     from kiro_crew.auth.whoami import resolve_signed_in
+    from kiro_crew.cli_kas_accounts import named_store
 
+    refused = _named_login_refused(args)
+    if refused:
+        return refused
+    named = named_store(args, adding=True)
+    if isinstance(named, int):
+        return named
+    if named is not None:
+        return _named_verb(lambda: _login_named(args, named), named)
     store = default_token_store()
     if resolve_signed_in(store) is not None:
         # The same answer kiro-cli gives over a live session, in the words the
@@ -384,7 +539,13 @@ def _unreachable(lead: str, exc: BaseException) -> str:
 
 
 async def _run_device_login(
-    store: Any, *, provider: str, start_url: str, region: str, replaces: str = ""
+    store: Any,
+    *,
+    provider: str,
+    start_url: str,
+    region: str,
+    replaces: str = "",
+    still_exists: Any = None,
 ) -> int:
     """Begin a device-code login, print its prompt, poll until it ends."""
     # Imported here, not at module scope: ``kirocrew``'s argument parser imports
@@ -404,7 +565,11 @@ async def _run_device_login(
         _canonical_start_url,
     )
 
-    service = KasLoginService(store)
+    service = (
+        KasLoginService(store)
+        if still_exists is None
+        else KasLoginService(store, still_exists=still_exists)
+    )
     try:
         try:
             begun = await service.begin_device(
@@ -475,9 +640,13 @@ async def _run_device_login(
                     method += f" ({_canonical_start_url(start_url)})"
                 print(f"Signed in to Kiro Crew with {method}.", flush=True)
                 if result.get("code") == "previous_identity_not_removed":
+                    named = getattr(store, "account", "system")
+                    logout = "kirocrew kas logout" + (
+                        "" if named == "system" else f" --account {named}"
+                    )
                     print(
                         "⚠ an earlier identity could not be removed from the vault; "
-                        "run `kirocrew kas logout` and sign in again if the wrong account answers",
+                        f"run `{logout}` and sign in again if the wrong account answers",
                         file=sys.stderr,
                     )
                 return 0
@@ -516,4 +685,8 @@ def kas_login_cmd(args: argparse.Namespace) -> int | None:
         return _logout(args)
     if action == "route":
         return _route(args)
+    if action == "accounts":
+        from kiro_crew.cli_kas_accounts import accounts_cmd
+
+        return accounts_cmd(args)
     return None

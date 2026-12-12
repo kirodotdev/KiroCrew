@@ -72,6 +72,7 @@ from kiro_crew.config.sections import (
     _normalize_yolo_duration,
     _read_skip_permissions,
     _safe_bool,
+    _safe_dict,
     _safe_float,
     _safe_int,
     _safe_list,
@@ -841,6 +842,8 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         kas_control_plane_endpoint=section.get("kas_control_plane_endpoint"),
         kas_region=section.get("kas_region"),
         kas_machine_env_drop=section.get("kas_machine_env_drop"),
+        # Kept as plain data; ``kas_accounts.labels`` applies the id and label rules.
+        kas_accounts=_safe_dict(section.get("kas_accounts")),
         native_skill_projection=section.read("native_skill_projection", _safe_bool),
         default_agent=section.get("default_agent"),
         crew_mode_agent=_crew_mode_agent_or_default(section.get("crew_mode_agent")),

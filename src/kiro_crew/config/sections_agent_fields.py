@@ -28,6 +28,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.config.loader")
 
 
+def _chat_runtime_sharing_harness_defaults() -> dict:
+    """``{harness: default}`` for ``agent.chat_runtime_sharing_harnesses``.
+
+    Imported here rather than at module level so this owner binds no new imported
+    name the sections facade would have to bind too.
+    """
+    from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES
+
+    return dict(CHAT_RUNTIME_SHARING_HARNESSES)
+
+
 #: Where ``kirocrew kas install`` looks by default. The bucket the Kiro Crew
 #: project publishes its pinned KAS engine builds to; a mirror goes in
 #: ``agent.kas_bundle_url``. The manifest's sha256 pins are the trust anchor,
@@ -42,6 +53,20 @@ KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP = (
     "server does not run and the session notice names it. When false (the "
     "default), Kiro Crew's local bridge sends the headers to that url as before. "
     "Only a JSON true turns it on. Read when a session starts."
+)
+
+#: ``agent.kas_accounts`` help text; its rules live in ``config.kas_accounts_field``.
+KAS_ACCOUNTS_HELP = (
+    "Named Kiro sign-ins held beside the default one, for the 'kas' backend. An "
+    "object with 'labels': account id -> display label, for example "
+    '{"labels": {"acme": "Acme (client)"}}. An id is 1-32 of a-z, 0-9 and -, and '
+    "'system' is reserved for the default sign-in; at most 16 accounts. Each "
+    "account has its own sign-in (kirocrew kas login --account <id>), signed in and "
+    "out on its own. Every chat "
+    "still runs on the default sign-in. Not offered in machine mode, on a "
+    "workload-identity host, in a pod borrowing its host's sign-in or on the LTS "
+    "build. Absent means none. Manage it with kirocrew kas "
+    "accounts and kirocrew kas login --account <id> --label <text>."
 )
 
 #: ``agent.kas_fail_closed_web_fetch_blocked`` help text, kept here for the same

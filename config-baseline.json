@@ -46,6 +46,7 @@
         "kas_control_plane_endpoint": "",
         "kas_region": "",
         "kas_machine_env_drop": [],
+        "kas_accounts": {},
         "native_skill_projection": true,
         "default_agent": "",
         "crew_mode_agent": "kirocrew-conductor",
@@ -704,6 +705,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
+    },
+    {
+      "path": "agent.kas_accounts",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "KAS: named Kiro sign-ins",
+      "help": "Named Kiro sign-ins held beside the default one, for the 'kas' backend. An object with 'labels': account id -> display label, for example {\"labels\": {\"acme\": \"Acme (client)\"}}. An id is 1-32 of a-z, 0-9 and -, and 'system' is reserved for the default sign-in; at most 16 accounts. Each account has its own sign-in (kirocrew kas login --account <id>), signed in and out on its own. Every chat still runs on the default sign-in. Not offered in machine mode, on a workload-identity host, in a pod borrowing its host's sign-in or on the LTS build. Absent means none. Manage it with kirocrew kas accounts and kirocrew kas login --account <id> --label <text>.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {}
     },
     {
       "path": "agent.native_skill_projection",

@@ -149,6 +149,9 @@ def stored_sign_in_registered() -> bool:
     No local agent may run on such a sign-in. While no profile applies (the preview
     off, or the public build) the vault is not read. Blocking; never raises: an
     unreadable vault is not a registered sign-in.
+
+    Reads the ``system`` account only: every spawn runs on it, and a named account
+    is refused a sign-in on an edition start URL (``kas_accounts.edition_start_url``).
     """
     profiles = edition_idc_profiles()
     if not profiles:

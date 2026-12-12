@@ -128,6 +128,7 @@ def vault_owns_sign_in() -> bool:
     that keeps kiro-cli as the owner everywhere it is today -- right for an
     in-process reader that has a kiro-cli fallback, wrong for ``kirocrew kas route``,
     which therefore reports the failure instead (``cli_kas_login._route``).
+    The ``system`` sign-in: a named account never owns a spawn's sign-in yet.
     """
     try:
         return agent_owns_sign_in(load_sign_in_owner_config().agent)
