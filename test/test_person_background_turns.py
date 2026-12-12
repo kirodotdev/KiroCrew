@@ -1,0 +1,185 @@
+"""A background-agent turn on a chat's person's own process (``person_background_turns``).
+
+Which turns go there (the background agent, a tool-less spec, a private V2 member
+store), and that the turn's session is destroyed and its spend recorded once, with a
+failed teardown or a failed record kept from the caller.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from kiro_crew import memory_stores
+from kiro_crew.agent_sdk import agent_specs
+from kiro_crew.agent_sdk import person_background as person_background_mod
+from kiro_crew.dashboard.handlers import usage as usage_handlers
+from kiro_crew.llm_helpers_parts import person_background_turns as pbt
+from kiro_crew.session import BACKGROUND_AGENT
+from kiro_crew.start_priority import StartPriority
+
+
+def _verdict(monkeypatch: pytest.MonkeyPatch, answer: bool | None) -> list[tuple[Any, Any]]:
+    asked: list[tuple[Any, Any]] = []
+
+    def verdict(agent: str, backend: str | None = None) -> bool | None:
+        asked.append((agent, backend))
+        return answer
+
+    monkeypatch.setattr(agent_specs, "authored_spec_toolless_verdict", verdict)
+    return asked
+
+
+async def _for_turn(**kw: Any) -> Any:
+    args: dict[str, Any] = {
+        "agent": None,
+        "memory_store": "",
+        "spawn_backend": "kas",
+        "open_person": AsyncMock(return_value="person"),
+    }
+    args.update(kw)
+    return await pbt.person_background_for_turn("dashboard:chat-1", **args)
+
+
+@pytest.mark.asyncio
+async def test_no_owner_or_another_agent_keeps_the_shared_session(monkeypatch) -> None:
+    asked = _verdict(monkeypatch, True)
+    opener = AsyncMock(return_value="person")
+    assert (
+        await pbt.person_background_for_turn(
+            "", agent=None, memory_store="", spawn_backend=None, open_person=opener
+        )
+        is None
+    )
+    assert await _for_turn(agent="someone-else", open_person=opener) is None
+    opener.assert_not_awaited()
+    assert asked == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [False, None])
+async def test_a_spec_not_read_tool_less_keeps_the_shared_session(monkeypatch, answer) -> None:
+    asked = _verdict(monkeypatch, answer)
+    opener = AsyncMock(return_value="person")
+    assert await _for_turn(open_person=opener) is None
+    opener.assert_not_awaited()
+    assert asked == [(BACKGROUND_AGENT, "kas")]
+
+
+@pytest.mark.asyncio
+async def test_a_tool_less_background_agent_opens_the_owners_person_session(monkeypatch) -> None:
+    _verdict(monkeypatch, True)
+    opener = AsyncMock(return_value="person")
+    assert await _for_turn(agent=BACKGROUND_AGENT, open_person=opener) == "person"
+    opener.assert_awaited_once_with("dashboard:chat-1", StartPriority.BACKGROUND)
+
+
+@pytest.mark.asyncio
+async def test_a_member_store_must_be_private_v2(monkeypatch) -> None:
+    _verdict(monkeypatch, True)
+    required: list[str] = []
+    monkeypatch.setattr(memory_stores, "require_memory_store", required.append)
+    monkeypatch.setattr(memory_stores, "memory_store_version", lambda store: 1)
+    opener = AsyncMock(return_value="person")
+    with pytest.raises(ValueError, match="private V2 memory"):
+        await _for_turn(memory_store="team", open_person=opener)
+    assert required == ["team"]
+    opener.assert_not_awaited()
+    monkeypatch.setattr(memory_stores, "memory_store_version", lambda store: 2)
+    assert await _for_turn(memory_store="team", open_person=opener) == "person"
+
+
+class _Provider:
+    def __init__(self, handle: Any, runtime: Any, agent: str) -> None:
+        self.handle, self.runtime, self.agent = handle, runtime, agent
+        self.served_model = " model-x "
+
+
+def _turn_deps(monkeypatch: pytest.MonkeyPatch, usage: Any, billed: bool) -> AsyncMock:
+    monkeypatch.setattr(person_background_mod, "AcpSessionProvider", _Provider)
+    monkeypatch.setattr(pbt, "_billing_stats", lambda client: "before")
+    monkeypatch.setattr(pbt, "provider_last_turn_usage", lambda client, since: usage)
+    monkeypatch.setattr(pbt, "usage_has_billing", lambda u: billed)
+    monkeypatch.setattr(pbt, "_provider_label", lambda client: "kas")
+    persist = AsyncMock()
+    monkeypatch.setattr(usage_handlers, "persist_token_record_async", persist)
+    return persist
+
+
+async def _run_turn(person: Any, record: Any) -> Any:
+    async with pbt.person_background_turn(
+        person,
+        "sessions",
+        task="consolidation",
+        agent=None,
+        crew_log_owner="owner",
+        crew_log_kind="memory_consolidation",
+        crew_log_session_key="dashboard:chat-1",
+        usage_key="usage-key",
+        record_crew_log=record,
+    ) as client:
+        return client
+
+
+def _person(destroy: AsyncMock) -> SimpleNamespace:
+    return SimpleNamespace(handle="handle", runtime="runtime", destroy=destroy)
+
+
+@pytest.mark.asyncio
+async def test_a_billed_turn_is_destroyed_and_recorded_once(monkeypatch) -> None:
+    usage = {"credits": 1}
+    persist = _turn_deps(monkeypatch, usage, billed=True)
+    record = MagicMock()
+    destroy = AsyncMock()
+    client = await _run_turn(_person(destroy), record)
+    assert (client.handle, client.runtime, client.agent) == ("handle", "runtime", BACKGROUND_AGENT)
+    destroy.assert_awaited_once()
+    record.assert_called_once()
+    args, kwargs = record.call_args
+    assert args == ("owner", "memory_consolidation", usage)
+    assert kwargs["model"] == "model-x" and kwargs["provider"] == "kas"
+    assert kwargs["sessions"] == "sessions"
+    assert kwargs["crew_log_session_key"] == "dashboard:chat-1"
+    assert isinstance(kwargs["elapsed_ms"], int) and kwargs["elapsed_ms"] >= 0
+    persist.assert_awaited_once()
+    p_args, p_kwargs = persist.call_args
+    assert p_args == ("usage-key", "", usage, "kas")
+    assert p_kwargs["surface"] == "bg:consolidation"
+    assert p_kwargs["agent"] == BACKGROUND_AGENT
+    assert p_kwargs["model_source"] is client
+
+
+@pytest.mark.asyncio
+async def test_an_unbilled_turn_records_nothing(monkeypatch) -> None:
+    persist = _turn_deps(monkeypatch, None, billed=False)
+    record = MagicMock()
+    destroy = AsyncMock()
+    await _run_turn(_person(destroy), record)
+    destroy.assert_awaited_once()
+    record.assert_not_called()
+    persist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_teardown_still_records_and_raises_nothing(monkeypatch) -> None:
+    persist = _turn_deps(monkeypatch, {"credits": 1}, billed=True)
+    record = MagicMock()
+    destroy = AsyncMock(side_effect=RuntimeError("teardown failed"))
+    await _run_turn(_person(destroy), record)
+    destroy.assert_awaited_once()
+    record.assert_called_once()
+    persist.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_record_raises_nothing(monkeypatch) -> None:
+    persist = _turn_deps(monkeypatch, {"credits": 1}, billed=True)
+    record = MagicMock(side_effect=RuntimeError("crew log unwritable"))
+    destroy = AsyncMock()
+    await _run_turn(_person(destroy), record)
+    destroy.assert_awaited_once()
+    record.assert_called_once()
+    persist.assert_not_awaited()
