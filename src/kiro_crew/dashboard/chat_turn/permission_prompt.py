@@ -735,6 +735,7 @@ async def _on_permission_prompt(
     )
     _unattended_wait = slot.unattended
     _approval_card: str | None = None
+    _approval_hook_task = None
     try:
         if fut.done():
             outcome = fut.result()  # answered during the Slack post; see above
@@ -753,6 +754,7 @@ async def _on_permission_prompt(
             # Only a prompt that will really wait is bridged: one declined above for
             # lack of budget, or already answered, is not pending. One plain call,
             # never awaited, inside the try whose finally cleans the approval up.
+            from kiro_crew.hook_approval_events import schedule_approval_requested
             from kiro_crew.messaging.renderer import trusted_mcp_identity
             from kiro_crew.notifications.bridge_approval_note import schedule_pending_approval
 
@@ -775,6 +777,9 @@ async def _on_permission_prompt(
                 crew_log_session=_crew_log_sid,
                 turn=_crew_log_turn_no,
             )
+            # Notify-only ``ApprovalRequested`` (#44088): its own task, never
+            # awaited here, so a hook cannot hold up or answer the card.
+            _approval_hook_task = schedule_approval_requested(state, event, session_key=session_key)
             outcome = await asyncio.wait_for(fut, timeout=_approval_window)
     except asyncio.TimeoutError:
         outcome = "rejected"
@@ -939,6 +944,23 @@ async def _on_permission_prompt(
             by=("host" if (_host_deny_cause or _host_cancelled or _host_stopped) else ""),
             cause=_host_deny_cause,
         )
+        # Notify-only ``ApprovalDecided``, only for a prompt that fired
+        # ``ApprovalRequested``; it runs after that fire has finished.
+        if _approval_hook_task is not None:
+            from kiro_crew.hook_approval_events import (
+                decision_of,
+                schedule_approval_decided,
+            )
+
+            schedule_approval_decided(
+                state,
+                event,
+                _approval_hook_task,
+                session_key=session_key,
+                decision=decision_of(
+                    outcome, host_deny_cause=_host_deny_cause, host_cancelled=_host_cancelled
+                ),
+            )
         trace_steps.approval_closed(
             _trace_approval,
             approved=_crew_log_decision == "approved",

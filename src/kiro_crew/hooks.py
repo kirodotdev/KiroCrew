@@ -378,6 +378,23 @@ HOOK_EVENT_STOP = "Stop"
 
 HOOK_EVENT_SESSION_LANE_CHANGED = "SessionLaneChanged"
 
+#: Notify-only approval events (#44088). ``ApprovalRequested`` fires once when the
+#: approval card for a dashboard chat turn's own tool call starts waiting;
+#: ``ApprovalDecided`` fires once when that card is answered or ends, always after
+#: that prompt's ``ApprovalRequested`` run has finished. Neither can allow, deny or
+#: delay anything: exit code and stdout are ignored and both run off the prompt's
+#: path. Hooks-page only -- an agent spec or a ``~/.kiro/hooks`` file cannot name
+#: them, so the #41937 decision on ``PermissionRequest`` stands.
+HOOK_EVENT_APPROVAL_REQUESTED = "ApprovalRequested"
+HOOK_EVENT_APPROVAL_DECIDED = "ApprovalDecided"
+
+#: The two events whose matcher is a TOOL matcher (on the tool's own name), like
+#: ``PreToolUse`` and ``PostToolUse``.
+HOOK_EVENTS_APPROVAL = (HOOK_EVENT_APPROVAL_REQUESTED, HOOK_EVENT_APPROVAL_DECIDED)
+
+#: ``ApprovalDecided``'s ``decision`` values.
+APPROVAL_DECISIONS = ("approved", "rejected", "expired")
+
 #: The events the gateway itself fires. ``ScriptHookStore.fire`` has a call site
 #: for each one, and ``steering-and-hooks.md`` documents their exit-code
 #: contract. Membership here is what makes an event a *lifecycle* event.
@@ -388,6 +405,8 @@ HOOK_EVENTS = (
     HOOK_EVENT_POST_TOOL_USE,
     HOOK_EVENT_STOP,
     HOOK_EVENT_SESSION_LANE_CHANGED,
+    HOOK_EVENT_APPROVAL_REQUESTED,
+    HOOK_EVENT_APPROVAL_DECIDED,
 )
 
 # Triggers a Kiro Agent session owns that the gateway has no lifecycle call site
