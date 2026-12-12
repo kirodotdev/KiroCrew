@@ -1293,7 +1293,9 @@ def apply_import_zip(
 
     # Warn, never refuse: a template can be installed later without importing again.
     try:
-        missing, more = missing_crew_templates(mc / "config.json")
+        # A crewmate file this import cannot show to be the Bot's own is no template.
+        unproven = frozenset() if bots is None else bots.unproven_files
+        missing, more = missing_crew_templates(mc / "config.json", unproven)
     except Exception:  # RecursionError included
         # The import is written: an unreadable spec costs the warning, never the import.
         logger.warning("Could not check crew agent templates after import", exc_info=True)

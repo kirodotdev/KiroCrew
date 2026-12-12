@@ -547,7 +547,10 @@ class TestRoster:
 
         assert reads == [str(mc)]
         assert bots.roster == (("Atlas", "atlas"),)
-        assert bots.fields == portability_bot_export.bot_manifest_fields([("Atlas", "atlas")])
+        assert bots.fields == {
+            **portability_bot_export.bot_manifest_fields([("Atlas", "atlas")]),
+            "bots_on_user_agents": [],
+        }
 
     def test_a_loaded_config_goes_through_member_slug(self, patched_config_dir):
         from kiro_crew.config.loader import KiroCrewConfig
@@ -621,6 +624,86 @@ class TestRoster:
         portability.plan_export(include_sessions=True)
 
         assert (mc / "config.json").read_bytes() == before
+
+
+def _user_agent(name: str) -> None:
+    """A user-level agent file declaring *name*, under another stem."""
+    _write(paths_mod.kiro_agents_dir() / f"user-{name.lower()}.json", json.dumps({"name": name}))
+
+
+class TestBotsOnUserAgents:
+    def test_only_a_bot_a_user_level_agent_declares_is_listed(self, patched_config_dir, mates_dir):
+        _write_roster(
+            patched_config_dir,
+            {"Legacy": _bot("Legacy", "legacy"), "Atlas": _bot("Atlas", "atlas")},
+        )
+        _user_agent("Legacy")
+
+        manifest = create_export_zip()[1]
+
+        assert manifest["bots_on_user_agents"] == ["Legacy"]
+        assert "bots_on_user_agents_more" not in manifest
+
+    def test_the_key_is_an_empty_list_with_no_such_bot(self, patched_config_dir, mates_dir):
+        _write_roster(patched_config_dir, {"Atlas": _bot("Atlas", "atlas")})
+
+        manifest = create_export_zip()[1]
+
+        assert manifest["bots_on_user_agents"] == []
+        assert "bots_on_user_agents_more" not in manifest
+
+    def test_past_the_cap_the_rest_is_counted(self, patched_config_dir, mates_dir, monkeypatch):
+        monkeypatch.setattr(portability_bot_export, "MAX_LISTED_BOTS", 2)
+        names = ("Dee", "Cy", "Bea", "Atlas")
+        _write_roster(patched_config_dir, {n: _bot(n, n.lower()) for n in names})
+        for name in names:
+            _user_agent(name)
+
+        manifest = create_export_zip()[1]
+
+        assert manifest["bots_on_user_agents"] == ["Atlas", "Bea"]
+        assert manifest["bots_on_user_agents_more"] == 2
+
+    def test_the_export_never_loads_the_config(self, patched_config_dir, mates_dir, monkeypatch):
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        _write_roster(patched_config_dir, {"Legacy": _bot("Legacy", "legacy")})
+        _user_agent("Legacy")
+
+        def _refuse(*_args, **_kwargs):
+            raise AssertionError("the export loaded the config")
+
+        monkeypatch.setattr(KiroCrewConfig, "load", _refuse)
+        bots = portability_bot_export.export_bots(str(patched_config_dir))
+
+        assert bots.fields["bots_on_user_agents"] == ["Legacy"]
+
+    def test_an_entry_the_roster_drops_for_its_slug_is_still_checked(
+        self, patched_config_dir, mates_dir
+    ):
+        _write_roster(
+            patched_config_dir, {"Atlas": _bot("Atlas", "atlas"), "Twin": _bot("Twin", "atlas")}
+        )
+        _user_agent("Twin")
+
+        manifest = create_export_zip()[1]
+
+        assert portability_bot_export.roster(
+            json.loads((patched_config_dir / "config.json").read_text())
+        ) == [("Atlas", "atlas")]
+        assert manifest["bots_on_user_agents"] == ["Twin"]
+
+    def test_a_pin_the_loader_drops_is_dropped(self):
+        _user_agent("Legacy")
+        agents = {"Legacy": {"kiro_agent": "Legacy"}, "Atlas": {"kiro_agent": "Atlas"}}
+        pinned = {"agent": {"spec_pins": {"Legacy": 7}}, "agents": agents}
+
+        assert portability_bot_export.user_agent_fields(pinned) == {
+            "bots_on_user_agents": ["Legacy"]
+        }
+        assert portability_bot_export.user_agent_fields({"agents": agents}) == {
+            "bots_on_user_agents": ["Legacy"]
+        }
 
 
 # The carried package of a Bot whose dashboard runs its template: real Bots on a real
