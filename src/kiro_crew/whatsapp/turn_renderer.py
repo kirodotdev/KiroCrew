@@ -61,7 +61,7 @@ from kiro_crew.messaging.approval import (
     open_approval,
 )
 from kiro_crew.messaging.display_safety import joins_to_a_credential
-from kiro_crew.messaging.markup import open_table_start, open_thinking_start, strip_thinking_tags
+from kiro_crew.messaging.markup import open_table_start
 from kiro_crew.messaging.outbound_files import (
     Rejection,
     hide_complete_local_refs,
@@ -75,7 +75,7 @@ from kiro_crew.messaging.renderer import (
     redaction_notice,
     repaired_after_a_sent_tail,
 )
-from kiro_crew.messaging.split import close_open_fence, iter_fence_spans
+from kiro_crew.messaging.split import FENCE_OPEN, FENCE_OUTSIDE, iter_fence_lines
 from kiro_crew.messaging.transport import TransportCapabilities
 from kiro_crew.whatsapp import client as wa_client
 from kiro_crew.whatsapp.files import (
@@ -87,10 +87,15 @@ from kiro_crew.whatsapp.group_gate import SILENCE_SENTINEL
 from kiro_crew.whatsapp.renderer import (
     _redact_all,
     display_safe_text,
+    open_block_start,
     open_diagram_start,
+    open_fence_start_as_delivered,
+    open_thinking_start_outside_code,
     render_chunks,
     render_chunks_off_loop,
     screened_text,
+    strip_thinking_outside_code,
+    unsettled_from,
 )
 
 if TYPE_CHECKING:
@@ -119,8 +124,14 @@ _ENDED_WELL = frozenset({STOP_CLASS_SUCCEEDED, STOP_CLASS_CANCELLED})
 
 
 def _strip_options(text: str) -> str:
-    """Drop the dashboard-only [OPTIONS: ...] trailer (no buttons here)."""
-    return OPTIONS_RE_TRAILER.sub("", relocate_glued_tail_marker(text)).strip()
+    """Drop the dashboard-only [OPTIONS: ...] trailer (no buttons here), and the
+    blank lines around the text.
+
+    The first line keeps its indent: below a fold it decides what that line is
+    (four spaces before a fence mark make it text), as it does in the whole reply.
+    """
+    text = OPTIONS_RE_TRAILER.sub("", relocate_glued_tail_marker(text)).rstrip()
+    return text[text.rfind("\n", 0, len(text) - len(text.lstrip())) + 1 :]
 
 
 def _image_cut_start(text: str) -> int | None:
@@ -159,35 +170,150 @@ def _clean_cut(text: str, following: str) -> int:
     block, a code fence, a protocol trailer such as ``[OPTIONS: ...`` or a control
     tag), each read by the helper that renders it, so this cannot disagree with
     what a frame hides or closes; then back past a word still arriving, so neither
-    a half word nor half a key is left in the sealed bubble.
+    a half word nor half a key is left in the sealed bubble. A thinking tag is read
+    as a live frame reads it, because *following* is not part of the read: a pair
+    whose closer has not been read yet goes below whole, and the cut is read again
+    until the text above it is decided too.
     """
+    cut = _clean_cut_once(text, following)
+    # The sealed text is rendered stripped, so a closer that ends it is read as on
+    # the line still arriving.
+    while (held := _open_block_start(text[:cut].rstrip())) is not None:
+        cut = _clean_cut_once(text[:held], text[held:])
+    return cut
+
+
+def _clean_cut_once(text: str, following: str) -> int:
+    """One read of :func:`_clean_cut` over *text* as it stands."""
     starts = [len(text), len(split_trailing_protocol_suffix(text)[0])]
     starts.append(len(strip_control_comments(text, hide_partial=True)))
-    for opener in (_image_cut_start(text), open_thinking_start(text)):
+    for opener in (_image_cut_start(text), _open_block_start(text)):
         if opener is not None:
             starts.append(opener)
-    if close_open_fence(text) != text:
-        starts.append(list(iter_fence_spans(text))[-1][0])
+    # Read on the text as a frame delivers it: removing a block can open or close a
+    # fence that the raw text does not have.
+    fence = _open_fence_start(text)
+    if fence is not None:
+        starts.append(fence)
+    # A tag later text could still read differently is never sealed past.
+    unsettled = _unsettled(text + following)
+    if unsettled is not None and unsettled < len(text):
+        starts.append(unsettled)
     cut = min(starts)
     if (text[cut:] + following)[:1].isspace() or (cut == len(text) and not following):
-        return cut
+        return _whole_line_if_paired(text, following, cut)
     # A walk, not a ``\S*\Z`` search: that is tried at every offset of the run, so
     # a long base64 blob or URL before the cut would cost its square.
     while cut > 0 and not text[cut - 1].isspace():
         cut -= 1
+    return _whole_line_if_paired(text, following, cut)
+
+
+def _unsettled(text: str) -> int | None:
+    """:func:`renderer.unsettled_from` of *text*, judged as a frame converts it.
+
+    Both the finality and the line it holds from are read on what conversion reads
+    (:func:`_as_read`): an escape code or a hidden picture can join a tag, or open
+    the fence a tag sits in, that the raw text does not have. The line is mapped
+    back to the raw text (:func:`_raw_line_start`).
+    """
+    read = _as_read(text)
+    at = unsettled_from(read, as_read=read)
+    return None if at is None else _raw_line_start(text, read, at)
+
+
+def _as_read(text: str) -> str:
+    """*text* as conversion reads it: pictures hidden, then screened."""
+    return screened_text(hide_local_refs(text))
+
+
+def _open_block_start(text: str) -> int | None:
+    """Where a thinking block still open at the end of *text* starts, on either reading.
+
+    As :func:`_open_fence_start` reads fences: an escape code or a hidden picture
+    can join an opener the raw text does not spell, so the as-read block's line,
+    mapped back to the raw text, holds too.
+    """
+    starts = [open_thinking_start_outside_code(text, live=True)]
+    read = _as_read(text)
+    at = open_thinking_start_outside_code(read, live=True)
+    if at is not None:
+        starts.append(_raw_line_start(text, read, at))
+    return min((start for start in starts if start is not None), default=None)
+
+
+def _open_fence_start(text: str) -> int | None:
+    """Where a fence still open at the end of *text* starts, on either reading.
+
+    :func:`renderer.open_fence_start_as_delivered` reads the raw text, and
+    conversion reads it screened with pictures hidden (:func:`_as_read`), where an
+    escape code or a picture in front of a mark can open a fence the raw text
+    lacks. The earlier start of the two holds.
+    """
+    starts = [open_fence_start_as_delivered(text)]
+    read = _as_read(text)
+    at = open_fence_start_as_delivered(read)
+    if at is not None:
+        starts.append(_raw_line_start(text, read, at))
+    return min((start for start in starts if start is not None), default=None)
+
+
+def _raw_line_start(text: str, read: str, at: int) -> int:
+    """Where the line holding offset *at* of *read* starts in *text*, or *at* itself
+    when the two are the same text.
+
+    *read* is *text* as :func:`_as_read` gives it, which keeps every line break
+    the raw text has unless a hidden picture or a redacted key spanned one; then
+    the lines do not match up and the answer is 0, which holds the whole text.
+    """
+    if read == text:
+        return at
+    if read.count("\n") != text.count("\n"):
+        return 0
+    start = 0
+    for _ in range(read.count("\n", 0, at)):
+        start = text.index("\n", start) + 1
+    return start
+
+
+def _whole_line_if_paired(text: str, following: str, cut: int) -> int:
+    """*cut*, or its line's start when the line would read otherwise split there.
+
+    The text below a seal is read on its own, so a backtick above the cut and a
+    thinking tag below it on the same line could pair otherwise there, and a tag
+    the whole reply hides could read as a quoted sample. The text below also
+    starts a line of its own, so when that part of the line opens a fence and the
+    whole line does not (a mark after other text, or after four spaces of which
+    the cut takes one), the line is kept whole too.
+    """
+    line = text.rfind("\n", 0, cut) + 1
+    # Read as conversion reads it (:func:`_as_read`): an escape code or a hidden
+    # picture in front of a mark is gone by the time the line structure is read.
+    raw_rest = (text[cut:] + following).split("\n", 1)[0]
+    rest = _as_read(raw_rest)
+    if "`" in _as_read(text[line:cut]) and "thinking>" in rest:
+        return line
+    if line < cut and _opens_fence(rest) and not _opens_fence(_as_read(text[line:cut] + raw_rest)):
+        return line
     return cut
+
+
+def _opens_fence(line: str) -> bool:
+    """Whether *line*, read as the first line of a text, opens a fenced block."""
+    return next(iter_fence_lines(line), ("", FENCE_OUTSIDE))[1] == FENCE_OPEN
 
 
 def _settled_end(text: str) -> int:
     """How much of *text*, a run of finished lines, converts the same whatever follows.
 
     All of it but a construct a later line still rewrites: a pipe table waiting
-    for its first data row, or a diagram fence still open, each read by the helper
-    beside the code that converts it. Read on the raw lines; a rewrite that reaches
+    for its first data row, a diagram fence still open, or anything from the line
+    of the first thinking tag (:func:`renderer.unsettled_from`), each read by the
+    helper beside the code that converts it. Read on the raw lines; a rewrite that reaches
     back over the whole text (the screen rejoining a key that markup split, a
     credential pattern spanning lines) is not covered here.
     """
-    starts = [len(text), open_table_start(text), open_diagram_start(text)]
+    starts = [len(text), open_table_start(text), open_diagram_start(text), _unsettled(text)]
     return min(start for start in starts if start is not None)
 
 
@@ -224,7 +350,9 @@ def _with_hidden_text_on_its_own_line(text: str) -> str | None:
     finished = screened_text(hide_complete_local_refs(text))
     if not finished.startswith(shown):
         return None
-    seam = "\n" if open_thinking_start(shown) is None else "</thinking>\n<thinking>"
+    # Read as conversion reads it: a tag quoted as code holds no block open.
+    open_at = open_block_start(shown)
+    seam = "\n" if open_at is None else "</thinking>\n<thinking>"
     return shown + seam + finished[len(shown) :]
 
 
@@ -236,7 +364,7 @@ def _is_silence(body: str) -> bool:
     a model that wraps ``[[NO_REPLY]]`` still meant to stay quiet, and an exact
     match posted that bare marker into the group.
     """
-    visible, _ = strip_thinking_tags(body, strip_whitespace=True, hide_partial=True)
+    visible = strip_thinking_outside_code(body)
     bare = visible.strip().strip("`*_~. ")
     return not bare or bare == SILENCE_SENTINEL
 
@@ -422,7 +550,8 @@ class WhatsAppRenderer(Renderer):
             # below is not known, and sealing now would leave off the "...".
             return
         self._fold_at = None
-        chunks = await self._rendered_chunks(end=end)
+        # Read as live so the sealed text matches the cut, which reads it that way.
+        chunks = await self._rendered_chunks(end=end, live=True)
         if len(chunks) <= self._sealed_count:
             return  # the cut is not inside the live bubble
         head = chunks[-1].strip()
@@ -709,22 +838,24 @@ class WhatsAppRenderer(Renderer):
         """
         visible = self._visible(live=live, start=start, end=end)
         cut = hide_complete_local_refs if final else hide_local_refs
-        return await self._chunks(await asyncio.to_thread(cut, visible))
+        return await self._chunks(await asyncio.to_thread(cut, visible), live=live)
 
     def _visible(
         self, *, live: bool = False, start: int | None = None, end: int | None = None
     ) -> str:
         """The segment's text as a reader would see it, image markup still in."""
         begin = self._segment_start if start is None else start
-        text = _strip_options("".join(self._buf)[begin:end].strip())
+        text = _strip_options("".join(self._buf)[begin:end])
         if live:
             text = strip_control_comments(text, hide_partial=True)
         return split_trailing_protocol_suffix(text)[0]
 
-    async def _chunks(self, body: str) -> list[str]:
+    async def _chunks(self, body: str, *, live: bool = False) -> list[str]:
         if not body:
             return []
-        return await render_chunks_off_loop(body, self.capabilities.max_message_chars, stable=True)
+        return await render_chunks_off_loop(
+            body, self.capabilities.max_message_chars, stable=True, live=live
+        )
 
     async def _finished_chunks(self, start: int | None = None) -> list[str]:
         """The segment from *start* as the finished reply shows it, cutting only

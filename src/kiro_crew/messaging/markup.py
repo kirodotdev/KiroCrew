@@ -37,6 +37,8 @@ __all__ = [
     "open_table_start",
     "open_thinking_start",
     "strip_thinking_tags",
+    "thinking_block_at",
+    "thinking_tag_starts",
 ]
 
 # ── <thinking> blocks ──
@@ -49,6 +51,8 @@ _THINKING_TAG_RE = re.compile(
 #: only after the paired-block substitution above, which is what makes "no closer
 #: after it" true of whatever this matches.
 _THINKING_OPEN_RE = re.compile(r"<(?:thinking|antml:thinking)>.*\Z", re.DOTALL)
+_THINKING_OPENER_RE = re.compile(r"<(?:thinking|antml:thinking)>")
+_THINKING_CLOSER_RE = re.compile(r"</(?:thinking|antml:thinking)>")
 _THINKING_EDGE_TAG_RE = re.compile(r"^<[^>]+>|<[^>]+>$")
 
 
@@ -96,6 +100,27 @@ def open_thinking_start(text: str) -> int | None:
     blanked = _THINKING_TAG_RE.sub(lambda match: " " * len(match.group(0)), text)
     partial = _THINKING_OPEN_RE.search(blanked)
     return partial.start() if partial else None
+
+
+def thinking_block_at(text: str, at: int) -> tuple[int, bool] | None:
+    """``(end, closed)`` of the ``<thinking>`` block that opens at *at*, else ``None``.
+
+    ``None`` when no opener starts at *at*. The block runs to the first closer
+    after it, as :func:`strip_thinking_tags` pairs them; an opener with no closer
+    after it runs to the end of *text* with ``closed`` false (its ``hide_partial``
+    reading). For a caller that walks the text itself, so it can step over what it
+    must leave alone (code) instead of matching tags across the whole text.
+    """
+    if not _THINKING_OPENER_RE.match(text, at):
+        return None
+    paired = _THINKING_TAG_RE.match(text, at)
+    return (paired.end(), True) if paired else (len(text), False)
+
+
+def thinking_tag_starts(text: str) -> tuple[list[int], list[int]]:
+    """Where each ``<thinking>`` opener and each closer of *text* starts, in order."""
+    openers = [match.start() for match in _THINKING_OPENER_RE.finditer(text)]
+    return openers, [match.start() for match in _THINKING_CLOSER_RE.finditer(text)]
 
 
 # ── pipe tables ──

@@ -60,6 +60,7 @@ that put already-dialect text on the wire.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import re
 from typing import Callable
 
@@ -69,7 +70,10 @@ from kiro_crew.messaging.markup import (
     MERMAID_INFO,
     flatten_mermaid_body,
     flatten_pipe_tables,
+    open_thinking_start,
     strip_thinking_tags,
+    thinking_block_at,
+    thinking_tag_starts,
 )
 from kiro_crew.messaging.split import (
     FENCE_BODY,
@@ -122,6 +126,10 @@ _BULLET_RE = re.compile(r"^(\s*)[-*+]\s+")
 #: The dialect has ONE code marker, so a longer run carries no distinct meaning
 #: here, and a span containing a backtick cannot be expressed at all.
 _INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+#: Where a code span or a ``<thinking>`` opener can start.
+_CODE_OR_TAG_RE = re.compile(r"[`<]")
+#: How many removed ``<thinking>`` blocks may make :func:`_thinking_cuts` re-read fences.
+_FENCE_REREADS = 16
 #: A bare url, for the emphasis passes to leave alone. Built from the link
 #: destination unit, so it keeps a balanced ``(...)`` (``?q=(draft)+*+x+*``) and
 #: stops at whitespace, a bracket or an unbalanced paren. :func:`_bare_url_spans`
@@ -170,6 +178,370 @@ def display_safe_text(text: str) -> str:
     """
     safe, _ = redact_for_display(strip_ansi(text or ""), _redact_all)
     return safe
+
+
+def _thinking_cuts(
+    text: str, *, live: bool = False
+) -> tuple[list[tuple[int, int]], int | None, bool]:
+    """The ``<thinking>`` blocks of *text* read outside code, and where an open one starts.
+
+    A tag in a fenced block or an inline-code span is something the reply SHOWS (a
+    prompt template, "wrap it in `<thinking>` tags"), not the model's scratchpad. So
+    the text is read left to right, stepping over code, and only an opener in prose
+    starts a block: it runs to its closer, code inside it included, or to the end
+    when none has arrived (a live frame is a real send). Backticks that only wrap
+    reasoning are stray marks, not code (:func:`_stray_backticks`). Fences are read on
+    the text as delivered, so one opened inside a removed block does not make the
+    rest code.
+
+    *live* is a frame of a reply still arriving, which is a real send: a backtick
+    pair holding an opener whose reading the text after it can still change (no
+    closer yet, or one on the line still arriving) owns the rest of the frame from
+    its first backtick, as an unclosed prose opener does, so a frame never shows
+    what the final reading hides. An
+    opener in a fence still open is not held: the rest of the reply is code either
+    way, so the final reading shows it too.
+    """
+    cuts: list[tuple[int, int]] = []
+    if "thinking>" not in text:
+        return cuts, None, False
+    kept: list[str] = []
+    fences = list(iter_fence_spans(text))
+    code_map = _CodeMap(text, fences)
+    rereads = 0
+    index = 0
+    pos = 0
+    while True:
+        while index < len(fences) and fences[index][1] <= pos:
+            index += 1
+        fence = fences[index] if index < len(fences) else None
+        if fence is not None and fence[0] <= pos:
+            pos = fence[1]
+            continue
+        found = _CODE_OR_TAG_RE.search(text, pos)
+        if found is None:
+            return cuts, None, rereads > 0
+        at = found.start()
+        if fence is not None and fence[0] <= at:
+            pos = fence[0]
+            continue
+        if text[at] == "`":
+            code = _INLINE_CODE_RE.match(text, at)
+            if code and live and _held_in_live_frame(text, at, code.end(), code_map):
+                cuts.append((at, len(text)))
+                return cuts, at, rereads > 0
+            stray = code and _stray_backticks(text, at, code.end(), code_map)
+            pos = code.end() if code and not stray else at + 1
+            continue
+        block = thinking_block_at(text, at)
+        if block is None:
+            pos = at + 1
+            continue
+        end, closed = block
+        if not closed:
+            cuts.append((at, end))
+            return cuts, at, rereads > 0
+        kept.append(text[cuts[-1][1] if cuts else 0 : at])
+        cuts.append((at, end))
+        pos = end
+        # A removal changes what is a fence only through a fence character in it
+        # or one it brings to a line start; the code map then reads the new spans.
+        touched = any(c in text[at:end] for c in "`~") or (
+            text[end : end + 4].lstrip(" ")[:1] in ("`", "~") and _line_blank_before(kept)
+        )
+        if not touched:
+            continue
+        if rereads == _FENCE_REREADS:
+            # shortcut: past this many fence-changing removals the reply is read as
+            # main's strip reads it, hiding every tag, so a reply of thousands of
+            # such blocks stays linear; raise it if a real one needs more.
+            raise _ReadAsMain
+        rereads += 1
+        head = "".join(kept)
+        shift = end - len(head)
+        fences = [
+            (start + shift, stop + shift)
+            for start, stop in iter_fence_spans(head + text[end:])
+            if stop + shift > end
+        ]
+        code_map.reread(fences)
+        index = 0
+
+
+class _ReadAsMain(Exception):
+    """The code-aware reading cannot vouch for this reply: read it as main's strip does."""
+
+
+def _held_in_live_frame(text: str, start: int, end: int, code_map: "_CodeMap") -> bool:
+    """Whether, in a live frame, an opener in the pair ``text[start:end]`` is undecided.
+
+    Undecided while no closer follows it, or while the closer that decides the pair
+    sits on the last line, which is still arriving: a backtick there can still put
+    the closer in code and flip the reading.
+    """
+    openers, closers = code_map.openers, code_map.closers
+    for at in openers[bisect.bisect_left(openers, start) : bisect.bisect_left(openers, end)]:
+        next_closer = bisect.bisect_right(closers, at)
+        if next_closer == len(closers):
+            return True
+        closer = closers[next_closer]
+        if closer >= end and "\n" not in text[closer:]:
+            return True
+    return False
+
+
+def _line_blank_before(kept: list[str]) -> bool:
+    """Whether the delivered line in *kept* holds only spaces and fence marks so far."""
+    for piece in reversed(kept):
+        newline = piece.rfind("\n")
+        if piece[newline + 1 :].strip(" `~"):
+            return False
+        if newline != -1:
+            return True
+    return True
+
+
+class _CodeMap:
+    """Which offsets of a text sit in code, read once per walk.
+
+    Fences are the walk's current ones (:meth:`reread`), so a fence a removed block
+    opened or closed is seen here as the walk sees it.
+    """
+
+    def __init__(self, text: str, fences: list[tuple[int, int]]) -> None:
+        self.text = text
+        self.fences = fences
+        self.openers, self.closers = thinking_tag_starts(text)
+        self._newlines = [match.start() for match in re.finditer("\n", text)]
+        self._lines: dict[int, list[tuple[int, int]]] = {}
+        self._prose_openers: list[int] | None = None
+
+    def reread(self, fences: list[tuple[int, int]]) -> None:
+        """Take the walk's fences after a removal changed them."""
+        self.fences = fences
+        self._prose_openers = None
+
+    def contains(self, offset: int) -> bool:
+        """Whether *offset* sits in a fenced block or an inline-code span of its line."""
+        index = bisect.bisect_right(self.fences, (offset, len(self.text))) - 1
+        if index >= 0 and self.fences[index][0] <= offset < self.fences[index][1]:
+            return True
+        line = bisect.bisect_left(self._newlines, offset)
+        line_start = self._newlines[line - 1] + 1 if line else 0
+        spans = self._lines.get(line_start)
+        if spans is None:
+            line_end = self._newlines[line] if line < len(self._newlines) else len(self.text)
+            found = _INLINE_CODE_RE.finditer(self.text, line_start, line_end)
+            spans = self._lines[line_start] = [span.span() for span in found]
+        index = bisect.bisect_right(spans, (offset, len(self.text))) - 1
+        return index >= 0 and spans[index][0] <= offset < spans[index][1]
+
+    def prose_opener_between(self, start: int, end: int) -> bool:
+        """Whether an opener outside code starts in ``[start, end)``."""
+        if self._prose_openers is None:
+            self._prose_openers = [at for at in self.openers if not self.contains(at)]
+        index = bisect.bisect_left(self._prose_openers, start)
+        return index < len(self._prose_openers) and self._prose_openers[index] < end
+
+
+def _stray_backticks(text: str, start: int, end: int, code_map: _CodeMap) -> bool:
+    """Whether the backtick pair ``text[start:end]`` is stray marks around reasoning.
+
+    A pair is a code sample only when it quotes just a tag or just one whole block
+    (spaces and dots aside): that is all a reply that talks about the tag writes.
+    Any other pair holding an opener reads as main's strip reads it, reasoning.
+    A pair quoting just an opener is reasoning too when its closer comes later in
+    prose and no opener in prose claims that closer first.
+    """
+    openers, closers = code_map.openers, code_map.closers
+    for at in openers[bisect.bisect_left(openers, start) : bisect.bisect_left(openers, end)]:
+        opener_end = text.index(">", at) + 1
+        if text[start + 1 : at].strip(" .…"):
+            return True
+        next_closer = bisect.bisect_right(closers, at)
+        closer = closers[next_closer] if next_closer < len(closers) else len(text)
+        if closer < end:
+            block_end = text.index(">", closer) + 1
+            if text[block_end : end - 1].strip(" .…"):
+                return True
+            continue
+        if text[opener_end : end - 1].strip(" .…"):
+            return True
+        if (
+            closer < len(text)
+            and not code_map.contains(closer)
+            and not code_map.prose_opener_between(end, closer)
+        ):
+            return True
+    return False
+
+
+#: Any ``<thinking>`` tag, opener or closer, either spelling.
+_ANY_THINKING_TAG_RE = re.compile(r"</?(?:thinking|antml:thinking)>")
+#: One whole block holding no other tag.
+_THINKING_BLOCK_RE = re.compile(
+    r"<(?:thinking|antml:thinking)>(?:(?!</?(?:thinking|antml:thinking)>).)*"
+    r"</(?:thinking|antml:thinking)>",
+    re.DOTALL,
+)
+
+
+def _apply_cuts(text: str, cuts: list[tuple[int, int]]) -> tuple[str, list[int]]:
+    """*text* without *cuts*, and the raw offset of each character kept."""
+    kept: list[str] = []
+    raw_at: list[int] = []
+    cursor = 0
+    for start, end in [*cuts, (len(text), len(text))]:
+        kept.append(text[cursor:start])
+        raw_at.extend(range(cursor, start))
+        cursor = end
+    return "".join(kept), raw_at
+
+
+def _proven_samples(text: str, delivered: str, raw_at: list[int]) -> bool:
+    """Whether every tag left in *delivered* is provably a code sample.
+
+    Read on *delivered* alone, so nothing a removal changed can mislead it: a tag
+    may stay only inside a fence that is a fence in the raw text too, or inside a
+    backtick pair that quotes just one tag or one whole block, and the tag and its
+    pair must each be written whole in the raw text, not joined by a removal.
+    """
+    tags = list(_ANY_THINKING_TAG_RE.finditer(delivered))
+    if not tags:
+        return True
+
+    def written(start: int, end: int) -> bool:
+        # Kept whole from the raw text: no removal joined it from two pieces.
+        return raw_at[end - 1] - raw_at[start] == end - 1 - start
+
+    fences = list(iter_fence_spans(delivered))
+    raw_fences = {start for start, _stop in iter_fence_spans(text)}
+    lines: dict[int, tuple[list[int], list[re.Match[str]]]] = {}
+    for tag in tags:
+        at = tag.start()
+        if not written(at, tag.end()):
+            return False
+        index = bisect.bisect_right(fences, (at, len(delivered))) - 1
+        if index >= 0 and fences[index][0] <= at < fences[index][1]:
+            if raw_at[fences[index][0]] not in raw_fences:
+                return False
+            continue
+        line_start = delivered.rfind("\n", 0, at) + 1
+        if line_start not in lines:
+            line_end = delivered.find("\n", at)
+            line_end = len(delivered) if line_end < 0 else line_end
+            found = list(_INLINE_CODE_RE.finditer(delivered, line_start, line_end))
+            lines[line_start] = ([span.start() for span in found], found)
+        starts, spans = lines[line_start]
+        index = bisect.bisect_right(starts, at) - 1
+        pair = spans[index] if index >= 0 and at < spans[index].end() else None
+        if pair is None or not written(pair.start(), pair.end()):
+            return False
+        quoted = pair.group(0)[1:-1].strip(" .…")
+        if not (_ANY_THINKING_TAG_RE.fullmatch(quoted) or _THINKING_BLOCK_RE.fullmatch(quoted)):
+            return False
+    return True
+
+
+def _reading(text: str, *, live: bool) -> tuple[str, int | None, list[int] | None, bool]:
+    """``(delivered, where a fold may not seal past, raw offset per kept character, final)``.
+
+    The code-aware cuts stand only when every tag they leave is provably a code
+    sample (:func:`_proven_samples`); otherwise the reply reads as main's strip
+    reads it, which hides every tag, and the offsets are ``None``. *final* is false
+    when a later append could still change how the text so far reads: the reading
+    keeps a tag as a sample, re-read fences after a removal (which counts toward
+    the budget past which the whole reply reads as main's), or fell back to main's.
+    """
+    reading = _settled_reading(text, live=live)
+    if live and not reading[3]:
+        # A frame is a real send that no edit recalls, so while a later append can
+        # still change how the text reads, it shows nothing from the line of the
+        # first tag on: every frame then starts the final reply.
+        line = _first_tag_line(text) or 0
+        return text[:line], line, list(range(line)), False
+    return reading
+
+
+def _settled_reading(text: str, *, live: bool) -> tuple[str, int | None, list[int] | None, bool]:
+    """:func:`_reading` before a live frame's hold."""
+    try:
+        cuts, open_at, reread = _thinking_cuts(text, live=live)
+    except _ReadAsMain:
+        pass
+    else:
+        delivered, raw_at = _apply_cuts(text, cuts)
+        if _proven_samples(text, delivered, raw_at):
+            kept_tag = _ANY_THINKING_TAG_RE.search(delivered) is not None
+            return delivered, open_at, raw_at, not (kept_tag or reread)
+    hidden, _ = strip_thinking_tags(text, strip_whitespace=False, hide_partial=True)
+    return hidden, _first_tag_line(text), None, False
+
+
+def unsettled_from(text: str, *, as_read: str) -> int | None:
+    """Where text a later append could still read differently starts, else ``None``.
+
+    While the reading is not final (:func:`_reading`) a later tag or removal can
+    still make the reply read as main's, which hides what it shows. So from the
+    line of the first tag nothing may be sealed while the reply still arrives.
+    *as_read* is *text* as conversion reads it (screened, pictures hidden), where
+    a tag may form that *text* does not hold; finality is judged there, and with
+    no tag in *text* to hold from, the whole text is held.
+    """
+    if _reading(as_read, live=True)[3]:
+        return None
+    at = _first_tag_line(text)
+    return 0 if at is None else at
+
+
+def _first_tag_line(text: str) -> int | None:
+    """Where the line of *text*'s first tag starts, or its fence's when it sits in one."""
+    first = _ANY_THINKING_TAG_RE.search(text)
+    if first is None:
+        return None
+    at = first.start()
+    # A tag inside a fence unsettles the whole fence: a seal inside it would leave
+    # half a code block above the seam.
+    for start, stop in iter_fence_spans(text):
+        if start <= at < stop:
+            at = start
+            break
+    return text.rfind("\n", 0, at) + 1
+
+
+def strip_thinking_outside_code(text: str, *, live: bool = False) -> str:
+    """*text* without its ``<thinking>`` blocks, reading code as code (:func:`_reading`)."""
+    return _reading(text, live=live)[0]
+
+
+def open_thinking_start_outside_code(text: str, *, live: bool = False) -> int | None:
+    """Where a ``<thinking>`` block still open at the end of *text* starts, read outside code."""
+    return _reading(text, live=live)[1]
+
+
+def open_block_start(text: str) -> int | None:
+    """Where the ``<thinking>`` block still open at the end of the final reading starts.
+
+    The block itself, unlike :func:`open_thinking_start_outside_code`, which on main's
+    reading answers where a fold may not seal past: a stray closer opens no block.
+    """
+    _delivered, open_at, raw_at, _final = _reading(text, live=False)
+    return open_at if raw_at is not None else open_thinking_start(text)
+
+
+def open_fence_start_as_delivered(text: str) -> int | None:
+    """Where a fence still open in *text* starts once its live-frame cuts are made.
+
+    An offset into *text*: removing a block can bring a fence to a line start, so
+    the raw text's own fences do not say where a frame's code begins. When the
+    reading falls back to main's, the raw fences are read, as main read them.
+    """
+    delivered, _open, raw_at, _final = _reading(text, live=True)
+    if raw_at is None:
+        delivered, raw_at = text, list(range(len(text)))
+    if close_open_fence(delivered) == delivered:
+        return None
+    return raw_at[list(iter_fence_spans(delivered))[-1][0]]
 
 
 def _fence_info(opener: str) -> str:
@@ -281,8 +653,10 @@ def screened_text(content: str) -> str:
     return text
 
 
-def to_whatsapp_text(content: str) -> str:
+def to_whatsapp_text(content: str, *, live: bool = False) -> str:
     """The text WhatsApp will show: dialect-converted and display-screened.
+
+    *live* is a frame of a reply still arriving (:func:`_thinking_cuts`).
 
     Content inside a fenced block is passed through untouched; the delimiter
     lines are normalized to :data:`WHATSAPP_FENCE`. An unterminated block is
@@ -294,10 +668,9 @@ def to_whatsapp_text(content: str) -> str:
     rewrite in between.
     """
     text = screened_text(content)
-    # No closing tag arrives mid-stream, so an opener owns the remainder: on this
-    # channel a live frame is a real send, and its notification would carry the
-    # model's scratchpad.
-    text, _ = strip_thinking_tags(text, strip_whitespace=False, hide_partial=True)
+    # Only a tag in prose is a scratchpad; one a code block or span shows is the
+    # answer. An opener with no closer owns the remainder (a live frame is a send).
+    text = strip_thinking_outside_code(text, live=live)
 
     out: list[str] = []
     prose: list[str] = []
@@ -367,7 +740,7 @@ def to_whatsapp_text(content: str) -> str:
 
 
 def render_chunks(
-    content: str, limit: int = WHATSAPP_CHUNK_LIMIT, *, stable: bool = False
+    content: str, limit: int = WHATSAPP_CHUNK_LIMIT, *, stable: bool = False, live: bool = False
 ) -> list[str]:
     """Delivery-ready chunks of WhatsApp-dialect text (see module docstring).
 
@@ -384,7 +757,7 @@ def render_chunks(
     later arrival cannot revise a message already sent. That caller grades its own
     seam before it counts a chunk final.
     """
-    text = to_whatsapp_text(content)
+    text = to_whatsapp_text(content, live=live)
     if not text:
         return []
     if stable:
@@ -410,7 +783,7 @@ def render_chunks(
 
 
 async def render_chunks_off_loop(
-    content: str, limit: int = WHATSAPP_CHUNK_LIMIT, *, stable: bool = False
+    content: str, limit: int = WHATSAPP_CHUNK_LIMIT, *, stable: bool = False, live: bool = False
 ) -> list[str]:
     """:func:`render_chunks` on a worker thread.
 
@@ -419,4 +792,4 @@ async def render_chunks_off_loop(
     every turn and the liveness heartbeat on one event loop. Discord offloads
     the same call for the same reason.
     """
-    return await asyncio.to_thread(render_chunks, content, limit, stable=stable)
+    return await asyncio.to_thread(render_chunks, content, limit, stable=stable, live=live)
