@@ -496,6 +496,8 @@ async def _update_from_registry(
             if backend_refused:
                 reg_install["backend_refused"] = backend_refused
             reg_install.update(await _rerun_on_enable_after_update_to(state, name))
+            for line in reg_result.left_out:
+                reg_install.setdefault("warnings", []).append(_redact_warning(line))
     sel().log_api_access(caller=caller, operation="app_update", outcome="completed", resources=name)
     return 200, reg_install
 
@@ -596,6 +598,9 @@ async def _update_from_path(
     if cron_refused:
         resp["warnings"] = cron_refused
     resp.update(on_enable)
+    if up_reg:
+        for line in up_reg.left_out:
+            resp.setdefault("warnings", []).append(_redact_warning(line))
     return 200, resp
 
 

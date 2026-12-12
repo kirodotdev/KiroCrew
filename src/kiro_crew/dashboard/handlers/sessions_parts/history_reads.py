@@ -59,6 +59,7 @@ from kiro_crew.history import (
 )
 from kiro_crew.history_search import (
     SearchRows,
+    _has_user_content,
     search_candidate_cap,
     search_coverage,
     semantic_incomplete,
@@ -197,29 +198,6 @@ def _is_machine_only_session(key: str) -> bool:
     here. That fold is the whole defect this filter repairs.
     """
     return any(_in_namespace(key, ns) for ns in _MACHINE_NAMESPACES)
-
-
-def _has_user_content(log: object, row: dict, *, indexed: bool = False) -> bool:
-    """True when *row* has something a reader could resume: a title or a message.
-
-    ``list_sessions`` titles a session from its metadata or its first user
-    message, and falls back to the key itself. A titled row is kept without a
-    read, even when it has no messages: a title is a user signal. Only a row
-    whose title IS its key pays for a check. *indexed* says the row came from
-    ``list_sessions_indexed``: the listing index's answer is then used with no
-    ``stat``, as current as the row itself.
-    """
-    key = row.get("key", "")
-    if row.get("title", key) != key:
-        return True
-    try:
-        answer = log.indexed_has_messages(key) if indexed else None  # type: ignore[attr-defined]
-        if answer is not None:
-            return bool(answer)
-        return bool(log.listing_has_messages(key))  # type: ignore[attr-defined]
-    except OSError:
-        # Unreadable is not empty: never hide what could not be read.
-        return True
 
 
 def _is_user_listed_row(

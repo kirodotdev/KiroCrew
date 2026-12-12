@@ -167,7 +167,7 @@ Revoke a grant.
 | Stability | stable |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Takes effect locally first (status=revoked), then the issuer of the grant is told over the control channel. Open streams receive grant.revoked and are closed. For a grant made through local authorization (amendment, accepted by a maintainer on 2026-12-02), the host owner's credential is required and Shared Crew teammates and app tokens receive 403 owner_only; every access and refresh token under the grant is refused from the next request; a second call answers the same 200 until the grant's own expiry, then 404. Such a grant has no outside issuer to tell. For such a grant, grant.revoked is sent on the owner's instance stream once the revocation is stored, and no app reads an instance stream yet (proposed in the instance stream amendments of `GET /v1/crew/events`, 2026-12-04).
+Takes effect locally first (status=revoked), then the issuer of the grant is told over the control channel. Open streams receive grant.revoked and are closed. For a grant made through local authorization (amendment, accepted by a maintainer on 2026-12-02), the host owner's credential is required and Shared Crew teammates and app tokens receive 403 owner_only; every access and refresh token under the grant is refused from the next request; a second call answers the same 200 until the grant's own expiry, then 404. Such a grant has no outside issuer to tell. For such a grant, grant.revoked is sent on the owner's instance stream once the revocation is stored, and not on the grant's own (proposed in the instance stream amendments of `GET /v1/crew/events`, 2026-12-04).
 
 Path parameters:
 

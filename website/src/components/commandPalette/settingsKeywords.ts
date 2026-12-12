@@ -194,7 +194,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.message-font-size': ['chat text size', 'bigger chat text', 'smaller chat text', 'message text size'],
   'chat.minimap-location': ['minimap', 'conversation minimap', 'scroll map', 'minimap side'],
   'chat.new-session-folders': ['folder per chat', 'working directory for new chats', 'new chat workspace folder', 'project folder for each chat'],
-  'chat.open-sidebar-sessions-in-a-session-tab': ['open chats in tabs', 'session tabs', 'tabbed sessions'],
+  'chat.open-sessions-in-their-own-tab': ['open chats in tabs', 'session tabs', 'tabbed sessions', 'open sidebar sessions in a session tab', 'sidebar click opens tab'],
   'chat.optimize-before-sending': ['improve my prompt', 'rewrite prompt before sending', 'prompt optimizer', 'auto optimize prompt'],
   'chat.optimize-prompt-effort': ['prompt optimizer effort', 'optimize effort'],
   'chat.optimize-prompt-instructions': ['prompt optimizer rules', 'rewrite instructions', 'optimizer system prompt'],

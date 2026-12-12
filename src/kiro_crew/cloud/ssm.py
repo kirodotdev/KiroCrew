@@ -292,19 +292,24 @@ def session_manager_plugin_left_off() -> Optional[AwsToolLeftOff]:
     return aws_tool_left_off(_SESSION_MANAGER_PLUGIN)
 
 
-#: What to do about a plugin whose folder is left off the child PATH: who acts and what
-#: they change, no command. Changing the folder's owner or mode is the administrator's call.
-LEFT_OFF_NEXT_STEP = (
-    "To fix it, ask the administrator of the computer that runs the gateway to stop "
-    "other accounts from changing that folder and the programs in it."
-)
+def left_off_step(folder: str) -> str:
+    """What the administrator changes about *folder*, a plugin folder left off the child
+    PATH, as the words after "ask the administrator ... to": no command, since changing
+    the folder's owner or mode is the administrator's call."""
+    # The strict policy refuses on root alone changing a file and on links, never on other accounts.
+    if github_runner.strict_provider_bins():
+        return (
+            f"make {folder}, every folder above it and the aws and session-manager-plugin in "
+            "it changeable only by root, with no symbolic links."
+        )
+    return f"stop other accounts from changing {folder} and the programs in it."
 
 
 def session_manager_plugin_left_off_message(left_off: AwsToolLeftOff) -> str:
     """The sentence for *left_off*: the administrator's step, the failure, the check's reason."""
+    step = left_off_step(f"the folder {left_off.directory}")
     return (
-        "Ask the administrator of the computer that runs the gateway to stop other accounts "
-        f"from changing the folder {left_off.directory} and the programs in it. Until then, "
+        f"Ask the administrator of the computer that runs the gateway to {step} Until then, "
         "Session Manager connects fail: the aws and ssh programs the gateway starts never "
         f"look in that folder for session-manager-plugin at {left_off.path}, because the "
         f"gateway leaves it off their PATH. What the folder check found: {left_off.reason}."
@@ -594,8 +599,10 @@ REFUSAL_NEXT_STEP = {
     ),
     "root_gateway": "Start the gateway from a regular account instead of root, then rerun.",
     "strict_policy": (
-        "Install it where only root can change the file and its folders, at a path "
-        "with no symbolic links, then rerun."
+        "Under the strict check, a program in /usr/local/bin is used only if its path there "
+        "goes through no symbolic link, and only root can change it and every folder above "
+        "it. An administrator of the computer that runs the gateway has to set that up; then "
+        "rerun."
     ),
     "": "Fix the file's ownership or permissions so the check passes, then rerun.",
 }

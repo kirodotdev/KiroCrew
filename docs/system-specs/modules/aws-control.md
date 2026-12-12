@@ -361,9 +361,11 @@ crumbs, the folder-scoped write controls (Upload, New folder) and the grid/list
 toggle are all withdrawn together: results span the whole section and always
 render as a table, so a write would land in a folder the reader cannot see and
 the toggle would visibly do nothing. The section's drop zone goes inert rather
-than absent — it still swallows a dropped OS file (the page's only
-`dragover`/`drop` `preventDefault`, without which the browser navigates the
-tab to the file) but uploads nothing. A refinement keeps the previous query's
+than absent — it still swallows a dropped OS file but uploads nothing. Off the
+zone, the dashboard shell's `usePreventFileDropNavigation` guard (mounted once
+in `App` and in the desktop window host) cancels any file drag's
+`dragenter`/`dragover`/`drop`, leaving only a drag over a file input to the
+browser, so a dropped file never navigates the tab. A refinement keeps the previous query's
 rows on screen (`keepPreviousData`) and marks them busy with a "Searching…"
 line while the new walk runs, so stale rows are never read as the new answer.
 Each hit carries the same overflow menu as a file row (Download, Rename, Share)

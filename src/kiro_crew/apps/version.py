@@ -49,6 +49,52 @@ def versions_compatible(local: str, peer: str) -> bool:
         return peer == local
 
 
+# A release base as the release workflow accepts it: exactly x.y.z, ASCII digits.
+_RELEASE_BASE_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+_ASCII_DIGITS_RE = re.compile(r"[0-9]+")
+
+
+def _wheel_spelling(version: str) -> str | None:
+    """The CLI wheel's version for a prerelease *version* ``X.Y.Z-<label>.N``.
+
+    ``None`` when the part before the first ``-`` is not exactly ``x.y.z``, or
+    when the part after the label's last ``.`` (the whole label when it has none)
+    is not all ASCII digits.
+    """
+    base, _, label = version.partition("-")
+    number = label.rpartition(".")[2]
+    if not _RELEASE_BASE_RE.fullmatch(base) or not _ASCII_DIGITS_RE.fullmatch(number):
+        return None
+    return f"{base}rc{number}"
+
+
+def same_release(local: object, peer: object) -> bool:
+    """Whether two reported versions name one release, in either build's spelling.
+
+    A prerelease is stamped twice: the desktop build reports the tag's semver
+    spelling (``0.16.0-rc.1``) and the CLI wheel reports the PEP 440 spelling the
+    release workflow derives from it (``0.16.0rc1``). This mirrors the ``version``
+    job of ``.github/workflows/release.yml`` for a numbered label: the wheel is the
+    ``x.y.z`` base, then ``rc``, then the label's trailing number, so
+    ``1.2.3-insider.4`` is ``1.2.3rc4``. A label without a trailing number, which
+    the workflow would stamp ``rc0``, maps to nothing and matches only an equal
+    string, and so does a nightly build's stamp.
+
+    True when both are equal strings, or when exactly one carries a ``-`` and its
+    wheel spelling equals the other. Everything else is a different release: a
+    missing or non-string version, another prerelease number, base or patch, a
+    prerelease against its stable, and two different desktop spellings.
+    """
+    if not isinstance(local, str) or not isinstance(peer, str) or not local or not peer:
+        return False
+    if local == peer:
+        return True
+    if ("-" in local) == ("-" in peer):
+        return False
+    tagged, wheel = (local, peer) if "-" in local else (peer, local)
+    return _wheel_spelling(tagged) == wheel
+
+
 #: The ``code`` the install route's refusal carries when the app's
 #: ``minKiroCrewVersion`` is newer than the Kiro Crew that checked it.
 MIN_VERSION_REFUSAL_CODE = "kirocrew_version_too_old"

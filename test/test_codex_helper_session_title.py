@@ -24,7 +24,12 @@ from test_acp_codex_harness import (
 )
 
 from kiro_crew.acp.harness.codex import CodexHarness
-from kiro_crew.acp.types import ACP_BACKEND_KIRO, METHOD_PROMPT, METHOD_SESSION_CLOSE
+from kiro_crew.acp.types import (
+    ACP_BACKEND_KIRO,
+    METHOD_PROMPT,
+    METHOD_SESSION_CLOSE,
+    METHOD_SESSION_NEW,
+)
 
 _RENAME = {
     "sessionId": "sid-codex",
@@ -103,3 +108,76 @@ async def test_a_kiro_session_start_awaits_no_harness_check():
         plane.install(rt, stack)
         await rt.create_session(cwd="/w", agent="kirocrew")
     rt._harness.after_session_start.assert_not_awaited()
+
+
+class _OccupancyProbingPlane(_ControlPlane):
+    """Answers each ``session/new`` with a new id and reads the runtime's occupancy
+    while that ``session/new`` and the helper's ``/rename`` are in flight."""
+
+    def __init__(self, *, refuse_rename: bool = False):
+        super().__init__(_codex_session_new_response())
+        self.refuse_rename = refuse_rename
+        self.busy_during_session_new: list[bool] = []
+        self.busy_during_rename: list[bool] = []
+
+    def install(self, rt, stack):
+        super().install(rt, stack)
+        recorded = rt._send_and_await
+
+        async def _send_and_await(method, params, timeout=None):
+            if method == METHOD_SESSION_NEW:
+                self.busy_during_session_new.append(rt.has_active_or_initializing_sessions())
+                await recorded(method, params, timeout=timeout)
+                return _codex_session_new_response(f"sid-codex-{len(self.busy_during_session_new)}")
+            if method == METHOD_PROMPT:
+                # The session exists on the host (session/new answered) and
+                # create_session has not returned its handle.
+                self.busy_during_rename.append(rt.has_active_or_initializing_sessions())
+                if self.refuse_rename:
+                    raise RuntimeError("rename refused")
+            return await recorded(method, params, timeout=timeout)
+
+        rt._send_and_await = _send_and_await
+
+
+def _helper_runtime():
+    rt = _codex_runtime()
+    rt._agent_version = "2.3.0"
+    # What resolve_spawn records for a background or tool-less spawn.
+    rt._harness._helper_spawn = (Path("/work/home"), "/work")
+    return rt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("starts", [1, 5])
+async def test_a_starting_helper_session_keeps_the_runtime_busy_until_it_closes(starts):
+    """Every recycle and displacement decision asks this check; read inside the
+    harness's ``/rename`` round trip it must not call the runtime idle, or a
+    background runtime displacement kills the process under the starting session."""
+    rt = _helper_runtime()
+    plane = _OccupancyProbingPlane()
+    assert not rt.has_active_or_initializing_sessions()
+    with ExitStack() as stack:
+        plane.install(rt, stack)
+        for _ in range(starts):
+            handle = await rt.create_session(cwd="/work", agent="kirocrew")
+            assert rt.has_active_or_initializing_sessions()
+            await rt.terminate_session(handle.session_id)
+            assert not rt.has_active_or_initializing_sessions()
+
+    assert plane.busy_during_session_new == [True] * starts
+    assert plane.busy_during_rename == [True] * starts
+
+
+@pytest.mark.asyncio
+async def test_a_failed_helper_session_start_leaves_the_runtime_idle():
+    rt = _helper_runtime()
+    plane = _OccupancyProbingPlane(refuse_rename=True)
+    with ExitStack() as stack:
+        plane.install(rt, stack)
+        with pytest.raises(RuntimeError, match="rename refused"):
+            await rt.create_session(cwd="/work", agent="kirocrew")
+
+    assert plane.busy_during_rename == [True]
+    assert METHOD_SESSION_CLOSE in plane.methods
+    assert not rt.has_active_or_initializing_sessions()

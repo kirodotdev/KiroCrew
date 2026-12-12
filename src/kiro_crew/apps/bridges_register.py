@@ -70,6 +70,9 @@ class RegistrationResult:
     crons: list[str] = field(default_factory=list)
     mcp_servers: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    #: One line per declared skill registration did not link for a reason a retry
+    #: does not fix. Not part of ``to_dict``: a route answers these as ``warnings``.
+    left_out: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -261,7 +264,9 @@ def register_app(
 
     unchecked_skills: list[str] = []
     try:
-        result.skills = _register_skills(app_name, manifest, app_root, unchecked_skills)
+        result.skills = _register_skills(
+            app_name, manifest, app_root, unchecked_skills, result.left_out
+        )
     except Exception as exc:
         result.errors.append(f"skill registration failed: {exc}")
     if unchecked_skills:

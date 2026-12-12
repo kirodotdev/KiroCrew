@@ -4413,12 +4413,23 @@ it either — `install_from_registry` records `_resolved_clone_commit` (the tree
 an agent write dirties the worktree without moving `HEAD`, so a modified tree still reports the
 pinned SHA.
 
-- **File-edit tool gate only**, deliberately: `app-sources` is in
+- **File-edit tool gate plus the OS sandbox**: `app-sources` is in
   `_WRITE_PROTECTED_HOME_PATHS`, so `is_sensitive_write_path()` refuses agent
-  file edits below it. The shell-command gate matches no paths, which keeps
-  ordinary source reads available but also means this entry is not a Bash
-  text-layer write fence. Reads stay allowed; `app-sources` is not in
-  `_SENSITIVE_HOME_DIRS`.
+  file edits below it, and it is in `sandbox._CREW_READONLY_LEAVES` (and the
+  pre-created read-only directories), so a sandboxed shell cannot write there
+  either. The shell-command gate matches no paths, which keeps ordinary source
+  reads available. Reads stay allowed; `app-sources` is not in
+  `_SENSITIVE_HOME_DIRS`. The registry installer's sandboxed steps (git clone,
+  fetch, checkout, the npm and pip build in `registry._run_app_build`, the install
+  script and the rollback git) name the ONE checkout they write as an
+  `extra_writable_dirs` carve-out (`recovery.checkout_write_carveout`; the sandbox
+  plan accepts a directory directly under the sealed root and never the root
+  itself), so the other checkouts stay sealed during an install. The gateway makes
+  the empty directory before a fresh clone or `git init`, because a carve-out names
+  an existing directory, and removes it again if the install is cancelled during that
+  step. `app-sources` is also a no-follow leaf with a delegated-workspace reason, so a
+  kiro-cli spawn under its own sandbox (macOS with that sandbox on, Windows) is refused
+  a workspace that is, holds or sits inside a checkout.
 - The gateway's own installer is unaffected: `_clone_build_app` clones, builds and prunes through
   direct Python/subprocess calls, which are not agent tool calls and never reach
   `hooks.on_tool_call`.
