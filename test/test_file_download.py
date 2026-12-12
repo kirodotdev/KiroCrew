@@ -205,6 +205,41 @@ async def test_sensitive_path_rejected(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(not os.path.isfile("/proc/self/environ"), reason="needs a Linux procfs")
+@pytest.mark.parametrize("leaf", ["environ", "cmdline"])
+async def test_the_gateway_process_pseudo_files_are_refused(leaf):
+    """``/proc/self/environ`` holds the gateway's environment; it is never served.
+
+    The real validator runs here: the defect was that it passed the path, and
+    the sensitive-path floor names no procfs row, so the bytes went out 200.
+    """
+    with patch("kiro_crew.sel.sel") as m:
+        m.return_value = MagicMock()
+        async with TestClient(TestServer(_make_app())) as client:
+            for path in (f"/proc/self/{leaf}", f"/proc/{os.getpid()}/{leaf}"):
+                resp = await client.get("/api/file-download", params={"path": path})
+                assert resp.status == 400, path
+                assert "error" in await resp.json()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX root-level path")
+@pytest.mark.parametrize("path", ["/proc", "/proc/self/environ", "/proc/thread-self/environ"])
+def test_the_dashboard_validator_refuses_procfs(path):
+    """Every dashboard file route shares this validator, so one refusal covers them all."""
+    from kiro_crew.dashboard.handlers import _validate_dashboard_path
+
+    assert _validate_dashboard_path(path) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX root-level path")
+def test_the_dashboard_validator_still_passes_a_name_that_only_starts_like_proc():
+    """The match is on the ``/proc`` directory, not on the four letters."""
+    from kiro_crew.dashboard.handlers import _validate_dashboard_path
+
+    assert _validate_dashboard_path("/procedure/notes.txt") == "/procedure/notes.txt"
+
+
+@pytest.mark.asyncio
 async def test_missing_file_404(tmp_path, mock_sel):
     missing = tmp_path / "nope.docx"
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(missing)):
