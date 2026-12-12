@@ -1497,6 +1497,10 @@ use only named stores. A deliberately group-shared directory will have those
 permissions tightened. This is shared data-home hardening and affects V1 as well
 as V2 installations.
 
+`kirocrew service install` writes the `KIROCREW_HOME` it is run with into the
+service, so the service runs the same data home rather than a new, empty one in
+`~/.kiro/crew`. Run it from a shell that has the value you want.
+
 ### Timezone
 
 The `timezone` key affects three things:
@@ -1717,11 +1721,13 @@ gateway is stopped and started; until then the same warning names the edited key
 ## Denied Commands
 
 The built-in destructive-command deny rules are enforced at Kiro Crew's own
-PreToolUse gate, and are on by default. They are configurable from Settings →
-Security: you can disable individual rules, disable them all, or add your own
-patterns.
+PreToolUse gate, and every one ships **off**: it refuses nothing until you turn
+it on. They are configurable from Settings → Security: you can turn individual
+rules on and off, turn them all off, or add your own patterns, which apply as
+soon as you add them. See
+[Blocked commands](blocked-commands.md#adjusting-the-rules).
 
-That opt-out state is **not** stored in `config.json`. It lives in a trust-root
+That on/off state is **not** stored in `config.json`. It lives in a trust-root
 file the agent itself cannot read or write, which is what makes the ceiling
 un-disableable by the agent. An enterprise security policy can force-pin the
 rules so they cannot be opted out of at all.
