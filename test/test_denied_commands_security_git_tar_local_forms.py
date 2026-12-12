@@ -171,7 +171,9 @@ def test_the_forms_are_asked_about_the_whole_submitted_line(tail, monkeypatch):
     line = _FORMS["reported"] % _value(41, "wiring/out/").upper() + tail
     _denied_by(line)
     assert set(asked) <= {line}
-    assert asked or tail  # the bare recipe reaches the question
+    # A line that names git or tar reaches the question; one that names neither is
+    # allowed without it, since the two readings disagreeing costs it nothing.
+    assert asked or not any(word in tail for word in ("git", "tar"))
 
 
 def test_the_build_step_outside_the_forms_keeps_its_answer_at_every_length():
