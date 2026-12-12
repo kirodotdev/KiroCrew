@@ -168,6 +168,10 @@ class SearchNeedle(NamedTuple):
     other term. ``excluded`` marks a term written after a leading ``-``: it never
     gates or scores, and a session whose title or content holds it is left out
     (see :func:`split_query_operators`).
+
+    ``repo_slug`` marks the ``owner/repo`` a forge reference carries. It only
+    scores, and it anchors a snippet only when no message holds the reference
+    (see :func:`snippet_needle_tiers`).
     """
 
     text: str
@@ -181,6 +185,7 @@ class SearchNeedle(NamedTuple):
     verbatim: bool = False
     quoted: bool = False
     excluded: bool = False
+    repo_slug: bool = False
 
 
 def _is_short_term(term: str) -> bool:
@@ -1174,7 +1179,7 @@ def parse_search_query(
                 # Ranking only: the repo slug appears in a URL mention but not in
                 # a prose "pr 4411" one, so requiring it would hide real hits. It
                 # breaks the tie between the same number in two repos.
-                ranking.setdefault(ref.repo, SearchNeedle(ref.repo, 1.0, False))
+                ranking.setdefault(ref.repo, SearchNeedle(ref.repo, 1.0, False, repo_slug=True))
             continue
         if part.isdigit() and len(part) <= 9:
             gh_text, gh_alts = _forge_spellings(_ForgeRef(part, False, None))
@@ -1279,12 +1284,15 @@ def snippet_needles(query: str) -> list[str]:
     the most meaningful anchor, then full-weight needles (whole terms and CJK
     bigrams) in first-seen order — preserving the pre-CJK behavior for ASCII
     queries, where a predictable first-typed-term fallback is part of the
-    contract — and down-weighted lone CJK characters last, the anchor of last
-    resort. Returns ``[]`` for a whitespace-only query.
+    contract — then down-weighted lone CJK characters, then a forge reference's
+    repo slug, then short ASCII terms and a short reference's bare number, the
+    anchors of last resort. Returns ``[]`` for a whitespace-only query.
 
     A forge-reference needle contributes every spelling it carries, right after
     its canonical form: the transcript that matched may name the item any of
-    those ways, and centering the snippet on the mention is the whole point.
+    those ways, and centering the snippet on the mention is the whole point. A
+    short reference's all-digit spelling (the ``5`` of ``issue 5``) comes later,
+    with the short ASCII terms.
 
     This is :func:`snippet_needle_tiers` flattened, tier by tier.
     """
@@ -1305,9 +1313,14 @@ def snippet_needle_tiers(query: str) -> list[list[str]]:
     longer term. A query with dictionary words has three tiers: the phrase and
     each verbatim run, then the full-weight needles (words of two or more
     characters, whole terms), then the down-weighted ones (one-character words,
-    lone characters), and the short ASCII terms after those. That is what keeps
-    a lone ``普`` in an early ``普通`` from beating ``吉普力`` later on, and an
-    ``is`` in an early ``this`` from beating the query's real words.
+    lone characters), and the short ASCII terms after those. A forge reference
+    counts as a term even when it is short (``#9``), except for its all-digit
+    spelling (the ``5`` of ``issue 5``), which waits with the short ASCII terms,
+    and its ``owner/repo`` slug, which only ranks, is a tier of its own after every
+    term and before the short ASCII terms. That is what
+    keeps a lone ``普`` in an early ``普通`` from beating ``吉普力`` later on, an
+    ``is`` in an early ``this`` from beating the query's real words, and an early
+    ``cloned owner/repo`` from beating the message that names ``owner/repo#4411``.
     """
     needles, phrase, _ = parse_search_query(query)
     if not needles:
@@ -1326,25 +1339,47 @@ def _snippet_tiers(needles: Sequence[SearchNeedle], phrase: str) -> list[list[st
     ordered = sorted(
         (n for n in needles if not n.verbatim and not n.quoted), key=lambda n: -n.weight
     )
+    # A forge reference's repo slug only breaks a tie between two repos, and a chat
+    # working in that repository names it in message after message, so it anchors
+    # a snippet only when no message holds the reference itself.
+    slugs = [n for n in ordered if n.repo_slug]
+    ordered = [n for n in ordered if not n.repo_slug]
+
     # A one- or two-character ASCII term is a substring of so much incidental text
     # (``is`` in ``this``, ``at`` in ``that``) that an early message holding only it
     # would take the snippet from the message about the query's real words, so it
-    # anchors a snippet only when no message holds anything better.
-    terms = [n for n in ordered if not n.saturate_body]
-    short = [n for n in ordered if n.saturate_body]
+    # anchors a snippet only when no message holds anything better. A forge
+    # reference (``#9``, ``!5``) is not one of them: its spellings match only
+    # outside a longer number, so it stays with the terms. Its all-digit spelling
+    # (the ``5`` of ``issue 5``) still sits in ``5 minutes``, so that one waits
+    # with the short terms.
+    def incidental(n: SearchNeedle) -> bool:
+        return n.saturate_body and not (n.required and n.digit_bounded)
+
+    terms = [n for n in ordered if not incidental(n)]
+    short = [n for n in ordered if incidental(n)]
 
     def spellings(group: Iterable[SearchNeedle]) -> list[str]:
         return [text for n in group for text in (n.text, *n.alts)]
 
+    bare = [t for t in spellings(n for n in terms if n.saturate_body) if t.isdigit()]
+
+    def lead(group: Iterable[SearchNeedle]) -> list[str]:
+        return [t for t in spellings(group) if t not in bare]
+
+    # The order is the reference's spellings with the other terms, then the slug,
+    # then the short terms and the reference's bare number: ``owner/repo`` is far
+    # less incidental than a ``ci`` inside ``decided``.
     if any(n.word or n.verbatim for n in needles):
         tiers = [
             [phrase, *(n.text for n in needles if n.verbatim)],
-            spellings(n for n in terms if n.weight >= 1.0),
-            spellings(n for n in terms if n.weight < 1.0),
-            spellings(short),
+            lead(n for n in terms if n.weight >= 1.0),
+            lead(n for n in terms if n.weight < 1.0),
+            spellings(slugs),
+            [*spellings(short), *bare],
         ]
-    elif terms:
-        tiers = [[phrase, *spellings(terms)], spellings(short)]
+    elif terms or slugs:
+        tiers = [[phrase, *lead(terms)], spellings(slugs), [*spellings(short), *bare]]
     else:
         # Nothing better to wait for, so the first message holding any of them
         # still ends the read.
