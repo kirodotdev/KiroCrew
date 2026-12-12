@@ -226,6 +226,7 @@ from kiro_crew.dashboard.messaging_api.run_control import (  # noqa: F401
     _retry_failed_run,
     _settle_collected_on_slot,
     _spawn_scope_refusal,
+    _stop_only_not_running,
     api_spawn_delete,
     api_spawn_lost,
     api_spawn_mark_collected,
@@ -365,7 +366,7 @@ from kiro_crew.messaging.renderer import (  # noqa: F401
 from kiro_crew.messaging.transport import (  # noqa: F401
     DM_TARGET_PREFIX,
     delivery_confirmed,
-    sole_direct_target,
+    owner_direct_target,
 )
 from kiro_crew.milestones import record_when as record_milestone_when  # noqa: F401
 from kiro_crew.notifications.bus import (  # noqa: F401

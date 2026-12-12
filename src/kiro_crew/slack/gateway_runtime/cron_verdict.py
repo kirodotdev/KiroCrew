@@ -407,6 +407,34 @@ def _dedup_text(result_text: str, tally: _GateTally, *, empty_reply: bool) -> st
     return result_text.replace(tally.empty_reply_placeholder(), tally.empty_reply_dedup_text(), 1)
 
 
+def _cron_quiet_end(
+    *,
+    empty_reply: bool,
+    directives: set[str],
+    tally: _GateTally,
+    stopped_early: str,
+    directive_refusals: list[str],
+) -> bool:
+    """Whether this run ended quietly: ``nothing_to_do`` and no reply text.
+
+    A worker turn's quiet end (``mate_thread_wakes.note_turn_end``), for a cron
+    run: the reply was empty (*empty_reply*, recorded where the placeholder is
+    substituted) and the turn completed a ``nothing_to_do`` call (*directives*,
+    named by the call's identity, never by its text). A run with something
+    else to say is not quiet even then: one stopped early, one whose
+    person-only directive was refused, and one with a call the gate refused or
+    left unresolved, because the result names each of those.
+    """
+    return (
+        empty_reply
+        and "nothing_to_do" in directives
+        and not stopped_early
+        and not directive_refusals
+        and not tally.refused
+        and not tally.unresolved
+    )
+
+
 def _result_hash(text: str) -> str:
     """Normalize volatile data and return a 16-hex-char SHA-256 prefix.
 

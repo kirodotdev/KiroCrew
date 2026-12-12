@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { LINK_DIM_SHARE, LINK_LIT_ALPHA, LINK_MAX_ALPHA, LINK_OVERVIEW_ALPHA, drawnLinks, linkAlpha, linksInView, LABEL_GAP, LABEL_PAD, MARK_GAP, MAX_LABELS, NODE_MAX_PX, NODE_MIN_PX, canvasLabel, memoryLines, dotPxAt, MIN_INK_ALPHA, OVERVIEW_LABELS, inkAlpha, labelBudget, placeLabels, PHI, LEVEL_STEP, linkLevel, linkRule, panBy, topicLinks, topicLines, topicOrder, TOPIC_LINE_PX, labelGrid, topicLinePx, drawnInBox, DRAW_MARGIN, visibleBox, holdsName, topicLinesFor, scanOnScreen, viewInk } from '../pages/overview/memoryGraph/graphView'
+import { LINK_DIM_SHARE, LINK_LIT_ALPHA, LINK_MAX_ALPHA, LINK_OVERVIEW_ALPHA, drawnLinks, linkAlpha, linksInView, LABEL_GAP, LABEL_PAD, MARK_GAP, MAX_LABELS, NODE_MAX_PX, NODE_MIN_PX, canvasLabel, memoryLines, dotPxAt, MIN_INK_ALPHA, APART_POWER, DARK_PEAK_INK, OVERVIEW_LABELS, inkAlpha, labelBudget, placeLabels, PHI, LEVEL_STEP, linkLevel, linkRule, panBy, topicLinks, topicLines, topicOrder, TOPIC_LINE_PX, labelGrid, topicLinePx, drawnInBox, DRAW_MARGIN, visibleBox, holdsName, topicLinesFor, scanOnScreen, viewInk } from '../pages/overview/memoryGraph/graphView'
 import { KIND_SIZE, oklchToRgb, topicColors } from '../pages/overview/memoryGraph/graphColors'
 
 const size = { width: 800, height: 600 }
@@ -167,15 +167,103 @@ describe('memory graph topic colours and ink', () => {
     const topics = [1, 40, 900].map(count => ({ r: unit * Math.sqrt(count), count }))
     for (const [px, k] of [[3, 0.05], [3, 0.8], [6, 2], [12, 40]]) {
       const ink = viewInk(topics, px, k)
-      for (const c of topics) expect(ink).toBeCloseTo(inkAlpha(c.count, px, c.r * k), 12)
+      for (const c of topics) expect(ink).toBeCloseTo(Math.min(DARK_PEAK_INK, inkAlpha(c.count, px, c.r * k)), 12)
     }
     expect(viewInk(topics, 3, 0.8)).toBeGreaterThan(MIN_INK_ALPHA)
-    expect(viewInk(topics, 3, 0.8)).toBeLessThan(1)
+    expect(viewInk(topics, 3, 0.8)).toBeLessThan(DARK_PEAK_INK)
     expect(viewInk(topics, 3, 0.05)).toBe(MIN_INK_ALPHA)
-    expect(viewInk(topics, 12, 40)).toBe(1)
+    expect(viewInk(topics, 12, 40)).toBe(DARK_PEAK_INK)
+    expect(viewInk(topics, 12, 40, 40, false)).toBe(1)
     // A disc left larger after a forget does not lighten the rest; no topic inks fully.
     expect(viewInk([...topics, { r: 50, count: 2 }], 3, 0.8)).toBe(viewInk(topics, 3, 0.8))
-    expect(viewInk([{ r: 5, count: 0 }], 3, 0.05)).toBe(1)
+    expect(viewInk([{ r: 5, count: 0 }], 3, 0.05)).toBe(DARK_PEAK_INK)
+    expect(viewInk([{ r: 5, count: 0 }], 3, 0.05, 0.05, false)).toBe(1)
+    expect(viewInk([{ r: 0, count: 4 }], 6, 2, 0.5)).toBe(DARK_PEAK_INK)
+  })
+
+  describe('zoomed in past the fit view, the dots keep its brightness', () => {
+    // A large store's topics: r² / count = 6.25, so at fit scale 0.4 the 3 px dots
+    // pile 2.25 layers deep and ink 0.27, near the 30,000-memory store's 2.57 and 0.23.
+    const R = 2.5
+    const topics = [400, 900, 2500].map(count => ({ r: R * Math.sqrt(count), count }))
+    const FIT_K = 0.4
+    /** The dots' summed cover of their disc at dot size `px` and scale `k`. */
+    const cover = (px: number, k: number) => (px / 2) ** 2 / (R * k) ** 2
+    const fit = inkAlpha(1, NODE_MIN_PX, R * FIT_K)
+    const fill = 1 - (1 - fit) ** cover(NODE_MIN_PX, FIT_K)
+
+    it('is the fit view itself at the fit, and inkAlpha zoomed out from it', () => {
+      expect(cover(NODE_MIN_PX, FIT_K)).toBeGreaterThan(1)
+      expect(viewInk(topics, NODE_MIN_PX, FIT_K, FIT_K)).toBe(fit)
+      expect(viewInk(topics, NODE_MIN_PX, FIT_K / 2, FIT_K)).toBe(inkAlpha(1, NODE_MIN_PX, R * FIT_K / 2))
+      expect(viewInk(topics, 6, 2, 2, false)).toBe(inkAlpha(1, 6, R * 2))
+      expect(viewInk(topics, 6, 2)).toBe(Math.min(DARK_PEAK_INK, inkAlpha(1, 6, R * 2)))
+    })
+
+    it('lights the same share of each disc while the dots still pile up', () => {
+      for (const [px, k] of [[3.8, 0.64], [4.8, 0.9]] as const) {
+        const c = cover(px, k)
+        expect(c).toBeGreaterThan(1)
+        const ink = viewInk(topics, px, k, FIT_K)
+        expect(1 - (1 - ink) ** c).toBeCloseTo(fill, 12)
+        expect(ink).toBeLessThan(inkAlpha(1, px, R * k))
+      }
+    })
+
+    it('meets the two halves at a cover of 1, and lets the ink rise as the dots stand apart', () => {
+      const px = 6
+      const at = px / (2 * R) // the scale where the cover is exactly 1
+      expect(viewInk(topics, px, at, FIT_K)).toBeCloseTo(fill, 12)
+      expect(viewInk(topics, px, at * (1 - 1e-9), FIT_K)).toBeCloseTo(viewInk(topics, px, at * (1 + 1e-9), FIT_K), 6)
+      const near = viewInk(topics, px, at * 1.2, FIT_K), far = viewInk(topics, px, at * 1.6, FIT_K)
+      expect(near).toBeGreaterThan(fill)
+      expect(far).toBeGreaterThan(near)
+    })
+
+    it('grows the ink of spread-apart dots by each canvas\'s power of their thinning', () => {
+      const px = 6, k1 = 1.3, k2 = 1.5
+      const c1 = cover(px, k1), c2 = cover(px, k2)
+      expect(c2).toBeLessThan(c1)
+      expect(c1).toBeLessThan(1)
+      expect(viewInk(topics, px, k1, FIT_K, true)).toBeCloseTo(fill / c1 ** APART_POWER.dark, 12)
+      expect(viewInk(topics, px, k1, FIT_K, false)).toBeCloseTo(fill / c1 ** APART_POWER.light, 12)
+      expect(viewInk(topics, px, k2, FIT_K, true)).toBeLessThan(DARK_PEAK_INK)
+      expect(viewInk(topics, px, k2, FIT_K, true) / viewInk(topics, px, k1, FIT_K, true)).toBeCloseTo((c1 / c2) ** APART_POWER.dark, 12)
+      expect(viewInk(topics, px, k2, FIT_K, false) / viewInk(topics, px, k1, FIT_K, false)).toBeCloseTo(c1 / c2, 12)
+      // Piled dots composite the same way on both canvases.
+      expect(viewInk(topics, 3.8, 0.64, FIT_K, false)).toBe(viewInk(topics, 3.8, 0.64, FIT_K, true))
+    })
+
+    it('reaches the most ink where dots stand far apart, and never goes under the floor', () => {
+      expect(viewInk(topics, NODE_MAX_PX, 40, FIT_K)).toBe(DARK_PEAK_INK)
+      expect(viewInk(topics, NODE_MAX_PX, 40, FIT_K, false)).toBe(1)
+      // A fit already at the floor: one step in keeps the ink on it, not under.
+      const floored = 0.05
+      expect(inkAlpha(1, NODE_MIN_PX, R * floored)).toBe(MIN_INK_ALPHA)
+      expect(viewInk(topics, NODE_MIN_PX, floored * 1.01, floored)).toBeGreaterThanOrEqual(MIN_INK_ALPHA)
+      expect(viewInk(topics, 3.8, floored * 1.6, floored)).toBeGreaterThan(MIN_INK_ALPHA)
+    })
+
+    it('stays near the fit view one frame in, even for a fit piled hundreds of layers deep', () => {
+      // A cover of 250 at the fit: (1 - 0.18) ** 250 is under 2 ** -53, so the fill would round to 1.
+      const dense = Math.sqrt((NODE_MIN_PX / 2) ** 2 / 250) / R
+      expect(cover(NODE_MIN_PX, dense)).toBeCloseTo(250, 9)
+      const ink = viewInk(topics, NODE_MIN_PX, dense * 1.01, dense)
+      expect(ink).toBeGreaterThanOrEqual(MIN_INK_ALPHA)
+      expect(ink).toBeLessThan(0.2)
+    })
+
+    it('holds a store whose fit view is at full ink at the most ink, at the fit and zoomed in', () => {
+      // A small store's topics: dots far apart even at the fit.
+      const small = [10, 20, 40].map(count => ({ r: 20 * Math.sqrt(count), count }))
+      expect(inkAlpha(1, NODE_MIN_PX, 20 * FIT_K)).toBe(1)
+      expect(viewInk(small, NODE_MIN_PX, FIT_K, FIT_K)).toBe(DARK_PEAK_INK)
+      expect(viewInk(small, NODE_MIN_PX, FIT_K, FIT_K, false)).toBe(1)
+      for (const [px, k] of [[3.8, 0.64], [6, 1.6], [NODE_MAX_PX, 40]] as const) {
+        expect(viewInk(small, px, k, FIT_K)).toBe(DARK_PEAK_INK)
+        expect(viewInk(small, px, k, FIT_K, false)).toBe(1)
+      }
+    })
   })
 
   it('keeps the shared ink where it was when one topic grew and one shrank since the build', () => {

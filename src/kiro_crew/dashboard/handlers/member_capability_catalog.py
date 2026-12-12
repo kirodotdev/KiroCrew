@@ -345,7 +345,7 @@ def _unusable_rows(unusable: dict[str, dict[str, str]]) -> dict[str, dict[str, A
     rows: dict[str, dict[str, Any]] = {}
     for name, sessions in unusable.items():
         row: dict[str, Any] = {"unusable_in": sessions}
-        fix = catalog_mod.fix_links(sessions)
+        fix = catalog_mod.fix_links(sessions, name)
         if fix:
             row["fix"] = fix
         rows[name] = row
@@ -547,7 +547,7 @@ async def additions_to_draft(
             return catalog_mod.AdditionError("already_has", f"the worker already has {server}")
         # Every worker's reason and every place to fix it, not only the first worker's.
         how = catalog_mod.joined_how(unusable[server])
-        fix = await asyncio.to_thread(catalog_mod.fix_links, unusable[server])
+        fix = await asyncio.to_thread(catalog_mod.fix_links, unusable[server], server)
         return catalog_mod.AdditionError(
             "not_loaded", catalog_mod.already_has_not_loaded(server, how), fix=fix
         )

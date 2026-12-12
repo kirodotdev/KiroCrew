@@ -76,6 +76,8 @@ LESSON_TOPIC_INDEX_MODES = ("off", "shadow", "enforce")
 #: ``memory.inject_lessons_per_turn`` values. ``shadow`` sends nothing and records
 #: what ``enforce`` would send (``context_assembly.store_admission.turn_lessons_block``).
 INJECT_LESSONS_PER_TURN_MODES = ("off", "shadow", "enforce")
+#: ``memory.lesson_triggers`` values; :mod:`kiro_crew.lesson_triggers` says what each does.
+LESSON_TRIGGERS_MODES = ("off", "shadow", "enforce")
 
 #: ``memory.dream`` values; :mod:`kiro_crew.memory_dream` says what each does.
 DREAM_MODES = ("off", "propose")
@@ -828,6 +830,18 @@ class MemoryConfig:
             enum=list(INJECT_LESSONS_PER_TURN_MODES),
         ),
     )
+    lesson_triggers: str = field(
+        default="off",
+        metadata=_meta(
+            "Lesson Triggers",
+            "Check a lesson that carries a trigger (a tool name and an argument "
+            "pattern) at the tool call it is about. 'shadow' shows nothing and "
+            "records each match for the shadow report. 'enforce' shows the lesson "
+            "once per session at a matching call. 'off' (default) skips the check. "
+            "A trigger never refuses or allows a call; a PreToolUse hook refuses one.",
+            enum=list(LESSON_TRIGGERS_MODES),
+        ),
+    )
     inject_activity: bool = field(
         default=True,
         metadata=_meta(
@@ -1020,6 +1034,13 @@ def inject_lessons_per_turn_mode_from(raw: object) -> str:
     if isinstance(raw, str) and raw in INJECT_LESSONS_PER_TURN_MODES:
         return raw
     return str(field_default(MemoryConfig, "inject_lessons_per_turn"))
+
+
+def lesson_triggers_mode_from(raw: object) -> str:
+    """A stored ``memory.lesson_triggers``, or the field default for anything unknown."""
+    if isinstance(raw, str) and raw in LESSON_TRIGGERS_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "lesson_triggers"))
 
 
 def dream_mode_from(raw: object) -> str:

@@ -24,6 +24,7 @@ import McpCustomServerModal from '../../components/McpCustomServerModal'
 import type { McpServer, McpApplyChange, McpScopePresence, McpGlobalScope, McpTempRefusal } from '../../types'
 import { useSortableTable } from '../../hooks/useSortableTable'
 import { useScrollEdges } from '../../hooks/useScrollEdges'
+import { useMcpRowHighlight } from './useMcpRowHighlight'
 import { compareText, fmtDateTime, fmtNumber, fmtTime } from '../../i18n/format'
 
 /** Same calendar day as now — the boundary where a bare time stops being honest. */
@@ -622,7 +623,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     []
   )
 
-  const { data: servers = [], isLoading, isSuccess: serversLoaded, refetch, dataUpdatedAt: serversReadAt } = useQuery<McpServer[]>({
+  const { data: servers = [], isLoading, isSuccess: serversLoaded, isFetching: serversFetching, refetch, dataUpdatedAt: serversReadAt } = useQuery<McpServer[]>({
     queryKey: ['mcp-servers'],
     queryFn: fetchServers,
   })
@@ -877,6 +878,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     () => servers.filter(s => !mcpFilter || (s.name + (s.command || '') + (s.tools || []).join(' ')).toLowerCase().includes(mcpFilter.toLowerCase())),
     [servers, mcpFilter]
   )
+  const { highlighted, rowRef: highlightedRow } = useMcpRowHighlight(servers, serversLoaded && !serversFetching, filtered, setMcpFilter)
   const mcpComparators = useMemo(() => ({
     name: (a: McpServer, b: McpServer) => compareText(a.name, b.name),
     status: (a: McpServer, b: McpServer) => compareText(a.status || '', b.status || ''),
@@ -1104,7 +1106,9 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
             // even rows the `--card-hl` tint (with no hover, as before), odd rows
             // the hover tint. Each server is its own <tbody> hover group, so the
             // server row and its open list wear one stripe and tint together.
-            const zebra = i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/mcprow:bg-bg-hover'
+            // The server a link named wears the accent tint in place of its stripe.
+            const marked = s.name === highlighted
+            const zebra = marked ? 'bg-accent/10' : i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/mcprow:bg-bg-hover'
             const toolsPanelId = `mcp-tools-${encodeURIComponent(s.name)}`
             const commandOrUrl = s.command || s.url
             // The one test for the `N tools` button and the open list it controls,
@@ -1113,7 +1117,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
             const toolsListed = !(s.status === 'error' && s.error) && mcpAuthState(s) !== 'sign_in_required'
               && !(mcpAuthState(s) === 'signed_in' && signInUnsupported) && !!s.tools?.length
             return (<tbody key={s.name} className="group/mcprow">
-              <tr className={`${zebra} transition-colors align-top`} style={{ opacity: pendingUninstall ? 0.5 : 1 }} data-disabled-in-config={disabledInConfig ? 'true' : undefined}>
+              <tr className={`${zebra} transition-colors align-top`} ref={marked ? highlightedRow : undefined} style={{ opacity: pendingUninstall ? 0.5 : 1 }} data-disabled-in-config={disabledInConfig ? 'true' : undefined} data-highlighted={marked ? 'true' : undefined}>
                 <td className={`px-2.5 py-2 border-b border-border text-sm min-w-[180px] ${rowEdge}`} style={dimmedCell}>
                   <div className="flex items-center gap-1.5">
                     <code id={`${toolsPanelId}-name`} className={`font-semibold ${pendingUninstall ? 'line-through' : ''}`}>{s.name}</code>
@@ -1524,13 +1528,13 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                     (with no hover, as the row has none there), odd rows the
                     hover tint via the named row group. */}
                 <td className="sticky right-0 bg-card px-2.5 py-2 border-b border-border text-sm text-right whitespace-nowrap">
-                  <div aria-hidden className={`absolute inset-0 -z-10 transition-colors ${i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/mcprow:bg-bg-hover'}`} />
+                  <div aria-hidden className={`absolute inset-0 -z-10 transition-colors ${zebra}`} />
                   {mcpTableEdges.right && <div aria-hidden="true" className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-border" />}
                   {/* The fade must ramp toward the surface it abuts: on a hovered
                       odd row that is the hover tint, not the card (even rows
-                      keep from-card: their `zebra` has no hover tint, so
-                      their surface never changes). */}
-                  {mcpTableEdges.right && <div aria-hidden="true" className={`pointer-events-none absolute right-full top-0 bottom-0 w-6 bg-gradient-to-l from-card to-transparent ${i % 2 === 1 ? '' : 'group-hover/mcprow:from-bg-hover'}`} />}
+                      and a marked row keep from-card: their `zebra` has no
+                      hover tint, so their surface never changes). */}
+                  {mcpTableEdges.right && <div aria-hidden="true" className={`pointer-events-none absolute right-full top-0 bottom-0 w-6 bg-gradient-to-l from-card to-transparent ${marked || i % 2 === 1 ? '' : 'group-hover/mcprow:from-bg-hover'}`} />}
                   {pendingUninstall ? (
                     <Btn onClick={() => revertRow(s.name)}>{i18nT('pages.overview.mcpTab.undo')}</Btn>
                   ) : (

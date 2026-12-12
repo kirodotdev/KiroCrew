@@ -250,6 +250,11 @@ def enable_app(
         # governance and execution checks above have already passed.
         if not grant_host_exec(name):
             return _owner_enable_unrecorded(name)
+        # The owner's enable is the one place an App's Crew API grant is made.
+        # Deferred: keeps the Crew API grant code off the facade's import path.
+        from kiro_crew.apps.crew_api_grant import after_enable  # noqa: PLC0415
+
+        after_enable(name)
         return AppResult(ok=True, name=name, message=f"{name} is already enabled")
 
     still_staged = False
@@ -330,6 +335,11 @@ def enable_app(
     # record it is reported, not passed off as success.
     if not grant_host_exec(name):
         return _owner_enable_unrecorded(name)
+    # The owner's enable is the one place an App's Crew API grant is made or resumed.
+    # Deferred: keeps the Crew API grant code off the facade's import path.
+    from kiro_crew.apps.crew_api_grant import after_enable  # noqa: PLC0415
+
+    after_enable(name)
 
     logger.info("Enabled app %s", name)
     return AppResult(

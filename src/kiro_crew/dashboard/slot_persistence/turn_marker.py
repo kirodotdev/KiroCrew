@@ -27,6 +27,7 @@ from kiro_crew.dashboard.state import (
     is_model_unavailable_row,
     is_stop_event_row,
     is_turn_interrupted,
+    newest_first_past_file_changes_row,
 )
 
 if TYPE_CHECKING:
@@ -278,7 +279,7 @@ def _latest_turn_shows_an_error(messages: list[dict]) -> bool:
     shows the person nothing, so a chat cut after a tool call read as silent,
     with no reply and no error.
     """
-    for message in reversed(messages):
+    for message in newest_first_past_file_changes_row(messages):
         if message.get("role") == "error":
             return True
         if message.get("role") in ("user", "assistant", "nudge", "subagent", "inject", "tool"):

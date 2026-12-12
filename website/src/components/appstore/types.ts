@@ -125,7 +125,7 @@ export type RegistryApp = {
     // global shortcuts, tray). A UX gate only — the marker is client-side.
     requiresDesktopApp?: boolean }
   manifest?: {
-    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; hostData?: string[] }
+    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; pods?: boolean; hostData?: string[] }
     mcpServers?: Record<string, McpServerView>
     platform?: { requiresDesktopApp?: boolean }
     /** The manifest `agentTools` block, as written: the install card lists its tools. */
@@ -178,6 +178,8 @@ export type StagedGrantRows = {
   unattendedGrant?: { approved: boolean; staged: boolean }
   /** Whether the owner approved `permissions.slack`; absent when undeclared. */
   slackGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.pods`; absent when undeclared. */
+  podsGrant?: { approved: boolean; staged: boolean }
   /** `permissions.reachableByUserSessions` verbs the owner approved, and the ones an update holds back; absent when undeclared. */
   userSessionReachGrant?: { approved: string[]; staged: string[] }
   /** `permissions.desktopCapabilities` the owner approved, and the ones an update holds back; absent when undeclared. */
@@ -190,6 +192,8 @@ export type StagedGrantRows = {
   kiroOperationsGrant?: { approved: string[]; staged: string[] }
   /** `permissions.githubCli` commands: approved, and held for the owner (apps/github_cli_commands.py). */
   githubCliGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.crewApi` scopes: approved, and held for the owner (apps/crew_api_grant.py). */
+  crewApiGrant?: { approved: string[]; staged: string[] }
   /** `permissions.awsCli` operations: approved, and held for the owner (apps/aws_cli_operations.py). */
   awsCliGrant?: { approved: string[]; staged: string[] }
   /** `permissions.workflows` ids: approved, and held for the owner (apps/app_workflows.py). */
@@ -325,6 +329,8 @@ export type InstalledApp = StagedGrantRows & {
       sandboxedChildren?: boolean
       /** The gh commands the gateway runs for it (apps/github_cli_commands.py). */
       githubCli?: string[]
+      /** The Crew API scopes of its installed grant (apps/crew_api_grant.py). */
+      crewApi?: string[]
       /** The AWS CLI operations it runs through the gateway's chokepoint (apps/aws_cli_sdk.py). */
       awsCli?: string[]
       /** The workflows it ships and runs as itself (apps/app_workflows.py). */
@@ -335,6 +341,8 @@ export type InstalledApp = StagedGrantRows & {
       unattended?: boolean
       /** Its own messages in the Slack channels the owner set up (apps/slack_sdk.py). */
       slack?: boolean
+      /** A pinned pod's API, and its sign-in link for the owner (apps/pods_sdk.py). */
+      pods?: boolean
       /** The gateway's own records it reads or edits (apps/host_data_grants.py). */
       hostData?: string[]
       /** Bot scopes, `"read"` and `"wake"` (apps/bot_grants.py). */

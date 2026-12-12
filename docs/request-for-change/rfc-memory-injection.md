@@ -466,7 +466,7 @@ signals, per row the new policy would drop:
 
 | Miss signal | Meaning |
 |---|---|
-| a later `memory_recall` in the same session returns the dropped row | the row was needed |
+| a later `memory_recall` in the same session returns the dropped row among the first 2 of its block (lessons and facts ranked apart; rank is a proxy for use) | the row was needed |
 | a rule is re-taught at cosine > 0.85 to a dropped row | the user had to repeat it |
 | an L1 rule is absent from a block it was in before | a hard regression |
 

@@ -88,7 +88,7 @@ class TestTelegramInboundResumeRouting:
         await dispatcher.handle_message(_dm("must stay private"))
 
         assert sessions.last_key == ""
-        assert any("exactly one" in text for text, _ in client.sent)
+        assert any("owner's own private DM" in text for text, _ in client.sent)
         assert any("NOT processed" in text for text, _ in client.sent)
 
     @pytest.mark.parametrize(

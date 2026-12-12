@@ -53,6 +53,7 @@ from kiro_crew.history_search_listing import (  # noqa: F401 - facade re-exports
     _cached_head,
     _catalog_title,
     _epoch_seconds,
+    _has_user_content,
     _parse_metadata_line,
     _project_crew_fields,
     _unreadable_session_files_lock,
@@ -110,6 +111,7 @@ from kiro_crew.history_search_query import (  # noqa: F401 - facade re-exports
     CJK_SEGMENT_MAX_RUN_CHARS,
     CJK_SEGMENT_MAX_RUNS,
     SEARCH_MAX_TOKENS,
+    BoundedSpelling,
     CjkSegmenter,
     QueryOperators,
     SearchNeedle,
@@ -137,6 +139,7 @@ from kiro_crew.history_search_query import (  # noqa: F401 - facade re-exports
     _valid_words,
     count_needle,
     exclusion_needles,
+    find_spelling,
     is_han_run,
     logger,
     needles_match_text,
@@ -404,6 +407,9 @@ class SessionCatalogProjection:
         self._count_memo: "_GroupRecencyMemo[_MemoValue] | None"
         self._snippet_memo: "_GroupRecencyMemo[_MemoValue] | None"
         self._count_memo, self._snippet_memo = _memos_for(str(log._dir))
+        #: Whether the last index pass found the folder unlistable, so a failure
+        #: that lasts many passes is logged once rather than on every pass.
+        self._listing_failed = False
 
     @property
     def search_index(self) -> "SessionSearchIndex":
@@ -562,12 +568,36 @@ class SessionCatalogProjection:
 
     def list_sessions_status(self) -> tuple[list[dict], bool]:
         """Return sessions plus whether the directory listing was complete."""
-        return self._list_sessions_status()
+        sessions, complete, _error = self._list_sessions_status()
+        return sessions, complete
+
+    def _index_pass_window(self) -> tuple[list[dict], bool]:
+        """The search window an index pass reconciles against, and whether the folder listed.
+
+        A folder that could not be listed proves no session left, so a pass that
+        gets ``False`` must drop nothing as departed. The failure is logged once
+        until a listing succeeds again.
+        """
+        sessions, _complete, error = self._list_sessions_status()
+        if error is not None:
+            if not self._listing_failed:
+                logger.warning(
+                    "Session folder could not be listed (%s); index passes drop no "
+                    "session until a listing succeeds",
+                    error,
+                )
+            self._listing_failed = True
+            return [], False
+        self._listing_failed = False
+        return _searchable(sessions)[: _facade_search_scan_window()], True
 
     def _list_sessions_status(
         self, *, keys: Iterable[str] | None = None
-    ) -> tuple[list[dict], bool]:
-        """Return metadata for session files, newest first.
+    ) -> tuple[list[dict], bool, OSError | None]:
+        """Return metadata for session files, newest first, and the folder's read error.
+
+        The third value is the ``OSError`` that kept the folder from being read
+        (the listing is then empty and incomplete), else ``None``.
 
         Deduplicates stacked ``dashboard_`` prefix files, keeping the
         most recently modified version. Uses the metadata cache
@@ -579,15 +609,15 @@ class SessionCatalogProjection:
         try:
             dir_stat = self._log._dir.stat()
         except FileNotFoundError:
-            return sessions, True
-        except OSError:
-            return sessions, False
+            return sessions, True, None
+        except OSError as exc:
+            return sessions, False, exc
         memo_dir = os.fspath(self._log._dir)
         memo_key = (dir_stat.st_mtime_ns, self._log._dir_write_epoch())
         if keys is None:
             memoized = history_listing_memo.lookup(memo_dir, memo_key)
             if memoized is not None:
-                return memoized, True
+                return memoized, True, None
         built_at = history_listing_memo.clock()
         reusable = True
         complete = True
@@ -610,8 +640,8 @@ class SessionCatalogProjection:
                         for e in it
                         if os.path.normcase(e.name).endswith(".jsonl")
                     ]
-            except OSError:
-                return [], False
+            except OSError as exc:
+                return [], False, exc
         else:
             entries = []
             for key in keys:
@@ -636,7 +666,7 @@ class SessionCatalogProjection:
         # Only a complete listing that no in-process write raced is reusable.
         if keys is None and complete and reusable and self._log._dir_write_epoch() == memo_key[1]:
             history_listing_memo.store(memo_dir, memo_key, built_at, sessions)
-        return sessions, complete
+        return sessions, complete, None
 
     def agent_usage(self) -> dict[str, tuple[int, float]]:
         """Return ``{agent_name: (session_count, last_used_mtime)}`` per agent.
@@ -943,7 +973,9 @@ class SessionCatalogProjection:
             for meta in sessions
             # The title first: it is a string test, while an app caller's *keys*
             # judges ownership per key.
-            if title_filter(meta.get("title") or "") and (keys is None or meta["key"] in keys)
+            if title_filter(meta.get("title") or "")
+            and (keys is None or meta["key"] in keys)
+            and _has_user_content(self._log, meta, indexed=keys is None)
         ]
         return self._result_rows(picked[:limit], keys, "")
 
@@ -1022,6 +1054,10 @@ class SessionCatalogProjection:
         # can overstate them, and a visible session pushed past the window by
         # private ones can go unreported. An accurate count would reveal them.
         searched = min(eligible, scan_window)
+        # A never-used session still counts as searched, but is neither a hit nor a weight.
+        window = [
+            meta for meta in window if _has_user_content(self._log, meta, indexed=keys is None)
+        ]
         allowed, rowids, postings = self._index_shortlist(window, needles)
         self._release_vouched_texts(rowids)
         if keys is None and title_filter is None and folders is None:
@@ -1328,12 +1364,13 @@ class SessionCatalogProjection:
         Rows for sessions that have left the search window are dropped in the
         same pass. They are unreachable by search (the window is the only thing
         scored) so keeping them would grow the index without bound while
-        answering nothing.
+        answering nothing. A folder that could not be listed proves no session
+        gone, so that pass drops nothing.
         """
         index = self.search_index
         if not index.available:
             return {"indexed": 0, "dropped": 0, "remaining": 0, "deferred": 0}
-        window = _searchable(self._log.list_sessions())[: _facade_search_scan_window()]
+        window, listed = self._index_pass_window()
         window_keys = {meta["key"] for meta in window}
         stats: dict[str, os.stat_result] = {}
         for meta in window:
@@ -1354,7 +1391,7 @@ class SessionCatalogProjection:
                 deferred += 1
                 continue
             pending.append(key)
-        departed = index.indexed_keys() - window_keys
+        departed = index.indexed_keys() - window_keys if listed else set()
         index.drop(departed)
         deadline = _time.monotonic() + budget_secs
         indexed = 0

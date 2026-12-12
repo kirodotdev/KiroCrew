@@ -361,7 +361,8 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Memory graph activity frames",
         "memory_graph_activity.py",
         "The memory_activity frame sent to owner dashboard sockets when memories "
-        "are read: store, kind, time and up to 64 memory ids, never memory text. "
+        "are read: store, kind, time and the memory ids the read carried (one "
+        "prompt's lessons and findings, or one bounded recall reply), never memory text. "
         "Each id passes through the graph routes' own id redaction before the frame "
         "is broadcast.",
     ),
@@ -643,6 +644,30 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "served to the Agent Capabilities panel or returned through the workflow MCP tools. "
         "These values can contain model-authored text or tool results, so every nested key and "
         "value passes through the credential chain (inside URLs too) before egress.",
+    ),
+    (
+        "Kiro Workflows run messages",
+        "kas_workflows/router.py",
+        "Run and step names, step notes, held approval titles, commands and plan text, "
+        "and the reconnect replies the router writes into a chat transcript, "
+        "a bell notification, the security event log or an approval card. Kiro Agent "
+        "and the recipe author supply this text, so it is redacted where the router "
+        "builds it, before any of those surfaces sees it.",
+    ),
+    (
+        "Kiro Workflows step questions",
+        "kas_workflows/asks.py",
+        "A workflow step's (or a chat's own Kiro Agent) question text, answer labels "
+        "and plan task text, shown on the run view, the chat's permission card and a "
+        "channel approval card. Redacted where the question is parsed.",
+    ),
+    (
+        "Kiro Workflows step chat",
+        "kas_workflows/step_transcripts.py",
+        "Text of a workflow step's own session, kept from the session/update frames "
+        "its Kiro Agent process sends and served by the step transcript route. "
+        "Neutralized, redacted through redact_via_context and capped as each "
+        "transcript is rendered.",
     ),
     (
         "Chat pin previews",
@@ -1192,6 +1217,20 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "their way to the app (App Kit seam level 33). Both pass `security.redact` before "
         "the app reads them and are withheld when it cannot run; the one exception is "
         "`s3 presign`'s stdout, the signed share link the app asked for.",
+    ),
+    (
+        "An app's pod calls",
+        "apps/pods_sdk.py",
+        "The answer of a running pod's API to a read an app sent through `ctx.pods.api`, "
+        "and a failed call's reason, on their way to the app (App Kit seam level 79). The "
+        "pod answered its owner and an app is never the owner alone, so a route that mints, "
+        "returns or manages a credential, and a read whose answer no text pass bounds (a "
+        "named file, a stored channel credential, an MCP server's stored values), are "
+        "refused before the call (`instance_pane_route_class.is_credential_route`, "
+        "`is_owner_only_read`), the pod's credential is scrubbed "
+        "from the answer in every form, then the answer passes `redacted_for_app`, the app "
+        "pass the gh output takes too. The credential itself never reaches the app: the "
+        "gateway mints it and spends it on that one request.",
     ),
     (
         "An app's workflow runs",

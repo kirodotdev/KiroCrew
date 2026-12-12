@@ -1,4 +1,4 @@
-"""The ``kirocrew-guide`` tools answer only a turn the user sent from the dashboard.
+"""The ``kirocrew-guide`` tools answer only a turn running in a dashboard slot.
 
 A conversation that started in a messaging channel is mirrored into a dashboard
 slot, so a live slot alone says nothing about who is asking. These tests drive
@@ -131,18 +131,31 @@ async def test_a_peer_steer_into_a_user_turn_drops_its_user_sent_mark(user_origi
     assert slot._turn_user_sent is user_origin
 
 
-def test_a_turn_the_user_did_not_send_cannot_start_a_guide() -> None:
+def _start_from_a_turn_the_user_did_not_send(actions: list) -> tuple[int, dict]:
     state = FakeState()
     state.open_slot("chat-1")._turn_user_sent = False
 
     async def go(client):
         resp = await client.post(
-            "/api/guide/agent/start", json={"actions": CREWMATE}, headers=agent("dashboard:chat-1")
+            "/api/guide/agent/start", json={"actions": actions}, headers=agent("dashboard:chat-1")
         )
         return resp.status, await resp.json()
 
-    status, body = run_guide_app(go, state)
-    assert (status, body["code"]) == (403, "not_user_turn")
+    return run_guide_app(go, state)
+
+
+def test_a_turn_the_user_did_not_send_may_still_offer_a_guide() -> None:
+    """The offer is a card that does nothing until the person presses Start."""
+    status, body = _start_from_a_turn_the_user_did_not_send([{"id": "mcp.open_add"}])
+    assert status == 200, body
+    assert body["status"] == "offered"
+
+
+def test_a_turn_the_user_did_not_send_may_offer_a_prefilled_new_bot_form() -> None:
+    """``crewmate.create`` only opens the form; the person's Create makes the Bot."""
+    status, body = _start_from_a_turn_the_user_did_not_send(CREWMATE)
+    assert status == 200, body
+    assert body["actions"][0]["params"] == {"name": "Scout"}
 
 
 def test_a_turn_the_user_did_not_send_cannot_propose_a_card() -> None:

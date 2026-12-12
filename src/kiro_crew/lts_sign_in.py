@@ -51,7 +51,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, Optional, Tuple
 
 from kiro_crew.kiro_cli_bundle import powershell_single_quoted
 
@@ -468,6 +468,14 @@ _STORE_READ: ContextVar[Optional[list[Optional[_CliEntry]]]] = ContextVar(
 )
 
 
+#: Inside :func:`one_kiro_cli_store_read`: the relay check's definitive reads of
+#: kiro-cli's identity store (:func:`kiro_cli_identity_read`), by path. ``None``
+#: outside every such block.
+_IDENTITY_READ: ContextVar[Optional[Dict[str, Tuple[str, bool]]]] = ContextVar(
+    "kiro_cli_identity_read", default=None
+)
+
+
 @contextmanager
 def one_kiro_cli_store_read() -> Iterator[None]:
     """Read kiro-cli's store at most once inside the block, for one answer built from it.
@@ -477,14 +485,37 @@ def one_kiro_cli_store_read() -> Iterator[None]:
     once per question. Inside the block the first read that returns is the answer for
     every later one: that read is audited as every read is, and a later question reads
     nothing. A read that raises is not kept, so the next question reads and audits
-    again. Nothing outlives the block. Only for one short answer: a sign-in that
+    again. The relay check's identity read (:func:`kiro_cli_identity_read`) is shared
+    the same way. Nothing outlives the block. Only for one short answer: a sign-in that
     changes inside the block is not seen.
     """
     token = _STORE_READ.set([])
+    identity_token = _IDENTITY_READ.set({})
     try:
         yield
     finally:
+        _IDENTITY_READ.reset(identity_token)
         _STORE_READ.reset(token)
+
+
+def kiro_cli_identity_read(path: Path, read: Callable[[], Tuple[str, bool]]) -> Tuple[str, bool]:
+    """*read*'s ``(fingerprint, definitive)`` for the store at *path*, once per block.
+
+    For ``acp.kas_route.kiro_cli_signed_out``, whose identity read
+    (``identity_fingerprint``) writes its own SEL audit rows and runs once per route
+    question. Inside :func:`one_kiro_cli_store_read` the first definitive answer for
+    *path* answers every later question, and a later question reads nothing. An
+    answer that is not definitive is not kept, so the next question reads and audits
+    again. Outside a block every call reads.
+    """
+    kept = _IDENTITY_READ.get()
+    key = str(path)
+    if kept is not None and key in kept:
+        return kept[key]
+    answer = read()
+    if kept is not None and answer[1]:
+        kept[key] = answer
+    return answer
 
 
 def _kiro_cli_entry() -> Optional[_CliEntry]:

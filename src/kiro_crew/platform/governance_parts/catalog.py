@@ -405,6 +405,13 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # a policy-layer ``enabled: false`` keeps the feature off. Default True so
     # naming the row without ``enabled`` keeps today's behaviour.
     "capabilities.computer_use": ScopeSpec(CAPABILITY, capability_default=True),
+    # Keeping the screen awake while Computer Use runs. ANDed with the owner's
+    # ``keep_screen_awake`` in ``computer_use.json`` (``enable_state``): the hold
+    # also keeps the screen saver and its lock from starting, including a lock a
+    # device-management profile sets, so a policy-layer ``enabled: false`` forbids
+    # it on its own while Computer Use itself stays allowed. Default True so naming
+    # the row without ``enabled`` keeps the owner's setting in charge.
+    "capabilities.keep_screen_awake": ScopeSpec(CAPABILITY, capability_default=True),
     # "Connect your phone": minting a live mobile session credential (tailnet QR
     # or one-time login link) is an auth-surface widening an enterprise POLICY
     # must be able to close wholesale or narrow per method. The ``methods``

@@ -307,7 +307,7 @@ def _validate_spec_path(raw: str) -> tuple[str | None, str]:
     canonical = validate_file_path(raw)
     if canonical is None:
         anchored = os.path.abspath(os.path.expanduser(raw))
-        if is_sensitive_resolved_path(anchored):
+        if is_sensitive_resolved_path(anchored, follow_expansions=False):
             return None, "access_denied"
         return None, "invalid_spec_path"
     if ".." in Path(raw).parts or not Path(canonical).is_file():
@@ -1300,7 +1300,7 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
     assert body is not None  # read_bounded_json returns (dict, None) on success
     agent = body.get("agent", "")
     # bool("false") is True: the shared reader maps the usual spellings, and any
-    # other value keeps the same truth test as before.
+    # other value keeps the plain ``bool()`` truth test.
     fresh = body.get("fresh", False)
     fresh = _coerce_bool(fresh, bool(fresh))
     workspace_dir = body.get("workspace_dir", "")

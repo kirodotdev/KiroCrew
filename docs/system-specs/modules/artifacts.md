@@ -99,8 +99,9 @@ and never fetches one for it. The model card also needs the crew log on: with
 Every number on that card comes from the session's own crew log. `build_crew_main` in
 `kiro_crew.crew_main_contract` folds four renders -- `status`, `work`, `usage`,
 `approvals` -- into `CrewMainDerived`, every value a finished string. Absence is
-three-state in words: a missing key reads `not recorded`, a fold that could not be read
-reads `could not be read`. No value is a percentage, and every count states its
+three-state in words: a missing key reads `not recorded`, as does a credit total that no
+source reported (an unmetered provider writes no `credits`), and a fold that could not be
+read reads `could not be read`. No value is a percentage, and every count states its
 denominator where one exists.
 
 The model designs the card's layout but writes no number. It receives
@@ -541,7 +542,7 @@ doc stored as `widget` renders as raw inner HTML).
 | `artifact_update` | Modify content/name/description/tags; bumps version on content change. `clear_tags: true` removes every tag (the tool sends `tags: []`), because a client that drops empty lists never delivers `tags: []` itself; it is refused beside a non-empty `tags` |
 | `artifact_list` | List artifacts (filter by `tag`, `kind`, name `q`) |
 | `artifact_versions` | List version numbers for a slug |
-| `artifact_revert` | Revert the live state to a prior version; writes that version's content as a fresh snapshot tagged `reverted`, so the activity timeline shows the rollback |
+| `artifact_revert` | Revert the live state to a prior version; writes that version's content as a fresh snapshot tagged `reverted`, so the activity timeline shows the rollback. A version whose read set `content_redacted` is not written back, as on the page: the reply is an error that says nothing was written |
 | `artifact_delete` | Permanent delete (artifact + all versions) |
 | `artifact_folder_list` | List the folder tree (id, name, parent_id, path, item_count) |
 | `artifact_folder_create` | Create a folder; `parent` = id or path (mkdir -p) |
@@ -859,6 +860,30 @@ shows its tag chips with no add or remove, since a tag change sends the whole li
 The read sets those two flags the way it sets `content_redacted`: only when masking
 changed the stored value. The type control sends only the kind, so it stays
 (`ArtifactDetailPage.maskedEdit.test.tsx`).
+
+### Edition artifact actions (`registerArtifactActions`)
+
+An edition adds its own actions to every library entry and to the viewer through
+`registerArtifactActions` (`website/src/components/library/artifactActions.tsx`),
+called from its `extensions.tsx`. A contribution supplies `menuItems` (rendered as
+`DropdownMenuItem`s), `detail` (a line under the entry's name, or in the viewer
+header's status row), or both; each is handed the artifact and the surface
+(`list` or `viewer`) and renders inside its own ErrorBoundary, so a throwing
+contribution loses only itself.
+
+- With menu items registered, an entry with no menu of its own (a Home row, a
+  Home card) gets a "More actions" menu, and an entry with a bare pop-out button
+  (an All artifacts table row, a library card) moves the pop-out into that menu
+  beside the contributed items. A library card that already has a menu gets the
+  items in it.
+- The viewer's More menu lists the items except while editing, since an action
+  acts on the saved artifact.
+- A canvas artifact opens the canvas viewer, which has no header, so it shows no
+  contributed menu items and no detail line.
+- The core registers nothing. With no contribution every surface renders what it
+  did before the seam (`artifactActions.stock.test.tsx`); `artifactActions.test.tsx`
+  covers a build that registers some. The seam only draws: an action goes through
+  the edition's own routes, which authorize the caller.
 
 ### Publish panel (`PublishHub`) — reading a publish outcome
 
@@ -2484,8 +2509,14 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   pointer entered the asking frame and the pointer is still over it, so a page
   link clicked just after opening the page or its tab opens on the first click;
   a sibling frame's reported input still refuses it. Otherwise it does not open: an "Open <host>" button
-  (`FrameLinkChip`), with the full URL as its title, appears at the frame's top
-  right corner and takes focus, and the person's click on it opens the link.
+  (`FrameLinkChip`), with the full URL as its title, appears just above the
+  frame's top right corner (below the frame when there is no room above, inside
+  its top right corner when there is room on neither side), one layer above the
+  frame and every box holding it, and takes focus, and the person's click on it
+  opens the link. A link that would open in this window reads "Open chat" for a
+  chat and "Open <page>" for any other dashboard page, named by its rail label,
+  Customize tab or Search Everywhere title ("Open Schedule"), or "Open page" when
+  none names it, with no new-window icon.
   It has no timer, so a slow reader does not lose it. It goes on the next click
   or key elsewhere, on a scroll that moves the frame (a chat transcript
   scrolling beside it does not count), on a resize, or on Escape. So a page that focuses its own frame cannot open a web URL or a new tab on a click

@@ -401,12 +401,16 @@ async def send_to_target(
     # drops it by position. Imported here, not at module level, so the facade
     # serves no new name.
     from kiro_crew.dashboard import relay_spans
+    from kiro_crew.shared_crew.attribution import with_request_author
+    from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
 
     relay_meta = {
         "senderKey": caller_key or "unknown",
         "via": via or "session_send",
         relay_spans.ENVELOPE_KEY: relay_spans.leading_span(envelope),
     }
+    request_meta = with_request_author({}) or {}
+    relay_author: dict[str, Any] | None = request_meta.get(MESSAGE_AUTHOR_META_KEY)
 
     steered = False
     requeued = False
@@ -524,6 +528,7 @@ async def send_to_target(
                 session_deliver.peer(steer=True),
                 admission=admission,
                 relay_meta=relay_meta,
+                author=relay_author,
             )
 
         delivery_progress.steer_await_entered = True
@@ -603,6 +608,7 @@ async def send_to_target(
                 session_deliver.peer(steer=False, sender=caller_session_key, at_head=at_head),
                 queue_meta={**send_origin_meta(state, caller_key), SESSION_SEND_QUEUED_META: True},
                 relay_meta=relay_meta,
+                author=relay_author,
             )
             logger.info(
                 "session_send: orphaned steer to %s came back unavailable and was "
@@ -675,6 +681,7 @@ async def send_to_target(
                     ),
                     admission=boundary_admission,
                     relay_meta=relay_meta,
+                    author=relay_author,
                 )
             except asyncio.CancelledError:
                 # A cancelled RPC may already have written the steer. A marked one keeps
@@ -913,6 +920,7 @@ async def send_to_target(
                     origin_meta=send_origin_meta(state, caller_key),
                     text=prompt,
                     relay_meta=relay_meta,
+                    relay_author=relay_author,
                 )
                 if hold_result == deferred_steer.FULL:
                     raise SessionControlError(
@@ -964,6 +972,7 @@ async def send_to_target(
                 # `session_queue` reads as "yours"; no steer requeue writes it.
                 queue_meta={**send_origin_meta(state, caller_key), SESSION_SEND_QUEUED_META: True},
                 relay_meta=relay_meta,
+                author=relay_author,
             )
             == session_deliver.DELIVERED_TURN
         )

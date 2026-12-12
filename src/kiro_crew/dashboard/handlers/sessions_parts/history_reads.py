@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 # call time, which also keeps tests' patches of ``handlers.<name>`` effective.
 import kiro_crew.dashboard.handlers as _h
 from kiro_crew.context import RECALL_ROLES
+from kiro_crew.cron_service.identity import is_stateless_cron_run_key
 from kiro_crew.dashboard.handlers._shared import (
     SESSION_SEARCH_TEXT_FIELDS,
     guard_owner_surface_routes,
@@ -59,6 +60,7 @@ from kiro_crew.history import (
 )
 from kiro_crew.history_search import (
     SearchRows,
+    _has_user_content,
     search_candidate_cap,
     search_coverage,
     semantic_incomplete,
@@ -199,29 +201,6 @@ def _is_machine_only_session(key: str) -> bool:
     return any(_in_namespace(key, ns) for ns in _MACHINE_NAMESPACES)
 
 
-def _has_user_content(log: object, row: dict, *, indexed: bool = False) -> bool:
-    """True when *row* has something a reader could resume: a title or a message.
-
-    ``list_sessions`` titles a session from its metadata or its first user
-    message, and falls back to the key itself. A titled row is kept without a
-    read, even when it has no messages: a title is a user signal. Only a row
-    whose title IS its key pays for a check. *indexed* says the row came from
-    ``list_sessions_indexed``: the listing index's answer is then used with no
-    ``stat``, as current as the row itself.
-    """
-    key = row.get("key", "")
-    if row.get("title", key) != key:
-        return True
-    try:
-        answer = log.indexed_has_messages(key) if indexed else None  # type: ignore[attr-defined]
-        if answer is not None:
-            return bool(answer)
-        return bool(log.listing_has_messages(key))  # type: ignore[attr-defined]
-    except OSError:
-        # Unreadable is not empty: never hide what could not be read.
-        return True
-
-
 def _is_user_listed_row(
     log: object, row: dict, *, indexed: bool = False, hidden: AbstractSet[str] = frozenset()
 ) -> bool:
@@ -233,9 +212,17 @@ def _is_user_listed_row(
     from ``list_sessions_indexed``, so both read the same answer. *hidden* is
     :func:`user_hidden_modes` of the same rows: a chat whose mode names an app that
     keeps its chats out of the lists is not shown.
+
+    Nor is one fire of a stateless cron job: such a job writes a transcript per fire
+    and the residue prune keeps each job's newest 20, so newest first they would bury
+    the person's conversations. Session search leaves them out the same way
+    (``history_search._searchable``) and keeps a ``new_chat_per_run`` run tagged
+    ``cron_run="tab"``; the row carries that tag.
     """
     key = row.get("key", "")
     if row.get("mode") in hidden:
+        return False
+    if is_stateless_cron_run_key(key) and row.get("cron_run") != "tab":
         return False
     return not _is_machine_only_session(key) and _has_user_content(log, row, indexed=indexed)
 
@@ -311,6 +298,8 @@ async def api_sessions(request: web.Request) -> web.Response:
         its metadata line. That is a tab opened and closed without a message
         (for example the blank tab the chat page opens when no tab is left).
         It has nothing to resume, and it too would show its storage key.
+        It also drops a stateless cron job's finished run
+        (:func:`_is_user_listed_row`).
       - ``name``: a dashboard session's SHORT name (``chat-7``). Keeps only the
         dashboard transcripts minted under that name, open or closed, oldest
         first by the mint time in the key. A slot number is reused across

@@ -971,10 +971,10 @@ def make_run_worktree(cwd: str, run_id: str, allowed_roots: list[str]) -> RunWor
     where the no-follow walk down to the new folder starts. Made again for the same
     run id, a worktree the repository registers at that exact place is reused.
     Raises :class:`WorktreeRefused` with a plain reason: no repository (or a bare
-    one), a repository the edition works in place, a checkout filter, no parent
-    folder, no allowed root, the place taken by something else, no HEAD, a folder
-    on the way that cannot be opened, or a failed ``worktree add`` (which leaves no
-    folder, registration or ref behind). Blocks; callers run it off the loop.
+    one), a repository the edition works in place or lays out per worker, a checkout filter,
+    no parent folder, no allowed root, the place taken by something else, no HEAD, a folder
+    on the way that cannot be opened, or a failed ``worktree add`` (which leaves no folder,
+    registration or ref behind). Blocks; callers run it off the loop.
     """
     from kiro_crew.pinned_fs import PinnedPathRefusal
 
@@ -988,6 +988,8 @@ def make_run_worktree(cwd: str, run_id: str, allowed_roots: list[str]) -> RunWor
         raise WorktreeRefused(
             f"isolate: this edition works {repo} in place, so it gets no worktree"
         )
+    if _worker_subpath(repo) is not None:
+        raise WorktreeRefused(f"isolate: this edition lays out each worker's worktree of {repo}")
     offending = wt._checkout_filter(repo)
     if offending:
         raise WorktreeRefused(f"isolate: {repo} configures a checkout filter ({offending})")

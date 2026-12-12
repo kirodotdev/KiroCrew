@@ -867,6 +867,15 @@ async def api_trusted_app_revoke(request: web.Request) -> web.Response:
                     # the operator we changed something we did not touch.
                     if was_enabled:
                         disabled = bool(await _run_off_loop(lambda: disable_app(name).ok))
+                    if disabled:
+                        # The disable paused the App's Crew API grant: stop its turns.
+                        from kiro_crew.dashboard.crew_api_response_cancel import (
+                            stop_ended_grant_turns_after,
+                        )
+
+                        await stop_ended_grant_turns_after(
+                            request.app.get("state"), "trust revoke", request
+                        )
                     # after_app_change is called inside teardown_app_runtime; no
                     # separate call needed here.
 
@@ -1362,6 +1371,11 @@ async def _stop_apps_running_on_blanket_trust(
         except Exception:  # noqa: BLE001 - one app must not block the others
             logger.warning("could not stop blanket-trusted app %r", name, exc_info=True)
             still_running.append(name)
+    if stopped:
+        # Each disable paused that App's Crew API grant: stop their turns, once.
+        from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
+
+        await stop_ended_grant_turns_after(request.app.get("state"), "blanket-trust sweep", request)
     return stopped, still_running, bot_stop_failed
 
 

@@ -207,6 +207,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _REMOTE_COMMENT_TTL_SECS,
         _annotate_local_slugs,
         _audit_remote_denied,
+        _CachedComments,
         _invalidate_remote_comment_cache,
         _remote_cache_put,
         _remote_cache_sweep,

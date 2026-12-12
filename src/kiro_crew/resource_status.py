@@ -1630,7 +1630,24 @@ _PREWARM_BY_POSTURE: dict[str, int] = {
 }
 
 
-def prewarm_allowance(available_gb: float | None = None, cfg: object | None = None) -> int:
+#: Memory one pre-warmed session takes once it is up, in GB: the agent runtime
+#: and the MCP servers it starts, before any turn. Measured at about 0.39 GiB
+#: PSS on Linux (runtime about 0.18, four Kiro Crew servers about 0.2); rounded
+#: up because a Windows process keeps more of its memory private.
+PREWARM_START_COST_GB = 0.5
+
+
+def prewarm_allowance_for_posture(posture: str) -> int:
+    """The pre-warm allowance of one posture bucket (``unknown`` keeps the fixed cap)."""
+    return _PREWARM_BY_POSTURE.get(posture, PREWARM_MAX_LIVE)
+
+
+def prewarm_allowance(
+    available_gb: float | None = None,
+    cfg: object | None = None,
+    *,
+    start_cost_gb: float = 0.0,
+) -> int:
     """How many pre-warmed agent sessions the host can afford to hold idle.
 
     *available_gb* is the cgroup-clamped available memory; when omitted it is
@@ -1639,16 +1656,19 @@ def prewarm_allowance(available_gb: float | None = None, cfg: object | None = No
     :func:`probe` loads it, so the bands follow the configured thresholds. An
     unreadable probe (``< 0``) returns :data:`PREWARM_MAX_LIVE` — the pre-fix
     behaviour, so a host the probe cannot measure is never made worse by it.
-    Never raises.
+    *start_cost_gb* is taken off a real reading first: the allowance the host
+    would have once a session that size has started. Never raises.
     """
     try:
         if available_gb is None:
             available_gb = _read_available_gb()
+        if available_gb >= 0 and start_cost_gb > 0:
+            available_gb = max(0.0, available_gb - start_cost_gb)
         if cfg is None:
             cfg = _load_config()
         pressure_gb, critical_gb = _resolve_thresholds(cfg)
         posture = _classify(available_gb, pressure_gb, critical_gb)
-        return _PREWARM_BY_POSTURE.get(posture, PREWARM_MAX_LIVE)
+        return prewarm_allowance_for_posture(posture)
     except Exception:  # pragma: no cover - defensive; must never raise
         logger.debug("prewarm allowance probe failed — using the fixed cap", exc_info=True)
         return PREWARM_MAX_LIVE

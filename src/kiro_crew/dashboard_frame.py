@@ -89,8 +89,8 @@ logger = logging.getLogger(__name__)
 #: 17 KB of host markup and bootstrap, plus the data island -- is held where the whole
 #: document is: the browser wraps the composed body in its own head (``buildSrcdoc`` in
 #: ``website/src/lib/widgetSrcdoc.ts``, a few KB more) and mints it through
-#: :mod:`kiro_crew.dashboard.handlers.sandbox_doc`, which holds up to 8 MiB across all
-#: the documents in flight at once. That is room for a page at this ceiling, what
+#: :mod:`kiro_crew.dashboard.handlers.sandbox_doc`, which takes one document of up to
+#: 8 MiB. That is room for a page at this ceiling, what
 #: composing and the browser add around it, and a data island of 4 MiB
 #: (``MAX_MODEL_FIELDS`` fields of ``MAX_ENTRY_BYTES`` each), with about 1 MiB over;
 #: ``test_a_dashboard_page_at_the_frames_ceiling_fits_one_document`` pins it. An island

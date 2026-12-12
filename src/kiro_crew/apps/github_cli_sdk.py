@@ -45,6 +45,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from kiro_crew.apps import github_cli_commands as commands
+from kiro_crew.apps import github_cli_ownership as ownership
 
 logger = logging.getLogger(__name__)
 
@@ -274,14 +275,50 @@ class GithubCliSDK:
         ):
             _audit_denied(app, resource=command.id, reason=HOST_NOT_ALLOWED)
             return GithubCliResult(command=command.id, refused=HOST_NOT_ALLOWED)
+        call_timeout = min(float(timeout), MAX_TIMEOUT_SECS)
+        if command.id in ownership.OWNED_PULL_COMMANDS:
+            # A pull request write runs only on the app's own pull request, which the
+            # gateway checks itself, reading the pull request with its own fixed argv.
+            refusal = ownership.ownership_refusal(
+                matched,
+                input_text,
+                ownership.approved_branch_prefix(approved),
+                lambda argv: self._read(command.id, argv, host, call_timeout),
+            )
+            if refusal:
+                _audit_denied(app, resource=command.id, reason=refusal)
+                return GithubCliResult(command=command.id, refused=refusal)
         # gh runs the argv the check accepted (``matched.args``), never the app's own.
         return self._spawn(
             command.id,
             list(matched.args),
             host,
-            min(float(timeout), MAX_TIMEOUT_SECS),
+            call_timeout,
             input_text,
         )
+
+    def _read(
+        self, command: str, args: list[str], host: str, timeout: float
+    ) -> tuple[int, str] | None:
+        """Run one of the ownership check's own reads; ``None`` when it could not run.
+
+        Through the same chokepoint and audit as the app's call, recorded under the
+        write's command id, so the log shows the gateway's read before the write.
+        """
+        from kiro_crew import github_runner
+
+        try:
+            proc = github_runner.run_gh(
+                [github_runner.resolve_gh(), *args],
+                timeout=timeout,
+                audit_caller=f"app:{self._app}",
+                pin_host=host,
+                audit_source="app_context",
+                audit_target=f"{command} ownership read host={host}",
+            )
+        except (github_runner.SetupError, subprocess.TimeoutExpired, OSError):
+            return None
+        return proc.returncode, proc.stdout or ""
 
     def _spawn(
         self, command: str, args: list[str], host: str, timeout: float, input_text: str | None

@@ -426,6 +426,13 @@ jobs:
         working-directory: website
         run: node scripts/check-chunk-cycles.mjs
 
+      # Mirrored for the same reason: a check on this build's English catalog
+      # split, which no byte count can see.
+      - name: English catalog split gate
+        if: ${{ !cancelled() }}
+        working-directory: website
+        run: node scripts/check-en-catalog-split.mjs
+
   report:
     name: Render ratchet verdict
     needs: [ratchet-gates, frontend-ceiling, bundle-ceiling]

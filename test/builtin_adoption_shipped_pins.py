@@ -522,11 +522,11 @@ SHIPPED_PINS = [
     {
         "name": "auto-improvement",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-        "commit": "eaff4c0f4aeeea64a10c38465bee999f1bdad7d7",
-        "version": "1.0.13",
-        "treeSha256": "034f1d9c012daf4cab00bea8b291c4bb73bba50ee2cb3ba286a614232d3c2737",
-        "archiveSha256": "b48449c587746e63b80ffd406a83b3b47fa90d4f0f572805063fe41a3ff838f1",
-        "minAppSdkLevel": 36,
+        "commit": "f89b7d68e7e8c3c7f12a9861c38c39608d3a3822",
+        "version": "1.0.14",
+        "treeSha256": "8c090ade82a2a2b74da7e4fb7a68670d75ac17da636995bb7b6f50df4058d87f",
+        "archiveSha256": "2fe2634895edfb7d0278a1f3df53c964ee67b1209d26b3a3e742372c8eccad1e",
+        "minAppSdkLevel": 71,
         "legacyNav": {"route": "/auto-improvement", "icon": "Brain"},
     },
     {
@@ -710,11 +710,11 @@ SHIPPED_PINS = [
     {
         "name": "aws-control",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-aws-control",
-        "commit": "2d1938e4aff72adf89df54ee0b166e513e3cfbe7",
-        "version": "0.1.8",
-        "treeSha256": "675195ded92aaa39bd9b347497ab6cd23dd7179658c164d966c74afae028734b",
-        "archiveSha256": "4e3361f3fc78ef6c1ab507fda3b3fa78e2aa21dd2d039dbc70e2263efb9891d8",
-        "minAppSdkLevel": 61,
+        "commit": "0ff30308e7f3ab1fe82e39c9e001f914e945d4f4",
+        "version": "0.1.10",
+        "treeSha256": "f7df323cfee28d5799ab5746345078ca3b18bfefafae942a93774b89404b86e3",
+        "archiveSha256": "90902764eaf3f6d5953b0e8f93993e13b61025ad341b4c868df055b81877bd01",
+        "minAppSdkLevel": 68,
         "legacyNav": {"route": "/aws-control", "icon": "Cloud"},
     },
     {

@@ -464,9 +464,15 @@ def _tool_definitions() -> list[dict[str, Any]]:
                             f"'{CLICK_METHOD_APP_POST}' sends a click at x/y to the "
                             "target app WITHOUT moving the pointer — correct for a "
                             "background window, and macOS-only: WINDOWS HAS NO "
-                            "PER-PROCESS MOUSE ROUTE, so it is refused there (as is "
-                            f"'{CLICK_METHOD_AUTO}' with x/y). On Windows, pass an "
-                            "element_index for a pointer-free click, or name "
+                            "PER-PROCESS MOUSE ROUTE, so it is refused there. On "
+                            f"Windows, '{CLICK_METHOD_AUTO}' with x/y presses the "
+                            "control Windows reports at the point, matched to your "
+                            f"last {TOOL_GET_STATE} (a button, check box, radio "
+                            "button, list or tree item, menu item, tab or link), "
+                            "without moving the pointer, or refuses; in a browser "
+                            "page that can be a "
+                            "control under another element, so check the control "
+                            "the result names. Name "
                             f"'{CLICK_METHOD_GLOBAL}' to accept the cursor move. "
                             f"'{CLICK_METHOD_GLOBAL}' MOVES THE USER'S REAL MOUSE "
                             "POINTER and clicks there, so only ask for it when a "
@@ -641,8 +647,11 @@ def _tool_definitions() -> list[dict[str, Any]]:
         {
             "name": TOOL_SCROLL,
             "description": (
-                "Scroll a scrollable element by whole pages. Address the "
-                "scroll area (or a list/table) by its index."
+                "Scroll a scrollable element by pages. Address the "
+                "scroll area (or a list/table) by its index. On Windows a page "
+                "is what the app itself treats as one (as Page Down does), and "
+                "the result gives the scroll position before and after, so "
+                "read how far the view moved from it."
             ),
             "inputSchema": {
                 "type": "object",
@@ -658,7 +667,10 @@ def _tool_definitions() -> list[dict[str, Any]]:
                         "type": "number",
                         "minimum": MIN_SCROLL_PAGES,
                         "maximum": MAX_SCROLL_PAGES,
-                        "description": "Pages to scroll (default 1).",
+                        "description": (
+                            "Pages to scroll (default 1). On Windows only whole "
+                            "pages are sent, and at least one."
+                        ),
                     },
                 },
                 "required": ["app", "element_index", "direction"],
@@ -695,7 +707,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "Release every cached window state when you are finished driving "
                 "the desktop. Optional housekeeping — cached state also expires "
                 "on its own — but calling it makes the next turn start from a "
-                "fresh read instead of a refusal."
+                "fresh read instead of a refusal, and ends this session's hold "
+                "on the screen when Keep the screen awake is on."
             ),
             "inputSchema": {"type": "object", "properties": {}},
         },

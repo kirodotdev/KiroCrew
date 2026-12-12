@@ -784,7 +784,7 @@ async def _create(
         create["model"] = fields["model"]
     work_item_id = ""
     if body.get("work_item") is not None:
-        # Wave 4: born bound (RFC §3). The peer binds the slot to its mailbox copy
+        # Born bound (RFC §3). The peer binds the slot to its mailbox copy
         # and echoes the id; this hub records the pair once it did.
         from kiro_crew.dashboard.handlers import remote_ingest
 

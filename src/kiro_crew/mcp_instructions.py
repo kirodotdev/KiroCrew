@@ -63,7 +63,8 @@ GUIDE = (
     "approval), call these first and follow each result's `next`; answer from what "
     "they return, never from a config key you recall or code you read. A result "
     "with a `guide_ref` goes to `guide_start` in the same turn, before the reply. "
-    "Guides and cards need a message the user sent from the dashboard.\n"
+    "Guides need a chat open in the dashboard; cards need a message the user sent "
+    "there.\n"
     "- Write no text before these calls: the user reads every word, so a line such "
     'as "Let me check the layout first" is shown to them. Call the tool, then write '
     "only the answer, or offer the guide or card."

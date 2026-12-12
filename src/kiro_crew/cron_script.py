@@ -269,6 +269,12 @@ def run_script_sandboxed(
     # JSON summary, say ``{"status": "done"}`` -- is never read as the status,
     # even when the body ends the process before the launcher reports.
     envelope_tag = _new_envelope_tag()
+    # The cc/strict sandbox scrubs policy markers after the parent builds the
+    # environment. Restore only the gateway-derived cache settings in the
+    # launcher, before platform boot; never pass the policy source or headers.
+    from kiro_crew.agent import policy_cache_only_env
+
+    policy_env = policy_cache_only_env()
     if stdin_payload is not None:
         assert pinned_dir is not None
         _launcher_dirs = (pinned_dir, os.path.realpath(pinned_dir))
@@ -304,6 +310,7 @@ def run_script_sandboxed(
         f"_payload = json.loads(sys.stdin.readline()) if {bool(stdin_payload)!r} else None\n"
         "if _payload:\n"
         "    os.environ.update(_payload['secrets'])\n"
+        f"os.environ.update({policy_env!r})\n"
         "from kiro_crew.config.loader import KiroCrewConfig\n"
         "from kiro_crew.platform.bootstrap import boot_platform\n"
         # Seconds after ``_kc_started`` at each step, sent with the status (see
@@ -1470,6 +1477,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _pem_open_label,
         _pem_state_before,
     )
+    from kiro_crew.cron_session_rows import muted_apps_from_config, session_state_rows  # noqa: F401
     from kiro_crew.env import sanitize_spec_env  # noqa: F401
     from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink  # noqa: F401
     from kiro_crew.json_line import parse_json_object_line  # noqa: F401

@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { isEmbeddedPane } from '../lib/embedded'
 import { useIsTouchDevice } from './useIsTouchDevice'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Focus mode — the dashboard's chrome (top bar + left nav rail) leaves the shell
@@ -137,3 +138,4 @@ export function __resetFocusMode() {
   listeners.clear()
   chromeListeners.clear()
 }
+registerModuleStateReset(__resetFocusMode)

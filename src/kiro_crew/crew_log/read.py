@@ -63,7 +63,7 @@ MAX_LISTED_SCAN: Final[int] = 400
 #: on what a caller may see -- the newest this many are kept by mtime in a
 #: fixed-size heap, so a host with a hundred thousand session logs holds this many
 #: paths rather than all of them, and a set that had to be cut reports
-#: ``truncated``.
+#: ``truncated`` unless the listing's window shows the cut lost nothing.
 MAX_LISTED_CANDIDATES: Final[int] = MAX_LISTED_SCAN * 2
 
 #: Rows one listing returns, whatever a caller asks for.
@@ -695,7 +695,7 @@ def _written_at(directory: Path | str) -> float:
         return 0.0
 
 
-def _candidate_dirs(kind: str) -> tuple[list[Path], bool]:
+def _candidate_dirs(kind: str, *, written_after_ms: int = 0) -> tuple[list[Path], bool]:
     """The newest unit directories under *kind*'s root by write time, and whether cut.
 
     An mtime rather than a fold of each file, because the ordering has to exist
@@ -709,7 +709,9 @@ def _candidate_dirs(kind: str) -> tuple[list[Path], bool]:
     downstream: ``scandir`` streams, and a fixed-size heap holds at most
     ``MAX_LISTED_CANDIDATES`` entries, so a host with any number of session logs
     costs this function a bounded amount of memory. Returning whether the set was
-    cut lets the listing report ``truncated`` for a cut IT did not perform.
+    cut lets the listing report ``truncated`` for a cut IT did not perform. A
+    dropped directory whose log was written before *written_after_ms* (the
+    listing's window) could never have been listed, so only a later one is a cut.
     """
     kept: list[tuple[float, str]] = []
     cut = False
@@ -725,12 +727,14 @@ def _candidate_dirs(kind: str) -> tuple[list[Path], bool]:
                 if len(kept) < MAX_LISTED_CANDIDATES:
                     heapq.heappush(kept, (stamp, entry.path))
                     continue
-                cut = True
                 # The heap's root is the OLDEST retained candidate, so this keeps
                 # the newest window and drops the loser immediately rather than
                 # growing the list and sorting at the end.
+                dropped = stamp
                 if stamp > kept[0][0]:
-                    heapq.heapreplace(kept, (stamp, entry.path))
+                    dropped = heapq.heapreplace(kept, (stamp, entry.path))[0]
+                if not written_after_ms or dropped * 1000 >= written_after_ms:
+                    cut = True
     except OSError:
         # Includes the ordinary case of a root that was never created, which is
         # every host with the flag off.
@@ -894,14 +898,16 @@ def list_session_units(
     # the projection may lack a log another process wrote, which the listing finds.
     view = _scanned_view(()) if scope_slot else None
     global_counts: Counter[str] = Counter()
-    candidates, truncated = _candidate_dirs(KIND_SESSION)
+    candidates, truncated = _candidate_dirs(KIND_SESSION, written_after_ms=cutoff_ms)
     for directory in candidates:
-        if len(rows) >= capped or scanned >= MAX_LISTED_SCAN:
-            truncated = True
-            break
+        # The window first: a candidate outside it is never admitted, so one left
+        # unread past the caps below is not a row the listing left out.
         if cutoff_ms:
             if _written_at(directory) * 1000 < cutoff_ms:
                 continue
+        if len(rows) >= capped or scanned >= MAX_LISTED_SCAN:
+            truncated = True
+            break
         unit_id = _unit_id_in(directory)
         if not unit_id:
             continue

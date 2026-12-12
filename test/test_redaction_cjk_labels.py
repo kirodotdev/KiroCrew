@@ -14,7 +14,6 @@ import pytest
 from named_cases_helpers import named_cases
 from redaction_structured_cases import assert_linear_work
 
-from kiro_crew.default_ignorable import DEFAULT_IGNORABLE
 from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.security.redaction_structured import charsets, encoded, known_key
 from kiro_crew.security.redaction_structured.compat import closer_end, ends_word
@@ -327,37 +326,51 @@ def test_the_encoded_runs_outside_ascii_are_the_split_loop_s(
         ("好", True, True),
         ("，", True, True),
         ("：", True, True),
-        ("ｐ", False, True),
-        ("０", False, True),
+        ("ｐ", False, False),
+        ("０", False, False),
         ("\u017f", False, False),
     ],
 )
-def test_a_full_width_letter_stays_inside_a_key_word_but_ends_a_stream_word(
+def test_a_full_width_letter_stays_inside_a_key_word_and_a_stream_word(
     ch: str, breaks: bool, ends: bool
 ) -> None:
     assert charsets.breaks_word(ch) is breaks
     assert ends_word(ch) is ends
 
 
-def _ends_word_on_main(c: str) -> bool:
-    """The stream's word-end rule as main has it: a blank, or a non-ASCII character
-    that is not default-ignorable and that no ASCII-folding reader maps onto ASCII."""
-    if c.isspace():
-        return True
-    if c.isascii() or ord(c) in DEFAULT_IGNORABLE:
-        return False
-    folds = (charsets.ascii_lower(c), c.casefold(), c.lower(), c.upper())
-    return not any(f.isascii() for f in folds)
-
-
-def test_the_stream_word_end_rule_is_main_s_for_every_sampled_character() -> None:
-    chars = [chr(c) for c in range(0xFF01, 0xFF5F)]
-    chars += [chr(c) for c in range(0x3000, 0x3040)]
-    chars += [chr(c) for c in range(0x4E00, 0x4E00 + 512)]
-    chars += [chr(c) for c in range(0x3040, 0x3100)]
-    chars += [chr(c) for c in range(0x00A0, 0x0100)]
-    chars += ["\u017f", "\u212a", "\u200b", "\ufeff", "\u00ad", "\ufb01"]
-    assert [c for c in chars if ends_word(c) is not _ends_word_on_main(c)] == []
+@pytest.mark.parametrize(
+    ("ch", "ends"),
+    [
+        ("a", False),
+        ("7", False),
+        (" ", True),
+        ("\u3000", True),
+        ("好", True),
+        ("あ", True),
+        ("\u00e9", True),
+        ("ｐ", False),
+        ("\U0001d41a", False),
+        ("\u212a", False),
+        ("\u200b", False),
+        ("\u00ad", False),
+    ],
+    ids=[
+        "ascii-letter",
+        "ascii-digit",
+        "blank",
+        "ideographic-blank",
+        "cjk-ideograph",
+        "hiragana",
+        "latin-accented",
+        "full-width-letter",
+        "math-bold-letter",
+        "kelvin-sign",
+        "zero-width-space",
+        "soft-hyphen",
+    ],
+)
+def test_which_characters_end_a_stream_word(ch: str, ends: bool) -> None:
+    assert ends_word(ch) is ends
 
 
 _LONG_RUN = 1024

@@ -134,6 +134,48 @@ def _exe_name(pid: int) -> str:
         libs["kernel32"].CloseHandle(handle)
 
 
+#: ``QueryFullProcessImageNameW`` buffer sizes, in characters: the first read, and the
+#: one retry after ``ERROR_INSUFFICIENT_BUFFER`` at the longest path Windows allows.
+IMAGE_PATH_CHARS = 1024
+IMAGE_PATH_MAX_CHARS = 32768
+ERROR_INSUFFICIENT_BUFFER = 122
+
+
+def _image_path(pid: int) -> str:
+    """The program file *pid* was created from, as the kernel reports it, or ``""``.
+
+    ``QueryFullProcessImageNameW`` with flags 0 (the Win32 path form), on a
+    ``PROCESS_QUERY_LIMITED_INFORMATION`` handle like :func:`_exe_name`'s. Unlike the
+    module list that function reads, this record lives in the kernel and is fixed when
+    the process is created, so the process cannot change it afterwards.
+
+    A path is never accepted cut off: a buffer that is too small is retried once at the
+    longest path Windows allows, and anything still short is ``""``. Never raises,
+    because it runs inside the ``EnumWindows`` callback and one unreadable process must
+    not cost the rest of the listing.
+    """
+    try:
+        libs = _libraries()
+        handle = libs["kernel32"].OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return ""
+        try:
+            for chars in (IMAGE_PATH_CHARS, IMAGE_PATH_MAX_CHARS):
+                buf = ctypes.create_unicode_buffer(chars)
+                size = wintypes.DWORD(chars)
+                _ct.set_last_error(0)
+                if libs["kernel32"].QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                    return buf.value if 0 < size.value < chars else ""
+                if _ct.get_last_error() != ERROR_INSUFFICIENT_BUFFER:
+                    return ""
+            return ""
+        finally:
+            libs["kernel32"].CloseHandle(handle)
+    except Exception:  # noqa: BLE001 - an unreadable path is an empty one, see above
+        logger.debug("reading the image path of pid %s failed", pid, exc_info=True)
+        return ""
+
+
 def window_text(hwnd: int) -> str:
     """The window's title, or ``""``."""
     libs = _libraries()
@@ -384,6 +426,7 @@ def window_list() -> list[WindowInfo]:
                     class_name=window_class(handle),
                     exe_name=_exe_name(pid),
                     bounds=window_bounds(handle),
+                    image_path=_image_path(pid),
                 )
             )
         except BaseException as exc:  # noqa: BLE001 - see the comment above

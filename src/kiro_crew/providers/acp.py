@@ -326,8 +326,8 @@ class AcpProvider(LLMProvider):
         # and bound to that model on every (re)start (``_bind_unbound_effort``).
         self._unbound_effort: str = unbound_effort or ""
         self._unbound_effort_drop_logged: bool = False
-        # Whether this start already pushed its effort right after its model
-        # write was answered (``kas_start_pin``); ``start`` then skips its own push.
+        # Whether a KAS start's early pin task holds this start's effort: it pushes it
+        # once the model's answer lands (``kas_start_pin``); ``start`` then skips its own push.
         self._start_effort_applied: bool = False
         # The crew/role/chat level a session with no slot pick resolves to,
         # carried only for a harness that clears effort live (the factory's
@@ -1636,6 +1636,7 @@ class AcpProvider(LLMProvider):
     cancel = _acp_turns.cancel
     steer = _acp_turns.steer
     _inline_turn_finished_cleanly = _acp_turns._inline_turn_finished_cleanly
+    take_compaction_verdict = _acp_turns.take_compaction_verdict
     wait_for_compaction = _acp_turns.wait_for_compaction
 
 
