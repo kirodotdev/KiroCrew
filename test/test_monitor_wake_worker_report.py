@@ -131,12 +131,14 @@ async def test_a_depth_one_turn_without_a_monitor_hook_still_reports_nothing():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("wake", "folded"), [(True, True), (False, False)], ids=["wake", "nested"])
+@pytest.mark.parametrize(("wake", "folded"), [(True, True), (False, True)], ids=["wake", "nested"])
 async def test_a_monitor_wake_turn_that_browsed_folds_its_live_browser_card(
     monkeypatch, wake, folded
 ):
     # The turn's first ``browser`` op opens the card (``handlers/browser_ops``);
-    # the wake's end is the turn's end, a nested depth-1 exit is not.
+    # the wake's end is the turn's end, and so is a nested depth-1 exit: only the
+    # ``/prompts get`` re-entry runs at depth 1 without a monitor hook, and it runs
+    # the tail its outer frame handed off.
     monkeypatch.setattr(live_hub, "_HUB", None)
 
     def _browsing(ctx: TurnContext) -> None:
