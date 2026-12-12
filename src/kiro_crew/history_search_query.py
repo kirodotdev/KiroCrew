@@ -354,10 +354,15 @@ def _lead_names_a_type(lead: tuple[str, ...]) -> bool:
 _FORGE_LEAD_PUNCT = "([{<\"'“‘"
 _FORGE_TRAIL_PUNCT = ")]}>,.;:?\"'”’"
 # A path-shaped reference, with or without a scheme/host: ``pull/4411``,
-# ``https://github.com/o/r/pull/4411/files``, ``…/-/merge_requests/12``.
+# ``https://github.com/o/r/pull/4411/files``, ``…/-/merge_requests/12``, and a link
+# to a comment or view on it (``…/pull/4411#issuecomment-1``, ``…/pull/4411?w=1``).
+# The item is the one in the path: a ``/issues/9`` inside the query string or the
+# fragment is not. shortcut: so a hash-routed link (``https://host/#/o/r/pull/12``)
+# stays a literal term; no forge in use routes that way, so allow a ``#`` before
+# the path only if one turns up.
 _FORGE_URL_RE = re.compile(
-    r"^(?:\S*/)?(?P<kind>pull|pulls|merge_requests|merge-requests|issues)"
-    r"/(?P<number>\d{1,9})(?:/\S*)?$"
+    r"^(?:[^\s#?]*/)?(?P<kind>pull|pulls|merge_requests|merge-requests|issues)"
+    r"/(?P<number>\d{1,9})(?:[/#?]\S*)?$"
 )
 # The owner/repo slug inside such a URL, used only for ranking.
 _FORGE_URL_REPO_RE = re.compile(
