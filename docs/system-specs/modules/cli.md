@@ -1276,6 +1276,14 @@ symbolic links, because that check refuses on those terms, not on other accounts
 It leaves the exit code at 0:
 launch and connect still count the plugin as installed. `cloud launch` and
 `cloud connect` print the same warning and go on.
+When doctor's own `PATH` holds `/usr/local/bin` (or another install folder Kiro
+Crew falls back to) and the plugin is found there, doctor also asks the same
+question for a gateway started with that `PATH` minus those folders, after the
+sweep a gateway runs before `ssh` (`engine.refresh_aws_tool_trust()`), and when
+that gateway would leave the plugin's folder off, the plugin line is a warning
+(⚠) naming the folder and why, saying a gateway started from this terminal finds
+it, and the same administrator's change; the exit code stays 0. The answer holds
+for a gateway run by the same account with the same strict setting.
 
 The cloud wizard's cursor menus (instance size, existing deployments) support
 arrow keys in an interactive terminal (`↑`/`↓`, `j`/`k`, digit shortcuts, Enter
