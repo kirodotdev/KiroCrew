@@ -3166,7 +3166,13 @@ session, in the chat's MCP panel and for every other reader.
   frames, would otherwise have every server read as starting
   for ever. A status frame is the host's whole list,
   so what the host calls disabled or pending is replaced by each snapshot, never
-  added to. The sources are each bounded, so they are joined whole and a name
+  added to. A server the host reports `disabled` is switched off, not failed: it
+  leaves the `ready` and `failed` buckets and `failures`, so the payload's
+  `failed`, `problem_summary()` and the Capabilities pane never call it a failed
+  start, while `has_reported` and `unreported` still count it as reported. One
+  the host also marks as needing a sign-in stays in `awaiting_auth`, and the
+  readers that go by bucket (the session-options MCP ring, `/mcp`) keep its
+  sign-in reading. The sources are each bounded, so they are joined whole and a name
   is placed by what is true of it; `not_ready()` cuts nothing, so servers that
   are ready never crowd a connecting one out and no server leaves every state
   without a word. Empty states are left out. Each source holds at most
@@ -3210,8 +3216,9 @@ session, in the chat's MCP panel and for every other reader.
   each list left out, so it is not a number of servers. Names only: a
   failure reason stays in `failures`.
 - **A change is announced, not polled for.** `fold_frame` calls the report's
-  `on_change` when the fold changed it, and `forget_reported` when it dropped
-  something. A reader sets it through
+  `on_change` when the fold changed it, `forget_reported` when it dropped
+  something, and `record_not_mounted` when the mount check recorded a server.
+  A reader sets it through
   `LLMProvider.set_mcp_report_changed_hook(hook)`. The hook follows the session:
   where a transport re-opens a session and so gets a new report (a fresh
   conversation, a re-sent server set, a respawned dedicated client), the old
@@ -6179,7 +6186,8 @@ task. It asks gatewayd's `session-mounts` frame, for up to `MOUNT_WINDOW_SECS`
 still absent when the window closes gets a WARNING line, an SEL event
 (`mcp_session_mount_missing`: backend, session id, server names; never the token,
 an env value or a command line) and a FAILED row on the report with
-`NOT_MOUNTED_REASON`. Nothing is recorded before the window closes, so a stub not
+`NOT_MOUNTED_REASON`, announced once through the report's `on_change`, so a chat
+following the session shows it without waiting for the next turn. Nothing is recorded before the window closes, so a stub not
 seen yet reads as not reported, never as missing. A broker that cannot prove
 absence records nothing and logs at INFO: no socket, an older daemon, a ledger
 that began after this session opened or evicted this session's entry since, or more stubs than

@@ -54,12 +54,15 @@ export const SESSION_DOT_CLASS: Record<McpSessionServerState, string> = {
   started: 'border-2 border-ok',
   failed: 'border-2 border-danger',
   awaiting_auth: 'border-2 border-warn',
+  // Switched off by its owner or the host: a muted ring, never the failed one.
+  disabled: 'border-2 border-muted',
   no_report: 'border border-dashed border-muted',
 }
 const SESSION_LABEL_KEY: Record<McpSessionServerState, string> = {
   started: 'pages.chatPage.mcp_session_started',
   failed: 'pages.chatPage.mcp_session_failed',
   awaiting_auth: 'pages.chatPage.mcp_session_awaiting_auth',
+  disabled: 'pages.chat.mcpLoadingBar.state_disabled',
   no_report: 'pages.chatPage.mcp_session_no_report',
 }
 
@@ -170,11 +173,11 @@ export default function McpToolsPanel({
         //
         // With no report, only an enabled row draws a session mark, and it is
         // always `no_report`. So the legend shows when such a row exists and
-        // lists that state alone: the other three would read as though a report
+        // lists that state alone: the others would read as though a report
         // had ruled them out. Each swatch takes the size the rows draw it at.
         <div className="flex items-center gap-2.5 flex-wrap text-[10px] text-muted mb-2">
           {(hasSessionReport
-            ? (['started', 'failed', 'awaiting_auth', 'no_report'] as McpSessionServerState[])
+            ? (['started', 'failed', 'awaiting_auth', 'disabled', 'no_report'] as McpSessionServerState[])
             : (['no_report'] as McpSessionServerState[])
           ).map(st => (
             <span key={st} className="inline-flex items-center gap-1">
