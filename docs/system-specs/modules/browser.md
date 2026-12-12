@@ -706,6 +706,9 @@ right after a sign, with a second sign-in of its own, goes to the browser's own
 sign-in rather than a second sign whose landing the site no longer takes). The op is
 the one `note_caller` counts, so the agent's next `navigate` of the site, or another
 tab, is asked again, at most `SIGNS_PER_WINDOW` (3) tabs' ops for one host a window.
+A tab whose page the guard re-opened after a renewal `sign_in_guard.RENEWAL_REOPENS_MAX`
+(3) times with no op that can move it since is not asked either, however late it bounces,
+until its next such op.
 The guard never fails a
 request with `BlockedByClient` and never replaces a page.
 
@@ -841,7 +844,12 @@ started on that tab since it bounced (`moved_on`), or the bounced page was a for
 with no landing (`resubmit`: a GET would drop what it sent). It re-opens the bounced
 page when the caller's URL gate allows it, else the same-origin page the tab showed;
 with neither, or a page that does not load, the result is `nav_failed` and the agent
-opens it. A sign during the agent's `navigate` is re-opened by that op
+opens it. Once it has re-opened one tab's page `sign_in_guard.RENEWAL_REOPENS_MAX` (3)
+times with no op that can move it started there since, each counted as the re-open is
+sent, that tab's bounces are not put to the signer, so a site that keeps sending
+the re-opened page back to sign in never loops through it: they go on as in "The held
+bounce" above, and a step at the sign-in service may still be answered ("A step at the
+sign-in service", above). A sign during the agent's `navigate` is re-opened by that op
 (`browser_harness/sign_in.py`) through `navigate_to` (bounded by
 `budgets.SIGN_IN_NAV_S`), so the agent gets a judged landing; only a sign whose
 bounce happened during that navigate, or a page request's sign that started and
