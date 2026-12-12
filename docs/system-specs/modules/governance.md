@@ -4566,7 +4566,7 @@ Telegram press handlers, the typed Trust reply's grant in `deliver_verdict`, a c
 decision): a press there approves the one tool. A crewmate's unset or stored Profile
 mode is clamped to the highest permitted mode (`clamp_session_mode`), and so is the
 owner's stored start mode for a plain New chat (`dashboard.default_approval_mode`,
-seeded by `dashboard/chat_default_mode.py`): a denied Reads leaves the chat on Normal,
+seeded by `dashboard/chat_default_mode.py`): a denied Reads or Trust leaves the chat on Normal,
 the create still succeeds, and its reply carries `default_mode_refused: "policy"`. A
 verdict still being installed is waited out first (`ensure_resolved`), so a passing
 deny is never what the chat starts on. Read sites mask

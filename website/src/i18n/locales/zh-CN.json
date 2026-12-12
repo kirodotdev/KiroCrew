@@ -16185,9 +16185,10 @@
         "agent_template_pin_overrides_default": "<agent/> 代理上的新聊天使用 <model/>，它来自该代理的模板或后端默认值，而不是此设置。该代理自身没有置顶模型，因此这里没有可清除的内容。要选择模型，请打开聊天模型选择器并将一个模型置顶到该代理。",
         "discovery": "发现",
         "default_approval_mode": "新聊天的审批模式",
-        "default_approval_mode_reads": "“读取”：智能体无需询问即可查看文件和搜索，但在更改任何内容之前仍会询问。“常规”：每次操作前都会询问。",
-        "default_approval_mode_reads_denied": "你所在组织的安全策略禁用了“读取”，因此新聊天以“常规”开始（每次操作前都会询问）。",
-        "default_approval_mode_hint": "适用于你从仪表板开始的聊天。Crewmate、频道、计划任务和代理保留各自的设置。",
+        "default_approval_mode_modes": "“信任”：无需询问即可运行工具，但有少数安全拦截。“读取”：智能体无需询问即可查看文件和搜索，但在更改任何内容之前仍会询问。“常规”：每次操作前都会询问。",
+        "default_approval_mode_some_denied": "你所在组织的安全策略禁用了部分审批模式。这里只列出它允许的模式。",
+        "default_approval_mode_all_denied": "你所在组织的安全策略禁用了“读取”和“信任”。新聊天以“常规”开始（每次操作前都会询问）。",
+        "default_approval_mode_hint": "“信任”也会回应拦截规则；锁定的安全规则仍会拒绝，高风险操作（如清空磁盘）仍会询问。适用于你从仪表板开始的聊天。Crewmate、频道、计划任务和代理保留各自的设置。",
         "new_chat_crew_mode": "新聊天默认开启 Conductor mode",
         "new_chat_crew_mode_hint": "Conductor mode 把每个任务放在独立聊天中运行，并在看板上汇报。可在发送第一条消息前关闭。不适用于无痕、临时或其他代理的聊天。",
         "new_chat_previous_project": "新聊天使用上一个聊天的工作目录",
@@ -20745,7 +20746,7 @@
       "truncated": "…（已截断）",
       "session_folder_unavailable": "此聊天无法获得专属文件夹，因此已在默认项目文件夹中打开。请检查设置中的“新会话文件夹”。",
       "previous_project_unavailable": "此聊天无法使用上一个聊天的工作目录（它可能已被移动或删除），因此已在新聊天默认开始的位置打开。",
-      "default_mode_refused": "你所在组织的策略将新聊天保持为“常规”（每次操作前都会询问），因此此聊天以“常规”而非“读取”开始。"
+      "default_start_mode_refused": "你所在组织的策略禁用了你选择的起始模式。此聊天以“常规”开始。"
     }
   },
   "utils": {

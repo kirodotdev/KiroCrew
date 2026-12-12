@@ -17069,9 +17069,10 @@
         "agent_template_pin_overrides_default": "Les nouveaux chats sur l’agent <agent/> utilisent <model/>, qui vient de son modèle d’agent ou de la valeur par défaut du backend, pas de ce réglage. Cet agent n’épingle pas de modèle lui-même, il n’y a donc rien à retirer ici. Pour en choisir un, ouvre le sélecteur de modèle du chat et épingle un modèle à cet agent.",
         "discovery": "Découverte",
         "default_approval_mode": "Mode d’approbation des nouvelles discussions",
-        "default_approval_mode_reads": "Lectures : l’agent consulte les fichiers et fait des recherches sans demander, et demande toujours avant de modifier quoi que ce soit. Normal : demande avant chaque action.",
-        "default_approval_mode_reads_denied": "La politique de sécurité de ton organisation bloque Lectures, donc les nouvelles discussions démarrent en Normal, qui demande avant chaque action.",
-        "default_approval_mode_hint": "S’applique aux discussions que tu démarres depuis le tableau de bord. Les crewmates, canaux, planifications et agents gardent leurs propres réglages.",
+        "default_approval_mode_modes": "Confiance : utilise les outils sans demander, avec quelques arrêts de sécurité. Lectures : l’agent consulte les fichiers et fait des recherches sans demander, et demande toujours avant de modifier quoi que ce soit. Normal : demande avant chaque action.",
+        "default_approval_mode_some_denied": "La politique de sécurité de ton organisation bloque certains modes d’approbation. Seuls les modes qu’elle autorise sont proposés ici.",
+        "default_approval_mode_all_denied": "La politique de sécurité de ton organisation bloque Lectures et Confiance. Les nouvelles discussions démarrent en Normal, qui demande avant chaque action.",
+        "default_approval_mode_hint": "Confiance répond aussi à tes règles de blocage ; les règles de sécurité verrouillées refusent toujours, et les actions risquées, comme effacer un disque, demandent toujours. S’applique aux discussions que tu démarres depuis le tableau de bord. Les crewmates, canaux, planifications et agents gardent leurs propres réglages.",
         "new_chat_crew_mode": "Démarrer les nouvelles discussions en Conductor mode",
         "new_chat_crew_mode_hint": "Le Conductor mode exécute chaque tâche dans son propre chat et rend compte sur le Tableau. Tu peux le désactiver avant le premier message. Pas pour les chats incognito, temporaires ou d'un autre agent.",
         "new_chat_previous_project": "Utiliser le répertoire de travail de la discussion précédente pour les nouvelles discussions",
@@ -21751,7 +21752,7 @@
       "truncated": "…(tronqué)",
       "session_folder_unavailable": "Ce chat n’a pas pu obtenir son propre dossier ; il s’est donc ouvert dans ton dossier de projet par défaut. Vérifie Nouveaux dossiers de session dans les paramètres.",
       "previous_project_unavailable": "Cette discussion n'a pas pu utiliser le répertoire de travail de la discussion précédente, qui a peut-être été déplacé ou supprimé, elle s'est donc ouverte là où démarrent les nouvelles discussions.",
-      "default_mode_refused": "La politique de ton organisation garde les nouvelles discussions en Normal, qui demande avant chaque action, donc celle-ci a démarré en Normal au lieu de Lectures."
+      "default_start_mode_refused": "La politique de ton organisation bloque le mode de départ choisi. Cette discussion a démarré en Normal."
     }
   },
   "utils": {
