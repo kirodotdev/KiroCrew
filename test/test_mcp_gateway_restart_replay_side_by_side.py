@@ -14,11 +14,11 @@ import asyncio
 import os
 from collections import OrderedDict
 from pathlib import Path
-from test.mcp_http_front_helpers import hold, release
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from mcp_http_front_helpers import hold, release
 
 from kiro_crew.mcp_gateway import claim as claim_mod
 from kiro_crew.mcp_gateway import http_listener, http_session

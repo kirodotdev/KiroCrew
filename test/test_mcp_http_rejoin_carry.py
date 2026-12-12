@@ -15,14 +15,14 @@ import json
 import os
 import shutil
 import tempfile
-from test.mcp_http_front_helpers import release, start_front
-from test.test_mcp_http_front_rejoin import ENGINE, OLD, TOKEN, VERSION, _Daemon, _headers, _post
-from test.tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 from types import SimpleNamespace
 from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from mcp_http_front_helpers import release, start_front
+from test_mcp_http_front_rejoin import ENGINE, OLD, TOKEN, VERSION, _Daemon, _headers, _post
+from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
 from kiro_crew import platform_compat
 from kiro_crew.mcp_gateway import http_front, http_session, transport

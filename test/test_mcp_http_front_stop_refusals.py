@@ -14,10 +14,10 @@ import json
 import logging
 import math
 import os
-from test.mcp_http_front_helpers import needs_listener_handoff, release, start_front
 from typing import Any, Optional
 
 import pytest
+from mcp_http_front_helpers import needs_listener_handoff, release, start_front
 
 from kiro_crew.mcp_gateway import http_front
 from kiro_crew.testing.wait import finished

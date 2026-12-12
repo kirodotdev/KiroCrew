@@ -9,9 +9,9 @@ those held requests at once instead of at the window's end.
 from __future__ import annotations
 
 import os
-from test.mcp_http_front_helpers import hold, release
 
 import pytest
+from mcp_http_front_helpers import hold, release
 
 from kiro_crew.mcp_gateway import http_listener, http_session
 

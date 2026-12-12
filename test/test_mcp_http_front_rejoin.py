@@ -17,12 +17,12 @@ import contextlib
 import json
 import os
 import threading
-from test.mcp_http_front_helpers import release, start_front
 from types import SimpleNamespace
 from typing import Any, Optional
 
 import aiohttp
 import pytest
+from mcp_http_front_helpers import release, start_front
 
 from kiro_crew.mcp_gateway import http_front, http_per_chat, per_chat_copy, per_chat_record
 from kiro_crew.testing.wait import finished

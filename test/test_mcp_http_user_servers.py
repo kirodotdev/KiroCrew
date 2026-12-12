@@ -18,13 +18,13 @@ import json
 import os
 import socket
 import sys
-from test.mcp_http_front_helpers import hold, needs_listener_handoff, release, start_front
 from types import SimpleNamespace
 from typing import Any
 
 import aiohttp
 import pytest
 import pytest_asyncio
+from mcp_http_front_helpers import hold, needs_listener_handoff, release, start_front
 
 from kiro_crew.acp import runtime as acp_runtime
 from kiro_crew.acp import runtime_session_setup
@@ -549,7 +549,7 @@ async def test_a_confined_chat_and_a_non_kas_harness_keep_their_stubs(monkeypatc
 
 
 def test_the_pool_says_a_shared_backend_is_up_only_when_one_would_be_handed_out():
-    from test.mcp_gatewayd_coverage_helpers import _pool_key
+    from mcp_gatewayd_coverage_helpers import _pool_key
 
     from kiro_crew.mcp_gateway.pool import BackendPool
 

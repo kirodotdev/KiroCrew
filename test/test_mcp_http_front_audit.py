@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import json
 import os
-from test.mcp_http_front_helpers import release, start_front
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
 import pytest_asyncio
+from mcp_http_front_helpers import release, start_front
 
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import http_front, http_per_chat, socketsec

@@ -14,11 +14,11 @@ import json
 import logging
 import math
 import os
-from test.mcp_http_front_helpers import release, start_front
 from typing import Any
 
 import aiohttp
 import pytest
+from mcp_http_front_helpers import release, start_front
 
 from kiro_crew.mcp_gateway import http_front, http_session
 from kiro_crew.testing.wait import finished
