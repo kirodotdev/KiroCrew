@@ -8,6 +8,8 @@ test here deletes it to read the shipped default.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from chat_test_helpers import _make_state
 
@@ -67,9 +69,14 @@ def _create(count: int) -> None:
 
 
 def test_a_goal_stored_at_mains_default_is_the_default():
-    """A goal header written by main stores its default cap, 32: still the default."""
+    """A goal header written by main stores its default cap, 32: still the default.
+    Main's writer stores no ``concurrency_cap_set`` mark, so none is on this header."""
     wl.ensure_conductor(CONDUCTOR, goal="g")
     wl.apply_conductor_action(CONDUCTOR, "goal", concurrency_cap=32)
+    header = wl.conductor_dir(CONDUCTOR) / "conductor.json"
+    raw = json.loads(header.read_text(encoding="utf-8"))
+    raw.pop("concurrency_cap_set", None)
+    header.write_text(json.dumps(raw), encoding="utf-8")
     _create(33)
 
 
