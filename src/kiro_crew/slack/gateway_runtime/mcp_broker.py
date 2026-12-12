@@ -545,7 +545,18 @@ async def _init_mcp_gateway(
             logger.debug("mcp launch approvals: SEL write failed", exc_info=True)
 
     from kiro_crew.mcp_gateway.admission import derive_resident_ceiling, derive_spawn_gate_ceiling
+    from kiro_crew.mcp_gateway.auto_share import app_servers_kept_alive
     from kiro_crew.subagent import subagent_count_ceiling
+
+    try:
+        app_kept = await asyncio.to_thread(app_servers_kept_alive, stubs)
+    except Exception:  # noqa: BLE001 -- an app's server then idles out as any other
+        logger.warning("mcp gateway: could not read which servers apps mount", exc_info=True)
+        app_kept = frozenset()
+    keep_alive_servers = (
+        *cfg_gw.keep_alive_servers,
+        *sorted(app_kept - set(cfg_gw.keep_alive_servers)),
+    )
 
     # From config alone, not the subagent manager: this runs on the boot path
     # before _init_subagents builds the manager, and it must not probe host
@@ -568,7 +579,9 @@ async def _init_mcp_gateway(
             # daemon spawns backends there without resolving it a second time.
             backend_work_dir=str(rewrite_inputs.get("work_dir") or ""),
             prewarm_count=cfg_gw.prewarm_count,
-            keep_alive_servers=tuple(cfg_gw.keep_alive_servers),
+            # An enabled app's servers are mounted in every chat, so their shared
+            # backends stay for the run as the operator's named ones do.
+            keep_alive_servers=keep_alive_servers,
             # Admission keys ride the daemon's argv like max_backends.
             spawn_concurrency_initial=cfg_gw.spawn_concurrency_initial,
             spawn_concurrency_min=cfg_gw.spawn_concurrency_min,

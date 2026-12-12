@@ -1208,6 +1208,8 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # The doctor row naming each allowedCommands entry Kiro Crew's own gate cannot read.
     "kiro_crew/doctor_checks/agents.py": [("doctor", "cli")],
     "kiro_crew/mcp_discovery_config.py": [("mcp_discovery_agent_config", "unknown")],
+    # The broker start keeps the shared backends of the servers an enabled app mounts.
+    "kiro_crew/mcp_gateway/auto_share.py": [("mcp_app_keep_alive", "unknown")],
     # The installed spec as an OAuth discovery trust anchor; any chat interface
     # can raise the banner that triggers it.
     "kiro_crew/mcp_oauth_discovery.py": [("mcp_oauth_discovery", "unknown")],
