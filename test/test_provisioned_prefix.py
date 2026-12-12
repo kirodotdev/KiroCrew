@@ -1,30 +1,34 @@
-"""Where the gateway keeps provisioned accelerators, and why a sandboxed child cannot write it.
+"""Where the gateway keeps provisioned accelerators, why a sandboxed child cannot write
+it, and how a later change to its files is caught at start-up.
 
-The prefix lives under the ``extras`` leaf, so the existing seal on that leaf (the same
-one the channel SDKs use) is what keeps the gateway its only writer.
+``gateway-site`` is a crew-home READONLY leaf beside ``extras``. The promote step records
+a manifest of file hashes; start-up refuses a prefix that no longer matches it.
 """
 
 from __future__ import annotations
 
+import hashlib
+import io
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
 
-from kiro_crew import provisioned_prefix, sandbox_leaves, sdk_extras
-from kiro_crew.security import paths_lists
+from kiro_crew import provisioned_prefix, sandbox_leaves, sandbox_precreate
 
 
-def test_the_prefix_is_under_the_sealed_extras_leaf(tmp_path: Path) -> None:
-    assert provisioned_prefix.EXTRAS_LEAF == sdk_extras.EXTRAS_LEAF
-    assert provisioned_prefix.EXTRAS_LEAF in sandbox_leaves._CREW_READONLY_LEAVES
-    assert provisioned_prefix.EXTRAS_LEAF in paths_lists._CREW_SECRET_LEAVES
-    # Not an sdk_extras extra, so its activate never reads the accelerators.
-    assert provisioned_prefix.ACCELERATORS_DIR not in sdk_extras.INSTALLABLE
+def test_the_prefix_is_its_own_sealed_leaf(tmp_path: Path) -> None:
+    leaf = provisioned_prefix.GATEWAY_SITE_LEAF
+    assert leaf == "gateway-site"
+    assert leaf in sandbox_leaves._CREW_READONLY_LEAVES
+    assert leaf in sandbox_precreate._CREW_PRECREATE_READONLY_DIR_LEAVES
+    assert leaf in sandbox_precreate._CREW_NOFOLLOW_READONLY_DIR_LEAVES
+    assert leaf in sandbox_precreate._DELEGATED_OVERLAP_LEAF_REASONS
+    # A sandboxed Crew process may import the accelerators, so it may read them.
+    assert leaf in sandbox_leaves._CREW_CHILD_READABLE_LEAVES
     tag = sys.implementation.cache_tag
-    assert provisioned_prefix.gateway_site_dir(tmp_path) == (
-        tmp_path / "extras" / "accelerators" / tag
-    )
+    assert provisioned_prefix.gateway_site_dir(tmp_path) == tmp_path / "gateway-site" / tag
 
 
 def test_the_staging_dir_is_outside_the_sealed_leaf(
@@ -53,6 +57,8 @@ def test_the_prefix_goes_before_site_packages_once_and_runs_no_pth(
     (prefix / "extra.pth").write_text(
         "import kiro_crew.provisioned_prefix as m; m._PTH_RAN = True\n", encoding="utf-8"
     )
+    # Recorded as the promote step would, so the start-up check accepts the prefix.
+    provisioned_prefix.record_manifest(prefix, provisioned_prefix.hash_tree(prefix), set())
     provisioned_prefix.add_gateway_site_to_path(tmp_path)
     provisioned_prefix.add_gateway_site_to_path(tmp_path)
     assert sys.path == ["stdlib", str(prefix), str(site), "other"]
@@ -70,3 +76,105 @@ def test_start_up_adds_a_provisioned_prefix(
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     assert paths.ensure_data_home() == tmp_path
     assert str(prefix) in sys.path
+
+
+# --------------------------------------------------------------------------- #
+# Tampering with the promoted files is detected at start-up and the prefix is refused.
+# --------------------------------------------------------------------------- #
+
+
+def _wheel(path: Path) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("fakepkg/__init__.py", "VALUE = 7\n")
+        zf.writestr("fakepkg-1.0.dist-info/METADATA", "Name: fakepkg\nVersion: 1.0\n")
+        zf.writestr("fakepkg-1.0.dist-info/RECORD", "")
+    data = buf.getvalue()
+    path.write_bytes(data)
+    return data
+
+
+def _promote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staging_name: str) -> Path:
+    from kiro_crew import provisioning_wheels as pw
+
+    staging = tmp_path / staging_name
+    staging.mkdir()
+    fn = "fakepkg-1.0-py3-none-any.whl"
+    monkeypatch.setitem(
+        pw.PINNED_WHEEL_SHA256, fn, hashlib.sha256(_wheel(staging / fn)).hexdigest()
+    )
+    dest = provisioned_prefix.gateway_site_dir(tmp_path)
+    pw.promote_staged_wheels(staging, dest, expected_dist="fakepkg")
+    return dest
+
+
+@pytest.fixture
+def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from kiro_crew.config import paths
+
+    monkeypatch.setattr(paths, "data_home", lambda: tmp_path)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    return tmp_path
+
+
+def test_an_untouched_promoted_prefix_is_put_on_the_path(
+    _home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = _promote(_home, monkeypatch, "staging")
+    assert provisioned_prefix.tampered_files(dest) == []
+    assert provisioned_prefix.manifest_path(dest).is_file()
+    sys.path[:] = [p for p in sys.path if p != str(dest)]
+    provisioned_prefix.add_gateway_site_to_path(_home)
+    assert str(dest) in sys.path
+
+
+@pytest.mark.parametrize("change", ["edit", "add", "delete", "no-manifest"])
+def test_a_changed_promoted_prefix_is_refused_and_logged_at_start(
+    _home: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    logged: list[dict] = []
+
+    class _Sel:
+        def log_api_access(self, **kw: object) -> None:
+            logged.append(kw)
+
+    import kiro_crew.sel as sel_module
+
+    monkeypatch.setattr(sel_module, "sel", lambda: _Sel())
+    dest = _promote(_home, monkeypatch, "staging")
+    if change == "edit":
+        (dest / "fakepkg" / "__init__.py").write_text("VALUE = 8\n", encoding="utf-8")
+    elif change == "add":
+        (dest / "fakepkg" / "planted.py").write_text("x = 1\n", encoding="utf-8")
+    elif change == "delete":
+        (dest / "fakepkg" / "__init__.py").unlink()
+    else:
+        provisioned_prefix.manifest_path(dest).unlink()
+    assert str(dest) in sys.path  # the promote put it there
+    provisioned_prefix.add_gateway_site_to_path(_home)
+    assert str(dest) not in sys.path
+    assert [row["operation"] for row in logged] == ["gateway_site_tamper"]
+    assert logged[0]["outcome"] == "denied"
+
+
+def test_bytecode_beside_promoted_sources_is_not_tampering(
+    _home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = _promote(_home, monkeypatch, "staging")
+    cache = dest / "fakepkg" / "__pycache__"
+    cache.mkdir()
+    (cache / "__init__.cpython-312.pyc").write_bytes(b"\0")
+    assert provisioned_prefix.tampered_files(dest) == []
+
+
+def test_a_new_verified_promote_repairs_a_tampered_prefix(
+    _home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = _promote(_home, monkeypatch, "staging")
+    (dest / "fakepkg" / "__init__.py").write_text("VALUE = 8\n", encoding="utf-8")
+    (dest / "planted").mkdir()
+    assert provisioned_prefix.tampered_files(dest)
+    _promote(_home, monkeypatch, "staging2")
+    assert (dest / "fakepkg" / "__init__.py").read_text(encoding="utf-8") == "VALUE = 7\n"
+    assert not (dest / "planted").exists()
+    assert provisioned_prefix.tampered_files(dest) == []

@@ -7,8 +7,10 @@ the gateway's ``sys.path`` and is never imported. The gateway, running unsandbox
 as the legitimate writer, then verifies each staged wheel's sha256 against the
 table below and unpacks the verified bytes into its own prefix
 (:func:`kiro_crew.provisioned_prefix.gateway_site_dir`). That prefix is under the
-``extras`` leaf, which is read-only to every sandboxed child, so the gateway is its only
-writer.
+``gateway-site`` leaf, which is read-only to every sandboxed child, so the gateway is its
+only writer. The promote step also records the sha256 of every file it unpacked in a
+manifest, and the gateway checks the prefix against it at start-up
+(:func:`kiro_crew.provisioned_prefix.tampered_files`).
 
 Only the sha256 values **committed here** are trusted; pip's ``RECORD`` and every
 other file in the staging directory are not. Verification reads each wheel's bytes
@@ -335,6 +337,7 @@ def promote_staged_wheels(
             raise PromoteError(f"the download did not include {dist}")
 
     mkdirs_owner_only(dest_prefix)
+    _reset_if_tampered(dest_prefix)
     # Unpack into a temporary sibling first and move the finished entries in, so a
     # failure part-way leaves no partly unpacked package in the import prefix.
     work = dest_prefix / f".promote-{uuid.uuid4().hex[:8]}"
@@ -342,6 +345,15 @@ def promote_staged_wheels(
     try:
         for data, filename in verified:
             _unpack_wheel_bytes(data, filename, work)
+        from kiro_crew.provisioned_prefix import (
+            add_gateway_site_to_path,
+            gateway_site_dir,
+            hash_tree,
+            record_manifest,
+        )
+
+        unpacked = hash_tree(work)
+        replaced = {entry.name for entry in work.iterdir()}
         for entry in sorted(work.iterdir()):
             target = dest_prefix / entry.name
             if is_link_or_junction(target):
@@ -351,12 +363,32 @@ def promote_staged_wheels(
             elif target.exists():
                 target.unlink()
             replace_with_retry(entry, target)
-        from kiro_crew.provisioned_prefix import add_gateway_site_to_path, gateway_site_dir
-
+        record_manifest(dest_prefix, unpacked, replaced)
         if dest_prefix == gateway_site_dir():
             add_gateway_site_to_path()
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _reset_if_tampered(dest_prefix: Path) -> None:
+    """Empty a prefix that does not match its manifest, so verified wheels rebuild it.
+
+    Start-up already refused it (:func:`provisioned_prefix.add_gateway_site_to_path`);
+    a fresh promote of pinned, hash-checked wheels is the repair, and another
+    accelerator in the prefix is provisioned again by its own Enable.
+    """
+    from kiro_crew.provisioned_prefix import manifest_path, tampered_files
+
+    if not tampered_files(dest_prefix):
+        return
+    for entry in dest_prefix.iterdir():
+        if is_link_or_junction(entry):
+            unlink_link_or_junction(entry)
+        elif entry.is_dir():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            entry.unlink(missing_ok=True)
+    manifest_path(dest_prefix).unlink(missing_ok=True)
 
 
 def _refuse_linked_staging(staging_dir: Path) -> None:

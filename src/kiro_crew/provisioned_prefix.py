@@ -1,40 +1,53 @@
 """Where the gateway keeps the accelerator wheels it provisions, and how it imports them.
 
-* :func:`gateway_site_dir` -- ``<data home>/extras/accelerators/<cache tag>``. The
-  gateway unpacks hash-verified wheels here (:mod:`kiro_crew.provisioning_wheels`) and
-  imports from here. It sits under the ``extras`` leaf that already holds the channel
-  SDKs the gateway imports (``sdk_extras.EXTRAS_LEAF``), so the existing ``sandbox_leaves``
-  READONLY entry and the agent file-tool fence (``security.paths_lists``) cover it: a
-  sandboxed child cannot write it, and the gateway, which runs outside the sandbox, is
-  its only writer. No new seal is needed.
+* :func:`gateway_site_dir` -- ``<data home>/gateway-site/<cache tag>``. The gateway
+  unpacks hash-verified wheels here (:mod:`kiro_crew.provisioning_wheels`) and imports
+  from here. ``gateway-site`` is a crew-home leaf on the ``sandbox_leaves`` READONLY
+  list beside ``extras``, so a sandboxed child cannot write it and the gateway, which
+  runs outside the sandbox, is its only writer. It stays readable to sandboxed Crew
+  processes, which may import the accelerators.
 
 * :func:`provisioning_staging_dir` -- ``<data home>/provisioning-staging``. A sandboxed
   child downloads wheels here, so the network fetch stays confined. It is never on the
   gateway's ``sys.path``, so nothing in it is imported.
+
+The promote step records the sha256 of every file it unpacked in a manifest beside the
+prefix (:func:`record_manifest`). At start, :func:`add_gateway_site_to_path` checks the
+prefix against it (:func:`tampered_files`): a prefix that does not match is not put on
+``sys.path`` and the mismatch goes to the security log.
 
 The gateway's own ``site-packages`` is not sealed and provisioning does not write it.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
 import os
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
-#: The crew-home leaf the prefix lives under. Spelled like ``sdk_extras.EXTRAS_LEAF``
-#: without importing that module at start; ``test_provisioned_prefix`` pins the two.
-EXTRAS_LEAF = "extras"
+logger = logging.getLogger(__name__)
 
-#: The subdirectory of ``extras`` for the accelerators. Not an ``sdk_extras`` extra
-#: name, so its ``activate`` never reads it.
-ACCELERATORS_DIR = "accelerators"
+#: The crew-home leaf of the prefix. Sealed READONLY in ``sandbox_leaves``;
+#: ``test_provisioned_prefix`` pins it there.
+GATEWAY_SITE_LEAF = "gateway-site"
+
+#: The manifest sits beside the prefix (``<tag>.manifest.json``), never on ``sys.path``,
+#: under the same sealed leaf.
+MANIFEST_SUFFIX = ".manifest.json"
 
 #: Where a sandboxed child downloads wheels. Never imported.
 PROVISIONING_STAGING_LEAF = "provisioning-staging"
 
 
+def cache_tag() -> str:
+    return sys.implementation.cache_tag or f"py{sys.version_info[0]}{sys.version_info[1]}"
+
+
 def gateway_site_dir(home: Path | None = None) -> Path:
-    """This interpreter's prefix: ``<data home>/extras/accelerators/<cache tag>``.
+    """This interpreter's prefix: ``<data home>/gateway-site/<cache tag>``.
 
     Keyed by ``sys.implementation.cache_tag`` (``cpython-312``) because the pinned
     wheels are built per Python version: a changed minor version starts from an empty
@@ -44,8 +57,7 @@ def gateway_site_dir(home: Path | None = None) -> Path:
         from kiro_crew.config.paths import data_home
 
         home = data_home()
-    tag = sys.implementation.cache_tag or f"py{sys.version_info[0]}{sys.version_info[1]}"
-    return home / EXTRAS_LEAF / ACCELERATORS_DIR / tag
+    return home / GATEWAY_SITE_LEAF / cache_tag()
 
 
 def provisioning_staging_dir(dist: str = "") -> Path:
@@ -55,6 +67,110 @@ def provisioning_staging_dir(dist: str = "") -> Path:
 
     root = data_home() / PROVISIONING_STAGING_LEAF
     return root / dist if dist else root
+
+
+def manifest_path(prefix: Path) -> Path:
+    return prefix.parent / (prefix.name + MANIFEST_SUFFIX)
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _is_cache(rel: str) -> bool:
+    # The interpreter writes bytecode next to the sources it imports; that is not
+    # package content and never decides what code runs when the source file is checked.
+    return "__pycache__" in PurePosixPath(rel).parts
+
+
+def hash_tree(root: Path) -> dict[str, str]:
+    """``{relative posix path: sha256}`` of every regular file under *root* except bytecode.
+
+    A link is recorded as ``"link"``: the promote step never creates one, so one
+    seen later is a change.
+    """
+    found: dict[str, str] = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+        for name in (*dirnames, *filenames):
+            full = Path(dirpath) / name
+            if full.is_symlink():
+                found[full.relative_to(root).as_posix()] = "link"
+        for name in filenames:
+            full = Path(dirpath) / name
+            rel = full.relative_to(root).as_posix()
+            if rel not in found and not _is_cache(rel):
+                found[rel] = _sha256_file(full)
+    return found
+
+
+def record_manifest(prefix: Path, unpacked: dict[str, str], replaced_tops: set[str]) -> None:
+    """Merge the hashes of freshly promoted files into the manifest of *prefix*.
+
+    *unpacked* holds the files the gateway just unpacked from verified wheel bytes;
+    *replaced_tops* the top-level names it replaced, whose older entries are dropped.
+    Written by the gateway only, after the files are in place.
+    """
+    path = manifest_path(prefix)
+    try:
+        current = json.loads(path.read_text(encoding="utf-8")).get("files", {})
+    except (OSError, ValueError, AttributeError):
+        current = {}
+    merged = {k: v for k, v in current.items() if PurePosixPath(k).parts[0] not in replaced_tops}
+    merged.update(unpacked)
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({"files": merged}, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def tampered_files(prefix: Path) -> list[str]:
+    """Files under *prefix* that differ from, are missing from, or are absent in its manifest.
+
+    An empty prefix is fine. A prefix with files and no readable manifest reports all of
+    them. shortcut: hashes every provisioned file on each start (tens of MB for the
+    accelerators); keep a size+mtime fast path if start-up time becomes a concern.
+    """
+    try:
+        if not prefix.is_dir():
+            return []
+        actual = hash_tree(prefix)
+    except OSError as exc:
+        return [f"<unreadable: {exc.__class__.__name__}>"]
+    try:
+        expected = json.loads(manifest_path(prefix).read_text(encoding="utf-8")).get("files", {})
+        if not isinstance(expected, dict):
+            raise ValueError("files is not a mapping")
+    except (OSError, ValueError):
+        expected = {}
+    bad = [f for f in actual if expected.get(f) != actual[f]]
+    bad += [f for f in expected if f not in actual]
+    return sorted(set(bad))
+
+
+def _log_tamper(prefix: Path, bad: list[str]) -> None:
+    shown = ", ".join(bad[:5]) + (f" and {len(bad) - 5} more" if len(bad) > 5 else "")
+    logger.error(
+        "Provisioned package prefix %s does not match the hashes recorded when it was "
+        "verified (%s). It is not used; enable the accelerator again to rebuild it.",
+        prefix,
+        shown,
+    )
+    try:
+        from kiro_crew.sel import sel
+
+        sel().log_api_access(
+            caller="kiro_crew.provisioned_prefix",
+            operation="gateway_site_tamper",
+            outcome="denied",
+            source="gateway",
+            resources=f"prefix={prefix.name} files={shown}"[:500],
+        )
+    except Exception:  # noqa: BLE001 -- the refusal stands whether or not the row lands
+        logger.debug("gateway-site tamper not written to the security log", exc_info=True)
 
 
 def _before_site_packages() -> int:
@@ -68,7 +184,9 @@ def _before_site_packages() -> int:
 def add_gateway_site_to_path(home: Path | None = None) -> None:
     """Put this interpreter's prefix on ``sys.path`` before the ``site-packages`` entries.
 
-    Idempotent, and only when the prefix exists. A plain insert, never
+    Idempotent, and only when the prefix exists. A prefix whose files do not match its
+    manifest is refused: it is not added (or is removed), and the mismatch is logged and
+    written to the security log. A plain insert, never
     :func:`site.addsitedir`, so the prefix only adds an import location. It goes before
     ``site-packages``, which a sandboxed ``pip install`` can write, so a package of the
     same name placed there cannot shadow the verified one. The prefix holds only the
@@ -76,5 +194,13 @@ def add_gateway_site_to_path(home: Path | None = None) -> None:
     """
     prefix = gateway_site_dir(home)
     entry = str(prefix)
-    if entry not in sys.path and prefix.is_dir():
+    if not prefix.is_dir():
+        return
+    bad = tampered_files(prefix)
+    if bad:
+        _log_tamper(prefix, bad)
+        if entry in sys.path:
+            sys.path.remove(entry)
+        return
+    if entry not in sys.path:
         sys.path.insert(_before_site_packages(), entry)

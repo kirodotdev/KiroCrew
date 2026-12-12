@@ -412,6 +412,13 @@ def test_the_pinned_table_covers_usearch_and_faiss() -> None:
         return out
 
     assert targets("usearch") and targets("usearch") == targets("numkong")
+    # Each per-Python wheel is pinned for every minor version the package supports
+    # (3.12 to 3.14), so a supported interpreter is never refused for a missing row.
+    for dist in ("usearch", "numkong"):
+        assert {python for python, _, _ in targets(dist)} == {"cp312", "cp313", "cp314"}, dist
+    for python in ("cp312", "cp313", "cp314"):
+        for arch in ("amd64", "arm64"):
+            assert f"faiss_cpu-1.16.0-{python}-{python}-win_{arch}.whl" in pw.PINNED_WHEEL_SHA256
     # Every value is a 64-hex-char sha256.
     for name, digest in pw.PINNED_WHEEL_SHA256.items():
         assert len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), name
@@ -456,5 +463,5 @@ async def test_memory_index_install_downloads_into_staging_not_the_gateway_path(
     assert "install" not in argv, argv
     assert "--dest" in argv and argv[argv.index("--dest") + 1] == staging, argv
     # The staging directory is not the gateway import prefix and is not on sys.path.
-    assert str(home / "extras") not in argv, argv
+    assert str(home / "gateway-site") not in argv, argv
     assert staging not in sys.path

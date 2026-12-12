@@ -735,6 +735,12 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # as ``browser-harness``: a write would choose code the gateway runs, so it is
     # sealed; the installer runs in the gateway, outside the sandbox.
     "extras",
+    # The verified accelerator prefix (``provisioned_prefix.GATEWAY_SITE_LEAF``): the
+    # usearch, numkong and faiss-cpu files the unsandboxed gateway IMPORTS, unpacked
+    # from wheels whose sha256 matched the pinned table. Same class as ``extras``: a
+    # write would choose code the gateway runs, so it is sealed; the promote step runs
+    # in the gateway, outside the sandbox.
+    "gateway-site",
     # The computer-use driver runtime (``computer_use.driver_runtime.install``): the
     # pinned desktop driver the unsandboxed gateway EXECUTES, the record that names
     # it, its private home and the setup progress file. Same class as
@@ -1213,6 +1219,10 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # Browser Harness prefix is NOT here: no sandboxed process runs it -- the
     # gateway does -- so a child needs no read of it; see ``_CREW_CHILD_WITHHELD_LEAVES``.)
     "engines",
+    # The verified accelerator prefix. Holds no credential, only public wheel contents,
+    # and READONLY like ``engines``: a sandboxed Crew process that imports the memory
+    # accelerators reads it, while a write is refused.
+    "gateway-site",
     # The signed session identity records. A foreign harness's MCP servers resolve their
     # own session from one, so the child must keep reading the directory.
     "session-tokens",

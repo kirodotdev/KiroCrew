@@ -3356,39 +3356,56 @@ Tightening only: no read+write row, mask or core disposition reads a declaration
 `test_sandbox_governance_mask.py`'s pin is unchanged.
 
 The `memory-index` (usearch) and FAISS accelerators are optional wheels the gateway
-imports in its own process, provisioned on demand in a download, verify and promote split.
-A sandboxed child runs `pip download --only-binary=:all: --no-deps` of the pinned wheels
-(usearch with its native dependency numkong, or faiss-cpu; their pure-Python dependencies
-are core install requirements) into `<data home>/provisioning-staging/<dist>`
-(`provisioned_prefix.provisioning_staging_dir`, one subdirectory per accelerator). That
-directory is never on the gateway's `sys.path`, so the network fetch stays confined and
-nothing in it is imported; no install runs in the sandbox. The gateway then checks each
-staged wheel's sha256 against a table committed in the source
-(`provisioning_wheels.PINNED_WHEEL_SHA256`, refreshed by hand from the PyPI JSON API) and
-unpacks the verified bytes with `zipfile` into
-`<data home>/extras/accelerators/<cache tag>` (`provisioned_prefix.gateway_site_dir`, one
-prefix per interpreter version). Only the committed hash is trusted; pip's `RECORD` and
-every other file in the staging area are not. Each staged file is read once, as a bounded
-regular file and never through a link, and unpacked from those same bytes. A wheel with no
-pinned hash, a different hash, or any extra file is refused and nothing is promoted. The
-staging area is child-writable, so the promote reads at most `MAX_STAGED_WHEELS` entries,
-and the reset before a download empties it through no-follow directory descriptors
-(`reset_staging_dir`), refusing past `MAX_STAGING_ENTRIES` entries or `MAX_STAGING_DEPTH`
-levels.
-
-The prefix is under the `extras` leaf, which already holds the channel SDKs the gateway
-imports (`sdk_extras`). That leaf's existing `READONLY` disposition in `sandbox_leaves` and
-its agent file-tool fence in `security.paths_lists` cover the prefix, so no new seal path
-exists and the gateway, which runs outside the sandbox, is its only writer. At start
-(`config.paths.ensure_data_home`) the gateway adds the prefix to `sys.path` with a plain
-insert (never `site.addsitedir`) before the `site-packages` entries, so a same-named package
-written into `site-packages` cannot shadow a verified one; the prefix holds only the pinned
-accelerator distributions. The gateway's own `site-packages`, `pyvenv.cfg` and entry
-scripts are not sealed, as on main, so Dev Fleet Pull + Build, the start-up repair of a
-missing console script, a registry app's Python build step and the `ensurepip` bootstrap
-keep working. The accelerators do not install through `sdk_extras` itself because its pip
-runs unsandboxed in the gateway, while the accelerators' fetch stays in the sandbox as on
-main. With no sandbox backend the download is skipped, not run unsandboxed.
+imports in its own process, provisioned on demand in a download, verify and promote split
+that keeps the writer of every gateway-imported directory the gateway itself. A sandboxed
+child runs `pip download --only-binary=:all: --no-deps` of the pinned wheels (usearch with
+its native dependency numkong, or faiss-cpu; their pure-Python dependencies are core
+install requirements) into `<data home>/provisioning-staging/<dist>`
+(`provisioned_prefix.provisioning_staging_dir`; one subdirectory per accelerator, so two
+steps never reset each other's download), a plain writable directory that is NEVER
+on the gateway's `sys.path`, so the network fetch stays confined and nothing in it is ever
+imported; no install runs in the sandbox. The gateway then verifies each staged wheel's
+sha256 against a table committed in the source (`provisioning_wheels.PINNED_WHEEL_SHA256`,
+refreshed by hand from the PyPI JSON API) and unpacks the verified bytes with `zipfile`
+into `<data home>/gateway-site/<cache tag>` (`gateway_site_dir`, one prefix per
+interpreter version, so a changed Python provisions again), which the gateway adds to its own
+`sys.path` at start, BEFORE the `site-packages` entries (a sandboxed `pip install` can write
+those, so a same-named package there cannot shadow the verified one; the prefix holds only
+the pinned accelerator distributions) and with a PLAIN insert rather than `site.addsitedir`, so the prefix only adds an import
+location. Only the committed hash is trusted; pip's `RECORD` and every other file in the
+staging area are not. Each staged file is read once, as a bounded regular file and never
+through a link, and unpacked from those same bytes, and a wheel with no pinned hash, a different hash, or any extra file is refused
+and nothing is promoted. Because the staging area is child-writable, the gateway never
+holds a listing the child sized: the promote reads at most `MAX_STAGED_WHEELS` entries,
+and the reset before a download empties the directory one streamed entry at a time
+through no-follow directory descriptors (`reset_staging_dir`), never entering a link,
+and refuses with an error once it passes `MAX_STAGING_ENTRIES` entries or
+`MAX_STAGING_DEPTH` levels, so the step reports the staging area unusable instead. `gateway-site` is sealed read-only to every sandboxed
+child, in every tier, on both launchers, as a crew-home READONLY leaf beside `extras`
+(`sandbox_leaves._CREW_READONLY_LEAVES`, precreated and no-follow like it, and readable to
+sandboxed Crew processes, which may import the accelerators), so the only writer of the
+prefix is the gateway. It reuses the `extras` seal. The installer is not
+`sdk_extras`: that one runs pip in the gateway, unsandboxed, and only on the desktop
+bundle, while this download runs in the sandbox on every install method and the gateway
+only checks hashes and unpacks. The gateway's own `site-packages`, `pyvenv.cfg`, `bin` entry script and
+`~/.local/bin/kirocrew` are NOT sealed: Dev Fleet Pull + Build on a self-hosted checkout,
+the start-up repair of a missing console script, a registry app's Python build step and
+the `ensurepip` bootstrap keep writing them, as they do on main. The promote step also records the sha256 of every file
+it unpacked in `<data home>/gateway-site/<cache tag>.manifest.json` (beside the prefix,
+never on `sys.path`; bytecode caches are ignored). At start
+(`provisioned_prefix.add_gateway_site_to_path`) the gateway re-hashes the prefix
+against that manifest; a changed, added or missing file, or a prefix with files and no
+manifest, means the prefix is NOT put on `sys.path`, a warning is logged and a
+`gateway_site_tamper` row (outcome `denied`) goes to the security log, so the
+accelerator reads as unavailable and recall uses the exact scan. A later Enable promotes the
+pinned wheels again and clears the prefix first when it did not match, which is the
+repair. "Provisioning runs sandboxed" still holds: the download is the sandboxed step, and
+when no sandbox backend exists it is skipped, not run unsandboxed. A registry install's
+Python build step keeps its existing verdict (refused on the desktop app's bundled
+interpreter, run by pip elsewhere); on a gateway venv it still writes `site-packages`
+as on main. Because `gateway-site` comes earlier on `sys.path` than `site-packages`, a sandboxed
+`pip install` cannot replace what the gateway imports from the verified prefix
+(`test_the_prefix_goes_before_site_packages_once_and_runs_no_pth`).
 
 Hides credential paths from kiro-cli subprocess tree using platform-native isolation:
 
