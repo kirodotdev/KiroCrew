@@ -14,7 +14,7 @@ sign-in, as the recovery's loop and the sign-in poll would.
 
 from __future__ import annotations
 
-import time
+import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -247,19 +247,24 @@ async def test_a_turn_a_person_starts_after_an_idle_stop_dies_as_itself(tmp_path
 
     monkeypatch.setattr(mgr, "record_gateway_report", _noted)
     read = wr.open_item
+    held = threading.Event()  # set once the Stop is pressed: the tell's read waits from then
+    person_ran = threading.Event()  # set once the person's turn has run
 
-    def _slow_read(*args, **kwargs):
-        # nosemgrep: kirocrew.test-sleep-as-barrier -- a slow read is the input, not a wait
-        time.sleep(0.2)  # flake-ok: the item read in its thread lets the person's turn run
+    def _held_read(*args, **kwargs):
+        # The Stop's tell reads the item in its thread; the person's turn runs first.
+        if held.is_set() and not person_ran.wait(timeout=60):
+            raise AssertionError("the person's turn never ran")
         return read(*args, **kwargs)
 
-    monkeypatch.setattr(wr, "open_item", _slow_read)
+    monkeypatch.setattr(wr, "open_item", _held_read)
     with patch("kiro_crew.dashboard.chat_runner._recovery_delay", AsyncMock(return_value=None)):
         await _run_chat(state, slot, "hello")
         await suite._drain_bg(state)
         death_calls = len(calls)
+        held.set()
         await turn_stop.stop_slot_turn(state, slot, source="dashboard", escalate=False)
         await _run_chat(state, slot, "try again")  # before the Stop's tell has run
+        person_ran.set()
         await suite._drain_bg(state)
         before = len(calls)
         mode["fail"] = False
