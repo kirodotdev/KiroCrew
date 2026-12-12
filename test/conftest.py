@@ -268,6 +268,7 @@ from conftest_knowledge_store import (  # noqa: E402,F401 -- bound for pytest
 from conftest_limits_on import (  # noqa: E402,F401 -- bound for pytest
     _memory_guards_on,
     _runtime_fabric_off,
+    budget_reads_planted_memory,
     runtime_fabric_on,
 )
 

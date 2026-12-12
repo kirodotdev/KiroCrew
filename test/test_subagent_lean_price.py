@@ -26,7 +26,9 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.testing.wait import finished
 
 #: The runtime fabric is on for these: they price claims on its budget (``conftest_limits_on``).
-pytestmark = pytest.mark.usefixtures("close_subagent_managers", "runtime_fabric_on")
+pytestmark = pytest.mark.usefixtures(
+    "close_subagent_managers", "runtime_fabric_on", "budget_reads_planted_memory"
+)
 
 PARENT = "dashboard:chat-1-1"
 WAIT = 3600.0

@@ -47,3 +47,16 @@ def runtime_fabric_on(monkeypatch) -> None:
     behaviour asks for this by name, and every other test runs with it off, as main.
     """
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+
+
+@pytest.fixture
+def budget_reads_planted_memory(monkeypatch) -> None:
+    """Run as off a Mac, for a suite that plants the agent budget's free-memory reading.
+
+    ``AgentBudget.limit`` never takes that reading on a Mac (``platform_compat.IS_MACOS``),
+    so a planted one only means something off a Mac; on a Mac runner those suites
+    would otherwise judge a width that no reading bounds.
+    """
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_MACOS", False)

@@ -27,7 +27,7 @@ from kiro_crew.agent_budget import (
 from kiro_crew.testing.wait import finished
 
 # The agent budget runs only with the Runtime Fabric preview on.
-pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
 
 
 class _Clock:

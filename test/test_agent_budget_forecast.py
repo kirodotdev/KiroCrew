@@ -19,6 +19,9 @@ from kiro_crew.agent_budget import AgentBudget
 from kiro_crew.mcp_core import _call_tool_deferrable
 from kiro_crew.mcp_shared import drive_deferred
 
+#: Each case plants the budget's free-memory reading (``conftest_limits_on``).
+pytestmark = pytest.mark.usefixtures("budget_reads_planted_memory")
+
 
 @pytest.fixture(autouse=True)
 def _budget_on(_floor_monkeypatch):
