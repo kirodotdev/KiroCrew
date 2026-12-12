@@ -3072,7 +3072,10 @@ key is not settled. The same names satisfy a `tools` ref on
 `declared by the agent spec but not configured`. `declared_not_ready()` decides the outcome: a webhook run records
 `degraded` instead of `completed`. `declared_never_reported()` is what its
 notice names, because `problem_summary()` already names a failed or
-awaiting-authorization server with its reason. A cron run, which prints no
+awaiting-authorization server with its reason. Of those names, a server the
+report holds as `registry_dropped`, which `problem_summary()` does not name, is
+named in its own clause as dropped by the organization's MCP registry, not as one
+that never reported (`mcp_problems.missing_mcp_notice`). A cron run, which prints no
 problem summary, names every not-ready declared server at the top of its
 result when that set changes from the job's last run
 (`declared_mcp_not_ready_note` passed to `declared_mcp_note_change`, keyed on

@@ -349,12 +349,23 @@ def missing_mcp_notice(provider: Any) -> str:
     """The operator line naming declared servers that never reported, or ``""``.
 
     A failed or awaiting-authorization server is not repeated here:
-    :func:`session_mcp_problems` already names it, with its reason.
+    :func:`session_mcp_problems` already names it, with its reason. One the
+    report holds as ``registry_dropped`` did report, as a server the host will
+    not start, so it is named as dropped by the MCP registry, never as silent.
     """
     names = _declared(provider, "declared_never_reported")
     if not names:
         return ""
-    return "Declared MCP servers that never reported: " + ", ".join(names)
+    dropped = set((session_mcp_states(provider) or {}).get("registry_dropped", ()))
+    silent = [name for name in names if name not in dropped]
+    gone = [name for name in names if name in dropped]
+    parts = ["Declared MCP servers that never reported: " + ", ".join(silent)] if silent else []
+    if gone:
+        parts.append(
+            "Declared MCP servers the organization's MCP registry dropped "
+            "(they will not start): " + ", ".join(gone)
+        )
+    return "; ".join(parts)
 
 
 def declared_mcp_not_ready_note(provider: Any) -> str:
