@@ -11698,7 +11698,11 @@
       "fork_point_forked_into": "এখানে ফর্ক করা হয়েছে",
       "fork_point_continued_in": "পরের বার্তাগুলো এখানে ফর্ক করা হয়েছে",
       "fork_point_show_all": "সব দেখাও",
-      "fork_point_open": "{{name}} খোলো"
+      "fork_point_open": "{{name}} খোলো",
+      "external_prefill_body": "এই প্রম্পটটি একটি বাইরের লিঙ্ক থেকে আগে থেকে পূরণ করা হয়েছে। জমা দেওয়ার আগে নিশ্চিত করো যে তুমি এর বিষয়বস্তু দেখে নিয়েছ।",
+      "external_prefill_close": "বন্ধ করো",
+      "external_prefill_submit": "জমা দাও",
+      "external_prefill_title": "এই প্রম্পট দেখে নাও"
     },
     "chatSidebar": {
       "sessions_settings": "সেশন সেটিংস…",

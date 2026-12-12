@@ -5148,7 +5148,11 @@
       "what_can_i_do_for_you": "What can I do for you?",
       "jump_to_new_one": "{{count}} new · Jump to latest",
       "jump_to_new_other": "{{count}} new · Jump to latest",
-      "session_closed_elsewhere": "This chat was closed outside this window."
+      "session_closed_elsewhere": "This chat was closed outside this window.",
+      "external_prefill_body": "This prompt was pre-filled from an external link. Please confirm you have reviewed its contents before submitting.",
+      "external_prefill_close": "Close",
+      "external_prefill_submit": "Submit",
+      "external_prefill_title": "Review this prompt"
     },
     "chatSidebar": {
       "sessions_settings": "Session settings…",

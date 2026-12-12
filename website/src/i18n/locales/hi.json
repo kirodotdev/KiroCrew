@@ -11698,7 +11698,11 @@
       "fork_point_forked_into": "यहाँ फ़ोर्क किया गया",
       "fork_point_continued_in": "आगे के संदेश यहाँ फ़ोर्क किए गए",
       "fork_point_show_all": "सभी दिखाओ",
-      "fork_point_open": "{{name}} खोलो"
+      "fork_point_open": "{{name}} खोलो",
+      "external_prefill_body": "यह प्रॉम्प्ट किसी बाहरी लिंक से पहले से भरा गया था। सबमिट करने से पहले पक्का करो कि तुमने इसकी सामग्री देख ली है।",
+      "external_prefill_close": "बंद करो",
+      "external_prefill_submit": "सबमिट करो",
+      "external_prefill_title": "इस प्रॉम्प्ट को जाँचो"
     },
     "chatSidebar": {
       "sessions_settings": "सत्र सेटिंग्स…",

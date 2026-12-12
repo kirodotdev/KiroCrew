@@ -11959,7 +11959,11 @@
       "fork_point_forked_into": "Dérivé vers",
       "fork_point_continued_in": "Messages suivants dérivés vers",
       "fork_point_show_all": "Tout afficher",
-      "fork_point_open": "Ouvrir {{name}}"
+      "fork_point_open": "Ouvrir {{name}}",
+      "external_prefill_body": "Ce prompt a été prérempli à partir d'un lien externe. Confirme que tu as vérifié son contenu avant de l'envoyer.",
+      "external_prefill_close": "Fermer",
+      "external_prefill_submit": "Envoyer",
+      "external_prefill_title": "Vérifie ce prompt"
     },
     "chatSidebar": {
       "sessions_settings": "Paramètres de session…",

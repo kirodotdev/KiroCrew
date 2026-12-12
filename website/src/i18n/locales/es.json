@@ -11959,7 +11959,11 @@
       "fork_point_forked_into": "Bifurcado en",
       "fork_point_continued_in": "Mensajes posteriores bifurcados en",
       "fork_point_show_all": "Mostrar todo",
-      "fork_point_open": "Abrir {{name}}"
+      "fork_point_open": "Abrir {{name}}",
+      "external_prefill_body": "Este prompt se rellenó desde un enlace externo. Confirma que has revisado su contenido antes de enviarlo.",
+      "external_prefill_close": "Cerrar",
+      "external_prefill_submit": "Enviar",
+      "external_prefill_title": "Revisa este prompt"
     },
     "chatSidebar": {
       "sessions_settings": "Ajustes de sesión…",

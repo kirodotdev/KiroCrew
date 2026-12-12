@@ -11437,7 +11437,11 @@
       "fork_point_forked_into": "已分叉到",
       "fork_point_continued_in": "后续消息已分叉到",
       "fork_point_show_all": "显示全部",
-      "fork_point_open": "打开 {{name}}"
+      "fork_point_open": "打开 {{name}}",
+      "external_prefill_body": "此提示词由外部链接预先填入。提交前，请确认你已检查其内容。",
+      "external_prefill_close": "关闭",
+      "external_prefill_submit": "提交",
+      "external_prefill_title": "请检查此提示词"
     },
     "chatSidebar": {
       "sessions_settings": "会话设置…",
