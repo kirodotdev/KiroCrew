@@ -162,11 +162,14 @@ _PROBE_TIMEOUT_S = 60
 #: and the provision steps do not carry one.
 _PROBE_DROPPED_ENV = ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH")
 
-#: Runs INSIDE the throwaway venv: the version floor, and ``ensurepip``, which
+#: Runs INSIDE the throwaway venv: the version floor, ``ensurepip``, which
 #: the pip path needs and a stripped bundled interpreter (the desktop app's)
-#: does not ship.
+#: does not ship, and the C extensions the gateway imports at boot. Those link
+#: libraries outside libpython (``libffi``, ``libssl``, ``libsqlite3``) that a
+#: relocatable build may find only through its launcher's library path.
 _PROBE_SNIPPET = (
-    "import sys, ensurepip; " f"sys.exit(0 if sys.version_info[:2] >= {MIN_PYTHON!r} else 3)"
+    "import sys, ensurepip, ctypes, ssl, sqlite3; "
+    f"sys.exit(0 if sys.version_info[:2] >= {MIN_PYTHON!r} else 3)"
 )
 
 
