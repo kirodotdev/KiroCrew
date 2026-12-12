@@ -371,13 +371,13 @@ class _Recovery:
                         self.canary = ""
                         self.noticed_sign_out = False
                         for name in sorted(self.signed_out):  # each leaves once it is sent
-                            await self._paced(self._resume(name, "signed_out", ""))
+                            await self._paced(self._send_signed_out(name))
                             self.signed_out.discard(name)
                     else:
                         # One worker tries the real engine; a signed-out answer parks
                         # it again (``takes_dead_turn``) and the rest keep waiting.
                         self.canary = sorted(self.signed_out)[0]
-                        await self._paced(self._resume(self.canary, "signed_out", ""))
+                        await self._paced(self._send_signed_out(self.canary))
                         self.signed_out.discard(self.canary)  # a send that raised stays parked
                 except Exception:
                     logger.warning("worker recovery: the sign-in poll raised", exc_info=True)
@@ -412,6 +412,12 @@ class _Recovery:
             if self.due.get(name) is picked:  # returned before its dispatch
                 del self.due[name]
             self.kick.set()  # the loop may wait on this entry alone
+
+    def _send_signed_out(self, name: str) -> Any:
+        """A parked worker's resume, picked into ``due`` as a due one is, so a Stop
+        before its dispatch takes it (:meth:`_claim`) finds and drops it."""
+        self.due[name] = picked = (math.inf, "signed_out", "")
+        return self._send_due(name, picked)
 
     def _claim(self, name: str, picked: tuple[float, str, str] | None) -> bool:
         """At the dispatch: whether the resume is still wanted (no Stop dropped it)."""
@@ -533,18 +539,21 @@ class _Recovery:
             return
 
         async def trace_first() -> None:
-            # Traced under the slot lock once every awaiting refusal has passed, so a
-            # try is counted only for a resume that runs; once it runs, the worker's
-            # own report must be the newest one on the item. The refusals still
-            # ahead read the transcript only: checked here first, they spend nothing.
-            if not self._claim(name, picked):
-                raise SlotContinueRefusal("a Stop came before the resume", "stopped_before_resume")
+            # Traced under the slot lock once every awaiting refusal has passed; once
+            # the resume runs, the worker's own report must be the newest one on the
+            # item. The refusals still ahead read the transcript only: checked here
+            # first, they spend nothing.
             if not _ch._is_interrupted(slot) or not _ch._has_conversation(slot):
                 return
             if not await self._trace(
                 session_key, conductor_key, item_id, trace, RESUME_WAKE_AT_SECS
             ):
                 raise SlotContinueRefusal("the resume was not recorded", TRACE_REFUSED)
+
+        def claim_then_dispatch() -> None:  # no await between it and the insert
+            if not self._claim(name, picked):  # a Stop dropped it during any await before
+                raise SlotContinueRefusal("a Stop came before the resume", "stopped_before_resume")
+            slot._last_turn_auth_required = False
 
         try:
             await _ch.continue_slot_turn(
@@ -558,7 +567,7 @@ class _Recovery:
                 resume_body=resume_body(reason, attempt, detail),
                 count_start_failures=False,
                 prepare_dispatch=trace_first,
-                before_dispatch=lambda: setattr(slot, "_last_turn_auth_required", False),
+                before_dispatch=claim_then_dispatch,
             )
         except SlotContinueRefusal as exc:
             if exc.code == TRACE_REFUSED:

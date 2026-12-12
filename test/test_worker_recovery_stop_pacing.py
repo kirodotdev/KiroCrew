@@ -120,3 +120,27 @@ def test_a_stop_while_the_resume_is_prepared_drops_its_dispatch(monkeypatch) -> 
 
     world = asyncio.run(main())
     assert world.sent == [] and world.told == ["a"] and world.rec.due == {}
+
+
+def test_a_stop_while_a_signed_out_resume_is_prepared_drops_its_dispatch(monkeypatch) -> None:
+    """The sign-in poll picks a parked worker into ``due`` as a due one is, so a Stop
+    between the poll's send and the dispatch drops it."""
+    monkeypatch.setattr(
+        wr, "SIGN_IN_POLL_SECS", 0.0
+    )  # flake-ok: the poll runs at the loop's first pass; no assertion rides on it
+
+    async def main() -> _World:
+        world = _World(monkeypatch, [])
+        world.rec.state._slots["a"] = _slot("a")
+        world.rec.signed_out.add("a")
+        world.prepare_gate = asyncio.Event()
+        loop = asyncio.ensure_future(world.rec._run())
+        await asyncio.wait_for(world.prepared.wait(), 30)  # between the poll and the dispatch
+        assert world.stop("a") is True
+        world.prepare_gate.set()
+        await finished(loop, "rec._run()")
+        await finished(asyncio.gather(*list(world.rec.inflight)), "the started resumes")
+        return world
+
+    world = asyncio.run(main())
+    assert world.sent == [] and world.told == ["a"] and world.rec.due == {}

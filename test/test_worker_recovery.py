@@ -37,10 +37,11 @@ def _bound_item() -> str:
 class _Slot:
     """Like ``_ChatSlot``, it takes no attribute it does not declare."""
 
-    __slots__ = ("key", "messages", "_queue", "running")
+    __slots__ = ("key", "messages", "_queue", "running", "_last_turn_auth_required")
 
     def __init__(self, key: str) -> None:
         self.key, self.messages, self._queue, self.running = key, [], [], False
+        self._last_turn_auth_required = False
 
 
 def _turn(session_key: str, **kw: Any) -> SimpleNamespace:
@@ -246,7 +247,7 @@ def test_a_sign_out_sends_one_canary_then_resumes_the_rest(monkeypatch) -> None:
     rec = wr._Recovery(SimpleNamespace())
     still_out = {"round": 0}
 
-    async def fake_resume(name: str, reason: str, detail: str) -> None:
+    async def fake_resume(name: str, reason: str, detail: str, picked: Any = None) -> None:
         resumed.append(name)
         if still_out["round"] == 0:
             # The first canary comes back signed out: parked again.
@@ -355,9 +356,11 @@ def _resume_harness(monkeypatch, slots: dict[str, Any]) -> tuple[list[str], list
     async def window(_slot):
         return None
 
-    async def fake_continue(state, slot, *, prepare_dispatch=None, **_kw):
+    async def fake_continue(state, slot, *, prepare_dispatch=None, before_dispatch=None, **_kw):
         if prepare_dispatch is not None:
             await prepare_dispatch()  # where the real one traces the resume
+        if before_dispatch is not None:
+            before_dispatch()  # where the real one checks, with no await before the insert
         resumed.append(slot.key)
 
     import kiro_crew.dashboard.memory_guard_report as mgr
@@ -412,11 +415,11 @@ def test_a_worker_of_a_live_conductor_is_resumed(monkeypatch) -> None:
     assert resumed == [worker.key] * 2
 
 
-@pytest.mark.parametrize("stopped", [False, True], ids=["no-stop", "stop"])
-def test_a_stop_before_the_real_dispatch_sends_nothing(monkeypatch, stopped) -> None:
+@pytest.mark.parametrize("stop_at", ["", "before_trace", "during_trace"])
+def test_a_stop_before_the_real_dispatch_sends_nothing(monkeypatch, stop_at) -> None:
     """The real ``_resume`` with a picked entry: a Stop that drops the entry after the
-    resume's reads and before ``continue_slot_turn`` dispatches (its
-    ``prepare_dispatch``) sends nothing and files no trace; with no Stop it is sent."""
+    resume's reads, before ``continue_slot_turn`` dispatches or while the resume's trace
+    is written, sends nothing; with no Stop it is sent."""
     from kiro_crew.dashboard import chat_handlers as ch
 
     _bound_item()
@@ -426,16 +429,26 @@ def test_a_stop_before_the_real_dispatch_sends_nothing(monkeypatch, stopped) -> 
     rec = wr._Recovery(SimpleNamespace(_slots=slots))
     picked = (float("inf"), "restart", "")
     rec.due["w"] = picked
+    real_trace = rec._trace
 
-    async def dispatch(state, slot, *, prepare_dispatch=None, **_kw):
-        if stopped:
-            rec.due.pop("w")  # what ``stop_waits`` does to a due entry
+    async def trace(*args, **kwargs):
+        if stop_at == "during_trace":
+            rec.due.pop("w", None)  # what ``stop_waits`` does to a due entry
+        return await real_trace(*args, **kwargs)
+
+    async def dispatch(state, slot, *, prepare_dispatch=None, before_dispatch=None, **_kw):
+        if stop_at == "before_trace":
+            rec.due.pop("w")
         await prepare_dispatch()
+        before_dispatch()
         resumed.append(slot.key)
 
+    monkeypatch.setattr(rec, "_trace", trace)
     monkeypatch.setattr(ch, "continue_slot_turn", dispatch)
+    monkeypatch.setattr(ch, "_is_interrupted", lambda _slot: True)  # so the trace is written
+    monkeypatch.setattr(ch, "_has_conversation", lambda _slot: True)
     asyncio.run(rec._resume("w", "restart", "", picked))
-    assert resumed == ([] if stopped else [worker.key])
+    assert resumed == ([] if stop_at else [worker.key])
     assert filed == [] and "w" not in rec.due
 
 
