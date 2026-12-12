@@ -3046,7 +3046,16 @@ runtime declares only the spec's enabled servers that the session's wire array
 carries or the active custom agent's projected `mcpServers` keeps (a
 third-party server is in one or the other): it starts those and
 reports each in `_kiro/mcp/status`, while a spec server Crew held back from
-both would never report. On another host a spec server may be
+both would never report. On KAS that snapshot follows the user-level rule of
+`resolve_projected_spec` (`harness.kas_spec_projection.user_level_ref_spec`):
+when the user level declares the name it is the user-level spec, with a
+checkout spec of the same name adding only its switch-off keys, so a folder's
+own `.kiro/agents/<name>.json` neither empties the list nor names servers the
+session does not run. Crew's default servers and a template's approved
+additions are left out of it, and every other name (a project-only agent, a
+mate service agent the service folder declares, the background helper, the
+derived worker and heartbeat agents, a live Bot's file) is read
+project-nearest as on kiro-cli. On another host a spec server may be
 held back or never report, and every run would pay the whole bound. The
 `mcp.json` names are read in the same off-loop hop as the snapshot
 (`AcpClient._spawn`'s workspace hop, the runtime's
