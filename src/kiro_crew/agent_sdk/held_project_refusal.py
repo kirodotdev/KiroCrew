@@ -112,12 +112,13 @@ class ClaudeHeldProjectSettingsUnroutable(AcpToolGateUnroutable):
             upgrade=self.upgrade,
         )
 
-    def with_allow_command(self) -> ClaudeHeldProjectSettingsUnroutable:
+    def with_row_without_turn_on(self) -> ClaudeHeldProjectSettingsUnroutable:
         """The same refusal for a chat whose row offers no Turn on (it cannot show a
-        file, or lists too many rows): it names the host command instead."""
+        file, or lists too many rows). That row names the step that works for its own
+        folder, which may be the repository root's rather than this one."""
         return ClaudeHeldProjectSettingsUnroutable(
-            f"{self.lead} Run `kirocrew project-settings allow {self.folder}` in your own "
-            f"terminal, then send your message again. Or upgrade: {self.upgrade}",
+            f"{self.lead} The row above says what these settings need before they can "
+            f"load. Do that, then send your message again. Or upgrade: {self.upgrade}",
             folder=self.folder,
             lead=self.lead,
             upgrade=self.upgrade,

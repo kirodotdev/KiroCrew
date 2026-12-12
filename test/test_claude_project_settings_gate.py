@@ -436,31 +436,49 @@ def test_an_old_adapter_on_an_unapproved_folder_offers_the_turn_on_row(
     assert "settingSources" not in client._claude_session_meta()["claudeCode"]["options"]
 
 
-def test_a_refused_start_whose_row_offers_no_turn_on_names_the_allow_command(
-    tmp_path, monkeypatch, old_adapter
+@pytest.mark.parametrize("case", ["too_many_root", "too_large"])
+def test_a_refused_start_whose_row_offers_no_turn_on_points_at_what_works(
+    tmp_path, monkeypatch, old_adapter, case
 ):
-    # A row that lists too many rows offers no Turn on, so the refusal must not point
-    # at "the row above": it names the host command instead.
+    # A row with no Turn on names its own step, so the refusal points at that row and
+    # never tells the owner to `allow` a folder whose yes cannot cover the file: a
+    # sub-folder chat held by the root's settings.local.json, or a file too large to
+    # approve at all.
     import kiro_crew.dashboard.chat_runner  # noqa: F401 - binds the chat-turn names
     from kiro_crew.agent_sdk.held_project_refusal import ClaudeHeldProjectSettingsUnroutable
     from kiro_crew.dashboard import claude_project_settings_notice as notice
     from kiro_crew.dashboard import state as dashboard_state
     from kiro_crew.dashboard.chat_runner import _PROJECT_HOOK_ROWS
 
-    entries = [{"type": "command", "command": f"echo {i}"} for i in range(_PROJECT_HOOK_ROWS + 2)]
     repo = _repo(tmp_path)
-    _write(repo, "settings.json", {"hooks": {"SessionStart": [{"hooks": entries}]}})
+    work = repo
+    if case == "too_many_root":
+        (repo / ".git").mkdir()
+        entries = [
+            {"type": "command", "command": f"echo {i}"} for i in range(_PROJECT_HOOK_ROWS + 2)
+        ]
+        _write(repo, "settings.local.json", {"hooks": {"SessionStart": [{"hooks": entries}]}})
+        work = repo / "sub"
+        work.mkdir()
+    else:
+        _write_large(repo, "settings.json", _PLANTED, 33 * 1024 * 1024)
     with pytest.raises(ClaudeHeldProjectSettingsUnroutable) as refused:
-        _start_on_old_adapter(repo, monkeypatch)
+        _start_on_old_adapter(work, monkeypatch)
     rows: list[tuple] = []
     monkeypatch.setattr(dashboard_state, "append_and_surface", lambda *a, **k: rows.append((a, k)))
 
     worded = asyncio.run(notice.offer_settings_for_refused_start(None, object(), refused.value))
 
     assert rows and not (rows[0][1].get("meta") or {}).get("project_hooks")
-    assert "row above" not in str(worded)
-    assert f"kirocrew project-settings allow {refused.value.folder}" in str(worded)
-    assert "npm i -g" in str(worded)
+    assert "project-settings allow" not in str(worded) and "npm i -g" in str(worded)
+    assert "row above says what" in str(worded)
+    row = rows[0][0][3]
+    if case == "too_many_root":
+        # The row names the root, whose yes covers the root's file.
+        assert f"kirocrew project-settings allow {os.path.realpath(repo)}" in row
+        assert f"allow {os.path.realpath(work)}" not in row
+    else:
+        assert "cannot be approved" in row and "make it smaller" in row
 
 
 def test_another_refusal_gets_no_turn_on_row():
@@ -1292,6 +1310,7 @@ def test_a_file_the_row_cannot_show_offers_no_turn_on(tmp_path, monkeypatch, sha
     [(args, kwargs)] = _surfaced(repo, monkeypatch)
 
     assert not (kwargs.get("meta") or {}).get("project_hooks")
+    # Both are under the approvable bound, so the row names the folder's allow.
     assert f"kirocrew project-settings allow {os.path.realpath(repo)}" in args[3]
 
 

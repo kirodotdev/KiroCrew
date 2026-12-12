@@ -61,8 +61,19 @@ def too_many_rows_text(folder: str, count: int, limit: int) -> str:
     )
 
 
-def cannot_show_text(folder: str) -> str:
-    """The row's English when a held file's content cannot be shown: no Turn on here."""
+def cannot_show_text(folder: str, *, approvable: bool = True) -> str:
+    """The row's English when a held file's content cannot be shown: no Turn on here.
+
+    *approvable* False is a file no yes can cover (over the size bound, or a link to a
+    protected file: it gets no digest), so the row names the change that lets it load,
+    never ``kirocrew project-settings allow``.
+    """
+    if not approvable:
+        return (
+            " This row cannot show what that file sets, and it cannot be approved, here "
+            "or with kirocrew project-settings allow. Do what its name says above "
+            "(remove the link or make it smaller); a new chat then lists it again."
+        )
     return (
         " This row cannot show what that file sets, so it cannot be turned on here. "
         f"Read the file yourself, then turn it on with: kirocrew project-settings "
@@ -132,17 +143,17 @@ async def offer_settings_for_refused_start(
 
     Only a ``ClaudeHeldProjectSettingsUnroutable`` gets it: an adapter too old to
     leave those files out refused the start, and turning them on lets the chat start
-    as before. Returns that refusal worded for the chat: pointing at the row when one
-    with a Turn on is shown, else naming ``kirocrew project-settings allow`` (a row
-    that cannot show a file, or lists too many, offers no Turn on). ``None`` for any
-    other refusal, and the caller keeps *exc*.
+    as before. Returns that refusal worded for the chat: pointing at the row's Turn on
+    when one is shown, else at what the row says to do (a row that cannot show a file,
+    or lists too many, offers no Turn on, and names its own folder's step). ``None``
+    for any other refusal, and the caller keeps *exc*.
     """
     from kiro_crew.agent_sdk.held_project_refusal import ClaudeHeldProjectSettingsUnroutable
 
     if not isinstance(exc, ClaudeHeldProjectSettingsUnroutable) or not exc.folder:
         return None
     shown = await _surface_for_folder(state, slot, exc.folder, again=True)
-    return exc.with_prompt_shown() if shown else exc.with_allow_command()
+    return exc.with_prompt_shown() if shown else exc.with_row_without_turn_on()
 
 
 async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bool = False) -> int:
@@ -200,7 +211,8 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bo
         more = ""
         if any(k in _UNSHOWABLE for k in entry["keys"]):
             # A file whose content this row cannot show is never turned on from it.
-            more = cannot_show_text(key)
+            approvable = not any(k in (TOO_LARGE, SENSITIVE) for k in entry["keys"])
+            more = cannot_show_text(key, approvable=approvable)
         elif len(entry["rows"]) > _PROJECT_HOOK_ROWS:
             # The owner could not read every row before a click, so the row offers
             # no Turn on and names the command that lists them all.

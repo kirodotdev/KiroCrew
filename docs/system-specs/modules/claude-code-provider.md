@@ -1446,8 +1446,9 @@ its text names both ways out, turning the files on or upgrading the adapter, and
 dashboard chat answers it with the folder's Turn on row
 (`claude_project_settings_notice.offer_settings_for_refused_start`), after which the next
 message starts the session as before. When the folder's row offers no Turn on (it cannot
-show a file, or lists too many rows), the refusal names
-`kirocrew project-settings allow <folder>` instead of pointing at the row.
+show a file, or lists too many rows), the refusal points at what that row says to do
+(`with_row_without_turn_on`): the row names its own folder's step, which may be the
+repository root's, or the change a file no yes can cover needs.
 `_claude_project_memory_loaded` is true only while the `project` source loads; a
 shared-runtime chat's provider reads it from that session's harness state
 (`project_memory_source`), so its `CLAUDE.md` is carried once either way.
@@ -1511,8 +1512,10 @@ the row listed. Every hook entry gets a row: a plain `command` hook (only `type:
 hook, one with any other field beside its `command`, or another shape) is shown as its
 JSON. The digests are part of the row's once-per-chat mark,
 so a changed file shows a new row. A folder whose held file the row cannot show
-(`UNREADABLE`, `TOO_LARGE`, `SENSITIVE`) gets a row with no Turn on that names
-`kirocrew project-settings allow <folder>`, as a row with too many rows does. The CLI is
+(`UNREADABLE`, `TOO_LARGE`, `SENSITIVE`) gets a row with no Turn on. An `UNREADABLE`
+file's row names `kirocrew project-settings allow <folder>` (the folder the file belongs
+to), as a row with too many rows does; a `TOO_LARGE` or `SENSITIVE` file gets no digest,
+so no yes covers it and its row says to remove the link or make the file smaller. The CLI is
 a second writer process, so every load-modify-write of the record holds `_store_lock`,
 an advisory lock on the record itself (`platform_compat.file_lock`, past the data on
 Windows) inside the thread lock; a missing record is created empty under that lock,
