@@ -288,6 +288,22 @@ export function overlayCaptionClearancePx(): number {
 }
 
 /**
+ * Left clearance for the leading controls of a full-window overlay portaled to
+ * <body> on macOS, where the native traffic lights sit at the window's top-left.
+ * The overlay is outside the shell div that carries `.mac-electron`, so the
+ * header's 84px inset never reaches it.
+ *
+ * Non-zero on a macOS Electron window that is not fullscreen (AppKit hides the
+ * traffic lights there; App.tsx marks it with `.mac-fullscreen`), and inside an
+ * embedded remote pane whose host relays `.embedded-mac-inset` on <html>.
+ * Read at render time, because both classes toggle at runtime.
+ */
+export function overlayTrafficLightInsetPx(): number {
+  if (isMacElectron) return document.querySelector('.mac-electron.mac-fullscreen') ? 0 : TRAFFIC_LIGHT_INSET_PX
+  return document.documentElement.classList.contains('embedded-mac-inset') ? TRAFFIC_LIGHT_INSET_PX : 0
+}
+
+/**
  * True when an app declares `platform.requiresDesktopApp` but we are in a
  * browser tab — i.e. its UI needs capabilities only the Electron shell can
  * provide (native always-on-top windows, global shortcuts, tray, capture).
