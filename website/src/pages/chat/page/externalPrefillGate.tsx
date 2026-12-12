@@ -26,12 +26,12 @@ export function useClearExternalPrefillWhenEmpty(activeSlot: string | null, inpu
  */
 export function useExternalPrefillReviewDialog(activeSlot: string | null): ReactNode {
   const marked = useExternalPrefill(activeSlot)
-  const [held, setHeld] = useState<{ slot: string; run: () => unknown } | null>(null)
+  const [held, setHeld] = useState<{ slot: string; run: () => unknown; text: string } | null>(null)
   const open = marked && held !== null && held.slot === activeSlot
   const heldRef = useRef(held); heldRef.current = held
 
   useEffect(() => {
-    setExternalPrefillReviewer((slot, run) => setHeld({ slot, run }))
+    setExternalPrefillReviewer((slot, run, text) => setHeld({ slot, run, text }))
     return () => setExternalPrefillReviewer(null)
   }, [])
 
@@ -61,6 +61,16 @@ export function useExternalPrefillReviewDialog(activeSlot: string | null): React
       }
       deferInitialFocus
     >
+      {/* Plain text only: a React text child is never parsed as HTML or markdown. */}
+      <pre
+        // A scrollable block must be focusable so the keyboard can scroll a long prompt.
+        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+        tabIndex={0}
+        role="region"
+        aria-label={i18nT('pages.chatPage.external_prefill_title')}
+        data-testid="external-prefill-text"
+        className="text-sm text-text whitespace-pre-wrap break-words m-0 mb-3 p-2 max-h-60 overflow-y-auto rounded border border-border font-mono"
+      >{held?.text ?? ''}</pre>
       <p className="text-sm text-text break-words m-0">{i18nT('pages.chatPage.external_prefill_body')}</p>
     </Modal>
   )

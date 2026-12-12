@@ -207,6 +207,20 @@ describe('ChatPage: a prompt prefilled by an external link asks before it is sen
     expect(composer().value).toBe(PROMPT)
   })
 
+  it('shows the full prompt as read-only plain text above the confirmation copy', async () => {
+    await openColdLink()
+    const html = `${PROMPT} <b>bold</b> **md** <img src=x onerror=alert(1)>`
+    fireEvent.change(composer(), { target: { value: html } })
+    await enter()
+    const d = await screen.findByRole('dialog')
+    const block = within(d).getByTestId('external-prefill-text')
+    expect(block.tagName).toBe('PRE')
+    expect(block.textContent).toBe(html)
+    expect(block.querySelector('b, img')).toBeNull()
+    const body = within(d).getByText(i18nT('pages.chatPage.external_prefill_body'))
+    expect(block.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('opens the dialog from the send button as well', async () => {
     await openColdLink()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^send/i })) })

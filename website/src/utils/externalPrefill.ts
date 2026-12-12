@@ -75,7 +75,7 @@ export function useExternalPrefill(slotKey: string | null): boolean {
  * to the review dialog instead of going out, and runs only once the person
  * presses Submit. Returns true when the send may go ahead.
  */
-type Reviewer = (slotKey: string, run: () => unknown) => void
+type Reviewer = (slotKey: string, run: () => unknown, text: string) => void
 let reviewer: Reviewer | null = null
 let confirmedSlot: string | null = null
 
@@ -83,11 +83,11 @@ export function setExternalPrefillReviewer(next: Reviewer | null): void {
   reviewer = next
 }
 
-export function passExternalPrefillReview(slots: readonly (string | null)[], run: () => unknown): boolean {
+export function passExternalPrefillReview(slots: readonly (string | null)[], run: () => unknown, text = ''): boolean {
   const slot = slots.find(s => s !== null && marked.has(s)) ?? null
   if (slot === null || confirmedSlot === slot) return true
   // With no dialog mounted to ask, the send is refused rather than sent unreviewed.
-  reviewer?.(slot, run)
+  reviewer?.(slot, run, text)
   return false
 }
 
