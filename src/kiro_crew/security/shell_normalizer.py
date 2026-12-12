@@ -537,6 +537,11 @@ def _is_not_double_dash(token: str) -> bool:
     return token != "--"
 
 
+def _holds_pipe(token: str) -> bool:
+    """True for a word that holds a pipe: the stop :func:`_xargs_pipe_rebuild` looks up."""
+    return "|" in token
+
+
 def _next_stop_indexes(tokens: "list[str]", is_stop: "Callable[[str], bool]") -> "list[int]":
     """For each index, the first index at or after it where *is_stop* holds.
 
@@ -575,6 +580,70 @@ def _xargs_reconstructed_command(tokens: "list[str]") -> str:
     if not command:
         return ""
     return " ".join(command + piped)
+
+
+def _xargs_pipe_rebuild(tokens: "list[str]") -> str:
+    """A second rebuild for an ``xargs`` with a pipe after it, or "" when there is none.
+
+    The command ``xargs`` runs ends at the next pipe of its pipeline, so ``echo <verb> |
+    xargs <name> | cat`` runs ``<name> <verb>`` and :func:`_xargs_reconstructed_command`
+    puts ``<verb>`` after ``cat``.  This reading appends the piped words at that pipe
+    and keeps the rest of the pipeline after them.  The walk reads it BESIDE the first
+    rebuild, never in its place, so it can only add a refusal.  A pipe that stands
+    after a list separator is a later command's: that line has no second rebuild here,
+    and a pipeline cut out of a list gets its own.
+
+    The rebuild is made from the first ``xargs`` word after the first pipe that runs a
+    command.  A word runs when it stands where a program does: first in its command, or
+    behind the ``VAR=x`` words and wrappers that ``argv_rules._program_index`` steps over
+    (``sudo xargs``, ``env A=1 xargs``).  Any other ``xargs`` word is an argument of some
+    program (``grep -e xargs``, ``sudo grep xargs``, ``man xargs``): it gets no second
+    rebuild, so that line keeps the answer the first rebuild gives it.  A word that runs
+    with a pipe right after it (``xargs | xargs <name>``) has no command and is passed over.
+
+    Each command is resolved once, on its own words, and the next pipe is a table
+    lookup, so the cost is linear in the token count however many ``xargs`` words a
+    command holds.
+    """
+    from .argv_rules import _program_index  # circular import: the rules import this module
+
+    pipe = next((i for i, tk in enumerate(tokens) if "|" in tk), -1)
+    if pipe <= 0:
+        return ""
+    limit = len(tokens)
+    next_pipe = _next_stop_indexes(tokens, _holds_pipe)
+    next_end = _next_stop_indexes(tokens, _ends_argv)
+    start = pipe + 1
+    while start < limit:
+        end = next_end[start]
+        wrappers: "list[int]" = []
+        _program_index(tokens[start:end], wrappers=wrappers)
+        xargs_at = next(
+            (start + i for i in wrappers if _program_basename(tokens[start + i]) == "xargs"), -1
+        )
+        start = end + 1
+        if xargs_at == -1:
+            continue
+        stop = next_pipe[xargs_at + 1]
+        if stop == limit:
+            return ""  # no pipe after this word, so none after a later one
+        head = tokens[xargs_at + 1 : stop]
+        glued, _, later = tokens[stop].partition("|")
+        if glued:  # ``clone|cat``: the word before the pipe
+            head.append(glued)
+        command = [tk for tk in head if not tk.startswith("-")]
+        if not command:
+            continue
+        # ``&`` ends a command; ``>&`` and ``<&`` are redirects that wait for a target.
+        if any(
+            ";" in tk or "&&" in tk or (tk.endswith("&") and not tk.endswith((">&", "<&")))
+            for tk in [tokens[xargs_at], *head]
+        ):
+            return ""
+        piped = [tk for tk in tokens[1:pipe] if not tk.startswith("-")]
+        tail = ["|" + later] + tokens[stop + 1 :] if glued else tokens[stop:]
+        return " ".join(command + piped + tail)
+    return ""
 
 
 def _output_redirect_scan(raw: str, start: int = 0) -> "tuple[str, int] | None":
@@ -1444,28 +1513,37 @@ def _nested_shell_payloads(
 
 
 def _shell_payload_walk(
-    text_lower: str, *, literal_single_quotes: bool = True
+    text_lower: str, *, literal_single_quotes: bool = True, pipe_rebuilds: bool = True
 ) -> "list[tuple[str, list[str]]]":
     """:func:`_shell_payload_walk_uncached`, once per text inside one ``sharing_views``
-    call; each caller gets fresh lists, so one that edits its argv cannot reach the next."""
+    call; each caller gets fresh lists, so one that edits its argv cannot reach the next.
+    ``pipe_rebuilds=False`` leaves out the frames :func:`_xargs_pipe_rebuild` adds."""
     from .shell_commands import _CALL_VIEWS  # circular import: the reader imports this module
 
     memo = _CALL_VIEWS.get()
     if memo is None:
-        return _shell_payload_walk_uncached(text_lower, literal_single_quotes)
-    key = ("payload_walk", text_lower, literal_single_quotes)  # redirect views' keys are str
+        return _shell_payload_walk_uncached(
+            text_lower, literal_single_quotes, pipe_rebuilds=pipe_rebuilds
+        )
+    # Redirect views' keys are str. The walk without the second rebuild has a key of its own.
+    key = ("payload_walk", text_lower, literal_single_quotes, *(() if pipe_rebuilds else (False,)))
     frames = memo.get(key)
     if frames is None:
         # The text as the gate call submitted it, when this is that text: only the
         # reset reading of a ``<<`` line reads it (``_keep_submitted_command``).
         submitted = memo.get(_SUBMITTED_KEY) if "<<" in text_lower else None
         cased = submitted if submitted is not None and submitted.lower() == text_lower else None
-        frames = memo[key] = _shell_payload_walk_uncached(text_lower, literal_single_quotes, cased)
+        frames = memo[key] = _shell_payload_walk_uncached(
+            text_lower, literal_single_quotes, cased, pipe_rebuilds
+        )
     return [(source, list(tokens)) for source, tokens in frames]
 
 
 def _shell_payload_walk_uncached(
-    text_lower: str, literal_single_quotes: bool = True, cased: "str | None" = None
+    text_lower: str,
+    literal_single_quotes: bool = True,
+    cased: "str | None" = None,
+    pipe_rebuilds: bool = True,
 ) -> "list[tuple[str, list[str]]]":
     """``(source, argv)`` for *text_lower* and every nested shell payload in it.
 
@@ -1490,7 +1568,7 @@ def _shell_payload_walk_uncached(
     finite.
     """
     out: list[tuple[str, list[str]]] = []
-    seen: dict[tuple[str, bool], tuple[bool, bool, float]] = {}
+    seen: dict[tuple[str, bool], tuple[bool, bool, float, int]] = {}
     appended: set[tuple[str, tuple[str, ...]]] = set()
     cut_rebuilds: dict[tuple[str, str], str] = {}  # each cut pipeline's rebuild, made once
     # The third field is whether this frame may perform the ``eval`` argument join.
@@ -1510,15 +1588,22 @@ def _shell_payload_walk_uncached(
     # bodies close on their tags with case, as bash closes them; None reads it lowered.
     # The sixth: does the frame cut out its xargs pipelines (a rebuild does not, its tail
     # is the rest of a cut line). The seventh: how often it may be rebuilt again (a cut's
-    # rebuild, the pipes left in its pipeline). A join inherits both; ``seen`` keeps each
-    # text's most work asked (join, cut, rebuilds), and a text asked more is walked again.
-    pending: "list[tuple[str, int, bool, bool, str | None, bool, float]]" = [
-        (text_lower, len(text_lower) + 1, True, False, None, True, math.inf)
+    # rebuild, the pipes left in its pipeline). The eighth: which xargs rebuilds it takes
+    # (1 :func:`_xargs_reconstructed_command`, 2 :func:`_xargs_pipe_rebuild`, 3 both). A
+    # rebuild goes on its own way and so does every payload under it, so a chain of xargs
+    # stages is two lines of frames and not every mix of the two. A join inherits the sixth
+    # and seventh; ``seen`` keeps each text's most work asked (join, cut, rebuilds, ways),
+    # and a text asked more is walked again.
+    # With ``pipe_rebuilds`` off every frame takes the first rebuild only, so the walk
+    # makes the frames it makes without :func:`_xargs_pipe_rebuild`, in the same order.
+    top = 3 if pipe_rebuilds else 1
+    pending: "list[tuple[str, int, bool, bool, str | None, bool, float, int]]" = [
+        (text_lower, len(text_lower) + 1, True, False, None, True, math.inf, top)
     ]
     if "<<" in text_lower:
-        pending.append((text_lower, len(text_lower) + 1, True, True, cased, True, math.inf))
+        pending.append((text_lower, len(text_lower) + 1, True, True, cased, True, math.inf, top))
     while pending:
-        source, parent_len, allow_join, reset, source_cased, cuts, rebuilds = pending.pop()
+        source, parent_len, allow_join, reset, source_cased, cuts, rebuilds, ways = pending.pop()
         if reset:
             marker = _HEREDOC_RESET.set(True)
             try:
@@ -1560,11 +1645,32 @@ def _shell_payload_walk_uncached(
         # nested or decoded payload is read quote-blind.
         literal = literal_single_quotes and source == text_lower  # payloads are shorter
         feeds_xargs = any(_program_basename(token) == "xargs" for token in tokens)
-        rebuilt = _xargs_reconstructed_command(tokens) if feeds_xargs else ""
+        first = _xargs_reconstructed_command(tokens) if feeds_xargs else ""
+        second = _xargs_pipe_rebuild(tokens) if feeds_xargs and ways & 2 else ""
+        # This frame's own rebuilds, each with the way it goes on. With a second rebuild
+        # the first goes on as the first only; a frame that is itself a second rebuild
+        # (``ways == 2``) takes its second alone, and the first where it has no second.
+        own = {first: 1 if second else ways} if first else {}
+        if second:
+            if ways == 2:
+                nested, own = [p for p in nested if p != first], {}
+            nested.append(second)
+            own[second] = own.get(second, 0) | 2
         cut = xargs_cut_rebuilds(source, cut_rebuilds) if feeds_xargs and cuts else []
-        bodies = nested + _substitution_bodies(_fold_line_continuations(source), raw_source=literal)
-        payloads = [(p, p != rebuilt, rebuilds - 1 if p == rebuilt else math.inf) for p in bodies]
-        for payload, payload_cuts, left in payloads + [(p, False, n) for p, n in cut if p]:
+        # A second rebuild only moves its parent's words, so a substitution in it is one
+        # the parent's frame has walked, or one the move itself put together.
+        bodies = nested + (
+            []
+            if ways == 2
+            else _substitution_bodies(_fold_line_continuations(source), raw_source=literal)
+        )
+        payloads = [
+            (p, p not in own, rebuilds - 1 if p in own else math.inf, own.get(p, ways))
+            for p in bodies
+        ]
+        for payload, payload_cuts, left, way in payloads + [
+            (p, False, n, w & ways) for p, n, w in cut if p and w & ways
+        ]:
             # Descend through EVERY literal payload, to any depth.  Termination is
             # structural, not a cap: a payload is carried inside one token of its
             # parent, so it is strictly shorter than the parent's source text.
@@ -1572,8 +1678,8 @@ def _shell_payload_walk_uncached(
             payload = _decode_printf_escapes(payload)
             joined = payload in joined_here
             work = (payload_cuts and cuts, min(left, rebuilds)) if joined else (payload_cuts, left)
-            had = seen.get((payload, reset), (False, False, -1.0))
-            most = (had[0] or not joined, had[1] or work[0], max(had[2], work[1]))
+            had = seen.get((payload, reset), (False, False, -1.0, 0))
+            most = (had[0] or not joined, had[1] or work[0], max(had[2], work[1]), had[3] | way)
             if left < 0 or len(payload) >= parent_len or most == had:
                 continue  # left < 0: a cut pipeline's rebuild with no pipe left
             seen[payload, reset] = most

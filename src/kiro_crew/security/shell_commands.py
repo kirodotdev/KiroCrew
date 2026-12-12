@@ -630,16 +630,22 @@ def xargs_handed_on(head: str) -> "list[str]":
     return words
 
 
-def xargs_cut_rebuilds(command: str, made: "dict[tuple[str, str], str]") -> "list[tuple[str, int]]":
-    """The xargs rebuild of each pipeline :func:`xargs_pipelines` cuts out of *command*,
-    made at its own first pipe from what its first command hands on, with the pipes left
-    in it. *made* keeps each rebuild once per walk: every enclosing ``$( )`` cuts it again."""
-    rebuilds: list[tuple[str, int]] = []
+def xargs_cut_rebuilds(
+    command: str, made: "dict[tuple[str, str], str]"
+) -> "list[tuple[str, int, int]]":
+    """The xargs rebuilds of each pipeline :func:`xargs_pipelines` cuts out of *command*,
+    made at its own first pipe from what its first command hands on, each with the pipes
+    left in it and the way the walk takes it on (1 the first rebuild, 2 the one that ends
+    at the next pipe, 3 a first with no second beside it). *made* keeps each rebuild once
+    per walk: every enclosing ``$( )`` cuts it again."""
+    rebuilds: list[tuple[str, int, int]] = []
     for head, tail, pipes in xargs_pipelines(command):
         if (head, tail) not in made:
             words = xargs_handed_on(head) + ["|"] + _shell._self_tokens(tail)
             made[head, tail] = _shell._xargs_reconstructed_command(words)
-        rebuilds.append((made[head, tail], pipes - 1))
+            made["|" + head, tail] = _shell._xargs_pipe_rebuild(words)  # its second reading
+        first, second = made[head, tail], made["|" + head, tail]
+        rebuilds += [(first, pipes - 1, 1 if second else 3), (second, pipes - 1, 2)]
     return rebuilds
 
 

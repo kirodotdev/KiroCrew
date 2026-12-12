@@ -1169,6 +1169,25 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
         payload_frames = _shell_payload_walk(text_lower)
     except Exception:
         payload_frames = [(text_lower, [])]
+    # The walk's second xargs rebuild (``_xargs_pipe_rebuild``) can be a frame in one
+    # reading and none in the other: a variable that holds an option word is a word as
+    # written and no word once its value is filled in. Its frames stay out of the
+    # pairing below: the two readings are paired on the walk without that rebuild, and
+    # the frames only it adds are read after the paired ones, lowered.
+    feeds_xargs = any(
+        _shell_normalizer._program_basename(word) == "xargs"
+        for _, words in payload_frames
+        for word in words
+    )
+    piped_frames: "list[str]" = []
+    if feeds_xargs:
+        with_pipe_rebuilds = payload_frames
+        try:
+            payload_frames = _shell_payload_walk(text_lower, pipe_rebuilds=False)
+        except Exception:
+            payload_frames = [(text_lower, [])]
+        paired = {(s, tuple(t)) for s, t in payload_frames}
+        piped_frames = [s for s, t in with_pipe_rebuilds if (s, tuple(t)) not in paired]
     # A wrapper's option words are read in the case they were written in
     # (``sudo -H`` takes no value, ``sudo -h`` does; ``env -C`` takes one), as
     # the ssh floor reads them: the typed line goes through the same walk, and a
@@ -1179,7 +1198,9 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
         cased_walk = payload_frames
     elif typed and raw is not None:
         try:
-            cased_walk = _shell_payload_walk(_ssh_floor_source_text(raw))
+            cased_walk = _shell_payload_walk(
+                _ssh_floor_source_text(raw), pipe_rebuilds=not feeds_xargs
+            )
         except Exception:
             pass  # the lowered reading only
     cased_frames = [s for s, _ in cased_walk]
@@ -1241,6 +1262,7 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
         if sum(len(spellings.get(k, [None])) for k in frame_keys) > replay_left:
             return True
         reads = [(i, k[0], c) for i, k in enumerate(frame_keys) for c in spellings.get(k, [None])]
+    reads += [(len(payload_frames) + i, s, None) for i, s in enumerate(piped_frames)]
 
     for frame_index, source, cased_source in reads:
         if replay_left is not None:
