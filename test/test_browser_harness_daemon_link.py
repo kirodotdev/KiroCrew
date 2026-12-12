@@ -200,7 +200,11 @@ async def test_a_client_whose_pings_go_unanswered_reports_its_close_code_and_rea
 
     relay.on_clients_gone = _gone
     async with connect(
-        relay.ws_url, ping_interval=0.05, ping_timeout=0.25, close_timeout=0.25
+        # flake-ok: the keepalive timeout is the signal awaited; the parked loop answers no ping
+        relay.ws_url,
+        ping_interval=0.05,
+        ping_timeout=0.25,
+        close_timeout=0.25,
     ) as ws:
         # The forward parks on the upstream, so the relay stops reading this client and
         # its pings go unanswered, as they do while the gateway is paused.
