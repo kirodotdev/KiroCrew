@@ -992,6 +992,8 @@ export interface PendingApproval {
    *  account and role the request resolved to), so a form shows it beside the
    *  approving choice or offers none. */
   aws_first_use?: string
+  /** "1" on a security-rule override card: only the session's own chat can allow it. */
+  deny_override?: string
 }
 
 export interface SubagentInfo {
