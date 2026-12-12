@@ -244,7 +244,10 @@ import as a duration-named argument.
   everywhere else: ``platform_log_append._APPEND_TIMEOUT_SECONDS`` under the
   ``model.route`` strip, ``skills._COLD_CATALOG_WAIT_SECS`` under a cold
   ``get_context``. Set it to ``FALLBACK_TIMEOUT_SECS`` in the test or a shared fixture
-  (``test_decisions_strip_rides_message.generous_decision_log_append``). For a
+  (``test_decisions_strip_rides_message.generous_decision_log_append``). Under
+  ``test/`` the cold catalog wait is already lifted for every test by the floor in
+  ``test/conftest_resets_skill_catalog.py``; a test sets its own value only to
+  exercise the budget, and a test outside ``test/`` still lifts it itself. For a
   real ``SkillsLoader`` on a fresh root, the alternative to lifting the budget is
   to settle the scope a catalog-dependent assertion reads: pass the loader through
   ``skills_helpers._settled`` first, so an enumeration, a budget screen or an
