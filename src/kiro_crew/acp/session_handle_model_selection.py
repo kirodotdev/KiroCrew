@@ -563,7 +563,11 @@ async def set_model(self: AcpSessionHandle, model_id: str, *, inherit: bool = Fa
 
 
 async def apply_configured_model(
-    handle: AcpSessionHandle, configured_model: str, *, backend: str
+    handle: AcpSessionHandle,
+    configured_model: str,
+    *,
+    backend: str,
+    raise_on_error: bool = False,
 ) -> float | None:
     """Put a session that has just started on its configured model.
 
@@ -587,8 +591,9 @@ async def apply_configured_model(
     - anything else goes to :meth:`AcpSessionHandle.set_model`.
 
     Returns the milliseconds the model write took, or ``None`` when nothing was
-    sent. A write that fails is logged and the session keeps the model it has; it
-    never fails the start.
+    sent. A write that fails is logged and the session keeps the model it has.
+    With *raise_on_error*, the caller handles a write failure or runtime death.
+    Value refusals reported by the handle still use `model_pin_refused`.
     """
     if not configured_model or configured_model == DEFAULT_MODEL:
         return None
@@ -663,6 +668,8 @@ async def apply_configured_model(
         await handle.set_model(send_model)
         logger.info("Kiro runtime model set: %s", send_model)
     except Exception:
+        if raise_on_error:
+            raise
         logger.warning(
             "Failed to set model %s on kiro runtime session",
             send_model,

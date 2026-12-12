@@ -86,6 +86,7 @@ from kiro_crew.sandbox import (
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.session_allocation_parts.errors import TaskSessionModelError
 from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.task_error_fingerprint import _error_fingerprint
 from kiro_crew.task_models import (
@@ -1758,6 +1759,10 @@ async def self_review(
             run.memory.blockers.append(f"Task {task.index} review: {issue}")
             return False
         return True
+    except TaskSessionModelError as exc:
+        task.error = f"{_REVIEW_UNVERIFIED}: {exc}"
+        logger.warning("Self-review could not configure Codex for task %d: %s", task.index, exc)
+        return False
     except Exception:
         logger.warning("Self-review errored for task %d", task.index, exc_info=True)
         task.error = f"{_REVIEW_UNVERIFIED}: the review itself failed"
