@@ -2430,6 +2430,21 @@ blocks on the write, so call it with `asyncio.to_thread` from a handler. It is a
 17 method, so look it up with `getattr(ctx.audit, "record_or_raise", None)` and refuse
 the action when it is `None`.
 
+`record_tool_invocation(tool, outcome, *, server, tool_kind="", request_id="",
+error="", critical=False)` (level 92) is the row for one call to your app's own MCP
+server, for a server that runs its own stdio loop instead of `serve_mcp_tools`: the
+`tool_invocation` row `serve_mcp_tools` writes, with caller `app:<name>`, source `mcp`,
+`tool` as the operation and `<name>:<server>` as the downstream service. Every field you
+pass is redacted before it is written, and `error` is also clipped. It writes only under
+the name the Gateway gave your app (`ctx.audit`, or `audit_log()` with no name); a
+writer you named yourself writes no row, and with `critical=True` raises `LookupError`
+before writing. With `critical=True` it is audit-or-deny: it writes synchronously and
+raises when the row did not land, or when `tool`, `outcome` or `server` is not a
+non-empty string, so write it before the call runs and refuse the call when it raises.
+Without it the method never raises. Look it up with
+`getattr(writer, "record_tool_invocation", None)` and refuse a critical call when it is
+`None`.
+
 `outcome` is a short verb you choose (`success`, `denied`, `error`, `completed`, …).
 It is not checked against a vocabulary — a spelling of your own is kept, because
 rewriting it would record something other than what happened. It is redacted and
@@ -4510,6 +4525,9 @@ and level 89 adds the backend SDK's `write_tier_home_paths` and `harness_permiss
 the Gateway's write-only tier and the harness permission files a mask of it leaves out;
 and level 91 adds [`ctx.crew_api_token()`](#crew-api-token-ctxcrew_api_token) and
 `permissions.crewApi`, your App's own Crew API grant;
+and level 92 adds the backend SDK's `check_mcp_tool_arguments`, the Gateway's own check of
+an MCP tool call's arguments, and `record_tool_invocation` on the audit writer, the row
+for a call to your app's own MCP server;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
@@ -4539,8 +4557,9 @@ app's own MCP tools, a read of your app's sealed record, the venv checks a pull 
 rebuild of a Kiro Crew checkout asks, a thread pool of your own for blocking calls,
 the argv of a locked frontend build, with the running package's folder, a
 resource-limited start of a child you stream yourself, with a stop of its whole tree,
-git in a repository you do not trust, at the strict tier only, and whether a nested
-repository names a driver your git call would run. Each name calls the control the
+git in a repository you do not trust, at the strict tier only, whether a nested
+repository names a driver your git call would run, and the check of an MCP tool call's
+arguments against the schema your server lists. Each name calls the control the
 Gateway itself enforces, so a check tightened in a later release reaches your app with
 the upgrade. Use these instead of a private `kiro_crew` name: a private name moves
 between releases, and these do not.
@@ -4665,7 +4684,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `contains_exfiltration_url(text)` | Level 17. `True` when a URL in `text` looks like it carries data out by the Gateway's rules (a long, encoded or random-looking query, or a credential in the URL), whatever its host. Only the answer is given, never which URL. It raises when the Gateway's policy cannot be read: refuse the text then. |
 | `contains_credential_finding(text)` | Level 22. `True` when the Gateway's pre-publish scan finds a credential in `text` that no override clears: the check its own deploy blocks on. It catches more than `iter_credential_matches` (a private-key header, vendor API key shapes, a base64-encoded AWS key id), so use it before you publish or share content. Only the answer is given, never what matched. |
 | `sanitize_json_values(value)` | Level 22. A copy of decoded JSON with every string, keys included, through the Gateway's hidden-character sanitizer. An escape such as `\u200b` only becomes a hidden character after `json.loads`, so pass a body a caller sent through this before you act on it. |
-| `audit_log(app_name=None)` | The same writer as [`ctx.audit`](#audit-events-ctxaudit). Without a name it uses `KIROCREW_APP_NAME`, which a spawned backend always has; with neither it raises `LookupError`. `record(...)` never raises. Its `record_or_raise(...)` (level 17) writes only when the name is the one the Gateway set (no `app_name`, or the same as `KIROCREW_APP_NAME`) and raises `LookupError` otherwise. |
+| `audit_log(app_name=None)` | The same writer as [`ctx.audit`](#audit-events-ctxaudit). Without a name it uses `KIROCREW_APP_NAME`, which a spawned backend always has; with neither it raises `LookupError`. `record(...)` never raises. Its `record_or_raise(...)` (level 17) writes only when the name is the one the Gateway set (no `app_name`, or the same as `KIROCREW_APP_NAME`) and raises `LookupError` otherwise. Its `record_tool_invocation(...)` (level 92) follows the same rule for every row: a writer for another name writes none, and raises `LookupError` for a critical one. |
 | `run_sandboxed(argv, *, mode="standard", env=None, strip_python_env=False, **run_kwargs)` | Runs `argv` to completion in the Gateway's OS sandbox, with its resource limits and a scrubbed environment, and returns a `subprocess.CompletedProcess`. `run_kwargs` are the `subprocess.run` keywords that shape stdio, the working directory and the result (`input`, `capture_output`, `timeout`, `check`, `cwd`, `stdin`, `stdout`, `stderr`, `text`, `encoding`, `errors`, `universal_newlines`, `bufsize`); any other keyword raises `TypeError` and starts nothing. Past `timeout` the child is killed (its whole tree on Windows), but a POSIX descendant that outlives it is not: use `run_sandboxed_async` for a child that leaves work running in the background. `mode` is `"standard"`, `"strict"` or `INSTALL_SANDBOX_MODE` (level 69); anything else raises `ValueError`. Raises `SandboxUnavailableError` when the host cannot sandbox the child, and then no child starts. |
 | `run_sandboxed_async(argv, *, mode="standard", env=None, strip_python_env=False, input=None, timeout=None, cwd=None, max_output_bytes=None, reap_group=False)` | The same for an event loop, with stdout and stderr captured as bytes. The child starts in its own process group, so past `timeout`, or on a cancel, the child and its descendants are killed, a descendant that outlived the child included (one that called `setsid()` is outside the group), and `subprocess.TimeoutExpired` (or the cancel) is raised. `max_output_bytes` (level 17) keeps at most that many bytes of each of stdout and stderr: once either passes it, the child is stopped the same way and `OutputLimitExceeded` is raised. While a capped run stops, on any of those exits, what is still written to its pipes (by a descendant that left the group, say) is read in bounded chunks and dropped, so the run keeps no more than the cap. It must be a positive `int` (anything else raises `ValueError` and starts nothing); `None` keeps everything. `reap_group=True` (level 82) kills the child's process group when the child exits normally too, before the call returns, so nothing the child left running in its group outlives the call: the pipes are read while the child runs, the group is killed at its exit, and what is left in the pipes is then read to their end under what remains of `timeout`, so a process left holding a pipe ends with the group rather than turning the run into a timeout. One that called `setsid()` is still outside the group. It must be a `bool` (anything else raises `TypeError`), and `True` raises `ValueError` on Windows, where the child has no process group of its own; both start nothing. |
 | `OutputLimitExceeded` | Level 17. Raised by `run_sandboxed_async` past `max_output_bytes`, after the child was stopped. A `subprocess.SubprocessError` with `limit`, and `stdout` and `stderr` holding what was kept. |
@@ -4742,6 +4761,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `UrlRejectedError` | Level 14. Raised by `vet_public_url`. `.code` is `"invalid_url"` (not an absolute `http(s)` URL, or one carrying credentials) or `"blocked_url"` (a well-formed URL the address, port or host rule refused, or one that did not resolve). |
 | `address_is_not_public(address)` | Level 14. `True` when an address you resolved yourself (a redirect hop, say) must be refused: anything that is not a globally reachable unicast address, an IPv4-mapped or 6to4 spelling included. A value that is not an IP literal also answers `True`. |
 | `serve_mcp_tools(server_name, version, tools, call_tool, *, app_name)` | Level 28. Runs your app's own stdio MCP server, the one your manifest's `mcpServers` entry starts, until the client closes the stream: the Gateway's own loop, with `tools` as the `tools/list` answer and `call_tool(name, arguments)` returning each call's text. `tools` is copied once, and every call is checked against that copy's `inputSchema` before `call_tool` runs: a tool you do not list, an unknown argument (unless the schema allows extra ones), a missing required one or a wrong type is answered `Error: ...` and never reaches your handler, and a tool with no `inputSchema` takes only empty arguments. A string argument a client sent as a number is turned back into its string first. An exception from `call_tool`, or an answer that is not a string, becomes `Error: <tool> failed: ...`. Every call is one row in the Security Event Log under `app:<name>`, with the shape of its arguments and none of their string values; an answer that starts with `Error:` is recorded as failed. `app_name` is required: your app's own name, the one in your manifest, which the rows name; one that is not a valid app name raises `LookupError`. It raises `TypeError` or `ValueError` for a tool list it cannot serve (a tool with no name, a name listed twice, a schema that is not JSON), all before it reads anything. Run it as the process's main loop, and keep stdout for the protocol. |
+| `check_mcp_tool_arguments(arguments, input_schema)` | Level 92. The Gateway's own check of one tool call's arguments against the `inputSchema` your server lists, for a server that runs its own stdio loop: returns `None` when they fit and raises the Gateway's `ValidationError` (an `Exception`; catch `Exception`) when they do not. It is the check `serve_mcp_tools` runs, with the same fail-closed subset: a tool with no `inputSchema` takes only empty arguments, an unknown key is refused unless the schema allows extra ones, and a missing required key, a wrong type, a keyword the subset does not enforce or a value past its bounds is refused. Unlike `serve_mcp_tools`, it repairs nothing first: a number sent for a string argument is refused, and missing `arguments` (`None`) is refused as not an object, so pass `{}` yourself when your protocol allows an absent value. An integral float in an `integer`-only slot is rewritten to `int` in place inside `arguments`. Check the tool name against the tools you list yourself. On a Gateway older than level 92, `getattr(sdk, "check_mcp_tool_arguments", None)` is `None`; refuse the call then. |
 | `sniff_raster_mime(head)`, `RASTER_SNIFF_BYTES` | Level 14. The raster type a file's leading bytes start with (`"image/png"`, `"image/jpeg"`, `"image/gif"`, `"image/webp"` or `"image/bmp"` today), or `None`. It decides from the bytes, never from a filename or a declared type: SVG is never an answer, and a RIFF file that is not WebP (a WAVE, say) is `None`. Pass at least `RASTER_SNIFF_BYTES` leading bytes; a longer buffer answers the same. The answer says what the bytes are, not what to accept: check it against your own allowlist, so a type the Gateway learns to sniff later does not widen what your app takes. On a gateway without it, refuse the file rather than trust its name. |
 
 The sandbox has no option to show a hidden directory or open a sealed one for
@@ -5746,7 +5766,10 @@ backend. Where the server's data home is another one, so `KIROCREW_APP_DATA_DIR`
 your app's folder in it, they refuse with `LookupError`, as they do when the name is
 unset. On a gateway that runs with `KIROCREW_HOME` set, the default agent engine (KAS)
 starts your server without it, so the server's data home is the default one and these
-names refuse there; the two variables still arrive.
+names refuse there; the two variables still arrive. The same holds for
+`record_tool_invocation` (level 92): where the server's data home is another one, no
+writer acts for your app, so a non-critical row is not written and a critical one raises
+`LookupError`.
 
 A server that must also run on a gateway below level 83, or that a launch can start
 without the entry's env, treats a missing variable as unknown.
