@@ -790,6 +790,11 @@ def apply_job_update(
         job.target_id = kwargs["target_id"] or ""
     if "approval_mode" in kwargs:
         job.approval_mode = kwargs["approval_mode"] or ""
+        from kiro_crew.cron_service.auto_vouch import STRIPPED_NOTE
+
+        # The owner turned auto back on: the "auto was turned off" note is answered.
+        if job.approval_mode == "auto" and job.last_error == STRIPPED_NOTE:
+            job.last_error = None
     if "silent" in kwargs:
         job.silent = bool(kwargs["silent"])
     if "header" in kwargs:
@@ -943,8 +948,11 @@ def cron_job_auto_permitted() -> bool:
 
 
 def effective_job_approval_mode(approval_mode: str) -> str:
-    """The mode a job fires with: its own, minus an ``auto`` the policy now denies."""
-    if approval_mode == "auto" and not cron_job_auto_permitted():
+    """The mode a job fires with: its own, minus an ``auto`` the policy now denies,
+    or one the host cannot check against its approval record (``auto_vouch``)."""
+    from kiro_crew.cron_service.auto_vouch import auto_withheld
+
+    if approval_mode == "auto" and (not cron_job_auto_permitted() or auto_withheld()):
         return ""
     return approval_mode
 
