@@ -866,7 +866,8 @@ class McpGatewayConfig:
             "that keeps its sign-in only in memory, this makes it sign in once per "
             "run instead of again after each idle drain. Applies only to a server "
             "that is stubbed (stub_servers) and shared (enabled); a server not "
-            "named here keeps the idle drain. The max_backends cap and a "
+            "named here keeps the idle drain, except an enabled app's server, which "
+            "every chat mounts and is kept without being named. The max_backends cap and a "
             "credential-file change can still restart it. Empty by default.",
             restart=True,
         ),
