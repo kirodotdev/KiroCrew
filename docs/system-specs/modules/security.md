@@ -1562,12 +1562,11 @@ Bot is imported and each is `config_rejected`. What the code does
   archive Bot to this install's roster cuts its entry back with
   `portability_bot_roster.merged_entry` to what a create path sets: `kiro_agent` is
   forced to the Bot's own name, so the entry cannot bind it to another agent spec,
-  and `approval_mode`, `acp_backend`, `model`, `worker_model`, `reasoning_effort`,
-  `worker_reasoning_effort` and `dynamic_capabilities` are never copied, so the archive cannot choose a looser
-  approval mode, another harness, a model or added capabilities; this install's
-  defaults apply.
-  Every other field must validate as a `KiroCrewAgentConfig` field of the right type, or the
-  Bot is not added (`config_rejected`). Its store entry is cut back the same way
+  and only the fields `_COPIED_FIELDS` lists are copied, so the archive cannot choose a
+  looser approval mode, another harness, model or effort (`worker_reasoning_effort`),
+  added capabilities (`dynamic_capabilities`) or an owner switch (`dashboard_card_send`);
+  this install's defaults apply. Each key must be a `KiroCrewAgentConfig` field, each
+  copied value of its type, or the Bot is not added (`config_rejected`). Its store entry is cut back the same way
   (`merged_store_entry`): `owner_member` is forced to the Bot's name,
   `owner_member_id` must equal its `member_id` and `memory_version` must be 2, so an
   archive cannot hand an added Bot a store another member owns. A reserved name

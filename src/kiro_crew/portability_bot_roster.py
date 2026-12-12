@@ -51,17 +51,22 @@ from kiro_crew.portability_bot_types import (
 logger = logging.getLogger(__name__)
 
 
-#: Archive ``agents`` fields an added entry never carries: the destination's defaults
-#: apply, as for a Bot a create path makes. ``kiro_agent`` is set, not copied.
-_NOT_COPIED_FIELDS: frozenset[str] = frozenset(
+#: The only archive ``agents`` fields an added entry carries; every other field takes
+#: the destination's default, as for a Bot a create path makes. ``kiro_agent`` is set.
+_COPIED_FIELDS: frozenset[str] = frozenset(
     {
-        "approval_mode",
-        "acp_backend",
-        "model",
-        "worker_model",
-        "reasoning_effort",
-        "worker_reasoning_effort",
-        "dynamic_capabilities",
+        "member_id",
+        "workspace",
+        "memory_store",
+        "display_name",
+        "description",
+        "triggers",
+        "starters",
+        "starred",
+        "star_order",
+        "session_color",
+        "avatar",
+        "imported",
     }
 )
 
@@ -178,13 +183,12 @@ def merged_entry(name: str, entry: Any) -> dict | None:
     """The ``agents`` entry a Merge adds for archive Bot *name*, or ``None`` when it is rejected.
 
     What a create path sets for a Bot that runs as its own agent: ``kiro_agent`` is
-    the Bot's own name (its own crewmate file), whatever the archive says;
-    ``approval_mode``, ``acp_backend``, ``model``, ``worker_model``,
-    ``reasoning_effort``, ``worker_reasoning_effort`` and ``dynamic_capabilities``
-    are not copied, so this
-    install's defaults apply. Every other key must be a ``KiroCrewAgentConfig`` field and its value of
-    that field's declared type (``bool`` is no ``int``; a ``float`` is finite; a
-    ``list[str]`` holds only ``str``), else the whole entry is rejected. ``starters``
+    the Bot's own name (its own crewmate file), whatever the archive says. Every key
+    must be a ``KiroCrewAgentConfig`` field, else the whole entry is rejected. Only
+    the fields in ``_COPIED_FIELDS`` are copied, so every other field takes this
+    install's default; a copied value must be of its field's declared type (``bool``
+    is no ``int``; a ``float`` is finite; a ``list[str]`` holds only ``str``), else
+    the whole entry is rejected. ``starters``
     keeps only what a save keeps (``member_starters.clean_starters``, which leaves out
     a credential-shaped starter).
     """
@@ -195,9 +199,11 @@ def merged_entry(name: str, entry: Any) -> dict | None:
     types = _agent_field_types()
     out: dict[str, Any] = {}
     for key, value in entry.items():
-        if key in _NOT_COPIED_FIELDS or key == "kiro_agent":
+        if not isinstance(key, str) or key not in types:
+            return None
+        if key not in _COPIED_FIELDS:
             continue
-        if not isinstance(key, str) or key not in types or not _field_value_ok(types[key], value):
+        if not _field_value_ok(types[key], value):
             return None
         if key == "starters":
             out[key] = clean_starters(value).kept

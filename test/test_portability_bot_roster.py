@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
+import typing
 from pathlib import Path
 
 import pytest
@@ -12,6 +14,7 @@ from kiro_crew import crew_teams
 from kiro_crew import portability_bot_roster as roster
 from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache, update_config_locked
 from kiro_crew.config.paths import config_dir
+from kiro_crew.config.sections_session import KiroCrewAgentConfig
 from kiro_crew.dashboard.handlers.members_thread import _member_thread_slot
 from kiro_crew.members import member_slug
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
@@ -245,7 +248,6 @@ def test_an_added_entry_drops_the_harness_model_and_approval_fields(home):
         {"unknown_field": "x"},
         {"starred": "yes"},
         {"star_order": True},
-        {"autocompact_pct": float("nan")},
         {"avatar": ["x"]},
         {"description": None},
     ],
@@ -260,6 +262,83 @@ def test_an_entry_field_that_does_not_validate_is_config_rejected(home, extra):
 
     assert _reasons(result) == {"Nova": "config_rejected"}
     assert _read(home) == before
+
+
+def test_a_wrong_typed_field_that_is_not_copied_does_not_reject_the_entry(home):
+    entry = _bot("nova", "nova-mem", "member-nova", autocompact_pct=float("nan"))
+
+    result = roster.merge_roster(
+        _archive(Nova=(entry, _store("nova"))), home, stores_added=_carry(home, "nova-mem")
+    )
+
+    assert result.added == ["Nova"]
+    assert "autocompact_pct" not in _read(home)["agents"]["Nova"]
+
+
+#: The keys an added entry may hold: the copied fields and ``kiro_agent``.
+_ADDED_KEYS = frozenset(
+    {
+        "member_id",
+        "workspace",
+        "memory_store",
+        "display_name",
+        "description",
+        "triggers",
+        "starters",
+        "starred",
+        "star_order",
+        "session_color",
+        "avatar",
+        "imported",
+        "kiro_agent",
+    }
+)
+
+
+def _sample(kind: typing.Any) -> typing.Any:
+    """A valid value of declared type *kind* that is no field's default."""
+    if typing.get_origin(kind) is list and typing.get_args(kind) == (str,):
+        return ["x"]
+    samples = {bool: True, int: 1, float: 1.5, str: "x", dict: {"k": "v"}}
+    assert kind in samples, kind
+    return samples[kind]
+
+
+def test_an_added_entry_carries_only_the_copied_fields(home):
+    hints = typing.get_type_hints(KiroCrewAgentConfig)
+    every = {f.name: _sample(hints[f.name]) for f in dataclasses.fields(KiroCrewAgentConfig)}
+    entry = {**every, **_bot("nova", "nova-mem", "member-nova")}
+
+    roster.merge_roster(
+        _archive(Nova=(entry, _store("nova"))), home, stores_added=_carry(home, "nova-mem")
+    )
+
+    added = _read(home)["agents"]["Nova"]
+    assert (set(added), added["kiro_agent"]) == (set(_ADDED_KEYS), "Nova")
+
+
+def test_the_copied_fields_are_the_added_keys_but_kiro_agent():
+    assert roster._COPIED_FIELDS == _ADDED_KEYS - {"kiro_agent"}
+
+
+def test_an_added_entry_drops_the_owner_switches(home):
+    entry = _bot(
+        "nova",
+        "nova-mem",
+        "member-nova",
+        dashboard_card_send=True,
+        max_workers=0,
+        worker_conducts=True,
+        source="package",
+    )
+
+    roster.merge_roster(
+        _archive(Nova=(entry, _store("nova"))), home, stores_added=_carry(home, "nova-mem")
+    )
+
+    added = _read(home)["agents"]["Nova"]
+    switches = ("dashboard_card_send", "max_workers", "worker_conducts", "source")
+    assert [key for key in switches if key in added] == []
 
 
 @pytest.mark.parametrize(
