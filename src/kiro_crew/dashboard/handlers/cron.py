@@ -210,6 +210,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         never_fires_warning,
         parse_time_string,
     )
+    from kiro_crew.cron_history import history_job_name  # noqa: F401
     from kiro_crew.cron_script import (  # noqa: F401
         _read_script_body,
         bump_grant_epoch,
