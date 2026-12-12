@@ -199,7 +199,9 @@
       "sign_in_url_not_verified_here": "이 {{productName}}이(가) 해당 로그인 URL을 확인할 수 없습니다. 이 주소가 포워딩된 포트 등을 통해 의도한 것과 다른 {{productName}}에 연결될 수 있거나, URL이 전부 복사되지 않았을 수 있습니다. 이 주소가 의도한 {{productName}}에 연결되는지 확인하고, 그곳에서 kirocrew token 을 실행한 뒤 새 로그인 URL을 아래에 붙여넣으세요.",
       "sign_in_page_gateway_id": "이 페이지는 ID가 {{id}}인 {{productName}}에서 제공됩니다. kirocrew token 이 URL과 함께 다른 ID를 출력했다면 그 URL은 다른 {{productName}}용입니다.",
       "token_exchange_unreachable": "게이트웨이에 연결할 수 없어 로그인 URL을 확인하지 못했습니다. 실행 중인지 확인한 뒤 Enter를 다시 누르세요.",
-      "unexpected_server_response": "예기치 않은 서버 응답"
+      "unexpected_server_response": "예기치 않은 서버 응답",
+      "relay_rate_limited_http_429": "잠시 기다려 주세요. Kiro 릴레이가 이 Crew에 대한 요청을 제한하고 있어요 (HTTP 429). 릴레이가 허용하면 대시보드가 다시 시도해요.",
+      "rate_limited_http_429": "잠시 기다려 주세요. Crew 앞에 있는 서버가 요청을 제한하고 있어요 (HTTP 429). 대시보드가 곧 다시 시도해요."
     }
   },
   "app": {
@@ -3461,7 +3463,8 @@
     "errorNotice": {
       "dismiss": "닫기",
       "review_pending_change": "변경 사항 확인",
-      "open_config_note": "알림에서 안내 열기"
+      "open_config_note": "알림에서 안내 열기",
+      "waiting_for_crew": "Crew의 응답을 기다리고 있어요."
     },
     "excalidrawBlock": {
       "render_failed": "다이어그램을 렌더링할 수 없습니다 — 소스를 표시합니다"
@@ -8248,6 +8251,18 @@
       "edit_by_hand": "파일은 직접 편집하세요. 변경은 conductor 가 다음에 맡기는 작업부터 적용됩니다.",
       "item_chip_hint": "{{path}} 의 워커 가이드",
       "omitted": "{{n}}개 파일이 더 있지만 목록에 없습니다. conductor 는 이름으로 쓸 수 있습니다."
+    },
+    "connectionBanner": {
+      "title": "지금은 Crew에 연결할 수 없어요",
+      "cause_relay_rate_limited": "Kiro 릴레이가 이 Crew에 대한 요청을 제한하고 있어요.",
+      "cause_edge_rate_limited": "터널 엣지가 이 Crew에 대한 요청을 제한하고 있어요.",
+      "cause_rate_limited": "Crew 앞에 있는 서버가 요청을 제한하고 있어요 (HTTP 429).",
+      "cause_relay_offline": "Crew의 컴퓨터가 Kiro 릴레이에 연결되어 있지 않아요.",
+      "cause_proxy_unavailable": "Crew 앞에 있는 서버가 HTTP {{status}} 응답을 보냈어요.",
+      "cause_network": "Crew와의 네트워크 연결이 끊겼어요.",
+      "retry_in": "{{wait}} 후에 다시 시도해요.",
+      "retrying_now": "지금 다시 시도하고 있어요.",
+      "retry": "지금 다시 시도"
     }
   },
   "hooks": {

@@ -1,4 +1,6 @@
+import { onTestFinished, vi } from 'vitest'
 import { ApiError, friendlyErrText, toApiError, isTerminalApprovalRefusal } from '../api/apiError'
+import { claimOutageBanner, getTransportOutage, isOutageMessage, noteTransportResponse } from '../api/transportHealth'
 
 /** A minimal Response stand-in: only what toApiError reads. */
 const res = (status: number, body: string, headers: Record<string, string> = {}): Response =>
@@ -25,6 +27,40 @@ describe('toApiError', () => {
     expect(e.message).not.toContain('{"error"')
     // The envelope is still recoverable for a caller that wants structured fields.
     expect(e.body).toBe(body)
+  })
+
+  it('a read the relay refused carries the waiting sentence the outage recorded', async () => {
+    const sentAt = 1_800_000_000_000
+    vi.setSystemTime(sentAt)
+    onTestFinished(() => vi.useRealTimers())
+    onTestFinished(claimOutageBanner())
+    const body = '{"reason":"rate_limited","message":"Too many requests. Slow down."}'
+    const read = new Response(body, { status: 429 })
+    await noteTransportResponse('/api/chat/folders', read, sentAt)
+    const readError = await toApiError(read)
+    expect(readError.message).toBe(`${friendlyErrText(429, body)} Waiting for your Crew to answer.`)
+    expect(isOutageMessage(getTransportOutage(), readError.message)).toBe(true)
+    expect(readError.status).toBe(429)
+    expect(readError.body).toBe(body)
+  })
+
+  it.each([
+    ['sent with a raw fetch, never seen by the transport', null],
+    ['noted by the transport as a write to the gateway', '/api/deploy/deploy'],
+    ['noted by the transport as a write to an app', '/apps/notes/api/save'],
+    ['noted by the transport as a write to a peer', '/api/instances/peer/proxy/api/save'],
+  ])('a write the relay refused %s keeps the plain relay sentence', async (_how, url) => {
+    const sentAt = 1_800_000_000_000
+    vi.setSystemTime(sentAt)
+    onTestFinished(() => vi.useRealTimers())
+    onTestFinished(claimOutageBanner())
+    const body = '{"reason":"rate_limited","message":"Too many requests. Slow down."}'
+    await noteTransportResponse('/api/chat/folders', new Response(body, { status: 429 }), sentAt)
+    const write = new Response(body, { status: 429 })
+    if (url) await noteTransportResponse(url, write, sentAt, undefined, false)
+    const error = await toApiError(write)
+    expect(error.message).toBe(friendlyErrText(429, body))
+    expect(isOutageMessage(getTransportOutage(), error.message)).toBe(false)
   })
 
   it('falls back to HTTP <status> on an empty body, as the bare Errors did', async () => {

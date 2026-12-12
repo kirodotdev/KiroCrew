@@ -209,7 +209,9 @@
       "sign_in_url_not_verified_here": "यह {{productName}} उस साइन-इन URL की पुष्टि नहीं कर सका। हो सकता है यह पता तुम्हारे चाहे हुए के बजाय किसी दूसरे {{productName}} तक पहुँचता हो, उदाहरण के लिए किसी फ़ॉरवर्ड किए गए पोर्ट के ज़रिए, या URL पूरा कॉपी न हुआ हो। पक्का करो कि यह पता तुम्हारे चाहे हुए {{productName}} तक पहुँचता है, वहाँ kirocrew token चलाओ और नया साइन-इन URL नीचे पेस्ट करो।",
       "sign_in_page_gateway_id": "यह पेज ID {{id}} वाले {{productName}} से आ रहा है। अगर kirocrew token ने तुम्हारे URL के साथ कोई दूसरा ID दिखाया था, तो वह URL किसी दूसरे {{productName}} का है।",
       "token_exchange_unreachable": "गेटवे तक नहीं पहुँच सके, इसलिए साइन-इन URL जाँचा नहीं गया। पुष्टि करें कि वह चल रहा है, फिर दोबारा Enter दबाएँ।",
-      "unexpected_server_response": "सर्वर से अनपेक्षित प्रतिक्रिया"
+      "unexpected_server_response": "सर्वर से अनपेक्षित प्रतिक्रिया",
+      "relay_rate_limited_http_429": "थोड़ा रुको: Kiro रिले इस Crew को भेजे जाने वाले अनुरोध सीमित कर रहा है (HTTP 429)। रिले के अनुमति देते ही डैशबोर्ड फिर कोशिश करता है।",
+      "rate_limited_http_429": "थोड़ा रुको: तुम्हारे Crew के आगे का एक सर्वर अनुरोध सीमित कर रहा है (HTTP 429)। डैशबोर्ड जल्द ही फिर कोशिश करता है।"
     }
   },
   "app": {
@@ -3532,7 +3534,8 @@
     "errorNotice": {
       "dismiss": "खारिज करें",
       "review_pending_change": "बदलाव देखो",
-      "open_config_note": "सूचनाएं में नोट खोलो"
+      "open_config_note": "सूचनाएं में नोट खोलो",
+      "waiting_for_crew": "तुम्हारे Crew के जवाब का इंतज़ार है।"
     },
     "excalidrawBlock": {
       "render_failed": "आरेख रेंडर नहीं हो सका — स्रोत दिखाया जा रहा है"
@@ -8409,6 +8412,18 @@
       "edit_by_hand": "फ़ाइलें हाथ से बदलो। बदलाव conductor के सौंपे अगले काम से लागू होते हैं।",
       "item_chip_hint": "{{path}} से वर्कर निर्देश",
       "omitted": "{{n}} और फ़ाइलें सूची में नहीं हैं। conductor फिर भी नाम से उनका इस्तेमाल कर सकता है।"
+    },
+    "connectionBanner": {
+      "title": "अभी तुम्हारे Crew तक नहीं पहुँचा जा सकता",
+      "cause_relay_rate_limited": "Kiro रिले इस Crew को भेजे जाने वाले अनुरोध सीमित कर रहा है।",
+      "cause_edge_rate_limited": "टनल एज इस Crew को भेजे जाने वाले अनुरोध सीमित कर रहा है।",
+      "cause_rate_limited": "तुम्हारे Crew के आगे का एक सर्वर अनुरोध सीमित कर रहा है (HTTP 429)।",
+      "cause_relay_offline": "तुम्हारे Crew का कंप्यूटर Kiro रिले से जुड़ा नहीं है।",
+      "cause_proxy_unavailable": "तुम्हारे Crew के आगे के एक सर्वर ने HTTP {{status}} लौटाया।",
+      "cause_network": "तुम्हारे Crew से नेटवर्क कनेक्शन टूट गया।",
+      "retry_in": "{{wait}} में फिर कोशिश होगी।",
+      "retrying_now": "अभी फिर कोशिश हो रही है।",
+      "retry": "अभी फिर कोशिश करो"
     }
   },
   "hooks": {

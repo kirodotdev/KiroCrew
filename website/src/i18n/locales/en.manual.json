@@ -209,7 +209,9 @@
       "sign_in_url_not_verified_here": "This {{productName}} could not verify that sign-in URL. This address may reach a different {{productName}} than the one you meant, for example through a forwarded port, or the URL may not have been copied in full. Make sure this address reaches the {{productName}} you meant, run kirocrew token there, and paste the new sign-in URL below.",
       "sign_in_page_gateway_id": "This page is served by the {{productName}} with id {{id}}. If kirocrew token printed a different id with your URL, that URL is for another {{productName}}.",
       "token_exchange_unreachable": "Could not reach the gateway, so the sign-in URL was not checked. Make sure it is running, then press Enter again.",
-      "unexpected_server_response": "Unexpected server response"
+      "unexpected_server_response": "Unexpected server response",
+      "relay_rate_limited_http_429": "Wait a moment: the Kiro relay is limiting requests to this Crew (HTTP 429). The dashboard tries again when the relay allows it.",
+      "rate_limited_http_429": "Wait a moment: a server in front of your Crew is limiting requests (HTTP 429). The dashboard tries again shortly."
     }
   },
   "app": {
@@ -3372,7 +3374,8 @@
     "errorNotice": {
       "dismiss": "Dismiss",
       "review_pending_change": "Review the change",
-      "open_config_note": "Open the note in Notifications"
+      "open_config_note": "Open the note in Notifications",
+      "waiting_for_crew": "Waiting for your Crew to answer."
     },
     "reportProblemModal": {
       "report_a_problem": "Report a Problem",
@@ -4775,6 +4778,18 @@
       "edit_by_hand": "Edit the files by hand. Changes apply to the next task the conductor hands out.",
       "item_chip_hint": "Worker guidance from {{path}}",
       "omitted": "{{n}} more files are not listed. The conductor can still use one by its name."
+    },
+    "connectionBanner": {
+      "title": "Can't reach your Crew right now",
+      "cause_relay_rate_limited": "The Kiro relay is limiting requests to this Crew.",
+      "cause_edge_rate_limited": "The tunnel edge is limiting requests to this Crew.",
+      "cause_rate_limited": "A server in front of your Crew is limiting requests (HTTP 429).",
+      "cause_relay_offline": "Your Crew's computer is not connected to the Kiro relay.",
+      "cause_proxy_unavailable": "A server in front of your Crew answered HTTP {{status}}.",
+      "cause_network": "The network connection to your Crew dropped.",
+      "retry_in": "Trying again in {{wait}}.",
+      "retrying_now": "Trying again now.",
+      "retry": "Retry now"
     }
   },
   "hooks": {

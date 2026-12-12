@@ -219,7 +219,9 @@
       "sign_in_url_not_verified_here": "Este {{productName}} no ha podido verificar esa URL de inicio de sesión. Puede que esta dirección llegue a un {{productName}} distinto del que querías, por ejemplo a través de un puerto reenviado, o que la URL no se haya copiado entera. Asegúrate de que esta dirección llegue al {{productName}} que querías, ejecuta kirocrew token allí y pega abajo la nueva URL de inicio de sesión.",
       "sign_in_page_gateway_id": "Esta página la sirve el {{productName}} con id {{id}}. Si kirocrew token mostró otro id junto con tu URL, esa URL es de otro {{productName}}.",
       "token_exchange_unreachable": "No se pudo contactar con la puerta de enlace, así que la URL de inicio de sesión no se ha verificado. Comprueba que está en marcha y vuelve a pulsar Intro.",
-      "unexpected_server_response": "Respuesta inesperada del servidor"
+      "unexpected_server_response": "Respuesta inesperada del servidor",
+      "relay_rate_limited_http_429": "Espera un momento: el relay de Kiro está limitando las solicitudes a esta Crew (HTTP 429). El panel lo reintenta cuando el relay lo permite.",
+      "rate_limited_http_429": "Espera un momento: un servidor delante de tu Crew está limitando las solicitudes (HTTP 429). El panel lo reintenta en breve."
     }
   },
   "app": {
@@ -3603,7 +3605,8 @@
     "errorNotice": {
       "dismiss": "Descartar",
       "review_pending_change": "Revisar el cambio",
-      "open_config_note": "Abrir la nota en Notificaciones"
+      "open_config_note": "Abrir la nota en Notificaciones",
+      "waiting_for_crew": "Esperando la respuesta de tu Crew."
     },
     "excalidrawBlock": {
       "render_failed": "No se pudo representar el diagrama: se muestra el código fuente"
@@ -8570,6 +8573,18 @@
       "edit_by_hand": "Edita los archivos a mano. Los cambios se aplican a la próxima tarea que asigne el conductor.",
       "item_chip_hint": "Guía para workers de {{path}}",
       "omitted": "Hay {{n}} archivos más sin listar. El conductor aún puede usarlos por su nombre."
+    },
+    "connectionBanner": {
+      "title": "No se puede llegar a tu Crew ahora mismo",
+      "cause_relay_rate_limited": "El relay de Kiro está limitando las solicitudes a esta Crew.",
+      "cause_edge_rate_limited": "El borde del túnel está limitando las solicitudes a esta Crew.",
+      "cause_rate_limited": "Un servidor delante de tu Crew está limitando las solicitudes (HTTP 429).",
+      "cause_relay_offline": "El equipo de tu Crew no está conectado al relay de Kiro.",
+      "cause_proxy_unavailable": "Un servidor delante de tu Crew respondió HTTP {{status}}.",
+      "cause_network": "Se cortó la conexión de red con tu Crew.",
+      "retry_in": "Se reintentará en {{wait}}.",
+      "retrying_now": "Reintentando ahora.",
+      "retry": "Reintentar ahora"
     }
   },
   "hooks": {
