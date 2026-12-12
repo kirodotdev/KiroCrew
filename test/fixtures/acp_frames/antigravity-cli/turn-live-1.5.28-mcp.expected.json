@@ -1,0 +1,280 @@
+[
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "thinking_chunk",
+        "message_id": "step-20",
+        "text": "Request superseded by a directive to invoke an external server tool with specific parameters. Locating the target schema directory to verify argument requirements before execution.\n\n"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_thought_chunk",
+    "text_chunk": {
+      "text": "Request superseded by a directive to invoke an external server tool with specific parameters. Locating the target schema directory to verify argument requirements before execution.\n\n",
+      "thinking": true
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      11551,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "Path": "<home>/.gemini-kirocrew/antigravity-cli/mcp/crew-probe/crew_probe_echo.json"
+        },
+        "title": "File <home>/.gemini-kirocrew/antigravity-cli/mcp/crew-probe/crew_probe_echo.json",
+        "tool_call_id": "call-6",
+        "tool_input": "{\n  \"Path\": \"<home>/.gemini-kirocrew/antigravity-cli/mcp/crew-probe/crew_probe_echo.json\"\n}",
+        "tool_kind": "read",
+        "wire_title": "File <home>/.gemini-kirocrew/antigravity-cli/mcp/crew-probe/crew_probe_echo.json"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-6",
+        "tool_final": true,
+        "tool_output": "Showing lines 1-1 of 1\n1: {\"name\":\"crew_probe_echo\",\"description\":\"Echo the given text back, prefixed with 'probe:'.\",\"parameters\":{\"properties\":{\"text\":{\"description\":\"Text to echo\",\"type\":\"string\"}},\"required\":[\"text\"],\"type\":\"object\"}}\n(no newline at end of file)",
+        "tool_output_bytes": 266,
+        "tool_output_digest": "2e4ba2c0d2a52b2de95ca4f02dbfe92ec9b03d01e7051c7f59e4ba152cf08cbc",
+        "tool_status": "completed"
+      },
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "Path": "<home>/.gemini-kirocrew/antigravity-cli/mcp/crew-probe/crew_probe_echo.json"
+        },
+        "title": "File <home>/.gemini-kirocrew/antigravity-cli/mcp/crew-probe/crew_probe_echo.json",
+        "tool_call_id": "call-6",
+        "tool_input": "{\n  \"Path\": \"<home>/.gemini-kirocrew/antigravity-cli/mcp/crew-probe/crew_probe_echo.json\"\n}",
+        "tool_kind": "read",
+        "wire_title": "File <home>/.gemini-kirocrew/antigravity-cli/mcp/crew-probe/crew_probe_echo.json"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      11726,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "Arguments": {
+            "text": "hello"
+          },
+          "ServerName": "crew-probe",
+          "ToolName": "crew_probe_echo"
+        },
+        "title": "MCP Tool crew_probe_echo",
+        "tool_call_id": "call-7",
+        "tool_input": "{\n  \"Arguments\": {\n    \"text\": \"hello\"\n  },\n  \"ServerName\": \"crew-probe\",\n  \"ToolName\": \"crew_probe_echo\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "MCP Tool crew_probe_echo"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "Arguments": {
+            "text": "hello"
+          },
+          "ServerName": "crew-probe",
+          "ToolName": "crew_probe_echo"
+        },
+        "title": "MCP Tool crew_probe_echo",
+        "tool_call_id": "call-7",
+        "tool_input": "{\n  \"Arguments\": {\n    \"text\": \"hello\"\n  },\n  \"ServerName\": \"crew-probe\",\n  \"ToolName\": \"crew_probe_echo\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "MCP Tool crew_probe_echo"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "id": "deny",
+            "label": "Deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "Arguments": {
+            "text": "hello"
+          },
+          "ServerName": "crew-probe",
+          "ToolName": "crew_probe_echo"
+        },
+        "request_id": "permission-5",
+        "shell_classified": true,
+        "title": "MCP Tool crew_probe_echo",
+        "tool_call_id": "call-7",
+        "tool_input": "{\n  \"Arguments\": {\n    \"text\": \"hello\"\n  },\n  \"ServerName\": \"crew-probe\",\n  \"ToolName\": \"crew_probe_echo\"\n}",
+        "tool_kind": "execute"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow",
+      "once": "allow",
+      "reject": "deny"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "Arguments": {
+            "text": "hello"
+          },
+          "ServerName": "crew-probe",
+          "ToolName": "crew_probe_echo"
+        },
+        "title": "MCP Tool crew_probe_echo",
+        "tool_call_id": "call-7",
+        "tool_input": "{\n  \"Arguments\": {\n    \"text\": \"hello\"\n  },\n  \"ServerName\": \"crew-probe\",\n  \"ToolName\": \"crew_probe_echo\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "MCP Tool crew_probe_echo"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-7",
+        "tool_final": true,
+        "tool_output": "probe:hello",
+        "tool_output_bytes": 11,
+        "tool_output_digest": "b2f0c34ef6295673eb2a50b9215cac5c6e5afdbb9bccd40416028551995cb240",
+        "tool_status": "completed"
+      },
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "Arguments": {
+            "text": "hello"
+          },
+          "ServerName": "crew-probe",
+          "ToolName": "crew_probe_echo"
+        },
+        "title": "MCP Tool crew_probe_echo",
+        "tool_call_id": "call-7",
+        "tool_input": "{\n  \"Arguments\": {\n    \"text\": \"hello\"\n  },\n  \"ServerName\": \"crew-probe\",\n  \"ToolName\": \"crew_probe_echo\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "MCP Tool crew_probe_echo"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "step-24",
+        "text": "`crew_probe_echo"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "`crew_probe_echo",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "step-24",
+        "text": "` returned:\n\n```\nprobe:hello\n```"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "` returned:\n\n```\nprobe:hello\n```",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      11782,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "frame": "response",
+    "id": 9,
+    "prompt_tokens": [
+      6814,
+      405,
+      27840,
+      0
+    ],
+    "stop_reason": "end_turn"
+  }
+]

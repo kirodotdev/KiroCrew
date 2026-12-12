@@ -50,6 +50,7 @@ jobs:
             src/kiro_crew/acp/client_claude_session.py
             src/kiro_crew/acp/client_turn_control.py
             src/kiro_crew/acp/harness/antigravity.py
+            src/kiro_crew/acp/harness/antigravity_cli.py
             src/kiro_crew/acp/harness/mimocode.py
             src/kiro_crew/agent_sdk/backends_launch.py
             packaging/kiro-cli-version

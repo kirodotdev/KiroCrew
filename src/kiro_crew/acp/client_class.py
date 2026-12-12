@@ -1431,6 +1431,9 @@ class AcpClient:
     _refuse_unverified_antigravity_version = (
         _client_antigravity._refuse_unverified_antigravity_version
     )
+    _refuse_unverified_antigravity_cli_runtime = (
+        _client_antigravity._refuse_unverified_antigravity_cli_runtime
+    )
     _tripwire_session_config = _client_permissions._tripwire_session_config
     _seed_copilot_edit_targets = _client_copilot._seed_copilot_edit_targets
     _restore_copilot_edit_seed = _client_copilot._restore_copilot_edit_seed

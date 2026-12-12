@@ -1020,7 +1020,7 @@ _MCP_SEAM_HOOKS = ["adapter", "harness"]
 _ADAPTER_MCP_SEAMS = {
     "MimoCodeLaunch": "mimocode",
     "CopilotLaunch": "copilot",
-    "AntigravityLaunch": "antigravity",
+    **dict.fromkeys(("AntigravityLaunch", "AntigravityCliLaunch"), "antigravity"),
     "PiLaunch": "pi",
 }
 

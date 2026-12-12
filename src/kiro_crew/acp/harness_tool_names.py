@@ -64,6 +64,7 @@ from collections.abc import Iterable
 from kiro_crew.acp.claude_mcp_names import claude_mcp_server_rule
 from kiro_crew.acp.kas_permissions import KIRO_TOOL_ALIASES
 from kiro_crew.acp_backends import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -72,7 +73,10 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_STRANDS,
 )
-from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_FIRES_SPEC_OBSERVER_HOOKS
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKENDS_ANTIGRAVITY_FAMILY,
+    ACP_BACKENDS_CREW_FIRES_SPEC_OBSERVER_HOOKS,
+)
 
 #: Joins a backend to the tool name its frame stated. Outside the characters a KAS
 #: ``toolId`` may carry, so the two id spaces cannot meet.
@@ -256,6 +260,21 @@ ANTIGRAVITY_TOOL_IDS_BY_KIRO_TOOL: dict[str, tuple[str, ...]] = {
     "use_subagent": ("start_subagent", "invoke_subagent"),
 }
 
+#: The agy CLI's own tools, by the ``name`` its ``tool_call`` frames carry. Measured
+#: on agy 1.5.28 (``test/fixtures/acp_frames/antigravity-cli/``): the calls named
+#: ``run_command``, ``read_file``, ``edit_file`` and ``write_file``, and asked to list,
+#: search or find files without the shell, the model answered that its only local
+#: tools are those four and ``search_web``. ``call_mcp_tool`` is how it calls an MCP
+#: tool; such a call is named by its server and tool instead
+#: (``acp.client_tool_events._recover_antigravity_cli_mcp_identity``), so it is not a
+#: row here.
+ANTIGRAVITY_CLI_TOOL_IDS_BY_KIRO_TOOL: dict[str, tuple[str, ...]] = {
+    "execute_bash": ("run_command",),
+    "fs_read": ("read_file",),
+    "fs_write": ("write_file", "edit_file"),
+    "web_search": ("search_web",),
+}
+
 #: ACP kinds Antigravity uses when its first tool frame carries no exact name.
 ANTIGRAVITY_TOOL_ID_BY_KIND: dict[str, str] = {
     "execute": "run_command",
@@ -300,6 +319,7 @@ GOOSE_READ_ONLY_BUILTINS: dict[tuple[str, str], str] = {
 #: The backends whose permission event carries a qualified harness tool id.
 HARNESS_TOOL_TABLES: dict[str, dict[str, tuple[str, ...]]] = {
     ACP_BACKEND_ANTIGRAVITY: ANTIGRAVITY_TOOL_IDS_BY_KIRO_TOOL,
+    ACP_BACKEND_AGY: ANTIGRAVITY_CLI_TOOL_IDS_BY_KIRO_TOOL,
     ACP_BACKEND_GOOSE: GOOSE_TOOL_IDS_BY_KIRO_TOOL,
     ACP_BACKEND_OPENCODE: OPENCODE_TOOL_IDS_BY_KIRO_TOOL,
     ACP_BACKEND_STRANDS: STRANDS_TOOL_IDS_BY_KIRO_TOOL,
@@ -350,6 +370,14 @@ HARNESS_UNASKED_TOOL_IDS: dict[str, frozenset[str]] = {
             *ANTIGRAVITY_TOOL_IDS_BY_KIRO_TOOL["glob"],
         }
     ),
+    # Rebuilt from the agy CLI's own captures, not copied from the pair's row: under
+    # ``default`` and the settings Crew writes, agy 1.5.28 ran ``read_file`` unasked
+    # inside the workspace and inside its own profile, and asked for every
+    # ``run_command``, ``edit_file``, ``write_file``, MCP call and a ``read_file``
+    # outside the workspace. It also wrote an implementation plan into its profile
+    # with ``write_file`` unasked on a ``/plan`` turn, which Crew refuses before the
+    # wire; a write is never listed, so such a call stops the session.
+    ACP_BACKEND_AGY: frozenset({"read_file"}),
 }
 
 #: The ``actor`` actions that return before its ask (``tool/actor.ts``); ``run`` and
@@ -566,7 +594,7 @@ def qualified_harness_tool_id(
     """
     if backend not in HARNESS_TOOL_TABLES:
         return ""
-    if backend == ACP_BACKEND_ANTIGRAVITY and mcp_server and (mcp_tool or tool_name):
+    if backend in ACP_BACKENDS_ANTIGRAVITY_FAMILY and mcp_server and (mcp_tool or tool_name):
         return f"{backend}{HARNESS_TOOL_ID_SEPARATOR}@{mcp_server}/{mcp_tool or tool_name}"
     if backend == ACP_BACKEND_ANTIGRAVITY and (not tool_name or tool_kind == "execute"):
         # An execute frame's title is the command line, so a one-token command
@@ -653,7 +681,7 @@ def harness_tool_match_names(tool_id: str) -> tuple[str, ...] | None:
             server, _, tool = split[1:].partition("/")
             forms += [split, f"mcp__{server}__{tool}"]
             fused.append(f"{_fused_server_spelling(backend, server)}_{tool}")
-        if backend in ENVELOPE_NAMED_TOOL_BACKENDS or backend == ACP_BACKEND_ANTIGRAVITY:
+        if backend in ENVELOPE_NAMED_TOOL_BACKENDS or backend in ACP_BACKENDS_ANTIGRAVITY_FAMILY:
             # The envelope (or Antigravity's trusted ``_meta.mcp`` pair) proved an MCP
             # server's tool: only its MCP forms name it. The fused spelling is
             # opencode's, and here ``web_fetch`` fused from ``@web/fetch`` (or

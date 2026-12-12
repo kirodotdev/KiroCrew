@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping
 from types import MappingProxyType
 
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -860,6 +861,8 @@ ADVERTISED_PROMPT_TYPE = "prompt"
 # the prompt path. kiro is not a member: it runs ``/clear`` natively over
 # ``_kiro.dev/commands/execute``. A harness added later stays out until its
 # ``/clear`` is checked.
+# antigravity-cli is a member for the pair's reason: its prompt allowlist is empty,
+# so a ``/clear`` that reached the client would be refused rather than sent.
 # mimocode is a member on opencode's ground, read off its 0.1.15 prompt step: only
 # ``compact`` is special-cased, and the advertised command catalog carries no
 # ``clear``, so a ``/clear`` sent there would reach the model as text.
@@ -883,6 +886,7 @@ ACP_BACKENDS_LOCAL_CLEAR = frozenset(
         # included, so the dashboard answers it.
         ACP_BACKEND_STRANDS,
         ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_AGY,
     }
 )
 
@@ -945,6 +949,8 @@ ACP_BACKENDS_LOCAL_HARNESS_COMMANDS = frozenset({ACP_BACKEND_KAS, ACP_BACKEND_ST
 #   Crew's harness commands ``/compact``, ``/context`` and ``/usage`` are in it.
 # - antigravity: the same allowlist admits only ``plan`` and ``usage``, and of Crew's
 #   harness commands only ``/usage`` is in it.
+# - antigravity-cli: its allowlist is empty, so none of Crew's harness commands reaches
+#   it, and the dashboard answers each.
 #
 # kiro-cli has no row, because it runs every command over its own command channel.
 # claude has no row, because it owns its command set
@@ -961,6 +967,7 @@ ACP_BACKEND_PROMPT_HANDLER_COMMANDS: Mapping[str, frozenset[str]] = MappingProxy
         ACP_BACKEND_GOOSE: frozenset({"/clear", "/compact"}),
         ACP_BACKEND_COPILOT: frozenset({"/compact", "/context", "/usage"}),
         ACP_BACKEND_ANTIGRAVITY: frozenset({"/usage"}),
+        ACP_BACKEND_AGY: frozenset(),
     }
 )
 
@@ -1050,6 +1057,21 @@ ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR = frozenset({ACP_BACKEND_CODEX})
 # antigravity are not members: none of them was read sending a provider failure
 # as message text before its error.
 ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR = frozenset({ACP_BACKEND_CLAUDE})
+
+# Backends on ``AcpClient`` that report a failed model call as reply TEXT carrying a
+# fixed marker and then answer the prompt ``end_turn``, with no JSON-RPC error.
+#
+# The Antigravity CLI is the member: ``agy acp`` 1.5.28 sends one
+# ``agent_message_chunk`` starting ``⚠ agent executor error:`` (an invalid key's
+# ``Error 400 ... API_KEY_INVALID``, under a ``messageId`` of its own) and then
+# ``stopReason: end_turn``. Membership makes ``AcpClient``'s turn loop withhold that
+# message and end the turn on an error carrying its text
+# (``acp.failure_text_hold.raise_executor_error``). Not ``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``:
+# that set reads a chunk with NO ``messageId`` on the shared runtime, and this one
+# carries one.
+# antigravity (the pair) is not a member: it was not read with this marker; its
+# invalid-key text has no prefix of its own to tell it from a reply.
+ACP_BACKENDS_FAILURE_TEXT_AS_REPLY = frozenset({ACP_BACKEND_AGY})
 
 # Each lands its turns' billing or token counts in TurnUsage (agent-host-contract.md §6), so a
 # turn reporting none billed none. §6 establishes no count for pi; deepseek reports occupancy.

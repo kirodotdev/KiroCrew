@@ -241,6 +241,9 @@ with no row here.
    * - ``ACP_BACKENDS_KIRO_SLASH_COMMANDS``
      - semantic question (``SessionCapabilities.effort_via_slash_command``), and
        driver-internal everywhere else (whether ``_kiro.dev/commands/execute`` exists)
+   * - ``ACP_BACKENDS_ANTIGRAVITY_FAMILY``
+     - driver-internal (whether the permission parser reads Antigravity's tool
+       argument names, and how an MCP call's qualified id is spelled)
    * - ``ACP_BACKENDS_KIRO_FAMILY``
      - driver-internal (whether the effort live path and the overlay gate take
        the kiro-cli / KAS branch), and the card's kiro-family marker
@@ -329,6 +332,9 @@ with no row here.
    * - ``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``
      - driver-internal (whether an adapter-authored text chunk that ends a turn
        is the turn's provider failure rather than an answer)
+   * - ``ACP_BACKENDS_FAILURE_TEXT_AS_REPLY``
+     - driver-internal (whether a reply chunk carrying the harness's failure
+       marker is the turn's failure rather than an answer)
    * - ``ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR``
      - driver-internal (whether the text chunk just before a credential error is
        that error's text rather than an answer)
@@ -554,6 +560,14 @@ ACP_BACKEND_MIMOCODE = "mimocode"
 # launcher and its sibling ``localharness_external`` helper, so its probe and spawn
 # resolution live beside the adapter rather than in the one-binary launch table.
 ACP_BACKEND_ANTIGRAVITY = "antigravity"
+# Google's ``agy`` CLI serving ACP (``agy acp``), a different runtime from the
+# standalone pair above: one binary, its own session store, mode names, effort id,
+# tool-name channel and auto-approve routes. A separate id, not a launch flavor of
+# ``antigravity``: a per-backend table holds one value, and the two need different
+# values in several, so every capability the pair proved on its captures would
+# otherwise reach the CLI without CLI evidence. Spawn and profile:
+# ``acp.harness.antigravity_cli``.
+ACP_BACKEND_AGY = "antigravity-cli"
 # The kiro-cli backend is spelled as the empty string throughout, so name it
 # rather than leaving every call site to infer it from "not claude".
 ACP_BACKEND_KIRO = ""
@@ -603,6 +617,7 @@ ACP_BACKENDS_KNOWN: FrozenSet[str] = frozenset(
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_MIMOCODE,
         ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_AGY,
     }
 )
 
@@ -773,6 +788,7 @@ BASELINE_SELECTABLE_BACKENDS: FrozenSet[str] = frozenset(
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_MIMOCODE,
         ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_AGY,
     }
 )
 
@@ -802,6 +818,7 @@ POLICY_ID_BY_BACKEND: dict = {
     ACP_BACKEND_COPILOT: ACP_BACKEND_COPILOT,
     ACP_BACKEND_MIMOCODE: ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_ANTIGRAVITY: ACP_BACKEND_ANTIGRAVITY,
+    ACP_BACKEND_AGY: ACP_BACKEND_AGY,
 }
 
 #: The backend a deployment policy may never deny.
@@ -1462,6 +1479,7 @@ from kiro_crew.agent_sdk.backends_launch import (  # noqa: E402,F401 - re-export
     node_adapter_entry_relpaths,
 )
 from kiro_crew.agent_sdk.backends_mcp import (  # noqa: E402,F401 - re-exported vocabulary
+    ACP_BACKENDS_ANTIGRAVITY_FAMILY,
     ACP_BACKENDS_CLIENT_META_SETTINGS,
     ACP_BACKENDS_CREW_OAUTH_BRIDGE,
     ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY,
@@ -1605,6 +1623,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKENDS_COMPACTION_REPORTED,
     ACP_BACKENDS_COMPACTION_SUMMARY,
     ACP_BACKENDS_CONTEXT_RECYCLE,
+    ACP_BACKENDS_FAILURE_TEXT_AS_REPLY,
     ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR,
     ACP_BACKENDS_HARNESS_MANAGED_COMPACTION,
     ACP_BACKENDS_HARNESS_NOTICES,

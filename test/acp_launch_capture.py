@@ -17,7 +17,7 @@ import inspect
 import json
 import os
 from collections.abc import Callable, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -27,6 +27,7 @@ from kiro_crew.acp import runtime as runtime_mod
 from kiro_crew.acp import runtime_process_tree
 from kiro_crew.acp.client import AcpClient, ClaudeAcpClient
 from kiro_crew.acp.harness import antigravity as antigravity_mod
+from kiro_crew.acp.harness import antigravity_cli as antigravity_cli_mod
 from kiro_crew.acp.harness import claude as claude_mod
 from kiro_crew.acp.harness import codex as codex_harness_mod
 from kiro_crew.acp.harness import deepseek as deepseek_mod
@@ -38,6 +39,7 @@ from kiro_crew.acp.harness import strands as strands_mod
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.skill_projection import NativeSkillProjection
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_COPILOT,
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_GOOSE,
@@ -72,6 +74,9 @@ _DSH_EXTENSION = "/opt/run/kiro_crew_tool_gate.mjs"
 _DSH_PATCH = "/opt/run/kiro_crew_dsh_gate.patch.yml"
 _OPENCODE_BIN = "/opt/bin/opencode"
 _MIMOCODE_BIN = "/opt/bin/mimo"
+_AGY_BIN = "/opt/bin/agy"
+#: The home the Antigravity CLI's profile flags are built under in a capture.
+_AGY_HOME = "/opt/home"
 _GOOSE_BIN = "/opt/bin/goose"
 _DEEPSEEK_BIN = "/opt/bin/dsh"
 _COPILOT_BIN = "/opt/bin/copilot"
@@ -469,6 +474,19 @@ def _stub_common(stack: list, rec: _Recorder, tmp_path: Path, backend: str = "")
             patch.object(
                 mimocode_mod, "_mimocode_version_refusal", new=AsyncMock(return_value=("", ""))
             ),
+            # The Antigravity CLI's profile seed and workspace check read and write the
+            # host's home; the golden records the argv, so both answer in range, and the
+            # profile flags are built under a fixed home.
+            patch.object(antigravity_cli_mod, "seed_profile", return_value=""),
+            patch.object(antigravity_cli_mod, "workspace_hooks_issue", return_value=""),
+            patch.object(
+                antigravity_cli_mod,
+                "antigravity_cli_profile_args",
+                side_effect=lambda _home, _real=antigravity_cli_mod.antigravity_cli_profile_args: (
+                    # POSIX on every host, as the golden records it.
+                    _real(PurePosixPath(_AGY_HOME))  # type: ignore[arg-type]
+                ),
+            ),
             patch.object(launch_mod, "_unlink_readback_launcher", return_value=None),
             patch.object(
                 launch_mod,
@@ -476,6 +494,7 @@ def _stub_common(stack: list, rec: _Recorder, tmp_path: Path, backend: str = "")
                 side_effect=lambda backend: {
                     ACP_BACKEND_OPENCODE: (_OPENCODE_BIN, _SEARCH_PATH),
                     ACP_BACKEND_MIMOCODE: (_MIMOCODE_BIN, _SEARCH_PATH),
+                    ACP_BACKEND_AGY: (_AGY_BIN, _SEARCH_PATH),
                     ACP_BACKEND_GOOSE: (_GOOSE_BIN, _SEARCH_PATH),
                     ACP_BACKEND_DEEPSEEK: (_DEEPSEEK_BIN, _SEARCH_PATH),
                     ACP_BACKEND_COPILOT: (_COPILOT_BIN, _SEARCH_PATH),

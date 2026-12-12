@@ -31,6 +31,7 @@ from kiro_crew.acp._dispatch_parts.tool_call_identity import (
     _harness_identifier,
     _permission_tool_id,
     antigravity_call_is_unverifiable,
+    antigravity_cli_mcp_arguments,
     antigravity_command_conflict,
     antigravity_gate_params,
     antigravity_unverifiable_params,
@@ -53,13 +54,14 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
 )
 from kiro_crew.acp_backends import (
-    ACP_BACKEND_ANTIGRAVITY,
+    ACP_BACKEND_AGY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
 )
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_ANTIGRAVITY_FAMILY
 from kiro_crew.mcp_gateway.tool_surface import mcp_identity_name, mcp_identity_unreadable
 from kiro_crew.platform.guest_paths import GuestPathParams
 from kiro_crew.platform.tool_names import KIRO_CLI_NAME_BY_KAS_TOOL
@@ -1250,7 +1252,7 @@ def build_permission_event(
         tool_name_cache.get(_ck) if (tool_name_cache is not None and tool_call_id) else None
     )
     _mcp_server_name = _cached_server or ""
-    # Antigravity names its command and file targets with keys the gate does not
+    # Antigravity (either runtime) names its command and file targets with keys the gate does not
     # read; this adds the names it does (a copy, so the cached params stay as sent).
     # Not for an MCP call, whose arguments are the tool's own.
     _antigravity_stated_tool = (
@@ -1259,7 +1261,7 @@ def build_permission_event(
         else ""
     )
     _antigravity_unverifiable = (
-        harness_backend == ACP_BACKEND_ANTIGRAVITY
+        harness_backend in ACP_BACKENDS_ANTIGRAVITY_FAMILY
         and not _cached_server
         and antigravity_call_is_unverifiable(_resolved_raw_params, _antigravity_stated_tool)
     )
@@ -1273,7 +1275,7 @@ def build_permission_event(
         _resolved_raw_params = antigravity_unverifiable_params(_resolved_raw_params)
         tool_input = redact_text(_dumps_degraded(_resolved_raw_params, indent=2))
         tool_input_redacted = True
-    elif harness_backend == ACP_BACKEND_ANTIGRAVITY and not _cached_server:
+    elif harness_backend in ACP_BACKENDS_ANTIGRAVITY_FAMILY and not _cached_server:
         _stated_params = _resolved_raw_params
         _resolved_raw_params = antigravity_gate_params(_resolved_raw_params, shell=is_shell)
         if is_shell and tool_input:
@@ -1416,6 +1418,22 @@ def build_permission_event(
     # payload would leave this False and fail closed in
     # AcpEvent.child_mcp_identity_trusted.
     _mcp_identity_trusted = _cached_server is not None and _cached_tool is not None
+    # The agy CLI wraps an MCP call's arguments in its own ``call_mcp_tool`` input
+    # (``antigravity_cli_mcp_arguments``). On the trusted identity they are unwrapped,
+    # so the gate and the readers after it (the body-field ceilings, a bridge's
+    # approval binding) judge what the server receives; any other input is refused.
+    if (
+        harness_backend == ACP_BACKEND_AGY
+        and _mcp_identity_trusted
+        and _mcp_server_name
+        and _tool_name
+    ):
+        _resolved_raw_params, _readable = antigravity_cli_mcp_arguments(
+            _resolved_raw_params, _mcp_server_name, _tool_name
+        )
+        if not _readable:
+            _mcp_identity_unreadable = True
+            _unreadable_reason = _unreadable_reason or "mcp_arguments_unreadable"
     # claude-agent-acp's tool_call frame names an MCP tool only in its fused
     # ``toolName``, so the cache above holds empty names for it; the permission
     # request adds the server. The pair is adopted only on top of that cache hit,

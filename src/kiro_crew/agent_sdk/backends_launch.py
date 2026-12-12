@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import FrozenSet, Mapping
 
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -320,6 +321,28 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         install_command="npm i -g @mimo-ai/cli@0.1",
         protocol_version=1,
         missing_hint="No adapter package is needed: this harness serves ACP itself.",
+    ),
+    # Google's ``agy`` CLI serves ACP itself (``agy acp``). The record holds what is
+    # fixed; the per-launch profile flags (``--gemini-dir`` naming a folder under the
+    # user's home, ``--app-data-dir``, ``--disable-telemetry``) are appended by
+    # ``acp.harness.antigravity_cli``, which also seeds that profile and refuses the
+    # routes the CLI approves on its own. The installer names the binary ``agy``
+    # (the archive member is ``antigravity``, a name other Google launchers can
+    # share, so it is not searched). It installs the newest release and the CLI
+    # updates itself; the handshake accepts only the releases Crew verified.
+    ACP_BACKEND_AGY: SelfServedLaunch(
+        label="Google Antigravity CLI",
+        binary="agy",
+        acp_args=("acp",),
+        bin_env_var="AGY_BIN",
+        # Google's documented installer (antigravity.google/docs/cli).
+        install_command="curl -fsSL https://antigravity.google/cli/install.sh | bash",
+        protocol_version=1,
+        missing_hint=(
+            "This is Google's agy CLI, not the standalone Antigravity ACP server "
+            "(agy_acp_server), which is the separate Google Antigravity harness."
+        ),
+        install_dirs=("{home}/.local/bin",),
     ),
 }
 

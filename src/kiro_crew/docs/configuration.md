@@ -234,6 +234,7 @@ provider.
 | `deepseek` | DeepSeek Harness | Runs `dsh --profile acp` with Kiro Crew's gate plugin; provider keys come from `agent.deepseek_env`. |
 | `copilot` | GitHub Copilot CLI | Runs `copilot --acp --stdio`; signs in with its own login. A project carrying Copilot CLI's own hooks, settings or MCP config is refused. |
 | `antigravity` | Google Antigravity | Runs the standalone ACP Registry runtime (`agy_acp_server` plus `localharness_external`). Signs in with its own Google/API-key configuration and runs in `default` permission mode; `auto_edit` and `yolo` are refused. Kiro Crew verifies Antigravity ACP 1.4.4 and 1.5.2 only and refuses other versions, including any newer release the ACP Registry serves; install the 1.5.2 archive the backend card names. |
+| `antigravity-cli` | Google Antigravity CLI | Runs Google's `agy` CLI as `agy acp` on a profile Kiro Crew keeps apart from your own (`~/.gemini-kirocrew`), in `default` permission mode; any other mode stops the session. Kiro Crew writes that profile's settings itself, refuses a folder carrying Antigravity lifecycle hooks or plugins (`.agents/hooks.json` and the like), and verifies agy 1.5.28 only: the CLI updates itself, and a newer release is refused until Kiro Crew verifies it. |
 
 Codex runs with the credential stores Kiro Crew's agent may never read hidden
 on purpose, apart from Codex's own sign-in file. They include `~/.aws`,
@@ -356,6 +357,21 @@ theirs. The runtime keeps its token in its own profile
 (`antigravity-acp/acp_token.json`), and Kiro Crew never stores it. The sandbox
 leaves that file readable to the Antigravity runtime, so a shell the model
 spawns inside it can read the token too.
+
+To use Google's `agy` CLI instead, install it as
+[Google's CLI guide](https://antigravity.google/docs/cli) says (it lands in
+`~/.local/bin`), set `agent.acp_backend` to `antigravity-cli`, then sign its Kiro Crew
+profile in once, in a terminal on the gateway host:
+
+```
+env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR agy acp --login --gemini-dir ~/.gemini-kirocrew --app-data-dir antigravity-cli
+```
+
+Open the Google link it prints, sign in, and paste the code back. Without a desktop
+session bus the CLI keeps its token in that profile
+(`antigravity-cli/antigravity-oauth-token`) rather than in your keyring, which is where
+Kiro Crew's sandboxed session reads it. The token is readable to the CLI and to a shell
+the model spawns inside it, like the other harnesses' own tokens.
 
 If you have a Gemini API key instead, Antigravity reads `GEMINI_API_KEY` from its
 launch environment. The `strands` backend's `google` provider is the other

@@ -19,6 +19,7 @@ from types import MappingProxyType
 from typing import Any
 
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -273,6 +274,7 @@ ACP_BACKENDS_ACP_CLIENT_SPAWNABLE = frozenset(
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_STRANDS,
         ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_AGY,
     }
 )
 

@@ -753,6 +753,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.acp._dispatch_parts.tool_call_identity import (  # noqa: F401
         _ACP_SHELL_KIND,
+        _ANTIGRAVITY_CLI_MCP_ENVELOPE,
         _ANTIGRAVITY_COMMAND_KEYS,
         _ANTIGRAVITY_COMMAND_NAME_PARTS,
         _ANTIGRAVITY_KNOWN_COMMAND_KEYS,
@@ -786,6 +787,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _permission_tool_id,
         _str_field,
         antigravity_call_is_unverifiable,
+        antigravity_cli_mcp_arguments,
         antigravity_command_conflict,
         antigravity_gate_params,
         antigravity_unverifiable_params,
@@ -863,6 +865,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from urllib.request import url2pathname  # noqa: F401
 
+    from kiro_crew.acp_backends import ACP_BACKEND_AGY  # noqa: F401
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_ANTIGRAVITY_FAMILY  # noqa: F401
     from kiro_crew.hook_output import SPEC_HOOK_OUTPUT_CHAR_CAP  # noqa: F401
     from kiro_crew.platform.tool_paths import _TARGET_PATH_MAX_NODES  # noqa: F401
 

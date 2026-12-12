@@ -25,6 +25,7 @@ from enum import Enum
 from typing import FrozenSet
 
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -553,6 +554,12 @@ ACP_BACKEND_ROUTING: dict = {
     # ``session/request_permission`` (``test/fixtures/acp_frames/mimocode``).
     ACP_BACKEND_MIMOCODE: Routing.VERIFIED_SEEDED_SETTINGS,
     ACP_BACKEND_ANTIGRAVITY: Routing.SESSION_CONFIG,
+    # The agy CLI's ACP server advertises the same ``mode`` option with ``default``
+    # (``test/fixtures/acp_frames/antigravity-cli/``). Its ``default`` asks "per your
+    # permission settings", so the launch also writes the CLI's own settings file
+    # itself and refuses the other routes it has to approve on its own
+    # (``acp.harness.antigravity_cli``).
+    ACP_BACKEND_AGY: Routing.SESSION_CONFIG,
 }
 
 
@@ -579,6 +586,7 @@ ACP_BACKEND_PERMISSION_CONFIG: dict = {
     # has and the same OS credential mask compensates for.
     ACP_BACKEND_COPILOT: ("allow_all", "off"),
     ACP_BACKEND_ANTIGRAVITY: ("mode", "default"),
+    ACP_BACKEND_AGY: ("mode", "default"),
 }
 
 
@@ -720,6 +728,14 @@ ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST: dict = {
     # clears the operator's credential, so a command-shaped prompt from a channel
     # or subagent must not reach it.
     ACP_BACKEND_ANTIGRAVITY: frozenset({"plan", "usage"}),
+    # Empty, so every command-shaped prompt is refused. The CLI's list (``goal``,
+    # ``compact``, ``schedule``, ``browser``, ``plan``, ``grill-me``, ``learn``,
+    # ``agy-customizations``, ``antigravity-guide``, ``run-workflow``, ``swarm``)
+    # holds commands that run unattended (``goal``, ``schedule``, ``swarm``,
+    # ``run-workflow``) or drive a browser, and ``/plan`` was not measured to leave
+    # the session in ``default`` on this runtime, so none is carried over from the
+    # pair's row.
+    ACP_BACKEND_AGY: frozenset(),
     ACP_BACKEND_COPILOT: frozenset(
         {
             "compact",
@@ -755,6 +771,10 @@ ACP_BACKEND_FORBIDDEN_MODES: dict = {
         {"https://agentclientprotocol.com/protocol/session-modes#autopilot"}
     ),
     ACP_BACKEND_ANTIGRAVITY: frozenset({"auto_edit", "yolo"}),
+    # The row arms the watch; its permission option is ``mode``, so any mode other
+    # than ``default`` stops the session (``session_config_drift_issue``). Listed:
+    # the CLI's auto-approve modes, ``accept-edits`` and ``auto``.
+    ACP_BACKEND_AGY: frozenset({"accept-edits", "auto"}),
 }
 
 
@@ -829,6 +849,14 @@ def prompt_command_issue(backend: str, texts: Iterable[str]) -> str:
     allowed = ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST.get(backend)
     if allowed is None:
         return ""
+    # The sentence naming what Kiro Crew forwards; an empty row forwards nothing.
+    forwarded = (
+        "Kiro Crew forwards only these commands to it: "
+        + ", ".join("/" + name for name in sorted(allowed))
+        + "."
+        if allowed
+        else "Kiro Crew forwards none of this harness's own commands to it."
+    )
     for text in texts:
         if not isinstance(text, str):
             continue
@@ -865,16 +893,14 @@ def prompt_command_issue(backend: str, texts: Iterable[str]) -> str:
             return (
                 f"'/{token}' is followed by {following!r}, a character the harness may "
                 f"read as the end of a command name, so it could run as the harness's "
-                f"own command rather than reach the model. Kiro Crew forwards only these "
-                f"commands to it: {', '.join('/' + name for name in sorted(allowed))}. "
+                f"own command rather than reach the model. {forwarded} "
                 f"To send the text to the model, start it without the slash."
             )
         if token.casefold() in allowed:
             continue
         return (
             f"'/{token}' would run as the harness's own command rather than reach the "
-            f"model, and Kiro Crew forwards only these commands to it: "
-            f"{', '.join('/' + name for name in sorted(allowed))}. Permissions are set "
+            f"model, and {forwarded} Permissions are set "
             f"with Kiro Crew's own approval mode. To send the text to the model, "
             f"start it without the slash."
         )

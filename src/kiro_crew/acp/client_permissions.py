@@ -18,7 +18,7 @@ Instance fields written: ``_drain_mode_reports``, ``_mcp_notifications``,
 Instance fields read: ``_acp_config_options``, ``_agent``,
 ``_copilot_ambiguous_mcp_calls``, ``_deepseek_gate_nonce``,
 ``_deepseek_read_only_issue``, ``_pi_gate_nonce``, ``_session_id``, ``_session_key``,
-``_side_read_only``, ``_spec_denied_tools``, ``_spec_shell_allowlist``,
+``_side_read_only``, ``_spawn_work_dir``, ``_spec_denied_tools``, ``_spec_shell_allowlist``,
 ``_spec_write_allowlist``, ``_spec_write_cwd``, ``_tool_call_diff_path``,
 ``_tool_call_harness_tool_name``, ``_tool_call_identity_unreadable``,
 ``_tool_call_input_redacted``, ``_tool_call_inputs``, ``_tool_call_is_shell``,
@@ -54,6 +54,7 @@ from kiro_crew.acp._dispatch import (
     unclassified_call_refused,
 )
 from kiro_crew.acp.harness import pi as pi_mod
+from kiro_crew.acp.harness.antigravity_cli import credential_read_issue
 from kiro_crew.acp.harness.copilot import COPILOT_IDENTITY_OVERFLOW
 from kiro_crew.acp.harness_tool_names import HARNESS_UNASKED_TOOL_IDS, mimocode_actor_asks_nothing
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
@@ -72,10 +73,12 @@ from kiro_crew.acp.types import (
     rejection_reason_meta,
 )
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_FORBIDDEN_MODES,
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_OPENCODE,
+    ACP_BACKENDS_ANTIGRAVITY_FAMILY,
     ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS,
     ACP_BACKENDS_DIRECT_CLIENT_CHILD_CALLS_MARKED,
     ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL,
@@ -155,6 +158,10 @@ async def _apply_session_permission_routing(self: AcpClient) -> None:
         # The pin exists for the mode checks below, so it is enforced here, before
         # the mode write and before any prompt; Kiro never reaches this method.
         self._refuse_unverified_antigravity_version()
+    elif backend == ACP_BACKEND_AGY:
+        # The CLI's own release list, agent name and skip-permissions check, at the
+        # same point: before the mode write and before any prompt.
+        await self._refuse_unverified_antigravity_cli_runtime()
     option_id, _required = acp_tool_gate.permission_config_for(backend)
     value = permission_value_for(backend, self._acp_config_options)
     issue = acp_tool_gate.session_config_issue(backend, self._acp_config_options)
@@ -1143,6 +1150,34 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
     if update.get("sessionUpdate") == "tool_call":
         # Antigravity writes an allowed new file under a step id of its own.
         antigravity_new_file_ask.bind_step(self, update)
+        # The agy CLI reads unasked inside its own profile, where its token is; a read
+        # of any credential file stops it at the frame that names the read.
+        if self.backend == ACP_BACKEND_AGY:
+            issue = credential_read_issue(update, getattr(self, "_spawn_work_dir", None) or None)
+            if issue:
+                logger.error(
+                    "%s gate: tool call %s: %s; the harness is being stopped [session=%s]",
+                    acp_tool_gate.label_for(self.backend),
+                    update.get("toolCallId"),
+                    issue,
+                    self._session_id,
+                )
+                try:
+                    sel_module.sel().log_tool_invocation(
+                        session_key=self._session_key or "",
+                        source="acp",
+                        tool_name=str(update.get("toolCallId") or ""),
+                        tool_kind="read",
+                        outcome="credential_read_stopped",
+                        metadata={"reason": "credential_read_tripwire", "backend": self.backend},
+                    )
+                except Exception:  # pragma: no cover - audit is best-effort
+                    logger.debug("credential-read tripwire: audit failed", exc_info=True)
+                await self._kill_process_ending_leftovers(force=True)
+                raise AcpToolGateUnroutable(
+                    f"{acp_tool_gate.label_for(self.backend)} {issue}, so the harness "
+                    f"was stopped. {self._unasked_call_tripwire_remedy}"
+                )
         return
     if update.get("sessionUpdate") != "tool_call_update":
         return
@@ -1603,10 +1638,11 @@ def _build_permission_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
     if event is None:
         return None
     # Antigravity's tool_call frame presented an MCP identity half over the bound
-    # (its ``_meta.mcp`` row bounds both): the call names a tool Crew cannot
+    # (the pair's ``_meta.mcp`` row bounds both), or an agy CLI ``call_mcp_tool``
+    # naming a server Crew did not place: the call names a tool Crew cannot
     # retain, so every gate refuses it on this flag. Set here, not through the
     # parser's store, which on that store's harness also folds KAS built-in ids.
-    if self.backend == ACP_BACKEND_ANTIGRAVITY and getattr(
+    if self.backend in ACP_BACKENDS_ANTIGRAVITY_FAMILY and getattr(
         self, "_tool_call_identity_unreadable", {}
     ).get(event.tool_call_id):
         event.mcp_identity_unreadable = True

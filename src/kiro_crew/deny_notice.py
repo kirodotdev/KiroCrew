@@ -222,6 +222,10 @@ UNREADABLE_IDENTITY_REASONS: dict[str, str] = {
     "workspace_arguments_unreadable": (
         "the remote workspace call's arguments carry a tool_id for a different call"
     ),
+    "mcp_arguments_unreadable": (
+        "the agy CLI's MCP call input names a different server or tool than its "
+        "tool_call frame, or carries arguments that are not an object"
+    ),
 }
 
 

@@ -15,6 +15,7 @@ import pytest
 
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKENDS_KNOWN,
@@ -54,11 +55,13 @@ def test_every_known_harness_has_a_row_or_a_reason() -> None:
 
 def test_each_store_moves_with_the_home_variables_host_auth_declares() -> None:
     # opencode, and MiMo Code after it, keep config under XDG_CONFIG_HOME and the
-    # token under XDG_DATA_HOME.
+    # token under XDG_DATA_HOME. The agy CLI keeps its stores under the --gemini-dir
+    # Crew passes, which no variable moves; XDG_CONFIG_HOME moves its plugin secrets.
     for declaration in host_auth.AGENT_AUTH_DECLARATIONS:
         if declaration.backend not in NATIVE_ALLOW_STORES or declaration.backend in (
             ACP_BACKEND_OPENCODE,
             ACP_BACKEND_MIMOCODE,
+            ACP_BACKEND_AGY,
         ):
             continue
         for store in NATIVE_ALLOW_STORES[declaration.backend]:

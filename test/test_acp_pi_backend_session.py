@@ -21,6 +21,7 @@ from kiro_crew.acp import client as acp_client
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.types import JsonRpcMessage
 from kiro_crew.acp_backends import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -243,6 +244,7 @@ class TestTheEffortControlIsReachableOnThisHarness:
         assert ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION == frozenset(
             {
                 ACP_BACKEND_ANTIGRAVITY,
+                ACP_BACKEND_AGY,
                 ACP_BACKEND_DEEPSEEK,
                 ACP_BACKEND_GOOSE,
                 ACP_BACKEND_OPENCODE,

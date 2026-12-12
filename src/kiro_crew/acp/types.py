@@ -10,6 +10,7 @@ from typing import Any
 
 from kiro_crew.acp.provider_labels import (  # noqa: F401 - re-exported for existing importers
     PROVIDER_LABEL_ANTIGRAVITY,
+    PROVIDER_LABEL_ANTIGRAVITY_CLI,
     PROVIDER_LABEL_BY_BACKEND,
     PROVIDER_LABEL_CLAUDE,
     PROVIDER_LABEL_CODEX,
@@ -42,6 +43,7 @@ from kiro_crew.acp.steering_wire import (  # noqa: F401
 # existing ``from kiro_crew.acp.types import ACP_BACKEND_*`` call site is
 # unchanged — see the "ACP Backend Identifiers" section below for why they moved.
 from kiro_crew.acp_backends import (  # noqa: F401 - re-exported for existing importers
+    ACP_BACKEND_AGY,
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,

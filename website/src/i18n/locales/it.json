@@ -13304,6 +13304,7 @@
         "use_switches_new_sessions": "Le nuove sessioni passano da {{current}} a {{name}}.",
         "word_not_offered": "Non offerto",
         "antigravity": "Google Antigravity",
+        "antigravity_cli": "Google Antigravity CLI",
         "codex": "OpenAI Codex",
         "copilot": "GitHub Copilot CLI",
         "deepseek": "DeepSeek Harness",
