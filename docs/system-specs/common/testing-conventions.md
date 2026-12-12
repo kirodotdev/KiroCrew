@@ -2489,6 +2489,16 @@ measures, never above.
   That mode is off by default because a directory per test is exactly the per-test cost
   the fixture audit below exists to avoid.
 
+  Without that mode, each name carries a creator note from the worker's `tempfile`
+  audit hook (`test/conftest_floor_tmp.py`). `made by tempfile during <test>` names the
+  test that made the entry, and `through another spelling of this base: <path>` means
+  that call reached the base through a different path string (a `\\?\` prefix, an 8.3
+  short name). `not made by tempfile in this worker` means a child process made it. For
+  that case the note adds the entry's creation time and the test that was running then,
+  `created <UTC>, while or after <test> ran`. Start the hunt at that test, not at the one
+  the error is attached to. A child that is killed before its `finally` runs leaves its
+  temp dirs behind, so check whether that test kills a child that makes them.
+
 - **A missing host capability is guarded on the TEST, never deselected on the file.**
   `--deselect` is the wrong tool three ways: it is invisible in the run output, it takes
   the file's other tests with it, and nothing goes red when its reason expires. A
