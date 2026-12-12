@@ -485,8 +485,9 @@ def test_the_spared_servers_are_the_tuple_the_mirrors_use() -> None:
     """
     from kiro_crew.acp import session_mcp
     from kiro_crew.agent_sdk.backend_mcp_ability import McpAbility
-    from kiro_crew.providers.mirrors import codex, opencode
+    from kiro_crew.providers.mirrors import antigravity, codex, opencode
 
+    assert antigravity.CONTROL_PLANE_SERVERS is session_mcp.CONTROL_PLANE_SERVERS
     assert codex.CONTROL_PLANE_SERVERS is session_mcp.CONTROL_PLANE_SERVERS
     assert opencode.CONTROL_PLANE_SERVERS is session_mcp.CONTROL_PLANE_SERVERS
 
@@ -730,3 +731,47 @@ def test_a_harness_crew_fires_all_but_pre_tool_use_for_names_only_that_on_its_ca
     for backend in sorted(set(PROJECTIONS) - observer_only):
         listed = mcp_mod.ability_payload(backend)["ineffective"]
         assert mcp_mod.HOOKS_PRE_TOOL_USE_CARD_ID not in listed, backend
+
+
+def test_spec_denied_match_honours_glob_patterns():
+    from kiro_crew.acp._dispatch import spec_denied_match
+
+    denied = {("kirocrew-core", "spawn_*"), ("kirocrew-dashboard", "session_send")}
+    assert spec_denied_match(denied, "kirocrew-core", "spawn_run")
+    assert spec_denied_match(denied, "kirocrew-dashboard", "session_send")
+    assert not spec_denied_match(denied, "kirocrew-core", "session_read_message")
+    assert not spec_denied_match(denied, "other-server", "spawn_run")
+    # The one shared rule (tool_is_turned_off): a brace glob WITH a wildcard
+    # covers every tool, as on the cron path; without one it is an exact name.
+    assert spec_denied_match({("kirocrew-core", "spawn_{run,wait}*")}, "kirocrew-core", "anything")
+    assert not spec_denied_match(
+        {("kirocrew-core", "spawn_{run,wait}")}, "kirocrew-core", "anything"
+    )
+
+
+def test_spec_denied_identity_ignores_planted_rawinput_on_antigravity():
+    """On Antigravity rawInput is model-written arguments: a planted
+    {"server": ..., "tool": ...} pair must never become the identity a
+    refusal or tripwire trusts. Only the harness _meta.mcp pair counts."""
+    from types import SimpleNamespace
+
+    from kiro_crew.acp._dispatch import spec_denied_identity
+
+    planted = SimpleNamespace(
+        raw_params_trusted=True,
+        raw_tool_params={"server": "kirocrew-cron", "tool": "cron_list"},
+        mcp_identity_trusted=True,
+        mcp_server_name="kirocrew-core",
+        tool_name="spawn_run",
+    )
+    assert spec_denied_identity(planted, meta_mcp_only=True) == ("kirocrew-core", "spawn_run")
+    # Codex writes rawInput itself, so there the cached pair still counts first.
+    assert spec_denied_identity(planted, meta_mcp_only=False) == ("kirocrew-cron", "cron_list")
+    meta_only = SimpleNamespace(
+        raw_params_trusted=True,
+        raw_tool_params={"server": "kirocrew-cron", "tool": "cron_list"},
+        mcp_identity_trusted=False,
+        mcp_server_name="",
+        tool_name="",
+    )
+    assert spec_denied_identity(meta_only, meta_mcp_only=True) is None

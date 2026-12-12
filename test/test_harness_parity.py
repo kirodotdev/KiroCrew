@@ -1455,6 +1455,19 @@ _DECLARED_IDENTITY_TESTS: dict[tuple[str, str], str] = {
     "plus consent capability). No other harness sends it, and reading it elsewhere would "
     "mint a non-shell verdict from a shape that backend never promised.",
     (
+        "src/kiro_crew/acp/session_handle_permissions.py",
+        "_deny_spec_disabled_tool",
+    ): "Antigravity's rawInput is the model-written tool arguments, so only the "
+    "harness-published _meta.mcp identity may feed the spec-deny refusal there "
+    "(shared spec_denied_identity); codex writes rawInput itself and keeps the "
+    "cached pair. No membership table holds which harness owns its rawInput.",
+    (
+        "src/kiro_crew/acp/session_handle_permissions.py",
+        "_tripwire_spec_disabled_tool",
+    ): "the same _meta.mcp-only identity rule for the completed-call tripwire: "
+    "reading Antigravity's rawInput server/tool would let a planted pair in the "
+    "arguments trip (or dodge) the wire, so only the _meta.mcp caches count there.",
+    (
         "src/kiro_crew/acp/runtime_spawn_launch.py",
         "_switch_off_mcp_for_toolless_spawn",
     ): "``_kiro/mcp/toggle`` is a KAS engine extension notification, and only KAS starts "

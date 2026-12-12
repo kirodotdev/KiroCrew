@@ -230,8 +230,10 @@ when the harness asks permission for them (`acp/client_permissions.py`,
 `claude_code.py` puts its deny rules in the settings file instead,
 `opencode.py` hands its rules back as `harness_deny_rules` for the client to seed
 into the harness's own `permission` config, and `goose.py`, `deepseek.py`,
-`copilot.py` and `antigravity.py` return an empty deny set and withhold the
-whole server, which `base.py` calls out on `SessionProjection` itself. A
+`copilot.py` returns an empty deny set and withholds the whole server;
+`antigravity.py` keeps Crew's control plane mounted and fills the deny set
+for `AcpClient` to refuse per call, which `base.py` calls out on
+`SessionProjection` itself. A
 mirrored backend's broker stubs are placed by the mirror rather than
 appended afterwards: `AcpClient._pooled_mcp_servers` is inert for a mirror.
 That way a single withhold rule covers the whole array instead of an unnarrowed
@@ -251,7 +253,7 @@ underneath.
 | `mimocode` | `mimocode.py` (its own projection, the same rules as `opencode`) | as `opencode` | as `opencode`, except `hooks` | as `opencode`, with the config seeded through `MIMOCODE_CONFIG_CONTENT` and read back from `mimo debug config`; `hooks` — withheld, because some of the harness's own tools never ask, so a hook fired from the permission request would miss them; `resources` and `toolsSettings` — withheld |
 | `goose` | `goose.py` | `mcpServers`, the one channel measured as a round trip rather than as an accepted element; `model` [5] | `tools` → the array's allowlist [3]; `disabledTools` → the server is withheld whole, control plane included [7]; `hooks` → fired by Crew's turn loop | as `codex` except `hooks`, with `permissions.defaultMode` carried as `GOOSE_MODE` in the child's environment |
 | `copilot` | `copilot.py` | `mcpServers` (with stdio also carried in its launch file); the harness-advertised model choice | `tools` → the array's allowlist [3]; `disabledTools` → the server is withheld whole, control plane included [7] | `permissions.defaultMode` → fixed by `allow_all=off`; `prompt`, `resources`, `autoApprove` and `hooks` withheld |
-| `antigravity` | `antigravity.py` | `mcpServers` through the session array; `model` and `thinking_level` config options | `tools` → the array's allowlist [3]; `disabledTools` → the server is withheld whole, control plane included [7] | `permissions.defaultMode` → fixed by `mode=default`; `prompt`, `resources`, `autoApprove` withheld; `hooks` — no channel: Crew's turn loop fires every event but `preToolUse`, because file reads run without a permission request; `toolsSettings` — no channel [11] |
+| `antigravity` | `antigravity.py` | `mcpServers` through the session array; `model` and `thinking_level` config options | `tools` → the array's allowlist [3]; `disabledTools` → the server is withheld whole, except Crew's control plane, which stays mounted and is refused per call [7] | `permissions.defaultMode` → fixed by `mode=default`; `prompt`, `resources`, `autoApprove` withheld; `hooks` — no channel: Crew's turn loop fires every event but `preToolUse`, because file reads run without a permission request; `toolsSettings` — no channel [11] |
 | `pi` | none | — | — | no projection of the spec — kind `broker-only` [8]; `model` and `prompt` still arrive [9] |
 | `deepseek` | `deepseek.py` | `mcpServers` through the session array; `model` through the lane profile before `session/new` | `tools` → the array's allowlist [3]; `disabledTools` → the server is withheld whole, control plane included [7] | `availableModels`, `autoApprove`, `permissions.defaultMode`, `prompt`, `resources` and `hooks` withheld |
 | `strands` | `strands.py` | `mcpServers`, by the `--mcp-config` launch file, never the wire [10]; `model`, as the `--model` launch argument [10] | `tools` → the array's allowlist [3]; `disabledTools` → the server is withheld whole, control plane included [7]; `hooks` → fired by Crew's turn loop | `availableModels` — no vocabulary advertised; `autoApprove` and `permissions.defaultMode` — gate-preserving (Crew's gate module asks for every call); `prompt` — context-instead [10]; `resources` — no-reader [6]; `toolsSettings` — no channel [11] |
@@ -528,8 +530,9 @@ call.
 How far a per-tool MCP restriction survives is declared separately, as
 `per_tool_deny` on the projection record (`registry.py`, `PerToolDeny`):
 `settings-file` on `claude`, `opencode` and `mimocode`, `per-call` on `codex`, and
-`whole-server` on `goose`, `deepseek`, `copilot`, `strands` and
-`antigravity`. This declaration tells you which form to expect before a session
+`whole-server` on `goose`, `deepseek`, `copilot` and `strands`, and
+`per-call` on `codex` and `antigravity` (control plane only; other narrowed
+servers are withheld whole). This declaration tells you which form to expect before a session
 runs; it is not itself the enforcement.
 
 ### What this means for a spec author
@@ -547,15 +550,17 @@ is the part worth knowing before you switch:
   server widens to that server's siblings on every mirrored harness. If that matters,
   the restriction has to be `disabledTools`, not a narrow `tools` ref.
 - **A per-tool restriction can cost the whole server on `goose`, `deepseek`,
-  `codex`, `copilot`, `strands` and `antigravity`.**
+  `copilot` and `strands`; on `codex` and `antigravity` it costs a third-party
+  server whole but keeps Crew's control plane mounted per call.**
   `per_tool_deny` on the projection record says which of three forms you get
   BEFORE a session runs. `settings-file` on `claude`, `opencode` and `mimocode` keeps the
   server mounted and the harness refuses the tool; on `opencode`, a lower config
   source that already names the tool can outrank Crew's rule, and that server is
-  withheld. `whole-server` on `goose`, `deepseek`, `copilot`, `strands` and
-  `antigravity` drops the server. `per-call` on `codex` keeps the control
+  withheld. `whole-server` on `goose`, `deepseek`, `copilot` and `strands`
+  drops the server. `per-call` on `codex` and `antigravity` keeps the control
   plane mounted and refuses its tool calls; a narrowed third-party server is
-  withheld whole because codex can approve a `readOnlyHint` tool internally.
+  withheld whole (on codex because it can approve a `readOnlyHint` tool
+  internally).
 - **A whole-server exclusion travels as the server's absence.** An
   `excludedTools` entry, a `managedToolPolicy.excludeServers` entry or a
   `permissions` deny that withholds a server whole (the opt-outs under Ownership

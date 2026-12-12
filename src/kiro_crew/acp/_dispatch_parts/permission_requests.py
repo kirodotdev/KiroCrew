@@ -60,6 +60,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
 )
+from kiro_crew.connected_computers.mcp_filter import tool_is_turned_off
 from kiro_crew.mcp_gateway.tool_surface import mcp_identity_name, mcp_identity_unreadable
 from kiro_crew.platform.guest_paths import GuestPathParams
 from kiro_crew.platform.tool_names import KIRO_CLI_NAME_BY_KAS_TOOL
@@ -493,6 +494,37 @@ def pi_mcp_title(tool_name: str, mcp_servers: Iterable[str]) -> str:
     if not best:
         return tool_name
     return f"mcp__{best}__{rest[len(_PI_MCP_NAME_UNSAFE.sub('_', best)) + 2 :]}"
+
+
+def spec_denied_match(denied: Iterable[tuple[str, str]], server: str, tool: str) -> bool:
+    """Whether *(server, tool)* is switched off by *denied* ``(server, pattern)`` pairs.
+
+    The ONE matcher both permission drivers call, delegating the pattern rule
+    to :func:`kiro_crew.connected_computers.mcp_filter.tool_is_turned_off`
+    (exact match, or ``*``/``?`` as an ``fnmatchcase`` glob; a glob holding
+    ``{``, ``}`` or ``\\`` covers every tool) over the entries grouped by
+    server. A second copy of that rule is how a glob like ``spawn_*`` came to
+    slip past an exact-tuple check on one driver while the cron path refused it.
+    """
+    return tool_is_turned_off(tool, [pattern for srv, pattern in denied if srv == server])
+
+
+def spec_denied_identity(event: AcpEvent, *, meta_mcp_only: bool) -> tuple[str, str] | None:
+    """The ``(server, tool)`` a spec-deny decision may trust for *event*, or None.
+
+    With *meta_mcp_only* (Antigravity) only the harness-published ``_meta.mcp``
+    identity counts: on that harness ``rawInput`` is the model-written tool
+    arguments, so a switched-off call carrying
+    ``{"server": ..., "tool": ...}`` in its arguments would plant the very
+    identity the refusal and the tripwire read. Codex writes those fields
+    itself, so there the cached ``rawInput`` pair is trusted first, exactly as
+    :func:`identified_mcp_call` has always read it. One rule, both drivers.
+    """
+    if meta_mcp_only:
+        if event.mcp_identity_trusted and event.mcp_server_name and event.tool_name:
+            return event.mcp_server_name, event.tool_name
+        return None
+    return identified_mcp_call(event)
 
 
 def identified_mcp_call(event: AcpEvent) -> tuple[str, str] | None:
