@@ -89,13 +89,22 @@ def test_the_brief_tool_says_what_not_bound_means():
     )
 
 
-def test_work_ledger_read_advertises_the_five_optional_filters():
+def test_work_ledger_read_advertises_the_five_optional_filters(runtime_fabric_on):
     """Every parameter narrows or shapes the read and none is required, so a
     conductor that passes nothing still gets its whole board — and the advertised
     schema, the validation schema and the forwarded fields name the same five."""
     definition = next(t for t in mcp_work._list_tools() if t["name"] == "work_ledger_read")
     props = definition["inputSchema"]["properties"]
-    assert set(props) == {"events", "item_id", "state", "since", "compact"}
+    assert set(props) == {
+        "events",
+        "item_id",
+        "state",
+        "since",
+        "compact",
+        "summary",
+        "limit",
+        "after",
+    }
     assert "required" not in definition["inputSchema"]
     assert {f.name for f in MCP_WORK_SCHEMAS["work_ledger_read"].fields} == set(props)
     assert set(mcp_work._READ_FIELDS) == set(props)
@@ -797,6 +806,8 @@ def test_run_mcp_server_serves_this_module_and_advertises_identity(monkeypatch):
     assert seen["version"] == mcp_work.SERVER_VERSION
     assert seen["list_tools"] is mcp_work._list_tools
     assert seen["call_tool"] is mcp_work._call_tool
+    # Every call runs off the one tool thread (``mcp_shared_calls.OnStepPool``).
+    assert seen["offload_calls"] is True
     assert seen["advertise_caller_identity"] is True
 
 

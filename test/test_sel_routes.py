@@ -83,7 +83,7 @@ def rec(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Rec:
     fake.monotonic = lambda: _CLOCK.now  # type: ignore[attr-defined]
     _CLOCK.now = 1_000_000.0
     monkeypatch.setattr("kiro_crew.dashboard.token_auth.time", fake)
-    monkeypatch.setattr("kiro_crew.apps.manager_records.time", fake)
+    monkeypatch.setattr("kiro_crew.apps.manager.time", fake)
     monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path)
     monkeypatch.setattr("kiro_crew.apps.manager_records.config_dir", lambda: tmp_path)
     monkeypatch.setattr(token_auth, "_get_secret", lambda: b"sel-routes-test-key")

@@ -56,3 +56,11 @@ tear down the whole round for one item.
 communication rule after the seed. For a fleet, use `session_broadcast` with
 `mode: steer`. If `session_read_message` reports a non-zero `queue_depth`, name
 which earlier instruction the steer supersedes.
+
+## Item total
+
+The goal's total, every round's items and re-plans
+included, has no cap. It is `goal_items_used` on `work_ledger_read`'s
+`conductor` block, so a round report can state it. Only a goal the user
+replaced starts a new count: record it with `action=goal` `new_goal=true`.
+Rewording the goal keeps the count.

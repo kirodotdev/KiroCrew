@@ -1,13 +1,15 @@
 """When dashboard state reaches websocket clients, and how.
 
 Suspend, debounce and trailing flush of the slots broadcast, the serving loop,
-audiences, slot / lineage / removal patches, card and progress pushes, and the
-websocket fan-out delegations.
+audiences, card and progress pushes, and the websocket fan-out delegations. The
+per-slot patch frames are in ``slots_patch``.
 
 Instance fields of ``DashboardState`` this module reads and writes:
 
-Writes: ``_lineage_sent``, ``_listing_refresh_owed``, ``_serving_loop``, ``_slot_diff_bases``,
+Writes: ``_listing_refresh_owed``, ``_serving_loop``, ``_slot_diff_bases``,
 ``_slots_broadcast_interval``, ``_slots_broadcast_last``, ``_slots_broadcast_timer``,
+``_slots_last_pass_secs``, ``_slots_pass_owed``, ``_slots_pass_patched``,
+``_slots_pass_subagents``, ``_slots_pass_superseded``, ``_slots_pass_task``,
 ``_slots_push_all_owed``,
 ``_slots_push_legacy_owed``, ``_slots_push_overlapped``, ``_slots_push_pending``,
 ``_slots_push_suspend``, ``_update_progress``.
@@ -28,11 +30,13 @@ import json
 import logging
 import sys
 import time
-from collections.abc import Iterable, Iterator
-from typing import TYPE_CHECKING, Any, Callable, NamedTuple
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
+from kiro_crew.cpu_lane import person_frame_wait
+from kiro_crew.dashboard.slot_projection import turn_in_flight
 from kiro_crew.dashboard.state_parts import refresh_coalesce as _refresh_coalesce
 from kiro_crew.dashboard.state_parts.dashboard_services import _persistence_for, _websocket_for
 from kiro_crew.dashboard.state_parts.sidebar_stores import _safe_folder_tree
@@ -49,35 +53,28 @@ from kiro_crew.dashboard.state_parts.slots_diff import (
 )
 from kiro_crew.dashboard.state_parts.slots_frame import (
     _SLOTS_BROADCAST_INTERVAL_S,
-    _attach_slot_parents,
-    _published_queued_by_slot,
-    _running_by_slot,
+    SLOT_PASS_SLICE_S,
+    _build_rows,
+    _finish_rows,
+    _row_memo_context,
     _slots_broadcast_interval_for,
     _slots_serialization_note,
     _slots_ws_envelope,
     _slots_ws_frame,
-    _subagent_row_fields,
+)
+from kiro_crew.dashboard.state_parts.slots_patch import (  # noqa: F401 -- read here by a test
+    _SLOT_PATCH_FIELDS,
+    _note_restated,
 )
 from kiro_crew.dashboard.state_parts.transcript_rows import chat_message_frame
 from kiro_crew.dashboard.websocket_hub import SLOT_DIFF_WS_FLAG, SLOT_PATCH_WS_FLAG, WsPayload
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
     from kiro_crew.dashboard.state_parts.dashboard_state import DashboardState
 
 logger = logging.getLogger("kiro_crew.dashboard.state")
-
-
-#: Fields a ``push_slot_patch`` row may carry. Each reads the same in a one-row
-#: patch as in the full frame because its projection is identical for every
-#: audience; per-audience fields such as ``source_links`` require a full frame.
-#: The sub-agent counts (``subagents_running`` / ``subagents_running_routed`` /
-#: ``subagents_queued``)
-#: are deliberately NOT here: they are derived from the sub-agent manager rather
-#: than the slot row, so ``push_subagent_patch`` re-states them on lifecycle flushes.
-_SLOT_PATCH_FIELDS = frozenset(
-    {"pinned", "mutes_opened", "muted", "title", "folder_id", "work_aggregate"}
-)
 
 
 def _new_card_store(state: Any) -> Any:
@@ -137,7 +134,7 @@ def suspend_slots_push(self: DashboardState) -> "Iterator[Callable[[str], None]]
     logs an ``Exception`` instead of raising it: the block's change is already
     made, so its caller is answered as when the trailing timer carries the
     failure, and the body's own exception is not replaced by the flush's. A
-    direct ``push_slots_update()`` on a leading edge still raises. A deferred
+    ``push_slots_update(inline=True)`` on a leading edge still raises. A deferred
     flush is honored only after a clean body exit; after an exception the flush
     runs at once.
     """
@@ -256,7 +253,9 @@ def _deferred_slots_flush(self: DashboardState, operation: str, retries_remainin
         )
 
 
-def push_slots_update(self: DashboardState, *, legacy_only: bool = False) -> None:
+def push_slots_update(
+    self: DashboardState, *, legacy_only: bool = False, inline: bool = False
+) -> None:
     """Push slots, keeping provider status confined to owner websockets.
 
     Coalesces on a leading plus trailing edge: the first call after an idle
@@ -278,7 +277,8 @@ def push_slots_update(self: DashboardState, *, legacy_only: bool = False) -> Non
     :meth:`push_slot_removed` use it: the patch already reached every
     socket that declared the capability, so those sockets skip this
     broadcast. An ordinary call absorbed into the same window widens the
-    broadcast back to everyone.
+    broadcast back to everyone. ``inline`` keeps a leading edge's pass inline, so its
+    failure raises here, for a caller that reads it; a sliced pass's is only logged.
     """
     self._complete_slot_list_rebuild_if_ready()
     lock = self._slots_broadcast_lock
@@ -336,7 +336,10 @@ def push_slots_update(self: DashboardState, *, legacy_only: bool = False) -> Non
     # serialize_slots() and _broadcast() are the expensive half; running them
     # outside the lock stops a cross-thread caller from blocking behind them.
     if broadcast_now:
-        self._do_slots_broadcast()
+        if inline:  # the caller reads this pass's failure: never sliced
+            self._do_slots_broadcast()
+        else:
+            _run_slots_pass(self)
 
 
 def _running_loop() -> asyncio.AbstractEventLoop | None:
@@ -401,6 +404,11 @@ def bind_serving_loop(self: DashboardState, loop: asyncio.AbstractEventLoop) -> 
     hidden_sessions.request_hiding_refresh()
 
 
+def _pass_clock() -> float:
+    """The clock a slot-list pass is timed on (a test patches it)."""
+    return time.perf_counter()
+
+
 def _schedule_trailing_flush(self: DashboardState, delay: float) -> None:
     """Arm the trailing flush. Must run ON the event loop."""
     lock = self._slots_broadcast_lock
@@ -432,7 +440,120 @@ def _trailing_slots_flush(self: DashboardState) -> None:
         with lock:
             self._slots_broadcast_timer = None
             self._slots_broadcast_last = _slots_broadcast_clock()
-    self._do_slots_broadcast()
+    _run_slots_pass(self)
+
+
+#: A shorter list (about one slice of rows) runs inline: a slow first pass never slices it.
+_SLICED_PASS_MIN_ROWS = 100
+
+#: Loop turns a sliced pass round yields before its first gate check: a send's turn takes
+#: two task hops (``turn_dispatch.spawn_guarded_turn``'s wrapper, then the turn) to its gate.
+_DISPATCH_HOPS = 2
+
+
+def _run_slots_pass(self: DashboardState) -> None:
+    """One broadcast: inline while the last pass fit in one slice, else sliced on a task.
+
+    Sliced, the push returns before any row is built (:func:`_sliced_slots_pass`). One
+    pass runs at a time: one due meanwhile is owed and the running pass makes it. Off
+    the serving loop, or on a loop refusing a task (closing), it runs inline. A sliced
+    pass is Runtime Fabric behaviour: with the fabric off every pass is inline, as on main.
+    """
+    loop = self._serving_loop
+    if (
+        not runtime_fabric_on()
+        or loop is None
+        or loop is not self._running_loop()
+        or getattr(self, "_slots_last_pass_secs", 0.0) < SLOT_PASS_SLICE_S
+        or len(self._slots) < _SLICED_PASS_MIN_ROWS
+    ):
+        self._do_slots_broadcast()
+        return
+    if self._slots_pass_task is not None:
+        self._slots_pass_owed = True
+        return
+    sliced = _sliced_slots_pass(self)
+    try:
+        self._slots_pass_task = loop.create_task(sliced)
+    except RuntimeError:
+        sliced.close()
+        self._do_slots_broadcast()
+
+
+async def _sliced_slots_pass(self: DashboardState) -> None:
+    """Build the bare rows in slices, then send every frame in one step, as the inline pass does."""
+    try:
+        while True:
+            # A send pushes before it dispatches its turn: the turn's two task hops (the
+            # wrapper, then the turn) reach the gate before this round checks it.
+            for _ in range(_DISPATCH_HOPS):
+                await asyncio.sleep(0)
+            await person_frame_wait(step=False)  # a waiting person first; this round has its pushes
+            self._slots_pass_owed = self._slots_pass_superseded = False
+            self._slots_pass_patched, self._slots_pass_subagents = set(), {}
+            try:
+                if (
+                    self._slots_push_legacy_owed
+                    and not self._slots_push_all_owed
+                    and not self._has_legacy_slots_audience()
+                ):
+                    self._do_slots_broadcast()  # takes the flags, reaches nobody, builds nothing
+                else:
+                    rows, busy = await _sliced_rows(self)
+                    if self._slots_pass_superseded:  # an inline pass sent newer rows: build again
+                        self._slots_pass_owed = True
+                    else:
+                        self._do_slots_broadcast(bare=rows, bare_secs=busy)
+            except Exception:  # its push has returned: logged, as a trailing flush's is
+                logger.error("Sliced slots broadcast failed", exc_info=True)
+            if not self._slots_pass_owed:
+                return
+    finally:
+        self._slots_pass_task = None
+        self._slots_pass_patched = self._slots_pass_subagents = None
+
+
+async def _sliced_rows(self: DashboardState) -> tuple[list[dict], float]:
+    """``serialize_slots()``'s rows, built :data:`SLOT_PASS_SLICE_S` at a time; and the busy seconds.
+
+    Sent, the list is the slots registered then, in their order: a row is built again
+    when its slot was created, replaced, re-stated or its turn flipped meanwhile, every row when the
+    display redaction moved. Parents, stamps and work summaries follow the last slice.
+    """
+    out: list[dict] = []
+    saved: dict[str, str] = {}
+    busy, started = 0.0, _pass_clock()
+    flags = {"include_check_status": False, "dashboard_user": False}
+    first, before = dict(self._slots), getattr(_row_memo_context(self), "redaction", None)
+    for _ in _build_rows(self, list(first.values()), out, saved, **flags):
+        if _pass_clock() - started >= SLOT_PASS_SLICE_S:
+            busy += _pass_clock() - started
+            await person_frame_wait()  # and at most 2 s a round, while a person's turn has no frame
+            started = _pass_clock()
+    patched = self._slots_pass_patched or set()
+    whole = getattr(_row_memo_context(self), "redaction", None) != before
+    rows_of = {row["key"]: row for row in out}
+    # A turn that started or ended since its row was built re-states that row: an
+    # idle row sent after a turn started would finalize the live reply.
+    again = [
+        s
+        for key, s in self._slots.items()
+        if whole
+        or key in patched
+        or key not in rows_of
+        or first.get(key) is not s
+        or rows_of[key].get("running") != turn_in_flight(s)
+    ]
+    fresh: list[dict] = []
+    for _ in _build_rows(self, again, fresh, saved, **flags):
+        pass
+    for key, counts in (self._slots_pass_subagents or {}).items():
+        if key in rows_of:  # a sub-agent patch moved only these two fields
+            rows_of[key].update(counts)
+    rows_of.update((row["key"], row) for row in fresh)
+    out = [rows_of[key] for key in self._slots if key in rows_of]
+    rows = _finish_rows(self, out, saved, **flags)
+    return rows, busy + _pass_clock() - started
 
 
 def _take_slots_audience(self: DashboardState) -> bool:
@@ -466,8 +587,14 @@ def _has_legacy_slots_audience(self: DashboardState) -> bool:
     )
 
 
-def _do_slots_broadcast(self: DashboardState) -> None:
-    """Serialize and broadcast the slot list. Bypasses coalescing."""
+def _do_slots_broadcast(
+    self: DashboardState, bare: list[dict] | None = None, bare_secs: float = 0.0
+) -> None:
+    """Serialize and broadcast the slot list. Bypasses coalescing.
+
+    *bare* is ``serialize_slots()``'s rows already built (by a sliced pass, which
+    spent *bare_secs* building them); every frame is still built here, in one step.
+    """
     from kiro_crew.dashboard.handlers.source_providers import (
         gitlab_hosts_generation,
     )
@@ -482,17 +609,20 @@ def _do_slots_broadcast(self: DashboardState) -> None:
     loop = self._serving_loop
     if loop is not None and loop is not self._running_loop() and loop.is_running():
         try:
-            loop.call_soon_threadsafe(self._do_slots_broadcast)
+            loop.call_soon_threadsafe(_run_slots_pass, self)
             return
         except RuntimeError:
             pass  # closed between the check and the call: broadcast here
 
+    pass_started = _pass_clock()
     legacy_only = self._take_slots_audience()
     if legacy_only and not self._has_legacy_slots_audience():
         # Every consumer already applied the patch this broadcast was owed
         # for, so serializing the whole list would reach nobody.
         self._emit_member_slot_transitions()
         return
+    if bare is None and self._slots_pass_task is not None:
+        self._slots_pass_superseded = True  # the sliced pass in flight never sends older rows
 
     yolo_active = self.is_yolo_active()  # expire first if needed
     # PUBLIC-repo chip status rides the general frame so any authenticated
@@ -535,6 +665,7 @@ def _do_slots_broadcast(self: DashboardState) -> None:
     user_view = bool(diff_user) or _user_view_socket_open(self, legacy_only=legacy_only)
     slots_data, slots_data_ws, owner_slots = self.serialize_slot_views(
         owner=bool(owner_ws_clients or diff_owner),
+        bare=bare,
         **({} if user_view else {"user": False}),
     )
     if not user_view:
@@ -678,7 +809,14 @@ def _do_slots_broadcast(self: DashboardState) -> None:
     lock = self._slots_broadcast_lock
     if lock is not None:
         with lock:
-            self._slots_broadcast_interval = _slots_broadcast_interval_for(frame_len)
+            self._slots_last_pass_secs = _pass_clock() - pass_started + bare_secs
+            # Stretching the window by the pass's own time is Runtime Fabric
+            # behaviour; with the fabric off the window follows the bytes, as on main.
+            self._slots_broadcast_interval = (
+                _slots_broadcast_interval_for(frame_len, self._slots_last_pass_secs)
+                if runtime_fabric_on()
+                else _slots_broadcast_interval_for(frame_len)
+            )
 
     self._emit_member_slot_transitions()
 
@@ -769,275 +907,9 @@ def push_slot_title(self: DashboardState, key: str, title: str, *, full: bool = 
     call once.
     """
     self._broadcast({"_type": "slot_title", "key": key, "title": title})
+    _note_restated(self, (key,))
     if full:
         self.push_slots_update()
-
-
-def push_slot_patch(self: DashboardState, key: str, fields: Iterable[str]) -> None:
-    """Publish a metadata edit to one slot without re-sending the slot list.
-
-    Sockets that declared the ``slot_patch`` capability receive
-    ``{"type": "slot_patch", "data": {"slots": [{"key", <field>: ...}]}}``,
-    a row carrying only the named fields, and merge it into their copy of
-    the row. Every other consumer gets the full list through
-    ``push_slots_update(legacy_only=True)``, so an old tab kept open across
-    a gateway restart sees the same thing it always did.
-
-    The values come from the slot's bare projection, which differs from every
-    other audience's only in ``source_links``, so a patched field reads exactly
-    as it would in the full frame (the title is redacted the same way). The bare
-    projection decides no chip status, so a patch writes no public-status SEL
-    row. Only fields in :data:`_SLOT_PATCH_FIELDS` are
-    accepted because ``source_links`` and other per-audience fields require a
-    full frame, and the sub-agent counts are derived off the slot row
-    (``push_subagent_patch`` owns those). A slot that is gone or still under
-    construction falls back to an ordinary full push.
-    """
-    field_names = tuple(fields)
-    unsupported = sorted(set(field_names) - _SLOT_PATCH_FIELDS)
-    if unsupported:
-        raise ValueError(f"unsupported slot patch fields: {', '.join(unsupported)}")
-    slot = self._slots.get(key)
-    under_construction = getattr(self, "_slots_under_construction", None) or ()
-    if slot is None or key in under_construction:
-        self.push_slots_update()
-        return
-    row: dict[str, Any] | None = None
-    if "title" in field_names:
-        # A renamed title must also be the name a closed-creator label reads once this
-        # slot closes, and that registry is otherwise fed only by full frames. Taken
-        # from the same projection the patch sends, so it is redacted the same
-        # way, and BEFORE the audience checks: a rename nobody is watching
-        # still names the creator for whoever opens the sidebar after it closes.
-        row = self.serialize_slot(slot)
-        try:
-            from kiro_crew.dashboard.session_memory import remember_slot_title
-
-            resolve = getattr(self, "spend_slot_by_session", None)
-            remember_slot_title(key, row.get("title"), resolve() if callable(resolve) else None)
-        except Exception:
-            # The rename itself must still publish; a closed-creator label then
-            # keeps the last title a full frame recorded.
-            logger.debug("could not remember the patched title of %s", key, exc_info=True)
-    if self._has_legacy_slots_audience():
-        self.push_slots_update(legacy_only=True)
-    if not self._has_slot_patch_clients():
-        return
-    if row is None:
-        row = self.serialize_slot(slot)
-    patch: dict[str, Any] = {"key": key}
-    for field in field_names:
-        if field in row:
-            patch[field] = row[field]
-    self._send_slot_patch({"slots": [patch]})
-
-
-def push_lineage_patch(self: DashboardState) -> None:
-    """Push every live slot whose ``parent`` moved, as one ``slot_patch`` frame.
-
-    The session tree's change event lands here (see ``CrewLogPublisher``), so the
-    sidebar nests a worker the moment its crew log says who opened it -- and un-nests
-    it the moment that creator closes or releases it -- without re-reading the slot
-    list. Each row carries ``parent`` and ``lineage_pending`` and nothing else, the
-    same two values a full frame computes for it through
-    :func:`_attach_slot_parents`, so a patch and a full frame never disagree.
-
-    Rows whose two values match what this method last sent are left out, which is
-    what makes an idle tree -- or a burst that moved nothing visible -- cost no
-    frame. The memory is pruned to the live keys on each pass.
-    """
-    rows = self._lineage_rows()
-    if not rows:
-        return
-    _attach_slot_parents(rows, getattr(self, "spend_slot_by_session", None))
-    sent = getattr(self, "_lineage_sent", None)
-    if sent is None:
-        sent = {}
-        self._lineage_sent = sent
-    live = {row["key"] for row in rows}
-    for key in [k for k in sent if k not in live]:
-        del sent[key]
-    stamps, mate_stamps = _crew_stamps(self, rows)
-    changed: list[dict[str, Any]] = []
-    for row in rows:
-        crew = stamps.get(row["key"], _NO_CREW)
-        mate = mate_stamps.get(row["key"], _NO_MATE)
-        value = _LineageSent(
-            parent=row.get("parent"),
-            lineage_pending=bool(row.get("lineage_pending")),
-            crew_stamps=crew,
-            mate_stamps=mate,
-        )
-        before = sent.get(row["key"])
-        if before == value:
-            continue
-        sent[row["key"]] = value
-        patch = {
-            "key": row["key"],
-            "parent": value.parent,
-            "lineage_pending": value.lineage_pending,
-        }
-        # An adoption or a release can move a row into or out of a Crew Mode tree;
-        # its two stamps ride along only when they moved.
-        if crew != (before.crew_stamps if before is not None else _NO_CREW):
-            patch["crew_root"], patch["crew_mode_root"] = crew
-        # The same for a mate tree's two stamps (inert: no client reads them yet).
-        if mate != (before.mate_stamps if before is not None else _NO_MATE):
-            patch["mate_root"], patch["mate_dispatched_by"] = mate
-        changed.append(patch)
-    if not changed:
-        return
-    if self._has_legacy_slots_audience():
-        self.push_slots_update(legacy_only=True)
-    if self._has_slot_patch_clients():
-        self._send_slot_patch({"slots": changed})
-
-
-def push_subagent_patch(self: DashboardState) -> None:
-    """Re-state every live slot's sub-agent counts in one ``slot_patch`` frame.
-
-    The debounced lifecycle flush is the only caller; idle ticks do not call
-    this method. Counts are derived exactly as in ``serialize_slots``: running
-    agents by effective session and published queued depths by slot.
-
-    Every flush sends all live rows, even when the counts have not moved.
-    Idempotent re-statements correct intermediate per-client snapshots without
-    assuming any earlier broadcast reached every tab. Legacy consumers receive
-    the full list on every flush, so a dropped SSE list is retried on the next
-    lifecycle event rather than remembered as delivered.
-    """
-    # circular import: chat_utils imports this module at load time.
-    from kiro_crew.dashboard.chat_utils import effective_session_key
-
-    subs = getattr(self, "subagents", None)
-    under_construction = getattr(self, "_slots_under_construction", None) or ()
-    queued_by_slot = _published_queued_by_slot(subs)
-    running_by_slot = _running_by_slot(subs)
-    rows: list[dict[str, Any]] = []
-    for s in self._slots.values():
-        if s.key in under_construction:
-            continue
-        rows.append(
-            {
-                "key": s.key,
-                **_subagent_row_fields(
-                    s, subs, running_by_slot, queued_by_slot, effective_session_key(s)
-                ),
-            }
-        )
-    if self._has_legacy_slots_audience():
-        self.push_slots_update(legacy_only=True)
-    if self._has_slot_patch_clients():
-        self._send_slot_patch({"slots": rows})
-
-
-def push_slot_removed(self: DashboardState, key: str) -> None:
-    """Publish that slot *key* left the registry without re-sending the list.
-
-    Patch-capable sockets receive ``{"slots": [...], "removed": [key]}``.
-    The ``slots`` rows re-state the ``parent`` of every row the removal MOVED,
-    because a removed conductor changes its workers' ``parent`` in the full
-    frame; carrying those rows keeps the sidebar's nesting identical to what a
-    full list would have produced. Everyone else gets the full list, as with
-    :meth:`push_slot_patch`.
-
-    Two shapes qualify, and the second is why the test is not ``key is None``.
-    A worker with no open ancestor loses its key outright. A worker that HAS one
-    is re-parented onto it and carries ``ancestor``, so its key is a live string
-    -- the lead's -- and a null test would leave the client holding the closed
-    conductor's key, a row the same frame just removed. Every one of those
-    workers would then render top-level with the orphan glyph until a full frame
-    happened along, which is the behaviour this method exists to prevent.
-
-    A key that is registered again (a same-name replacement landed while the
-    close was tearing down) is not removed: the full push describes it. The
-    closed slot's dashboard card is still evicted, so the replacement never
-    presents a card generated for another transcript.
-    """
-    if key in self._slots:
-        # The replacement's own card, if it has one, is its own; a card whose
-        # owner is not the live slot's identity was generated for the closed
-        # transcript and goes with it, so a replacement never presents its
-        # predecessor's card while it has none of its own.
-        if self._dynamic_cards is not None:
-            entry = self._dynamic_cards.publisher.entries.get(key)
-            live = getattr(self._slots[key], "_dashboard_card_identity", None)
-            if entry is not None and entry.owner != live:
-                self._dynamic_cards.publisher.forget(key)
-            # A DERIVED card is retired on exactly the same rule and for exactly the
-            # same reason: it was built for the closed transcript, so it goes with it
-            # rather than being presented by the replacement as its own.
-            held = self._dynamic_cards.derived.get(key)
-            if held is not None and held["owner"] != live:
-                self._dynamic_cards.forget_derived(key)
-        self.push_slots_update()
-        return
-    if self._dynamic_cards is not None:
-        self._dynamic_cards.publisher.forget(key)
-        self._dynamic_cards.forget_derived(key)
-        # The retirement STAMP goes with the slot too. It is kept so a write arriving after a
-        # removal can still be ordered against it, and a slot that is definitively gone has
-        # no later write to order -- so keeping it past this point retains one string per
-        # slot the gateway ever hosted, for nothing. This is the only place that knows the
-        # removal is definitive rather than a replacement.
-        self._dynamic_cards.forget_retired(key)
-    if self._has_legacy_slots_audience():
-        self.push_slots_update(legacy_only=True)
-    if self._has_slot_patch_clients():
-        rows = self._lineage_rows()
-        _attach_slot_parents(rows, getattr(self, "spend_slot_by_session", None))
-        restated = [
-            {"key": row["key"], "parent": row["parent"]}
-            for row in rows
-            if isinstance(row.get("parent"), dict)
-            and (row["parent"].get("key") is None or row["parent"].get("ancestor") is True)
-            and not row.get("lineage_pending")
-        ]
-        self._send_slot_patch({"slots": restated, "removed": [key]})
-    self._emit_member_slot_transitions()
-
-
-#: A row outside every Crew Mode tree: no root to name, not a root itself.
-_NO_CREW: tuple[str, bool] = ("", False)
-#: A row outside every mate tree: no ``mate_root``, no ``mate_dispatched_by``.
-_NO_MATE: tuple[str, str] = ("", "")
-
-
-class _LineageSent(NamedTuple):
-    """What :func:`push_lineage_patch` last sent for one row."""
-
-    parent: Any
-    lineage_pending: bool
-    crew_stamps: tuple[str, bool]
-    mate_stamps: tuple[str, str]
-
-
-def _crew_stamps(
-    self: DashboardState, rows: list[dict[str, Any]]
-) -> tuple[dict[str, tuple[str, bool]], dict[str, tuple[str, str]]]:
-    """Each live row's Crew Mode and mate stamps (``crew_mode.live_stamp_rows``).
-
-    *rows* are :meth:`_lineage_rows` with their ``parent`` attached, so the stamps
-    read the same edges the full frame reads. A fault costs the stamps only, as it
-    does in the full frame.
-    """
-    from kiro_crew import crew_mode
-
-    keys = {row["key"] for row in rows}
-    try:
-        stamped = crew_mode.live_stamp_rows(
-            {k: s for k, s in list(self._slots.items()) if k in keys},
-            {row["key"]: row.get("parent") for row in rows},
-            settled=crew_mode.lineage_is_settled(),
-        )
-    except Exception:  # pragma: no cover - a stamp fault must cost the stamp only
-        logger.warning("Crew Mode stamps not restated", exc_info=True)
-        return {}, {}
-    crew = {
-        key: (str(row.get(crew_mode.WORKER_FIELD) or ""), bool(row.get(crew_mode.ROOT_FIELD)))
-        for key, row in stamped.items()
-    }
-    return crew, {key: crew_mode.mate_stamps_of(row) for key, row in stamped.items()}
 
 
 def _has_slot_patch_clients(self: DashboardState) -> bool:

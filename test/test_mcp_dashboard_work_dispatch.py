@@ -190,6 +190,8 @@ def test_a_refused_session_create_closes_the_item_and_sends_nothing() -> None:
     assert _sent(dash) == [f"{_RECORD} create", _CREATE, f"{_RECORD} close"]
     (close,) = [r for r in dash.sent(_RECORD) if r.body["action"] == "close"]
     assert close.body["item_id"] == _ITEM and close.body["state"] == "abandoned"
+    # The item keeps why its dispatch failed, not only which step.
+    assert "session_create" in close.body["decision"] and ": no" in close.body["decision"]
     assert "step=session_create outcome=refused code=memory_delegation_denied" in out
     assert f"cleanup: close item `{_ITEM}` as abandoned: done" in out
 

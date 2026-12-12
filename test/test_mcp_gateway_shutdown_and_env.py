@@ -93,6 +93,15 @@ class TestShutdownBudget:
     def test_gatewayd_drain_uses_shared_budget(self):
         assert gatewayd._SHUTDOWN_DRAIN_SECS == DRAIN_SECS
 
+    def test_the_whole_ending_with_its_copy_scope_stops_fits_the_grace(self):
+        """The clean stop's wait for the copies' scope stops is a
+        phase of the ending, counted in the total the supervisor waits for."""
+        from kiro_crew.mcp_gateway import shutdown_budget as sb
+
+        assert gatewayd._COPY_SCOPE_STOPS_SECS == sb.COPY_SCOPE_STOPS_SECS
+        ending = sb.DRAIN_SECS + sb.POOL_SHUTDOWN_SECS + sb.COPY_SCOPE_STOPS_SECS
+        assert ending < sb.TOTAL_SHUTDOWN_BUDGET_SECS == manager._SHUTDOWN_GRACE_SECS
+
 
 class TestInFlightRequests:
     def test_idle_backend_reports_zero(self):

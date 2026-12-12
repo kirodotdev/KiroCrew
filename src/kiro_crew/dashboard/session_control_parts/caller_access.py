@@ -1291,3 +1291,99 @@ def code_channel_root(state: "DashboardState | Any", slot: Any) -> str:
             return parent
         parent = str(getattr(creator, "_created_by", "") or "")
     return ""
+
+
+def _refuse_if_crew_paused(caller_key: str, caller_slot: Any) -> None:
+    """Raise 409 ``crew_paused`` when a conductor mode "Pause all" holds the caller's crew.
+
+    Every verb that opens a session (create, fork) asks it: a paused crew starts
+    no new member until Resume all, from its root or from any member of its crew.
+    """
+    from kiro_crew import bot_pause, crew_pause
+
+    if crew_pause.blocks_create(caller_key, lambda: crew_pause.slot_is_pause_root(caller_slot)):
+        raise SessionControlError(
+            bot_pause.paused_text(caller_slot, "create"),
+            code="crew_paused",
+            status=409,
+        )
+
+
+#: ``(caller, item)`` pairs whose create was already exempted from the rate window,
+#: so one unbound item exempts one create. Bounded: oldest dropped past the cap.
+_LEDGER_EXEMPT_USED: "dict[tuple[str, str], None]" = {}
+_LEDGER_EXEMPT_CAP = 4096
+
+
+async def _ledger_dispatch_exempt(caller_key: str, item_id: str) -> bool:
+    """Whether this create opens the worker of an open, unbound item the caller owns.
+
+    Read from the caller's OWN ledger, never from the request: an id naming no
+    such item, a closed one, one already bound, or one that exempted a create
+    before, is counted against the window like any other create.
+    """
+    if not item_id or not isinstance(item_id, str):
+        return False
+    from kiro_crew import session_ledger, work_ledger
+
+    pair = (caller_key, item_id)
+    if pair in _LEDGER_EXEMPT_USED:
+        return False
+    conductor = session_ledger.ledger_key(caller_key)
+    try:
+        item = await asyncio.to_thread(work_ledger.read_work_item, conductor, item_id)
+    except Exception:  # noqa: BLE001 -- an unreadable ledger only loses the exemption
+        return False
+    if item is None or item.is_terminal or item.worker_session_key:
+        return False
+    if pair in _LEDGER_EXEMPT_USED:
+        return False  # a concurrent create took it while this read ran
+    _LEDGER_EXEMPT_USED[pair] = None
+    while len(_LEDGER_EXEMPT_USED) > _LEDGER_EXEMPT_CAP:
+        _LEDGER_EXEMPT_USED.pop(next(iter(_LEDGER_EXEMPT_USED)))
+    return True
+
+
+def release_ledger_exempt(state: Any, caller_session_key: str, item_id: str) -> None:
+    """Give back the exemption of a create that was refused or failed.
+
+    The exemption is taken when the rate window is spent, before the cap checks,
+    so a create a cap refused would otherwise use it up and its retry would wait
+    in the window like any other create. Called by each caller of
+    ``create_session`` that passes a ``ledger_item_id``, on its refusal.
+    """
+    if not item_id:
+        return
+    rate_key = caller_slot_key(state, caller_session_key)
+    if rate_key:
+        _LEDGER_EXEMPT_USED.pop((rate_key, item_id), None)
+
+
+async def _spend_create_rate(
+    state: Any, caller_session_key: str, ledger_item_id: str, dry_run: bool
+) -> bool:
+    """Spend one session create of the caller's window, waiting for room, never refusing.
+
+    Called before the create's warm-up, so the wait cannot sit between it and the
+    synchronous gates. A create for an open, unbound item on the caller's own work
+    ledger (``work_dispatch``) is not counted, once per item. The ledger's open-item
+    cap is lifted by default where chats share, so it does not bound a dispatch loop;
+    what does is the ``work_dispatch`` approval (one per call), the agent budget on
+    the turns those sessions run, and the host. Under Trust or auto-approve that
+    approval asks no one, so the agent budget and the host are what bound it there. A dry run spends nothing. False only when the caller cannot be identified.
+
+    With the runtime fabric off it spends nothing and returns False: the create then
+    takes main's window at its rate guard (``session_create``), refused when full,
+    every create counted.
+    """
+    from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, wait_for_create
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if dry_run or not runtime_fabric_on():
+        return False
+    rate_key = caller_slot_key(state, caller_session_key)
+    if not rate_key:
+        return False
+    if await _ledger_dispatch_exempt(rate_key, ledger_item_id):
+        return True
+    return await wait_for_create(SESSION_CREATE, rate_key)

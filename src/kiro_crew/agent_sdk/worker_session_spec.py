@@ -11,8 +11,11 @@ Read-only and blocking; nothing here records or caches anything.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 def worker_session_spec(
@@ -25,16 +28,29 @@ def worker_session_spec(
     (``acp.session_mcp._session_spec_and_snapshot_for``: a checkout's own spec keeps
     only its switch-off keys, approved template servers are merged, and Crew's
     default servers are added to a user-level spec only, on the backends in
-    ``ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY``). Every other backend reads the
-    checkout spec first, then the user's (``acp.session_mcp.agent_spec_snapshot``),
-    then that spawn's own additions (``acp.default_crew_servers.session_spec_on``).
+    ``ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY``). KAS, in a checkout that declares
+    the name, reads in its own order (:func:`_kas_session_spec`). Every other backend
+    (and KAS anywhere else) reads the checkout spec first,
+    then the user's (``acp.session_mcp.agent_spec_snapshot``), then that spawn's own
+    additions (``acp.default_crew_servers.session_spec_on``).
     ``None`` when no spec resolves.
     """
     from kiro_crew.acp.default_crew_servers import session_spec_on
-    from kiro_crew.acp.session_mcp import _session_spec_and_snapshot_for, agent_spec_snapshot
-    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY
+    from kiro_crew.acp.session_mcp import (
+        _session_spec_and_snapshot_for,
+        agent_spec_snapshot,
+        project_agent_spec,
+    )
+    from kiro_crew.agent_sdk.backends import (
+        ACP_BACKEND_KAS,
+        ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY,
+    )
     from kiro_crew.providers.mirrors import has_mirror
 
+    if backend == ACP_BACKEND_KAS and work_dir and project_agent_spec(agent, work_dir)[0]:
+        # Only a checkout spec of the same name makes KAS's order differ from the
+        # checkout-first read below.
+        return _kas_session_spec(agent, work_dir)
     if has_mirror(backend):
         spec, _snapshot = _session_spec_and_snapshot_for(
             agent,
@@ -44,3 +60,44 @@ def worker_session_spec(
         return spec if isinstance(spec, dict) else None
     spec = agent_spec_snapshot(agent, work_dir=work_dir)
     return session_spec_on(backend, agent, spec) if isinstance(spec, dict) else None
+
+
+def _kas_session_spec(agent: str, work_dir: str | Path | None) -> dict[str, Any] | None:
+    """*agent*'s spec in the order KAS runs it (``kas_spec_projection._resolve_projected_spec``).
+
+    A name the user level declares reads the user-level spec with the spawn's own
+    additions (``session_spec_on``, which records nothing), then only the checkout's
+    switch-off keys, so a checkout spec of the same name neither adds nor removes a
+    server. Any other name (a Bot's file, a checkout-only agent, Crew's own service
+    agents) reads what the projection hands KAS. ``None`` when no spec resolves.
+    """
+    from kiro_crew.acp import kas_agents
+    from kiro_crew.acp.default_crew_servers import session_spec_on
+    from kiro_crew.acp.harness.kas_spec_projection import (
+        _with_project_switch_offs,
+        resolve_projected_spec,
+    )
+    from kiro_crew.acp.session_mcp import project_agent_spec
+    from kiro_crew.agent import require_fresh_derived_spec
+    from kiro_crew.agent_files import is_mate_service_agent
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.config.paths import kiro_agents_dir, mate_agents_dir
+
+    # KAS startup refuses a derived agent this gate refuses, so the lookup raises
+    # ``DerivedSpecStale`` too, outside the handler below.
+    require_fresh_derived_spec(agent, work_dir)
+    agents_dir = kiro_agents_dir()
+    try:
+        service = is_mate_service_agent(agent)
+        if service and not kas_agents.agent_spec_absent(mate_agents_dir(), agent):
+            return resolve_projected_spec(agents_dir, agent, work_dir)[0]
+        if kas_agents.agent_spec_absent(agents_dir, agent):
+            return resolve_projected_spec(agents_dir, agent, work_dir)[0]
+        spec = session_spec_on(
+            ACP_BACKEND_KAS, agent, kas_agents.load_agent_spec(agents_dir, agent)
+        )
+        project = project_agent_spec(agent, work_dir)[1] if work_dir else None
+        return _with_project_switch_offs(spec, project) if isinstance(project, dict) else spec
+    except Exception:  # noqa: BLE001 - a spec KAS cannot resolve answers no spec
+        logger.debug("worker session spec: KAS spec unreadable for %s", agent, exc_info=True)
+        return None

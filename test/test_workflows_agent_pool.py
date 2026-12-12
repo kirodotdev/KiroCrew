@@ -15,7 +15,7 @@ import asyncio
 import pytest
 from overload_fakes import settle_dependency_park, settle_store_writes
 
-from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout, finished
 from kiro_crew.workflows.agent_pool import _WorkflowSessionWorker, build_pooled_agent_fn
 
 
@@ -186,6 +186,37 @@ async def test_bounded_by_max_workers():
         await pool.shutdown()
     # At most 2 live workers ever → at most 2 cold starts for 6 tasks.
     assert sessions.cold_starts <= 2, sessions.cold_starts
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_bounded_by_max_workers_and_its_spares():
+    """With the runtime fabric on, while tasks wait one spare worker (2 // 2) may be
+    started so a task need not wait for a reset made ahead → at most 3 cold starts."""
+    sessions = _FakeSessions()
+    agent_fn, pool = build_pooled_agent_fn(sessions, run_id="r4", max_workers=2)
+    try:
+        await asyncio.gather(*(agent_fn(f"t{i}", {}) for i in range(6)))
+    finally:
+        await pool.shutdown()
+    assert sessions.cold_starts <= 3, sessions.cold_starts
+
+
+@pytest.mark.asyncio
+async def test_an_off_run_with_no_concurrency_warms_mains_four_workers():
+    """With the runtime fabric off a run that sets no concurrency starts at most
+    main's four warm workers (``runner.run_width``), however wide its wave."""
+    from kiro_crew.workflows.runner import run_width
+
+    sessions = _FakeSessions()
+    agent_fn, pool = build_pooled_agent_fn(
+        sessions, run_id="r-off", max_workers=run_width(None), max_starting=2
+    )
+    try:
+        await asyncio.gather(*(agent_fn(f"t{i}", {}) for i in range(24)))
+    finally:
+        await pool.shutdown()
+    assert run_width(None) == 4 and sessions.cold_starts == 4, sessions.cold_starts
 
 
 @pytest.mark.asyncio
@@ -1730,3 +1761,82 @@ async def test_every_reuse_runs_the_account_check_and_a_healthy_session_stays_wa
     assert sessions.identity_checks == 7
     assert sessions.cold_starts == 1
     assert sessions.resets == 0
+
+
+@pytest.mark.asyncio
+async def test_each_run_admits_its_steps_on_a_lane_of_its_own():
+    """Two runs of width 2 run 4 steps at once while the shared lane admits 1:
+    a run's width is its own, so runs do not queue behind each other."""
+    from kiro_crew.taskq.adapters.runner import RunnerAdmission, RunnerLane
+    from kiro_crew.workflows.agent_pool import admitted_agent_fn
+
+    shared = RunnerLane(1, mode="aimd")
+    admission = RunnerAdmission(None, lane=shared)
+    running = 0
+    peak = 0
+    all_in = asyncio.Event()
+
+    async def agent_fn(prompt, opts):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        if running == 4:
+            all_in.set()
+        await finished(all_in.wait(), "all_in.wait()")
+        running -= 1
+        return prompt
+
+    a = admitted_agent_fn(agent_fn, admission, run_id="ra", width=2)
+    b = admitted_agent_fn(agent_fn, admission, run_id="rb", width=2)
+    out = await finished(
+        asyncio.gather(a("1", {}), a("2", {}), b("3", {}), b("4", {})),
+        'asyncio.gather(a("1", {}), a("2", {}), b("3", {}), b("4",...',
+    )
+
+    assert out == ["1", "2", "3", "4"] and peak == 4
+    assert shared.running == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fabric", [False, True])
+async def test_an_unselectable_backend_writes_mains_row_and_refuses_at_the_call(
+    tmp_path, monkeypatch, fabric
+):
+    """A call naming a backend this build cannot select writes the row main writes
+    (accepted, claimed, starting, running, failed) and the script gets the call's own
+    ``WorkflowSpawnRefused``, with the runtime fabric off and on. The early backend read
+    that judges memory never refuses it ahead of the row."""
+    import kiro_crew.taskq.model as m
+    from kiro_crew.taskq.adapters.runner import RunnerAdmission, RunnerLane, workflow_task_id
+    from kiro_crew.taskq.store import TaskStore
+    from kiro_crew.workflows.agent_exec import WorkflowSpawnRefused
+    from kiro_crew.workflows.agent_pool import admitted_agent_fn
+
+    if fabric:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
+    store = TaskStore(tmp_path / "tasks.db", network_fs=False).open()
+    try:
+        agent_fn, pool = build_pooled_agent_fn(_FakeSessions(), run_id="ub1")
+        admission = RunnerAdmission(store, lane=RunnerLane(2, mode="aimd"))
+        fn = admitted_agent_fn(agent_fn, admission, run_id="ub1", session_key="parent")
+        try:
+            with pytest.raises(WorkflowSpawnRefused):
+                await finished(fn("x", {"backend": "no-such-backend"}), "the refusal")
+        finally:
+            await pool.shutdown()
+        await settle_store_writes(store)
+        row = workflow_task_id("ub1", 1)
+        events = await asyncio.to_thread(store.events, row)
+        steps = [(e.kind, e.data.get("to")) for e in events]
+        assert steps == [
+            ("accepted", None),
+            ("claimed", None),
+            ("transition", m.STARTING),
+            ("transition", m.RUNNING),
+            ("transition", m.FAILED),
+        ], steps
+        assert await asyncio.to_thread(store.state_of, row) == m.FAILED
+    finally:
+        store.close()

@@ -45,11 +45,13 @@ POST /api/session-ledger/record api_session_ledger_record
 HEAD /api/work-ledger api_work_ledger_get
 GET /api/work-ledger api_work_ledger_get
 POST /api/work-ledger/record api_work_ledger_record
+POST /api/work-ledger/dispatch api_work_dispatch_batch
 HEAD /api/work-ledger/brief api_work_brief
 GET /api/work-ledger/brief api_work_brief
 HEAD /api/work-ledger/accept-eval api_work_ledger_accept_eval
 GET /api/work-ledger/accept-eval api_work_ledger_accept_eval
 POST /api/work-ledger/report api_work_report
+POST /api/work-ledger/grant-mcp api_work_grant_mcp
 POST /api/work-ledger/rebuild api_work_ledger_rebuild
 POST /api/mediated-secret-capability api_mediated_secret_capability
 POST /api/mediated-secret-request api_mediated_secret_request
@@ -291,6 +293,7 @@ GET /api/ask-question/pending api_ask_question_pending
 POST /api/ask-question/dismiss api_ask_question_dismiss
 POST /api/ask-question/{ask_id}/answer api_ask_question_answer
 POST /api/agent-ask/open api_agent_ask_open
+POST /api/agent-ask/watch api_agent_ask_watch
 POST /api/agent-ask/{ask_id}/wait api_agent_ask_wait
 POST /api/agent-ask/{ask_id}/withdraw api_agent_ask_withdraw
 HEAD /api/artifacts api_artifacts_list

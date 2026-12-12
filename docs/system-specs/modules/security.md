@@ -48,6 +48,97 @@ resolve to more than one session tree. Binding readers skip the row, so an index
 that exists but cannot be read is never rewritten: every writer reads it strictly first
 (`agent_scratch_trees._index_payload`), leaves it as it is, and takes its write-failure path.
 
+### MCP HTTP endpoint for a session's shared servers
+
+`gatewayd` serves, on `127.0.0.1` only, the KAS sessions it was granted: Kiro Crew's
+own servers and the person's servers main's sharing rule stubbed for that session
+(`mcp_gateway/http_front.py`; design in
+[mcp](../../architecture/mcp.md#shared-servers-over-loopback-http)). The listening
+socket is the gateway's (`mcp_gateway/http_listener.py`): no `SO_REUSEADDR` or
+`SO_REUSEPORT`, held open for the gateway's life and handed to each gatewayd it
+spawns (which clears its inheritable flag), so no other OS user can bind the port while
+the gateway lives, gatewayd restarts included, and a token is only honoured on a
+listener that has been ours since it was minted; a gatewayd handed none runs no front.
+Linux and macOS only. The bearer token is minted per session by the gateway and is not
+the stub token; it is in no env, argv or file, and reaches gatewayd only in an
+`http_grant` frame whose peer must be the daemon's owning gateway, a narrower gate than
+the same-uid socket admits for other control frames. With the runtime fabric off,
+gatewayd treats neither `http_grant` nor `http_revoke` as a control frame, as on main. Grants are keyed by the token's
+SHA-256 and nothing logs the token. Refused with `401` and no body, before any body is
+read: no or unknown token, a foreign `Host` (DNS rebinding), any `Origin` (a browser).
+Before that check a connection can make the parser hold at most 24 headers, each with
+a name and a value of at most 2 KiB, and a 2 KiB request line: about 98 KiB of input
+(measured by the second security review: at most about 87 KiB of memory per such
+connection, about 2.8 GiB at a connection cap of 32768). A POST body that is not one JSON-RPC 2.0 message, or that names a
+`type`, is `400`. Any OS user can connect, so the listener caps its connections (half
+the descriptor limit, at least 1024) and bounds header reads (30 s) and idle keep-alive
+(75 s) on the dashboard's hardened runner. A grant ends on revoke or when its runtime
+pid is gone or recycled.
+
+The front's own decisions are SEL `api_access` rows (`source=gateway`, written by
+`daemon/audit._audit_front`; the token and its digest are never in one): a grant kept
+(`mcp-gateway.http-grant`, `allowed`, the session key, its servers), a grant's end
+(`revoked`, with why: revoked, runtime gone, replaced, idle; a stop of the front is one
+row naming the count), a restart's re-grant pass (one `allowed` row naming the count,
+caller `gatewayd`), a refused grant or revoke (`denied`, the reason; a sender that is
+not the owner is named `pid:<n>`, whatever the reason and whatever session key its frame
+names, since `no listener` is answered before the owner check), and a
+request refused `401` (`mcp-gateway.http-request`, `unverified-peer`, `no live grant`)
+or `404` (the grant's session, `not served by this grant`). A refusal of one kind for
+one caller is written once per 60 s window and the rest are counted onto the next row
+(`repeated=N`), flushed by the 30 s grant sweep and at the front's stop; past 1024
+open windows every one is written at once. A served request writes nothing, and a failed write never changes a
+decision. A per-chat copy forwards every session's request as the copy's caller; each
+call's own rows (`mcp-gateway.tab-call`, `mcp-gateway.tools-list-visibility`) also name
+the session that sent it (`sent_by=`), and each MCP session opened on a copy writes its
+own `mcp-gateway.connect` row (`test_mcp_http_front_audit.py`,
+`test_mcp_http_per_chat_sender_audit.py`).
+
+Residuals:
+
+- The token is in the gateway's and KAS's memory, readable by a process at the
+  operator's uid that can read that memory; it reaches only that session's granted
+  servers, the same reach that session's own agent already has.
+- **Holding the cap.** Another OS user, or a sandboxed shell (the `standard` sandbox has
+  no network namespace), can hold every connection under the cap by sending one
+  request without a token every 70 s on each (each is answered `401` and kept alive).
+  The person's new http connections then fail with "Server disconnected", and a
+  session does not fall back to its stub. Availability only; nothing is read.
+- **Known limit, accepted by the owner on 2026-11-29 ("接受"): an engine outlives both the
+  gateway and gatewayd.** It needs three things at once: an in-app restart whose
+  pre-restart chat close times out (`close_sessions_for_restart` is bounded and restarts
+  anyway), so an engine outlives it and the same-pid boot sweep, which keeps rows
+  tagged with its own pid; gatewayd exiting after that (it starts its exit 15 to 30 s
+  after its owning gateway is gone and reaped, `_owner_liveness_sweeper`, and its
+  shutdown closes the port first, `http_front.stop`); and another OS user on the
+  machine who binds the freed port first. That user can read every MCP request the
+  engine sends (tool names and arguments) and answer the engine with false tool lists
+  and results, which can steer it into the tools its projection auto-approves. That
+  user cannot call the person's servers (nothing behind the port reaches them) and
+  cannot keep a usable token (no daemon or later gateway honours one it did not mint).
+  Each front element pins KAS's OAuth callback to that same port
+  (`_meta.kiro.oauth.redirectUri`, `http_session.http_element`), which leaves that user
+  no more than today:
+  - **Mid-session, while that user holds the port.** If that user plays an OAuth server
+    there, the engine's bind on the port fails before it sends `_kiro/openExternalUrl`.
+    Measured on KAS 0.66.117: 0 listeners and 0 requests to the client. Without the pin,
+    the engine sent the client that user's `/authorize` link.
+  - **At connect time (`session/new`).** With or without the pin, the engine writes that
+    user's `/authorize` address into `_kiro/mcp/status.authorizationUrl`. Crew does not
+    read that field.
+  - **If that user frees the port after registration.** The engine binds the port itself
+    and sends the link, as it does today without the pin.
+
+  A broker that will not stop leads only to an adopt of the running gatewayd, which
+  keeps serving the same socket, never to a surviving engine. Measured: the gateway was
+  killed 3 times while a chat ran a long shell call; the engine was gone 0.51 s after
+  the kill each time, and the port was never free while an engine lived. Not measured:
+  an engine carrying 1000 chats, macOS, Windows (Windows keeps stubs and runs no
+  front). When the gateway comes back, nothing reattaches the old engine: the new
+  image only reaps its pid when it exits (`adopt_inherited_children`); the chats open
+  again on new sessions with a new token and a new grant, the ones with a running turn
+  from the restart record (`resume_after_restart`) and the others at their next turn.
+
 ### MCP launch authorization leaves
 
 The `approvals.json` file in the crew-home `mcp-launch-approvals/` directory
@@ -295,6 +386,14 @@ session's token is refused with a fallback class, so the server runs per chat
 inside the runtime's sandbox. Kiro Crew's own control plane stays on the gateway,
 exempted only when its target passes the control-plane check before anything is
 started and its backend attests at spawn, never by its reserved name.
+Each of Kiro Crew's own servers reaches a confined session as a stub exactly when
+main would stub it: main's rule is `config/integration_sections._resolve_stub_servers`
+without the sharing default that stubs them for every other session. Each other one
+the session neither injects as a stub nor withholds from its spec, so its own engine
+starts it inside its sandbox (`mcp_gateway/crew_placement.crew_spec_side`). Every
+path reads that answer once for both halves of the array: the KAS start and reload and
+the mirror path once per session start, the AcpClient path once per assembly
+(`_resolve_session_mcp_servers`), whose read the stubs it injects later take.
 A caller outside every confined runtime is served
 as before; a process that leaves that tree (a double fork) and presents no token
 is one of them. The orderings and residuals are in the
@@ -1656,6 +1755,13 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
 - `_child_realpath.py` — the symlink-resolution worker the bounded resolver in
   `paths_resolver.py` runs as a script in its own interpreter (`python -S`) through
   `kiro_crew.subprocess_pool`; never imported.
+  The pool waits on each child's pipe with `platform_compat_fdwait.wait_readable`
+  (`poll`), never `select.select`: a child respawned once the gateway holds more than
+  1023 descriptors gets a pipe numbered past `FD_SETSIZE`, and `select` raising there
+  refused every path judgment (`test_fd_wait_past_1023.py`).
+  A request that raises an error the pool does not name is passed to the caller
+  unchanged, and that child is killed and replaced, never handed back with an unread
+  answer in its pipe (`test_subprocess_pool_unexpected_error.py`).
 - `inline_payload.py` — static mint-name checks for inline Python payloads selected
   by the argv floor; it selects its own interpreter token in each statement
   (`_names_an_inline_interpreter`). It folds constant string expressions, resolves supported call
@@ -3250,6 +3356,8 @@ container detection; `sandbox_unavailable` the consent, guidance and refusal whe
 backend confines, the SSH agent-forward verdict and the cron-child audit refusal; `sandbox_wrap` choosing a spawn's backend (the cache, `detect_backend`)
 and `wrap_argv`; `sandbox_cgroup` the per-spawn scope probe and its sizing;
 `sandbox_slice` the agents-slice ceilings and pressure and `cgroup_scope_argv`;
+`sandbox_slice_reclaim` the agents slice's page-cache reclaim
+(`reclaim_agents_slice_page_cache`);
 `sandbox_rlimit` the rlimit-applying spawn wrappers; and `sandbox_spawn` the entry
 points callers spawn through (`sandboxed_spawn_argv`). `sandbox.py` itself keeps only
 its BASE imports, the `sandbox_plan` aliases and the facade. A new mask
@@ -4006,7 +4114,7 @@ transfer may hold its worker for a long time on a healthy mount.
 - **Cron script bodies are not shell subjects.** `mcp_cron._vet_script_contents` scans a script body with whole-body, source-aware, linear detectors only: a credential-path spelling anywhere (`_CRON_CRED_PATH_RE`), a protected secret env var by `$NAME` or bare name, and an exfiltration URL (`scan_exfiltration_urls`), under its own size ceiling (`MAX_SCANNABLE_SOURCE_BODY_CHARS`, 256 KiB, aliased by `_MAX_SCRIPT_SCAN_BYTES`; the reader probes one byte past it so an oversized body is refused rather than vetted on a prefix). It does NOT call `is_denied` or `is_sensitive_bash_command`. Handing the body to the shell gate makes every shell-grammar pass a class of permanent false denial on ordinary scripts: newlines read as pipeline stages, `|` in a regex literal and an `os.environ` read assemble an `env | grep` pipeline, and an English docstring opening with "Find …" parses as a command line. An AST layer over the body cannot tell `open(a + b)` from `re.compile(a)` either: static text analysis of a Turing-complete body is not a fence, so none runs. The runtime control for what a script may OPEN is the sandbox `run_script` spawns it in (`wrap_argv` bind-masks the crew home's credential leaves, the vault and the keystone in `cc` mode, and strict mode for a secret-granted run); the body scan stops the obvious register-a-malicious-script case and nothing more, and the `cron_add` approval prompt covers destructive-op risk. **Ratchet**: `test_script_body_is_never_a_shell_gate_subject` (cron) and `test_the_shell_gate_has_no_source_body_entry_point` (liveness) pin that the shell gate's signature is `(command, *, enabled_ids)` and that no source-body entry point exists. Do not re-couple them: a new detector for scripts belongs in `_vet_script_contents` as a whole-body match, or in the sandbox.
 - **No indirection is resolved, and that is the boundary rather than a gap.** The matchers that briefly did — an assignment-resolved view, a `/./` collapse, a `cd` re-rooting onto the trust root, a welded redirect prefix — are gone, and the reason is structural rather than a scope judgement. This gate reads command TEXT, while a spawned shell reaches a file through an `open()` that never routes through the tool gate, so `sandbox_leaves.py`'s own note is decisive: a path fenced only here "is readable through any sandbox mode". Six review rounds demonstrated the consequence empirically by producing a new spelling every time (`V=$HOME`, brace expansion, `find -exec`, an argument-position assignment, `/./`, a glued `>leaf`, an assignment feeding a `cd`, a conditional reassignment, glued statement boundaries, `pushd`); each closure narrowed an unbounded set by one. **What bounds a subprocess is the OS layer**, which gives every crew-home leaf one of three dispositions: `HIDDEN` (bind-masked in every mode — the credential homes, `.env`, `live_target.json`), `READONLY` (read by in-sandbox code, never writable — the governance ceiling, so the agent cannot choose its own ceiling in any mode), or `VISIBLE` (needs read and write in-sandbox, so it rests on the tool gate alone). The `pi-gate` leaf is `READONLY`: the pi backend's `adapter_hidden_credential_dirs` exclusion lets its child execute the launcher and read the sealed extension, while the same floor-derived mask still hides `run/gateway-<port>.secret`; the file-tool floor fences both leaves. It is precreated and no-follow pinned exactly like `browser-harness`, so the directory is a read-only mountpoint before any sandbox starts rather than a writable name on every install that has not run pi yet, and `_materialize_sealable_ceilings` treats it as it treats every other entry — no per-adapter branch, so an unsafe state refuses the spawn. `acp.harness.pi._pi_gate_artifact_dir` re-checks the same states (dangling symlink, symlink to a directory, regular file, wrong mode) on the pi spawn path before the sandbox is built, so a pi session refuses with a message naming the directory it resolves. The residual this leaves is that a squat at the leaf refuses any backend's spawn, not only pi's; it is the shape the adjudicator judged human-acceptable, in preference to conditioning a shared seam on one adapter. `test_sandbox_governance_mask.py` pins the union of the three equal to the crew-home half of `sensitive_home_dirs()`. Two residuals follow directly and are stated rather than matched around: `READONLY` permits the ceiling READ by design (masking a policy file resolves it to the permissive standalone default, which removes the ceiling instead of protecting it), and `sel_hmac.key` is `VISIBLE`, so the SEL audit key has no OS fence and no bash-layer fence either (`is_sensitive_path` still refuses it on the file-tool path). Closing that means moving its in-sandbox reader behind the gateway so the leaf can become `HIDDEN`, never another matcher.
 - **Bounded cost (liveness invariant).** The gate runs synchronously on the event loop under the 25 s loop-stall watchdog, so its worst case is the gateway's worst case. Every remaining matcher except one reading of the payload walk (below) is linear in the subject, and `MAX_SCANNABLE_COMMAND_CHARS` turns that into a wall-clock ceiling. The IMDS and env-cred tiers stay `O(k*n)` in the count of verb tokens and are bounded by the ceiling (<= 60 ms at 20 KB). The payload walk reads the quote state at every step of the text once (`_quote_states`), and `_substitution_bodies` and `shell_commands.without_substitutions` hand each `$(` / `<(` / `>(` span's open its state, so `_matching_close_paren` starts there instead of re-reading the text before it; the steps from the open on are the ones a walk from offset 0 takes, so every span closes where it did. The walk's cost is paid once per distinct text in a decision (the `sharing_views` cache above), and the `${...}`-aware second paren walk runs only when the span the first walk read holds a `{`, since without one both walks take the same steps. That second walk is the reading that is not linear yet: where it cannot close a span it reads on to the end of the text before the paren-only span stands, once per such span, so its cost is `O(spans x length)` in those spans. Pinned on work counts by `TestOneDecisionWalksEachTextOnce` (`test_denied_commands_security_cost.py`): scanner steps stay under ten per character of a heredoc with a span on every line and of a command with a redirect cut by a substitution on every line, and a span resumed at its open closes where a walk from the start does.
-- `hooks.on_tool_call` runs **both** `is_sensitive_path` and `is_sensitive_bash_command` on the **normalized** tool title regardless of the kiro-cli `Reading: `/`Running: ` display prefix, and then the deny-rule catalog on the raw command. The claude-agent-acp adapter sets a file-read tool's title to the bare path and a Bash tool's title to the bare command (no prefix), so gating either check on the prefix would let credential reads through on an alternate ACP backend. `is_sensitive_path` resolves the title as a path (a bare `~/.aws/credentials` matches; `cat ~/.aws/credentials` resolves to a non-sensitive path and passes every text layer; whether the read then succeeds is decided by the sandbox mode, see the shell-gate bullet).
+- `hooks.on_tool_call` runs **both** `is_sensitive_path` and `is_sensitive_bash_command` on the **normalized** tool title regardless of the kiro-cli `Reading: `/`Running: ` display prefix, and then the deny-rule catalog on the raw command. The claude-agent-acp adapter sets a file-read tool's title to the bare path and a Bash tool's title to the bare command (no prefix), so gating either check on the prefix would let credential reads through on an alternate ACP backend. `is_sensitive_path` resolves the title as a path (a bare `~/.aws/credentials` matches; `cat ~/.aws/credentials` resolves to a non-sensitive path and passes every text layer; whether the read then succeeds is decided by the sandbox mode, see the shell-gate bullet). With the runtime fabric preview on, for a KAS built-in call only (`kas_builtin_ids`, a trusted identity, no MCP server: `ToolCall.path_base_dir`, `hook_runtime/tool_identity.py`), a relative title or `path` argument is anchored to the session's own folder (`spec_write_cwd`, where KAS resolves it) when that folder is absolute; a generic title such as `Read File` resolved under a gateway started inside a fenced crew-home leaf (`work-ledger`) refused every file call that session made. With the preview off, and for every other call (an MCP call on any harness, named or not, an untrusted identity, another harness's built-in), the gateway's working directory stays the anchor, as on main, and so does the streamed-permission tier ahead of this gate (`llm_helpers_parts/tool_input_denials.py` `_title_denial` and `_first_tool_input_denial`), which judges relative spellings with no session folder.
 - When no shell command was recovered -- a harness that streams its shell tool under a kind other than `execute`, as the DeepSeek harness does with `bash` as `other` -- and the call names no MCP server, `hooks.on_tool_call` judges the tool's own `command`/`cmd` argument (a non-empty string) with the shell-class checks (`is_sensitive_bash_command` and `audit_bash_exfiltration`) and the deny-rule catalog, never with the path tier. Deny-only: allow paths and the shell path exemption still key on `is_shell` and the recovered command. A call that names its MCP server is left out, because its `command`-named arguments are not shell text. A harness that names no server for its MCP calls (opencode, dsh, pi) cannot be told apart there, so such a call's `command` argument is matched too. claude-agent-acp names the server only for a server Crew placed on the session array (`permission_requests.claude_mcp_identity`, [claude-code-provider](claude-code-provider.md)), so such a call is left out exactly as a kiro-cli MCP call is, and a call on any other claude server (the user's own `~/.claude` config) is still matched. A value over `MAX_SCANNABLE_COMMAND_CHARS` is refused unscanned, by pass 0 of `is_sensitive_bash_command`, before the catalog runs. Pinned by `test/test_hooks_raw_command_deny.py`.
 - **A cut-short shell title is judged uncut (`hooks.untruncated_shell_title`).** kiro-cli titles a shell call `Running: <command>` and cuts the command to its first 197 characters plus `...`; the claude-agent-acp adapter sends the whole bare command. The deny planes judge the title beside the recovered command, and a structural rule reads the end of the cut text as the end of the command: a push whose refspec starts past character 197, its title ending inside a `--force-with-lease` value, was refused by the git-publish floor as `git-publish-push-bare` although it names its remote and branch. When the title, without its display prefix, is a non-empty leading slice of the recovered command, shorter than the command, followed by `...` (the slice length is not pinned to kiro-cli's 197, so a release that moves the cut does not bring the over-block back), `hooks.on_tool_call` (its security and deny targets) and `_resolve_permission`'s title tier judge it as that display prefix followed by the whole command, which is how a short command's title is already judged. Every character the cut title shows is in the command, so a SHIPPED rule's verdict that only the cut text earns is about text that never runs. An operator's own rule is different, because it may be written against exactly the string kiro-cli displayed, `...` included: so a rebuilt title is also judged as sent by every rule the operator authored — their enabled `user_added` regexes (`HookManager.operator_denied_regexes`), and in `on_tool_call` their `auto_deny_tools` globs and the companion overlay (in the glob tier, from `PolicyAuthority.effective_patterns()`: `PolicyAuthority.is_denied_synthesized_target` judges the overlay with `is_denied`, floors included, so routing the cut text through it would run the git-publish floor whenever a companion adds a pattern) — and by no shipped rule or floor, through `is_denied_synthesized_target(..., segments=True)`, which runs `is_denied`'s whole-string and per-segment pattern passes (`_deny_pattern_passes`, with their segment views and carve-outs) over only the patterns it is handed, so a rule anchored to one chained command of the cut title (`^echo blocked .*\.\.\.$`) still meets that command, and runs no shell-syntax floor. That tier only adds denials. The title is rebuilt rather than dropped so a deny glob written against the prefixed form (`Running: git push*`) still meets the whole command. Only that cut shape is rebuilt: a title that begins the command without the marker (a model-authored `terraform apply` over `terraform apply -auto-approve`), a marked slice taken from anywhere but the start or not shorter than the command, an LLM-authored description or a title over a different command is judged verbatim, which keeps the dangerous-title-behind-a-benign-command protection and any rule that matches the title alone; a call with no recovered command (a non-shell tool) is unchanged; governance and the grant tiers keep reading the title as sent. Pinned by `TestTruncatedShellTitleIsJudgedUncut` and `TestSentTitleWithACompanionOverlay` (`test_hooks.py`) and `TestTruncatedShellTitleTier` (`test_llm_helpers_tool_input_offload.py`).
 - **The cron approval record lives under `cron-history` because that leaf has been hidden as long as the signing key.** The store directory `cron-store` is sealed read-only only in a sandbox started by a build with that seal; a sandbox an earlier build started, still running after an upgrade, can write it. Every such build hides `token_signing.key` and `cron-history` (both became hidden leaves in the same change). So the gateway and the owner's host CLI record an HMAC of each granted record, keyed from `token_signing.key`, in `cron-history/auto-approval/` on every write, and a trusted load drops the grant of a record with no MAC (`cron_service.auto_vouch`, [learn-cron-dashboard](learn-cron-dashboard.md)). That writer can neither compute a MAC nor read, write or delete the record. A new leaf would not do: an earlier build does not mask a name it does not know. Pinned by `test/test_cron_auto_vouch.py::test_an_earlier_build_sandbox_cannot_get_a_planted_auto_trusted`.

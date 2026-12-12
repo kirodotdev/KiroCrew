@@ -1,0 +1,349 @@
+"""An unbound chat goes on by itself after a provider throttle or 5xx.
+
+A chat with no work item (not an app's) whose turn reached the error card on a
+throttle or a non-connection 5xx after the in-turn ladder resumes on
+``worker_recovery``'s schedule, cap and switch, through ``continue_slot_turn``. The
+streak is the pending rows each wait appends (``TRY_META_KEY``), read through one row
+predicate (:func:`_turn_row`); a person's act wins (:func:`_why_not`), and every way a
+wait ends without a dispatch settles it (:func:`_settle`). Spec:
+learn-cron-dashboard.md, "An unbound chat resumes by itself".
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import weakref
+from typing import Any, NamedTuple
+
+from kiro_crew.dashboard import chat_utils as cu
+from kiro_crew.dashboard.state import _is_turn_inject, is_stop_event_row
+from kiro_crew.dashboard.system_notices import is_system_notice
+from kiro_crew.history_schema import HUMAN_TURN_META_KEY
+
+logger = logging.getLogger(__name__)
+REASON, VIA, TRY_META_KEY = "transient", "transient_resume", "auto_resume"
+THROTTLE, SERVER_ERROR, MOVED_ON = "throttle", "server_error", "transient_resume_moved_on"
+#: On the pending row: a person's message opened the streak (it then goes first).
+PERSON_META_KEY = "auto_resume_person"
+#: (throttled, give_up) -> the in-turn ladder's own row: no new string.
+_ROWS = {
+    (True, False): (cu.TRANSIENT_NOTICE_THROTTLE_RETRYING, cu.TRANSIENT_THROTTLE_RETRYING_TEXT),
+    (False, False): (cu.TRANSIENT_NOTICE_RETRYING, cu.TRANSIENT_RETRYING_TEXT),
+    (True, True): (cu.TRANSIENT_NOTICE_THROTTLE_GIVE_UP, cu.TRANSIENT_THROTTLE_GIVE_UP_TEXT),
+    (False, True): (cu.TRANSIENT_NOTICE_GIVE_UP, cu.TRANSIENT_GIVE_UP_TEXT),
+}
+#: Inject kinds that continue the turn above (a Resume, a replay) rather than open one.
+_CONTINUES = frozenset({"recovery", "user_replay"})
+_GIVE_UPS = frozenset({cu.TRANSIENT_NOTICE_THROTTLE_GIVE_UP, cu.TRANSIENT_NOTICE_GIVE_UP})
+#: Refusals a person's act explains (a running or queued turn, an approval, a Stop):
+#: the give-up row, no bell. Any other refusal or a raise rings it too.
+_PERSON_REFUSALS = frozenset(
+    {"slot_running", "slot_queue_pending", "slot_approval_pending", "slot_stopping"}
+)
+
+
+class Wait(NamedTuple):
+    slot: weakref.ref[Any]
+    tries: int
+    turns: int
+    stop_generation: int
+    throttled: bool
+    person: bool
+
+
+def ended_on_transient(turn: Any, exc: BaseException, row_meta: Any) -> str:
+    """THROTTLE / SERVER_ERROR for an outer runner turn on a plain error row, else ""."""
+    from kiro_crew.llm_helpers import acp_error_resume_cause
+
+    # The throttle's name alone (``error_kind``) still leaves the card a plain one.
+    plain = row_meta == {cu.ERROR_KIND_META_KEY: cu.THROTTLE_ERROR_KIND}
+    if turn._prompt_depth or turn._agent_started or (row_meta and not plain):
+        return ""
+    return acp_error_resume_cause(exc)  # THROTTLE or SERVER_ERROR, the same words
+
+
+def _meta(row: dict) -> dict:
+    meta = row.get("meta")
+    return meta if isinstance(meta, dict) else {}
+
+
+def _try_of(row: dict) -> int:
+    value = _meta(row).get(TRY_META_KEY)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _turn_row(row: dict) -> str:
+    """The one row predicate: "open" (it opens a turn), "answer" (a reply), or "" (it
+    only shows something: a display inject, the file-changes anchor, a notice, Trust or
+    system row, an error card)."""
+    role, meta = row.get("role"), _meta(row)
+    if not row.get("content"):
+        return ""
+    if role in ("user", "nudge", "subagent") or (role == "inject" and _is_turn_inject(meta)):
+        return "open"
+    return "answer" if role == "assistant" and not is_system_notice(role, meta) else ""
+
+
+def _pending_row(messages: list[dict]) -> dict | None:
+    """The pending row the transcript still waits on: the newest one, unless a turn
+    row or a settling row (a give-up row, a Stop) came after it."""
+    for row in reversed(messages):
+        if _try_of(row):
+            return row
+        if _turn_row(row) or _meta(row).get(cu.TRANSIENT_NOTICE_META_KEY) in _GIVE_UPS:
+            return None
+        if is_stop_event_row(row):
+            return None
+    return None
+
+
+def streak(messages: list[dict]) -> tuple[int, bool]:
+    """(tries spent, a person started it) for the interruption the transcript ends on.
+
+    The newest pending row says both. Before one, a row that opens new work starts a
+    new streak: a person's message (person when it carries the human mark), or a
+    nudge, sub-agent or new-work inject (automation's, never a person's); so does a
+    reply no error followed. A Resume or replay inject continues the turn above, even a
+    completed one: the walk goes on to its opener for the person, with a new count. A
+    walk that finds neither in the window is a first throttle: a new count."""
+    errored = continued = completed = False
+    for row in reversed(messages):
+        kind, meta = _turn_row(row), _meta(row)
+        if _try_of(row):
+            return (0 if completed else _try_of(row)), meta.get(PERSON_META_KEY) is True
+        if kind == "open" and row.get("role") == "user":
+            return 0, meta.get(HUMAN_TURN_META_KEY) is True
+        if kind == "open" and meta.get("injectKind") not in _CONTINUES:
+            return 0, False  # a nudge, a sub-agent or a new-work inject: automation's
+        if kind == "answer" and not errored:
+            if not continued:
+                return 0, False
+            completed = True
+        continued = continued or kind == "open"
+        errored = row.get("role") == "error" or (errored and kind != "open")
+    return 0, False  # no boundary in the window: a new count, never the bell
+
+
+def tries_in(messages: list[dict]) -> int:
+    return streak(messages)[0]
+
+
+def _row(slot: Any, throttled: bool, give_up: bool, tries: int = 0, person: bool = False) -> None:
+    notice, text = _ROWS[(throttled, give_up)]
+    meta: dict[str, Any] = {cu.TRANSIENT_NOTICE_META_KEY: notice}
+    if not give_up:
+        meta |= {"kind": cu.TRANSIENT_RETRY_KIND, TRY_META_KEY: tries, PERSON_META_KEY: person}
+    slot.append("error", text, "msg msg-err", meta=meta)
+
+
+def takes_dead_turn(turn: Any, note: str) -> bool:
+    """Schedule an unbound chat's resume; False keeps the bell (cap, switch off, app)."""
+    from kiro_crew.dashboard import worker_recovery as wr
+
+    slot, cause = turn.slot, getattr(turn, "ended_on_transient", "")
+    if note != "chat_stopped_error" or not cause or bool(getattr(slot, "_app", None)):
+        return False
+    tries, person = streak(slot.messages)
+    if not wr.auto_resume_on() or tries >= wr.max_tries():
+        return False
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    _row(slot, cause == THROTTLE, False, tries + 1, person)
+    _schedule(wr.recovery(turn.state), slot, tries + 1, cause == THROTTLE, person)
+    return True
+
+
+def _schedule(rec: Any, slot: Any, tries: int, throttled: bool, person: bool) -> None:
+    from kiro_crew.dashboard import worker_recovery as wr
+
+    rec.due.pop(slot.key, None)  # a newer death replaces an older wait
+    turns, stops = getattr(slot, "_turns_started", 0), getattr(slot, "_stop_generation", 0)
+    rec.chat_waits[slot.key] = Wait(weakref.ref(slot), tries, turns, stops, throttled, person)
+    rec.schedule(slot.key, REASON, "", wr.backoff_secs(tries - 1))
+
+
+def _why_not(rec: Any, name: str, slot: Any, wait: Wait) -> str:
+    """ "" to go on; "moved" (a Stop took the wait, a person's turn or a reply came, the
+    chat closed or the gateway stops: say nothing), "held" (Stop, Pause, relay archive
+    or question: the give-up row) or "unattended" (switch off, past the cap: the
+    give-up row and the bell)."""
+    from kiro_crew import crew_pause
+    from kiro_crew.dashboard import worker_recovery as wr
+    from kiro_crew.dashboard.goal_reminder import gateway_stopping
+    from kiro_crew.dashboard.handlers.ask_question import pending_question_cards
+    from kiro_crew.dashboard.relay_archive import is_relay_archive
+    from kiro_crew.shared_crew.admission_entry import queued_work_ids
+
+    row = _pending_row(slot.messages)
+    if rec.chat_waits.get(name) is not wait or rec.state._slots.get(name) is not slot:
+        return "moved"
+    if gateway_stopping() or row is None or _try_of(row) != wait.tries:
+        return "moved"  # a stop's start reschedules from the row
+    if getattr(slot, "_turns_started", 0) != wait.turns:
+        return "moved"
+    if slot.is_closing:  # the close's point of no return settles it; a refused one lets it fire
+        return "again"
+    if not wr.auto_resume_on() or wait.tries > wr.max_tries():
+        return "unattended"
+    # The drain awaits a queued Shared Crew card's record: a Stop could land after the insert.
+    if queued_work_ids(list(slot._queue)):
+        return "unattended"
+    try:
+        asked = bool(pending_question_cards(rec.state, name))
+    except Exception:  # noqa: BLE001 - unreadable reads as a question waiting
+        asked = True
+    stopped = getattr(slot, "_stop_generation", 0) != wait.stop_generation
+    return (
+        "held" if stopped or asked or crew_pause.holds_slot(slot) or is_relay_archive(slot) else ""
+    )
+
+
+def _settle(rec: Any, name: str, slot: Any, wait: Wait, why: str) -> asyncio.Task[bool] | None:
+    """End a wait that does not dispatch: the give-up row unless a person's turn or a
+    Stop already ended it, and the bell when no person acted."""
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import worker_recovery as wr
+    from kiro_crew.dashboard.chat_runner import _ring_turn_died
+
+    if rec.chat_waits.get(name) is wait:
+        del rec.chat_waits[name]
+    if why == "moved":
+        return None
+    row = _pending_row(slot.messages)  # this wait's row, or a person's turn replaced it
+    if row is None or _try_of(row) != wait.tries:
+        return None
+    _row(slot, wait.throttled, True)
+    # On disk now, not at the next 5 s flush: a start read from disk must see the wait end.
+    saved = None
+    with contextlib.suppress(RuntimeError):  # no loop (a sync caller): the next flush writes it
+        saved = asyncio.get_running_loop().create_task(wr.save_now(rec.state, slot))
+        wr._track(rec.state, saved)
+    if why == "unattended":
+        bell = SimpleNamespace(
+            state=rec.state, slot=slot, session_key=cu.effective_session_key(slot)
+        )
+        _ring_turn_died(bell, "chat_stopped_error")  # type: ignore[arg-type]
+    rec.state.push_slots_update()
+    return saved
+
+
+def resume_body(attempt: int) -> str:
+    from kiro_crew.dashboard import worker_recovery as wr
+    from kiro_crew.dashboard.state import POSTTOKEN_RECOVERY_PREFIX
+
+    return (
+        f"{POSTTOKEN_RECOVERY_PREFIX}\nThe model provider was rate "
+        f"limiting or failing requests. Kiro Crew resumed it automatically (try {attempt} "
+        f"of {wr.max_tries()}); nobody pressed Resume. Before you repeat any step with side "
+        "effects (a file write, a commit or push, a message), check whether it already "
+        "happened: read the conversation above and look at the files. Do not re-run steps "
+        "that completed. Then finish the user's most recent request from where it stopped."
+    )
+
+
+async def fire(rec: Any, name: str) -> None:
+    """The wait ended: continue the chat once, unless a person's act came first.
+
+    The wait stays registered until ``continue_slot_turn`` returns, so a Stop during
+    its awaits finds it."""
+    from kiro_crew.dashboard import worker_recovery as wr
+
+    wait, slot = rec.chat_waits.get(name), rec.state._slots.get(name)
+    if wait is None or slot is None or wait.slot() is not slot:
+        rec.chat_waits.pop(name, None)
+        return
+    try:
+        why = await _continue(rec, name, slot, wait)
+    except Exception:
+        logger.warning("transient resume: the resume of %s raised", name, exc_info=True)
+        why = "unattended"  # fail loud: a bell, even over a resume already queued
+    if why == "again":  # its children still work: look again later, no try spent
+        rec.schedule(name, REASON, "", wr.backoff_secs(0))
+    elif why:
+        _settle(rec, name, slot, wait, why)
+    elif rec.chat_waits.get(name) is wait:
+        del rec.chat_waits[name]
+
+
+async def _continue(rec: Any, name: str, slot: Any, wait: Wait) -> str:
+    """Run the continue; "" once queued, else why not (``_why_not``) or "again"."""
+    from kiro_crew.dashboard.chat_delivery import START_BACKGROUND_META_KEY
+    from kiro_crew.dashboard.chat_handlers import SlotContinueRefusal, continue_slot_turn
+    from kiro_crew.dashboard.state import load_window_off_loop
+
+    await load_window_off_loop(slot)
+    if why := _why_not(rec, name, slot, wait):
+        return why
+
+    def still_due() -> None:  # under the slot lock, with no await before the insert
+        if why := _why_not(rec, name, slot, wait):
+            raise SlotContinueRefusal(why, f"{MOVED_ON}:{why}")
+
+    try:
+        await continue_slot_turn(
+            rec.state,
+            slot,
+            directive_user_origin=False,  # nobody pressed Resume: no person's authority
+            via=VIA,
+            require_interrupted=True,
+            allow_restored_queue=True,
+            resume_body=resume_body(wait.tries),
+            before_dispatch=still_due,
+            replaced=lambda: rec.state._slots.get(name) is not slot,
+            # Only a chat a person started goes first; a Bot's or a conductor's waits.
+            extra_meta=None if wait.person else {START_BACKGROUND_META_KEY: True},
+        )
+    except SlotContinueRefusal as exc:
+        logger.info("transient resume: %s not resumed (%s)", name, exc.code)
+        if exc.code.startswith(f"{MOVED_ON}:"):
+            return exc.code.split(":", 1)[1]
+        if exc.code == "slot_subagents_running":
+            return "again"
+        if exc.code == "slot_not_found":
+            return "moved"
+        return "held" if exc.code in _PERSON_REFUSALS else "unattended"
+    return ""
+
+
+def close(state: Any, slot: Any) -> None:
+    """Closing the chat is a person's act: its pending resume ends now (give-up row, no bell)."""
+    rec = getattr(state, "_worker_recovery", None)
+    if rec is not None:
+        stop(rec, slot)
+
+
+def stop(rec: Any, slot: Any) -> asyncio.Task[bool] | bool:
+    """A Stop on the idle chat drops its pending resume; whether there was one, or the
+    save of the row that ends it."""
+    wait = rec.chat_waits.get(slot.key)
+    if wait is None:
+        return False
+    rec.due.pop(slot.key, None)
+    return _settle(rec, slot.key, slot, wait, "held") or True
+
+
+async def reschedule_after_start(state: Any, names: list[tuple[str, str]]) -> None:
+    """At a gateway start an unbound chat still waiting on a pending row waits again,
+    its try read from that row, so the restart neither loses the wait nor a try. The
+    window is loaded first: the rows read are the ones the live path reads."""
+    from kiro_crew.dashboard import worker_recovery as wr
+    from kiro_crew.dashboard.state import load_window_off_loop
+
+    for name, key in names:
+        slot = state._slots.get(name)
+        if slot is None or wr.is_bound(key) or getattr(slot, "_app", None):
+            continue
+        try:
+            await load_window_off_loop(slot)
+        except Exception:  # noqa: BLE001 - this one is skipped; the others are read
+            logger.warning("transient resume: window of %s unreadable", name, exc_info=True)
+            continue
+        if (row := _pending_row(slot.messages)) is not None:
+            throttled = _meta(row).get(cu.TRANSIENT_NOTICE_META_KEY) == _ROWS[(True, False)][0]
+            person = _meta(row).get(PERSON_META_KEY) is True
+            _schedule(wr.recovery(state), slot, _try_of(row), throttled, person)

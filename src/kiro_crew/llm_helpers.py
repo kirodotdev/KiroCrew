@@ -18,6 +18,9 @@ from kiro_crew import _facade_mirror
 from kiro_crew.llm_helpers_parts import backend_errors as _backend_errors  # noqa: F401
 from kiro_crew.llm_helpers_parts import background_turns as _background_turns  # noqa: F401
 from kiro_crew.llm_helpers_parts import model_fallback as _model_fallback  # noqa: F401
+from kiro_crew.llm_helpers_parts import (  # noqa: F401
+    person_background_turns as _person_background_turns,
+)
 from kiro_crew.llm_helpers_parts import tool_approval as _tool_approval  # noqa: F401
 from kiro_crew.llm_helpers_parts import tool_input_denials as _tool_input_denials  # noqa: F401
 from kiro_crew.llm_helpers_parts import turn_results as _turn_results  # noqa: F401
@@ -50,6 +53,7 @@ _OWNERS = (
     "kiro_crew.llm_helpers_parts.tool_approval",
     "kiro_crew.llm_helpers_parts.turn_results",
     "kiro_crew.llm_helpers_parts.turn_stream",
+    "kiro_crew.llm_helpers_parts.person_background_turns",
     "kiro_crew.llm_helpers_parts.background_turns",
 )
 for _owner in _OWNERS:
@@ -82,7 +86,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SESSION_NOT_FOUND_RETRY_NOTICE,
         THROTTLE_RETRY_BASE_DELAY,
         TOOL_ACTIVITY_ATTR,
+        TRANSIENT_DELAY_CAP,
         TRANSIENT_RETRIES,
+        WIDE_FANOUT_TRANSIENT_RETRIES,
         PromptBusyExhaustedError,
         _is_transient_acp_error,
         _kas_gateway_worded,
@@ -96,6 +102,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         acp_error_is_transient,
         acp_error_needs_fresh_credentials,
         acp_error_needs_sign_in,
+        acp_error_resume_cause,
         connection_recovery_open,
         connection_retry_delay,
         credential_give_up_detail,
@@ -105,6 +112,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         is_transient_backend_error,
         throttle_retry_delay,
         transient_retry_delay,
+        wide_fanout_transient_retries,
     )
     from kiro_crew.llm_helpers_parts.background_turns import (  # noqa: F401
         BackgroundAdmissionRefused,
@@ -121,6 +129,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _lite_spec_unconfirmed,
         _member_pass,
         _MemberPassRuntime,
+        _open_person_background,
+        _person_lite_unconfirmed,
         _raise_if_unfinished,
         _record_background_crew_log,
         _refuse_while_memory_critical,
@@ -174,6 +184,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         route_baseline_latch,
         slot_switch_session_lock,
         swap_landed_before_cancel,
+    )
+    from kiro_crew.llm_helpers_parts.person_background_turns import (  # noqa: F401
+        person_background_for_turn,
+        person_background_turn,
     )
     from kiro_crew.llm_helpers_parts.tool_approval import (  # noqa: F401
         ToolApprovalPolicy,

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import memory_recall_filters as recall_filters
 from kiro_crew import memory_usage, memory_v2
-from kiro_crew.embeddings import PRIORITY_INTERACTIVE, enter_work_phase
+from kiro_crew.embeddings import enter_work_phase, query_priority
 from kiro_crew.vector_memory_runtime import embedding as _embedding
 from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 from kiro_crew.vector_memory_runtime import lessons as _lessons
@@ -144,7 +144,7 @@ def recall(
         signature = store.recorded_embedding_space()
     enter_work_phase("embed")
     vector = (
-        store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True)
+        store._try_embed(query_text, query_priority(), query=True)
         if query_text.strip() and cap > 0 and store.embed_fn
         else None
     )

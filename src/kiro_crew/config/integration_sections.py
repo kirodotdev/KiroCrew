@@ -157,7 +157,9 @@ MANAGED_STUB_FOLLOWERS: tuple[str, ...] = (
 )
 
 
-def _resolve_stub_base(mcp_gateway_data: dict) -> list[str]:
+def _resolve_stub_base(
+    mcp_gateway_data: dict, crew_by_sharing: bool = True, document: object = None
+) -> list[str]:
     """The roster plus the managed servers that follow the control plane.
 
     This is the answer an operator who has said nothing about a server gets: the
@@ -167,16 +169,38 @@ def _resolve_stub_base(mcp_gateway_data: dict) -> list[str]:
     roster, never this. The seed asks this whether a name is already stubbed. The
     dashboard writer never prunes a follower decision at all (see
     ``_record_stub_decisions``), because this base moves with the leader.
+    *crew_by_sharing* False drops the sharing default below: main's answer, which a
+    confined session keeps (``mcp_gateway.crew_placement``). The default applies
+    only with the Runtime Fabric on (``edition_locks.runtime_fabric_on``: the frozen
+    value; the raw config *document* only in a process nothing froze or told).
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
     roster = _resolve_stub_roster(mcp_gateway_data)
     overrides = _resolve_stub_overrides(mcp_gateway_data)
-    if not overrides.get(MANAGED_STUB_LEADER, MANAGED_STUB_LEADER in roster):
+    # With sharing on, the control plane is stubbed unless the operator said no:
+    # it needs no launch approval and is built to serve every session from one
+    # backend, so an install that shares has nothing left to decide about it.
+    fabric = runtime_fabric_on(document)
+    sharing = (
+        crew_by_sharing
+        and fabric
+        and _safe_bool(
+            mcp_gateway_data.get("enabled", field_default(McpGatewayConfig, "enabled")), True
+        )
+    )
+    if not overrides.get(MANAGED_STUB_LEADER, MANAGED_STUB_LEADER in roster or sharing):
         return roster
     present = set(roster)
-    return roster + [name for name in MANAGED_STUB_FOLLOWERS if name not in present]
+    # With the fabric off the base never names the leader: an override that does is
+    # appended after the followers by the override pass, in main's order.
+    leader = [MANAGED_STUB_LEADER] if fabric and MANAGED_STUB_LEADER not in present else []
+    return roster + leader + [name for name in MANAGED_STUB_FOLLOWERS if name not in present]
 
 
-def _resolve_stub_servers(mcp_gateway_data: dict) -> list[str]:
+def _resolve_stub_servers(
+    mcp_gateway_data: dict, crew_by_sharing: bool = True, document: object = None
+) -> list[str]:
     """Which MCP servers are given a stub, roster and operator decisions together.
 
     The set in EFFECT: :func:`_resolve_stub_base` supplies the configured base
@@ -192,7 +216,7 @@ def _resolve_stub_servers(mcp_gateway_data: dict) -> list[str]:
     they have no position in the file to preserve. A server ``mcp_gateway.cwd_use``
     answers ``uses_cwd`` is dropped last, whatever put it in.
     """
-    roster = _resolve_stub_base(mcp_gateway_data)
+    roster = _resolve_stub_base(mcp_gateway_data, crew_by_sharing, document)
     overrides = _resolve_stub_overrides(mcp_gateway_data)
     if overrides:
         resolved = [name for name in roster if overrides.get(name, True)]
@@ -692,7 +716,9 @@ class McpGatewayConfig:
             "host -- pooled, private and the per-session exec a stub runs when the "
             "broker cannot serve it, charged identically. 0 (default) derives it "
             "from this machine's memory (total RAM, or a container's memory limit "
-            "when lower) at about 150 MB per backend, never below max_backends.",
+            "when lower) at about 150 MB per backend, never below max_backends; "
+            "with the runtime_fabric feature preview on where this gateway's chats "
+            "share engines, 0 sets no ceiling.",
             restart=True,
         ),
     )
@@ -716,15 +742,19 @@ class McpGatewayConfig:
         ),
     )
     stub_servers: list[str] = field(
-        default_factory=list,
+        # Asked at each construction: empty with the Runtime Fabric off, as on main.
+        default_factory=lambda: _resolve_stub_servers({}),
         metadata=_meta(
             "Routed Servers",
             "MCP server names given a stub. The stub interposes a "
             "stub, which is what makes server-authored UI (MCP Apps) and backend "
             "sharing possible for that server — so it is the one per-server "
-            "decision. Empty by default: an unstubbed server is launched by the "
-            "session itself, the same process topology as running without the "
-            "broker, and an empty list means no broker runs at all. Whether "
+            "decision. The roster an operator writes is empty by default; with "
+            "the Runtime Fabric preview and mcp_gateway.enabled on, Kiro Crew's own managed "
+            "servers are stubbed on top of it, "
+            "so the effective set starts as kirocrew-core and the servers that "
+            "follow it. An unstubbed server is launched by the session itself, and "
+            "an empty set means no broker runs at all. Whether "
             "stubbed servers SHARE one backend is the separate global switch "
             "(mcp_gateway.enabled). Managed from MCP Management.",
             restart=True,

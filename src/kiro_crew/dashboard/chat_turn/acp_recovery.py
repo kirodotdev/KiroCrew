@@ -83,6 +83,7 @@ if TYPE_CHECKING:
         _count_turn_retry,
         _discard_unanswered_attempt,
         _recovery_delay,
+        _report_throttle_after_output,
         _shared_dependency_delay,
         _turn_retry_outcomes,
     )
@@ -818,6 +819,16 @@ async def _on_acp_image_unsupported(turn: _ChatTurn, exc, _image_replay_owed) ->
         )
 
 
+def _turn_account(turn: _ChatTurn) -> str:
+    """The sign-in the turn's process loaded, for the learned throttle cap; ``""`` unknown."""
+    from kiro_crew.learned_throttle_cap import account_of
+
+    try:
+        return account_of(turn.state.sessions.get_provider(turn.slot.key))
+    except Exception:  # noqa: BLE001 - an unreadable stamp is the gateway's own sign-in
+        return ""
+
+
 async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     """A transient error before the first token: retry the turn."""
     _is_synthetic = turn._is_synthetic
@@ -870,7 +881,9 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     # Local curve, floored by the dependency coordinator's shared
     # cooldown for this provider scope (one schedule per scope, RFC
     # §4.4); a typed throttle is reported to the adaptive controller.
-    _delay = _shared_dependency_delay(exc, _base_delay, slot_key=slot.key)
+    _delay = _shared_dependency_delay(
+        exc, _base_delay, slot_key=turn.session_key, account=_turn_account(turn)
+    )
     logger.info(
         "Transient backend error in slot %s (attempt %d/%d%s) — re-prompting "
         "live session in %.1fs: %s",
@@ -940,7 +953,21 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
                     TRANSIENT_NOTICE_META_KEY: _notice,
                 },
             )
-        await _recovery_delay(_delay)
+        # A dispatched worker waits OUTSIDE the turn: the turn ends now, handing
+        # back its session lease and agent-budget place, and the retry queued
+        # below is held for the delay (``dashboard/worker_recovery.py``).
+        from kiro_crew.dashboard import worker_recovery
+
+        def _stopped_while_held(stopped: bool) -> bool:
+            if not (stopped or _should_suppress_requeue(slot) or _stop_pressed(turn)):
+                return False
+            _end_dropped_transient_replay(slot, _throttled)
+            return True
+
+        if not await worker_recovery.hold_instead_of_sleep(
+            turn, _delay, on_stop=_stopped_while_held
+        ):
+            await _recovery_delay(_delay)
         # The rewind awaits a KAS answer, so it runs BEFORE the Stop
         # re-read below: a Stop landing during it still drops the re-send.
         if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
@@ -975,20 +1002,7 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
                 slot.key,
                 _delay,
             )
-            _append_transient_give_up(slot, _throttled)
-            # A NO-REQUEUE exit ENDS the turn, so this arm owes the same
-            # per-turn budget refresh as `_on_acp_error_card` and the landed arm in
-            # _turn_persist_and_settle — the refresh the requeue chain would otherwise have reached.
-            # The whole ladder, not `-= 1`: a landed turn hands back every
-            # attempt, and decrementing alone would leave a slot that had
-            # already spent attempts 1..2 permanently short — while a
-            # count left standing shortens the next real ladder, inflates
-            # its backoff seed and brings the fallback swap closer.
-            slot._transient_5xx_retries = 0
-            slot._turn_retries = {}
-            slot._infra_retries = 0
-            slot._fallback_candidate_idx = 0
-            slot._fallback_walked = []
+            _end_dropped_transient_replay(slot, _throttled)
         else:
             _count_turn_retry(slot, exc)
             _queue_recovery(
@@ -1005,6 +1019,29 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
         # depth>0 (nested turn): don't re-queue — surface a clean
         # transient status; the live session stays resumable.
         _append_transient_give_up(slot, _throttled)
+
+
+def _end_dropped_transient_replay(slot, throttled: bool) -> None:
+    """A Stop dropped the pre-token ladder's re-send: its last row and budget refresh.
+
+    Run in the turn when the Stop came during the in-turn backoff, and at the end of
+    a worker's hold (``worker_recovery.hold_instead_of_sleep``'s ``on_stop``) when it
+    came while the retry was held outside the turn.
+    """
+    _append_transient_give_up(slot, throttled)
+    # A NO-REQUEUE exit ENDS the turn, so this arm owes the same
+    # per-turn budget refresh as `_on_acp_error_card` and the landed arm in
+    # _turn_persist_and_settle — the refresh the requeue chain would otherwise have reached.
+    # The whole ladder, not `-= 1`: a landed turn hands back every
+    # attempt, and decrementing alone would leave a slot that had
+    # already spent attempts 1..2 permanently short — while a
+    # count left standing shortens the next real ladder, inflates
+    # its backoff seed and brings the fallback swap closer.
+    slot._transient_5xx_retries = 0
+    slot._turn_retries = {}
+    slot._infra_retries = 0
+    slot._fallback_candidate_idx = 0
+    slot._fallback_walked = []
 
 
 def _append_transient_give_up(slot, throttled: bool) -> None:
@@ -1324,6 +1361,9 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
     # and the drop-after-backoff arm inside the helper — neither can carry
     # this attempt's credits, so the seam is the only place that bills them.
     await _persist_partial_reply(turn, "error: transient attempt")
+    # A throttle after output teaches the agent budget too: most agent turns that
+    # meet one have already streamed something.
+    _report_throttle_after_output(exc, slot_key=turn.session_key, account=_turn_account(turn))
     if _fb_candidate:
         # The partial is already on screen, so the notice reads below the text it
         # interrupts. The allowance re-arms for the candidate and is spent again only

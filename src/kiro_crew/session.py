@@ -983,6 +983,9 @@ class SessionManager:
         # dashboard checks the chat for a message whose turn never took the
         # session. Args: (session_key,).
         self.on_idle_expired: Callable[[str], None] | None = None
+        # Asked by the idle sweep: whether a turn was admitted onto the key and has
+        # not yet taken it, so the session is not idle. Args: (session_key,).
+        self.turn_waiting: Callable[[str], bool] | None = None
         # Fired once per turn by the RSS tick for a session over the ceiling whose
         # memory is held by processes outside its runtime's tree. Args: (key, notice).
         self.on_leftover_memory: Callable[[str, str], None] | None = None

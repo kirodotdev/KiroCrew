@@ -14,6 +14,7 @@ import copy
 from typing import Any
 
 from kiro_crew import work_preview
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_shared_listing import StdioServer
 from kiro_crew.work_vocab import (
     ACCEPTANCE_SHAPES,
@@ -39,6 +40,39 @@ _REPLY_SENTENCE = (
 )
 
 
+#: The runtime fabric's arguments, by tool. Off, each tool lists as main's: these are
+#: left out, each description is main's (on, the trunk's, ``fabric_texts``), and ``concurrency_cap``
+#: keeps the store's own bound (``work_ledger_records.MAX_GOAL_CONCURRENCY_CAP``; on,
+#: ``FABRIC_MAX_GOAL_CONCURRENCY_CAP``: both pinned by ``test_work_ledger_tools``).
+_FABRIC_ARGS = {
+    "work_ledger_read": ("summary", "limit", "after"),
+    "accept_eval": ("settle", "close_workers"),
+}
+
+
+def _with_fabric(tools: list[dict[str, Any]], on: bool) -> list[dict[str, Any]]:
+    """*tools* as the runtime fabric's switch says (:data:`_FABRIC_ARGS`)."""
+    for tool in tools:
+        props = tool["inputSchema"]["properties"]
+        if not on:
+            for name in _FABRIC_ARGS.get(tool["name"], ()):
+                props.pop(name, None)
+            continue
+        # The trunk's texts, by the one chooser the model-facing texts use. Imported on,
+        # so an off list loads no more than main's.
+        from kiro_crew import fabric_texts
+
+        for k, d in [("", tool), *((f".{a}", p) for a, p in props.items() if "description" in p)]:
+            d["description"] = fabric_texts.text(f"desc:{tool['name']}{k}", d["description"])
+        if "concurrency_cap" in props:
+            cap = props["concurrency_cap"]
+            cap["maximum"] = 1_000_000
+            cap["description"] = cap["description"].replace(
+                "default 32, the store's own bound.", "default none.", 1
+            )
+    return tools
+
+
 def _tool_definitions(remote_dispatch: bool = False) -> list[dict[str, Any]]:
     """The tool surface this server advertises.
 
@@ -60,8 +94,10 @@ def _tool_definitions(remote_dispatch: bool = False) -> list[dict[str, Any]]:
 
 
 def _base_tool_definitions() -> list[dict[str, Any]]:
-    """The tool surface with the remote-dispatch preview off."""
-    return _ledger_tool_definitions() + copy.deepcopy(_CHECK_TOOL_DEFINITIONS)
+    """The tool surface with the remote-dispatch preview off, and the runtime fabric's
+    part as its switch says, read per call (:func:`_with_fabric`)."""
+    tools = _ledger_tool_definitions() + copy.deepcopy(_CHECK_TOOL_DEFINITIONS)
+    return _with_fabric(tools, runtime_fabric_on())
 
 
 def _ledger_tool_definitions() -> list[dict[str, Any]]:
@@ -263,6 +299,23 @@ def _ledger_tool_definitions() -> list[dict[str, Any]]:
                             "report_undelivered flags "
                             "only — no events, acceptance or accept_batch."
                         ),
+                    },
+                    "summary": {
+                        "type": "boolean",
+                        "description": (
+                            "Counts for the whole board and one page of the open items "
+                            "that need you. The patrol read for a board of any size."
+                        ),
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 200,
+                        "description": "With summary=true: rows per page (default 50).",
+                    },
+                    "after": {
+                        "type": "string",
+                        "description": "With summary=true: the next_after of the page before.",
                     },
                 },
             },
@@ -505,6 +558,20 @@ _CHECK_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": ("Without items: check only this ledger item (it_<8 hex>)."),
                 },
+                "settle": {
+                    "type": "boolean",
+                    "description": (
+                        "Ledger only: record each verdict, close each pass accepted and "
+                        "count a fail in fails."
+                    ),
+                },
+                "close_workers": {
+                    "type": "boolean",
+                    "description": (
+                        "With settle: also close each accepted item's worker chat. Off "
+                        "for a worker you will bind to its next step."
+                    ),
+                },
             },
         },
     },
@@ -544,5 +611,9 @@ SERVER = StdioServer(
     version=SERVER_VERSION,
     list_tools=_list_tools,
     advertise_caller_identity=True,
+    # One process serves every session's ledger calls: each runs off the tool
+    # thread (``mcp_shared_calls.OnStepPool``).
+    reports_inflight=True,
+    offload_calls=True,
     before_first_request=_redeem_pickup,
 )

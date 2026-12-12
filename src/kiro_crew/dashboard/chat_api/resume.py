@@ -554,6 +554,11 @@ async def api_chat_slot_resume(request: web.Request) -> web.Response:
     if outcome.refusal is not None:
         return _resume_refusal_response(outcome.refusal)
     assert outcome.slot is not None
+    # Its creator reopening it, by the auth middleware's actor, shares its process again.
+    from kiro_crew.shared_crew.attribution import restamp_live_creator
+    from kiro_crew.shared_crew.identity import actor_of
+
+    restamp_live_creator(outcome.slot, actor_of(request))
     if outcome.already_live:
         return web.json_response(await _live_slot_resume_payload(state, outcome.slot))
     slot, total = outcome.slot, outcome.total

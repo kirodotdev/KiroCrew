@@ -1,0 +1,551 @@
+"""Hand a KAS session its shared MCP servers as loopback HTTP, not stub processes.
+
+The gateway side of :mod:`kiro_crew.mcp_gateway.http_front`. For one session it
+mints a token of its own (never the stub token, which rides an ``env`` pair that
+``/proc`` shows to the operator's uid), asks gatewayd to grant it for the
+session's broker stubs (the servers main's sharing rule stubbed for its agent),
+and replaces each stub the answer lists as served with an ``http`` element
+carrying the token in an ``Authorization`` header. A stub not listed stays.
+
+Where the token is: in this process's memory and KAS's (an http element's headers);
+never in an env, an argv or a file (KAS keeps those headers out of its session files).
+Any process of the same OS user that can read another's memory (``/proc/<pid>/mem``
+under ``kernel.yama.ptrace_scope`` 0) can read it, as it can read anything else of
+that user's: the same user is trusted here.
+
+Anything short of a grant -- no daemon, an older daemon, a refusal, a timeout --
+returns the elements unchanged, so the session keeps its stubs and nothing is
+lost but the memory.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import functools
+import json
+import logging
+import secrets
+from typing import Any, Awaitable, Callable, Optional, TypeVar
+
+from kiro_crew.call_origin import ORIGIN_ENV
+from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS, MANAGED_STUB_LEADER
+from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR, ORIGIN_PERSON
+from kiro_crew.mcp_gateway import http_listener, transport
+from kiro_crew.mcp_gateway.claim import build_claim_frame
+from kiro_crew.start_priority import START_PRIORITY_ENV, StartPriority
+
+logger = logging.getLogger(__name__)
+
+STUB_MODULE = "kiro_crew.mcp_gateway.stub"
+_GRANT_TIMEOUT_SECS = 10.0
+_TOKEN_BYTES = 32
+_CONTROL_PLANE = frozenset({MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS})
+#: The callback path in a front element's pinned ``oauth.redirectUri`` (KAS's own
+#: default path for a callback it chooses).
+_OAUTH_CALLBACK_PATH = "/kiro-mcp/oauth/callback"
+
+
+def _env_value(element: Any, name: str) -> str:
+    """The value *element*'s ACP ``env`` array gives *name*, or ``""``."""
+    env = element.get("env") if isinstance(element, dict) else None
+    for e in env if isinstance(env, list) else ():
+        if isinstance(e, dict) and e.get("name") == name:
+            return str(e.get("value") or "")
+    return ""
+
+
+def _waited_on_by_a_person(element: Any) -> bool:
+    """Whether *element* names a start a person waited on (``attach_stub_start_priority``)."""
+    return _env_value(element, START_PRIORITY_ENV) == StartPriority.FOREGROUND.value
+
+
+def _stub_argv(element: Any) -> list[str] | None:
+    """The stub's own argv when *element* is a broker stub an http element can stand for.
+
+    A ``--refuse`` stub starts nothing and lists no tools, which an http element
+    cannot say, so it stays.
+    """
+    if not isinstance(element, dict) or not element.get("name"):
+        return None
+    args = element.get("args")
+    if not isinstance(args, list) or STUB_MODULE not in args:
+        return None
+    at = args.index(STUB_MODULE)
+    if at == 0 or args[at - 1] != "-m":
+        return None
+    argv = [str(a) for a in args[at + 1 :]]
+    if "--refuse" in argv:
+        return None
+    return argv
+
+
+def http_element(element: dict[str, Any], port: int, token: str) -> dict[str, Any]:
+    """The ``http`` session element that replaces stub *element*.
+
+    It pins the engine's OAuth callback to the front's own port
+    (``_meta.kiro.oauth.redirectUri``). KAS otherwise binds a loopback listener on
+    port 0 for every http element it connects and holds it for the connection's
+    life, 15 local ports a session with sharing on; with a pin it binds only when a
+    browser sign-in starts. While the gateway lives, such a sign-in cannot listen
+    on this port: the gateway holds it, and the front answers no registration.
+    What is left once the gateway and gatewayd are gone: security.md, "MCP HTTP
+    endpoint for a session's shared servers".
+    """
+    name = str(element["name"])
+    out: dict[str, Any] = {
+        "type": "http",
+        "name": name,
+        "url": f"http://127.0.0.1:{port}/mcp/{name}",
+        "headers": [{"name": "Authorization", "value": f"Bearer {token}"}],
+    }
+    for key in ("timeout", "timeoutMs", "waitForReady"):
+        # The server's declared connect budget and wait, which the KAS pin reads off
+        # the element (``kas_legacy_negotiation._pin_legacy_negotiation``) as off its stub.
+        if key in element:
+            out[key] = element[key]
+    meta = element.get("_meta")
+    meta = dict(meta) if isinstance(meta, dict) else {}
+    kiro = meta.get("kiro")
+    meta["kiro"] = {
+        **(kiro if isinstance(kiro, dict) else {}),
+        "oauth": {"redirectUri": f"http://127.0.0.1:{port}{_OAUTH_CALLBACK_PATH}"},
+    }
+    out["_meta"] = meta
+    return out
+
+
+class _Granted:
+    """One live grant as the gateway sent it, to send again to a restarted gatewayd."""
+
+    def __init__(self, socket_path: str, frame: dict[str, Any], port: int, daemon_pid: int) -> None:
+        self.socket_path = socket_path
+        self.frame = frame
+        self.port = port
+        self.daemon_pid = daemon_pid
+        #: Set by :func:`serve_over_http`: read by :func:`claim_may_wait`.
+        self.claim_may_wait = False
+
+
+#: stub session token -> its live grant. Ended by :func:`revoke_http_session`; a
+#: session whose process is gone is dropped at the next re-grant.
+_GRANTED: dict[str, _Granted] = {}
+
+
+def served_on_front(stub_session_token: str, server: str) -> bool:
+    """Whether *server* is granted on the front to the session holding *stub_session_token*."""
+    granted = _GRANTED.get(stub_session_token)
+    return granted is not None and server in granted.frame.get("servers", ())
+
+
+def granted_frame(stub_session_token: str) -> dict[str, Any]:
+    """The frame of the live grant held under *stub_session_token*, or ``{}``."""
+    granted = _GRANTED.get(stub_session_token)
+    return granted.frame if granted is not None else {}
+
+
+def grant_lost(stub_session_token: str) -> bool:
+    """Whether the start running here was granted and *stub_session_token* holds no grant."""
+    return bool(_START_GRANTS.get()) and stub_session_token not in _GRANTED
+
+
+def claim_may_wait(stub_session_token: str) -> bool:
+    """Whether nothing of this session waits for its claim on a restarted gatewayd.
+
+    True only for a live grant of a session that is not confined, whose start kept no
+    stub and whose servers are all Kiro Crew's control plane, which takes its caller
+    from the grant. A stub's identity, a confinement and the folder a third-party
+    server's paths are scoped to reach a restarted daemon only by the claim.
+    """
+    granted = _GRANTED.get(stub_session_token)
+    return granted is not None and granted.claim_may_wait
+
+
+#: socket path -> the daemon pid told its first re-grant pass is over.
+_PASS_TOLD: dict[str, int] = {}
+
+#: The stub tokens the session start running in this context was granted for
+#: (:func:`revoke_on_failed_start`); ``None`` outside one.
+_START_GRANTS: contextvars.ContextVar[Optional[list[str]]] = contextvars.ContextVar(
+    "http_start_grants", default=None
+)
+
+
+def stands_for_stub(element: Any) -> bool:
+    """Whether *element* is an ``http`` element this gateway built in place of a broker stub.
+
+    Read by ``acp.mcp_start_wait``, so a session start treats it exactly as it treats
+    the stub it replaced. Known by its ``Authorization`` token: minted here for one
+    session (:func:`serve_over_http`) and held only in memory, so no server's own
+    config can name it. An element under a revoked grant is not one any more.
+    """
+    if not isinstance(element, dict) or element.get("type") != "http":
+        return False
+    headers = element.get("headers")
+    bearer = ""
+    for h in headers if isinstance(headers, list) else ():
+        if isinstance(h, dict) and h.get("name") == "Authorization":
+            bearer = str(h.get("value") or "")
+    if not bearer.startswith("Bearer "):
+        return False
+    token = bearer[len("Bearer ") :]
+    return bool(token) and any(g.frame.get("token") == token for g in _GRANTED.values())
+
+
+async def _ask(socket_path: str, frame: dict[str, Any]) -> Any:
+    """The daemon's answer to one control frame (``{}`` when it sent none)."""
+    reader, writer = await transport.connect(socket_path)
+    try:
+        writer.write(json.dumps(frame).encode("utf-8") + b"\n")
+        await writer.drain()
+        raw = await reader.readline()
+    finally:
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except OSError:
+            pass
+    return json.loads(raw.decode("utf-8")) if raw else {}
+
+
+async def _grant(
+    socket_path: str, frame: dict[str, Any]
+) -> tuple[int, int, list[str] | None, list[str]]:
+    """``(port, daemon_pid, served, per_chat)`` of the grant, or ``(0, 0, [], [])``.
+
+    ``served`` is ``None`` from a daemon whose answer names no list; it served the
+    control plane only. ``per_chat`` names the served servers that run one copy per
+    chat (``http_per_chat``); empty from a daemon that names none.
+    """
+    answer = await _ask(socket_path, frame)
+    if isinstance(answer, dict) and answer.get("type") == "http-granted":
+        port = answer.get("port")
+        daemon_pid = answer.get("daemon_pid")
+        served = answer.get("served")
+        per_chat = answer.get("per_chat")
+        if isinstance(port, int) and 0 < port < 65536:
+            return (
+                port,
+                daemon_pid if type(daemon_pid) is int else 0,
+                [str(n) for n in served] if isinstance(served, list) else None,
+                [str(n) for n in per_chat] if isinstance(per_chat, list) else [],
+            )
+    reason = answer.get("reason") if isinstance(answer, dict) else None
+    logger.info("http MCP grant not given (%s); the session keeps its stubs", reason)
+    return 0, 0, [], []
+
+
+async def serve_over_http(
+    socket_path: str,
+    pid: int,
+    session_key: str,
+    stub_session_token: str,
+    entries: list[dict[str, Any]],
+    launch: dict[str, Any] | None = None,
+    confined: bool = False,
+    work_dir: str = "",
+) -> list[dict[str, Any]]:
+    """*entries* with each stub gatewayd serves as an ``http`` element, when granted.
+
+    *confined* is the session's own confinement (``crew_placement.session_confined``),
+    for a runtime whose tier confines it with no per-chat mark on its stubs.
+
+    *work_dir* is the session's folder, as its claim carries it: gatewayd scopes a
+    third-party server's calls to it even when the claim was not applied, and the
+    re-grant after a restart replays it.
+
+    *launch* is the session engine's launch object (``per_chat_copy.launch_wire``),
+    sent by a KAS session only: with it gatewayd may serve a server it keeps one
+    copy per chat on the front too, and start that copy at the chat's first call.
+    Its values cross only in this frame, to the daemon serving the held socket.
+    """
+    from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV
+
+    # A confined session's stubs carry the per-chat mark (``session_confinement``):
+    # only Kiro Crew's own control plane reaches the gateway; every other server
+    # stays a stub and runs per chat inside the session's sandbox, as on main.
+    servers = {
+        e["name"]: argv
+        for e in entries
+        if (argv := _stub_argv(e)) is not None
+        and (e["name"] in _CONTROL_PLANE or not (confined or _env_value(e, PER_CHAT_ENV) == "1"))
+    }
+    if not servers or not socket_path or not session_key or pid <= 1:
+        return entries
+    held = http_listener.held_port(socket_path)
+    if not held:
+        # No listener this gateway holds for that daemon: a token there could be
+        # honoured on a port that was once free. The session keeps its stubs.
+        return entries
+    token = secrets.token_hex(_TOKEN_BYTES)
+    loop = asyncio.get_running_loop()
+    frame = await loop.run_in_executor(
+        None, build_claim_frame, pid, session_key, None, stub_session_token, work_dir
+    )
+    frame.update(type="http_grant", token=token, servers=servers)
+    if launch is not None:
+        frame["launch"] = launch
+    if any(_waited_on_by_a_person(e) for e in entries):
+        frame["caller"]["origin"] = ORIGIN_PERSON
+    elif any(_env_value(e, ORIGIN_ENV) == ORIGIN_CONDUCTOR for e in entries):
+        frame["caller"]["origin"] = ORIGIN_CONDUCTOR
+    try:
+        port, daemon_pid, served, per_chat = await asyncio.wait_for(
+            _grant(socket_path, frame), _GRANT_TIMEOUT_SECS
+        )
+    except (OSError, ValueError, asyncio.TimeoutError) as exc:
+        logger.info("http MCP grant failed (%s); the session keeps its stubs", type(exc).__name__)
+        return entries
+    if not port:
+        return entries
+    if port != held or daemon_pid != http_listener.serving_daemon(socket_path):
+        # Not the daemon serving our socket: nothing is converted, so the token
+        # is never sent anywhere.
+        logger.warning("http MCP grant came from a daemon not serving this gateway's socket")
+        return entries
+    names = set(servers) & (set(served) if served is not None else _CONTROL_PLANE)
+    if not names:
+        return entries
+    out = [
+        http_element(e, port, token) if isinstance(e, dict) and e.get("name") in names else e
+        for e in entries
+    ]
+    if stub_session_token:
+        # A re-grant names only what this session holds as http elements.
+        regrant = dict(
+            frame,
+            servers={n: servers[n] for n in servers if n in names},
+            per_chat_names=sorted(set(per_chat) & names),
+        )
+        record = _GRANTED[stub_session_token] = _Granted(socket_path, regrant, port, daemon_pid)
+        minted = _START_GRANTS.get()
+        if minted is not None:
+            minted.append(stub_session_token)
+        kept_a_stub = any(isinstance(e, dict) and STUB_MODULE in (e.get("args") or ()) for e in out)
+        record.claim_may_wait = names <= _CONTROL_PLANE and not (kept_a_stub or confined)
+    return out
+
+
+#: The runtime attribute mapping a session id to its stub token, for revocation.
+_SESSION_STUB_TOKENS = "_http_grant_stub_tokens"
+#: Revocations in flight, so the loop keeps a reference to each until it lands.
+_REVOKES: set[asyncio.Task[None]] = set()
+
+
+def note_http_session(runtime: Any, session_id: str, stub_session_token: str) -> None:
+    """Remember *session_id*'s stub token on *runtime*, to revoke its grant at its end."""
+    if not session_id or not stub_session_token:
+        return
+    tokens = runtime.__dict__.setdefault(_SESSION_STUB_TOKENS, {})
+    tokens[session_id] = stub_session_token
+
+
+def revoke_http_session(runtime: Any, session_id: str) -> None:
+    """End the HTTP grant *session_id* holds in gatewayd, without waiting for it.
+
+    A grant otherwise outlives its session until its engine exits, holding a place
+    in gatewayd's table and the sessions opened for it (final review I1).
+    """
+    tokens = getattr(runtime, "__dict__", {}).get(_SESSION_STUB_TOKENS)
+    stub = tokens.pop(session_id, "") if isinstance(tokens, dict) else ""
+    _GRANTED.pop(stub, None)
+    _send_revoke(runtime, stub)
+
+
+def _revoke_unnoted(runtime: Any, stub_session_token: str) -> None:
+    """End *stub_session_token*'s grant unless a session of *runtime* holds it."""
+    tokens = getattr(runtime, "__dict__", {}).get(_SESSION_STUB_TOKENS)
+    if stub_session_token not in _GRANTED:
+        return
+    if isinstance(tokens, dict) and stub_session_token in tokens.values():
+        return
+    _GRANTED.pop(stub_session_token, None)
+    _send_revoke(runtime, stub_session_token)
+
+
+def _revoke_all_unnoted(runtime: Any, stubs: list[str]) -> None:
+    for stub in stubs:
+        _revoke_unnoted(runtime, stub)
+
+
+_Start = TypeVar("_Start", bound=Callable[..., Awaitable[Any]])
+
+
+def revoke_on_failed_start(start: _Start) -> _Start:
+    """Wrap a session start so a grant it was given ends when the start fails.
+
+    The grant is sent before ``session/new`` and noted under the session's id only
+    once the start succeeds (:func:`note_http_session`), so a start that fails or is
+    cancelled leaves a grant no session end revokes, with the sessions gatewayd
+    opened ahead for it. A start handed to a late-start collector
+    (``AcpSessionStartTimeout.collector``) is ended when that collector settles,
+    unless the session it adopted noted it.
+    """
+
+    @functools.wraps(start)
+    async def wrapper(runtime: Any, *args: Any, **kwargs: Any) -> Any:
+        minted: list[str] = []
+        reset = _START_GRANTS.set(minted)
+        try:
+            return await start(runtime, *args, **kwargs)
+        except BaseException as exc:
+            task = getattr(getattr(exc, "collector", None), "_task", None)
+            if isinstance(task, asyncio.Future):
+                task.add_done_callback(lambda _t: _revoke_all_unnoted(runtime, minted))
+            else:
+                _revoke_all_unnoted(runtime, minted)
+            raise
+        finally:
+            _START_GRANTS.reset(reset)
+
+    # Name the wrapper's code after the method, as the start's other wrappers do
+    # (``mcp_reattempt.retried_over_loopback``): a coroutine's repr prints it.
+    code = wrapper.__code__  # type: ignore[attr-defined]
+    if hasattr(code, "co_qualname"):
+        wrapper.__code__ = code.replace(  # type: ignore[attr-defined]
+            co_name=start.__name__, co_qualname=start.__code__.co_qualname  # type: ignore[attr-defined]
+        )
+    return wrapper  # type: ignore[return-value]
+
+
+def _send_revoke(runtime: Any, stub: str) -> None:
+    """Send gatewayd the revoke of *stub*'s grants, without waiting for it."""
+    socket_path = getattr(runtime, "_mcp_gateway_socket", "") or ""
+    if not stub or not socket_path:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    task = loop.create_task(_revoke(socket_path, stub))
+    _REVOKES.add(task)
+    task.add_done_callback(_REVOKES.discard)
+
+
+async def _revoke(socket_path: str, stub_session_token: str) -> None:
+    frame = {"type": "http_revoke", "stub_session_token": stub_session_token}
+    try:
+        reader, writer = await asyncio.wait_for(transport.connect(socket_path), _GRANT_TIMEOUT_SECS)
+        try:
+            writer.write(json.dumps(frame).encode("utf-8") + b"\n")
+            await writer.drain()
+            await asyncio.wait_for(reader.readline(), _GRANT_TIMEOUT_SECS)
+        finally:
+            writer.close()
+    except (OSError, ValueError, asyncio.TimeoutError):
+        # gatewayd drops a grant whose process is gone when it needs the room.
+        logger.debug("http MCP revoke not delivered", exc_info=True)
+
+
+def _pass_rank(item: tuple[str, _Granted]) -> int:
+    """A session a person waits on is re-granted first, then a conductor's, then the rest.
+
+    The pass is serial and can outlast a held request's patience; ``sorted`` keeps the
+    order within each group.
+    """
+    caller = item[1].frame.get("caller")
+    origin = caller.get("origin") if isinstance(caller, dict) else None
+    first = (ORIGIN_PERSON, ORIGIN_CONDUCTOR)
+    return first.index(origin) if origin in first else len(first)
+
+
+async def keep_handshakes(socket_path: str) -> None:
+    """Keep, on each grant record, the handshake its engine sent the daemon on *socket_path*.
+
+    Asked before a restart the gateway starts, so the re-grant carries it back and a
+    session's MCP id can be rebuilt (``http_front._rejoin``). Bounded by the grant
+    timeout; any failure keeps nothing, and the restart goes on as before.
+    """
+    try:
+        answer = await asyncio.wait_for(
+            _ask(socket_path, {"type": "http_grant", "handshakes": True}), _GRANT_TIMEOUT_SECS
+        )
+    except (ValueError, asyncio.TimeoutError):  # before OSError: TimeoutError is one
+        answer = None
+    except OSError:
+        answer = {"reason": "no listener"}  # gone: nothing could have been carried
+    if isinstance(answer, dict) and answer.get("reason") == "no listener":
+        logger.debug("http MCP handshakes not carried: no gatewayd or no HTTP front")
+        return
+    handshakes = answer.get("handshakes") if isinstance(answer, dict) else None
+    if not isinstance(handshakes, list):
+        logger.warning("http MCP handshakes not carried: the old gatewayd's answer was unreadable")
+        return
+    by_engine: dict[tuple[Any, Any], dict[str, Any]] = {}
+    for group in handshakes:
+        params = group.get("init_params") if isinstance(group, dict) else None
+        if not isinstance(params, dict):
+            continue
+        engines = group.get("engines")
+        for engine in engines if isinstance(engines, list) else ():
+            # A (pid, start id) pair; no start id names no one process.
+            if isinstance(engine, list) and [type(e) for e in engine] == [int, str]:
+                by_engine[(engine[0], engine[1])] = params
+    for record in _GRANTED.values():
+        params = by_engine.get((record.frame.get("pid"), record.frame.get("pid_start_id")))
+        if record.socket_path == socket_path and params is not None:
+            record.frame = dict(record.frame, init_params=params)
+
+
+async def regrant_after_restart(socket_path: str, daemon_pid: Any) -> int:
+    """Grant every live session again to the gatewayd now answering as *daemon_pid*.
+
+    A restarted gatewayd holds no grant, while each KAS session keeps the URL and
+    token it was given. Sent only to the daemon this gateway spawned with its held
+    socket (``http_listener``), so the URL is the same listener the token was minted
+    for and never a port that was free in between. A record the daemon does not
+    grant again on that socket is dropped: its session's servers then answer 401.
+    Returns how many were granted.
+    """
+    from kiro_crew.platform_compat import pid_exists
+
+    if type(daemon_pid) is not int or daemon_pid <= 1:
+        return 0
+    if daemon_pid != http_listener.serving_daemon(socket_path):
+        return 0
+    held = http_listener.held_port(socket_path)
+    granted = 0
+    for stub, record in sorted(_GRANTED.items(), key=_pass_rank):
+        if record.socket_path != socket_path or record.daemon_pid == daemon_pid:
+            continue
+        if not pid_exists(int(record.frame.get("pid") or 0)) or record.port != held:
+            _GRANTED.pop(stub, None)
+            continue
+        frame = dict(record.frame, regrant=True)
+        try:
+            port, now_pid, _, _ = await asyncio.wait_for(
+                _grant(socket_path, frame), _GRANT_TIMEOUT_SECS
+            )
+        except (OSError, ValueError, asyncio.TimeoutError) as exc:
+            logger.info("http MCP re-grant failed (%s); retried next ping", type(exc).__name__)
+            return granted
+        if _GRANTED.get(stub) is not record:
+            continue  # the session ended while the grant was on the wire
+        if port != held or now_pid != daemon_pid:
+            _GRANTED.pop(stub, None)
+            continue
+        record.daemon_pid = now_pid
+        granted += 1
+    if _PASS_TOLD.get(socket_path) != daemon_pid:
+        # The daemon holds the requests of tokens it does not know until this pass is
+        # over (``http_front._authorized_or_held``); told once per daemon.
+        try:
+            answer = await asyncio.wait_for(
+                _ask(socket_path, {"type": "http_grant", "regrant_done": True}),
+                _GRANT_TIMEOUT_SECS,
+            )
+        except (OSError, ValueError, asyncio.TimeoutError) as exc:
+            answer = {"type": type(exc).__name__}
+        if not isinstance(answer, dict):
+            answer = {"type": type(answer).__name__}
+        if answer.get("type") != "http-regrant-done":
+            logger.info(
+                "http MCP re-grant end not taken (%r, %r); retried next ping",
+                answer.get("type"),
+                answer.get("reason"),
+            )
+            return granted
+        _PASS_TOLD[socket_path] = daemon_pid
+    if granted:
+        logger.info("http MCP re-granted %d session(s) to restarted gatewayd", granted)
+    return granted

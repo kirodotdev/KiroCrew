@@ -34,6 +34,62 @@ def _forget_sandbox_exec_failure():
 
 
 @per_test_guard
+def _forget_scope_stops():
+    """Start each test with no scope stop held.
+
+    ``runtime_liveness._SCOPE_STOPS`` holds the stop tasks a root's exit started. The
+    scope ``OOMPolicy`` answer is pinned by :func:`_pin_scope_oom_policy_answer`.
+    """
+
+    def clear():
+        liveness = sys.modules.get("kiro_crew.acp.runtime_liveness")
+        if liveness is not None:
+            liveness._SCOPE_STOPS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _forget_slice_memory_high_restore():
+    """Start each test with no slice ``MemoryHigh`` restore logged yet.
+
+    ``sandbox_slice._SLICE_MEMHIGH_RESTORED`` makes the sampler's second restore log
+    at INFO; left set by an earlier test, a later one's first restore would too.
+    """
+    slice_module = sys.modules.get("kiro_crew.sandbox_slice")
+    if slice_module is not None:
+        slice_module._SLICE_MEMHIGH_RESTORED = False
+    yield
+
+
+@per_test_guard
+def _forget_slice_reclaim_episode():
+    """Start each test with no slice page-cache reclaim run or skip logged yet.
+
+    ``sandbox_slice_reclaim._SLICE_RECLAIM_LAST_AT`` holds when the last reclaim ran,
+    and the next one waits out the minimum interval from it, so a reclaim an earlier
+    test drove would hold off a later one's first. ``_SLICE_RECLAIM_SKIP_LOGGED``
+    logs each skip reason once per process, so a later test would miss its first log.
+    """
+
+    def clear():
+        reclaim = sys.modules.get("kiro_crew.sandbox_slice_reclaim")
+        if reclaim is not None:
+            reclaim._SLICE_RECLAIM_LAST_AT = None
+            reclaim._SLICE_RECLAIM_SKIP_LOGGED.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _pin_scope_oom_policy_answer():
     """Start and end each test with the scope ``OOMPolicy=`` probe answered "no".
 

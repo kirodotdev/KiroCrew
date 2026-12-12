@@ -47,7 +47,7 @@ from typing import Any
 import pytest
 
 from conftest import requires_symlinks
-from kiro_crew import agent, agent_discovery
+from kiro_crew import agent, agent_discovery, fabric_fields
 from kiro_crew.agent_files import (
     CONDUCTOR_AGENT_FILENAME,
     LEDGER_CONDUCTOR_AGENT_FILENAME,
@@ -230,6 +230,13 @@ def _one_line(caplog: pytest.LogCaptureFixture, filename: str) -> str:
 
 def _events(sel_events: list[dict[str, Any]], operation: str) -> list[dict[str, Any]]:
     return [e for e in sel_events if e.get("operation") == operation]
+
+
+@pytest.fixture(params=[False, True], ids=["off", "on"])
+def fabric_either_way(request: pytest.FixtureRequest) -> None:
+    """Off and on: the on tuple holds the on-only grants the off tuple never ships."""
+    if request.param:
+        request.getfixturevalue("runtime_fabric_on")
 
 
 def _shipped_tuple(monkeypatch: pytest.MonkeyPatch, installer: str) -> tuple[str, ...]:
@@ -505,6 +512,7 @@ class TestUserGrantsSurviveRegeneration:
             assert len(revoked) == 1 and retired in revoked[0]["resources"]
             assert _USER_GRANT not in revoked[0]["resources"]
 
+    @pytest.mark.usefixtures("fabric_either_way")
     def test_every_grant_the_installer_writes_is_in_the_history(
         self, agents_dir: Path, name: str, filename: str, installer: str
     ) -> None:
@@ -516,6 +524,7 @@ class TestUserGrantsSurviveRegeneration:
         written = set(_read(agents_dir, filename)["allowedTools"])
         assert written <= conductor_agents._SHIPPED_GRANT_HISTORY[name]
 
+    @pytest.mark.usefixtures("fabric_either_way")
     def test_every_grant_the_current_tuple_ships_is_in_the_history(
         self,
         agents_dir: Path,
@@ -1061,6 +1070,7 @@ class TestLedgerAliasPreservesUnderItsOwnName:
         # The goal conductor's own file was never written.
         assert not (agents_dir / CONDUCTOR_AGENT_FILENAME).exists()
 
+    @pytest.mark.usefixtures("fabric_either_way")
     def test_the_alias_tuple_is_in_its_own_history(
         self, agents_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1109,17 +1119,35 @@ class TestTheHistoryClaimsOnlyWhatAReleaseShipped:
             ),
         ],
     )
+    @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
     def test_the_history_beyond_the_current_tuple_is_exactly_the_verified_retirements(
-        self, agents_dir: Path, monkeypatch: pytest.MonkeyPatch, name: str, installer: str
+        self,
+        agents_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        request: pytest.FixtureRequest,
+        name: str,
+        installer: str,
+        fabric: bool,
     ) -> None:
         """Every history entry the spec ships today needs no archaeology; what is
         left is the residue a reader has to take on the table's word, so it is
-        pinned to the retirements the installers' commit history shows."""
-        shipped = set(_shipped_tuple(monkeypatch, installer))
-        residue = conductor_agents._SHIPPED_GRANT_HISTORY[name] - shipped
-        assert residue == _VERIFIED_RETIREMENTS[name], (
-            f"{name}: the history names {sorted(residue - _VERIFIED_RETIREMENTS[name])} "
-            "beyond the current tuple without a verified retirement behind it"
+        pinned to the retirements the installers' commit history shows. With the
+        runtime fabric off the residue also holds the grants of its tools
+        (``fabric_fields.FABRIC_TOOLS``), shipped only with it on: an off start
+        removes them from a spec that carries them."""
+        if fabric:
+            request.getfixturevalue("runtime_fabric_on")
+        history = conductor_agents._SHIPPED_GRANT_HISTORY[name]
+        on_only = (
+            set()
+            if fabric
+            else {ref for ref in history if ref.rpartition("/")[2] in fabric_fields.FABRIC_TOOLS}
+        )
+        residue = history - set(_shipped_tuple(monkeypatch, installer))
+        expected = _VERIFIED_RETIREMENTS[name] | on_only
+        assert residue == expected, (
+            f"{name}: beyond the current tuple the history names {sorted(residue - expected)} "
+            f"without a verified retirement behind it, and lacks {sorted(expected - residue)}"
         )
 
 

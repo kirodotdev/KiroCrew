@@ -20,7 +20,7 @@ from kiro_crew.dashboard.chat_fork import (
 )
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, allow_create
-from kiro_crew.dashboard.session_control_parts import session_create
+from kiro_crew.dashboard.session_control_parts import session_create, spawn_edge
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     UNATTENDED_SLOT_PREFIXES,
     SessionControlError,
@@ -36,8 +36,11 @@ from kiro_crew.dashboard.session_control_parts.crew_filing import (
     _crew_filing_answer,
     _in_turned_on_crew_tree,
 )
-from kiro_crew.dashboard.session_control_parts.session_create import _record_spawn
 from kiro_crew.dashboard.session_control_parts.session_titles import _clean_new_session_title
+from kiro_crew.dashboard.session_control_parts.spawn_edge import (
+    _record_spawn,
+    creator_sid_at_mint,
+)
 from kiro_crew.dashboard.session_control_parts.target_authorization import (
     _refuse_ineligible_creator,
     _resolve_slot,
@@ -51,6 +54,7 @@ from kiro_crew.dashboard.state import (
     bot_member,
     count_restored_workers,
     creator_slot_cap_refusal,
+    live_slot_cap,
     load_window_off_loop,
     note_new_worker,
     read_worker_execution,
@@ -60,7 +64,7 @@ from kiro_crew.mate_worker_conducts import (
     holds_conducting_kit,
     thread_fork_conducts,
 )
-from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
+from kiro_crew.worker_mcp_selection import arriving_as_child_of
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -274,14 +278,15 @@ async def fork_session(
             code="create_rate_limited",
             status=429,
         )
-    if state.live_slot_count() >= MAX_LIVE_SLOTS:
-        raise SessionControlError(
-            f"slot cap reached ({MAX_LIVE_SLOTS})",
-            code="slot_cap_reached",
-            status=409,
-        )
-    if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
-        raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
+    with arriving_as_child_of(source_slot.key, source_slot.backend):  # pick, else Bot pin
+        if state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS):
+            raise SessionControlError(
+                f"slot cap reached ({MAX_LIVE_SLOTS})",
+                code="slot_cap_reached",
+                status=409,
+            )
+        if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
+            raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
 
     audit_caller = f"session:{caller_key}"
     # The copy below reads the source's rows: a source restored as a sidebar
@@ -302,7 +307,7 @@ async def fork_session(
     # no second persistence window -- a child that exists is an attributed child,
     # and a save that fails withdraws the whole child (`fork_slot` pops it), so a
     # retry cannot leave an unreachable duplicate behind.
-    _creator_sid = crew_log_emit.session_id_of(getattr(live_caller, "_acp_client", None))
+    _creator_sid = creator_sid_at_mint(state, live_caller)
     # Session POSTURE only -- `_trust` and `_trust_reads` -- never
     # `_trusted_patterns` or `_trust_scope`; `create_session` states why. Read
     # INSIDE `_stamp`, not here: `fork_slot` suspends for the transcript read and
@@ -369,12 +374,13 @@ async def fork_session(
         # mints. The rate budget above is consumed atomically and bounds the
         # burst; these keep the count itself honest at the mint, which is the
         # same synchronous gate-then-act window `create_session` holds.
-        if state.live_slot_count() >= MAX_LIVE_SLOTS:
-            raise SessionControlError(
-                f"slot cap reached ({MAX_LIVE_SLOTS})", code="slot_cap_reached", status=409
-            )
-        if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
-            raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
+        with arriving_as_child_of(source_slot.key, source_slot.backend):
+            if state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS):
+                raise SessionControlError(
+                    f"slot cap reached ({MAX_LIVE_SLOTS})", code="slot_cap_reached", status=409
+                )
+            if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
+                raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
         # A conducting worker that forks keeps the bound its own start gave it. The
         # check after the bind leaves out the child itself, which a parallel restore
         # pass may have counted meanwhile.
@@ -410,7 +416,7 @@ async def fork_session(
         from kiro_crew.members import note_worker_lineage
 
         note_worker_lineage(child.key, caller_key)
-        child._created_by_sid = _creator_sid if len(_creator_sid) <= MAX_ACP_SESSION_ID_LEN else ""
+        child._created_by_sid = _creator_sid
         child._lineage_minted = True
         from kiro_crew.dashboard.approval_posture import trust_carries
 
@@ -449,6 +455,13 @@ async def fork_session(
         elif folder_id:
             child.folder_id = folder_id
 
+    spawn_landed: list[bool] = []
+
+    async def _edge_first(child: Any) -> None:
+        # The creating edge, before the fork's birth save (``fork_slot``'s
+        # ``before_birth``), as ``session_create`` orders it.
+        spawn_landed.append(await _record_spawn(caller_key, child))
+
     result = await fork_slot(
         state,
         fork_source,
@@ -469,12 +482,16 @@ async def fork_session(
         audit_operation="session_control.fork",
         stamp=_stamp,
         recheck=_recheck,
+        before_birth=_edge_first,
         # Like agent ``session_create``: un-hide only a folder the agent named.
         # An inherited folder the user hid stays hidden; the sidebar still
         # draws it while it holds the active session.
         reveal_folder=bool(folder_id),
     )
     if not isinstance(result, ForkResult):
+        if any(spawn_landed):
+            # As in ``session_create``: no record withdraws the edge.
+            logger.warning("session_fork: child withdrawn after its creating edge landed")
         raise _fork_refusal(result)
     child = result.slot
     if posture.get("profile_seeded"):
@@ -490,7 +507,7 @@ async def fork_session(
     # ``fork_slot`` has already un-hidden a ``folder_id`` named here, before
     # its own push.
     state.push_slots_update()
-    lineage_recorded = await _record_spawn(caller_key, child)
+    lineage_recorded = all(spawn_landed) and bool(spawn_landed)
     _audit(
         caller_session_key=caller_key,
         operation="fork",
@@ -518,7 +535,7 @@ async def fork_session(
     }
 
 
-def _slot_tree_parent(slot_key: str) -> "tuple[bool, str, dict[str, Any]]":
+def _slot_tree_parent(slot_key: str, *walked: str) -> "tuple[bool, str, dict[str, Any]]":
     """Whether the tree is KNOWN right now, *slot_key*'s parent in it, and the tree.
 
     The first value is the one that must not be collapsed into the others. "This slot
@@ -545,6 +562,7 @@ def _slot_tree_parent(slot_key: str) -> "tuple[bool, str, dict[str, Any]]":
         if not crew_log_emit.enabled():
             return False, "", {}
         from kiro_crew.crew_log.session_tree_projection import projection
+        from kiro_crew.edition_locks import runtime_fabric_on
 
         proj = projection()
         if not proj.seeded_for_current_store:
@@ -556,15 +574,43 @@ def _slot_tree_parent(slot_key: str) -> "tuple[bool, str, dict[str, Any]]":
         # confident wrong answer, and the shape it admits is the cycle this guard
         # exists to refuse -- so an incomplete fold is treated as no tree at all.
         reading = proj.reading()
-        if reading.incomplete:
-            return False, "", {}
         nodes = reading.nodes
+        # Spawns evicted past a cap, or hidden by a record that left while spares were
+        # evicted, hide only children the fold then holds no node for
+        # (``TreeReading.spawns_only``, ``spawns_hidden``). A chain that never names such
+        # a child reads as a whole read would; one that does may continue past it out of
+        # sight, so it is refused as the base refuses. *walked* are the other slots the
+        # caller walks from (an adoption's caller, a handoff's receiver), held to the same.
+        # With the runtime fabric off, main's rule: any incomplete reading is not known.
+        fabric = runtime_fabric_on()
+        if reading.incomplete and not (reading.spawns_only and fabric):
+            return False, "", {}
+        if fabric and (reading.incomplete or reading.spawns_hidden):
+            if not all(_chain_held(key, nodes) for key in (slot_key, *walked)):
+                return False, "", {}
     except Exception:
         logger.debug("session tree parent could not be resolved", exc_info=True)
         return False, "", {}
     node = nodes.get(slot_key)
     parent = getattr(node, "parent_slot", None) if node is not None else None
     return True, (parent or ""), nodes
+
+
+def _chain_held(slot_key: str, nodes: "dict[str, Any]") -> bool:
+    """Whether *slot_key* and every parent up its chain are nodes of the fold. No I/O.
+
+    Stops at a root or a cycle member, and after ``len(nodes)`` steps, the most a chain
+    of distinct nodes can take.
+    """
+    key: str | None = slot_key
+    for _ in range(len(nodes) + 1):
+        node = nodes.get(key) if key else None
+        if node is None:
+            return False
+        if node.cycle or not node.parent_slot:
+            return True
+        key = node.parent_slot
+    return True
 
 
 def _live_sid_of(state: "DashboardState", slot_key: str) -> str:
@@ -904,7 +950,7 @@ async def adopt_target(
             )
         async with _tree_mutation_lock():
             _refuse_if_append_pending(slot.key, operation="adoption")
-            tree_known, previous_parent, nodes = _slot_tree_parent(slot.key)
+            tree_known, previous_parent, nodes = _slot_tree_parent(slot.key, caller_key)
             if not tree_known:
                 # REFUSED rather than adopted past the guard. The cycle check below is the
                 # only thing standing between a takeover and a loop the fold cannot present,
@@ -1301,13 +1347,13 @@ def _note_pending_edge(child: str, parent: str, future: "asyncio.Future[bool]") 
     future.add_done_callback(_drop)
 
 
-# Hand ``_note_pending_edge`` to ``session_create._record_spawn`` so a spawn can make its
+# Hand ``_note_pending_edge`` to ``spawn_edge._record_spawn`` so a spawn can make its
 # queued reparent edge visible to this module's loop guard. The registrar lives here (the
 # edge store and the guard are this module's), and this module already imports from
 # ``session_create`` (a lower owner layer), so the injection runs the allowed direction --
 # ``session_create`` never imports upward into this one. Set once at import, before any
 # spawn can run.
-session_create._register_spawn_pending_edge = _note_pending_edge
+spawn_edge._register_spawn_pending_edge = _note_pending_edge
 
 
 def _reaches_through_pending(target: str, start: str, nodes: "dict[str, Any]") -> bool:

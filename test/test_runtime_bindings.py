@@ -108,7 +108,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     # and ``prereg_clients``: the confidential MCP clients' secrets a KAS engine takes
     # through ``setClientSecret`` before the session is claimed, and ``pruned`` /
     # ``spec_dropped``: the servers Crew left out, recorded when the report opens.
-    "_collect_late_start": ("function", False, "cbb84c5d55fe", "runtime_session_create"),
+    "_collect_late_start": ("function", False, "0a3af0792553", "runtime_session_create"),
     "_compose_death_summary": ("function", False, "d296f1f5d821", "runtime_liveness"),
     "_confirm_member_projection": ("function", True, "c694d7c95d1b", "runtime_session_setup"),
     "_copy_native_launch_sources": ("function", False, "b4bc0bbb71ed", "runtime_session_setup"),
@@ -119,11 +119,11 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_exit_reason": ("function", False, "5ea8f751c789", "runtime_liveness"),
     "_exit_watch_loop": ("function", True, "b60c5fea256e", "runtime_liveness"),
     "_failed_start_cleanup": ("function", True, "b60c5fea256e", "runtime_spawn_launch"),
-    "_finish_create_session": ("function", True, "d580dcd9be76", "runtime_session_create"),
+    "_finish_create_session": ("function", True, "ff0cea6616b7", "runtime_session_create"),
     "_finish_session_init": ("function", False, "eb69f6ac3aa6", "runtime_session_registry"),
     "_flush_dropped_frames": ("function", False, "bc10f150ea47", "runtime_frame_accounting"),
     "_flush_roster_overflow": ("function", False, "bc10f150ea47", "runtime_frame_accounting"),
-    "_guard_unresolved_mcp_refs": ("function", False, "417a1661421e", "runtime_session_setup"),
+    "_guard_unresolved_mcp_refs": ("function", False, "3bc29cde04f4", "runtime_session_setup"),
     "_handshake_client_capabilities": ("function", True, "16d9fe32838b", "runtime_spawn_launch"),
     "_harness": ("property", False, "482ead03a978", "runtime_class"),
     # Takes ``timeout``: the budget scope admission left of the cold-start window.

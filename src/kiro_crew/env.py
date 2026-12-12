@@ -1465,6 +1465,17 @@ _SPEC_ENV_DENIED_PREFIXES: tuple[str, ...] = (
 #
 # Prefix-matched case-insensitively, like the loader set above.
 _SPEC_ENV_RESERVED_PREFIXES: tuple[str, ...] = ("KIROCREW_",)
+#: Keys in the reserved namespace a declaration may still carry: they tell Kiro
+#: Crew how to launch the server (``acp.kas_mcp_lazy_launch`` reads
+#: ``KIROCREW_MCP_LAZY``) and name no caller, so no authorization check reads them.
+SPEC_ENV_LAUNCH_HINTS: frozenset[str] = frozenset({"KIROCREW_MCP_LAZY"})
+
+
+def _launch_hint(folded: str) -> bool:
+    """*folded* is a launch hint the runtime fabric reads; off, none is (main's drop)."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    return folded in SPEC_ENV_LAUNCH_HINTS and runtime_fabric_on()
 
 
 def sanitize_spec_env(pairs: Iterable[tuple[str, str]]) -> dict[str, str]:
@@ -1548,7 +1559,9 @@ def sanitize_spec_env(pairs: Iterable[tuple[str, str]]) -> dict[str, str]:
         if any(folded.startswith(p) for p in _SPEC_ENV_DENIED_PREFIXES):
             logger.warning("dropping spec env key %r: loader/interpreter injection channel", key)
             continue
-        if any(folded.startswith(p) for p in _SPEC_ENV_RESERVED_PREFIXES):
+        if not _launch_hint(folded) and any(
+            folded.startswith(p) for p in _SPEC_ENV_RESERVED_PREFIXES
+        ):
             # Distinct message on purpose: reporting a forged KIROCREW_CLI as a
             # "loader injection channel" would send the next reader looking for a
             # sandbox-escape that is not there, and hide the one that is.

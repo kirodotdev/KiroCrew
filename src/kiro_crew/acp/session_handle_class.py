@@ -93,6 +93,10 @@ _MEMBER_OWNERS = frozenset(
 )
 
 
+class DispatchLoopOracle(LivenessOracle):
+    shares_readings = True  # its loop makes every consult that may act read fresh
+
+
 class AcpSessionHandle:
     """Handle for a single ACP session on a shared runtime.
 
@@ -173,6 +177,7 @@ class AcpSessionHandle:
     kas_command_call = _sh_kas.kas_command_call
     _is_kas_hooks_request = _sh_kas._is_kas_hooks_request
     _answer_kas_hooks_request = _sh_kas._answer_kas_hooks_request
+    _release_held_list = _sh_kas._release_held_list
     _answer_kas_hook_execute = _sh_kas._answer_kas_hook_execute
     _cancel_hook_tasks = _sh_kas._cancel_hook_tasks
     _send_hook_error = _sh_kas._send_hook_error
@@ -514,13 +519,14 @@ class AcpSessionHandle:
         # (``kiro_crew.keepalive_route``). False times no call on Kiro Crew's
         # own servers, whose heartbeat is their proof of activity.
         self.keepalive_routed: bool = False
-        self._oracle = LivenessOracle(
+        self._oracle: LivenessOracle = DispatchLoopOracle(
             sample_min_secs=self._watchdog.wellness_sample_secs,
             cleanup_tenancy=lambda: self._runtime.session_tenancy(self._session_id),
             sandbox_wrapped_by_crew=lambda: self._runtime.sandbox_wrapped_by_crew,
             engine_is_child=lambda: self._runtime.engine_is_child,
             server_launches=self._remote_flat_launches,
             attribution_launches=self._mcp_attribution_launches,
+            session_id=lambda: self._session_id,
         )
         # Keep the executor future, not an await-scoped flag: wait_for can time
         # out while the underlying thread continues its /proc walk. A pending
@@ -543,6 +549,8 @@ class AcpSessionHandle:
         # kept, so the oracle keeps reporting the tool actually in flight rather
         # than failing permissive on stall detection.
         self._tool_tracker = InFlightToolTracker(max_calls=MAX_ACTIVE_TOOL_CALLS)
+        # The park state last reported to the agent budget (``turn_park``).
+        self._park_state = False
         # The current parallel tool batch, for the opt-in batch write guard
         # that ``approve_tool`` consults (``acp.batch_guard``).
         self._batch_window = batch_guard.BatchWindow(gated=True)
@@ -809,6 +817,9 @@ class AcpSessionHandle:
         # Parent-scoped cache keys populated by tagged native-child tool calls.
         # Cleared per turn beside the sibling per-call caches below.
         self._native_child_tool_call_ids: set[str] = set()
+        # The sub-agent (``agentSubtaskId``) each of those calls ran in, so a
+        # permission request naming only the call can name its asker.
+        self._native_child_call_subtask: dict[str, str] = {}
         # The native-child calls whose finished frame was already marked
         # (``kas_child_finished``), so each fires PostToolUse once. Cleared with it.
         self._native_child_finished: set[str] = set()

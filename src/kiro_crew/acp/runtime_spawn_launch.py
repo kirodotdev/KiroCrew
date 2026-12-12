@@ -287,6 +287,17 @@ def _spawn_binary(factory: Any, exc: OSError) -> str:
     return str(args[0]) if args else ""
 
 
+def _engine_scope_argv(argv: list[str]) -> list[str]:
+    """``cgroup_scope_argv`` for an engine; with the runtime fabric preview on, main's
+    ``OOMPolicy`` probe is asked first, so the first engine scope can carry it. Runs in
+    the launch's ``to_thread`` (``acp.launch``), never on the event loop."""
+    from kiro_crew import edition_locks, sandbox
+
+    if edition_locks.runtime_fabric_on():
+        sandbox.probe_scope_oom_policy()
+    return cgroup_scope_argv(argv)
+
+
 def _launch_tools() -> LaunchTools:
     """The launch tail's collaborators, as THIS module binds them right now.
 
@@ -303,7 +314,7 @@ def _launch_tools() -> LaunchTools:
         wrap_argv_async=wrap_argv_async,
         wrap_argv=wrap_argv,
         wrapped_by_crew_sandbox=wrapped_by_crew_sandbox,
-        cgroup_scope_argv=cgroup_scope_argv,
+        cgroup_scope_argv=_engine_scope_argv,
         augmented_path=augmented_path,
         scrub_agent_subprocess_env=scrub_agent_subprocess_env,
         apply_pod_home_remap=_apply_pod_home_remap,
@@ -427,6 +438,29 @@ async def _resolve_spawn_plan(self: AcpRuntime) -> SpawnPlan:
     self._native_launch_view_alias = None
     self._native_launch_resources = None
     return plan
+
+
+def _with_return_gate(self: AcpRuntime, base: dict[str, Any]) -> dict[str, Any]:
+    """*base* announcing hooks on a local KAS engine no person waits on, while the
+    learned throttle cap is on: its ``postToolUse`` list is where a parked turn
+    coming back is held (``AgentBudget.takes_return``). Every list is answered
+    empty and ``executeHook`` stays refused (``kas_wire.hooks_announced`` reads
+    the constant, not this). Anything else gets *base* unchanged."""
+    from kiro_crew.acp.launch import _no_person_waits
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_HOOKS_LIST
+    from kiro_crew.edition_locks import runtime_fabric_on
+    from kiro_crew.learned_throttle_cap import enabled_now
+
+    if (
+        not runtime_fabric_on()  # off: main's handshake, which announces no hooks
+        or self.acp_backend not in ACP_BACKENDS_HOOKS_LIST
+        or not _no_person_waits(self)
+        or not enabled_now()
+    ):
+        return base
+    meta = dict(base.get("_meta") or {})
+    meta["kiro"] = {**(meta.get("kiro") or {}), "hooks": {"enabled": True}}
+    return {**base, "_meta": meta}
 
 
 async def _initialize_handshake(
@@ -1403,6 +1437,7 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     )
     base = await _with_mcp_sign_in_storage(self, base)
     base = await _with_mcp_apps(self, base)
+    base = _with_return_gate(self, base)
     if self._harness.client_meta_settings:
         # KAS then lists every served model and states the account's hidden ones
         # as a row of the connection view; the chat picker hides them itself.

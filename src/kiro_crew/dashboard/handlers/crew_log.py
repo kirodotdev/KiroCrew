@@ -78,6 +78,7 @@ from kiro_crew.dashboard.handlers.crew_log_scope import (
     _target_class_refusal,
     _workspace_refusal,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.work_vocab import WORK_FOLD_NAME as _WORK_FOLD
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, never imported at runtime
@@ -185,6 +186,11 @@ MAX_PAGE_REFS: Final[int] = 25
 #: folding once per burst rather than once per entry is the whole reason the
 #: emitter reports a drained BATCH.
 COALESCE_SECONDS: Final[float] = 0.25
+
+#: One conductor row's ``crew_work`` patch goes out at most once per this window.
+#: The board moves on every worker report, so a per-move patch would grow with the
+#: report rate; the row only needs the newest summary.
+CREW_WORK_COALESCE_SECONDS: Final[float] = 1.0
 
 #: Sessions whose fold state is kept between pushes. A bounded cache, because a
 #: gateway sees many sessions and each state is retained for as long as it is
@@ -892,6 +898,10 @@ class CrewLogPublisher:
         # newest (revision, seq, value) per (session, fold). See :meth:`_schedule_session`.
         self._pending: "dict[tuple[str, str], tuple[int, int, dict[str, Any]]]" = {}
         self._sessions_armed = False
+        # Conductor rows whose ``crew_work`` moved since the last window, sent together
+        # at its end (:meth:`_schedule_crew_work`). Touched only on the loop.
+        self._crew_work_owed: set[str] = set()
+        self._crew_work_armed = False
         self._bus_disposers: "list[Callable[[], None]]" = []
         # The slot-fold subscriptions, by (key, fold); ``("*", "*")`` is the wildcard.
         # See :meth:`sync_slot_subscriptions`.
@@ -1217,15 +1227,36 @@ class CrewLogPublisher:
     def on_crew_work(self, slot: str) -> None:
         """A followed board's open items moved. On the fold worker's thread.
 
-        No I/O: one hop to the loop, which sends the row its ``slot_patch``.
+        No I/O: one hop to the loop, which owes the row its ``slot_patch``.
         """
         loop = self._loop
         if loop is None:
             return
+        # With the runtime fabric off the row's patch goes out at once, as on main.
+        send = self._schedule_crew_work if runtime_fabric_on() else self._push_crew_work
         try:
-            loop.call_soon_threadsafe(self._push_crew_work, slot)
+            loop.call_soon_threadsafe(send, slot)
         except RuntimeError:
             logger.debug("crew work summary arrived after the loop closed")
+
+    def _schedule_crew_work(self, slot: str) -> None:
+        """Owe *slot* its patch at the end of the current window. On the loop.
+
+        However many reports land in a window, each row gets one patch carrying the
+        summary read when the window ends.
+        """
+        self._crew_work_owed.add(slot)
+        if self._crew_work_armed or self._loop is None:
+            return
+        self._crew_work_armed = True
+        self._loop.call_later(CREW_WORK_COALESCE_SECONDS, self._flush_crew_work)
+
+    def _flush_crew_work(self) -> None:
+        """Send every owed row its ``crew_work`` patch. On the loop."""
+        self._crew_work_armed = False
+        owed, self._crew_work_owed = self._crew_work_owed, set()
+        for slot in sorted(owed):
+            self._push_crew_work(slot)
 
     def _push_crew_work(self, slot: str) -> None:
         """Send one row's ``crew_work`` as a ``slot_patch``. On the loop. Never raises.
@@ -1715,6 +1746,10 @@ class CrewLogPublisher:
         if self._pending:
             self._sessions_armed = True
             loop.call_later(COALESCE_SECONDS, self._drain_sessions)
+        self._crew_work_armed = False
+        if self._crew_work_owed:
+            self._crew_work_armed = True
+            loop.call_later(CREW_WORK_COALESCE_SECONDS, self._flush_crew_work)
 
 
 def _report_send_failure(task: "asyncio.Task[Any]") -> None:

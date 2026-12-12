@@ -14,7 +14,7 @@ import { ApiError } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
 import { guidanceDirs } from '../../lib/workerGuidance'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONDUCTOR_WORKER_GUIDANCE, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONDUCTOR_WORKER_GUIDANCE, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_RUNTIME_FABRIC, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -136,6 +136,7 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_DASHBOARD_STALE_WAKE: return i18nT('pages.developer.featurePreviewsTab.dashboard_stale_wake')
     case PREVIEW_BRIDGE_APPROVALS: return i18nT('pages.developer.featurePreviewsTab.bridge_approvals')
     case PREVIEW_CHAT_RUNTIME_SHARING: return i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing')
+    case PREVIEW_RUNTIME_FABRIC: return i18nT('pages.developer.featurePreviewsTab.runtime_fabric')
     case PREVIEW_KAS_SUBAGENTS: return i18nT('pages.developer.featurePreviewsTab.kas_subagents')
     case PREVIEW_POD_HOST_SIGN_IN: return i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in')
     case PREVIEW_WORKER_GRILL: return i18nT('pages.developer.featurePreviewsTab.worker_grill')
@@ -203,7 +204,7 @@ export function FeaturePreviewsSection() {
   const dashboardStaleFields = usePreviewFlag(PREVIEW_DASHBOARD_STALE_FIELDS)
   const dashboardStaleWake = usePreviewFlag(PREVIEW_DASHBOARD_STALE_WAKE)
   const bridgeApprovals = usePreviewFlag(PREVIEW_BRIDGE_APPROVALS)
-  const chatRuntimeSharing = usePreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING)
+  const runtimeFabric = usePreviewFlag(PREVIEW_RUNTIME_FABRIC)
   const kasSubagents = usePreviewFlag(PREVIEW_KAS_SUBAGENTS)
   const podHostSignIn = usePreviewFlag(PREVIEW_POD_HOST_SIGN_IN)
   const workerGrill = usePreviewFlag(PREVIEW_WORKER_GRILL)
@@ -559,20 +560,21 @@ export function FeaturePreviewsSection() {
             onChange={value => setPreviewFlag(PREVIEW_SESSION_ENVIRONMENTS, value)}
           />
         )}
-        {/* Chat runtime sharing (`chat_runtime_sharing`): a gateway switch read at
-            each session start (`acp.chat_runtime_sharing.chat_runtime_sharing_enabled`).
-            NO ingress button: there is no new page, only fewer processes. Its
-            per-harness switches show only while it is on, inside the same row;
-            the gateway checks both. */}
+        {/* Runtime Fabric (`runtime_fabric`): a gateway switch read once at start
+            (`edition_locks.freeze_runtime_fabric`), so it applies after a restart.
+            Chat runtime sharing follows it and has no switch of its own. NO ingress
+            button: there is no new page, only fewer processes. The per-harness
+            sharing switches show only while it is on, inside the same row. */}
         {!previewsOff && (
           <div>
             <SettingsToggle
-              label={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing')}
-              hint={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_desc')}
-              checked={chatRuntimeSharing}
-              onChange={v => setPreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING, v)}
+              label={i18nT('pages.developer.featurePreviewsTab.runtime_fabric')}
+              description={i18nT('pages.developer.featurePreviewsTab.runtime_fabric_desc_summary')}
+              hint={i18nT('pages.developer.featurePreviewsTab.runtime_fabric_desc')}
+              checked={runtimeFabric}
+              onChange={v => setPreviewFlag(PREVIEW_RUNTIME_FABRIC, v)}
             />
-            {chatRuntimeSharing && <ChatRuntimeSharingHarnessRows />}
+            {runtimeFabric && <ChatRuntimeSharingHarnessRows />}
           </div>
         )}
         {/* KAS sub-agents (`kas_subagents`): a gateway switch read at each KAS

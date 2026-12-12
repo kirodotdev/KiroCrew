@@ -2152,7 +2152,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.sessions-per-creator",
     "label": "Sessions per creator",
     "labelKey": "pages.settings.chatPanel.sessions_per_creator",
-    "hint": "The most sessions one Bot or agent can keep open at once: 10 to 450, default 50. Chats you open yourself do not count. All sessions together stop at 500.",
+    "hint": "The most sessions one Bot or agent can keep open at once: 10 to 450, default 50. Chats you open yourself do not count. All sessions together stop at 500. Runtime Fabric lifts both limits where chats share engines.",
     "tab": "chat",
     "type": "input",
     "occurrence": 1,
@@ -2710,18 +2710,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "settingId": "connections.remember-mcp-sign-ins-across-sessions"
   },
   {
-    "id": "developer.acp-runtime-sharing",
-    "label": "ACP runtime sharing",
-    "labelKey": "pages.developer.featurePreviewsTab.chat_runtime_sharing",
-    "hint": "New chats on a harness that is on below share one background program to save memory. They reply at the same time and can't see each other's messages. If the program stops, all its chats restart.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.agent-harness-for-worker-chats",
     "label": "Agent Harness for worker chats",
     "labelKey": "pages.developer.featurePreviewsTab.session_harness",
@@ -3074,6 +3062,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.developerPanel.run_a_local_gateway",
     "description": "Leave it on unless “Set Remote Host…” and a tunnel already reach a crew. Otherwise the app cannot connect.",
     "hint": "Starts a gateway on this machine when the app opens. Before you turn it off, save the crew with “Set Remote Host…” in the Connection menu. Then tick “Keep an SSH tunnel to this crew open” there (macOS and Linux), or run your own SSH tunnel. Settings → Remote Crew connections stop when this is off, so they don't count.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
+    "id": "developer.runtime-fabric",
+    "label": "Runtime Fabric",
+    "labelKey": "pages.developer.featurePreviewsTab.runtime_fabric",
+    "description": "Takes effect after a restart.",
+    "hint": "On: automated sessions (a conductor's workers, cron runs, sub-agents) and dashboard chats share a few agent engines, with limits and defaults sized for that. Off: each chat keeps its own process, as before. Takes effect after you restart Kiro Crew.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,

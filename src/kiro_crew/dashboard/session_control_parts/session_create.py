@@ -25,7 +25,6 @@ from kiro_crew.config.sections import (
     parse_autocompact_pct,
     worker_session_defaults,
 )
-from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard.approval_inheritance import inherit_posture
 from kiro_crew.dashboard.chat_delivery import sanitize_outbound
 from kiro_crew.dashboard.chat_folders import (
@@ -37,6 +36,7 @@ from kiro_crew.dashboard.chat_utils import (
     _normalize_model,
     drained_to_thread,
     effective_session_key,
+    run_to_completion,
     slot_history_key,
 )
 from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, allow_create, has_create_budget
@@ -49,6 +49,8 @@ from kiro_crew.dashboard.session_control_parts.caller_access import (
     _delegation_lineage_fenced,
     _dispatch_bypass,
     _member_caller,
+    _refuse_if_crew_paused,
+    _spend_create_rate,
     caller_slot_key,
     prewarm_enabled_check,
     session_control_enabled,
@@ -70,10 +72,15 @@ from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # n
     _model_pin_refusal,
 )
 from kiro_crew.dashboard.session_control_parts.session_titles import _clean_new_session_title
+from kiro_crew.dashboard.session_control_parts.spawn_edge import (
+    _record_spawn,
+    creator_sid_at_mint,
+)
 from kiro_crew.dashboard.session_control_parts.target_authorization import (
     _refuse_ineligible_creator,
     _refuse_moved_caller_identity,
 )
+from kiro_crew.dashboard.session_control_parts.worker_mcp_servers import mcp_selection_for_child
 from kiro_crew.dashboard.session_control_parts.worker_skills import trigger_skills_for_child
 from kiro_crew.dashboard.state import (
     MAX_LIVE_SLOTS,
@@ -82,8 +89,10 @@ from kiro_crew.dashboard.state import (
     bot_member,
     count_restored_workers,
     creator_slot_cap_refusal,
+    live_slot_cap,
     note_new_worker,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
 from kiro_crew.execution_context import (
     ExecutionContext,
@@ -100,11 +109,8 @@ from kiro_crew.history import metadata_now_iso
 from kiro_crew.mate_worker_conducts import effective_worker_cap_refusal, holds_conducting_kit
 from kiro_crew.memory_stores import named_store_or_empty
 from kiro_crew.security import redact
-from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from collections.abc import Callable
-
     from kiro_crew.dashboard.state import DashboardState
 
 # The module's original logger name, which log filters and caplog assertions key on.
@@ -114,32 +120,6 @@ logger = logging.getLogger("kiro_crew.dashboard.session_control")
 # template: a crew member carrying this name is a leftover of an older agent
 # sync, and selecting it fences a shared-store conductor's dispatch.
 _STOCK_WORKER_AGENT = WORKER_AGENT_FILENAME.removesuffix(".json")
-
-# How a spawn makes its queued reparent edge visible to a concurrent adoption's loop
-# guard. The guard and its edge store live in ``session_tree``, a HIGHER owner layer
-# than this one, so this module must not import them -- the owner layering (one import
-# direction, lowest layer first) forbids it. ``session_tree`` instead injects its
-# ``_note_pending_edge`` here at import, the allowed direction (it already imports
-# ``_record_spawn`` from this module). ``None`` until it does; ``_record_spawn`` skips
-# the registration when it is unset, which is only ever before the facade is built, long
-# before any spawn runs. Signature: ``(child_slot, parent_slot, fence_future) -> None``.
-_register_spawn_pending_edge: "Callable[[str, str, asyncio.Future[bool]], None] | None" = None
-
-
-def _refuse_if_crew_paused(caller_key: str, caller_slot: Any) -> None:
-    """Raise 409 ``crew_paused`` when a conductor mode "Pause all" holds the caller's crew.
-
-    Every verb that opens a session (create, fork) asks it: a paused crew starts
-    no new member until Resume all, from its root or from any member of its crew.
-    """
-    from kiro_crew import bot_pause, crew_pause
-
-    if crew_pause.blocks_create(caller_key, lambda: crew_pause.slot_is_pause_root(caller_slot)):
-        raise SessionControlError(
-            bot_pause.paused_text(caller_slot, "create"),
-            code="crew_paused",
-            status=409,
-        )
 
 
 async def create_session(
@@ -157,7 +137,9 @@ async def create_session(
     caller_fenced: bool | None = None,
     dry_run: bool = False,
     backend: str | None = None,
+    ledger_item_id: str = "",
     trigger_skills: object = None,
+    mcp_servers: object = None,
     context_withheld: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Open a new session in the caller's workspace, persisted at birth.
@@ -283,6 +265,8 @@ async def create_session(
     clean_title = _clean_new_session_title(title, cap=200, not_done="session not created")
     # The creator gate below asks whether the caller is a code channel's worker
     # from the code-channel store's loaded snapshot; load it off the loop first.
+    # The RATE window, waited out before the warm-up below (``_spend_create_rate``).
+    rate_spent = await _spend_create_rate(state, caller_session_key, ledger_item_id, dry_run)
     # Loads the code-channel lineage, then warms the config cache as the LAST await
     # before the synchronous gates (see `prewarm_enabled_check`).
     await prewarm_enabled_check()
@@ -840,6 +824,16 @@ async def create_session(
                 getattr(caller_slot, "memory_mode", "persistent"),
                 selection_name=agent_name,
             )
+        # ``mcp_servers`` (``worker_mcp_selection``): narrows the child's servers, on its record.
+        child_execution, mcp_receipt = await mcp_selection_for_child(
+            mcp_servers,
+            child_execution,
+            caller_execution,
+            caller_slot,
+            project_dir,
+            child_backend,
+            crew if own_worker else None,
+        )
         bindings = replace(
             bindings,
             execution_context=child_execution,
@@ -1177,12 +1171,15 @@ async def create_session(
     # Ahead of the rate guard: a conductor mode crew the person paused starts no new
     # member until Resume all, from its root or from any member of its crew.
     _refuse_if_crew_paused(caller_key, live_caller)
-    admitted = (
-        has_create_budget(SESSION_CREATE, caller_key)
-        if dry_run
-        else allow_create(SESSION_CREATE, caller_key)
-    )
-    if not admitted:
+    # Spent or waited out above; a preview is admitted (its create would wait). With
+    # the runtime fabric off nothing was spent above: main's window, refused when full.
+    if not runtime_fabric_on():
+        rate_spent = (
+            has_create_budget(SESSION_CREATE, caller_key)
+            if dry_run
+            else allow_create(SESSION_CREATE, caller_key)
+        )
+    if not (rate_spent or (dry_run and runtime_fabric_on())):
         raise SessionControlError(
             "too many sessions created recently; retry shortly",
             code="create_rate_limited",
@@ -1205,21 +1202,26 @@ async def create_session(
                 code="session_create_rate",
                 status=429,
             )
-    if state.live_slot_count() >= MAX_LIVE_SLOTS:
-        raise SessionControlError(
-            f"slot cap reached ({MAX_LIVE_SLOTS})",
-            code="slot_cap_reached",
-            status=409,
-        )
-    # Then the per-creator sub-ceiling. The global cap above bounds the TOTAL but
-    # not the distribution, so without this one caller can hold all 500 and the
-    # person's own next chat tab gets the 409 -- the resource is bounded, but not
-    # from anyone else's point of view. This is the bound that makes the verb safe
-    # to auto-approve: the worst case of an automated creator looping on it is its
-    # own share (``session.max_per_creator``, 50 unless the owner raised it), not
-    # everyone's 500.
-    if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
-        raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
+    from kiro_crew.limits_off import arriving
+
+    with arriving(child_backend):  # both caps judge the backend the child runs on
+        if state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS):
+            raise SessionControlError(
+                f"slot cap reached ({MAX_LIVE_SLOTS})",
+                code="slot_cap_reached",
+                status=409,
+            )
+        # Then the per-creator sub-ceiling. The global cap above bounds the TOTAL but
+        # not the distribution, so without this one caller can hold all 500 and the
+        # person's own next chat tab gets the 409 -- the resource is bounded, but not
+        # from anyone else's point of view. This is the bound that makes the verb safe
+        # to auto-approve: the worst case of an automated creator looping on it is its
+        # own share (``session.max_per_creator``: the owner's number, else no cap
+        # where engines are shared or refused for a structural reason and 50
+        # anywhere else), not
+        # everyone's 500.
+        if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
+            raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
     # Then the Bot's own limit (`max_workers`, owner-set; 4 while its workers conduct
     # and none is set): asked of the child's own record, so a worker is held to it too.
     worker_reason = effective_worker_cap_refusal(state, child_execution, caller_conducts)
@@ -1247,7 +1249,7 @@ async def create_session(
     # move path uses ("file the slot before the coalesced broadcast").
     with state.suspend_slots_push():
         slot = state.get_or_create_slot(
-            None, agent=agent_name, workspace=workspace, origin=child_origin
+            None, agent=agent_name, workspace=workspace, origin=child_origin, crew_log_fresh=True
         )
         # Attribute the slot to the caller that asked for it, which is what makes the
         # per-creator ceiling above countable. Written here, inside the synchronous
@@ -1258,6 +1260,9 @@ async def create_session(
         # unattributed, so ordinary human use never consumes an automated caller's
         # share.
         slot._created_by = caller_key
+        from kiro_crew.shared_crew.attribution import inherit_live_creator  # caller's person
+
+        inherit_live_creator(slot, live_caller)
         # Counted now, in the cap test's synchronous window, so parallel creates
         # cannot both pass it.
         note_new_worker(slot.key, child_execution)
@@ -1268,15 +1273,10 @@ async def create_session(
         # the id live at emit would then cite the replacement's crew log and corrupt
         # the child's immutable `session/opened` lineage with no recovery path.
         # `live_caller` is the same object the authorization gate above resolved,
-        # so this is the id that was live when the child was made. Empty when the
-        # caller's handle has no ACP session yet, which is recorded as absent.
-        # Bounded HERE, at retention, by the one constant every store of a
-        # backend-authored session id shares: an id past it is dropped, not
-        # truncated, so an oversize backend id can neither grow the slot's
-        # metadata nor make the child's ``session/opened`` entry too large to
-        # land -- the sid is optional, its absence is a legal record.
-        _creator_sid = crew_log_emit.session_id_of(getattr(live_caller, "_acp_client", None))
-        slot._created_by_sid = _creator_sid if len(_creator_sid) <= MAX_ACP_SESSION_ID_LEN else ""
+        # so this is the id that was live when the child was made; between the
+        # caller's turns, the id the session map holds for it (`creator_sid_at_mint`
+        # says why, and bounds it). Empty when it has none, recorded as absent.
+        slot._created_by_sid = creator_sid_at_mint(state, live_caller)
         # Witness that THIS process stamped the two fields above at mint. Neither
         # the flag nor the sid is persisted: the transcript is a file an agent's
         # file tools can edit, and the crew log is fenced from those tools exactly
@@ -1436,8 +1436,7 @@ async def create_session(
         )
         birth_persisted = False
 
-        def _persist_birth(metadata: dict[str, Any]) -> None:
-            nonlocal birth_persisted
+        def _check_birth() -> None:
             if read_session_execution(caller_memory_identity[0]) != caller_execution:
                 raise SessionControlError(
                     "caller execution context changed during creation",
@@ -1451,6 +1450,10 @@ async def create_session(
                     from kiro_crew.memory_stores import UnknownMemoryStore
 
                     raise UnknownMemoryStore("Existing session context requires a new conversation")
+
+        def _persist_birth(metadata: dict[str, Any]) -> None:
+            nonlocal birth_persisted
+            _check_birth()
             # Establishing: this child's store came from the authorization above,
             # not from any record the child or its caller can write, so this is one
             # of the few publications entitled to vouch.
@@ -1494,10 +1497,26 @@ async def create_session(
             from kiro_crew.dashboard.chat_handlers import _autocompact_txn_lock
 
             pct_lock = _autocompact_txn_lock(session_key)
+
+        # The creating edge lands BEFORE the birth record, so no transcript names a
+        # creator the crew log cannot confirm after a crash. One unit: a cancel waits
+        # for the birth, so a child whose edge landed is never retracted for it. The
+        # birth's refusals are asked first too, so they rarely leave an edge behind.
+        edge_landed: list[bool] = []
+
+        async def _edge_then_birth(metadata: dict[str, Any]) -> bool:
+            async def _both() -> bool:
+                await drained_to_thread(_check_birth)
+                landed = await _record_spawn(caller_key, slot)
+                edge_landed.append(landed)
+                await drained_to_thread(_persist_birth, metadata)
+                return landed
+
+            return bool(await run_to_completion(_both()))
+
         async with pct_lock:
             try:
-                await drained_to_thread(
-                    _persist_birth,
+                lineage_recorded = await _edge_then_birth(
                     {
                         "_type": "metadata",
                         # The slot's OWN durable identity, and its origin, both of which
@@ -1594,6 +1613,11 @@ async def create_session(
                     and state._slots.get(slot.key) is slot
                 ):
                     state._slots.pop(slot.key, None)
+                    # No record withdraws the edge (a close writes none for a session
+                    # that never ran), so a creator's workers panel keeps a `starting`
+                    # row for it, the row an unseeded child it closes also leaves.
+                    if any(edge_landed):
+                        logger.warning("create_session: %s withdrawn after its edge", slot.key)
                 if birth_persisted and pct_override is not None:
                     _seed_live_pct()
                 state.push_slots_update()
@@ -1643,7 +1667,6 @@ async def create_session(
     from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
 
     schedule_eager_spawn(state, slot)
-    lineage_recorded = await _record_spawn(caller_key, slot)
     _audit(
         caller_session_key=caller_key,
         operation="create",
@@ -1691,6 +1714,7 @@ async def create_session(
         **({"backend": backend_stored} if backend_stored else {}),
         **({"autocompact_pct": pct_override} if pct_override is not None else {}),
         **({"skills": list(listed)} if listed else {}),
+        **mcp_receipt,
         **withheld_meta,
         **({"inherited": inherited_fields} if inherited_fields else {}),
         **({"inherited_model_dropped": True} if inherited_model_dropped else {}),
@@ -1869,131 +1893,3 @@ def _store_s_crewmate(cfg: KiroCrewConfig, caller_execution: ExecutionContext) -
     except Exception:  # noqa: BLE001 - a missing or ambiguous member is "no crewmate"
         return None
     return record if store == caller_execution.store.store_id else None
-
-
-async def _record_spawn(caller_key: str, child: Any) -> bool:
-    """Write the child's creating edge to the CREATOR's crew log (``session/spawned``)
-    and wait, bounded, for it to land. Returns whether the edge is on disk.
-
-    The mint witness (``_lineage_minted``) lives only in this process, and the child's
-    own ``session/opened.parent`` is not written until its first turn, so neither
-    survives a restart in between. The creator's log already exists, so the edge is
-    recorded there, and the caller is told the create succeeded only after this has
-    settled: a reply sent while the entry is still queued would be lost with it on a
-    crash, and the child would restore at the top level.
-
-    Taken from the values stamped at mint, and only when this process stamped them:
-    the creator sid frozen at mint names the log that was live when the child was
-    made. ``True`` with nothing written when there is no edge to record -- no witness,
-    or a creator with no ACP session yet, which has no log and keeps the in-memory
-    witness alone. Never raises: the create has already committed, so a failure here
-    is reported as ``False`` rather than as a failed create, which a caller would
-    retry into a duplicate session.
-
-    The write is queued before the wait, so a cancellation of the wait does not
-    withdraw it: the entry still lands with the birth it belongs to.
-    """
-    if not bool(getattr(child, "_lineage_minted", False)):
-        return True
-    creator_slot = str(getattr(child, "_created_by", "") or "")
-    creator_sid = str(getattr(child, "_created_by_sid", "") or "")
-    child_slot = str(getattr(child, "key", "") or "")
-    # ``not child_slot`` stays in the guard, not only for the emit: the pending-edge
-    # registrar keys the edge store by the child slot and writes unconditionally, so an
-    # empty child slot would plant a ``"" -> creator`` edge that nothing drops. A spawn
-    # with no child slot has no edge to record either, so returning here is right.
-    if not creator_sid or not creator_slot or not child_slot or creator_slot != caller_key:
-        return True
-    # The queued reparent edge this spawn adds -- the child gains *creator_slot* as its
-    # parent -- made visible to a concurrent adoption's loop guard for exactly as long as
-    # the append is in flight, the same contract adopt_target registers under its append's
-    # fence. Without it a spawn and an overlapping adoption read only the settled tree,
-    # neither of which carries the other's queued edge, and the two can close a cycle
-    # (child -> creator queued by the spawn, creator -> child committed by the adoption)
-    # the fold cannot present. The edge is keyed by the child and dropped by a done
-    # callback on *fence*. The fence is resolved ONLY when on_session_spawned actually
-    # settles (its ``on_settled`` -> _resolve_fence_threadsafe, which covers the early
-    # False, the written, the failed and the permanently-dropped outcomes), so the edge
-    # survives exactly as long as the append is queued -- mirroring how adopt leaves its
-    # fence standing on a timeout because awaiting_commit returning False does NOT mean the
-    # job was withdrawn: it may still land, and dropping the edge then would let an
-    # overlapping adoption re-close the cycle.
-    #
-    # The guard's edge store lives in ``session_tree``, a higher owner layer, so the
-    # registrar is injected here (``_register_spawn_pending_edge``) rather than imported
-    # upward. It is unset only before the facade is built, long before a spawn runs; with
-    # no registrar there is simply no queued-edge guard to feed and the append is unchanged.
-    register = _register_spawn_pending_edge
-
-    loop = asyncio.get_running_loop()
-    fence: "asyncio.Future[bool]" = loop.create_future()
-    if register is not None:
-        register(child_slot, creator_slot, fence)
-
-    def _resolve_fence(wrote: bool) -> None:
-        if not fence.done():
-            fence.set_result(wrote)
-
-    def _resolve_fence_threadsafe(wrote: bool) -> None:
-        # The append settles on the crew-log writer thread, not this loop. A Future is
-        # not thread-safe, so its result is set back on the loop via call_soon_threadsafe
-        # -- the same hop _tree_append_waiter makes -- and the done callback that drops the
-        # pending edge then also runs on the loop. Guard against a closed loop (shutdown
-        # racing a late settle): resolving inline is a last resort that still drops the
-        # edge, and the value is read by nothing after the loop is gone.
-        try:
-            loop.call_soon_threadsafe(_resolve_fence, wrote)
-        except RuntimeError:
-            _resolve_fence(wrote)
-
-    # Whether the append was handed to the writer. Until it is, ``on_session_spawned`` has
-    # not promised to call ``on_settled``, so an emitter that raised before queuing is the
-    # one case the fence has no settle path and the ``finally`` must drop the edge itself.
-    queued = False
-    try:
-        if not crew_log_emit.enabled():
-            return True
-
-        def _emit_one(settled: "Callable[[bool], None]") -> None:
-            def _on_settled(wrote: bool) -> None:
-                # Drop the queued edge the moment the append settles, then hand the
-                # outcome on to awaiting_commit's own waiter. This is the ONLY path that
-                # resolves the fence on a settle: it fires for every outcome the writer
-                # reports (early False, written, failed, permanently dropped), so the edge
-                # lives exactly as long as the append is queued. on_session_spawned may
-                # call this from the writer thread, so the fence is resolved on the loop.
-                _resolve_fence_threadsafe(wrote)
-                settled(wrote)
-
-            crew_log_emit.on_session_spawned(
-                creator_sid,
-                creator_slot=creator_slot,
-                child_slot=child_slot,
-                on_settled=_on_settled,
-            )
-
-        landed = await crew_log_emit.awaiting_commit(_emit_one, what="session/spawned")
-        # The job is queued once awaiting_commit has run _emit_one without raising, even
-        # when it then returns False on a timeout: on a timeout the write is still in
-        # flight and ``on_settled`` is still coming, so the fence must be LEFT standing.
-        queued = True
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        logger.warning("session_control: could not record session/spawned", exc_info=True)
-        return False
-    finally:
-        # Backstop for the ONLY path with no settle: the emitter raised before queuing, so
-        # ``on_settled`` will never fire and the edge would otherwise stand forever. A
-        # queued append (including one that only timed out) keeps its edge until the real
-        # settle drops it, exactly as adopt leaves its fence standing on a timeout.
-        if not queued:
-            _resolve_fence(False)
-    if not landed:
-        logger.warning(
-            "session_control: the creating edge for %s did not land in its creator's crew "
-            "log; it nests under %s only until this gateway restarts",
-            child_slot,
-            creator_slot,
-        )
-    return landed

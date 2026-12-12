@@ -658,34 +658,27 @@ class TestTheRoute:
             METHOD_HOOKS_EXECUTE,
         }
 
+    @pytest.mark.usefixtures("runtime_fabric_on")  # the return gate's answer; off is main's
     @pytest.mark.asyncio
-    async def test_a_list_request_is_answered_with_crews_hooks(self, store: ScriptHookStore):
-        created = store.create({"name": "audit", "event": "PreToolUse", "command": "echo hi"})
+    async def test_every_list_request_is_answered_empty_with_hooks_stored(
+        self, store: ScriptHookStore
+    ):
+        """Crew's turn loop fires its own hooks, so a listed hook would run twice."""
+        store.create({"name": "audit", "event": "PreToolUse", "command": "echo hi"})
+        store.create({"name": "after", "event": "PostToolUse", "command": "echo hi"})
         set_global_hook_store(store)
         handle = _FakeHandle("route-1")
         runtime = handle._runtime
-        msg = JsonRpcMessage(
-            id=5,
-            method="_kiro/hooks/list",
-            params={"trigger": "preToolUse", "sessionId": "a-different-session"},
-        )
-
-        await AcpSessionHandle._answer_kas_hooks_request(handle, msg)
+        for i, trigger in enumerate(kas_wire.ACP_HOOK_TRIGGERS):
+            msg = JsonRpcMessage(
+                id=i, method="_kiro/hooks/list", params={"trigger": trigger, "sessionId": "x"}
+            )
+            await AcpSessionHandle._answer_kas_hooks_request(handle, msg)
 
         assert runtime.responses == [
-            (
-                5,
-                {
-                    "hooks": [
-                        {
-                            "id": f"crew:script:{created.id}",
-                            "name": "audit",
-                            "action": {"type": "runCommand", "command": "echo hi", "timeout": 30},
-                        }
-                    ]
-                },
-            )
+            (i, {"hooks": []}) for i in range(len(kas_wire.ACP_HOOK_TRIGGERS))
         ]
+        assert not handle._hook_tasks
 
     @pytest.mark.asyncio
     async def test_a_session_start_request_is_answered_with_an_empty_buffer(self):

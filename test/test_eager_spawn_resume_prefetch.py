@@ -143,6 +143,24 @@ class TestResumePrefetchWiring:
         assert kwargs["start_priority"] is StartPriority.BACKGROUND
 
     @pytest.mark.asyncio
+    async def test_off_the_owners_return_carries_no_person_placement(self):
+        """With the fabric off nothing sets ``PERSON_PLACEMENT``, a flag main has not got."""
+        from kiro_crew import cpu_lane
+
+        slot = _ChatSlot("t1")
+        state = _mock_state(slot)
+        seen: list[bool] = []
+
+        async def get_or_create(*_a, **_kw):
+            seen.append(cpu_lane.PERSON_PLACEMENT.get())
+            return MagicMock(), True, False
+
+        state.sessions.get_or_create = AsyncMock(side_effect=get_or_create)
+        with patch.object(chat_runner.KiroCrewConfig, "load", _native_resume_cfg()):
+            await chat_runner._eager_spawn(state, slot, allow_resume=True, focus_resume=True)
+        assert seen == [False]
+
+    @pytest.mark.asyncio
     async def test_a_resume_start_that_is_not_the_owners_return_says_nobody_waits(self):
         """A reload's respawn resumes too, and keeps the wait it always had."""
         slot = _ChatSlot("t1")

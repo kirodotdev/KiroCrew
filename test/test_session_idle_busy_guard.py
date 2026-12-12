@@ -21,6 +21,7 @@ long turn, never "your session was reaped for idleness".
 
 from __future__ import annotations
 
+import asyncio
 import time
 from unittest.mock import AsyncMock, MagicMock
 
@@ -274,3 +275,249 @@ class TestActivityClockSeparation:
 
         assert "thread1" in mgr._sessions, "the idle sweep reaped on the responsiveness clock"
         await mgr.close_all()
+
+
+#: The sweep's idle limits for these tests, against ``last_used`` aged 10,000 s:
+#: one the session is past, one it is inside.
+_PAST_IT = 1
+_INSIDE_IT = 100_000
+
+
+class TestIdleSweepKeepsATurnWaitingToStart:
+    """A session whose turn is admitted but has not yet taken it is not idle.
+
+    The turn waits for its claim (the agent budget, a start lane) before it takes
+    the session's semaphore, so the semaphore is free and ``last_used`` is old.
+    The owner's ``turn_waiting`` names such a key; once the turn ends by any path
+    it stops naming it, and the sweep then expires the session at the same limit.
+    """
+
+    @staticmethod
+    async def _aged(cfg) -> SessionManager:
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        await mgr.get_or_create("dashboard:tab1")
+        mgr.release("dashboard:tab1")
+        async with mgr._lock:
+            mgr._sessions["dashboard:tab1"].last_used = time.monotonic() - 10_000
+        return mgr
+
+    @pytest.mark.asyncio
+    async def test_a_waiting_turn_keeps_its_session_and_writes_no_row(self, cfg) -> None:
+        mgr = await self._aged(cfg)
+        mgr.turn_waiting = lambda key: key == "dashboard:tab1"
+        mgr.on_idle_expired = MagicMock()
+
+        await mgr._expire_idle(_PAST_IT)
+
+        assert "dashboard:tab1" in mgr._sessions, "a session whose turn waits to start was reaped"
+        mgr.on_idle_expired.assert_not_called()
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_after_the_turn_ends_the_session_expires_at_the_same_limit(self, cfg) -> None:
+        mgr = await self._aged(cfg)
+        waiting = {"dashboard:tab1"}
+        mgr.turn_waiting = lambda key: key in waiting
+        await mgr._expire_idle(_PAST_IT)
+        assert "dashboard:tab1" in mgr._sessions
+
+        waiting.clear()  # the turn ended: its marker is cleared
+        await mgr._expire_idle(_PAST_IT)
+
+        assert "dashboard:tab1" not in mgr._sessions
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_a_session_inside_its_limit_is_kept_whether_or_not_a_turn_waits(
+        self, cfg
+    ) -> None:
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        await mgr.get_or_create("dashboard:tab1")
+        mgr.release("dashboard:tab1")
+        mgr.turn_waiting = lambda key: False
+
+        await mgr._expire_idle(_INSIDE_IT)
+
+        assert "dashboard:tab1" in mgr._sessions
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_a_running_turn_is_kept_as_before(self, cfg) -> None:
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        await mgr.get_or_create("dashboard:tab1")  # holds the permit
+        async with mgr._lock:
+            mgr._sessions["dashboard:tab1"].last_used = time.monotonic() - 10_000
+        mgr.turn_waiting = lambda key: False
+
+        await mgr._expire_idle(_PAST_IT)
+
+        assert "dashboard:tab1" in mgr._sessions
+        mgr.release("dashboard:tab1")
+        await mgr.close_all()
+
+
+# -- A real dashboard turn waiting in the agent-budget line -----------------------------
+
+
+async def _a_turn_waiting_in_the_line(tmp_path, monkeypatch, name: str):
+    """A dashboard state whose ``get_or_create`` waits on a width-1 agent budget held
+    by another turn, a slot, and that slot's real ``_run_chat`` task waiting in the
+    line. The idle sweep's seam is the real ``session_events._turn_waiting``."""
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.agent_budget import PRIORITY_BACKGROUND, AgentBudget
+    from kiro_crew.dashboard.chat_runner import _run_chat
+    from kiro_crew.dashboard.state_parts import session_events
+    from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+    from kiro_crew.testing.wait import async_wait_until
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    budget = AgentBudget(read_free=lambda: 1, floor=0, cap_enabled=lambda: False)
+    assert budget.limit() == 1
+    state = _make_state(tmp_path)
+    client = MagicMock()
+    client.shutdown = AsyncMock()
+
+    async def _complete(_msg):
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="ok")
+        yield LLMEvent(kind=EVENT_COMPLETE)
+
+    client.stream = _complete
+    client.stream_command = _complete
+    client.context_usage_pct = MagicMock(return_value=1.0)
+
+    async def _get_or_create(key, *_a, **_kw):
+        await budget.acquire(key, priority=PRIORITY_BACKGROUND)
+        return client, False, False
+
+    state.sessions.get_or_create = _get_or_create
+    state.sessions.release = lambda key, *_a, **_kw: budget.release(key)
+    state.sessions.reset = AsyncMock()
+    state.sessions.set_approval_policy = MagicMock()
+    state.sessions.check_context_usage = MagicMock()
+    state.sessions.get_slack_link = MagicMock(return_value=(None, None))
+    state.sessions.record_failure = AsyncMock()
+    state.broadcast_ws = MagicMock()
+    state.push_slots_update = MagicMock()
+    state.is_yolo_active = MagicMock(return_value=False)
+    state._background_tasks = set()
+    session_events.wire_session_recycle_callback(state)
+
+    await budget.acquire("dashboard:holder", priority=PRIORITY_BACKGROUND)
+    slot = state.get_or_create_slot(name)
+    slot.append("user", "hello", "msg msg-u")
+    turn = asyncio.create_task(_run_chat(state, slot, "seed"))
+    slot.task = turn  # as the dispatchers set it
+    await async_wait_until(
+        lambda: budget._waiters or turn.done(), describe=lambda: f"done={turn.done()}"
+    )
+    assert budget._waiters and not turn.done(), "the turn never waited in the line"
+    return state, slot, turn, budget
+
+
+async def _aged_session(cfg, key: str, turn_waiting) -> SessionManager:
+    """A released session under *key*, aged past any idle limit, swept through *turn_waiting*."""
+    mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+    await mgr.get_or_create(key)
+    mgr.release(key)
+    async with mgr._lock:
+        mgr._sessions[key].last_used = time.monotonic() - 10_000
+    mgr.turn_waiting = turn_waiting
+    return mgr
+
+
+@pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
+@pytest.mark.asyncio
+async def test_a_real_turn_waiting_in_the_line_keeps_its_session_until_it_ends(
+    cfg, tmp_path, monkeypatch
+):
+    from kiro_crew.testing.wait import finished
+
+    state, slot, turn, budget = await _a_turn_waiting_in_the_line(tmp_path, monkeypatch, "b-1")
+    key = "dashboard:b-1"
+    assert slot._active_turn_session_key == key
+    mgr = await _aged_session(cfg, key, state.sessions.turn_waiting)
+    mgr.on_idle_expired = MagicMock()
+
+    await mgr._expire_idle(_PAST_IT)
+    assert key in mgr._sessions, "a session whose turn waits in the line was expired"
+    mgr.on_idle_expired.assert_not_called()
+
+    budget.release("dashboard:holder")  # the line moves: the turn runs and ends
+    await finished(turn, "the waiting turn")
+    assert slot._active_turn_session_key == ""
+    async with mgr._lock:
+        mgr._sessions[key].last_used = time.monotonic() - 10_000
+    await mgr._expire_idle(_PAST_IT)
+    assert key not in mgr._sessions, "the session was kept after its turn ended"
+    await mgr.close_all()
+    budget._reset_for_tests()
+
+
+@pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
+@pytest.mark.asyncio
+async def test_a_turn_cancelled_in_the_line_whose_teardown_raises_keeps_no_session(
+    cfg, tmp_path, monkeypatch
+):
+    """A teardown step that raises before the release leaves the admission marker set;
+    the turn is over, so the sweep must still expire its session."""
+    from kiro_crew.dashboard import chat_runner
+
+    real_close = chat_runner._turn_close_crew_log
+    raised = []
+
+    async def _raise_once(turn):
+        if not raised:
+            raised.append(True)
+            raise RuntimeError("a teardown step raised")
+        return await real_close(turn)
+
+    monkeypatch.setattr(chat_runner, "_turn_close_crew_log", _raise_once)
+    state, slot, turn, budget = await _a_turn_waiting_in_the_line(tmp_path, monkeypatch, "c-2")
+    key = "dashboard:c-2"
+    turn.cancel()
+    with pytest.raises(BaseException):
+        await turn
+    assert raised and slot._active_turn_session_key == key  # the marker was stranded
+    mgr = await _aged_session(cfg, key, state.sessions.turn_waiting)
+
+    await mgr._expire_idle(_PAST_IT)
+
+    assert key not in mgr._sessions, "a stranded marker kept its session for ever"
+    await mgr.close_all()
+    budget._reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_the_scan_skips_a_waiting_turn_without_a_line_per_sweep(cfg, caplog) -> None:
+    """The scan itself leaves a waiting session out, so a sweep over many waiting
+    sessions writes no "left running" line for each of them."""
+    import logging
+
+    mgr = await _aged_session(cfg, "dashboard:tab1", lambda key: key == "dashboard:tab1")
+
+    with caplog.at_level(logging.INFO, logger="kiro_crew.session"):
+        await mgr._expire_idle(_PAST_IT)
+
+    assert "dashboard:tab1" in mgr._sessions
+    assert not [r for r in caplog.records if "mid-sweep" in r.getMessage()]
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_the_recheck_keeps_a_turn_admitted_after_the_scan(cfg) -> None:
+    """A turn admitted while the sweep's awaits ran: the scan saw no turn, the check
+    right before the act sees it."""
+    asked: list[str] = []
+
+    def _admitted_after_the_scan(key: str) -> bool:
+        asked.append(key)
+        return len(asked) > 1
+
+    mgr = await _aged_session(cfg, "dashboard:tab1", _admitted_after_the_scan)
+
+    await mgr._expire_idle(_PAST_IT)
+
+    assert len(asked) == 2  # the scan, then the check before the act
+    assert "dashboard:tab1" in mgr._sessions
+    await mgr.close_all()

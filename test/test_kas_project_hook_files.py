@@ -975,6 +975,59 @@ def test_a_persons_turn_reads_the_runtimes_folder_hook_files(layout, tmp_path):
     assert asyncio.run(person_turn_reprojects(provider, "a1", _no_pending)) is True
 
 
+def _shared_runtime_provider(session_dir, runtime_dir):
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+
+    return SimpleNamespace(
+        capabilities=capabilities_for(ACP_BACKEND_KAS),
+        cwd=str(session_dir),
+        _session_key="cron:job",
+        kas_folder_hooks_projected=False,
+        kas_registered_agents=[],
+        _client=SimpleNamespace(_work_dir=str(runtime_dir)),
+    )
+
+
+async def _no_pending() -> bool:
+    return False
+
+
+def test_a_persons_turn_reads_the_sessions_own_folder_hook_files(layout, tmp_path):
+    """A session on a shared runtime started elsewhere: its own folder's consented hook
+    files re-project a person's turn."""
+    from kiro_crew.agent_sdk.kas_project_hooks import person_turn_reprojects
+
+    _home, checkout = layout
+    _hook_file(checkout, "guard.json", [_guard_hook()])
+    consent.set_choice(checkout, True)
+    elsewhere = tmp_path / "runtime-started-here"
+    elsewhere.mkdir()
+    provider = _shared_runtime_provider(checkout, elsewhere)
+
+    assert asyncio.run(person_turn_reprojects(provider, "a1", _no_pending)) is True
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_the_runtimes_folder_hook_files_alone_do_not_re_project(layout, tmp_path):
+    """With the runtime fabric preview on, only the shared runtime's folder has consented
+    hook files; the session's own has none. The session's batch is built from its own
+    folder, sub-agent targets and hook files included
+    (``AcpRuntime._kas_custom_agents`` passing the session's ``cwd``), and its hooks fire
+    from there too (``kas_hook_checkout``), so the runtime's files are not this
+    session's and do not re-project it. Off, as on main, they do
+    (``test_a_persons_turn_reads_the_runtimes_folder_hook_files``)."""
+    from kiro_crew.agent_sdk.kas_project_hooks import person_turn_reprojects
+
+    _home, checkout = layout
+    _hook_file(checkout, "guard.json", [_guard_hook()])
+    consent.set_choice(checkout, True)
+    elsewhere = tmp_path / "session-folder"
+    elsewhere.mkdir()
+    provider = _shared_runtime_provider(elsewhere, checkout)
+
+    assert asyncio.run(person_turn_reprojects(provider, "a1", _no_pending)) is False
+
+
 @_POSIX_PERMS
 def test_a_dashboard_folder_agent_in_a_blocked_folder_shows_the_row(layout, monkeypatch):
     """The chat turn's own spec read routes the hook-file failure to the blocked row."""

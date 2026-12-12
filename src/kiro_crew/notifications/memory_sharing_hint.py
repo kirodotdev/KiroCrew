@@ -1,9 +1,12 @@
 """The "Reduce memory use" button on the host-memory notes, when a sharing switch is off.
 
 Two switches cut what each chat costs in memory: MCP sharing (``mcp_gateway.enabled``:
-chats with the same server configuration share one MCP server process) and ACP runtime
-sharing (the ``chat_runtime_sharing`` Feature Preview: several chats share one agent
-process). The tight and critical notes in :mod:`resource_pressure` ask the user to free
+chats with the same server configuration share one MCP server process) and agent engine
+sharing, which follows the ``runtime_fabric`` Feature Preview (several chats share one
+agent process; ``chat_runtime_sharing_enabled`` is ``edition_locks.runtime_fabric_on``).
+That preview is read once at gateway start, so the button opens the switch and the
+Settings row itself says it takes effect after a restart; the note promises nothing
+sooner. The tight and critical notes in :mod:`resource_pressure` ask the user to free
 memory; while one of these is off, they also carry one button that opens its control.
 The button's target names the switch: the notes add no body line for it, because the
 banner card shows only the first two lines of a body and would cut it off.
@@ -14,8 +17,9 @@ process per MCP server it has, so on a host with many servers it is the larger s
 it is offered only while the page's switch can be turned on
 (``mcp_gateway_routes.mcp_sharing_can_turn_on``: the broker runs on this host and at
 least one server is marked or eligible to share). Otherwise, or once MCP sharing is on,
-the note offers ACP runtime sharing. A build that locks Feature Previews (LTS) has no
-ACP switch to open, so it is never offered there. A config that cannot be read offers
+the note offers the Runtime Fabric switch. With the fabric on, chats already share
+engines and only the MCP side can be offered. A build that locks Feature Previews (LTS)
+has no such switch to open, so it is never offered there. A config that cannot be read offers
 nothing. Reading the MCP side scans the agent specs, so the notifier calls this off the
 event loop (``ResourcePressureNotifier.refresh_sharing_hint``).
 """
@@ -32,7 +36,7 @@ ACTION_ID = "reduce_memory"
 ACTION_LABEL = "Reduce memory use"
 #: The MCP Servers page on its Sharing view, where the page-wide sharing switch is.
 MCP_SHARING_URL = "/mcp?view=sharing"
-#: Settings > Developer > Feature Previews, where ACP runtime sharing is switched on.
+#: Settings > Developer > Feature Previews, where Runtime Fabric (engine sharing) is switched on.
 ACP_SHARING_URL = "/settings/developer/feature-previews"
 
 

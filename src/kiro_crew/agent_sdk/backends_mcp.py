@@ -669,6 +669,14 @@ ACP_BACKENDS_MCP_CONFIG_HOT_RELOAD = frozenset({ACP_BACKEND_KIRO})
 # whose wrong grant leaves a server unmounted with nothing red to say why.
 ACP_BACKENDS_MCP_WIRE_REINJECT = frozenset({ACP_BACKEND_KAS})
 
+#: Backends whose session array takes a Streamable HTTP MCP element, so gatewayd
+#: serves Kiro Crew's own servers to them over loopback HTTP instead of a stub
+#: process per server (``mcp_gateway.http_front``). KAS 0.66.117 advertises
+#: ``mcpCapabilities.http`` and keeps an http element's headers in memory only.
+#: kiro-cli is not a member: whether it keeps an http element's headers off disk
+#: was not measured, so it keeps its stub processes, as does every other harness.
+ACP_BACKENDS_HTTP_CREW_MCP = frozenset({ACP_BACKEND_KAS})
+
 # Backends whose RUNNING session takes a changed MCP server set by Crew RELAUNCHING
 # its process with the new launch-time MCP config and ``session/load``-ing the same
 # session id, with the conversation kept. The third way a live session applies a

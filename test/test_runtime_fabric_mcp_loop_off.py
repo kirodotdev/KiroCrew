@@ -1,0 +1,250 @@
+"""With the Runtime Fabric off, a tool server's loop runs calls and lists as main's does.
+
+Main 7be16d2b480 has no offload: every call runs in turn on the one tool thread, every
+``tools/list`` is answered on the read loop, and the parked-call table holds parked
+calls only. The trunk's servers ask for ``offload_calls``; off the loop does not take
+it. Each case was driven on main first (the same file, off cases, on main's tree);
+the on cases are the trunk's behaviour, which ``test_mcp_shared_offload`` and
+``test_mcp_shared_list_off_loop`` hold in full.
+"""
+
+from __future__ import annotations
+
+import inspect
+import threading
+from typing import Any
+
+import pytest
+from mcp_shared_helpers import _initialize, _LoopHarness
+
+from kiro_crew import mcp_shared
+from kiro_crew.mcp_caller import CallerContext, build_caller_meta
+from kiro_crew.mcp_shared import DeferredTool
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+#: How long a case waits for something only the offloading loop does; off it never
+#: happens, so this is the cost of each off case, not a timing it depends on.
+_ONLY_ON = 2.0
+#: ``mcp_caller.ORIGIN_PERSON``, spelled here so the file runs on main too (main has none:
+#: there a person's list is one more list in turn, sent with no origin).
+_PERSON = "person" if "origin" in inspect.signature(CallerContext).parameters else ""
+MAINS_REFUSAL = {"code": -32000, "message": "Server busy: parked-call table is full; retry"}
+
+
+def _close(harness) -> None:
+    """Close the harness and wait for its loop thread to end: the loop reads the
+    module-global ``sys.stdin``, so a loop still running when the next test patches in
+    its own pipe reads that test's requests (``mcp_shared_helpers._LoopHarness.close``
+    gives it five seconds and does not check)."""
+    harness.close()
+    harness._thread.join(FALLBACK_TIMEOUT_SECS)
+    assert not harness._thread.is_alive(), "the loop thread outlived its test"
+
+
+@pytest.fixture(params=[False, True], ids=["off", "on"])
+def fabric(request) -> bool:
+    if request.param:
+        request.getfixturevalue("runtime_fabric_on")
+    return request.param
+
+
+def _meta(key: str, origin: str = "") -> dict[str, Any]:
+    # ``origin`` (a person's call) is the trunk's; main's caller block has no such field.
+    extra = {"origin": origin} if origin else {}
+    ctx = CallerContext(session_key=key, from_gateway=True, **extra)
+    return {"_meta": build_caller_meta(ctx)}
+
+
+def _list(req_id: int, key: str, origin: str = "") -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "method": "tools/list", "params": _meta(key, origin)}
+
+
+def _call(req_id: int, name: str, key: str) -> dict[str, Any]:
+    params = {"name": name, "arguments": {}, **_meta(key)}
+    return {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": params}
+
+
+def _offloading(monkeypatch, call_tool, list_fn=None) -> _LoopHarness:
+    """The loop started as the trunk's servers start it: ``offload_calls=True`` (main's
+    loop has no such option, so there it starts as main's servers start)."""
+    kwargs = {}
+    if "offload_calls" in inspect.signature(mcp_shared.run_mcp_stdio_loop).parameters:
+        kwargs["offload_calls"] = True
+    harness = _LoopHarness(
+        monkeypatch, call_tool, kwargs, list_fn or (lambda: []), server_name="kirocrew-core"
+    )
+    harness.send(_initialize(0))
+    harness.wait_for(lambda: any(r[0] == 0 for r in harness.responses))
+    return harness
+
+
+def _ids(harness: _LoopHarness) -> list[Any]:
+    return [r[0] for r in harness.responses]
+
+
+class _HeldFirstList:
+    """A tool list whose first build waits for ``release``; ``second`` marks the next."""
+
+    def __init__(self) -> None:
+        self.release, self.held, self.second = (
+            threading.Event(),
+            threading.Event(),
+            threading.Event(),
+        )
+        self.calls = 0
+        self.threads: list[str] = []
+
+    def __call__(self) -> list[dict[str, Any]]:
+        self.calls += 1
+        self.threads.append(threading.current_thread().name)
+        if self.calls == 1:
+            self.held.set()
+            assert self.release.wait(FALLBACK_TIMEOUT_SECS)
+        else:
+            self.second.set()
+        return [{"name": "a", "inputSchema": {}}, {"name": "b", "inputSchema": {}}]
+
+
+def test_no_call_is_offloaded_off(fabric, monkeypatch):
+    built: list[int] = []
+    real = getattr(mcp_shared, "OnStepPool", None)  # main has none
+    if real is not None:
+
+        class Counting(real):  # type: ignore[misc, valid-type]
+            def __init__(self, *a: Any, **k: Any) -> None:
+                built.append(1)
+                super().__init__(*a, **k)
+
+        monkeypatch.setattr(mcp_shared, "OnStepPool", Counting)  # the facade reaches the loop
+    harness = _offloading(monkeypatch, lambda n, a: "ok")
+    try:
+        for i in range(3):
+            harness.send(_call(i + 1, "echo", f"dashboard:s{i}"))
+        harness.wait_for(lambda: {1, 2, 3} <= set(_ids(harness)), timeout=FALLBACK_TIMEOUT_SECS)
+    finally:
+        _close(harness)
+    assert (len(built) == 3) is fabric and (built == []) is not fabric
+
+
+def test_lists_are_answered_in_turn_off(fabric, monkeypatch):
+    """A second session's list waits for the first one's build, and a person's list
+    queued behind workers' lists is answered after them, in the order they came."""
+    lists = _HeldFirstList()
+    harness = _offloading(monkeypatch, lambda n, a: "ok", lists)
+    try:
+        harness.send(_list(1, "dashboard:w1"))
+        assert lists.held.wait(FALLBACK_TIMEOUT_SECS)
+        harness.send(_list(2, "dashboard:w2"))
+        harness.send(_list(3, "dashboard:w3"))
+        harness.send(_list(4, "dashboard:person", _PERSON))
+        assert lists.second.wait(_ONLY_ON) is fabric
+    finally:
+        lists.release.set()
+    harness.wait_for(lambda: {1, 2, 3, 4} <= set(_ids(harness)), timeout=FALLBACK_TIMEOUT_SECS)
+    _close(harness)
+    # Off, every list is built on the read loop, never on the list pool's threads.
+    assert any("-list" in name for name in lists.threads) is fabric
+    if not fabric:
+        assert [i for i in _ids(harness) if i in (1, 2, 3, 4)] == [1, 2, 3, 4]
+
+
+def test_a_list_reads_the_policy_in_force_when_it_is_built_off(fabric, monkeypatch):
+    """A list waiting behind another reads the caller's policy when it is built (on,
+    ``test_mcp_shared_list_off_loop`` holds the pool's own order)."""
+    lists = _HeldFirstList()
+    policy = {"excluded": frozenset()}
+    harness = _offloading(monkeypatch, lambda n, a: "ok", lists)
+    monkeypatch.setattr(
+        mcp_shared,
+        "_resolve_tool_policy",
+        lambda *a, **k: mcp_shared.ToolPolicy(policy["excluded"], ""),
+    )
+    try:
+        harness.send(_list(1, "dashboard:w1"))
+        assert lists.held.wait(FALLBACK_TIMEOUT_SECS)
+        harness.send(_list(2, "dashboard:w2"))
+        policy["excluded"] = frozenset({"b"})
+    finally:
+        lists.release.set()
+    harness.wait_for(lambda: 2 in _ids(harness), timeout=FALLBACK_TIMEOUT_SECS)
+    _close(harness)
+    second = next(r for r in harness.responses if r[0] == 2)
+    if not fabric:  # on, the list pool may build it before the change, beside the first
+        assert [t["name"] for t in second[1]["tools"]] == ["a"]
+
+
+@pytest.mark.parametrize("same_session", [True, False], ids=["same-session", "other-session"])
+def test_a_call_behind_a_long_one_waits_its_turn_off(fabric, monkeypatch, same_session):
+    """Main ran every call in turn: a second call, of the same session or another,
+    starts only once the long one ends, and the two take effect in the order sent.
+    On, another session's call runs beside the long one; the same session's waits."""
+    release, started, second = threading.Event(), threading.Event(), threading.Event()
+    effects: list[str] = []
+
+    def call_tool(name: str, args: dict) -> str:
+        if name == "long":
+            started.set()
+            assert release.wait(FALLBACK_TIMEOUT_SECS)
+        else:
+            second.set()
+        effects.append(name)
+        return name
+
+    harness = _offloading(monkeypatch, call_tool)
+    try:
+        harness.send(_call(1, "long", "dashboard:a"))
+        assert started.wait(FALLBACK_TIMEOUT_SECS)
+        harness.send(_call(2, "short", "dashboard:a" if same_session else "dashboard:b"))
+        ran_beside = second.wait(_ONLY_ON)
+    finally:
+        release.set()
+    harness.wait_for(lambda: {1, 2} <= set(_ids(harness)), timeout=FALLBACK_TIMEOUT_SECS)
+    _close(harness)
+    assert ran_beside is (fabric and not same_session)
+    if not ran_beside:
+        assert effects == ["long", "short"]
+
+
+class _Parked(DeferredTool):
+    def __init__(self, release: threading.Event) -> None:
+        self.release = release
+        self.steps = 0
+
+    def due_at(self) -> float:
+        return 0.0
+
+    def step(self) -> str | None:
+        self.steps += 1
+        return "slept" if self.release.is_set() else None
+
+
+def test_an_ordinary_call_runs_beside_64_parked_waits_and_the_65th_wait_is_refused_off(
+    fabric, monkeypatch
+):
+    """The checker's repro on the offloading loop: 64 parked waits, then an ordinary
+    call runs, off as on main; off the 65th wait gets main's refusal byte for byte,
+    and on the fabric's table takes it."""
+    release = threading.Event()
+    parked = {f"wait-{i}": _Parked(release) for i in range(65)}
+    harness = _offloading(monkeypatch, lambda n, a: parked.get(n, "sent"))
+    try:
+        for i in range(64):
+            harness.send(_call(i + 1, f"wait-{i}", f"dashboard:p{i}"))
+        harness.wait_for(lambda: all(parked[f"wait-{i}"].steps >= 1 for i in range(64)))
+        harness.send(_call(100, "send_message", "dashboard:other"))
+        harness.wait_for(lambda: 100 in _ids(harness), timeout=FALLBACK_TIMEOUT_SECS)
+        harness.send(_call(65, "wait-64", "dashboard:p64"))
+        if fabric:
+            harness.wait_for(lambda: parked["wait-64"].steps >= 1)
+        else:
+            harness.wait_for(lambda: 65 in _ids(harness), timeout=FALLBACK_TIMEOUT_SECS)
+    finally:
+        release.set()
+    harness.wait_for(lambda: 65 in _ids(harness), timeout=FALLBACK_TIMEOUT_SECS)
+    _close(harness)
+    answers = {r[0]: r for r in harness.responses}
+    assert answers[100][1]["content"][0]["text"] == "sent" and answers[100][2] is None
+    if fabric:
+        assert answers[65][1]["content"][0]["text"] == "slept"
+    else:
+        assert answers[65][1] is None and answers[65][2] == MAINS_REFUSAL

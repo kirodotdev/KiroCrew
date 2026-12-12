@@ -1,0 +1,221 @@
+"""Eager spawn on a shared runtime: a start that joins a process already running takes no
+start permit and no pre-warm population place, and a start that must found a process
+waits its turn at its priority instead of being skipped.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from eager_spawn_helpers import (  # noqa: F401 -- fixtures are used by name
+    _bindings,
+    _cfg,
+    _isolate_armed_registry,
+    _mock_state,
+    _pin_prewarm_allowance,
+)
+
+from kiro_crew import runtime_ownership as ro
+from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard.chat_runner import _eager_spawn
+from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.start_priority import PrioritySemaphore
+from kiro_crew.testing.wait import async_wait_until
+
+#: The runtime fabric's own behaviour (``conftest_limits_on``); with it off a
+#: pre-warm past the permits is skipped, as on main
+#: (``test_runtime_fabric_admission_recovery.py``).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
+#: The bound on every wait here: generous, so a slow CI host still passes.
+_BOUND_SECS = 30.0
+
+
+class _Runtime:
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+
+    def is_alive(self) -> bool:
+        return True
+
+
+def _shared_provider() -> MagicMock:
+    provider = MagicMock()
+    provider._shared_runtime = True
+    return provider
+
+
+def _sessions(gate: asyncio.Event, provider_factory=MagicMock) -> MagicMock:
+    sessions = MagicMock()
+    started: list[str] = []
+
+    async def get_or_create(key, *args, **kwargs):
+        started.append(key)
+        await gate.wait()
+        return provider_factory(), True, False
+
+    sessions.get_or_create = AsyncMock(side_effect=get_or_create)
+    sessions.release = MagicMock()
+    sessions.reset = AsyncMock()
+    sessions.remove = AsyncMock()
+    sessions.remove_if_unclaimed = AsyncMock(return_value=True)
+    sessions.resumable_hint = MagicMock(return_value=True)
+    sessions.started = started
+    return sessions
+
+
+@pytest.fixture(autouse=True)
+def _no_debounce(_floor_monkeypatch):
+    _floor_monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
+    _floor_monkeypatch.setattr(
+        chat_runner, "_eager_spawn_sem", PrioritySemaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT)
+    )
+    ro._reset_for_tests()
+    yield
+    ro._reset_for_tests()
+
+
+def _slots(n: int, sessions: MagicMock) -> list[tuple[_ChatSlot, MagicMock]]:
+    out = []
+    for i in range(n):
+        slot = _ChatSlot(f"t{i}")
+        state = _mock_state(slot)
+        state.sessions = sessions
+        out.append((slot, state))
+    return out
+
+
+@pytest.mark.asyncio
+async def test_a_hundred_chats_on_a_shared_runtime_all_start_their_session():
+    """Opening 100 chats at once, with a shared process that has room, starts every one.
+
+    Before, the third concurrent eager start found the two permits held and was
+    skipped, and the pre-warm population cap then evicted all but three of the
+    sessions that did start."""
+    gate = asyncio.Event()
+    sessions = _sessions(gate, _shared_provider)
+    with (
+        patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)),
+        patch.object(chat_runner, "resolve_agent_bindings", return_value=_bindings()),
+        patch.object(ro.RUNTIME_OWNERSHIP, "join_place_free", return_value=True),
+    ):
+        tasks = [
+            asyncio.create_task(_eager_spawn(state, slot)) for slot, state in _slots(100, sessions)
+        ]
+        await async_wait_until(lambda: len(sessions.started) == 100)
+        gate.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), _BOUND_SECS)
+    assert sessions.get_or_create.await_count == 100
+    sessions.remove_if_unclaimed.assert_not_awaited()
+    assert sessions.release.call_count == 100
+
+
+@pytest.mark.asyncio
+async def test_starts_that_found_a_process_queue_instead_of_being_skipped():
+    """No shared place: at most the permit count found at once, and every one runs in turn."""
+    gate = asyncio.Event()
+    sessions = _sessions(gate)
+    with (
+        patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)),
+        patch.object(chat_runner, "resolve_agent_bindings", return_value=_bindings()),
+        patch.object(chat_runner, "_prewarm_allowance", lambda: 10),
+        patch.object(chat_runner, "_prewarm_start_allowance", lambda: 10),
+    ):
+        tasks = [
+            asyncio.create_task(_eager_spawn(state, slot)) for slot, state in _slots(5, sessions)
+        ]
+        await async_wait_until(
+            lambda: len(sessions.started) == chat_runner._EAGER_SPAWN_MAX_CONCURRENT
+        )
+        await async_wait_until(lambda: chat_runner._eager_spawn_sem.queued == 3)
+        assert len(sessions.started) == chat_runner._EAGER_SPAWN_MAX_CONCURRENT
+        gate.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), _BOUND_SECS)
+    assert sessions.get_or_create.await_count == 5
+
+
+@pytest.mark.asyncio
+async def test_a_queued_start_stands_down_once_a_person_sends_a_message():
+    """The person's own turn starts the session at its own priority; the queued pre-warm
+    neither waits for it nor starts a second one."""
+    gate = asyncio.Event()
+    sessions = _sessions(gate)
+    pairs = _slots(3, sessions)
+    with (
+        patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)),
+        patch.object(chat_runner, "resolve_agent_bindings", return_value=_bindings()),
+        patch.object(chat_runner, "_prewarm_allowance", lambda: 10),
+        patch.object(chat_runner, "_prewarm_start_allowance", lambda: 10),
+    ):
+        tasks = [asyncio.create_task(_eager_spawn(state, slot)) for slot, state in pairs]
+        await async_wait_until(lambda: len(sessions.started) == 2)
+        pairs[2][0]._turn_admission_reserved = True
+        gate.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), _BOUND_SECS)
+    assert sessions.get_or_create.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_queued_start_joins_once_a_shared_place_opens():
+    """A start queued behind the founders goes as soon as a shared process has room."""
+    gate = asyncio.Event()
+    sessions = _sessions(gate)
+    free = {"now": False}
+    with (
+        patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)),
+        patch.object(chat_runner, "resolve_agent_bindings", return_value=_bindings()),
+        patch.object(chat_runner, "_prewarm_allowance", lambda: 10),
+        patch.object(chat_runner, "_prewarm_start_allowance", lambda: 10),
+        patch.object(ro.RUNTIME_OWNERSHIP, "join_place_free", side_effect=lambda: free["now"]),
+    ):
+        tasks = [
+            asyncio.create_task(_eager_spawn(state, slot)) for slot, state in _slots(6, sessions)
+        ]
+        await async_wait_until(lambda: len(sessions.started) == 2)
+        free["now"] = True
+        ro.RUNTIME_OWNERSHIP._wake_place_waiters()
+        await async_wait_until(lambda: len(sessions.started) == 6)
+        gate.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), _BOUND_SECS)
+
+
+# -- the ownership table's answer --
+
+
+@pytest.mark.asyncio
+async def test_join_place_free_answers_for_a_shared_process_with_room():
+    table = ro.RuntimeOwnership()
+    assert table.join_place_free() is False
+    got = await table.acquire("k", "s1", AsyncMock(return_value=_Runtime(11)), cap=2)
+    assert table.join_place_free() is True
+    table.mark_started(got.lease)
+    await table.acquire("k", "s2", AsyncMock(), cap=2)
+    assert table.join_place_free() is False, "full"
+
+
+@pytest.mark.asyncio
+async def test_join_place_free_ignores_a_process_nothing_can_join():
+    table = ro.RuntimeOwnership()
+    await table.acquire("k", "s1", AsyncMock(return_value=_Runtime(11)), cap=1)
+    assert table.join_place_free() is False, "an unshared process takes no joiner"
+    runtime = _Runtime(12)
+    runtime.chat_joinable = False  # type: ignore[attr-defined]
+    await table.acquire("j", "s2", AsyncMock(return_value=runtime), cap=4)
+    assert table.join_place_free() is False, "closed to joins"
+
+
+@pytest.mark.asyncio
+async def test_join_place_free_counts_a_launch_in_flight_with_room():
+    table = ro.RuntimeOwnership()
+    release = asyncio.Event()
+
+    async def spawn():
+        await release.wait()
+        return _Runtime(13)
+
+    task = asyncio.create_task(table.acquire("k", "s1", spawn, cap=4))
+    await async_wait_until(table.join_place_free)
+    release.set()
+    await task

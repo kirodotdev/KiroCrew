@@ -116,10 +116,12 @@ _EXPORTED_NAMES = frozenset(
         "kiro_crew.messaging.dispatch.reinjection_landed",
         "kiro_crew.messaging.dispatch.requested_model_sid",
         "kiro_crew.messaging.dispatch.rollback_skill_bodies",
+        "kiro_crew.messaging.dispatch.session_conversation_generation",
         "kiro_crew.messaging.dispatch.session_stop_generation",
         "kiro_crew.messaging.dispatch.slot_workspace",
         "kiro_crew.messaging.dispatch.stop_reason_landed",
         "kiro_crew.messaging.dispatch.store_predecessor",
+        "kiro_crew.messaging.dispatch.turn_still_due",
         "kiro_crew.messaging.dispatch.warn_if_toolless_turns_unservable",
     }
 )

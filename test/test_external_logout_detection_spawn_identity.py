@@ -1023,3 +1023,41 @@ class TestDrainReapConcurrentPark:
             "a runtime parked during the reap's kill await must stay on the "
             "drain list -- it is that runtime's only remaining reference"
         )
+
+
+class TestTestRigSpawnIdentity:
+    """A test-mode gateway stamps the rig's fixed era, and nothing without it."""
+
+    @pytest.mark.asyncio
+    async def test_assume_ready_stamps_nothing_by_default(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        from kiro_crew.kiro_prerequisite_identity_tracking import TEST_RIG_SPAWN_IDENTITY_ENV
+
+        monkeypatch.delenv(TEST_RIG_SPAWN_IDENTITY_ENV, raising=False)
+        service = kp.KiroPrerequisiteService(
+            home=tmp_path, environ={}, platform_name="linux", assume_ready=True
+        )
+        assert await service.read_spawn_identity() == ""
+
+    @pytest.mark.asyncio
+    async def test_assume_ready_stamps_the_rig_era(self, tmp_path: Path, monkeypatch) -> None:
+        from kiro_crew.kiro_prerequisite_identity_tracking import TEST_RIG_SPAWN_IDENTITY_ENV
+
+        monkeypatch.setenv(TEST_RIG_SPAWN_IDENTITY_ENV, "rig")
+        service = kp.KiroPrerequisiteService(
+            home=tmp_path, environ={}, platform_name="linux", assume_ready=True
+        )
+        assert await service.read_spawn_identity() == "rig"
+
+    @pytest.mark.asyncio
+    async def test_a_signed_in_gateway_ignores_the_rig_era(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        from kiro_crew.kiro_prerequisite_identity_tracking import TEST_RIG_SPAWN_IDENTITY_ENV
+
+        monkeypatch.setenv(TEST_RIG_SPAWN_IDENTITY_ENV, "rig")
+        db = kp.kiro_identity_store_path("linux", tmp_path, {})
+        _write_store(db)
+        service = kp.KiroPrerequisiteService(home=tmp_path, environ={}, platform_name="linux")
+        assert await service.read_spawn_identity() not in ("", "rig")

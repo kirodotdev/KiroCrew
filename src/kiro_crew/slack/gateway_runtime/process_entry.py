@@ -567,6 +567,13 @@ async def run_gateway(
     all services (chat, cron, subagents, task runner) are available via
     the web dashboard, but Slack connectivity is disabled.
     """
+    # ── Runtime fabric, frozen for the process ──
+    # Read once, before the executor below or any child, so every reader in this
+    # process and every process it starts sees the same answer until a restart.
+    from kiro_crew.edition_locks import freeze_runtime_fabric
+
+    freeze_runtime_fabric(cfg)
+
     # ── Name the default executor ──
     # asyncio.to_thread and run_in_executor(None, ...) route onto the loop's
     # default executor, which Python names threads anonymously.  This names

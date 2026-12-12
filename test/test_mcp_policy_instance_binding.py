@@ -1816,7 +1816,7 @@ async def _spawn_argv(monkeypatch, tmp_path, m: mgr.GatewayManager) -> list[str]
 
     async def launch(*argv, **_kwargs):
         launched.append(list(argv))
-        return SimpleNamespace(returncode=None)
+        return SimpleNamespace(returncode=None, pid=2**33 + 1819)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
     monkeypatch.setattr(m, "_gatewayd_log_path", lambda: tmp_path / "logs" / "mcp-gatewayd.stdout")

@@ -187,6 +187,20 @@ the one per-caller hook on the forward path):
   can reach the socket, so a claim from any other sender updates identities as
   before but its folder is ignored. The stub's register frame
   never names it. Only an absolute path is kept.
+  A session on the HTTP front also carries it on its `http_grant` frame, which
+  gatewayd takes only from its owner pid (`http_front.apply_grant`). A first
+  grant writes it like a claim: it follows its own start's claim. A re-grant
+  after a restart replays a frame from memory, so it records the folder only
+  when the session has none yet (`if_unknown`) and never replaces a newer
+  claim's. A call served from the grant is then scoped even when the claim was
+  not applied: a first-start claim that timed out, or a restart whose claims
+  replay stopped, since the re-grant replays the frame
+  (`test_mcp_http_grant_folder.py`). Each entry keeps the runtime pid and start
+  id the claim or grant named; past 512 entries only a session whose runtime is
+  gone loses its folder, so a live session in a long turn keeps it however many
+  others claim meanwhile, up to the table's hard ceiling of 65,536 entries (`live_bound`, in
+  [mcp-gateway-daemon-lifecycle](mcp-gateway-daemon-lifecycle.md)). With the runtime
+  fabric off the table holds at most 512, as on main: past it the oldest goes, live or not.
 - **Tool scopes** are learned from the backend's own complete `tools/list`
   answers. A tool is confinable when its schema is readable and it has no
   command or URL argument. A server is confinable when every tool is.

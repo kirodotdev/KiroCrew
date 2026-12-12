@@ -59,6 +59,10 @@ _CGROUP_DEFAULT_MAX_PROCESSES = 8192  # pids.max counts TASKS (threads), not pro
 # Both grok-build and OpenClaw ship no default CPU quota; fair-share weight is
 # the correct default for agent workloads that include legitimate builds.
 _CGROUP_DEFAULT_CPU_WEIGHT = 50
+# CPUWeight for an agent engine no person waits on (``cgroup_scope_argv(background=)``):
+# under contention a person's engine (50) gets the CPU ahead of the background
+# engines beside it; idle CPU is still theirs (docs/architecture/resource-protection.md).
+_CGROUP_DEFAULT_BACKGROUND_CPU_WEIGHT = 1
 
 # MemoryHigh for each agent scope, as a percent of that scope's own MemoryMax.
 # A scope at memory.high=max is never reclaimed on its own: page cache it fills
@@ -84,6 +88,24 @@ _CGROUP_MEMORY_FRACTION = 0.65
 # missing/unknown). The cgroup path is Linux-only, where SC_PHYS_PAGES exists,
 # so this is a belt-and-suspenders default, not the normal path.
 _CGROUP_FALLBACK_MAX_MEMORY_MB = 8192
+# Memory the slice's and a scope's default line always leave outside, for the
+# system, the gateway and the kernel's own margin, so the slice's kill comes
+# before a host-wide one. On a 7.6 GiB host 1.9 GB was in use outside the slice
+# and the kernel ran its host-wide killer with 0.7-0.9 GB still available,
+# under the 0.80 line. It is 0.20 of RAM at 15 GiB: larger hosts keep 0.80.
+_CGROUP_HOST_ROOM_MB = 3072
+
+
+def _with_host_room(share_mb: int, total_bytes: int) -> int:
+    """*share_mb* of a host with *total_bytes* of RAM, lowered to leave
+    :data:`_CGROUP_HOST_ROOM_MB` outside, never under half the RAM. With the
+    runtime fabric off, *share_mb* as it is."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return share_mb
+    total_mb = total_bytes // (1024 * 1024)
+    return max(min(share_mb, total_mb - _CGROUP_HOST_ROOM_MB), total_mb // 2)
 
 
 def _instance_slice_token() -> str:
@@ -147,7 +169,11 @@ def _default_max_memory_mb() -> int:
     """
     try:
         total_bytes = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
-        mb = int(total_bytes * _CGROUP_MEMORY_FRACTION) // (1024 * 1024)
+        # The slice's room too: 0.65 of RAM is above the slice's own line on a
+        # host under 8.6 GiB, and the same room keeps it at or below that line.
+        mb = _with_host_room(
+            int(total_bytes * _CGROUP_MEMORY_FRACTION) // (1024 * 1024), total_bytes
+        )
         if mb > 0:
             return mb
     except (ValueError, OSError, AttributeError):
@@ -615,7 +641,21 @@ def _cgroup_limits_from_config(
         # Opt-in: 0 keeps the "emit no CPUQuota" default rather than capping.
         if rl.max_cpu_percent is not None and rl.max_cpu_percent > 0:
             max_cpu_percent = rl.max_cpu_percent
+    from kiro_crew import limits_off
+
+    if limits_off.lifted(limits_off.PROCESS_CAP):
+        max_procs = limits_off.UNLIMITED
     return max_procs, max_mem_mb, cpu_weight, max_cpu_percent
+
+
+def _background_cpu_weight(cpu_weight: int, rl: ResourceLimitsConfig | None) -> int:
+    """The ``CPUWeight`` of a background agent scope: ``resource_limits.background_cpu_weight``,
+    or :data:`_CGROUP_DEFAULT_BACKGROUND_CPU_WEIGHT` when unset; ``0`` is the off
+    switch (the scope gets *cpu_weight*, as every scope did). Never above *cpu_weight*."""
+    weight = _CGROUP_DEFAULT_BACKGROUND_CPU_WEIGHT
+    if rl is not None and rl.background_cpu_weight is not None:
+        weight = rl.background_cpu_weight
+    return cpu_weight if weight <= 0 else min(weight, cpu_weight)
 
 
 def _scope_memory_high_mb(max_mem_mb: int, rl: ResourceLimitsConfig | None) -> int | None:
@@ -635,6 +675,12 @@ def _scope_memory_high_mb(max_mem_mb: int, rl: ResourceLimitsConfig | None) -> i
     :func:`_cgroup_limits_from_config` so that function's four-value return,
     which several readers unpack, stays as it is.
     """
+    from kiro_crew import limits_off
+
+    if limits_off.lifted(limits_off.HOST_MEMORY):
+        # No soft ceiling while memory limits are lifted (the default): the
+        # scope's hard MemoryMax still stops a runaway tree.
+        return None
     pct = _CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT
     # Range-checked at the parse site (0..100), so a value that arrives here is
     # usable as-is.

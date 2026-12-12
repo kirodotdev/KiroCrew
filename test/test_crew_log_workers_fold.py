@@ -401,7 +401,7 @@ class _Tree:
     def __init__(self, created: dict[str, tuple[str, int]]) -> None:
         self._created = created
 
-    def created(self) -> dict[str, tuple[str, int]]:
+    def created(self, *, copy: bool = True) -> dict[str, tuple[str, int]]:
         return self._created
 
 
@@ -465,7 +465,7 @@ class _Nodes:
     def nodes(self) -> dict[str, Any]:
         return self._nodes
 
-    def created(self) -> dict[str, tuple[str, int]]:
+    def created(self, *, copy: bool = True) -> dict[str, tuple[str, int]]:
         return self._created
 
 
@@ -775,3 +775,45 @@ def test_the_task_skips_a_dispatch_preamble_and_takes_the_ask():
     assert (
         _task_of("Check the task: it is long, keep it.") == "Check the task: it is long, keep it."
     )
+
+
+def test_the_creators_map_is_built_once_per_tree_change():
+    """1000 workers: every tree push re-judged each restored, fenced slot through
+    ``creator_of``, and each call rebuilt the whole creators map from every record --
+    fenced slots x records on the gateway loop per push. The map is now built once per
+    change of the tree and read from there, also when nothing folded the tree first."""
+    from kiro_crew.crew_log import session_tree as st
+    from kiro_crew.crew_log import session_tree_projection as stp
+
+    proj = stp.SessionTreeProjection()
+    for i in range(50):
+        proj.apply(st.OpenedRecord(sid=f"u-w{i}", slot=f"w{i}", created_at=i, parent_slot=MATE))
+    held = []  # every map the projection held, kept alive so no id is reused
+
+    def builds() -> int:
+        if proj._created is not None and all(m is not proj._created[1] for m in held):
+            held.append(proj._created[1])
+        return len(held)
+
+    first = proj.created()
+    for _ in range(5):
+        assert proj.created() == first and first["w7"] == (MATE, 7)
+        assert builds() == 1
+    proj.apply(st.OpenedRecord(sid="u-x", slot="x", created_at=99, parent_slot="other"))
+    for _ in range(5):
+        second = proj.created()
+        assert builds() == 2
+    assert second["x"] == ("other", 99) and second["w7"] == (MATE, 7)
+
+
+def test_an_edit_of_the_returned_creators_map_does_not_reach_the_held_one():
+    from kiro_crew.crew_log import session_tree as st
+    from kiro_crew.crew_log import session_tree_projection as stp
+
+    proj = stp.SessionTreeProjection()
+    proj.apply(st.OpenedRecord(sid="u-w1", slot="w1", created_at=1, parent_slot=MATE))
+    proj.created()  # builds and holds the map; the next call is served from it
+    got = proj.created()
+    got["w1"] = ("someone else", 0)
+    got["planted"] = (MATE, 2)
+    assert proj.created() == {"w1": (MATE, 1)}

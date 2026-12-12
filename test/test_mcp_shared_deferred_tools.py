@@ -36,7 +36,7 @@ from kiro_crew.mcp_caller import (
     current_tenant_nonce,
 )
 from kiro_crew.mcp_shared import DeferredTool, ToolCancelled, drive_deferred
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 
 class _Parked(DeferredTool):
@@ -61,7 +61,7 @@ class _Parked(DeferredTool):
     def step(self) -> str | None:
         self.steps += 1
         if self.hold_step is not None:
-            self.hold_step.wait(timeout=5.0)
+            self.hold_step.wait(timeout=FALLBACK_TIMEOUT_SECS)
         return self.text if self.release.is_set() else None
 
     def cancel(self) -> None:
@@ -234,6 +234,7 @@ class TestDeferredAdmission:
         )
         return reports
 
+    @pytest.mark.usefixtures("runtime_fabric_on")  # the fabric's bound, patched
     def test_parked_overflow_is_cancelled_audited_and_never_retained(self, monkeypatch):
         """A full table refuses only the overflow; admitted calls still settle."""
         monkeypatch.setattr(mcp_shared, "DEFERRED_PARKED_MAX", 2)
@@ -295,6 +296,7 @@ class TestDeferredAdmission:
             release.set()
             harness.close()
 
+    @pytest.mark.usefixtures("runtime_fabric_on")  # the fabric's bound, patched
     def test_an_overflow_that_already_acted_answers_its_abandon_text(self, monkeypatch):
         """A refused call whose children already run (a spawn) is answered with
         its ``abandon`` text, settled once and never audited failed or
@@ -375,13 +377,13 @@ class TestStepRunsUnderItsOwnIdentity:
         parked = {"wait": Identified("alpha"), "ask_question": Identified("beta")}
         real_submit = mcp_shared._StepPool.submit
 
-        def submit(self, fn, *args):
+        def submit(self, fn, *args, **kwargs):
             # Observe the pool thread BETWEEN steps: identity must be cleared.
             def probe(entry):
                 between.append((current_caller(), current_tenant_nonce()))
                 return fn(entry)
 
-            return real_submit(self, probe, *args)
+            return real_submit(self, probe, *args, **kwargs)
 
         monkeypatch.setattr(mcp_shared._StepPool, "submit", submit)
         harness = _LoopHarness(monkeypatch, lambda name, args: parked[name])
@@ -419,7 +421,7 @@ class TestDeferredToolCancellation:
 
             def step(self) -> str | None:
                 started.set()
-                assert hold.wait(timeout=5.0), "the test did not release the step"
+                assert hold.wait(timeout=FALLBACK_TIMEOUT_SECS), "the test did not release the step"
                 if phase == "step-error":
                     raise RuntimeError("slice failed")
                 return "answer"
@@ -440,7 +442,9 @@ class TestDeferredToolCancellation:
                 return "ok"
             if phase == "worker":
                 started.set()
-                assert hold.wait(timeout=5.0), "the test did not release the worker"
+                assert hold.wait(
+                    timeout=FALLBACK_TIMEOUT_SECS
+                ), "the test did not release the worker"
             return parked
 
         harness = _LoopHarness(monkeypatch, call_tool)
@@ -458,7 +462,9 @@ class TestDeferredToolCancellation:
         try:
             harness.send(_identity_call(1, "wait", "dashboard:owner", "owner-nonce"))
             barrier = retained if phase == "idle" else started
-            assert barrier.wait(timeout=5.0), "the cancellation phase was not reached"
+            assert barrier.wait(
+                timeout=FALLBACK_TIMEOUT_SECS
+            ), "the cancellation phase was not reached"
             harness.send(_identity_call(2, "fast", "dashboard:other", "other-nonce"))
             harness.send(_cancel(1))
             harness.send(_ping(9))
@@ -732,7 +738,7 @@ class TestLoopSurvivesStepFailures:
             with pytest.raises(RuntimeError, match="can't start new thread"):
                 mcp_shared._StepPool(4, "t")
         for th in started:
-            th.join(timeout=5.0)
+            th.join(timeout=FALLBACK_TIMEOUT_SECS)
         assert len(started) == 2
         assert not any(th.is_alive() for th in started), "started threads were not released"
 
@@ -836,7 +842,7 @@ class TestPrunedExitDeliversRunningSteps:
             assert harness.wait_for(lambda: any(r[0] == 3 for r in harness.responses))
             # The exit path is now waiting on the running step; let it finish.
             hold_step.set()
-            harness._thread.join(timeout=5.0)
+            harness._thread.join(timeout=FALLBACK_TIMEOUT_SECS)
             assert not harness._thread.is_alive(), "the loop did not exit on the pruned install"
             answered = {r[0]: r for r in harness.responses}
             assert (
@@ -892,7 +898,7 @@ class TestPrunedExitDeliversRunningSteps:
             pruned[0] = True
             harness.send(_tools_call_named(3, "fast"))
             assert harness.wait_for(lambda: any(r[0] == 3 for r in harness.responses))
-            harness._thread.join(timeout=5.0)
+            harness._thread.join(timeout=FALLBACK_TIMEOUT_SECS)
             assert not harness._thread.is_alive()
             answered = {r[0]: r for r in harness.responses}
             assert answered[2][2]["code"] == -32000 and "retry" in answered[2][2]["message"]
@@ -934,7 +940,7 @@ class TestPrunedExitDeliversRunningSteps:
             pruned[0] = True
             harness.send(_tools_call_named(3, "fast"))
             assert harness.wait_for(lambda: any(r[0] == 3 for r in harness.responses))
-            harness._thread.join(timeout=5.0)
+            harness._thread.join(timeout=FALLBACK_TIMEOUT_SECS)
             assert not harness._thread.is_alive()
             assert not any(r[0] == 1 for r in harness.responses), "a cancelled call was answered"
             assert len(_audits(harness, 1, "cancelled")) == 1
@@ -953,7 +959,11 @@ class TestPrunedExitDeliversRunningSteps:
         up and claim the step, then runs the real cancel, which returns False.
         """
         monkeypatch.setattr(mcp_shared, "DEFERRED_STEP_WORKERS", 1)
-        monkeypatch.setattr(mcp_shared, "DEFERRED_STEP_STUCK_SECS", 2.0)
+        # The loop's pruned exit waits this long for a step still in flight, and the
+        # join below waits for that exit, so the bound is part of the scenario.
+        monkeypatch.setattr(
+            mcp_shared, "DEFERRED_STEP_STUCK_SECS", 2.0
+        )  # flake-ok: the exit's own wait, which the scenario's join rides on
         hold_stuck = threading.Event()
         hold_claimed = threading.Event()
         claimed = threading.Event()
@@ -962,7 +972,7 @@ class TestPrunedExitDeliversRunningSteps:
         class _Claimable(_Parked):
             def step(self) -> str | None:
                 claimed.set()
-                hold_claimed.wait(timeout=5.0)
+                hold_claimed.wait(timeout=FALLBACK_TIMEOUT_SECS)
                 return super().step()
 
         released = threading.Event()
@@ -971,8 +981,8 @@ class TestPrunedExitDeliversRunningSteps:
         futures: dict = {}
         real_submit = mcp_shared._StepPool.submit
 
-        def _recording_submit(self, fn, *args):
-            fut = real_submit(self, fn, *args)
+        def _recording_submit(self, fn, *args, **kwargs):
+            fut = real_submit(self, fn, *args, **kwargs)
             futures[args[0].req_id] = fut
             return fut
 
@@ -997,7 +1007,7 @@ class TestPrunedExitDeliversRunningSteps:
 
             def _losing_cancel() -> bool:
                 hold_stuck.set()  # the worker finishes the stuck step and claims this one
-                assert claimed.wait(timeout=5.0)
+                assert claimed.wait(timeout=FALLBACK_TIMEOUT_SECS)
                 hold_claimed.set()  # and finishes it promptly
                 return real_cancel()  # False: already running
 
@@ -1044,7 +1054,7 @@ class TestPrunedExitDeliversRunningSteps:
             # on the pump thread returns this frame first.
             monkeypatch.setattr(mcp_shared, "_read_message", _reader_breaks)
             harness.send(_ping(11))
-            harness._thread.join(timeout=5.0)
+            harness._thread.join(timeout=FALLBACK_TIMEOUT_SECS)
             assert not harness._thread.is_alive(), "the loop survived a reader failure?"
             hold_stuck.set()
             assert harness.wait_for(
@@ -1110,7 +1120,7 @@ class TestPrunedExitAbandonsParkedCalls:
             assert harness.wait_for(lambda: any(r[0] == 9 for r in harness.responses))
             pruned[0] = True
             harness.send(_tools_call_named(3, "fast"))
-            harness._thread.join(timeout=5.0)
+            harness._thread.join(timeout=FALLBACK_TIMEOUT_SECS)
             assert not harness._thread.is_alive()
             answered = {r[0]: r for r in harness.responses}
             assert answered[1][2] is None
@@ -1290,7 +1300,7 @@ class TestInflightReport:
 
         def call_tool(name, args):
             started[name].set()
-            release[name].wait(timeout=5.0)
+            release[name].wait(timeout=FALLBACK_TIMEOUT_SECS)
             return f"done:{name}"
 
         def reported(since: int = 0) -> list[list[Any]]:
@@ -1300,14 +1310,14 @@ class TestInflightReport:
         try:
             harness.send(_initialize_asking_for_inflight(0))
             harness.send(_tools_call_named(1, "a"))
-            assert started["a"].wait(timeout=5.0)
+            assert started["a"].wait(timeout=FALLBACK_TIMEOUT_SECS)
             harness.send(_tools_call_named(2, "b"))
             assert harness.wait_for(lambda: any(2 in ids for ids in reported()))
             assert all(1 not in ids for ids in reported()), "the running call was named"
 
             harness.send(_tools_call_named(3, "c"))
             release["a"].set()
-            assert started["b"].wait(timeout=5.0)
+            assert started["b"].wait(timeout=FALLBACK_TIMEOUT_SECS)
             mark = len(sent)
             assert harness.wait_for(lambda: any(3 in ids for ids in reported(mark)))
             assert all(2 not in ids for ids in reported(mark)), "a running call was still named"
@@ -1343,7 +1353,7 @@ class TestInflightReport:
         try:
             harness.send(_initialize_asking_for_inflight(0))
             harness.send(_tools_call_named(1, "a"))
-            assert started.wait(timeout=5.0)
+            assert started.wait(timeout=FALLBACK_TIMEOUT_SECS)
             harness.send(_tools_call_named(2, "b"))
             assert harness.wait_for(lambda: any(2 in ids for ids in reported()))
 
@@ -1392,7 +1402,7 @@ class TestStuckBoundMeasuresEachPhase:
         class _RaisesWhenReleased(_Parked):
             def step(self) -> str | None:
                 self.steps += 1
-                self.hold_step.wait(timeout=5.0)  # type: ignore[union-attr]
+                self.hold_step.wait(timeout=FALLBACK_TIMEOUT_SECS)  # type: ignore[union-attr]
                 raise RuntimeError("slice failed")
 
         parked = _RaisesWhenReleased("never", release=threading.Event(), hold_step=hold_step)
@@ -1565,16 +1575,77 @@ def test_spawn_collection_commit_installs_its_call_identity(monkeypatch):
         harness.close()
 
 
-def test_ask_queue_budget_is_inside_the_outcome_retention_grace():
-    """Every parked card is polled again before the dashboard drops its answer:
-    a full step pool serializes the cards, one server-fixed slice each."""
-    import math
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize(
+    "failing_watches", [0, float("inf")], ids=["watching", "watch-route-failing"]
+)
+def test_ask_queue_budget_is_inside_the_outcome_retention_grace(monkeypatch, failing_watches):
+    """Every parked card is polled again before the dashboard drops its answer, at the
+    dashboard's bound of live asks, with the watch working and with every watch
+    request failing: the real gap on the real loop, and how long an answer waits."""
+    from test_mcp_ask_watch import measure
 
+    from kiro_crew.dashboard.interaction_coordinator import _AGENT_ASK_RETENTION_LIMIT
     from kiro_crew.dashboard.state import DashboardState
-    from kiro_crew.validation import ASK_WAIT_SLICE_SECS
 
-    queue_budget = (
-        math.ceil(mcp_shared.DEFERRED_PARKED_MAX / mcp_shared.DEFERRED_STEP_WORKERS)
-        * ASK_WAIT_SLICE_SECS
+    took, gap = measure(monkeypatch, _AGENT_ASK_RETENTION_LIMIT, failing_watches=failing_watches)
+    assert (
+        gap < DashboardState._AGENT_ASK_STALE_SECS
+    ), gap  # flake-ok: the grace this guard measures
+    assert (
+        took <= 10.0
+    ), took  # flake-ok: the ruled bar (each answer within 10 s) this guard measures
+
+
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_with_the_fabric_off_a_parked_step_is_queued_with_no_rank(monkeypatch, request, fabric):
+    """Off, main's submit: every parked step goes to the step pool with no rank, so the
+    pool runs them in arrival order. On, each carries its caller's origin rank."""
+    from kiro_crew import mcp_shared_calls
+
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
+    seen: list = []
+    real = mcp_shared_calls._StepPool.submit
+
+    def submit(self, fn, *args, **kwargs):
+        seen.append(kwargs)
+        return real(self, fn, *args, **kwargs)
+
+    monkeypatch.setattr(mcp_shared_calls._StepPool, "submit", submit)
+    release = threading.Event()
+    release.set()
+    harness = _LoopHarness(monkeypatch, lambda n, a: _Parked("done", release=release))
+    try:
+        harness.send(_tools_call_with_caller(1, "wait", "dashboard:a"))
+        assert harness.wait_for(lambda: any(r[0] == 1 for r in harness.responses))
+    finally:
+        harness.close()
+    assert seen and all(("rank" in kwargs) is fabric for kwargs in seen), seen
+
+
+def test_with_the_fabric_off_the_parked_table_holds_a_lower_patched_bound(monkeypatch):
+    """With the runtime fabric off the parked table's bound is main's 64 or a lower one
+    patched in: at 2 the third parked call is refused busy and the first two settle."""
+    monkeypatch.setattr(mcp_shared, "DEFERRED_PARKED_MAX", 2)
+    release = threading.Event()
+    parked = [_Parked(f"slept-{i}", release=release) for i in range(3)]
+    harness = _LoopHarness(
+        monkeypatch,
+        lambda n, a: parked[int(n.split("-")[1])] if n.startswith("wait-") else "ok",
     )
-    assert queue_budget < DashboardState._AGENT_ASK_STALE_SECS
+    try:
+        for i in range(3):
+            harness.send(_tools_call_named(i + 1, f"wait-{i}"))
+        assert harness.wait_for(lambda: any(r[0] == 3 for r in harness.responses))
+        overflow = next(r for r in harness.responses if r[0] == 3)
+        assert overflow[1] is None and overflow[2] == {
+            "code": -32000,
+            "message": "Server busy: parked-call table is full; retry",
+        }
+        release.set()
+        assert harness.wait_for(lambda: {1, 2} <= {r[0] for r in harness.responses})
+        assert [r[2] for r in harness.responses if r[0] in (1, 2)] == [None, None]
+    finally:
+        release.set()
+        harness.close()

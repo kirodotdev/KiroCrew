@@ -17,6 +17,8 @@ import json
 import logging
 import sys
 import threading
+import time
+from typing import Any
 
 import pytest
 from mcp_shared_helpers import (  # noqa: F401 -- the autouse fixture registers by import
@@ -38,6 +40,36 @@ from kiro_crew.testing.wait import wait_until
 # drive the real loop over a pipe-backed stdin (select() needs a real fd;
 # on Windows the loop's stdin pump thread reads the same pipe) and assert
 # queued calls are answered FIFO once the worker frees.
+
+
+class _AheadClock:
+    """``time`` for the loop's owners, whose ``monotonic`` jumps one second ahead once
+    the slow tool returns: a buffered call then always waited past a 0 s bound, even
+    on a clock that ticks once per 15.625 ms (Windows before Python 3.13)."""
+
+    def __init__(self) -> None:
+        self.ahead = 0.0
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self.ahead
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(time, name)
+
+
+def _slow_then_ahead(monkeypatch):
+    """``_slow_then_echo`` whose slow tool moves the loop's clock past the bound."""
+    slow, started, release = _slow_then_echo()
+    clock = _AheadClock()
+    monkeypatch.setattr(mcp_shared, "time", clock)
+
+    def call_tool(name, args):
+        result = slow(name, args)
+        if name == "slow":
+            clock.ahead = 1.0
+        return result
+
+    return call_tool, started, release
 
 
 class TestStdioLoopBusyQueue:
@@ -121,6 +153,147 @@ class TestStdioLoopBusyQueue:
             )
             release.set()
             assert harness.wait_for(lambda: {401, 402} <= {r[0] for r in harness.responses})
+        finally:
+            release.set()
+            harness.close()
+
+    @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+    def test_the_busy_answer_comes_at_the_cap_the_switch_reads(self, monkeypatch, request, fabric):
+        """Off, the queue holds ``PENDING_CALLS_MAX`` calls (here 1); on, it holds
+        ``FABRIC_PENDING_CALLS_MAX`` (here 2). The next call is refused busy."""
+        if fabric:
+            request.getfixturevalue("runtime_fabric_on")
+        monkeypatch.setattr(mcp_shared, "PENDING_CALLS_MAX", 1)
+        monkeypatch.setattr(mcp_shared, "FABRIC_PENDING_CALLS_MAX", 2)
+        cap = 2 if fabric else 1
+        spy = _ReadSpy(monkeypatch)
+        call_tool, started, release = _slow_then_echo()
+        harness = _LoopHarness(monkeypatch, call_tool)
+        try:
+            harness.send(_tools_call(500, "slow"))
+            assert started.wait(timeout=5.0)
+            queued = [501 + i for i in range(cap)]
+            for rid in queued:
+                harness.send(_tools_call(rid, "fast"))
+            spy.wait_read("the last queued call", _request_frame(queued[-1]))
+            over = queued[-1] + 1
+            harness.send(_tools_call(over, "fast"))
+            assert harness.wait_for(lambda: any(r[0] == over for r in harness.responses))
+            refused = sorted(r[0] for r in harness.responses if r[2] is not None)
+            assert refused == [over]
+            release.set()
+            assert harness.wait_for(lambda: {500, *queued} <= {r[0] for r in harness.responses})
+        finally:
+            release.set()
+            harness.close()
+
+    @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+    def test_the_queue_holds_mains_32_calls_with_the_fabric_off(self, monkeypatch, request, fabric):
+        """Off, main's queue: 32 calls wait behind a busy worker and the 33rd is refused
+        busy. On, every one of them waits."""
+        if fabric:
+            request.getfixturevalue("runtime_fabric_on")
+        spy = _ReadSpy(monkeypatch)
+        call_tool, started, release = _slow_then_echo()
+        harness = _LoopHarness(monkeypatch, call_tool)
+        try:
+            harness.send(_tools_call(900, "slow"))
+            assert started.wait(timeout=5.0)
+            for i in range(901, 934):
+                harness.send(_tools_call(i, "fast"))
+            spy.wait_read("the 33rd queued call", _request_frame(933))
+            busy = sorted(r[0] for r in harness.responses if r[2] is not None)
+            assert busy == ([] if fabric else [933])
+            release.set()
+            assert harness.wait_for(lambda: len({r[0] for r in harness.responses}) >= 34)
+        finally:
+            release.set()
+            harness.close()
+
+    @pytest.mark.usefixtures("runtime_fabric_on")
+    def test_a_hundred_calls_at_once_all_wait_and_run(self, monkeypatch):
+        """One conductor's 100 parallel work_dispatch calls: none is refused (fabric on)."""
+        call_tool, started, release = _slow_then_echo()
+        harness = _LoopHarness(monkeypatch, call_tool)
+        try:
+            harness.send(_tools_call(700, "slow"))
+            assert started.wait(timeout=5.0)
+            for i in range(701, 800):
+                harness.send(_tools_call(i, "fast"))
+            release.set()
+            assert harness.wait_for(lambda: len({r[0] for r in harness.responses}) >= 100)
+            assert all(r[2] is None for r in harness.responses if 700 <= r[0] < 800)
+        finally:
+            release.set()
+            harness.close()
+
+    def test_a_queued_call_waits_past_the_secrets_bound_on_any_other_server(self, monkeypatch):
+        """A worker's call queued behind another's long one waits; it is never
+        answered busy."""
+        from kiro_crew import mcp_shared_dispatch
+
+        spy = _ReadSpy(monkeypatch)
+        # The old bound, past at once: only a server that opts in may answer busy.
+        monkeypatch.setattr(
+            mcp_shared_dispatch, "PENDING_CALL_WAIT_MAX_SECONDS", 0.0, raising=False
+        )
+        call_tool, started, release = _slow_then_echo()
+        harness = _LoopHarness(monkeypatch, call_tool)
+        try:
+            harness.send(_tools_call(811, "slow"))
+            assert started.wait(timeout=5.0)
+            harness.send(_tools_call(812, "fast"))
+            spy.wait_read("the queued call 812", _request_frame(812))
+            release.set()
+            assert harness.wait_for(lambda: any(r[0] == 812 for r in harness.responses))
+            late = next(r for r in harness.responses if r[0] == 812)
+            assert late[2] is None
+        finally:
+            release.set()
+            harness.close()
+
+    def test_a_call_that_waited_past_the_bound_is_answered_busy(self, monkeypatch):
+        spy = _ReadSpy(monkeypatch)
+        call_tool, started, release = _slow_then_ahead(monkeypatch)
+        harness = _LoopHarness(monkeypatch, call_tool, {"pending_wait_max_secs": 0.0})
+        try:
+            harness.send(_tools_call(801, "slow"))
+            assert started.wait(timeout=5.0)
+            harness.send(_tools_call(802, "fast"))
+            spy.wait_read("the queued call 802", _request_frame(802))
+            release.set()
+            assert harness.wait_for(lambda: any(r[0] == 802 for r in harness.responses))
+            late = next(r for r in harness.responses if r[0] == 802)
+            assert late[2] is not None and late[2]["code"] == -32000
+            assert "waited" in late[2]["message"]
+        finally:
+            release.set()
+            harness.close()
+
+    def test_a_call_answered_busy_is_never_also_run(self, monkeypatch):
+        # The busy answer ends the call: its tool never runs after it. A later call
+        # (803) is answered only once the worker is free, so by then a run of 802
+        # would have been recorded.
+        spy = _ReadSpy(monkeypatch)
+        slow, started, release = _slow_then_ahead(monkeypatch)
+        ran: list[str] = []
+
+        def call_tool(name, args):
+            ran.append(name)
+            return slow(name, args)
+
+        harness = _LoopHarness(monkeypatch, call_tool, {"pending_wait_max_secs": 0.0})
+        try:
+            harness.send(_tools_call(801, "slow"))
+            assert started.wait(timeout=5.0)
+            harness.send(_tools_call(802, "fast"))
+            spy.wait_read("the queued call 802", _request_frame(802))
+            release.set()
+            assert harness.wait_for(lambda: any(r[0] == 802 for r in harness.responses))
+            harness.send(_tools_call(803, "after"))
+            assert harness.wait_for(lambda: any(r[0] == 803 for r in harness.responses))
+            assert [r[0] for r in harness.responses].count(802) == 1
+            assert "fast" not in ran, ran
         finally:
             release.set()
             harness.close()
@@ -807,3 +980,56 @@ class TestStdioLoopEofWithACallRunning:
         assert not harness._thread.is_alive(), "the loop did not exit at EOF"
         assert [r[0] for r in harness.responses] == [702]
         assert _abandoned_lines(caplog) == []
+
+
+# --- a call an offloading server wraps for its step pool ----------------------
+
+
+class _ParkedAsk(mcp_shared.DeferredTool):
+    """A parked card: a watch handle and nothing else."""
+
+    handle = object()
+
+    def due_at(self) -> float:
+        return 0.0
+
+    def step(self) -> str | None:
+        return None
+
+    def watch(self) -> object:
+        return self.handle
+
+
+def test_a_pooled_call_that_parks_is_watched_through_its_wrapper():
+    from kiro_crew.mcp_shared_calls import OnStepPool
+
+    pool = OnStepPool(_ParkedAsk)
+    assert pool.watch() is None
+    assert pool.step() is None
+    assert pool.watch() is _ParkedAsk.handle
+
+
+def test_calls_with_no_caller_block_keep_their_order():
+    """A directly launched server gets no caller block; its calls still run in order."""
+    from kiro_crew.mcp_shared_calls import OnStepPool, _DeferredEntry
+    from kiro_crew.mcp_shared_dispatch_requests import _orders
+
+    entry = _DeferredEntry(1, "session_send", None, "", OnStepPool(lambda: "sent"))
+    assert entry.session_key == ""
+    assert _orders(entry)
+
+
+def test_a_pooled_call_abandoned_while_it_runs_is_not_called_retry_safe():
+    """Queued, a retry is safe; running, its work may already have taken effect."""
+    from kiro_crew.mcp_shared_calls import OnStepPool
+
+    during: list[str | None] = []
+
+    def run() -> str:
+        during.append(pool.abandon())
+        return "dispatched"
+
+    pool = OnStepPool(run)
+    assert pool.abandon() is None
+    assert pool.step() == "dispatched"
+    assert during and during[0] is not None and "outcome is unknown" in during[0]

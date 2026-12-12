@@ -24,6 +24,11 @@ from kiro_crew.subagent import _STALL_IDLE_SECS, _TIMEOUT_SECS, SubagentInfo, Su
 from kiro_crew.testing.wait import await_until
 
 
+@pytest.fixture(autouse=True)
+def _close_subagent_managers(close_subagent_managers):
+    """Every manager built here is closed at teardown; the body is in ``conftest``."""
+
+
 def _mgr(max_concurrent: int = 4) -> SubagentManager:
     mgr = SubagentManager(
         sessions=MagicMock(),
@@ -460,7 +465,10 @@ class TestSubscription:
 
     def test_watched_paths_are_under_the_subscribed_prefixes(self) -> None:
         for path in SubagentManager.LIVE_CONFIG_PATHS:
-            assert path.startswith("agent.") or path == "session.pool_size"
+            assert path.startswith("agent.") or path in (
+                "session.pool_size",
+                "dashboard.feature_previews",
+            )
 
 
 class TestEndToEndThroughConfigWatch:
@@ -484,3 +492,49 @@ class TestEndToEndThroughConfigWatch:
         assert {"agent.max_subagents", "agent.subagent_max_turns"} <= change.changed
         assert mgr.max_concurrent == 6
         assert mgr._default_turn_limit == 9
+
+
+#: Each switch that makes this gateway's chats stop sharing an engine.
+#: The live switches. The runtime fabric itself is frozen at gateway start, and the
+#: retired ``chat_runtime_sharing`` preview moves nothing.
+_UNSHARED_SWITCHES = [
+    {"agent": {"acp_backend": "claude"}},
+    {"agent": {"chat_runtime_sharing_harnesses": {"kas": False}}},
+]
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+class TestALiveSharingSwitchMovesTheAutoCap:
+    """The auto cap is 64 where chats share and 32 where they do not, and a live switch
+    of the backend or a sharing switch moves it both ways with no restart."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("unshared", _UNSHARED_SWITCHES, ids=["backend", "harness switch"])
+    async def test_to_unshared_and_back(self, tmp_path: Path, monkeypatch, unshared) -> None:
+        import kiro_crew.subagent as subagent
+        from kiro_crew import limits_off
+
+        monkeypatch.setattr(subagent, "_available_memory_gb", lambda: 174.7)
+        for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV):
+            monkeypatch.delenv(env, raising=False)
+        cfg_file = tmp_path / "config.json"
+        local = tmp_path / "config.local.json"
+        _write(cfg_file, {"agent": {}})
+        with (
+            patch("kiro_crew.config.loader.config_path", return_value=cfg_file),
+            patch("kiro_crew.config.loader.config_local_path", return_value=local),
+            patch("kiro_crew.config.live._WATCH", ConfigWatch(poll_interval_secs=0.05)),
+        ):
+            watch = live.watch()
+            mgr = _mgr(max_concurrent=4)
+            watch.prime(KiroCrewConfig.load())
+            await mgr.reconfigure(live.adopted())
+            assert mgr.user_max_concurrent == 64
+            _write(cfg_file, unshared)
+            assert await watch.refresh_now() is not None
+            assert limits_off.shares_processes() is False
+            assert mgr.user_max_concurrent == 32
+            _write(cfg_file, {"agent": {}})
+            assert await watch.refresh_now() is not None
+            assert limits_off.shares_processes() is True
+            assert mgr.user_max_concurrent == 64

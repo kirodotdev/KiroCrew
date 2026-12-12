@@ -35,10 +35,10 @@ import { appPathname } from '../lib/basePath'
  *    writer that reaches for another shared store finds none.
  *  - `BroadcastChannel`: a channel the frame opens posts nothing (a post would
  *    reach the parent document directly).
- *  - `WebSocket`: only the dashboard's own `/api/ws` may open (kept so the
- *    frame never shows a disconnected state), and `send` is a no-op on it, so
- *    no read receipt, focus relay or subscription leaves; its frames are
- *    dropped unread in `useWebSocket`. Every other socket -- a docked
+ *  - `WebSocket`: `useWebSocket` opens no socket in the frame (it reads as
+ *    connected instead); should the dashboard's own `/api/ws` still be dialed,
+ *    `send` is a no-op on it, so no read receipt, focus relay or subscription
+ *    leaves, and its frames are dropped unread. Every other socket -- a docked
  *    terminal's, which the server would make the sole owner, displacing the
  *    parent's -- is an inert closed object that never dials.
  *

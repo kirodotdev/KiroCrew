@@ -2205,10 +2205,11 @@ profile without re-applying the surface default; its callers are a Bot stub's
 app callback (`mcp_gateway/app_call.py`) and a workflow step's tool gate
 (`kas_workflows/policy.py`).
 
-**`identity_proven` is true for ANY non-empty session key**, so an unattended
+**Any non-empty session key outside the `unproven` set counts as proven** (`resolve_active_scope`:
+`""`, `_bg`, `_hb` and `consolidation_gate.CONSOLIDATE_KEYS`), so an unattended
 surface that *does* carry a key — `cron:<job>`, `subagent:<id>`, `taskrunner` —
-resolves to `None` (policy-ceiling-only), **not** `deny_all_profile`; only `_bg`
-and `_hb` fall to deny-all. That is correct for every scope that remains.
+resolves to `None` (policy-ceiling-only), **not** `deny_all_profile`; only the keys in that set fall to
+deny-all. That is correct for every scope that remains.
 
 **Unattended turns at the PreToolUse gate.** A cron turn hands
 `stream_and_collect` its own `cron:<job>` session key and the agent's alias or

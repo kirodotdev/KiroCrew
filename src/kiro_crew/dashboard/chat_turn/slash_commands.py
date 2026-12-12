@@ -42,10 +42,12 @@ from kiro_crew.dashboard.state import (
     REFUSAL_RECOVERY_PREFIX,
     SUBAGENT_SYNTHESIS_PREFIX,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.commands import compact_unsupported_backend, compact_unsupported_reply
 from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt
 from kiro_crew.quick_prompts import user_quick_prompt
 from kiro_crew.security import redact
+from kiro_crew.start_priority import StartPriority
 from kiro_crew.workflows.library import command_ref
 
 if TYPE_CHECKING:
@@ -245,6 +247,7 @@ async def _answer_slash_for_harness(
     command: str,
     backend: str,
     message: str = "",
+    person: bool = False,
 ) -> str:
     """Answer a harness command the backend cannot run, as a local command.
 
@@ -278,7 +281,8 @@ async def _answer_slash_for_harness(
         cleared = torn_down and not slot._pending_discard_conversation_key
         outcome = "discarded" if cleared else "queued"
         if torn_down:
-            schedule_eager_spawn(state, slot)
+            # *person* is about to type: a person's engine, with the runtime fabric on.
+            schedule_eager_spawn(state, slot, focus_resume=person and runtime_fabric_on())
         if cleared:
             # The plan goes with the conversation, as on kiro's native /clear:
             # a kept pill would be rebuilt into the fresh one at its cold start.
@@ -1062,8 +1066,9 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
             )
         ) or (_this_turn_is_clear and _command_backend in ACP_BACKENDS_LOCAL_CLEAR):
             turn_exit.local_command = first_word
+            _person = turn._turn_priority is StartPriority.FOREGROUND
             await _answer_slash_for_harness(
-                state, slot, session_key, first_word, _command_backend, message
+                state, slot, session_key, first_word, _command_backend, message, _person
             )
             return _Flow.END
 

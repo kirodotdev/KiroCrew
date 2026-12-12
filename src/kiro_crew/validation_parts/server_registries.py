@@ -139,6 +139,7 @@ from kiro_crew.validation_parts.messaging_session_schemas import (
     SESSION_SUMMARY_SCHEMA,
     WAIT_SCHEMA,
     WORK_DISPATCH_SCHEMA,
+    WORK_GRANT_MCP_SCHEMA,
     WORKER_CAPABILITIES_SCHEMA,
 )
 
@@ -265,6 +266,7 @@ MCP_DASHBOARD_SCHEMAS: dict[str, ToolSchema] = {
     "session_read_message": SESSION_READ_MESSAGE_SCHEMA,
     "session_summary": SESSION_SUMMARY_SCHEMA,
     "work_dispatch": WORK_DISPATCH_SCHEMA,
+    "work_grant_mcp": WORK_GRANT_MCP_SCHEMA,
     "session_queue": SESSION_QUEUE_SCHEMA,
     "crew_list": CREW_LIST_SCHEMA,
     "worker_capabilities": WORKER_CAPABILITIES_SCHEMA,

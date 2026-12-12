@@ -647,7 +647,6 @@ sandbox_cgroup.py::_CGROUP_SCOPE_PROBE
 sandbox_cgroup.py::_CGROUP_SCOPE_PROBE_SESSION
 sandbox_cgroup.py::_CPU_DELEGATED
 sandbox_slice.py::_SLICE_OOM_SEEN
-sandbox_slice.py::_SLICE_RECLAIM_LAST_AT
 sandbox_slice.py::_SLICE_THROTTLE_EDGE_AT
 sandbox_slice.py::_SLICE_THROTTLE_PROBE_SEEN
 sandbox_spawn.py::_NAMESPACE_LAUNCHERS

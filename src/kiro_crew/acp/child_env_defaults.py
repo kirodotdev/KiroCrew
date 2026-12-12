@@ -42,9 +42,9 @@ def _configured_defaults() -> dict[str, str]:
     the loop.
     """
     try:
-        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.config import live
 
-        return dict(KiroCrewConfig.load().agent.child_env_defaults)
+        return dict(live.adopted().agent.child_env_defaults)
     except Exception:  # config must never break a spawn
         logger.debug("child_env_defaults: config unavailable, applying none", exc_info=True)
         return {}

@@ -36,6 +36,7 @@ from kiro_crew.agent_discovery import (
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections import SUBAGENT_MAX_TURNS_CEILING
 from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_TURNS
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.execution_context import read_session_execution
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key
 from kiro_crew.mcp_listing_relay import built_for_a_tool_server
@@ -379,7 +380,20 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         "injection-failure alerts still ring. Spawns under a silent cron are "
         "always silent, with or without this flag."
     )
-    return [
+    # The runtime fabric's ``mcp_servers`` and the sentences naming it: off, the three
+    # tools list as main's.
+    fabric = runtime_fabric_on()
+    # Shared by spawn_run and spawn_sub_agents, like the context switches above.
+    _mcp_servers_prop = {
+        "type": "array",
+        "items": {"type": "string", "maxLength": 128},
+        "maxItems": 64,
+        "description": (
+            "Name them on this first call. On the default agent a child gets only "
+            "kirocrew-core; a named agent keeps its own. Never more than this session has."
+        ),
+    }
+    tools: list[dict[str, Any]] = [
         {
             "name": "spawn_run",
             "description": (
@@ -402,6 +416,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 " name means pick from the returned roster. awaiting_approval means the"
                 " run launched and waits on the parent's approval surface, not that it"
                 " failed: tell the user and end your turn."
+                + (" Name the MCP servers the tasks call in mcp_servers." if fabric else "")
             ),
             "inputSchema": {
                 "type": "object",
@@ -591,6 +606,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "boolean",
                         "description": _SILENT_DESC,
                     },
+                    "mcp_servers": _mcp_servers_prop,
                     **_context_group_props,
                 },
             },
@@ -611,6 +627,12 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "context-free). Context scope is inherited from the run being "
                 "continued, so the include_* flags are not accepted here. "
                 "A continue always means yield: report it and end your turn."
+                + (
+                    " It is also the way to add an MCP server a run reported missing: "
+                    "name it in mcp_servers and the run continues with it."
+                    if fabric
+                    else ""
+                )
             ),
             "inputSchema": {
                 "type": "object",
@@ -641,6 +663,16 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         ),
                     },
                     "model": {"type": "string", "description": "Model override"},
+                    "mcp_servers": {
+                        "type": "array",
+                        "items": {"type": "string", "maxLength": 128},
+                        "maxItems": 64,
+                        "description": (
+                            "MCP servers to add to this run, by name, when it reported "
+                            "one missing. Never more than this session has; they last "
+                            "for the conversation."
+                        ),
+                    },
                 },
                 "required": ["conversation", "task"],
             },
@@ -810,7 +842,9 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "waits, and its result arrives later as a completion event. "
                 "Use spawn_run instead unless the user explicitly asks to wait for results "
                 "before continuing — spawn_run keeps the chat responsive and shows a task "
-                "card while sub-agents work in the background." + _cap_hint
+                "card while sub-agents work in the background."
+                + _cap_hint
+                + (" Name the MCP servers the sub-agents call in mcp_servers." if fabric else "")
             ),
             "inputSchema": {
                 "type": "object",
@@ -851,6 +885,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "boolean",
                         "description": _SILENT_DESC,
                     },
+                    "mcp_servers": _mcp_servers_prop,
                     **_context_group_props,
                 },
                 "required": ["agents"],
@@ -882,3 +917,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             "inputSchema": {"type": "object", "properties": {}},
         },
     ]
+    if not fabric:
+        for tool in tools:
+            tool["inputSchema"]["properties"].pop("mcp_servers", None)
+    return tools

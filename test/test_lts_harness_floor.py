@@ -542,7 +542,12 @@ class TestASessionOnAnUnstartableKasIsRefused:
         monkeypatch.setattr(members, "select_provider_backend", lambda *a, **k: selected)
         built: list[dict] = []
         monkeypatch.setattr(acp, "build_acp_provider", lambda **kw: built.append(kw) or kw)
-        return KiroCrewConfig().create_provider_factory(), built
+        cfg = KiroCrewConfig()
+        # This line stubs Kiro Crew's own servers by default, which makes the factory
+        # read main's MCP confinement rule (the governance floor, which needs a
+        # composed context). These tests pin the KAS refusal, so nothing is stubbed.
+        cfg.mcp_gateway.stub_servers = []
+        return cfg.create_provider_factory(), built
 
     @pytest.mark.parametrize(
         "kwargs",

@@ -21,10 +21,12 @@ from concurrent.futures import Executor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
+from kiro_crew import session_cleanup_idle as _sc_idle
 from kiro_crew import session_cleanup_leftovers as _leftovers
+from kiro_crew import session_cleanup_reconcile as _sc_reconcile
 from kiro_crew import session_cleanup_spare as _spare
-from kiro_crew import session_cleanup_token_sweep as _token_sweep
-from kiro_crew.messaging.link import is_channel_session_key
+from kiro_crew import session_cleanup_sweeps as _sc_sweeps
+from kiro_crew import session_hibernate as _hibernate
 from kiro_crew.metrics.events import SESSION_RUNTIME_RECONCILE
 from kiro_crew.process_identity import (
     audit_kill_decision,
@@ -37,6 +39,7 @@ from kiro_crew.session_background_hold import background_hold_secs, hold_expired
 from kiro_crew.session_idle_clock import SweepTally as _SweepTally
 from kiro_crew.session_idle_clock import idle_limit as _idle_limit
 from kiro_crew.session_idle_clock import last_activity as _last_activity
+from kiro_crew.session_idle_clock import turn_waiting as _turn_waiting
 from kiro_crew.session_parts.provider_probes import _watchdog_handle_of
 from kiro_crew.session_rss_rebound import (
     RssFootprint,
@@ -198,6 +201,8 @@ class CleanupState:
     # Session key -> its last RSS recycle, kept for ``RSS_REBOUND_WINDOW_SECS``
     # and judged by ``session_rss_rebound`` at every later crossing by that key.
     rss_recycled: dict[str, RssRecycle] = field(default_factory=dict)
+    #: Hibernated session key -> monotonic time its expiry is due (``session_hibernate``).
+    hibernated: dict[str, float] = field(default_factory=dict)
     # Runtime pid -> the tree the watchdog found it at (``session_rss_rebound``).
     rss_footprints: dict[int, RssFootprint] = field(default_factory=dict)
     # Busy session key -> leftover pids last reported this turn (session_cleanup_leftovers).
@@ -457,84 +462,11 @@ class SessionCleanup:
         if self.state.cleanup_task:
             self.state.cleanup_task.cancel()
 
-    async def _expire_idle_hook(self) -> None:
-        if not self.state.idle_sweep_enabled:
-            return
-        try:
-            await self._owner._expire_idle(self.state.idle_timeout)
-        except Exception:
-            self._deps.logger.exception("Cleanup loop: _expire_idle crashed; continuing")
+    _expire_idle_hook = _sc_idle._expire_idle_hook
 
-    async def _bg_drain_reap_hook(self) -> None:
-        # Two passes over the same lock, in this order: reap what already
-        # drained, then ask whether the LIVE shared runtime has itself gone idle
-        # and stale. The second is not optional housekeeping -- the staleness
-        # ceilings are otherwise only evaluated when the runtime is reused, and
-        # its pid is shielded from the orphan sweep, so a runtime nobody calls
-        # any more is never asked and never reaped (see
-        # ``BackgroundSessionRuntime.reap_idle_stale_bg_runtime``).
-        if self._owner._draining_bg_runtimes:
-            try:
-                async with self._owner._bg_runtime_lock:
-                    await self._owner._reap_drained_bg_runtimes_locked()
-            except Exception:
-                self._deps.logger.warning(
-                    "bg_drain_reap hook failed; will retry next tick",
-                    exc_info=True,
-                )
-        try:
-            if await self._owner._reap_idle_stale_bg_runtime():
-                self._deps.logger.info(
-                    "Periodic sweep: retired the idle stale shared background runtime"
-                )
-        except Exception:
-            self._deps.logger.warning(
-                "idle-stale bg runtime sweep failed; will retry next tick",
-                exc_info=True,
-            )
-
-    async def _orphan_mcp_hook(self) -> None:
-        try:
-            mcp_killed = await asyncio.get_running_loop().run_in_executor(
-                self._deps.get_maintenance_executor(),
-                self._deps.cleanup_orphaned_mcp_servers,
-            )
-            if mcp_killed:
-                self._deps.logger.info(
-                    "Periodic sweep: cleaned %d orphaned MCP servers",
-                    mcp_killed,
-                )
-        except Exception:
-            # This sweep treats failures as a silent best-effort
-            # miss.  The watchdog must not promote the severity.
-            pass
-
-    async def _reap_agent_scopes_hook(self) -> None:
-        # Reclaim abandoned agent cgroup scopes (Linux/systemd; a no-op
-        # elsewhere). The live provider/pool/in-flight PID set is gathered here
-        # so a scope containing any live tree is never touched; the reaper reads
-        # tracked PIDs from the session_pid files itself. Blocking subprocess
-        # work runs on the maintenance pool, exactly like the orphan-MCP sweep.
-        try:
-            active_pids, safe = self._active_pids()
-            if not safe:
-                return
-            summary = await asyncio.get_running_loop().run_in_executor(
-                self._deps.get_maintenance_executor(),
-                self._deps.reap_agent_scopes,
-                active_pids,
-            )
-            self.state.scope_reap_failure_warned_at = None
-            reclaimed = int(getattr(summary, "reclaimed", 0) or 0)
-            if reclaimed:
-                self._deps.logger.info(
-                    "Periodic sweep: reclaimed %d abandoned agent scope(s)",
-                    reclaimed,
-                )
-        except Exception:
-            # Best-effort, like the orphan-MCP sweep, but not silent: an escape
-            # here skips every scope, so it reaches WARNING, rate-limited.
-            self._note_scope_reap_failure()
+    _bg_drain_reap_hook = _sc_reconcile._bg_drain_reap_hook
+    _orphan_mcp_hook = _sc_reconcile._orphan_mcp_hook
+    _reap_agent_scopes_hook = _sc_reconcile._reap_agent_scopes_hook
 
     def _sessions_on_pid(self, pid: int) -> list[str]:
         """The session keys whose provider is running on *pid*.
@@ -556,25 +488,7 @@ class SessionCleanup:
                 continue
         return keys
 
-    def _reconcile_kill_budget(self) -> int:
-        """``session.reconcile_max_kills`` as this tick should act on it.
-
-        The field can only LOWER the arm's shipped budget, never raise it, and at 0
-        it leaves the kill arm observing: the arm still publishes the leak reading
-        and audits the processes it would have signalled. Read from the owner's
-        CURRENT config on every tick, so turning the budget down on a host that
-        shares its data home with another install, or putting it back, takes effect
-        on the next pass instead of at the next restart.
-
-        Defensive about the type for the reason ``_adopt_idle_policy`` is about the
-        RSS ceiling: ``config.json`` is agent-writable, and the value authorizes
-        signals. Anything that is not a plain non-negative int reads as zero, which
-        is the answer that does not kill.
-        """
-        raw = getattr(self._owner._cfg.session, "reconcile_max_kills", 0)
-        if not isinstance(raw, int) or isinstance(raw, bool):
-            return 0
-        return max(0, raw)
+    _reconcile_kill_budget = _sc_reconcile._reconcile_kill_budget
 
     async def _reconcile_runtimes_hook(self) -> None:
         """Compare the kernel's process list with this gateway's records.
@@ -689,97 +603,9 @@ class SessionCleanup:
             # Best-effort, like the sweeps either side of it.
             self._deps.logger.debug("runtime reconcile hook failed", exc_info=True)
 
-    def _note_reconcile_refusal(self, reason: str) -> None:
-        """Report a refused reconcile pass: the reason at debug, the fact at a bounded WARNING.
-
-        A refused pass (``ReconcileReading.supported`` false) reclaims nothing and
-        publishes no ``unowned_alive``/``owned_dead`` reading, and it goes on
-        refusing for as long as the source it could not read stays unreadable -- a
-        corrupt MCP backend pidfile, an incomplete tracked-pid snapshot. Reported
-        only at debug (the previous behaviour) that left the reconciler silently
-        inert: an operator watching the liveness SLI sees the counts stop and
-        nothing above debug says the pass is refusing rather than reading zero.
-
-        So the fact surfaces at WARNING. It must NOT surface once per tick for a
-        condition that persists for minutes, so a steady refusal repeats at most
-        once per :data:`RECONCILE_REFUSAL_WARN_INTERVAL_SECS`; a CHANGE of reason
-        bypasses the floor, because a different unreadable source is a different
-        event worth its own line. The exact reason (which source, which error)
-        stays at debug every tick for a reader who wants the detail.
-        """
-        self._deps.logger.debug("runtime reconcile skipped: %s", reason)
-        now = self._deps.monotonic()
-        last = self.state.reconcile_refusal_warned_at
-        if (
-            last is not None
-            and reason == self.state.reconcile_refusal_reason
-            and now - last < self.RECONCILE_REFUSAL_WARN_INTERVAL_SECS
-        ):
-            return
-        self.state.reconcile_refusal_warned_at = now
-        self.state.reconcile_refusal_reason = reason
-        self._deps.logger.warning(
-            "Runtime reconcile refused a pass and is reclaiming nothing and "
-            "publishing no counts until its sources read again: %s. This warning "
-            "repeats at most once per %.0fs while the condition persists (reason "
-            "detail at debug).",
-            reason,
-            self.RECONCILE_REFUSAL_WARN_INTERVAL_SECS,
-        )
-
-    def _clear_reconcile_refusal(self) -> None:
-        """Log recovery once when a supported pass follows a refused one, then re-arm.
-
-        Without this the first refusal after boot would consume the only WARNING
-        the process emits for this condition, and a LATER refusal that arrived
-        while the flag was still set (within the re-warn floor) would be silent --
-        the original defect back in a subtler form. Clearing on the first supported
-        pass says the reconciler is working again and re-arms the warn-once so the
-        next outage warns immediately, exactly as ``kiro_readiness`` clears its own
-        refusal flag on recovery.
-        """
-        if self.state.reconcile_refusal_reason is None:
-            return
-        recovered_from = self.state.reconcile_refusal_reason
-        self.state.reconcile_refusal_warned_at = None
-        self.state.reconcile_refusal_reason = None
-        self._deps.logger.warning(
-            "Runtime reconcile is reading its sources again and has resumed "
-            "reclaiming and publishing counts (previously refusing: %s)",
-            recovered_from,
-        )
-
-    def _note_dead_runtime(self, pid: int, loop: asyncio.AbstractEventLoop) -> None:
-        """Tell whoever still holds *pid* that the process behind it is gone.
-
-        The reconciler retracts the record; this says so to the sessions that were
-        using it, which is the difference between a tidy registry and a session
-        that learns its runtime died only when its next turn times out. Reuses the
-        recycle callback the RSS path already fires, so the notification a user
-        sees is the one they already know.
-
-        Called from the reconciler's worker thread, so the callback is SCHEDULED
-        on *loop* rather than awaited here: a slow consumer must not hold the
-        reconciliation open, and a coroutine cannot be awaited off-loop anyway.
-        """
-        keys = self._sessions_on_pid(pid)
-        if not keys:
-            return
-        for key in keys:
-            self._deps.logger.warning(
-                "Runtime reconcile: session %s was on pid %s, which no longer exists",
-                key,
-                pid,
-            )
-            try:
-                asyncio.run_coroutine_threadsafe(
-                    self._owner._fire_recycle_callback(key, reason="runtime process is gone"),
-                    loop,
-                )
-            except Exception:
-                self._deps.logger.debug(
-                    "Runtime reconcile: could not notify %s", key, exc_info=True
-                )
+    _note_reconcile_refusal = _sc_reconcile._note_reconcile_refusal
+    _clear_reconcile_refusal = _sc_reconcile._clear_reconcile_refusal
+    _note_dead_runtime = _sc_reconcile._note_dead_runtime
 
     def session_runtime_pids(self) -> list[tuple[str, int, SessionEntry]]:
         """(key, runtime pid, session) per live session, under owner._lock; RSS tick + memory guard."""
@@ -980,106 +806,11 @@ class SessionCleanup:
             self._deps.logger.debug("Background-launch probe failed", exc_info=True)
             return None
 
-    def _injection_pending(self, key: str) -> bool:
-        """Fail-closed read of "is a completion injection in flight for *key*?".
+    _injection_pending = _sc_idle._injection_pending
+    _has_attached_subagents = _sc_idle._has_attached_subagents
 
-        Synchronous by contract, which is what lets it be asked in the last
-        breath before ``reset`` without reopening the window it closes. An
-        unreadable counter is an unknown turn, not the absence of one, so it
-        keeps the session.
-        """
-        try:
-            return bool(self._deps.has_pending_injection(key))
-        except Exception:
-            self._deps.logger.debug(
-                "Injection probe failed for session %s; keeping it",
-                key,
-                exc_info=True,
-            )
-            return True
-
-    async def _has_attached_subagents(self, key: str) -> bool:
-        """Fail-closed wrapper around the injected work probes.
-
-        A probe that raises is a probe that cannot see the children, not a
-        session with none; recycling on that answer is exactly the hazard the
-        guard exists to prevent, so an error keeps the session.
-
-        An AWAITABLE answer is awaited: the dashboard's probe reads the task
-        store off the loop, and a sync probe (a double, a build with no queue)
-        answers straight away.
-
-        A PENDING COMPLETION INJECTION also counts as attached work, and is
-        asked FIRST because it costs no await. The gateway increments that
-        counter before awaiting the injected turn's store read, so in the window
-        before ``get_or_create`` the session holds no semaphore, has no running
-        child (the delivering sub-agent is already ``done``) and, with its tab
-        closed, no in-flight delivery either. Every signal this guard otherwise
-        reads is absent while a turn is committed to that session, and the reset
-        discards the very runtime the injection is about to write into.
-
-        That read happens BEFORE the probe below suspends, so it cannot see an
-        injection that starts inside the await. It is therefore not sufficient on
-        its own: a caller that resets after awaiting this wrapper re-asks
-        ``_injection_pending`` immediately before the act. Every such caller does
-        -- the idle sweep on both its axes and the RSS recycle.
-
-        Fail-closed has a cost: a probe that RAISES system-wide keeps EVERY
-        candidate on every path, so the idle sweep, the orphan axis and the RSS
-        recycle all stop reaping until it recovers. That must be visible above
-        debug, but not once per candidate per tick, so the warning is bounded
-        to one per ``PROBE_FAILURE_WARN_INTERVAL_SECS`` across all keys and each
-        failure keeps its traceback at debug. The warning covers only an
-        exception that escapes the probe: an unreadable task store does not
-        raise here, because ``subagents_attached_async`` absorbs it one layer
-        down and answers "attached" (``taskq_bridge.UNKNOWN_PENDING``), so that
-        cause reaches the sweep as an ordinary attached verdict and its
-        per-key "still has sub-agent work" line, not as this warning.
-        """
-        try:
-            if self._injection_pending(key):
-                return True
-            answer = self._deps.has_attached_subagents(key)
-            if isinstance(answer, Awaitable):
-                answer = await answer
-            return bool(answer)
-        except Exception:
-            self._note_probe_failure(key)
-            return True
-
-    def _note_scope_reap_failure(self) -> None:
-        """Log an agent-scope reap escape: the traceback at debug, the fact at a bounded WARNING."""
-        self._deps.logger.debug("agent-scope reap hook failed", exc_info=True)
-        now = self._deps.monotonic()
-        last = self.state.scope_reap_failure_warned_at
-        if last is not None and now - last < self.PROBE_FAILURE_WARN_INTERVAL_SECS:
-            return
-        self.state.scope_reap_failure_warned_at = now
-        self._deps.logger.warning(
-            "Agent-scope reap failed, so no abandoned scope was reclaimed this tick "
-            "(details at debug; this warning repeats at most once per %.0fs)",
-            self.PROBE_FAILURE_WARN_INTERVAL_SECS,
-        )
-
-    def _note_probe_failure(self, key: str) -> None:
-        """Log a work-probe failure: the traceback at debug, the fact at a bounded WARNING."""
-        self._deps.logger.debug(
-            "Work probe failed for session %s; keeping it",
-            key,
-            exc_info=True,
-        )
-        now = self._deps.monotonic()
-        last = self.state.probe_failure_warned_at
-        if last is not None and now - last < self.PROBE_FAILURE_WARN_INTERVAL_SECS:
-            return
-        self.state.probe_failure_warned_at = now
-        self._deps.logger.warning(
-            "Sub-agent work probe failed for session %s; every idle, orphan and "
-            "RSS reap is held until it answers again (details at debug; this "
-            "warning repeats at most once per %.0fs)",
-            key,
-            self.PROBE_FAILURE_WARN_INTERVAL_SECS,
-        )
+    _note_scope_reap_failure = _sc_reconcile._note_scope_reap_failure
+    _note_probe_failure = _sc_reconcile._note_probe_failure
 
     async def _stuck_turn_check(self) -> None:
         try:
@@ -1132,61 +863,7 @@ class SessionCleanup:
         except Exception:
             self._deps.logger.exception("Cleanup loop: _stuck_turn_check crashed; continuing")
 
-    def _adopt_idle_policy(self) -> float:
-        """Re-derive the idle-sweep policy from the owner's CURRENT config.
-
-        Returns the tick interval. Called at loop start and again before every
-        sleep, so a ``session.timeout_secs`` or ``session.watchdog_rss_max_mb``
-        write reaches the loop on its next tick from any writer -- the values
-        are never frozen into the state for the loop's lifetime. The clamps are
-        the loader's: a timeout in (0, 60) becomes 60, a negative or non-int RSS
-        ceiling disables the check. Transitions are logged once, on change,
-        so a steady config costs the loop nothing but two attribute reads.
-
-        The returned interval is capped at :data:`MAX_TICK_INTERVAL_SECS`: the
-        tick also drives the housekeeping sweeps, which must not slow down
-        because an operator asked for long-lived sessions. See that constant for
-        why the cap is the same 300 s the disabled path already used.
-        """
-        cfg = self._owner._cfg
-        timeout = cfg.session.timeout_secs
-        if not isinstance(timeout, int) or isinstance(timeout, bool):
-            timeout = 0
-        rss_cfg = getattr(cfg.session, "watchdog_rss_max_mb", 0)
-        rss_max = (
-            max(0, rss_cfg) if isinstance(rss_cfg, int) and not isinstance(rss_cfg, bool) else 0
-        )
-        changed = (timeout, rss_max) != self.state.idle_policy_source
-        self.state.idle_policy_source = (timeout, rss_max)
-
-        if 0 < timeout < 60:
-            if changed:
-                self._deps.logger.warning(
-                    "session.timeout_secs=%d is below minimum 60; clamping to 60",
-                    timeout,
-                )
-            timeout = 60
-        idle_sweep_enabled = timeout > 0
-        if not idle_sweep_enabled and changed:
-            self._deps.logger.info(
-                "Idle session sweep disabled (session.timeout_secs=%d); "
-                "MCP/PID sweeps still run at default cadence",
-                timeout,
-            )
-        self.state.idle_sweep_enabled = idle_sweep_enabled
-        self.state.idle_timeout = timeout
-
-        if rss_max != self.state.rss_max_mb:
-            self._deps.logger.info(
-                "session.watchdog_rss_max_mb now %d (was %d)", rss_max, self.state.rss_max_mb
-            )
-            self.state.rss_max_mb = rss_max
-
-        return float(
-            min(max(timeout // 6, 60), self.MAX_TICK_INTERVAL_SECS)
-            if idle_sweep_enabled
-            else self.MAX_TICK_INTERVAL_SECS
-        )
+    _adopt_idle_policy = _sc_idle._adopt_idle_policy
 
     async def _cleanup_loop(self) -> None:
         interval = self._adopt_idle_policy()
@@ -1256,36 +933,8 @@ class SessionCleanup:
             # was able to resolve, which is exactly what the two counts are for.
             await self._reconcile_runtimes_hook()
 
-    async def _sweep_session_roots(self) -> None:
-        try:
-            roots_killed = await asyncio.get_running_loop().run_in_executor(
-                self._deps.get_subprocess_executor(),
-                self._deps.cleanup_orphaned_session_roots,
-            )
-            if roots_killed:
-                self._deps.logger.info(
-                    "Periodic sweep: cleaned %d orphaned session root processes",
-                    roots_killed,
-                )
-        except Exception:
-            pass
-
-    async def _sweep_sandbox_artifacts(self) -> None:
-        try:
-            sandbox_removed = await asyncio.get_running_loop().run_in_executor(
-                self._deps.get_maintenance_executor(),
-                self._deps.cleanup_stale_sandbox_profiles,
-            )
-            if sandbox_removed:
-                self._deps.logger.info(
-                    "Periodic sweep: removed %d stale sandbox artifacts",
-                    sandbox_removed,
-                )
-        except Exception as exc:
-            self._deps.logger.debug(
-                "sandbox launcher sweep failed: %s",
-                type(exc).__name__,
-            )
+    _sweep_session_roots = _sc_sweeps._sweep_session_roots
+    _sweep_sandbox_artifacts = _sc_sweeps._sweep_sandbox_artifacts
 
     async def _sweep_session_pid_mappings(self) -> None:
         """Retract ``session_pid_<pid>`` mappings whose pid is dead or names no process.
@@ -1337,141 +986,14 @@ class SessionCleanup:
                 type(exc).__name__,
             )
 
-    async def _maybe_sweep_session_token_mappings(self) -> None:
-        await _token_sweep.maybe_sweep_session_token_mappings(self)
+    _maybe_sweep_session_token_mappings = _sc_sweeps._maybe_sweep_session_token_mappings
+    _sweep_session_token_mappings = _sc_sweeps._sweep_session_token_mappings
+    _sweep_member_pid_bindings = _sc_sweeps._sweep_member_pid_bindings
+    _sweep_session_staging_temps = _sc_sweeps._sweep_session_staging_temps
+    _sweep_shell_audit_log = _sc_sweeps._sweep_shell_audit_log
+    _maybe_prune_pycache = _sc_sweeps._maybe_prune_pycache
 
-    async def _sweep_session_token_mappings(self) -> None:
-        """Retract aged ``session_token_*.sig`` mappings (``session_cleanup_token_sweep``)."""
-        await _token_sweep.sweep_session_token_mappings(self)
-
-    async def _sweep_member_pid_bindings(self) -> None:
-        """Collect aged per-pid member-memory binding records.
-
-        A removed routing path wrote one record per agent process and deleted
-        none, and nothing else sweeps them, so they accumulate for the install's
-        life (165,975 files measured on an operator host). The pass itself is in
-        ``member_memory_auth.prune_legacy_member_pid_bindings``; it needs a caller
-        on a bounded cadence, which is what this one is. Blocking unlinks, so it
-        runs on the maintenance executor for the same reason the session-pid
-        mapping sweep does: the directory is same-uid agent-writable, and
-        filesystem work over such a path on the event loop parks the gateway.
-        """
-        try:
-            removed = await asyncio.get_running_loop().run_in_executor(
-                self._deps.get_maintenance_executor(),
-                self._deps.prune_member_pid_bindings,
-            )
-            if removed:
-                self._deps.logger.info(
-                    "Periodic sweep: pruned %d stale member-memory pid binding(s)",
-                    removed,
-                )
-        except Exception as exc:
-            self._deps.logger.debug(
-                "member-memory pid binding sweep failed: %s",
-                type(exc).__name__,
-            )
-
-    async def _sweep_session_staging_temps(self) -> None:
-        """Reclaim staging temps a killed writer left in the sessions directory.
-
-        A writer that is killed between staging a transcript and renaming it into
-        place leaves the staging file behind, and no in-process handler can remove
-        it. The same pass prunes ``*.jsonl.lock`` sentinels whose transcript is
-        gone and which no process holds. The pass is
-        ``session_staging_sweep.sweep_session_staging_temps``, age-gated so a live
-        write is never touched. Blocking filesystem work over
-        an agent-writable directory, so it runs on the maintenance executor like
-        the other sweeps.
-        """
-        try:
-            removed = await asyncio.get_running_loop().run_in_executor(
-                self._deps.get_maintenance_executor(),
-                self._deps.sweep_session_staging_temps,
-            )
-            if removed:
-                self._deps.logger.info(
-                    "Periodic sweep: removed %d orphaned session staging/lock file(s)",
-                    removed,
-                )
-        except Exception as exc:
-            self._deps.logger.debug(
-                "session staging temp sweep failed: %s",
-                type(exc).__name__,
-            )
-
-    async def _sweep_shell_audit_log(self) -> None:
-        """Bound the bundled shell-audit hook's ``audit.log``.
-
-        The hook in ``config/defaults.json`` is one shell append with no size
-        check, so nothing on the writing side ever bounds the file. The bound is
-        ``shell_audit_log.rotate_shell_audit_log`` (one ``.1`` generation at a
-        named cap, try-locked, never raises); it needs a caller on a bounded
-        cadence, which is what this tick is -- the same cadence that retracts
-        session-pid mappings, capped by :data:`MAX_TICK_INTERVAL_SECS`, so the
-        live file can overshoot the cap by at most one tick's worth of shell
-        activity. On the maintenance executor for the same reason as its
-        siblings: the data home is same-uid agent-writable, and a stat plus a
-        rename over such a path is filesystem work the event loop must not do.
-        """
-        try:
-            rotated = await asyncio.get_running_loop().run_in_executor(
-                self._deps.get_maintenance_executor(),
-                self._deps.rotate_shell_audit_log,
-            )
-            if rotated:
-                self._deps.logger.info(
-                    "Periodic sweep: rotated the shell audit log; one previous generation kept"
-                )
-        except Exception as exc:
-            self._deps.logger.debug(
-                "shell audit log sweep failed: %s",
-                type(exc).__name__,
-            )
-
-    async def _maybe_prune_pycache(self) -> None:
-        now = self._deps.monotonic()
-        last = self.state.last_pycache_gc
-        if last is not None and now - last < self._deps.get_pycache_gc_interval_secs():
-            return
-
-        # Stamp before the walk so a failed prune retries at the bounded GC
-        # cadence, not on every cleanup tick.
-        self.state.last_pycache_gc = now
-        try:
-            removed, freed = await asyncio.get_running_loop().run_in_executor(
-                self._deps.get_maintenance_executor(),
-                self._deps.prune_pycache,
-            )
-            if removed:
-                self._deps.logger.info(
-                    "Periodic sweep: pruned %d bytecode-cache files (%d MiB)",
-                    removed,
-                    freed // (1024 * 1024),
-                )
-        except Exception as exc:
-            self._deps.logger.debug(
-                "bytecode-cache GC failed: %s",
-                type(exc).__name__,
-            )
-
-    def _active_pids(self) -> tuple[set[int], bool]:
-        """Every pid something in this gateway still needs. Shields all three sweeps.
-
-        The lease table is deliberately NOT a fifth source here, and the reason is
-        about position rather than completeness. This set is gathered before the
-        candidate scan and an event-loop hop before any signal, so a claim taken
-        inside that window is missing from it however many sources it has -- and
-        a cold-starting session's claim lands in exactly that window. The lease is
-        therefore consulted where it can be authoritative: per pid, at the last
-        read before the kill, in :meth:`_kill_authorized`, which every sweep's
-        kill phase passes through.
-        """
-        active_pids, safe = self._deps.collect_active_pids(self._owner._sessions)
-        active_pids.update(self._owner._pool_pids())
-        active_pids.update(self._owner._in_flight_pids())
-        active_pids.update(self._owner._companion_runtime_pids())
-        return active_pids, safe
+    _active_pids = _sc_reconcile._active_pids
 
     def _kill_authorized(self, pid: int, reason: str) -> bool:
         """Whether the ownership gate permits signalling *pid* on a sweep path.
@@ -1627,73 +1149,21 @@ class SessionCleanup:
         except Exception:
             self._deps.logger.warning("Orphan MCP sweep failed", exc_info=True)
 
-    def set_active_dashboard_slots(self, slot_keys: set[str]) -> None:
-        """Adopt the dashboard's open-slot set as the live-owner authority.
+    set_active_dashboard_slots = _sc_idle.set_active_dashboard_slots
 
-        Publishing also RECORDS the keys as slot-owned, which is what later lets
-        the sweep tell a session whose owner is gone from one that never had an
-        owner. Recorded on publish rather than at session creation because this
-        is the one call that already knows the answer.
-        """
-        live = set(slot_keys)
-        self.state.active_dashboard_slots = live
-        # Record slot-owned keys ONLY. A channel conversation is owned by its
-        # channel, not by the tab that views it: a dashboard slot opened on a
-        # Slack thread publishes the THREAD's own key, so dismissing that tab
-        # says nothing about whether the thread is finished. Recording those
-        # keys would put a live conversation on the terminated-owner axis and
-        # tear its runtime down mid-thread. The sweep already skips
-        # ``channel:``-prefixed keys for this reason; the other channel
-        # namespaces (``slack:`` and its siblings) do not carry that prefix,
-        # so the exclusion has to be spelled here as well.
-        self.state.slot_owned_keys |= {k for k in live if not is_channel_session_key(k)}
-        # Bound the record HERE as well as in the sweep, because the sweep is
-        # not guaranteed to run: ``session.timeout_secs=0`` sets
-        # ``idle_sweep_enabled`` false, and the prune lives inside the sweep, so
-        # the record would then grow with every key ever published and nothing
-        # would ever shrink it. Same expression as the sweep's prune -- a key is
-        # worth remembering only while it has a live session or an open slot --
-        # which makes the two idempotent rather than two policies. Reading the
-        # session map unlocked is sound here: this method is synchronous and
-        # every caller reaches it on the event loop, so no await can interleave.
-        self.state.slot_owned_keys &= set(self._owner._sessions) | live
+    _owner_is_gone = _sc_reconcile._owner_is_gone
 
-    def _owner_is_gone(self, key: str) -> bool:
-        """Whether *key*'s owning dashboard slot existed and is now closed.
-
-        Two populations answer yes, to deliberately different questions. A
-        ``dashboard:`` key is owned by a slot by construction, so the live set
-        alone settles it; that is the long-standing behaviour and is unchanged.
-        Any OTHER key is owned by a slot only if one claimed it -- a
-        channel-born slot contributes its channel key, a linked slot its
-        ``linked_session_key`` -- so it must have appeared in a published live
-        set before its absence from that set means anything. Without that
-        record, absence is equally true of a cron fire, a task step or a hook
-        that is running right now and never had a tab.
-
-        False while no live set has been published at all, so a build with no
-        dashboard never reaps on this axis.
-        """
-        live = self.state.active_dashboard_slots
-        if live is None or key in live:
-            return False
-        return key.startswith("dashboard:") or key in self.state.slot_owned_keys
-
-    def _idle_exempt_keys(self) -> frozenset[str]:
-        """The keys ``session.idle_exempt_keys`` lists and the idle hold names, off the idle clock.
-
-        Read at every sweep, so a config write applies at the next one. Only the
-        idle axis asks: a listed session whose slot has closed is still reaped as
-        orphaned, and the RSS recycle never consults the list.
-        """
-        return frozenset(self._owner._cfg.session.idle_exempt_keys) | self._deps.idle_held_keys()
+    _idle_exempt_keys = _sc_idle._idle_exempt_keys
 
     async def _expire_idle(self, timeout_secs: int, tally: _SweepTally) -> None:
         now = self._deps.monotonic()
+        await _hibernate.expire_hibernated(self, now)
         # The session object travels with its key: every judgement below is
         # about THAT incarnation, and the reset must not land on a different one
         # that took the key while this sweep was suspended.
         expired: list[tuple[str, bool, SessionEntry]] = []
+        scan_stamps: dict[str, float | None] = {}
+        cotenant_ended = False
         total_checked = 0
         persistent_keys = self._deps.get_persistent_keys()
         channel_prefix = self._deps.get_channel_prefix()
@@ -1704,13 +1174,16 @@ class SessionCleanup:
                 if key in persistent_keys or key.startswith(channel_prefix):
                     continue
                 total_checked += 1
-                if session.semaphore.locked():
+                if session.semaphore.locked() or _turn_waiting(self._owner, key):
                     continue
-                limit = _idle_limit(session, timeout_secs, automated_timeout_secs)
+                limit = _hibernate.limit_for(
+                    self, key, session, _idle_limit(session, timeout_secs, automated_timeout_secs)
+                )
                 idle = key not in idle_exempt_keys and now - _last_activity(session, limit) > limit
                 orphaned = self._owner_is_gone(key)
                 if idle or orphaned:
                     expired.append((key, orphaned, session))
+                    scan_stamps[key] = _hibernate.scan_stamp(session)
             # A key is only worth remembering while the thing it describes still
             # exists, which bounds the record by two finite sets rather than by
             # uptime: the live session map, and the open slots themselves.
@@ -1796,7 +1269,7 @@ class SessionCleanup:
                 continue
             # Then the turn: the scan skipped a held semaphore, and a turn that
             # took it during the await is exactly as live.
-            if scanned.semaphore.locked():
+            if scanned.semaphore.locked() or _turn_waiting(self._owner, key):
                 self._deps.logger.info(
                     "Idle sweep: %s began a turn mid-sweep - left running",
                     key,
@@ -1825,10 +1298,11 @@ class SessionCleanup:
             # bumped ``last_used`` on its way in, so the session is not idle now, and
             # the idle hold may name the key by now. The orphan axis ignores both and
             # re-asks the live set below.
-            limit = _idle_limit(scanned, timeout_secs, automated_timeout_secs)
+            full = _idle_limit(scanned, timeout_secs, automated_timeout_secs)
+            limit = _hibernate.limit_for(self, key, scanned, full)
+            seen = _hibernate.recheck_activity(scanned, limit, scan_stamps.get(key), cotenant_ended)
             if not is_orphan and (
-                key in self._idle_exempt_keys()
-                or self._deps.monotonic() - _last_activity(scanned, limit) <= limit
+                key in self._idle_exempt_keys() or self._deps.monotonic() - seen <= limit
             ):
                 self._deps.logger.info(
                     "Idle sweep: %s became active mid-sweep - left running",
@@ -1878,7 +1352,12 @@ class SessionCleanup:
             except Exception:
                 turn_active = False
 
-            if self._owner.on_session_expire:
+            # A hibernation ends the resident copy only: the session's expiry (and its
+            # consolidation) waits for the ordinary timeout (``session_hibernate``).
+            hibernating = not is_orphan and _hibernate.defer_expiry(
+                self, key, scanned, full, _last_activity(scanned, full)
+            )
+            if self._owner.on_session_expire and not hibernating:
                 try:
                     self._deps.sel_factory().log_api_access(
                         caller="session_manager",
@@ -1975,6 +1454,7 @@ class SessionCleanup:
                     key,
                 )
             else:
+                cotenant_ended = cotenant_ended or _hibernate.on_shared_process(scanned)
                 tally.ended.append(key)
                 self._deps.emit_counter(
                     self._deps.get_session_idle_expired_event(),

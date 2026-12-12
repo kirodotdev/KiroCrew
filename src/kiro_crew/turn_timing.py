@@ -28,6 +28,23 @@ session. ``spawn_init_ms`` includes the spawn-admission wait and
 ``session_new_ms - session_new_wait_ms``.
 ``exec_q0`` and ``exec_q_claim`` are the default executor's (``mc-default``)
 work-queue depth at turn start and at claim start.
+``pre_claim_ms`` is also split into the eight ``pc_*_ms`` spans between the
+:data:`PRE_CLAIM_MARKS`, which add up to it on a turn that passes every mark.
+
+``t0_epoch_ms`` is the record's start in epoch ms and ``acp_sid`` the turn's ACP
+session id, which join the line to the engine's ``kiro.log`` (the model's side of
+a probe is read there). ``tools`` names each tool call the stream reported before the line, with when it
+was first seen and how long until its terminal status. ``steps`` names the awaits of the session preparation (``prep.<await>``, in
+``acp.runtime_session_create.create_session``) and of the runtime placement
+(``place.<await>``, in ``providers.chat_share``) and of the prompt build
+(``prompt.<await>``, from ``claim_end`` to ``prompt_built``), each the ms since the group's
+previous lap, summed by name; ``steps_dropped`` counts names past
+``_MAX_STEPS``. ``loop_lag_n``, ``loop_lag_p50_ms``, ``loop_lag_max_ms`` and
+``claim_lag_max_ms`` are the event loop's ``call_soon`` delay sampled every
+100 ms over the turn and over its claim, and a person's (``sse``) preparation
+logs ``turn_timing stage=prep_stacks`` lines (:mod:`kiro_crew.turn_timing_probe`).
+``mcp_ready`` names each required server as configured, as ``tools=`` names a
+server: a name holding a space or ``=`` would split a parser that splits on them.
 
 Count starts from ``turn_timing`` lines or ``acp_cold_start stage=spawn``
 lines, never from the outer gate's ``session_cold_start stage=queue_wait``
@@ -51,7 +68,10 @@ import contextvars
 import logging
 import os
 import time
+from time import time as _wall_clock
 from typing import Any
+
+from kiro_crew import platform_compat
 
 ENABLED = os.environ.get("KIROCREW_TURN_TIMING", "") == "1"
 
@@ -64,7 +84,33 @@ _WAIT_FIELDS = {
     "cold-start": "cold_start_wait_ms",
     "spawn admission": "spawn_admission_wait_ms",
     "session/new": "session_new_wait_ms",
+    "start place": "start_place_wait_ms",
 }
+
+#: The marks inside ``pre_claim_ms``, in the order a turn passes them
+#: (``dashboard.chat_turn.turn_admission``); each adjacent pair is one span of the
+#: line. A mark a turn did not pass leaves its two spans ``-``.
+PRE_CLAIM_MARKS = (
+    "dispatch_lock",
+    "pre_claim_bindings",
+    "pre_claim_owner",
+    "pre_claim_execution",
+    "pre_claim_mounts",
+    "pre_claim_slot_saved",
+    "pre_claim_session",
+    "pre_claim_predecessor",
+    "claim_start",
+)
+_PRE_CLAIM_FIELDS = (
+    "pc_bindings_ms",
+    "pc_owner_ms",
+    "pc_execution_ms",
+    "pc_mounts_ms",
+    "pc_slot_save_ms",
+    "pc_session_ms",
+    "pc_predecessor_ms",
+    "pc_tail_ms",
+)
 
 #: Provider start phase -> record field. ``session_load`` is a resume's
 #: ``session/load``, logged beside ``session_new`` because a resume that falls
@@ -74,6 +120,24 @@ _PHASE_FIELDS = {
     "session_load": "session_load_ms",
     "session_new": "session_new_ms",
     "set_model": "set_model_ms",
+    # Parts of ``session_new`` (``acp.runtime_session_create``): the request itself,
+    # the mode switch after it, and the wait for the managed MCP servers' reports.
+    "session_new_rpc": "session_new_rpc_ms",
+    "mode_switch": "mode_switch_ms",
+    "mcp_wait": "mcp_wait_ms",
+    # Inside ``mcp_wait``: from its start to the last of the session's own required
+    # servers reporting (``acp.runtime_session_load._wait_managed_mcp``). The rest of
+    # ``mcp_wait`` is the bounded waits after it (app servers, the first-prompt brief).
+    "mcp_own_ready": "mcp_own_ready_ms",
+    # From the start of the required-server wait (``acp.session_handle_mcp``) to the
+    # first of those servers reporting ready; ``-`` when every one was ready at the start.
+    "mcp_own_first": "mcp_own_first_ms",
+    # The gateway's own parts of ``session_new``: building the request before the
+    # session/new gate (server array, memory mode, steering documents, budget), and
+    # registering the answered session before its mode switch (queue, handle,
+    # watchdog, model and permission setup).
+    "session_prep": "session_prep_ms",
+    "session_register": "session_register_ms",
 }
 
 _current: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
@@ -121,6 +185,8 @@ def begin(slot_key: str, origin: str, t0: float | None = None) -> None:
     _current.set(
         {
             "t0": time.monotonic() if t0 is None else t0,
+            # The wall clock is bound at import, so a test that freezes ``time`` keeps it.
+            "t0_epoch": _wall_clock() - (0.0 if t0 is None else time.monotonic() - t0),
             "slot": slot_key,
             "origin": origin,
             "marks": {},
@@ -131,6 +197,9 @@ def begin(slot_key: str, origin: str, t0: float | None = None) -> None:
             "task": _owner_task(),
         }
     )
+    from kiro_crew import turn_timing_probe
+
+    turn_timing_probe.ensure_sampler()
 
 
 def ensure(slot_key: str, origin: str) -> None:
@@ -205,6 +274,217 @@ def phase(name: str, ms: float) -> None:
     rec["phases"][name] = round(rec["phases"].get(name, 0.0) + float(ms), 1)
 
 
+def own_first_ready(readiness: Any, start: float) -> None:
+    """Add ``mcp_own_first`` once for the required-server wait that began at *start*,
+    and note when each required server is first seen ready (``mcp_ready``).
+
+    It lands at the first record after which one of ``readiness.required`` is ready.
+    *start* is the wait's ``platform_compat.awake_now()``, so both are read on that clock.
+    With the switch off nothing is read.
+    """
+    if not ENABLED:
+        return
+    rec = _current.get()
+    if rec is None or rec["emitted"] or not _owned(rec):
+        return
+    ready = rec.setdefault("mcp_ready", {})
+    pending = set(readiness.pending_names)
+    for name in readiness.required:
+        if name not in pending and name not in ready and len(ready) < _MAX_TOOLS:
+            ready[name] = round((platform_compat.awake_now() - start) * 1000.0, 1)
+    if rec.get("own_first_wait") == start:
+        return
+    if len(readiness.pending_names) < len(readiness.required):
+        rec["own_first_wait"] = start
+        phase("mcp_own_first", (platform_compat.awake_now() - start) * 1000.0)
+
+
+#: The marks between the handler (``dispatched``) and the runner, in the order a
+#: turn passes them; the line's ``start_marks`` gives each one present.
+START_MARKS = ("turn_task_started", "background_admitted")
+
+#: Most named steps one turn line carries; later ones are counted, not named.
+_MAX_STEPS = 64
+
+
+def lap_start(group: str) -> None:
+    """Start timing the named awaits of *group* (``prep``, ``place``) for this turn."""
+    if not ENABLED:
+        return
+    rec = _current.get()
+    if rec is None or rec["emitted"] or not _owned(rec):
+        return
+    rec.setdefault("laps", {})[group] = time.monotonic()
+
+
+def lap(group: str, name: str) -> None:
+    """Add the time since *group*'s last lap to the step ``<group>.<name>``.
+
+    Called right after an await returns, so the step is that await plus the code
+    between it and the one before. Steps are summed by name over the turn.
+    """
+    if not ENABLED:
+        return
+    rec = _current.get()
+    if rec is None or rec["emitted"] or not _owned(rec):
+        return
+    laps = rec.get("laps", {})
+    if group not in laps:
+        return
+    now = time.monotonic()
+    steps = rec.setdefault("steps", {})
+    key = f"{group}.{name}"
+    if key in steps or len(steps) < _MAX_STEPS:
+        steps[key] = round(steps.get(key, 0.0) + (now - laps[group]) * 1000.0, 1)
+    else:
+        rec["steps_dropped"] = rec.get("steps_dropped", 0) + 1
+    laps[group] = now
+
+
+#: What the line names a tool by when the event carries no tool name: the event's
+#: ``tool_kind`` when it is one of the ACP protocol's fixed ``ToolKind`` values, else
+#: ``-``. Never the title: a harness's title can be the call's own argument (a shell
+#: command, a path, a URL), and nothing of a call's input may reach the log.
+_ACP_TOOL_KINDS = frozenset(
+    {
+        "read",
+        "edit",
+        "delete",
+        "move",
+        "search",
+        "execute",
+        "think",
+        "fetch",
+        "switch_mode",
+        "other",
+    }
+)
+
+
+def _tool_kind(kind: object) -> str:
+    return f"kind:{kind}" if isinstance(kind, str) and kind in _ACP_TOOL_KINDS else "-"
+
+
+#: Most tool calls one turn line names.
+_MAX_TOOLS = 16
+
+
+def tool_event(event: Any) -> None:
+    """Time a tool call the turn's stream reports: first seen to its terminal status.
+
+    Keyed by the call's id; named ``<server>/<tool>`` for an MCP tool, else the tool
+    name. The line's ``tools`` field gives each as ``name@start_ms+dur_ms``.
+    """
+    if not ENABLED:
+        return
+    call_id = getattr(event, "tool_call_id", "") or ""
+    kind = getattr(event, "kind", "")
+    if not call_id or kind not in ("tool_call", "tool_call_update", "tool_result"):
+        return
+    rec = _current.get()
+    if rec is None or rec["emitted"] or not _owned(rec):
+        return
+    tools = rec.setdefault("tools", {})
+    now = round((time.monotonic() - rec["t0"]) * 1000.0, 1)
+    entry = tools.get(call_id)
+    if entry is None:
+        if len(tools) >= _MAX_TOOLS:
+            return
+        server = getattr(event, "mcp_server_name", "") or ""
+        name = getattr(event, "tool_name", "") or _tool_kind(getattr(event, "tool_kind", ""))
+        entry = tools[call_id] = {"name": f"{server}/{name}" if server else name, "start": now}
+    from kiro_crew.agent_sdk.drivers.acp_vocab import TERMINAL_TOOL_STATUSES
+
+    done = kind == "tool_result" or getattr(event, "tool_status", "") in TERMINAL_TOOL_STATUSES
+    if done and "end" not in entry:
+        entry["end"] = now
+
+
+def note_attended(attended: bool) -> None:
+    """Record whether this turn's slot is a person's (attended); only those take stacks."""
+    if not ENABLED:
+        return
+    rec = _current.get()
+    if rec is not None and not rec["emitted"]:
+        rec["attended"] = attended is True
+
+
+def pool_call(func: Any) -> Any:
+    """*func*, or for a timed turn a wrapper that times it in its pool thread.
+
+    The wrapper records when the thread starts and ends the call; the turn line's
+    ``steps`` then carry ``embed.queued`` (await to thread start) and
+    ``embed.running``, and the call's own :func:`segment` laps (``msg.<name>``).
+    With the switch off *func* itself comes back, so nothing is wrapped.
+    """
+    if not ENABLED:
+        return func
+    rec = _current.get()
+    if rec is None or rec["emitted"] or not _owned(rec):
+        return func
+    submitted = time.monotonic()
+
+    def _timed(*args: Any, **kwargs: Any) -> Any:
+        started = time.monotonic()
+        rec["seg_t"] = started
+        try:
+            return func(*args, **kwargs)
+        finally:
+            ended = time.monotonic()
+            rec.pop("seg_t", None)
+            # Nothing once the turn's line is written: an abandoned build can outlive
+            # its awaiter, and the line it would add to is gone.
+            if not rec["emitted"]:
+                steps = rec.setdefault("steps", {})
+                for key, ms in (
+                    ("embed.queued", (started - submitted) * 1000.0),
+                    ("embed.running", (ended - started) * 1000.0),
+                ):
+                    steps[key] = round(steps.get(key, 0.0) + ms, 1)
+
+    return _timed
+
+
+def segment(name: str) -> None:
+    """Inside a call :func:`pool_call` wrapped: add the time since its previous
+    segment (or its start) to the step ``msg.<name>``. Elsewhere a no-op."""
+    if not ENABLED:
+        return
+    rec = _current.get()
+    seg_t = None if rec is None else rec.get("seg_t")
+    if rec is None or seg_t is None or rec["emitted"]:
+        return
+    now = time.monotonic()
+    steps = rec.setdefault("steps", {})
+    key = f"msg.{name}"
+    if key in steps or len(steps) < _MAX_STEPS:
+        steps[key] = round(steps.get(key, 0.0) + (now - seg_t) * 1000.0, 1)
+    else:
+        rec["steps_dropped"] = rec.get("steps_dropped", 0) + 1
+    rec["seg_t"] = now
+
+
+def prep_window_open() -> object:
+    """Arm the stack captures of a person's session preparation; None when not armed."""
+    if not ENABLED:
+        return None
+    rec = _current.get()
+    if rec is None or rec["emitted"] or not _owned(rec) or rec.get("attended") is not True:
+        return None
+    from kiro_crew import turn_timing_probe
+
+    return turn_timing_probe.prep_window_open(rec["slot"], rec["origin"], rec["task"])
+
+
+def prep_window_close(window: object) -> None:
+    """End the captures :func:`prep_window_open` armed; None is a no-op."""
+    if window is None:
+        return
+    from kiro_crew import turn_timing_probe
+
+    turn_timing_probe.prep_window_close(window)
+
+
 def note(**fields: object) -> None:
     """Attach small scalar facts (is_new, resumed, priority)."""
     if not ENABLED:
@@ -213,6 +493,57 @@ def note(**fields: object) -> None:
     if rec is None or rec["emitted"]:
         return
     rec.setdefault("notes", {}).update(fields)
+
+
+def _cpu_ticks(pid: int) -> int:
+    """utime + stime of *pid* from ``/proc/<pid>/stat``, or -1 where unreadable."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+        return int(fields[11]) + int(fields[12])
+    except (OSError, IndexError, ValueError):
+        return -1
+
+
+def note_runtime(client: object) -> None:
+    """At the prompt's hand-off: which engine process runs this turn, how many
+    sessions lease it, and its CPU ticks so far (``runtime_cpu0``; the first event
+    adds ``runtime_cpu1``). Bench aid: a person's turn waiting inside a shared
+    engine shows as many co-tenants and CPU spent between the two marks."""
+    if not ENABLED:
+        return
+    rec = _current.get()
+    if rec is None or rec["emitted"] or not _owned(rec):
+        return
+    from kiro_crew.crew_log.emit_state import session_id_of
+
+    note(acp_sid=session_id_of(client) or "-")
+    # The provider (``AcpProvider``) holds the session provider, which holds the runtime.
+    runtime = getattr(client, "_runtime", None) or getattr(
+        getattr(client, "_client", None), "_runtime", None
+    )
+    pid = getattr(runtime, "pid", None)
+    if not isinstance(pid, int):
+        return
+    from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+
+    rec["runtime_pid"] = pid
+    note(
+        runtime_pid=pid,
+        runtime_sessions=len(RUNTIME_OWNERSHIP.lease_keys_on_pid(pid)),
+        runtime_cpu0=_cpu_ticks(pid),
+    )
+
+
+def note_first_event() -> None:
+    """The engine's CPU ticks at this turn's first event (see :func:`note_runtime`)."""
+    if not ENABLED:
+        return
+    rec = _current.get()
+    if rec is None or rec["emitted"] or "runtime_pid" not in rec:
+        return
+    if "runtime_cpu1" not in rec.get("notes", {}):
+        note(runtime_cpu1=_cpu_ticks(rec["runtime_pid"]))
 
 
 def emit(outcome: str) -> None:
@@ -242,6 +573,7 @@ def emit(outcome: str) -> None:
         f"slot={rec['slot']}",
         f"origin={rec['origin']}",
         f"total_ms={(time.monotonic() - rec['t0']) * 1000.0:.1f}",
+        f"t0_epoch_ms={rec['t0_epoch'] * 1000.0:.0f}",
         f"exec_q0={rec['exec_q0']}",
         f"exec_q_claim={rec.get('exec_q_claim', -1)}",
         f"handler_ms={at('dispatched')}",
@@ -250,6 +582,12 @@ def emit(outcome: str) -> None:
         f"memory_wait_ms={span('admit_start', 'memory_ready')}",
         f"admit_prelude_ms={span('memory_ready', 'dispatch_lock')}",
         f"pre_claim_ms={span('dispatch_lock', 'claim_start')}",
+        *(
+            f"{field}={span(start, end)}"
+            for start, end, field in zip(
+                PRE_CLAIM_MARKS[:-1], PRE_CLAIM_MARKS[1:], _PRE_CLAIM_FIELDS, strict=True
+            )
+        ),
         f"claim_ms={span('claim_start', 'claim_end')}",
         f"build_prompt_ms={span('claim_end', 'prompt_built')}",
         f"dispatch_gates_ms={span('prompt_built', 'stream_open')}",
@@ -265,7 +603,68 @@ def emit(outcome: str) -> None:
     for key, value in sorted(notes.items()):
         if key not in ("is_new", "resumed", "priority"):
             parts.append(f"{key}={value}")
+    # Copies, each taken in one step: a pool thread an abandoned build left running can
+    # still add to these dicts while the line is built.
+    tools = dict(rec.get("tools", {})).values()
+    parts.append(
+        "tools="
+        + (
+            ",".join(
+                f"{t['name']}@{t['start']:.1f}+"
+                + (f"{t['end'] - t['start']:.1f}" if "end" in t else "-")
+                for t in tools
+            )
+            or "-"
+        )
+    )
+    ready = dict(rec.get("mcp_ready", {}))
+    parts.append("mcp_ready=" + (",".join(f"{k}:{v:.1f}" for k, v in ready.items()) or "-"))
+    parts.append(
+        "start_marks=" + (",".join(f"{k}:{marks[k]:.1f}" for k in START_MARKS if k in marks) or "-")
+    )
+    steps = dict(rec.get("steps", {}))
+    parts.append("steps=" + (",".join(f"{k}:{v:.1f}" for k, v in steps.items()) or "-"))
+    parts.append(f"steps_dropped={rec.get('steps_dropped', 0)}")
+    from kiro_crew import turn_timing_probe
+
+    now = time.monotonic()
+    claim = None
+    if "claim_start" in marks and "claim_end" in marks:
+        claim = (rec["t0"] + marks["claim_start"] / 1000.0, rec["t0"] + marks["claim_end"] / 1000.0)
+    parts.extend(turn_timing_probe.lag_fields(rec["t0"], claim, now))
     logger.info(" ".join(parts))
+
+
+def stage_open() -> dict[str, Any] | None:
+    """Open a record for one request that is not a turn (a chat create), or None.
+
+    Its marks are ms since it opened; :func:`stage_emit` writes them as one
+    ``turn_timing stage=<name>`` line. With timing off every call is a no-op.
+    """
+    if not ENABLED:
+        return None
+    return {"t0": time.monotonic(), "marks": {}}
+
+
+def stage_mark(rec: dict[str, Any] | None, name: str) -> None:
+    """Record ms since *rec* opened, first occurrence wins; None is a no-op."""
+    if rec is None:
+        return
+    rec["marks"].setdefault(name, round((time.monotonic() - rec["t0"]) * 1000.0, 1))
+
+
+def stage_emit(rec: dict[str, Any] | None, stage: str, slot_key: str) -> None:
+    """Write *rec* as one line, in the order its marks were taken; None is a no-op."""
+    if rec is None:
+        return
+    marks = " ".join(f"{name}_ms={ms:.1f}" for name, ms in rec["marks"].items())
+    logger.info(
+        "turn_timing stage=%s slot=%s total_ms=%.1f %s",
+        stage,
+        slot_key,
+        (time.monotonic() - rec["t0"]) * 1000.0,
+        marks,
+    )
 
 
 def sse_first_frame(slot_key: str) -> None:

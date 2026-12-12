@@ -1138,6 +1138,7 @@ async def _update_unserialized(
                         # about a PAST run, and a revival starts a fresh one.
                         loop.consecutive_start_failures = 0
                         loop.consecutive_failed_cycles = 0
+                        self._ledger_backoff_paid.pop(loop.id, None)
                         # The user's resume resets only the counter behind a SPENT
                         # bound: a spent cap zeroes ``cycle_count``, a spent time
                         # budget re-anchors ``created_ts`` (the budget clock), or
@@ -1271,6 +1272,7 @@ def remove_sync(
     self._rearm_fail_count.pop(loop_id, None)
     self._terminal_reprobe_unknowns.pop(loop_id, None)
     self._start_failure_deferred.pop(loop_id, None)
+    self._ledger_backoff_paid.pop(loop_id, None)
     self._rearm_pending.discard(loop_id)
     # Beside the line above, and for its reason: a claim released in one set and
     # forgotten in another outlives its loop, and an id reused by a later loop would

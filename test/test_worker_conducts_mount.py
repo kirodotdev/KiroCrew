@@ -35,6 +35,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent import _CONDUCTOR_DASHBOARD_GRANTS, _MEMBER_DASHBOARD_GRANTS
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+from kiro_crew.fabric_fields import granted
 from kiro_crew.members import MEMBER_DISPATCH_SERVER, MEMBER_PANEL_SERVER
 from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.testing.wait import await_until, default_timeout
@@ -428,7 +429,7 @@ class TestTheKasGrantSetFollowsThePopulation:
             "kirocrew-mate-worker", self._kit_spec(), "p", member_dispatch=True, session_key=WORKER
         )
         assert "@kirocrew-dashboard" in out["tools"]
-        assert self._dashboard_allows(out) == self._bare(_CONDUCTOR_DASHBOARD_GRANTS)
+        assert self._dashboard_allows(out) == self._bare(granted(_CONDUCTOR_DASHBOARD_GRANTS))
         assert "kirocrew-dashboard/session_send" not in self._dashboard_allows(out)
         assert "kirocrew-dashboard/session_stop" not in self._dashboard_allows(out)
 
@@ -440,7 +441,7 @@ class TestTheKasGrantSetFollowsThePopulation:
             member_dispatch=True,
             session_key=THREAD,
         )
-        assert self._dashboard_allows(out) == self._bare(_MEMBER_DASHBOARD_GRANTS)
+        assert self._dashboard_allows(out) == self._bare(granted(_MEMBER_DASHBOARD_GRANTS))
 
     @pytest.mark.parametrize("key", ["", WORKER, GRANDCHILD, PLAIN])
     def test_any_other_mounted_key_takes_no_verb_from_the_projection(self, bot, key):
@@ -462,7 +463,7 @@ class TestTheKasGrantSetFollowsThePopulation:
         out = to_client_custom_agent(
             "kirocrew-mate-worker", spec, "p", member_dispatch=True, session_key=WORKER
         )
-        assert self._dashboard_allows(out) == self._bare(_CONDUCTOR_DASHBOARD_GRANTS)
+        assert self._dashboard_allows(out) == self._bare(granted(_CONDUCTOR_DASHBOARD_GRANTS))
 
     def test_no_flag_projects_no_dashboard_verb_for_a_conducting_worker(self, bot):
         out = to_client_custom_agent(

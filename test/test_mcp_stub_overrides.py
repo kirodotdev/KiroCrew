@@ -17,12 +17,24 @@ import json
 import unittest.mock
 from pathlib import Path
 
+import pytest
+
 from kiro_crew.config.loader import (
     KiroCrewConfig,
     _resolve_stub_overrides,
     _resolve_stub_roster,
     _resolve_stub_servers,
 )
+
+
+def _resolve_unshared(data):
+    """The resolver with sharing off unless *data* says otherwise.
+
+    With sharing on (the default) the control plane and its followers join the
+    set; these tests are about the roster and the operator's decisions, so they
+    state sharing off and the control-plane rule is tested on its own.
+    """
+    return _resolve_stub_servers({"enabled": False, **data} if isinstance(data, dict) else data)
 
 
 def _load_from_dict(data: object, tmp_path: Path) -> KiroCrewConfig:
@@ -44,19 +56,19 @@ class TestTheRosterIsFollowedWhenTheOperatorIsSilent:
     """No overrides means the roster is the answer, unchanged."""
 
     def test_a_roster_with_no_overrides_resolves_to_itself(self) -> None:
-        assert _resolve_stub_servers({"stub_servers": ["a-mcp", "b-mcp"]}) == [
+        assert _resolve_unshared({"stub_servers": ["a-mcp", "b-mcp"]}) == [
             "a-mcp",
             "b-mcp",
         ]
 
     def test_an_empty_override_map_is_the_same_as_none(self) -> None:
         """``{}`` and absent are one statement: "I have not spoken about any"."""
-        assert _resolve_stub_servers({"stub_servers": ["a-mcp"], "stub_overrides": {}}) == ["a-mcp"]
+        assert _resolve_unshared({"stub_servers": ["a-mcp"], "stub_overrides": {}}) == ["a-mcp"]
 
     def test_roster_order_survives(self) -> None:
         """The resolver has always handed back the file's own order; normalizing
         is the write path's job, so a read must not reorder."""
-        assert _resolve_stub_servers({"stub_servers": ["z-mcp", "a-mcp"]}) == [
+        assert _resolve_unshared({"stub_servers": ["z-mcp", "a-mcp"]}) == [
             "z-mcp",
             "a-mcp",
         ]
@@ -64,31 +76,31 @@ class TestTheRosterIsFollowedWhenTheOperatorIsSilent:
 
 class TestOverridesDeviateFromTheRoster:
     def test_false_removes_a_rostered_server(self) -> None:
-        assert _resolve_stub_servers(
+        assert _resolve_unshared(
             {"stub_servers": ["a-mcp", "b-mcp"], "stub_overrides": {"a-mcp": False}}
         ) == ["b-mcp"]
 
     def test_true_adds_a_server_the_roster_omits(self) -> None:
-        assert _resolve_stub_servers(
+        assert _resolve_unshared(
             {"stub_servers": ["a-mcp"], "stub_overrides": {"z-mcp": True}}
         ) == ["a-mcp", "z-mcp"]
 
     def test_true_for_an_already_rostered_server_does_not_duplicate_it(self) -> None:
-        assert _resolve_stub_servers(
+        assert _resolve_unshared(
             {"stub_servers": ["a-mcp"], "stub_overrides": {"a-mcp": True}}
         ) == ["a-mcp"]
 
     def test_added_servers_are_appended_in_a_stable_order(self) -> None:
         """They have no position in the roster to preserve, so the order must come
         from somewhere deterministic or two identical configs resolve differently."""
-        assert _resolve_stub_servers(
+        assert _resolve_unshared(
             {"stub_servers": ["m-mcp"], "stub_overrides": {"z-mcp": True, "a-mcp": True}}
         ) == ["m-mcp", "a-mcp", "z-mcp"]
 
     def test_an_override_naming_an_unrostered_server_false_is_inert(self) -> None:
         """Turning off something that was never on changes nothing — it must not
         remove an unrelated entry or fail."""
-        assert _resolve_stub_servers(
+        assert _resolve_unshared(
             {"stub_servers": ["a-mcp"], "stub_overrides": {"ghost-mcp": False}}
         ) == ["a-mcp"]
 
@@ -109,11 +121,11 @@ class TestTheRosterCanGrowUnderADeviation:
             "stub_servers": ["a-mcp", "b-mcp"],
             "stub_overrides": {"b-mcp": False},
         }
-        assert _resolve_stub_servers(shipped) == ["a-mcp"]
+        assert _resolve_unshared(shipped) == ["a-mcp"]
 
         # The edition ships a third server. Only the roster changes.
         shipped["stub_servers"] = ["a-mcp", "b-mcp", "c-mcp"]
-        assert _resolve_stub_servers(shipped) == ["a-mcp", "c-mcp"], (
+        assert _resolve_unshared(shipped) == ["a-mcp", "c-mcp"], (
             "a roster addition did not reach an operator who had deviated on a "
             "DIFFERENT server -- their one decision is shadowing the whole roster, "
             "which is the failure the override map exists to prevent"
@@ -126,7 +138,7 @@ class TestTheRosterCanGrowUnderADeviation:
             "stub_servers": ["a-mcp", "b-mcp", "c-mcp"],
             "stub_overrides": {"b-mcp": False},
         }
-        assert "b-mcp" not in _resolve_stub_servers(shipped)
+        assert "b-mcp" not in _resolve_unshared(shipped)
 
 
 class TestJunkIsDroppedRatherThanGuessed:
@@ -134,7 +146,7 @@ class TestJunkIsDroppedRatherThanGuessed:
         """A truthy string is an operator's typo. Coercing it would decide a
         server's topology from a guess; leaving it drops to the roster's answer."""
         assert _resolve_stub_overrides({"stub_overrides": {"a-mcp": "yes"}}) == {}
-        assert _resolve_stub_servers(
+        assert _resolve_unshared(
             {"stub_servers": ["a-mcp"], "stub_overrides": {"a-mcp": "no"}}
         ) == ["a-mcp"]
 
@@ -145,7 +157,7 @@ class TestJunkIsDroppedRatherThanGuessed:
 
     def test_a_non_dict_value_is_not_trusted(self) -> None:
         assert _resolve_stub_overrides({"stub_overrides": ["a-mcp"]}) == {}
-        assert _resolve_stub_servers({"stub_servers": ["a-mcp"], "stub_overrides": "nonsense"}) == [
+        assert _resolve_unshared({"stub_servers": ["a-mcp"], "stub_overrides": "nonsense"}) == [
             "a-mcp"
         ]
 
@@ -158,7 +170,7 @@ class TestTheRosterResolverIgnoresOverrides:
     def test_the_roster_resolver_does_not_apply_overrides(self) -> None:
         data = {"stub_servers": ["a-mcp"], "stub_overrides": {"a-mcp": False, "z-mcp": True}}
         assert _resolve_stub_roster(data) == ["a-mcp"]
-        assert _resolve_stub_servers(data) == ["z-mcp"]
+        assert _resolve_unshared(data) == ["z-mcp"]
 
     def test_the_roster_resolver_still_honours_the_legacy_alias(self) -> None:
         """The migration lives on this layer, so it must survive the split."""
@@ -193,6 +205,7 @@ class TestSaveRoundTripPreservesTheRoster:
         saved = self._round_trip(
             {
                 "mcp_gateway": {
+                    "enabled": False,
                     "stub_servers": ["a-mcp", "b-mcp", "c-mcp"],
                     "stub_overrides": {"b-mcp": False},
                 }
@@ -205,7 +218,7 @@ class TestSaveRoundTripPreservesTheRoster:
             "has nothing to attach to"
         )
         assert saved["stub_overrides"] == {"b-mcp": False}
-        assert _resolve_stub_servers(saved) == ["a-mcp", "c-mcp"]
+        assert _resolve_unshared(saved) == ["a-mcp", "c-mcp"]
 
     def test_the_private_carrier_is_never_written_as_a_config_key(self, tmp_path: Path) -> None:
         """It exists to survive serialization, not to become a key an operator can
@@ -239,22 +252,51 @@ class TestThroughTheLoader:
         cfg = _load_from_dict(
             {
                 "mcp_gateway": {
+                    "enabled": False,
                     "stub_servers": ["a-mcp", "b-mcp"],
                     "stub_overrides": {"b-mcp": False, "z-mcp": True},
                 }
             },
             tmp_path,
         )
-        assert cfg.mcp_gateway.stub_servers == ["a-mcp", "z-mcp"]
+        resolved = cfg.mcp_gateway.stub_servers
+        assert resolved == ["a-mcp", "z-mcp"]
         assert cfg.mcp_gateway.stub_overrides == {"b-mcp": False, "z-mcp": True}
 
+    @pytest.mark.usefixtures("runtime_fabric_on")
     def test_a_legacy_config_gains_no_overrides_of_its_own(self, tmp_path: Path) -> None:
+        from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS
+
         cfg = _load_from_dict(
             {"mcp_gateway": {"enabled": True, "poolable_servers": ["legacy-mcp"]}},
             tmp_path,
         )
-        assert cfg.mcp_gateway.stub_servers == ["legacy-mcp"]
+        # Sharing is on, so the control plane and its followers join the roster.
+        assert cfg.mcp_gateway.stub_servers == [
+            "legacy-mcp",
+            "kirocrew-core",
+            *MANAGED_STUB_FOLLOWERS,
+        ]
         assert cfg.mcp_gateway.stub_overrides == {}
+
+
+class TestSharingStubsTheControlPlane:
+    """With sharing on (the default) Kiro Crew's own servers are stubbed, so the
+    broker runs without the operator naming any server."""
+
+    @pytest.mark.usefixtures("runtime_fabric_on")
+    def test_a_fresh_section_stubs_the_control_plane(self) -> None:
+        from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS
+
+        assert _resolve_stub_servers({}) == ["kirocrew-core", *MANAGED_STUB_FOLLOWERS]
+        assert _resolve_stub_servers({"enabled": True, "stub_servers": ["x-mcp"]})[:2] == [
+            "x-mcp",
+            "kirocrew-core",
+        ]
+
+    def test_sharing_off_or_an_override_keeps_it_unstubbed(self) -> None:
+        assert _resolve_stub_servers({"enabled": False}) == []
+        assert _resolve_stub_servers({"stub_overrides": {"kirocrew-core": False}}) == []
 
 
 class TestManagedServersFollowTheControlPlane:
@@ -267,38 +309,38 @@ class TestManagedServersFollowTheControlPlane:
     def test_followers_join_when_core_is_rostered(self) -> None:
         from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS
 
-        resolved = _resolve_stub_servers({"stub_servers": ["builder-mcp", "kirocrew-core"]})
+        resolved = _resolve_unshared({"stub_servers": ["builder-mcp", "kirocrew-core"]})
         assert resolved[:2] == ["builder-mcp", "kirocrew-core"]
         assert set(MANAGED_STUB_FOLLOWERS) <= set(resolved)
         assert len(resolved) == len(set(resolved))
 
     def test_followers_join_when_core_is_added_by_override(self) -> None:
-        resolved = _resolve_stub_servers(
+        resolved = _resolve_unshared(
             {"stub_servers": [], "stub_overrides": {"kirocrew-core": True}}
         )
         assert "kirocrew-guide" in resolved
 
     def test_nothing_follows_without_core(self) -> None:
-        assert _resolve_stub_servers({"stub_servers": ["builder-mcp"]}) == ["builder-mcp"]
-        assert _resolve_stub_servers({}) == []
+        assert _resolve_unshared({"stub_servers": ["builder-mcp"]}) == ["builder-mcp"]
+        assert _resolve_unshared({}) == []
 
     def test_nothing_follows_when_core_is_overridden_off(self) -> None:
         assert (
-            _resolve_stub_servers(
+            _resolve_unshared(
                 {"stub_servers": ["kirocrew-core"], "stub_overrides": {"kirocrew-core": False}}
             )
             == []
         )
 
     def test_an_operator_can_turn_one_follower_off(self) -> None:
-        resolved = _resolve_stub_servers(
+        resolved = _resolve_unshared(
             {"stub_servers": ["kirocrew-core"], "stub_overrides": {"kirocrew-guide": False}}
         )
         assert "kirocrew-guide" not in resolved
         assert "kirocrew-panel" in resolved
 
     def test_the_computer_server_never_follows(self) -> None:
-        assert "kirocrew-computer" not in _resolve_stub_servers({"stub_servers": ["kirocrew-core"]})
+        assert "kirocrew-computer" not in _resolve_unshared({"stub_servers": ["kirocrew-core"]})
 
     def test_the_roster_layer_is_unchanged(self) -> None:
         """Writers persist the roster; the followers must never leak into it."""
@@ -328,10 +370,10 @@ class TestManagedServersFollowTheControlPlane:
         assert POOLING_REQUIRES_TENANT_NONCE <= excluded
         assert set(MANAGED_STUB_FOLLOWERS) <= set(KIROCREW_BIN_MCP_SERVERS)
 
-    def test_the_cron_server_follows_core(self) -> None:
-        """Cron reads its caller per call, so it is pooled whenever core is."""
-        assert "kirocrew-cron" in _resolve_stub_servers({"stub_servers": ["kirocrew-core"]})
-        assert "kirocrew-cron" not in _resolve_stub_servers({"stub_servers": ["builder-mcp"]})
+    def test_the_cron_server_follows_the_control_plane(self) -> None:
+        """One pooled cron backend instead of a ~60 MB process per session."""
+        assert "kirocrew-cron" in _resolve_unshared({"stub_servers": ["kirocrew-core"]})
+        assert "kirocrew-cron" not in _resolve_unshared({"stub_servers": []})
 
     def test_an_operator_can_keep_the_cron_server_direct(self) -> None:
         resolved = _resolve_stub_servers(
@@ -347,7 +389,7 @@ class TestManagedServersFollowTheControlPlane:
         section = {"stub_servers": ["kirocrew-core"]}
         _record_stub_decisions(section, ["kirocrew-guide"], True)
         _record_stub_decisions(section, ["kirocrew-core"], False)
-        resolved = _resolve_stub_servers(section)
+        resolved = _resolve_unshared(section)
         assert "kirocrew-core" not in resolved
         assert "kirocrew-guide" in resolved
         assert "kirocrew-panel" not in resolved
@@ -358,7 +400,7 @@ class TestManagedServersFollowTheControlPlane:
         section = {"stub_servers": ["kirocrew-core"]}
         _record_stub_decisions(section, ["kirocrew-core", "kirocrew-guide"], True)
         _record_stub_decisions(section, ["kirocrew-core"], False)
-        assert "kirocrew-guide" in _resolve_stub_servers(section)
+        assert "kirocrew-guide" in _resolve_unshared(section)
 
     def test_dashboard_stores_a_follower_turned_off(self) -> None:
         """Toggling a follower off must persist, not be pruned as "agrees"."""
@@ -368,10 +410,10 @@ class TestManagedServersFollowTheControlPlane:
         _record_stub_decisions(section, ["kirocrew-guide"], False)
         assert section["stub_servers"] == ["kirocrew-core"]
         assert section["stub_overrides"] == {"kirocrew-guide": False}
-        assert "kirocrew-guide" not in _resolve_stub_servers(section)
+        assert "kirocrew-guide" not in _resolve_unshared(section)
         _record_stub_decisions(section, ["kirocrew-guide"], True)
         assert section["stub_overrides"] == {"kirocrew-guide": True}
-        assert "kirocrew-guide" in _resolve_stub_servers(section)
+        assert "kirocrew-guide" in _resolve_unshared(section)
 
     def test_an_off_outside_the_roster_is_kept_as_the_declined_marker(self) -> None:
         """An OFF the roster agrees with is stored: it marks "turned off by hand",
@@ -383,11 +425,11 @@ class TestManagedServersFollowTheControlPlane:
         _record_stub_decisions(section, ["docs-mcp"], True)
         _record_stub_decisions(section, ["docs-mcp"], False)
         assert section["stub_overrides"] == {"docs-mcp": False}
-        assert "docs-mcp" not in _resolve_stub_servers(section)
+        assert "docs-mcp" not in _resolve_unshared(section)
         # Turned on again: the marker gives way to the choice.
         _record_stub_decisions(section, ["docs-mcp"], True)
         assert section["stub_overrides"] == {"docs-mcp": True}
-        assert "docs-mcp" in _resolve_stub_servers(section)
+        assert "docs-mcp" in _resolve_unshared(section)
 
     def test_an_on_the_roster_agrees_with_is_still_pruned(self) -> None:
         from kiro_crew.dashboard.handlers.mcp import _record_stub_decisions

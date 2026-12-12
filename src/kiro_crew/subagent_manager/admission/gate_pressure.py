@@ -65,8 +65,10 @@ def _memory_pressure_hold_impl(self: _GateMixin, *, floor_gb: float | None = Non
     mgr = self._manager
     level: int | None = None
     try:
+        from kiro_crew import limits_off
+
         reading = read_memory_pressure_level()
-        if pressure_level_held(reading):
+        if pressure_level_held(reading) and not limits_off.lifted(limits_off.MEMORY_GATE):
             if floor_gb is None:
                 floor_gb, _cost = _spawn_memory_floor_and_cost()
             if floor_gb > 0 and _owns_dedicated_runtime(

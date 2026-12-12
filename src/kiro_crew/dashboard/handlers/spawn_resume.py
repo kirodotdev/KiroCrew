@@ -13,7 +13,8 @@ wait costs one held request, not a poll interval.
 Tasks/Health panel and ``kirocrew doctor``. ``/api/spawn/adaptive`` exposes the
 adaptive controller's snapshot for a reader outside the gateway process, and
 beside it the ``throttle`` reading the chat header renders while a cut is in
-force (:func:`throttle_view`).
+force (:func:`throttle_view`) and the agent budget's one memory reading with its
+age (``budget``, with the runtime fabric on), which the ``resource_status`` tool prints.
 """
 
 from __future__ import annotations
@@ -230,12 +231,33 @@ async def api_spawn_adaptive(request: web.Request) -> web.Response:
     """
     state = resource_status.adaptive_state() or {}
     exec_start, gate_start = _start_caps()
-    return web.json_response(
-        {
-            "adaptive": state,
-            "throttle": throttle_view(state, exec_start=exec_start, gate_start=gate_start),
-        }
-    )
+    body: dict[str, Any] = {
+        "adaptive": state,
+        "throttle": throttle_view(state, exec_start=exec_start, gate_start=gate_start),
+    }
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():  # off: main's body, with no budget to report
+        body["budget"] = _budget_report()
+    return web.json_response(body)
+
+
+def _budget_report() -> dict[str, Any] | None:
+    """The agent budget's one central report (``AgentBudget.report``): counts and ages only.
+
+    Read on the loop, so the budget's own reading may refresh here when it is past
+    its age (``limit``, at most once per ``LIMIT_TTL_SECS`` however many read it);
+    the report itself reads nothing. ``None`` if it cannot be built.
+    """
+    from kiro_crew.agent_budget import AGENT_BUDGET
+
+    try:
+        if AGENT_BUDGET.enabled:
+            AGENT_BUDGET.limit()
+        return AGENT_BUDGET.report()
+    except Exception:
+        logger.debug("agent budget report unavailable", exc_info=True)
+        return None
 
 
 def _count(value: object) -> int | None:

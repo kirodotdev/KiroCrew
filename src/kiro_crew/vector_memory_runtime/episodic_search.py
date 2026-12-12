@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_v2
-from kiro_crew.embeddings import PRIORITY_INTERACTIVE, stop_if_abandoned
+from kiro_crew.embeddings import query_priority, stop_if_abandoned
 from kiro_crew.memory_index import recall_rows as _index_rows
 from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import embedding as _embedding
@@ -983,7 +983,7 @@ def get_episodic_context(
     relevant-but-old memory is admitted rather than ordered out by recency.
     """
     if query_embedding is None and query_text and store.embed_fn is not None:
-        query_embedding = store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True)
+        query_embedding = store._try_embed(query_text, query_priority(), query=True)
     results = store.search_episodic(
         query_embedding=query_embedding,
         query_text=query_text,

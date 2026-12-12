@@ -36,7 +36,6 @@ import contextlib
 import json
 import logging
 import os
-import select
 import shutil
 import socket
 import stat
@@ -51,6 +50,7 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.mcp_gateway import STUB_MODULE
 from kiro_crew.mcp_gateway.read_limits import config_read_buffer_limit
+from kiro_crew.platform_compat_fdwait import wait_readable
 from kiro_crew.platform_compat_metrics import _proc_pss_kb
 from kiro_crew.sandbox import popen_limited, sandboxed_spawn_argv
 
@@ -150,7 +150,7 @@ def _read_line(fd: int, deadline: float, buf: bytearray) -> bytes | None:
         left = deadline - time.monotonic()
         if left <= 0:
             return None
-        ready, _, _ = select.select([fd], [], [], left)
+        ready = wait_readable([fd], left)
         if not ready:
             return None
         chunk = os.read(fd, 65536)
@@ -236,6 +236,7 @@ def _stub_pid(root: int) -> int | None:
 
     The sandbox launcher and its namespace helper carry the stub's command line
     in their own argv, so the stub is the DEEPEST process naming the module.
+    The walk is fresh: a shared measuring walk predates the stub just started.
     """
     from kiro_crew.mcp_gateway.footprint import _argv
 

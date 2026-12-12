@@ -1,0 +1,56 @@
+"""``work_grant_mcp``: the MCP half of a conductor's grant to a running worker.
+
+The gateway route ``POST /api/work-ledger/grant-mcp``
+(``dashboard/handlers/work_grant_mcp.py``) holds the fence and the writes; this
+body forwards the arguments and renders the answer in one line.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from kiro_crew.mcp_dashboard_tool_list import listed
+from kiro_crew.mcp_tools.dashboard_client import DashboardError
+from kiro_crew.mcp_tools.table import Tool, ToolContext
+
+NAME = "work_grant_mcp"
+
+ROUTE = "/api/work-ledger/grant-mcp"
+
+_WHEN = {
+    "now": "it reaches the worker now",
+    "at_turn_end": "it reaches the worker when its running turn ends",
+    "at_next_start": "it reaches the worker when its session next starts",
+}
+
+
+def run_work_grant_mcp(args: dict[str, Any], ctx: ToolContext) -> str:
+    body = {k: args[k] for k in ("item_id", "servers", "reason") if args.get(k) is not None}
+    try:
+        resp = ctx.client.post(ROUTE, body, session_key=ctx.caller_key)
+    except DashboardError as refused:
+        return f"Error: nothing was granted: {refused.error}"
+    added = [n for n in resp.get("servers_added") or [] if isinstance(n, str)]
+    held = [n for n in resp.get("already_granted") or [] if isinstance(n, str)]
+    item = resp.get("item_id") or args.get("item_id")
+    if not added:
+        return (
+            f"Item `{item}`: the worker already has {', '.join(held) or 'them'}; nothing changed."
+        )
+    when = _WHEN.get(str(resp.get("delivery") or ""), "its delivery is unknown")
+    if resp.get("note"):
+        return f"Granted {', '.join(added)} to the worker of item `{item}`: {resp['note']}."
+    return (
+        f"Granted {', '.join(added)} to the worker of item `{item}`; {when}, and it is told. "
+        "Its conversation and item are unchanged."
+    )
+
+
+def work_grant_mcp_tool() -> Tool:
+    """The ``work_grant_mcp`` row, a ledger write on the strict gate."""
+    return Tool(
+        **listed(NAME),
+        run=run_work_grant_mcp,
+        identity="strict",
+        routes=(f"POST {ROUTE}",),
+    )

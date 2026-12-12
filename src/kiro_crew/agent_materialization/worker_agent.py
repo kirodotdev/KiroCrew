@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from kiro_crew import agent as agent_mod
-from kiro_crew import agent_spec_injections, agent_state, crewmate_prompts
+from kiro_crew import agent_spec_injections, agent_state, crewmate_prompts, fabric_texts
 from kiro_crew.agent_discovery import skill_resource_uris
 from kiro_crew.agent_files import (
     AGENT_FILENAME,
@@ -562,7 +562,8 @@ def worker_prompt() -> str:
     then the shared ask core and worker tail (``output_contract``)."""
     rules = crewmate_prompts.text("worker.coding_rules")
     return (
-        f"{agent_mod._WORKER_SYSTEM_PROMPT.rstrip()}\n\n{rules}\n\n" f"{ASK_CORE}{WORKER_ASK_TAIL}"
+        f"{fabric_texts.joined(agent_mod._WORKER_PROMPT_SECTIONS).rstrip()}\n\n{rules}\n\n"
+        f"{ASK_CORE}{WORKER_ASK_TAIL}"
     )
 
 

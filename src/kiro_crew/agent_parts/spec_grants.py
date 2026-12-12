@@ -283,6 +283,9 @@ _CONDUCTOR_DASHBOARD_GRANTS: tuple[str, ...] = (
     "@kirocrew-dashboard/session_read_message",
     "@kirocrew-dashboard/session_status",
     "@kirocrew-dashboard/worker_capabilities",
+    # Fenced to the conductor's own bound open items, and it lands at the worker's
+    # turn boundary; the granted server's calls still meet the gate (work_grant_mcp).
+    "@kirocrew-dashboard/work_grant_mcp",
 )
 
 

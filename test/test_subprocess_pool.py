@@ -17,6 +17,7 @@ import types
 import pytest
 from path_gate_late_answer_helpers import LateAnswerClock
 
+from kiro_crew import platform_compat_fdwait as fdwait_mod
 from kiro_crew.security import _child_realpath as child_mod
 from kiro_crew.security.paths import _resolved_spellings_inline as _resolved_spellings
 from kiro_crew.subprocess_pool import executor as executor_mod
@@ -558,11 +559,11 @@ class TestCallerBudget:
             _check("lease", timeout)
             return real_get(block, timeout)
 
-        real_select = executor_mod.select.select
+        real_wait = fdwait_mod.wait_readable
 
-        def _bounded_select(rlist, wlist, xlist, timeout=None):
+        def _bounded_wait(waits, timeout):
             _check("select", timeout)
-            return real_select(rlist, wlist, xlist, timeout)
+            return real_wait(waits, timeout)
 
         real_read = executor_mod._read_exactly
 
@@ -592,7 +593,7 @@ class TestCallerBudget:
             return _BoundedFuture(real_readers.submit(fn, *args, **kwargs))
 
         monkeypatch.setattr(executor._free, "get", _bounded_get)
-        monkeypatch.setattr(executor_mod, "select", types.SimpleNamespace(select=_bounded_select))
+        monkeypatch.setattr(fdwait_mod, "wait_readable", _bounded_wait)
         monkeypatch.setattr(executor_mod, "_read_exactly", _deadlined_read)
         monkeypatch.setattr(
             executor,
@@ -712,17 +713,17 @@ class TestCallerBudget:
         reader = os.fdopen(read_fd, "rb", buffering=0)
         writer = os.fdopen(write_fd, "wb", buffering=0)
         writer.write(b"a" * 8)
-        real_select = executor_mod.select.select
+        real_wait = fdwait_mod.wait_readable
         polls: list[float] = []
 
-        def select_then_write(rlist, wlist, xlist, timeout):
+        def wait_then_write(waits, timeout):
             polls.append(timeout)
             if len(polls) == 2:
-                assert real_select(rlist, [], [], 0) == ([], [], []), "second piece came early"
+                assert real_wait(waits, 0) == [], "second piece came early"
                 writer.write(b"b" * 8)
-            return real_select(rlist, wlist, xlist, timeout)
+            return real_wait(waits, timeout)
 
-        monkeypatch.setattr(executor_mod, "select", types.SimpleNamespace(select=select_then_write))
+        monkeypatch.setattr(fdwait_mod, "wait_readable", wait_then_write)
         try:
             deadline = time.monotonic() + deadline_offset
             got = executor_mod._read_exactly(reader, 16, deadline, drain_secs=30.0)

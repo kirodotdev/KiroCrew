@@ -106,6 +106,14 @@ def _build_argparser() -> argparse.ArgumentParser:
         "Repeatable. None by default.",
     )
     p.add_argument(
+        "--http-listen-fd",
+        dest="http_listen_fd",
+        type=int,
+        default=-1,
+        help="Descriptor of the 127.0.0.1 listening socket the owning gateway "
+        "handed in for the loopback MCP front. Absent, no front runs.",
+    )
+    p.add_argument(
         "--prewarm-count",
         dest="prewarm_count",
         type=int,
@@ -301,6 +309,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             stop_event=stop_event,
             prewarm_count=args.prewarm_count,
             keep_alive_servers=frozenset(args.keep_alive_servers),
+            http_listen_fd=int(args.http_listen_fd),
             credential_watch_paths=[Path(p) for p in args.credential_watch_paths],
             backend_agent_socket=backend_agent_socket,
             owner_pid=max(0, int(args.owner_pid or 0)),

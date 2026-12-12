@@ -390,8 +390,8 @@ def test_tool_cancelled_exception_suppresses_response(cancelled_by_raise: bool) 
         if str(rid) == "3":
             follow_up_answered.set()
 
-    def fake_select(rlist, wlist, xlist, timeout=None):
-        return (rlist, [], [])
+    def fake_wait(waits, timeout):
+        return list(waits)
 
     seen = _CancelSeen(level=logging.INFO)
     saved_level = mod.logger.level
@@ -401,7 +401,7 @@ def test_tool_cancelled_exception_suppresses_response(cancelled_by_raise: bool) 
         with (
             patch.object(mod, "_read_message", fake_read_message),
             patch.object(mod, "respond", capturing_respond),
-            patch("select.select", fake_select),
+            patch("kiro_crew.platform_compat_fdwait.wait_readable", fake_wait),
         ):
             loop_thread = threading.Thread(
                 target=run_mcp_stdio_loop,
@@ -464,13 +464,13 @@ def test_unknown_notification_silently_ignored() -> None:
     def capturing_respond(rid, result=None, error=None):
         respond_calls.append((rid, result, error))
 
-    def fake_select(rlist, wlist, xlist, timeout=None):
-        return (rlist, [], [])
+    def fake_wait(waits, timeout):
+        return list(waits)
 
     with (
         patch.object(mod, "_read_message", fake_read_message),
         patch.object(mod, "respond", capturing_respond),
-        patch("select.select", fake_select),
+        patch("kiro_crew.platform_compat_fdwait.wait_readable", fake_wait),
     ):
         loop_thread = threading.Thread(
             target=run_mcp_stdio_loop,
@@ -600,14 +600,14 @@ def test_ping_answered_while_tool_in_flight() -> None:
         if rid == 99:
             ping_responded.set()
 
-    # select.select must say "readable" whenever we have a message to deliver
-    def fake_select(rlist, wlist, xlist, timeout=None):
-        return (rlist, [], [])
+    # The stdin wait must say "readable" whenever we have a message to deliver
+    def fake_wait(waits, timeout):
+        return list(waits)
 
     with (
         patch.object(mod, "_read_message", fake_read_message),
         patch.object(mod, "respond", capturing_respond),
-        patch("select.select", fake_select),
+        patch("kiro_crew.platform_compat_fdwait.wait_readable", fake_wait),
     ):
         loop_thread = threading.Thread(
             target=run_mcp_stdio_loop,

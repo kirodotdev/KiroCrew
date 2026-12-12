@@ -27,6 +27,9 @@ class KasRuntime(KillableRuntime):
         self.acp_backend = ACP_BACKEND_KAS
         self.kept: list[str] = []
 
+    def can_release(self) -> bool:
+        return True
+
     @contextlib.contextmanager
     def keep_record_on_teardown(self, session_id):
         self.kept.append(session_id)
@@ -190,3 +193,68 @@ def test_the_retry_handle_confirms_only_once_the_tree_is_gone(monkeypatch):
     rt.process_tree_confirmed_dead = True
     gone.clear()
     assert asyncio.run(handle.evict_session("sess-1")) is True
+
+
+def _subagent_provider(runtime, memory_mode: str = "persistent"):
+    """A subagent's provider on its parent's process: it owns nothing there."""
+    from test_chat_runtime_sharing import FakeHandle
+
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+
+    handle = FakeHandle()
+    handle.session_id = "sub-1"
+    provider = AcpSessionProvider(
+        handle,  # type: ignore[arg-type]
+        runtime,
+        owns_runtime=False,
+        session_key="subagent:run-1",
+    )
+    provider.memory_mode = memory_mode
+    # Main's teardown keeps the record when the transcript is kept, which a
+    # persistent session's is.
+    handle.keep_transcript = memory_mode == "persistent"
+    return provider, handle
+
+
+def test_a_kas_subagent_leaving_its_parents_process_keeps_its_record():
+    """On KAS the teardown verb deletes the record ``spawn_continue`` loads, so a
+    subagent leaving a shared process evicts inside the record-keeping scope."""
+    rt = KasRuntime(pid=9710)
+    provider, handle = _subagent_provider(rt)
+    asyncio.run(provider.shutdown())
+    assert rt.kept == ["sub-1"] and handle.destroyed == 1
+    assert rt.kills == []
+
+
+def test_a_temporary_kas_subagent_is_deleted_not_kept():
+    rt = KasRuntime(pid=9711)
+    provider, handle = _subagent_provider(rt, memory_mode="temporary")
+    asyncio.run(provider.shutdown())
+    assert rt.kept == [] and handle.destroyed == 1
+
+
+def test_a_kiro_subagent_takes_its_own_teardown():
+    from test_chat_runtime_sharing import KillableRuntime as _Kiro
+
+    rt = _Kiro(pid=9712)
+    rt.keep_record_on_teardown = None  # never opened for a kiro-cli host
+    rt.can_release = lambda: False  # kiro-cli cannot free a session and keep it
+    provider, handle = _subagent_provider(rt)
+    asyncio.run(provider.shutdown())
+    assert handle.destroyed == 1 and rt.kills == []
+
+
+@pytest.mark.parametrize(("unconfirmed", "closed"), [(False, False), (True, True)])
+def test_an_unconfirmed_close_frees_no_room_on_the_shared_process(table, unconfirmed, closed):
+    """A session whose ``session/close`` the host never confirmed may still be
+    resident, so its returned lease must not let a new chat in."""
+    rt = KasRuntime(pid=9720)
+    rt._unconfirmed_teardowns = {"sess-1"} if unconfirmed else set()
+    one, _two = _two_on(table, rt)
+    provider, handle = shared_provider(rt, "dashboard:chat-1-1", one.lease)
+    handle.session_id = "sess-1"
+    asyncio.run(provider.shutdown())
+    assert table.leases_on_runtime(rt) == 1 and rt.kills == []
+    fresh = KasRuntime(pid=9721)
+    joiner = asyncio.run(table.acquire(a_key(), "dashboard:chat-3-1", spawner(fresh), cap=10))
+    assert (joiner.runtime is fresh) is closed

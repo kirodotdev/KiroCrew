@@ -13,7 +13,7 @@ Instance fields written: ``_announced_children``, ``_announced_overflow``,
 ``_session_harness_states``, ``_session_inits_in_flight``, ``_session_mcp_reports``,
 ``_session_queues``,
 ``_subagent_owner``, ``_subagent_roster_overflow``, ``_subagent_sessions``,
-``_turn_active_sessions``.
+``_turn_active_sessions``, ``_workflow_step_nodes``.
 
 Instance fields read: ``_agent_capabilities``, ``_dead``, ``_mcp_reports``, ``_process``,
 ``_record_keeping_sessions``, ``_start_collectors``.
@@ -45,6 +45,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
 )
 from kiro_crew.bot_chat_ending_fence import note_start_teardown
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
@@ -170,6 +171,42 @@ def _queued_behind_note(ahead: list[tuple[str, float]]) -> str:
 # not turn teardown into a multi-second stall.
 _TERMINATE_TIMEOUT = 5.0
 
+#: The bound on a ``session/close``. KAS disposes the session's MCP servers before
+#: it answers, and answers closes of one process in turn, so a wave of sessions
+#: leaving at once queues: on a test host (KAS 0.66.117) one of 128
+#: sequential closes took the whole 5 s, and 11 of 64 sub-agents closing together
+#: did. A close that times out leaves its session unconfirmed for the runtime's
+#: life (only a success reply clears it), so the bound is the queue's, not the
+#: hot path's.
+_CLOSE_TIMEOUT = 30.0
+
+
+def _set_close_in_flight(runtime: Any, session_id: str, on: bool) -> None:
+    """Mark (or clear) *session_id* as having a teardown request on the wire."""
+    closing = getattr(runtime, "_closes_in_flight", None)
+    if closing is None:
+        closing = set()
+        runtime._closes_in_flight = closing
+    if on:
+        closing.add(session_id)
+    else:
+        closing.discard(session_id)
+
+
+def settled_unconfirmed_teardowns(runtime: Any) -> frozenset[str]:
+    """The ids whose teardown ENDED without the host's answer.
+
+    ``_unconfirmed_teardowns`` also lists a teardown whose request is still on the
+    wire (it is listed before it is sent, so a cancellation cannot leave it
+    unlisted). Such a session is on its way out, not a session the host may still
+    hold, so a caller deciding whether a process can take more work reads this.
+    """
+    unconfirmed = getattr(runtime, "_unconfirmed_teardowns", None)
+    if not isinstance(unconfirmed, (set, frozenset)) or not unconfirmed:
+        return frozenset()
+    closing = getattr(runtime, "_closes_in_flight", None) or ()
+    return frozenset(unconfirmed) - frozenset(closing)
+
 
 def _when_answered_late(exc: BaseException, what: str, then: Callable[[], None]) -> None:
     """Run *then* if the request *exc* timed out on is answered with success later.
@@ -211,6 +248,10 @@ def session_activity_at(self: AcpRuntime, session_id: str) -> float | None:
 
 def unregister_session(self: AcpRuntime, session_id: str) -> None:
     """Unregister a session queue (called by AcpSessionHandle.destroy)."""
+    from kiro_crew.mcp_gateway.http_session import revoke_http_session
+
+    # Its HTTP grant for Kiro Crew's own MCP servers ends with it.
+    revoke_http_session(self, session_id)
     self._session_queues.pop(session_id, None)
     self._session_cwds.pop(session_id, None)
     self._mcp_reports().pop(session_id, None)
@@ -236,6 +277,12 @@ def unregister_session(self: AcpRuntime, session_id: str) -> None:
     if self._announced_children:
         self._announced_children = {
             child: owner for child, owner in self._announced_children.items() if owner != session_id
+        }
+    if self._workflow_step_nodes:
+        self._workflow_step_nodes = {
+            step: key
+            for step, key in self._workflow_step_nodes.items()
+            if step in self._announced_children
         }
     if not self._announced_children:
         self._announced_overflow = 0
@@ -357,6 +404,7 @@ async def terminate_session(self: AcpRuntime, session_id: str) -> None:
             if policy.local_only and not unclaimed:
                 return
             self._unconfirmed_teardowns.add(session_id)
+            _set_close_in_flight(self, session_id, True)
             try:
                 if policy.notification:
                     # A verb the host does not answer. Awaiting a reply here would
@@ -384,6 +432,7 @@ async def terminate_session(self: AcpRuntime, session_id: str) -> None:
                     exc_info=True,
                 )
     finally:
+        _set_close_in_flight(self, session_id, False)
         self._unclaimed_new_sessions.discard(session_id)
         self.unregister_session(session_id)
         # What the harness prepared for this session (``HarnessAdapter.end_session``).
@@ -541,10 +590,15 @@ async def evict_session(self: AcpRuntime, session_id: str) -> bool:
     try:
         if not self._dead and self._process is not None:
             self._unconfirmed_teardowns.add(session_id)
+            _set_close_in_flight(self, session_id, True)
             confirmed = False  # Assume unconfirmed until the host responds.
             try:
+                # With the runtime fabric off the close waits main's terminate bound.
+                bound = _CLOSE_TIMEOUT
+                if not runtime_fabric_on():
+                    bound = min(bound, _TERMINATE_TIMEOUT)
                 await self._send_and_await(
-                    METHOD_SESSION_CLOSE, {"sessionId": session_id}, timeout=_TERMINATE_TIMEOUT
+                    METHOD_SESSION_CLOSE, {"sessionId": session_id}, timeout=bound
                 )
                 self._unconfirmed_teardowns.discard(session_id)
                 confirmed = True
@@ -620,6 +674,7 @@ async def evict_session(self: AcpRuntime, session_id: str) -> bool:
                     exc_info=True,
                 )
     finally:
+        _set_close_in_flight(self, session_id, False)
         self.unregister_session(session_id)
         # What the harness prepared for this session (``HarnessAdapter.end_session``).
         # A host without per-session state recorded nothing, so nothing is awaited.
@@ -722,10 +777,9 @@ def _session_teardown_method(self: AcpRuntime) -> str:
     local ``AcpSessionHandle._cleanup_transcript`` is a NO-OP, because it
     unlinks from kiro-cli's sessions dir and KAS keeps its own store. So the
     ``keep_transcript`` guard does not protect anything on KAS — a KAS
-    session's record is gone once this verb returns. The only capability that
-    loses is opportunistic ``spawn_continue`` on a shared subagent, which
-    degrades to a typed ``conversation_gone`` and a re-spawn; explicitly
-    continuable runs are dedicated sessions that never reach this path.
+    session's record is gone once this verb returns. A session meant to be
+    continued is not ended with it: a shared subagent or chat leaves inside
+    :func:`keep_record_on_teardown`, which sends ``session/close`` instead.
     """
     return self._harness.teardown.method
 

@@ -200,6 +200,11 @@ def _forget_crew_log_slot_index() -> None:
     store_units._slot_index = None
     store_units._SLOT_INDEX_TRUST[0] = None
     store_units._PROVED_ROWS[0] = None
+    # A test that left a listing marked running would make every later miss wait for
+    # ever; the counters stay, so a later caller's generation is still ahead of them.
+    with store_units._SLOT_SCAN_DONE:
+        store_units._SLOT_SCAN_STATE["running"] = False
+        store_units._SLOT_SCAN_DONE.notify_all()
 
 
 #: How long the executor join waits before giving up on a wedged job. Long enough for
@@ -693,6 +698,7 @@ _BOOT_WIRED_GLOBALS: tuple[tuple[str, str], ...] = (
     # state (or its ``sessions``), so the last state a worker built -- usually a
     # ``MagicMock``-backed one, with every call it recorded -- lived until the next
     # test built another: up to ~300 MiB for the 2,000-slot scale tests.
+    ("kiro_crew.acp.chat_runtime_sharing", "_principal_reader"),
     ("kiro_crew.acp.chat_runtime_sharing", "_tree_placement_reader"),
     # The FACADE, not ``subagent_parts.agent_policy``: ``_facade_compose`` rebinds the
     # composed setter and reader onto ``kiro_crew.subagent``'s globals, so that is the
@@ -722,6 +728,33 @@ def _restore_boot_wired_globals():
         module = sys.modules.get(entry[0])
         if module is not None:
             setattr(module, entry[1], before.get(entry))
+
+
+@floor_guard
+def _reset_agent_budget():
+    """Empty the gateway's one agent budget (``kiro_crew.agent_budget``) after every test.
+
+    A test that claims a session and never releases it would otherwise hand the next
+    test a budget with a slot already held, or a line someone is still waiting in.
+    Looked up through ``sys.modules``, so a test run that never imports it pays nothing.
+    """
+    yield
+    module = sys.modules.get("kiro_crew.agent_budget")
+    if module is not None:
+        module.AGENT_BUDGET._reset_for_tests()
+
+
+@floor_guard
+def _reset_start_pause():
+    """Lift the paging start pause (``kiro_crew.start_pause``) after every test.
+
+    A test that drives the loop watchdog's paging path pauses new starts for 30 s, so
+    the next test on that worker to claim a session would wait that long.
+    """
+    yield
+    module = sys.modules.get("kiro_crew.start_pause")
+    if module is not None:
+        module.reset_for_tests()
 
 
 # ── the adoption pin table's caches are re-filled after a test changes them ──

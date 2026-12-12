@@ -131,7 +131,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_RELOAD_DISPOSED_SESSION,
     prompt_command_issue,
 )
-from kiro_crew.executors import subprocess_executor
+from kiro_crew.executors import liveness_executor
 from kiro_crew.metrics.chat_runtime_share import record_turn_started
 from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.security import StreamRedactor, redact_credentials, redact_exfiltration_urls
@@ -785,8 +785,8 @@ async def _consult_liveness_model_wait(self: AcpClient) -> tuple[str, str]:
 
     The oracle walks ``/proc`` for the backend subprocess subtree — a
     synchronous filesystem walk that can block on a wedged fd — so it runs
-    on ``subprocess_executor()`` under a bounded timeout, the same treatment
-    the runtime's other /proc probes get. Any failure or timeout degrades to
+    on ``liveness_executor()`` under a bounded timeout, the pool the other
+    liveness consults use. Any failure or timeout degrades to
     a non-WORKING verdict so the caller falls through to ending the turn
     (fail toward reaping, never toward hanging).
 
@@ -815,7 +815,7 @@ async def _consult_liveness_model_wait(self: AcpClient) -> tuple[str, str]:
         self,
         self._liveness_oracle.check_model_wait,
         (getattr(self, "_pid", None),),
-        executor_factory=subprocess_executor,
+        executor_factory=liveness_executor,
         log_label="liveness consult",
     )
 

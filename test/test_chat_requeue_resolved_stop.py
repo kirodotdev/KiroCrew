@@ -205,6 +205,11 @@ async def _poisoned_run(tmp_path, monkeypatch, *, stop_resolves_first):
 
     state = _state(tmp_path, monkeypatch)
     monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
+    # The poisoned-reset arm is the subject: the chat's automatic resume after an
+    # exhausted 5xx (dashboard/transient_resume.py) would hold _drain on its timer.
+    from kiro_crew.dashboard import worker_recovery
+
+    monkeypatch.setattr(worker_recovery, "auto_resume_on", lambda: False)
     _wire(state, _client(_stream))
     slot = state.get_or_create_slot("s1")
     slot._titled = True

@@ -47,6 +47,7 @@ from kiro_crew.dashboard.handlers import remote_dispatch_routes as crew
 from kiro_crew.dashboard.handlers import session_control as handlers_sc
 from kiro_crew.dashboard.peer_redaction import redact_peer_text
 from kiro_crew.instances.ssh_tunnel_manager import ProxyRequestError
+from kiro_crew.mcp_dashboard_tool_list import with_fabric_schema
 from kiro_crew.mcp_session_crew import CREW_TOOLS, with_crew_schema
 from kiro_crew.remote_dispatch import REMOTE_DISPATCH_DISABLED
 from kiro_crew.testing.synthetic_credentials import github_classic
@@ -207,7 +208,9 @@ def test_switch_off_advertises_exactly_todays_schemas(monkeypatch):
     monkeypatch.setattr("kiro_crew.session_harness_preview.session_harness_enabled", lambda: True)
     monkeypatch.setattr("kiro_crew.worker_guidance.enabled", lambda cfg=None: True)
     # `crew_list` is the one row the switch hides outright.
-    base = [t for t in mcp_dashboard.TABLE.list() if t["name"] != "crew_list"]
+    # With the Runtime Fabric off (every test's default) its part is left out too.
+    base = with_fabric_schema(mcp_dashboard.TABLE.list(), False)
+    base = [t for t in base if t["name"] != "crew_list"]
     assert mcp_dashboard._list_tools() == base
     for tool in mcp_dashboard._list_tools():
         assert "crew" not in tool["inputSchema"].get("properties", {})
@@ -218,7 +221,7 @@ def test_switch_on_adds_crew_to_the_five_tools_only(monkeypatch):
     monkeypatch.setattr("kiro_crew.session_harness_preview.session_harness_enabled", lambda: True)
     monkeypatch.setattr("kiro_crew.worker_guidance.enabled", lambda cfg=None: True)
     listed = {t["name"]: t for t in mcp_dashboard._list_tools()}
-    base = {t["name"]: t for t in mcp_dashboard.TABLE.list()}
+    base = {t["name"]: t for t in with_fabric_schema(mcp_dashboard.TABLE.list(), False)}
     for name, tool in listed.items():
         has = "crew" in tool["inputSchema"].get("properties", {})
         assert has is (name in CREW_TOOLS), name

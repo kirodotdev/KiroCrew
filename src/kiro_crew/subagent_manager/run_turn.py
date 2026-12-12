@@ -212,6 +212,7 @@ async def _run_inner_impl(
         await _await_owned(publication)
     finally:
         info._state_drain_active = False
+    from kiro_crew.subagent_manager import turn_off_cap as _off_cap
     from kiro_crew.subagent_manager import turn_session as _session
 
     parent_policy, ask_key = await _session.resolve_parent_policy(self, info)
@@ -298,6 +299,7 @@ async def _run_inner_impl(
         if error:
             info.error_code = code
             raise RuntimeError(error)
+    await _session.refuse_unheld_mcp_selection(execution, info.backend)
     await self._await_identity_write(
         info,
         asyncio.ensure_future(
@@ -363,7 +365,7 @@ async def _run_inner_impl(
     # parent's process holds a bounded number of children; the check reserves the
     # place in the same synchronous step, so racing starts cannot both take it.
     use_session_sharing = (
-        plan.shared and not inherits_remote and not self._kas_shared_slot_taken(info)
+        plan.shared and not inherits_remote and _off_cap.may_take_shared_slot(self, info)
     )
     # The run has placed itself: its reservation (or none) now counts toward the
     # parent's places instead of admission's prediction, and ``_exec_started``
@@ -1055,6 +1057,7 @@ async def _run_inner_impl(
                 await _send_text(_text.release_at_boundary())
                 if not acp_error_is_transient(exc):
                     raise
+                _off_cap.teach_throttle(exc, session_key, client)
                 # Post-activity: continue instead of re-running. "Activity"
                 # is ANY text chunk, approved tool turn, or auto-allowed
                 # tool call — a mutating tool may have executed before the
@@ -1120,7 +1123,7 @@ async def _run_inner_impl(
                     else None
                 )
                 if _signal is not None and not _signal.terminal:
-                    _parked = await self._manager._yield_for_dependency(info, _signal)
+                    _parked = await _off_cap.park_off_cap(session_key, self._manager, info, _signal)
                     if _parked is False:
                         raise
                     if _parked:
@@ -1222,7 +1225,7 @@ async def _run_inner_impl(
                     )
                 except Exception:
                     logger.debug("SEL audit for transient retry failed", exc_info=True)
-                await asyncio.sleep(delay)
+                await _off_cap.sleep_before_retry(session_key, delay)
                 msg = _TRANSIENT_CONTINUE_MSG if _had_activity else full_message
 
     _complete_event: LLMEvent | None = None
@@ -1252,17 +1255,6 @@ async def _run_inner_impl(
         capabilities_for(_harness).names_crew_tools_by_fused_name
     )
 
-    def _harness_servers() -> tuple[str, ...]:
-        # A harness with ``names_crew_tools_by_fused_name`` (pi, claude) names a
-        # Crew tool only by a fused name, read as Crew's only for a server the
-        # session handed the harness; read at each dispatch, since a respawn hands
-        # the servers again.
-        names = getattr(getattr(client, "client", None), "_harness_mcp_server_names", None)
-        if not _fused_names or not callable(names):
-            return ()
-        found = names()
-        return tuple(found) if isinstance(found, (tuple, list)) else ()
-
     from kiro_crew.context_management import cap_streaming_text
     from kiro_crew.security import StreamRedactor
 
@@ -1270,7 +1262,8 @@ async def _run_inner_impl(
     # result, its file or the parent's report. Redacted as a stream, so a
     # credential split across two thinking chunks never reaches the wire.
     _thinking = StreamRedactor()
-    _text = StreamRedactor()  # its text the same way: a value cut in two is read whole
+    # Its text the same way (a value cut in two is read whole); typed for the closures above.
+    _text: StreamRedactor = StreamRedactor()
 
     async def _send_thinking(text: str) -> None:
         if not text:
@@ -1495,7 +1488,9 @@ async def _run_inner_impl(
             # increment is parent-scoped.
             info.last_tool = event.title or ""
             info.last_tool_call_id = event.tool_call_id or ""
-            self._manager._note_tool_dispatch(info, event, _harness, _harness_servers())
+            self._manager._note_tool_dispatch(
+                info, event, _harness, _session.harness_servers(client, _fused_names)
+            )
             _card_titles.note_call(event)
             # Persist turn state for orphan recovery diagnostics. Off-loop
             # and drained on cancellation via _write_state_off_loop — the
@@ -1609,7 +1604,9 @@ async def _run_inner_impl(
             info.last_tool = event.title or info.last_tool
             if event.title:
                 info.last_tool_call_id = event.tool_call_id or ""
-            self._manager._note_tool_dispatch(info, event, _harness, _harness_servers())
+            self._manager._note_tool_dispatch(
+                info, event, _harness, _session.harness_servers(client, _fused_names)
+            )
             _card_titles.note_call(event)
             await self._manager._fire_event(
                 "subagent_tool",

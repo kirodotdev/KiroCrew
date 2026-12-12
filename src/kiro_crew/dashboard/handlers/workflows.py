@@ -902,6 +902,11 @@ async def api_workflow_run(request: web.Request) -> web.Response:
     else:
         await run_admission.abandon()
     status = 200 if "run_id" in out else 400
+    if "run_id" in out:
+        from kiro_crew.automated_mcp_scope import run_reply_keys
+
+        caller = request.headers.get("X-Session-Key", "")
+        out = {**out, **await run_reply_keys(None, session_key=caller)}
     return web.json_response(_redact_obj(out), status=status)
 
 
@@ -977,6 +982,11 @@ async def api_workflow_run_intent(request: web.Request) -> web.Response:
     if isinstance(out, web.Response):
         return out
     status = 200 if "run_id" in out else 400
+    if "run_id" in out:
+        from kiro_crew.automated_mcp_scope import run_reply_keys
+
+        caller = request.headers.get("X-Session-Key", "")
+        out = {**out, **await run_reply_keys(None, session_key=caller)}
     return web.json_response(_redact_obj(out), status=status)
 
 

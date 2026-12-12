@@ -10,6 +10,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from kiro_crew.worker_mcp_selection import slots_counted_by_main
+
 logger = logging.getLogger(__name__)
 
 
@@ -1323,7 +1325,7 @@ class SlotRegistry:
         ``_slots`` (a reservation taken before registration, if one ever exists).
         """
         under = getattr(owner, "_slots_under_construction", None) or set()
-        return len(owner._slots) + len(under - owner._slots.keys())
+        return len(slots_counted_by_main(owner._slots)) + len(under - owner._slots.keys())
 
     @staticmethod
     def creator_slot_count(owner: Any, creator_key: str) -> int:
@@ -1337,6 +1339,7 @@ class SlotRegistry:
         closing its manager, never lowers the total a caller can hold.
         """
         from kiro_crew.dashboard import session_managers
+        from kiro_crew.dashboard.state import MAX_PER_CREATOR_SETTING
 
         if not creator_key:
             return 0
@@ -1344,7 +1347,7 @@ class SlotRegistry:
         # them here would assign one caller another caller's in-flight slot.
         return sum(
             1
-            for slot in owner._slots.values()
+            for slot in slots_counted_by_main(owner._slots, MAX_PER_CREATOR_SETTING).values()
             if getattr(slot, "_created_by", "") == creator_key
             or session_managers.holder(slot) == creator_key
             or getattr(slot, "_revived_by", "") == creator_key

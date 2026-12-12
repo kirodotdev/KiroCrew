@@ -25,6 +25,7 @@ from kiro_crew.dashboard.state import (
     MAX_LIVE_SLOTS,
     DashboardState,
     append_and_surface,
+    live_slot_cap,
     load_window_off_loop,
     note_crew_log_class,
     row_mid,
@@ -44,7 +45,7 @@ def _fallback_slot_at_cap(state: DashboardState, run_id: str) -> bool:
     the result stays on the run record (``workflow_status``, the Runs view).
     """
     live = state.live_slot_count()
-    if live < MAX_LIVE_SLOTS:
+    if live < live_slot_cap(MAX_LIVE_SLOTS):
         return False
     logger.warning(
         "workflow %s: result not delivered, its chat is gone and the live session"

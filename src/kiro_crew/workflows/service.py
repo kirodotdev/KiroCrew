@@ -31,9 +31,11 @@ from typing import Any, Callable, Optional
 from kiro_crew import autonudge
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntimeDead
+from kiro_crew.agent_budget import AGENT_BUDGET, workflow_run_key
 from kiro_crew.agent_sdk.context import ContextStreamEvent
 from kiro_crew.config import live
 from kiro_crew.context_assembly.markers import neutralize_untrusted_text
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.llm_helpers import (
     ToolApprovalPolicy,
     acp_error_is_transient,
@@ -64,6 +66,7 @@ from .library import (
     WorkflowDefinitionLibrary,
     WorkflowRefMovedError,
     WorkflowSlugTakenError,
+    _lineage_exists,
     declared_lineage,
 )
 from .registry import (
@@ -76,7 +79,7 @@ from .registry import (
     RunHandle,
     RunRegistry,
 )
-from .runner import WorkflowRunner, clamp_run_timeout
+from .runner import WorkflowRunner, clamp_run_timeout, run_width
 from .store import WorkflowRunStore
 from .validate import validate
 
@@ -861,11 +864,14 @@ class WorkflowService:
         app = getattr(getattr(memory_scope, "execution_context", None), "app", "") or ""
         agent_fn: Optional[Callable[[str, dict], Any]] = None
         pool: Any = None
+        # The run's fan-out cap (``runner.run_width``): the warm pool's size, so a
+        # fully-parallel wave gets a distinct warm worker each and sequential steps
+        # reuse, and with the runtime fabric on the width of the run's own admission
+        # lane; off, the run keeps the shared lane, as on main.
+        fabric = runtime_fabric_on()
+        workers = run_width(self._concurrency)
         if self._pool_agents:
             try:
-                # Size the warm pool to the run's fan-out cap so a fully-parallel
-                # wave gets a distinct warm worker each, and sequential steps reuse.
-                workers = self._concurrency if self._concurrency and self._concurrency > 0 else 4
                 agent_fn, pool = build_pooled_agent_fn(
                     self._sessions,
                     run_id=run_id,
@@ -904,7 +910,11 @@ class WorkflowService:
             if memory_scope is not None and memory_scope.memory_mode != "persistent":
                 admission = admission.in_memory()
             agent_fn = admitted_agent_fn(
-                agent_fn, admission, run_id=run_id, session_key=session_key
+                agent_fn,
+                admission,
+                run_id=run_id,
+                session_key=session_key,
+                width=workers if fabric else None,
             )
 
         async def _teardown() -> None:
@@ -943,6 +953,8 @@ class WorkflowService:
         the dashboard owner's own request (rule: ``kiro_crew.start_priority``).
         """
         memory_scope = _memory_scope
+        # Only author-in-run hands a scope: its run holds a slot the author borrows.
+        in_run = memory_scope is not None
         if memory_scope is None:
             from kiro_crew.workflow_memory import capture_admission_execution
 
@@ -979,6 +991,8 @@ class WorkflowService:
             # reclaimed after a timeout. SessionManager owns provider hard-kill
             # cleanup when startup fails before registration.
             key = f"wf-author:{memory_scope.run_id}:a{startup_attempt}"
+            if in_run:
+                AGENT_BUDGET.note_parent(key, workflow_run_key(memory_scope.run_id))
             try:
                 await memory_scope.prepare(self._context_builder, key)
                 provider, author_is_new, _resumed = await self._sessions.get_or_create(
@@ -1972,28 +1986,3 @@ def _builtin_refusal(workflow_ref: str) -> dict[str, Any]:
     """The answer to a write that names a built-in workflow."""
     error = str(BuiltinWorkflowError(workflow_ref))
     return {"ok": False, "error": error, "errors": [error], "builtin": True}
-
-
-def _lineage_exists(value: Any, definitions: list[dict[str, Any]]) -> bool:
-    if not isinstance(value, dict):
-        return False
-    workflow_id = value.get("workflow_id")
-    revision = value.get("revision")
-    if (
-        not isinstance(workflow_id, str)
-        or not workflow_id
-        or isinstance(revision, bool)
-        or not isinstance(revision, int)
-    ):
-        return False
-    # Two files can hold one id (a copied or restored record) and the library
-    # reads them in no fixed order, so every copy of the id is checked.
-    for definition in definitions:
-        if definition.get("id") != workflow_id:
-            continue
-        if definition.get("revision") == revision:
-            return True
-        revisions = definition.get("revisions", [])
-        if any(isinstance(item, dict) and item.get("revision") == revision for item in revisions):
-            return True
-    return False

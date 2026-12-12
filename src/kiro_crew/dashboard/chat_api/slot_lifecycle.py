@@ -25,6 +25,8 @@ if TYPE_CHECKING:
         _persist_handover_tail,
         _replacement_shares_transcript,
         _resettle_restricted_key,
+        _session_still_live,
+        _slot_still_ours,
         _sync_dashboard_slots,
         _teardown_drain_basis,
         _unblock_pending_waits,
@@ -51,36 +53,6 @@ if TYPE_CHECKING:
     )
 
 _T = TypeVar("_T")
-
-
-def _slot_still_ours(state: DashboardState, name: str, slot: _ChatSlot) -> bool:
-    """Return True iff no OTHER slot object has taken over ``name`` in ``_slots``.
-
-    A close pops the slot, then awaits (task cancel, ``save_slot_off_loop``,
-    ``sessions.remove``). A concurrent same-key recreate (POST /api/chat, or the
-    session_close MCP verb) can mint a REPLACEMENT slot for the same key inside
-    that window, and only THAT is what the destructive teardown steps must yield
-    to. So the discriminator is "a DIFFERENT object owns the key", not "our object
-    owns the key": an absent key is the ORDINARY post-pop state of every close, so
-    ``None`` counts as still ours. Reading it the other way would make the guard
-    fire on every close and skip the teardown it guards.
-
-    Synchronous and purely read-only: no side effects, and it touches neither the
-    loop, the session map, nor history. Callers use it to decide whether the
-    KEY-SCOPED steps (``sessions.remove`` on ``dashboard:{name}``, the failure-arm
-    ``_slots`` restore) would clobber a live replacement, and skip them if so. The
-    archival history write is NOT key-scoped — see
-    :func:`_replacement_shares_transcript`.
-    """
-    current = state._slots.get(name)
-    return current is None or current is slot
-
-
-def _session_still_live(state: DashboardState, session_key: str, context: str) -> bool:
-    """Return whether a slot or runtime still owns *session_key*."""
-    from kiro_crew.dashboard.session_owners import runtime_owns_session
-
-    return runtime_owns_session(state, session_key, context)
 
 
 async def _restore_original_after_failed_close(
@@ -874,6 +846,9 @@ async def _close_slot(
             _sync_dashboard_slots(state)
             state.push_slots_update()
             raise
+    from kiro_crew.dashboard import transient_resume
+
+    transient_resume.close(state, slot)  # past every refusal, before the archive saves
     # ── Teardown takeover watch ─────────────────────────────────────────
     # Opened BEFORE the pop, because the pop is what frees the key for a
     # same-name recreate: every await in the teardown below (the task-cancel

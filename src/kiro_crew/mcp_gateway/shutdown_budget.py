@@ -25,7 +25,15 @@ DRAIN_SECS = 10.0
 #: SIGTERM→SIGKILL budget, applied to every pooled backend concurrently.
 POOL_SHUTDOWN_SECS = 5.0
 
-#: Headroom on top of the two phases above: signal delivery, event-loop
+#: How long a clean stop then waits, in all, for its per-chat copies' scope stops
+#: (``per_chat_copy.finish_scope_stops``). Normally nothing is pending: a copy whose
+#: last process ended has its scope collected by systemd and the stop returns at
+#: once. A browser in a scope gets SIGTERM from the stop and exits well inside this;
+#: a unit still live after it is written to the record, so the next gatewayd's boot
+#: reap stops it and nothing is lost by keeping the wait short.
+COPY_SCOPE_STOPS_SECS = 5.0
+
+#: Headroom on top of the phases above: signal delivery, event-loop
 #: wakeups, the hot-key flush, socket unlink and flock release.
 SIGNAL_MARGIN_SECS = 5.0
 
@@ -33,4 +41,6 @@ SIGNAL_MARGIN_SECS = 5.0
 #: (:mod:`kiro_crew.mcp_gateway.manager`) waits at least this long after
 #: SIGTERM before escalating to SIGKILL, so a daemon that is shutting down
 #: correctly is never killed mid-drain.
-TOTAL_SHUTDOWN_BUDGET_SECS = DRAIN_SECS + POOL_SHUTDOWN_SECS + SIGNAL_MARGIN_SECS
+TOTAL_SHUTDOWN_BUDGET_SECS = (
+    DRAIN_SECS + POOL_SHUTDOWN_SECS + COPY_SCOPE_STOPS_SECS + SIGNAL_MARGIN_SECS
+)

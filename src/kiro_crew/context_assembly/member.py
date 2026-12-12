@@ -981,9 +981,9 @@ def ledger_rules_block(key: str) -> str:
     spacing is stripped; the piece lays its rules out itself.
     """
     from kiro_crew import agent as agent_mod
-    from kiro_crew import crewmate_prompts
+    from kiro_crew import crewmate_prompts, fabric_texts
 
-    rules = agent_mod._LEDGER_CONDUCTOR_RULES
+    rules = fabric_texts.rules(agent_mod._LEDGER_CONDUCTOR_RULES)
     return _fill(key, **{name: rules[name].strip() for name in crewmate_prompts.placeholders(key)})
 
 

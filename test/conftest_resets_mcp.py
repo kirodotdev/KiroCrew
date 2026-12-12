@@ -171,6 +171,28 @@ def _reset_managed_server_tool_spellings():
 
 
 @per_test_guard
+def _reset_declared_mcp_servers():
+    """Start each test with no remembered spec servers for the ``mcp-not-given`` row.
+
+    ``worker_mcp_selection._declared`` keeps the servers an agent's spec declares, keyed
+    on the agents folder's path and mtime but read from the spec file's content. Tests
+    reuse agent names and can land on the same folder and mtime, so a set one test read
+    would answer for the next test's own spec.
+    """
+
+    def clear():
+        cached = getattr(sys.modules.get("kiro_crew.worker_mcp_selection"), "_declared", None)
+        if callable(getattr(cached, "cache_clear", None)):
+            cached.cache_clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_mcp_probe_same_process_locks():
     """Start each test with no probe lock entry for a server's launch line.
 
@@ -269,6 +291,19 @@ def _reset_mcp_folder_scope_folders():
         module = sys.modules.get("kiro_crew.mcp_gateway.folder_scope")
         if module is not None:
             module.forget_session_folders()
+        bound = sys.modules.get("kiro_crew.mcp_gateway.live_bound")
+        if bound is not None:
+            # When each table next scans, and which overflowed: per daemon, per test here.
+            bound._NEXT_PASS.clear()
+            bound._OVER_LOGGED.clear()
+            bound._CEILING_LOGGED.clear()
+        front_audit = sys.modules.get("kiro_crew.mcp_gateway.daemon.audit")
+        if front_audit is not None:
+            # The HTTP front's refusal windows: one test's would coalesce the next's.
+            front_audit._FRONT_REFUSALS.clear()
+        control = sys.modules.get("kiro_crew.mcp_gateway.daemon.control")
+        if control is not None:
+            control._REGRANTED[0] = 0
         scope = sys.modules.get("kiro_crew.mcp_gateway.backend_caller_scope")
         if scope is not None:
             # The owner's Shared Crew answer is daemon-wide: a test that set it
@@ -281,6 +316,21 @@ def _reset_mcp_folder_scope_folders():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _close_held_mcp_front_listeners():
+    """Close every MCP front listener a test's gateway spawn bound and held.
+
+    ``http_listener`` keeps the gateway's listening socket for the process's life,
+    so a socket one test's spawn bound would stay bound for every later test.
+    """
+    yield
+    module = sys.modules.get("kiro_crew.mcp_gateway.http_listener")
+    if module is not None:
+        for held in list(module._HELD.values()):
+            held.sock.close()
+        module._HELD.clear()
 
 
 @per_test_guard

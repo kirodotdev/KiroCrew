@@ -1235,6 +1235,21 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # match its reference. A spawn only because Windows has no in-place exec;
         # the POSIX path is ``os.execvpe``. It must keep this process's stdio pipe.
         "kas_env_shim.py::_spawn_child",
+        # The KAS lazy MCP launcher's server process (``_Backend.__init__``, the
+        # one spawn among the file's ``__init__``s; the key covers every
+        # ``__init__`` in kas_mcp_lazy.py). The KAS engine, already inside Crew's
+        # sandbox (acp/launch.py's wrap_argv_async), starts the launcher from the
+        # session array, and the launcher starts the argv after its ``--``: the
+        # declared server's own command and args, the env KAS gives that server,
+        # no cwd. Main starts that same argv straight from the engine, in the
+        # same layer, so this adds a process, not an exit from the sandbox. A
+        # stricter chat has its own engine (ChatRuntimeKey keys the tier). No
+        # gateway or gatewayd path runs it: the list ask only connects to a
+        # running launcher's socket.
+        "kas_mcp_lazy.py::__init__",
+        # Same launcher, Windows only: fixed argv ``taskkill /T /F /PID`` on the
+        # pid of its own server child; nothing else reaches the argv.
+        "kas_mcp_lazy.py::_signal_group",
         # The update seam's one read-only git chokepoint: `git config` (the
         # `updates.source` pin's remote, the repo-driver probe, and which remote a
         # branch tracks) and `git ls-remote --get-url`. Fixed list-argv (no
@@ -1506,6 +1521,20 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # list-argv element, shell is never enabled, and no cwd is passed.
         "session_scope_reap.py::_scope_active_enter_us",
         "session_scope_reap.py::_systemctl_stop",
+        # A per-chat copy's scope stop. The binary comes only from
+        # platform_compat.trusted_system_bin_quiet("systemctl")'s fixed system
+        # directories; a miss returns without spawning. Argv is fixed
+        # `--user stop <unit>` or `--user show -p LoadState --value <unit>`; the
+        # unit is one separate list-argv element, shell is never enabled, and no
+        # cwd is passed. The unit is either the name this gatewayd minted, read
+        # back from the copy's own argv, or the third field of a
+        # `<socket>.backends` row that matched backend_record._COPY_UNIT
+        # (`\Akirocrew-pc-[0-9a-f]{16}\.scope\Z`); any other field is skipped.
+        # Limit: that record sits in the data home beside the socket and is not
+        # a sealed sandbox leaf, so a process of the same user may be able to
+        # rewrite it; the most a rewritten row does is stop a per-chat copy unit
+        # of this user.
+        "mcp_gateway/per_chat_copy.py::_systemctl",
         # The stale-asset watchdog's re-entry check reads the gateway's own unit:
         # `systemctl [--user] show -p <fixed properties> kirocrew.service`, a fixed
         # argv with no agent input, bounded by a timeout. The binary comes only from

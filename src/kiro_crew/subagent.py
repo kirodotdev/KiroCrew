@@ -120,7 +120,7 @@ from kiro_crew.context_management import (
 )
 from kiro_crew.dashboard.side_readonly_spec import readonly_base_name
 from kiro_crew.effort import effort_settings_key, model_supports_effort
-from kiro_crew.executors import maintenance_executor, subprocess_executor
+from kiro_crew.executors import liveness_executor, maintenance_executor, subprocess_executor
 from kiro_crew.hooks import (
     HOOK_EVENT_POST_TOOL_USE,
     fire_tool_hooks,
@@ -745,6 +745,7 @@ _COMPONENT_GLOBAL_BINDINGS = (
     result_is_whole,
     write_finished_result,
     list_orphans,
+    liveness_executor,
     maintenance_executor,
     mark_delivered,
     os,

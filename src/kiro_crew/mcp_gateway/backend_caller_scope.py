@@ -467,6 +467,7 @@ def _audit_tab_call(
             resources=(
                 f"server={self.pool_key.server_name} tool={tabs_tool} "
                 f"for={pending.tool_name} action={action or '-'} reason={reason or '-'}"
+                + (f" sent_by={pending.sent_by}" if pending.sent_by else "")
             ),
         )
     except Exception:  # pragma: no cover - audit must never break the call

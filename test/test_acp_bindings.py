@@ -175,7 +175,9 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "model_pin_refused": ("property", False, "bb418bb7ece8", "acp"),
     "native_context_documents": ("property", False, "8cab7a4db01b", "acp"),
     "native_steering": ("property", False, "a6632a57e602", "acp"),
-    "new_conversation": ("function", True, "b60c5fea256e", "acp"),
+    # ``end_old_in_background``: a workflow pool worker ends its previous step's
+    # session in a task instead of waiting for the engine's delete.
+    "new_conversation": ("function", True, "2d8bdfcf5e97", "acp"),
     "note_tool_heartbeat": ("function", False, "7879d661dde4", "acp"),
     "note_user_message": ("function", False, "ce7410240196", "acp"),
     "process_instance": ("property", False, "bb418bb7ece8", "acp"),

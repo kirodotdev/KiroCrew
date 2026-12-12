@@ -415,9 +415,7 @@ def sign_in_servers(spec: dict[str, Any], unusable: dict[str, str]) -> list[str]
     names = [
         name
         for name, how in unusable.items()
-        if how == _SIGN_IN_HOW
-        and name in mounted
-        and _SUMMARY_NAME_STRIP.sub("", name).strip() == name
+        if how == _SIGN_IN_HOW and name in mounted and is_plain_name(name)
     ]
     return names[:_SUMMARY_NAMES]
 
@@ -493,13 +491,24 @@ def clean_name(name: str) -> str:
     return _SUMMARY_NAME_STRIP.sub("", name).strip()[:_SUMMARY_NAME_CHARS]
 
 
+def is_plain_name(name: str) -> bool:
+    """Whether *name* is already in the summary's plain character set, whole and
+    non-empty, so it can be shown as it is."""
+    return bool(name) and _SUMMARY_NAME_STRIP.sub("", name).strip() == name
+
+
 def _lookup_names(key: str, names: list[str]) -> dict[str, Any]:
-    """``{key: [names]}`` in the summary's plain character set, capped, with ``key_more``."""
-    clean = [clean_name(n) for n in names]
-    shown = [n for n in clean if n]
+    """``{key: [names]}``, capped, with ``key_more`` counting the rest.
+
+    Only a name that may be shown as it is (``worker_mcp_selection.shown_names``) is
+    listed; any other is counted with the rest, never shown cut."""
+    from kiro_crew.worker_mcp_selection import shown_names
+
+    shown, hidden = shown_names(names)
     out: dict[str, Any] = {key: shown[:LOOKUP_NAMES]}
-    if len(shown) > LOOKUP_NAMES:
-        out[f"{key}_more"] = len(shown) - LOOKUP_NAMES
+    more = max(0, len(shown) - LOOKUP_NAMES) + hidden
+    if more:
+        out[f"{key}_more"] = more
     return out
 
 
@@ -540,17 +549,21 @@ def callable_servers(spec: dict[str, Any]) -> list[str]:
     return sorted(n for n in mounted if not spec_withholds_server_whole(spec, n))
 
 
-def lookup(spec: dict[str, Any], query: str = "") -> dict[str, Any]:
+def lookup(
+    spec: dict[str, Any], query: str = "", servers: list[str] | None = None
+) -> dict[str, Any]:
     """The compact answer to "can my worker reach X?", before a conductor dispatches.
 
-    With no *query*: the names of the MCP servers *spec* mounts (``servers``),
-    capped at :data:`LOOKUP_NAMES`. With one: ``worker_has`` (yes or no), the
+    *servers* are the worker's servers when the caller already has them
+    (``worker_capabilities`` passes ``worker_mcp_selection.offer``, the list its
+    dispatch checks against); ``None`` reads every server *spec* lets it call.
+    With no *query*: those names (``servers``), capped at :data:`LOOKUP_NAMES`. With one: ``worker_has`` (yes or no), the
     worker's servers whose name or one of whose tools contains it (``matches``,
     a tool hit as ``server/tool``), and the switched-on servers this gateway has
-    that match while the worker lacks them (``gateway_only``). Names only, cut to
-    the summary's character set, never a description, a transport or a tool
-    list, so the answer stays a few hundred characters whatever the install
-    holds. A worker tool counts only when the spec selects it
+    that match while the worker lacks them (``gateway_only``). Names only, each
+    shown as it is or counted in ``<key>_more`` (:func:`_lookup_names`), never a
+    description, a transport or a tool list, so the answer stays a few hundred
+    characters whatever the install holds. A worker tool counts only when the spec selects it
     (:func:`_callable_tools`). Blocking (the gateway list reads the MCP config).
 
     Advisory at the tool level: a tool name is compared literally, and the
@@ -564,7 +577,7 @@ def lookup(spec: dict[str, Any], query: str = "") -> dict[str, Any]:
     if spec.get("tools") == "*":
         # KAS takes a bare ``"*"`` for every tool (``kas_agents._project_tools``).
         spec = {**spec, "tools": ["*"]}
-    has = callable_servers(spec)
+    has = callable_servers(spec) if servers is None else sorted(servers)
     needle = query.strip().lower()
     if not needle:
         return _lookup_names("servers", has)

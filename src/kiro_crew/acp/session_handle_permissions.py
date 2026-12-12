@@ -59,7 +59,7 @@ from kiro_crew.acp.client_permissions import (
 )
 from kiro_crew.acp.kas_engine_features import engine_shell_loads_no_profile
 from kiro_crew.acp.kas_spec_denies import with_kas_verdict
-from kiro_crew.acp.session_handle_native_children import kas_requesting_subagent
+from kiro_crew.acp.session_handle_native_children import kas_asking_subagent
 from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
@@ -1101,7 +1101,9 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
     )
     if self._runtime.acp_backend == ACP_BACKEND_KAS:
         # Display only: the card names the sub-agent that asked, when the engine says so.
-        event.requesting_subagent = kas_requesting_subagent(_perm_params)
+        event.requesting_subagent = kas_asking_subagent(
+            self, _perm_params, getattr(event, "tool_call_id", "") or ""
+        )
         # The engine's own shell tool only: an MCP server's command runs elsewhere.
         event.shell_loads_no_profile = not event.mcp_server_name and engine_shell_loads_no_profile(
             getattr(self, "kas_bundle_engine_version", "")

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import mcp_core
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes
 from kiro_crew.mcp_tools.catalog.messaging import (  # noqa: F401
     _CHANNEL_SESSIONS,
@@ -653,7 +654,18 @@ def _upload_reply_lost(leg: str, error: object) -> str:
 
 
 def file_send(name: str, args: dict[str, Any]) -> str:
-    src = Path(args.get("path", ""))
+    raw_path = args.get("path", "")
+    # A relative path resolves against this process's folder, which on a backend
+    # several chats share is ``<workspace>/_default`` and can hold another session's
+    # file of that name. Refused before any read; the schema asks for an absolute one.
+    # Only with the runtime fabric on: off, no Crew server runs on such a backend.
+    relative = not isinstance(raw_path, str) or not os.path.isabs(os.path.expanduser(raw_path))
+    if relative and runtime_fabric_on():
+        return (
+            "Error: pass an absolute path. A relative path would resolve against the "
+            "tool server's own folder, not your session's."
+        )
+    src = Path(raw_path)
     # The preamble. Redacted on the way in, exactly like the legacy description, so
     # a report's note cannot carry a credential or an exfiltration URL to any
     # audience. ONE field, every leg: the Slack leg posts it as the file's

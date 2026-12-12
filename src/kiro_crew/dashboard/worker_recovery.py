@@ -1,0 +1,1152 @@
+"""Automatic resume of a dispatched worker's interrupted turn.
+
+A session bound to an open work item (a ``work_dispatch`` worker or a nested
+conductor) has nobody watching it. When its turn is cut short -- a gateway restart
+or crash, the agent process dying under it, a model that keeps throttling, an
+expired sign-in, a session that failed to start -- this module carries it on with
+no person pressing Resume. A person's own chats are not touched: everything here
+first checks that the session holds a work-item binding (``work_ledger``), and an
+unbound session keeps today's Resume button and dead-turn bell.
+
+How a resume runs: the same ``continue_slot_turn`` the Resume button runs, with a
+body that tells the worker it was interrupted, why, and that it must check what it
+already did before it repeats a step with side effects. Its queue entry is
+stamped as a background start (``START_BACKGROUND_META_KEY``), so it waits in the
+normal turn queue behind every person's and conductor's turn.
+
+Bounds (the docs' worker-recovery section gives the why):
+
+- :func:`max_tries` automatic resumes per interruption streak. The count is read back
+  from the item's own summary (the trace below), so it survives a gateway restart
+  and a crash loop cannot resume forever; a worker's own report resets it.
+- Backoff ``FIRST_DELAY_SECS`` doubling to ``MAX_DELAY_SECS``, each with +-50%
+  jitter, and at most ``RESUMES_PER_SEC`` resumes start per second across the
+  gateway, so 1000 workers interrupted together come back spread out.
+- Past the bound the item gets a ``blocked`` report with the last error, which
+  wakes the conductor.
+- A signed-out engine spends no tries: the turns wait for the sign-in (one bell for
+  the person), then resume.
+
+Every resume leaves a trace on the item: a ``progress`` report the gateway files as
+the worker's (``work_ledger.apply_recovery_report``) through the memory guard's
+recording path (``record_gateway_report``), with ``wake_at`` set so the stale
+backstop does not fire while the resumed turn waits for its turn.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import functools
+import itertools
+import logging
+import math
+import random
+import time
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from typing import Any, Callable
+
+from kiro_crew import session_ledger, work_ledger, work_vocab
+from kiro_crew.remote_dispatch_mailbox import bound_mailbox, is_mailbox
+from kiro_crew.work_vocab import RECOVERY_SIGN_IN_WAIT, RECOVERY_TRACE_PREFIX, RECOVERY_TRACE_RE
+
+logger = logging.getLogger(__name__)
+
+#: Automatic resumes per interruption streak before the item is left ``blocked``
+#: (the default of :func:`max_tries`). Six spans about 25 minutes of backoff: long enough to outlast a model throttle
+#: window or a gateway restart loop, short enough that a conductor hears about a
+#: worker that cannot go on within the stale window's order of magnitude.
+MAX_TRIES = 6
+#: The first retry's delay; each later one doubles, up to the cap.
+FIRST_DELAY_SECS = 30.0
+MAX_DELAY_SECS = 600.0
+#: After a gateway start, how long before the first resume: the restore and the
+#: memory preparation settle first.
+STARTUP_DELAY_SECS = 20.0
+#: Resumes started per second across the gateway. 1000 workers take about eight
+#: minutes to all be queued again, and each still waits in the turn queue.
+RESUMES_PER_SEC = 2.0
+#: How often a signed-out wait sends one parked worker ahead to see whether the
+#: sign-in is back. The engine's own answer is the test: no probe of ours can tell,
+#: on every backend, whether the credential the engine uses is good again.
+SIGN_IN_POLL_SECS = 60.0
+#: ``wake_at`` on a signed-out item: the stale backstop stays quiet this long.
+SIGN_IN_WAKE_AT_SECS = 6 * 60 * 60.0
+#: Slack on a resume's ``wake_at`` past its own start, for the turn queue's wait.
+RESUME_WAKE_AT_SECS = 20 * 60.0
+
+#: The state attribute holding this gateway's :class:`_Recovery`.
+_ATTR = "_worker_recovery"
+#: A Stop whose save did not land (``stop_held`` answers ``False``): what its answer says.
+STOP_NOT_SAVED = (
+    "The worker is stopped, but the Stop is not saved yet. It is saved again shortly; "
+    "a restart before then resumes the worker."
+)
+#: ``transient_resume.REASON``: an unbound chat's entry on the schedule.
+_CHAT_REASON = "transient"
+#: The ``via`` on a resume's ``dashboard_continue`` audit line.
+VIA = "worker_recovery"
+#: The refusal code when the resume's trace did not land: nothing is dispatched.
+TRACE_REFUSED = "worker_recovery_trace_refused"
+
+# The two summaries filed with a ``wake_at``, spelled once (``work_vocab``).
+TRACE_PREFIX = RECOVERY_TRACE_PREFIX
+_TRACE_RE = RECOVERY_TRACE_RE
+#: How the give-up report starts: it counts as every try spent.
+GAVE_UP_PREFIX = work_vocab.RECOVERY_GAVE_UP_PREFIX
+#: How the report on a dead turn starts while ``work_ledger.auto_resume`` is off.
+STOPPED_PREFIX = work_vocab.RECOVERY_STOPPED_PREFIX
+
+#: Why a turn stopped, as the worker and the item read it.
+WHY: dict[str, str] = {
+    "restart": "the Kiro Crew gateway restarted or stopped while the turn ran",
+    "runtime_died": "the agent process running the turn died",
+    "error": "the turn ended on an error",
+    "start_failed": "the agent session failed to start",
+    "signed_out": "the Kiro sign-in expired",
+    "stopped": "a Stop ended the turn",
+}
+
+#: The dead-turn notes that are worth a resume, and the reason each maps to. A
+#: content-filter refusal is not here: the same prompt is refused again.
+_NOTE_REASON = {
+    "chat_stopped_signed_out": "signed_out",
+    "chat_stopped_error": "error",
+    "chat_stopped_connection_dropped": "runtime_died",
+    "chat_stopped_agent_restarting": "runtime_died",
+    "chat_stopped_unrecovered": "runtime_died",
+    "chat_stopped_busy": "runtime_died",
+    "chat_stopped_stalled": "runtime_died",
+}
+
+
+def resume_body(reason: str, attempt: int, detail: str = "") -> str:
+    """The message a resumed worker reads at the head of its turn."""
+    from kiro_crew.dashboard.state import POSTTOKEN_RECOVERY_PREFIX
+
+    why = WHY.get(reason, WHY["error"])
+    extra = f" ({detail})" if detail else ""
+    return (
+        f"{POSTTOKEN_RECOVERY_PREFIX}\n"
+        f"Your previous turn was interrupted: {why}{extra}. Kiro Crew resumed it "
+        f"automatically (try {attempt} of {max_tries()}); nobody pressed Resume. Before you "
+        "repeat any step with side effects (a file write, a commit or push, a message, a "
+        "work_report), check whether it already happened: read the conversation above, "
+        "look at the files, and call work_brief. Do not re-run steps that completed. Then "
+        "finish your task from where it stopped."
+    )
+
+
+def tries_spent(summary: str, *, blocked: bool = False) -> int:
+    """How many automatic resumes the item's current summary says ran; 0 if none.
+
+    The give-up report (on a ``blocked`` item, as it files it) counts as all of them,
+    so a restart does not grant new tries; a worker's own text never does.
+    """
+    text = summary or ""  # the gateway's give-up leads with its cause: "Cause: <why>. ..."
+    said = (text, text.partition(". ")[2] if text.startswith("Cause: ") else "")
+    if blocked and any(s.startswith(GAVE_UP_PREFIX) for s in said):
+        return max_tries()
+    match = _TRACE_RE.match(summary or "")
+    return int(match.group(1)) if match else 0
+
+
+def backoff_secs(tries: int) -> float:
+    """The delay before the next resume after *tries* resumes, with +-50% jitter."""
+    base = min(MAX_DELAY_SECS, FIRST_DELAY_SECS * (2 ** max(0, tries)))
+    return base * random.uniform(0.5, 1.5)
+
+
+def _iso_in(secs: float) -> str:
+    return (datetime.now(timezone.utc) + timedelta(seconds=secs)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _worker_key(session_key: str) -> str:
+    return session_ledger.ledger_key(session_key)
+
+
+def is_bound(session_key: str) -> bool:
+    """Whether *session_key* holds a work-item binding. One ``stat``, no read."""
+    if not session_key:
+        return False
+    try:
+        return work_ledger.binding_path(_worker_key(session_key)).is_file()
+    except Exception:  # noqa: BLE001 - an unreadable store reads as "a person's chat"
+        return False
+
+
+def auto_resume_on() -> bool:
+    """``work_ledger.auto_resume``: whether a bound worker's dead turn is resumed
+    unattended. Read at each death, so a change needs no restart; a config that
+    cannot be read keeps the default, on. Off whatever it says while the runtime
+    fabric is off: the turn ends as on main, and a person presses Resume."""
+    from kiro_crew.config import live
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return False
+
+    try:
+        return live.adopted().work_ledger.auto_resume is not False
+    except Exception:  # noqa: BLE001 - the default holds
+        logger.warning("worker recovery: work_ledger.auto_resume unreadable; on", exc_info=True)
+        return True
+
+
+def max_tries() -> int:
+    """``work_ledger.auto_resume_tries``, read at each use; ``MAX_TRIES`` if unreadable."""
+    from kiro_crew.config import live
+
+    try:
+        return int(live.adopted().work_ledger.auto_resume_tries)
+    except Exception:  # noqa: BLE001 - the default holds
+        return MAX_TRIES
+
+
+def open_item(session_key: str, *, strict: bool = False) -> tuple[str, str, Any] | None:
+    """``(conductor_key, item_id, item)`` when the binding's item may be resumed.
+
+    ``None`` when unbound, closed, ``done`` (waiting on its acceptance) or holding a
+    reason (a person must act), and for a remotely dispatched worker: its conductor
+    is on a hub (a ``hub:`` mailbox board), no slot here, so it keeps the bell.
+    With ``strict`` a present file that cannot be read raises instead of reading as
+    closed. Blocking IO: call off the loop.
+    """
+    binding = work_ledger.read_binding(_worker_key(session_key), strict=strict)
+    if binding is None:
+        return None
+    conductor_key, item_id = binding
+    if is_mailbox(conductor_key):
+        return None
+    item = work_ledger.read_work_item(conductor_key, item_id, strict=strict)
+    if item is None or item.is_terminal or item.status == "done" or item.reason is not None:
+        return None
+    return conductor_key, item_id, item
+
+
+def holding(state: Any, slot: Any) -> bool:
+    """Whether a throttle hold keeps *slot*'s queue from draining right now. No IO."""
+    rec = getattr(state, _ATTR, None)
+    if rec is None:
+        return False
+    return bool(rec.holds.get(getattr(slot, "key", ""), 0.0) > time.monotonic())
+
+
+def _session_key(slot: Any) -> str:
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    return effective_session_key(slot)
+
+
+#: The report on an open item whose conductor's session is gone from this gateway.
+GONE_CONDUCTOR_SUMMARY = (
+    "The conductor's session that owns this item is not open in the Kiro Crew gateway, "
+    "so its worker's turn is not resumed. Dispatch it again from a live conductor, or "
+    "close it."
+)
+
+
+def _conductor_live(state: Any, conductor_key: str) -> bool:
+    """Whether *conductor_key*'s session has a slot here (an archived one revived
+    counts; a closed one does not). No IO."""
+    want = _worker_key(conductor_key)
+    return any(
+        _worker_key(slot.key) == want or _worker_key(_session_key(slot)) == want
+        for slot in list(getattr(state, "_slots", {}).values())
+    )
+
+
+def _never_escapes(step: Any) -> Any:
+    """A recovery step whose raise is a miss (``_Recovery._missed``), never an escape."""
+
+    async def run(self: Any, target: Any, *args: Any) -> None:
+        try:
+            await step(self, target, *args)
+        except Exception:
+            name = getattr(getattr(target, "slot", None), "key", target)
+            logger.warning("worker recovery: a step for %s raised", name, exc_info=True)
+            for waiting in args[3:]:  # a Stop's tell that raised before its save: not saved
+                if isinstance(waiting, asyncio.Future):
+                    _answer(waiting, False)
+            await self._missed(name, *(args[:2] or ("hold", "")))
+
+    return run
+
+
+class _Recovery:
+    """This gateway's schedule of pending resumes; lives on the dashboard state."""
+
+    def __init__(self, state: Any) -> None:
+        self.state = state
+        #: slot name -> (monotonic due, reason, detail)
+        self.due: dict[str, tuple[float, str, str]] = {}
+        #: slot name -> monotonic time its throttle hold ends
+        self.holds: dict[str, float] = {}
+        #: slot name -> the held turn's Stop handler, read at release (``hold_instead_of_sleep``)
+        self.held_stops: dict[str, Callable[[bool], bool]] = {}
+        #: slot names waiting for a sign-in
+        self.signed_out: set[str] = set()
+        self.noticed_sign_out = False
+        #: the parked worker sent ahead to test the sign-in, if one is out
+        self.canary = ""
+        self.next_start = 0.0
+        self.kick = asyncio.Event()
+        self.task: asyncio.Task[Any] | None = None
+        self.inflight: set[asyncio.Task[Any]] = set()
+        #: slot names whose failed start ``retries_start`` took, until its bell asks
+        self.starts_taken: set[str] = set()
+        #: slot name -> resume traces in a row that did not land
+        self.trace_misses: dict[str, int] = {}
+        #: slot name -> an unbound chat's pending resume
+        self.chat_waits: dict[str, Any] = {}
+        #: slot name -> the turns it had started when a Stop took its waits (``stop_waits``)
+        self.stop_turns: dict[str, int] = {}
+
+    # -- scheduling -------------------------------------------------------------
+
+    def _ensure_running(self) -> None:
+        if self.task is None or self.task.done():
+            self.task = asyncio.get_running_loop().create_task(self._run())
+            _track(self.state, self.task)
+        self.kick.set()
+
+    def schedule(self, name: str, reason: str, detail: str, delay: float) -> None:
+        """Resume *name* after *delay*; an earlier pending resume of it is kept."""
+        if self.due.get(name, (0.0,))[0] < math.inf and name in self.due or name in self.signed_out:
+            return  # an earlier pending resume is kept; a picked one is being sent
+        self.due[name] = (time.monotonic() + max(0.0, delay), reason, detail[:300])
+        logger.info("worker recovery: resume of %s in %.0fs (%s)", name, delay, reason)
+        self._ensure_running()
+
+    def stop_waits(self, slot: Any, held: bool) -> asyncio.Future[bool] | None:
+        """A Stop on the idle chat: drop every wait of *slot* (*held*: its held retry was
+        dropped) and tell the Stop once, through ``_resume`` with reason ``stopped``.
+        ``None`` when *slot* had no wait, else whether the row it marks was saved."""
+        name = slot.key
+        self.holds.pop(name, None)
+        if self.due.pop(name, None) is None and name not in self.signed_out and not held:
+            return None
+        self.signed_out.discard(name)
+        self.stop_turns[name] = getattr(slot, "_turns_started", 0)
+        saved: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        task = asyncio.get_running_loop().create_task(
+            self._resume(name, "stopped", _last_error_text(slot), None, saved)
+        )
+        _track(self.state, task)
+        # Its tell may end before any mark (no dead turn to mark): nothing to save.
+        task.add_done_callback(functools.partial(_answer, saved, True))
+        return saved
+
+    def hold(self, name: str, until: float) -> None:
+        self.holds[name] = until
+        self._ensure_running()
+
+    def park_signed_out(self, turn: Any, note: str) -> None:
+        name = turn.slot.key
+        self.due.pop(name, None)
+        self.signed_out.add(name)
+        logger.info("worker recovery: parked %s until the sign-in is back", name)
+        if not self.noticed_sign_out:
+            # One bell for the whole sign-out, on the first worker it stopped.
+            self.noticed_sign_out = True
+            from kiro_crew.dashboard.chat_runner import _ring_turn_died
+
+            _ring_turn_died(turn, note)  # type: ignore[arg-type]
+        self._ensure_running()
+
+    # -- the loop -----------------------------------------------------------------
+
+    async def _run(self) -> None:
+        next_poll = time.monotonic() + SIGN_IN_POLL_SECS
+        while self.due or self.holds or self.signed_out:
+            now = time.monotonic()
+            for name, until in list(self.holds.items()):
+                if until <= now:
+                    del self.holds[name]
+                    await self._paced(self._release_hold(name))
+            await self._start_due_chats()  # a chat a person started goes first, unpaced
+            for name, (when, reason, detail) in sorted(self.due.items(), key=lambda kv: kv[1][0]):
+                if when > time.monotonic():
+                    break
+                if self.due.get(name) != (when, reason, detail):
+                    continue  # started while an earlier one was paced
+                self.due[name] = picked = (math.inf, reason, detail)  # no second pick
+                await self._paced(self._send_due(name, picked))
+                await self._start_due_chats()
+            if self.signed_out and time.monotonic() >= next_poll:
+                next_poll = time.monotonic() + SIGN_IN_POLL_SECS
+                try:  # never escapes: a raise is logged, and the next poll tries again
+                    if self.canary and self.canary not in self.signed_out:
+                        # The last canary's turn did not come back signed out: the
+                        # sign-in is back, so every parked worker goes on.
+                        self.canary = ""
+                        self.noticed_sign_out = False
+                        for name in sorted(self.signed_out):  # each leaves once it is sent
+                            await self._paced(self._send_signed_out(name))
+                            self.signed_out.discard(name)
+                    else:
+                        # One worker tries the real engine; a signed-out answer parks
+                        # it again (``takes_dead_turn``) and the rest keep waiting.
+                        self.canary = sorted(self.signed_out)[0]
+                        await self._paced(self._send_signed_out(self.canary))
+                        self.signed_out.discard(self.canary)  # a send that raised stays parked
+                except Exception:
+                    logger.warning("worker recovery: the sign-in poll raised", exc_info=True)
+            wakes = [w for w, _r, _d in self.due.values()] + list(self.holds.values())
+            if self.signed_out:
+                wakes.append(next_poll)
+            if not wakes:
+                break
+            self.kick.clear()
+            try:
+                await asyncio.wait_for(self.kick.wait(), max(0.05, min(wakes) - time.monotonic()))
+            except asyncio.TimeoutError:
+                pass
+
+    async def _start_due_chats(self) -> None:
+        for name, (when, reason, detail) in list(self.due.items()):
+            wait = self.chat_waits.get(name)
+            if (
+                reason == _CHAT_REASON
+                and when <= time.monotonic()
+                and getattr(wait, "person", False)
+            ):
+                self.due[name] = picked = (math.inf, reason, detail)
+                await self._paced(self._send_due(name, picked), paced=False)
+
+    async def _send_due(self, name: str, picked: tuple[float, str, str]) -> None:
+        """Resume a picked *name*: its entry stays in ``due`` with no time until its
+        dispatch takes it (:meth:`_claim`), so a Stop before then finds and drops it."""
+        try:
+            await self._resume(name, picked[1], picked[2], picked)
+        finally:
+            if self.due.get(name) is picked:  # returned before its dispatch
+                del self.due[name]
+            self.kick.set()  # the loop may wait on this entry alone
+
+    def _send_signed_out(self, name: str) -> Any:
+        """A parked worker's resume, picked into ``due`` as a due one is, so a Stop
+        before its dispatch takes it (:meth:`_claim`) finds and drops it."""
+        self.due[name] = picked = (math.inf, "signed_out", "")
+        return self._send_due(name, picked)
+
+    def _claim(self, name: str, picked: tuple[float, str, str] | None) -> bool:
+        """At the dispatch: whether the resume is still wanted (no Stop dropped it)."""
+        if picked is None:
+            return True
+        if self.due.get(name) is not picked:
+            return False
+        del self.due[name]
+        return True
+
+    async def _paced(self, coro: Any, *, paced: bool = True) -> None:
+        """Start *coro* as its own task, at most ``RESUMES_PER_SEC`` a second (unless not *paced*)."""
+        wait = self.next_start - time.monotonic()
+        if wait > 0 and paced:
+            await asyncio.sleep(wait)
+        self.next_start = max(time.monotonic(), self.next_start) + 1.0 / RESUMES_PER_SEC
+        task = asyncio.get_running_loop().create_task(coro)
+        self.inflight.add(task)
+        task.add_done_callback(self.inflight.discard)
+        _track(self.state, task)
+
+    # -- one resume -----------------------------------------------------------------
+
+    @_never_escapes
+    async def _release_hold(self, name: str) -> None:
+        from kiro_crew.dashboard import chat_handlers as _ch
+
+        on_stop = self.held_stops.pop(name, None)
+        slot = self.state._slots.get(name)
+        if slot is None:
+            return
+        if on_stop is not None and _stopped_since_hold(lambda: on_stop(False), slot):
+            self.state.push_slots_update()
+        if slot.running or not slot._queue:
+            return
+        logger.info("worker recovery: throttle hold on %s ended; starting its retry", name)
+        try:
+            await _ch._start_next_queued_turn(self.state, slot)
+        except Exception:  # held again (``_missed``): back only while its retry is queued
+            if on_stop and _ch.SYNTHETIC_RECOVERY_KIND in [e.get("kind") for e in slot._queue]:
+                self.held_stops[name] = on_stop
+            raise
+        self.state.push_slots_update()
+
+    @_never_escapes
+    async def _resume(
+        self,
+        name: str,
+        reason: str,
+        detail: str,
+        picked: tuple[float, str, str] | None = None,
+        saved: asyncio.Future[bool] | None = None,
+    ) -> None:
+        from kiro_crew.dashboard import chat_handlers as _ch
+        from kiro_crew.dashboard import transient_resume
+        from kiro_crew.dashboard.chat_delivery import START_BACKGROUND_META_KEY
+        from kiro_crew.dashboard.chat_handlers import SlotContinueRefusal
+        from kiro_crew.dashboard.chat_resume_all import _memory_preparation_settled
+        from kiro_crew.dashboard.state import load_window_off_loop
+
+        if reason == transient_resume.REASON:
+            await transient_resume.fire(self, name)
+            return
+        state = self.state
+        slot = state._slots.get(name)
+        if slot is None:
+            return
+        session_key = _session_key(slot)
+        found = await asyncio.to_thread(open_item, session_key, strict=True)
+        if found is None:
+            return
+        await load_window_off_loop(slot)  # the rows the Stop's report is read against
+        # ``meta.recovery_stop_told`` on a row of the turn: the gateway told a Stop on it.
+        if reason != "stopped" and any("recovery_stop_told" in r["meta"] for r in _dead_rows(slot)):
+            return  # a Stop already told on this turn: never sent, never said again
+        if not auto_resume_on() or reason == "stopped":  # off since, or a Stop: told, never sent
+            self.starts_taken.discard(name)  # the bell below is that start's own
+            turns = getattr(slot, "_turns_started", 0)
+            if slot.running or not _ch._is_interrupted(slot):
+                return  # running again, or it went on and reported: no death to tell
+            if self.stop_turns.pop(name, turns) != turns:
+                return  # a newer turn began after the Stop: its own death tells itself
+
+            note = "chat_stopped_signed_out" if reason == "signed_out" else "chat_stopped_error"
+            bell = SimpleNamespace(state=state, slot=slot, session_key=session_key)
+            return await self._stopped(bell, note, found, reason, detail, saved)
+        conductor_key, item_id, item = found
+        if not _conductor_live(state, conductor_key):
+            await self._file_gone_conductor(session_key, conductor_key, item_id, item)
+            return
+        self.starts_taken.discard(name)  # the start it took is being resumed now
+        blocked = item.status == "blocked"
+        attempt = tries_spent(item.summary, blocked=blocked) + 1
+        why = WHY.get(reason, WHY["error"]) + (f": {detail}" if detail else "")
+        cap = max_tries()
+        if attempt > cap:
+            # A restart finds the give-up already said; a new death had its bell
+            # silenced (``takes_dead_turn``), so the report is filed again.
+            gave_up = blocked and tries_spent(item.summary, blocked=True) == cap
+            if reason != "restart" or not gave_up:
+                await self._give_up(
+                    session_key, conductor_key, item_id, attempt - 1, reason, detail
+                )
+            return
+        await _memory_preparation_settled(state)
+        await load_window_off_loop(slot)
+        if slot.running:
+            return
+        trace = f"{TRACE_PREFIX} {attempt}/{cap}: {why}"
+        if reason == "signed_out" and slot._queue:
+            # The sign-in failure held the queue (``_last_turn_auth_required``); it
+            # holds the turn's own retry, so letting the queue go IS the resume.
+            if not await self._trace(
+                session_key, conductor_key, item_id, trace, RESUME_WAKE_AT_SECS
+            ):
+                await self._missed(name, reason, detail)
+                return
+            if not self._claim(name, picked):
+                return  # a Stop dropped it while it was paced or prepared
+            slot._last_turn_auth_required = False
+            if await _ch._start_next_queued_turn(state, slot):  # it started something
+                self.trace_misses.pop(name, None)
+            state.push_slots_update()
+            return
+
+        async def trace_first() -> None:
+            # Traced under the slot lock once every awaiting refusal has passed; once
+            # the resume runs, the worker's own report must be the newest one on the
+            # item. The refusals still ahead read the transcript only: checked here
+            # first, they spend nothing.
+            if not _ch._is_interrupted(slot) or not _ch._has_conversation(slot):
+                return
+            if not await self._trace(
+                session_key, conductor_key, item_id, trace, RESUME_WAKE_AT_SECS
+            ):
+                raise SlotContinueRefusal("the resume was not recorded", TRACE_REFUSED)
+
+        def claim_then_dispatch() -> None:  # no await between it and the insert
+            if not self._claim(name, picked):  # a Stop dropped it during any await before
+                raise SlotContinueRefusal("a Stop came before the resume", "stopped_before_resume")
+            slot._last_turn_auth_required = False
+
+        try:
+            await _ch.continue_slot_turn(
+                state,
+                slot,
+                directive_user_origin=False,
+                via=VIA,
+                require_interrupted=True,
+                allow_restored_queue=True,
+                extra_meta={START_BACKGROUND_META_KEY: True},
+                resume_body=resume_body(reason, attempt, detail),
+                count_start_failures=False,
+                prepare_dispatch=trace_first,
+                before_dispatch=claim_then_dispatch,
+            )
+        except SlotContinueRefusal as exc:
+            if exc.code == TRACE_REFUSED:
+                await self._missed(name, reason, detail)
+            elif exc.code == "slot_subagents_running":
+                # Its children are still working: look again later, at no cost.
+                self.schedule(name, reason, detail, backoff_secs(0))
+            else:
+                # Running, queued, waiting on an approval, or not interrupted after
+                # all: it is moving, or waits on a person. Nothing to do.
+                logger.info("worker recovery: %s not resumed (%s)", name, exc.code)
+            return
+        except Exception:
+            logger.warning("worker recovery: resume of %s failed", name, exc_info=True)
+            self.schedule(name, reason, detail, backoff_secs(attempt))
+            return
+        self.trace_misses.pop(name, None)
+        logger.info("worker recovery: resumed %s (try %d/%d, %s)", name, attempt, cap, reason)
+
+    async def _missed(self, name: str, reason: str, detail: str) -> None:
+        """A resume that did not run (a trace that did not land, or a raise): an item
+        read as closed ends it; otherwise try again later (a signed-out worker waits
+        with the others), and ring the bell from :func:`max_tries` misses in a row on.
+        Never an untraced resume; a chat closed meanwhile has nothing left to run.
+        A failed release's Stop handler stays only on the branch that holds again."""
+        on_stop = self.held_stops.pop(name, None) if reason == "hold" else None
+        slot = self.state._slots.get(name)
+        if slot is None:
+            return  # the chat closed: nothing left to run
+        with contextlib.suppress(Exception):  # an unreadable item is a miss, not a closed one
+            if await asyncio.to_thread(open_item, _session_key(slot), strict=True) is None:
+                return
+        self.trace_misses[name] = misses = self.trace_misses.get(name, 0) + 1
+        if misses >= max_tries():
+            from kiro_crew.dashboard.chat_runner import _ring_turn_died
+
+            if (slot := self.state._slots.get(name)) is not None:  # not closed meanwhile
+                bell = SimpleNamespace(state=self.state, slot=slot, session_key=_session_key(slot))
+                _ring_turn_died(bell, "chat_stopped_error")  # type: ignore[arg-type]
+        elif reason == "signed_out":
+            self.signed_out.add(name)
+            self._ensure_running()
+        elif reason == "hold":  # a release that raised: its retry is still queued
+            if on_stop is not None:
+                self.held_stops[name] = on_stop
+            self.hold(name, time.monotonic() + backoff_secs(misses))
+        else:
+            self.schedule(name, reason, detail, backoff_secs(misses))
+
+    async def _trace(
+        self, session_key: str, conductor_key: str, item_id: str, summary: str, wake_secs: float
+    ) -> bool:
+        """File the ``progress`` trace on the item; ``wake_at`` *wake_secs* ahead.
+
+        Whether it landed: an item closed, done or reasoned meanwhile refuses it.
+        """
+        from kiro_crew.dashboard.memory_guard_report import record_gateway_report
+        from kiro_crew.work_ledger import MAX_SUMMARY_CHARS
+
+        summary = " ".join(summary.split())[:MAX_SUMMARY_CHARS]
+        wake_at = _iso_in(wake_secs)
+
+        def _apply(conductor: str, item: str, *, summary: str) -> Any:
+            return work_ledger.apply_recovery_report(
+                conductor, item, summary=summary, wake_at=wake_at
+            )
+
+        try:
+            return bool(
+                await record_gateway_report(
+                    self.state,
+                    _worker_key(session_key),
+                    conductor_key,
+                    item_id,
+                    summary,
+                    apply=_apply,
+                    operation="worker_recovery_report",
+                )
+            )
+        except Exception:
+            logger.warning("worker recovery: trace on %s failed", item_id, exc_info=True)
+            return False
+
+    async def _file_gone_conductor(
+        self, session_key: str, conductor_key: str, item_id: str, item: Any
+    ) -> None:
+        """File the gone conductor on the item once; a later look leaves it alone."""
+        from kiro_crew.dashboard.memory_guard_report import record_gateway_report
+
+        if item.status == "blocked" and item.summary == GONE_CONDUCTOR_SUMMARY:
+            return
+        logger.info("worker recovery: item %s's conductor is gone; not resumed", item_id)
+        filed = await record_gateway_report(
+            self.state,
+            _worker_key(session_key),
+            conductor_key,
+            item_id,
+            GONE_CONDUCTOR_SUMMARY,
+            apply=work_ledger.apply_setup_failure_report,
+            operation="worker_recovery_report",
+        )
+        if not filed:  # a miss: ``_missed`` reads whether the item still waits for it
+            raise RuntimeError(f"the gone conductor's report on {item_id} was not recorded")
+
+    async def _stopped(
+        self,
+        turn: Any,
+        note: str,
+        found: Any,
+        reason: str,
+        detail: str,
+        saved: asyncio.Future[bool] | None = None,
+    ) -> None:
+        """Switched off, or a Stop ended it: the bell, and a ``blocked`` report for each death. A live death is
+        new by construction; a restart's replay is new only when a turn opened after the
+        item's off report (``_opened_since``), so two restarts over one death file one."""
+        from kiro_crew.dashboard.chat_runner import _ring_turn_died
+
+        if reason == "stopped" and (rows := _dead_rows(turn.slot)):  # on disk before the tell
+            rows[0]["meta"]["recovery_stop_told"] = True  # the row ``_resume`` reads
+            # The Stop answers here, once the save returned, before the bell and report.
+            _answer(saved, await save_now(self.state, turn.slot))
+        _ring_turn_died(turn, note)  # type: ignore[arg-type]
+        if not _conductor_live(self.state, found[0]):  # found: (conductor_key, item_id, item)
+            return await self._file_gone_conductor(turn.session_key, *found)
+        said = found[2].status == "blocked" and found[2].summary.startswith(STOPPED_PREFIX)
+        if reason != "restart" or not said or _opened_since(turn.slot, found[2]):
+            await self._give_up(turn.session_key, found[0], found[1], 0, reason, detail)
+
+    async def _give_up(
+        self, session_key: str, conductor_key: str, item_id: str, spent: int, *why: str
+    ) -> None:
+        from kiro_crew.dashboard.memory_guard_report import record_gateway_report
+        from kiro_crew.work_ledger import MAX_SUMMARY_CHARS
+
+        cause, last = WHY.get(why[0], WHY["error"]), f" Last error: {why[1]}" if why[1] else ""
+        again = f"{GAVE_UP_PREFIX} {spent} tries; sending the step again resumes it."
+        summary = f"Cause: {cause}. {again}{last}"  # the cause first, the provider's words last
+        summary = summary if spent else f"{STOPPED_PREFIX} Cause: {cause}.{last}"  # 0: off
+        summary = " ".join(summary.split())
+        if len(summary) > MAX_SUMMARY_CHARS:
+            summary = summary[: MAX_SUMMARY_CHARS - 1] + "…"
+        logger.warning("worker recovery: item %s blocked: %s", item_id, summary)
+        filed = await record_gateway_report(
+            self.state,
+            _worker_key(session_key),
+            conductor_key,
+            item_id,
+            summary,
+            apply=work_ledger.apply_setup_failure_report,
+            operation="worker_recovery_report",
+        )
+        if not filed:  # a miss, as for the gone conductor's report
+            raise RuntimeError(f"the give-up on {item_id} was not recorded")
+
+    # -- a dead turn -------------------------------------------------------------------
+
+    @_never_escapes
+    async def on_dead_turn(self, turn: Any, reason: str, detail: str, note: str | None) -> None:
+        """Schedule a resume for a bound worker's dead turn, or ring the bell after all."""
+        slot = turn.slot
+        found = await asyncio.to_thread(open_item, turn.session_key)
+        if found is None:
+            if reason == "start_failed":
+                from kiro_crew.dashboard.setup_failure_report import record_setup_failure
+
+                filed = await record_setup_failure(self.state, turn.session_key, detail)
+                if (
+                    not filed
+                    and await asyncio.to_thread(bound_mailbox, turn.session_key) is not None
+                ):
+                    from kiro_crew.dashboard.chat_runner import _ring_turn_died
+
+                    _ring_turn_died(turn, "chat_stopped_error")  # type: ignore[arg-type]
+            elif note:
+                from kiro_crew.dashboard.chat_runner import _ring_turn_died
+
+                _ring_turn_died(turn, note)  # type: ignore[arg-type]
+            return
+        if not auto_resume_on() or reason == "stopped":  # the bell rings, and the item is told
+            return await self._stopped(turn, note or "chat_stopped_error", found, reason, detail)
+        if not _conductor_live(self.state, found[0]):
+            await self._file_gone_conductor(turn.session_key, found[0], found[1], found[2])
+            return
+        if reason == "signed_out":
+            self.park_signed_out(turn, note or "chat_stopped_signed_out")
+            await self._trace(
+                turn.session_key,
+                found[0],
+                found[1],
+                RECOVERY_SIGN_IN_WAIT,
+                SIGN_IN_WAKE_AT_SECS,
+            )
+            return
+        tries = tries_spent(found[2].summary, blocked=found[2].status == "blocked")
+        if tries >= max_tries() and auto_resume_on():  # filed at the death
+            await self._give_up(turn.session_key, found[0], found[1], tries, reason, detail)
+            return
+        self.schedule(slot.key, reason, detail, backoff_secs(tries))
+
+
+def _dead_rows(slot: Any) -> list[dict]:
+    """The rows with meta after *slot*'s newest turn opener, newest first."""
+    from kiro_crew.dashboard.transient_resume import _turn_row
+
+    rows = itertools.takewhile(lambda row: _turn_row(row) != "open", reversed(slot.messages))
+    return [row for row in rows if row.get("meta")]
+
+
+def _opened_since(slot: Any, item: Any) -> bool:
+    """Whether a turn opened in *slot* after *item*'s last report: a new death, not the
+    one that report names (a restart's replay of it files nothing more)."""
+    from kiro_crew.dashboard.slot_projection import summary_rows, transcript_sort_key
+
+    rows = [r.get("ts") for r in summary_rows(slot) if r.get("role") in _TURN_ROLES]
+    late = transcript_sort_key(item.last_report_at)[1] + 1  # past the report's 1 s grain
+    return any(transcript_sort_key(ts)[1] > late for ts in rows)
+
+
+def _track(state: Any, task: asyncio.Task[Any]) -> None:
+    from kiro_crew.dashboard.chat_resume_all import _track as track
+
+    track(state, task)
+
+
+def recovery(state: Any) -> _Recovery:
+    rec = getattr(state, _ATTR, None)
+    if rec is None:
+        rec = _Recovery(state)
+        setattr(state, _ATTR, rec)
+    return rec
+
+
+def _last_error_text(slot: Any) -> str:
+    for row in reversed(getattr(slot, "messages", None) or []):
+        if row.get("role") == "error":
+            text = row.get("content")
+            return " ".join(text.split())[:200] if isinstance(text, str) else ""
+        if row.get("role") in ("user", "assistant"):
+            return ""
+    return ""
+
+
+def takes_dead_turn(turn: Any, note: str) -> bool:
+    """Whether a bound worker's dead turn is this module's to carry on (no bell).
+
+    Called at the dead-turn bell's one choke point. False leaves the bell to ring
+    as today: an unbound session, or a note no resume would cure. A failed start
+    :func:`retries_start` handed over only silences the bell; a turn that died
+    before it had a client and was handed over by nothing keeps the bell.
+    """
+    if not is_bound(getattr(turn, "session_key", "")):
+        from kiro_crew.dashboard import transient_resume
+
+        return transient_resume.takes_dead_turn(turn, note)  # a chat with no item
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    reason = _NOTE_REASON.get(note)
+    if reason is None or not runtime_fabric_on():  # off: as on main (``auto_resume_on``)
+        return False
+    from kiro_crew.dashboard.chat_runner import _stop_pressed
+
+    if hasattr(turn, "_session_stop_gen_at_entry") and _stop_pressed(turn):
+        reason = "stopped"  # a turn a Stop ended is not resumed: the bell and a report
+    if getattr(turn, "client", None) is None and (reason != "signed_out" or not auto_resume_on()):
+        rec = getattr(turn.state, _ATTR, None)
+        name = turn.slot.key
+        if rec is None or name not in rec.starts_taken:
+            return False
+        rec.starts_taken.discard(name)
+        return True
+    try:
+        task = asyncio.get_running_loop().create_task(
+            recovery(turn.state).on_dead_turn(turn, reason, _last_error_text(turn.slot), note)
+        )
+    except RuntimeError:
+        return False
+    _track(turn.state, task)
+    return True
+
+
+def retries_start(turn: Any, error_text: str) -> bool:
+    """Hand a bound worker's failed session start to the recovery; whether it took it.
+
+    Only a start whose turn rang the dead-turn bell (``died_notice``) is retried: a
+    deterministic refusal (a capability or memory refusal) carries its own fix and
+    a retry repeats it, so it keeps today's ``blocked`` report at once.
+    """
+    if not getattr(turn, "died_notice", None) or not is_bound(getattr(turn, "session_key", "")):
+        return False
+    if not auto_resume_on():  # off: reported blocked at once, as for an unbound session
+        return False
+    if turn.died_notice == "chat_stopped_signed_out":
+        # The dead-turn bell parks it until the sign-in is back (takes_dead_turn).
+        return True
+    from kiro_crew.dashboard.chat_runner import _stop_pressed
+
+    stop = hasattr(turn, "_session_stop_gen_at_entry") and _stop_pressed(turn)
+    why, note = ("stopped", "chat_stopped_error") if stop else ("start_failed", None)
+    try:
+        task = asyncio.get_running_loop().create_task(
+            recovery(turn.state).on_dead_turn(turn, why, error_text, note)
+        )
+    except RuntimeError:
+        return False
+    _track(turn.state, task)
+    recovery(turn.state).starts_taken.add(turn.slot.key)
+    return True
+
+
+def _stopped_since_hold(on_stop: Callable[[], bool], slot: Any) -> bool:
+    """Drop a held retry a Stop came for during its hold; whether one was dropped.
+
+    The in-turn backoff re-reads the Stop after its wait and drops the re-send; a
+    held retry waits outside the turn, so the same read runs here, at release. Only
+    the retry itself, the recovery entry the turn put in the queue, is dropped,
+    wherever it sits (a steer the turn left can stand ahead of it).
+    """
+    from kiro_crew.dashboard.chat_utils_injected_rows import SYNTHETIC_RECOVERY_KIND
+
+    held = [i for i, e in enumerate(slot._queue) if e.get("kind") == SYNTHETIC_RECOVERY_KIND]
+    if not held or not on_stop():
+        return False
+    slot.queue_pop(held[0])
+    logger.info("worker recovery: Stop during the throttle hold on %s; retry dropped", slot.key)
+    return True
+
+
+def _answer(saved: asyncio.Future[bool] | None, landed: bool, *_done: Any) -> None:
+    if saved is not None and not saved.done():
+        saved.set_result(landed)
+
+
+async def save_now(state: Any, slot: Any) -> bool:
+    """Save *slot* now; whether it landed. A failure keeps main's best effort: the slot
+    is marked dirty, so the periodic flush writes it again."""
+    from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
+
+    try:
+        return await save_slot_off_loop(state, slot, best_effort=False)
+    except Exception as exc:  # noqa: BLE001 - see the docstring
+        slot._dirty = True
+        logger.warning(
+            "worker recovery: %s not saved (%s); the flush retries", slot.key, type(exc).__name__
+        )
+        return False
+
+
+async def stop_held(state: Any, slot: Any) -> bool | None:
+    """A person's Stop on a slot whose retry is held (the slot is idle): drop that
+    retry and end the ladder as a Stop in the turn does. ``None`` when nothing was
+    dropped, else whether the row that carries the Stop is on disk (answered after it)."""
+    from kiro_crew.dashboard import transient_resume
+
+    rec = getattr(state, _ATTR, None)
+    if rec is not None and (settled := transient_resume.stop(rec, slot)):
+        return True if settled is True else await settled  # an unbound chat's pending resume
+    on_stop = rec.held_stops.pop(slot.key, None) if rec else None
+    dropped = on_stop is not None and _stopped_since_hold(lambda: on_stop(True), slot)
+    saved = rec.stop_waits(slot, dropped) if rec is not None else None
+    return await saved if saved is not None else (True if dropped else None)
+
+
+async def hold_instead_of_sleep(
+    turn: Any, delay: float, *, on_stop: Callable[[bool], bool] | None = None
+) -> bool:
+    """For a bound worker, end the turn now and hold its retry for *delay* instead.
+
+    The in-turn backoff awaits while the turn still holds its session lease and its
+    agent-budget place; a worker turn hands both back and its queued retry waits
+    outside (``holding`` keeps ``_start_next_queued_turn`` from draining it). False
+    for any other session, which keeps sleeping in the turn as today. *on_stop* is
+    the turn's own Stop re-read for the end of the hold: it answers whether a Stop
+    came since the turn began (or, called with True, that one just came: :func:`stop_held`),
+    and when one did it ends the ladder as the in-turn wait would; the held retry is
+    then dropped. False with the runtime fabric off: the turn sleeps, as on main.
+    """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on() or not is_bound(getattr(turn, "session_key", "")):
+        return False
+    until = time.monotonic() + delay * random.uniform(1.0, 1.5)
+    rec = recovery(turn.state)
+    if on_stop is not None:
+        rec.held_stops[turn.slot.key] = on_stop
+    rec.hold(turn.slot.key, until)
+    return True
+
+
+async def resume_after_start(state: Any) -> None:
+    """At gateway start: schedule every bound worker whose turn the stop cut short.
+
+    The same candidates the Resume-all button collects, with every session counted
+    (no Crew Mode drop) and then narrowed to sessions bound to an open item. Each is
+    resumed after ``STARTUP_DELAY_SECS`` plus jitter, and the pacing spreads them.
+    Nothing with the runtime fabric off: main resumes no worker, reports no orphan
+    and restarts no unstarted batch item at a start.
+    """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return
+    from kiro_crew.dashboard.chat_resume_all import (
+        _memory_preparation_settled,
+        collect_interrupted_idle,
+    )
+
+    try:
+        await _memory_preparation_settled(state)
+    except Exception:
+        logger.warning("worker recovery: memory preparation failed; no resume at start")
+        return
+    names = [
+        (name, _session_key(slot))
+        for name, slot in collect_interrupted_idle(state, crew_mode=False, modes=None)
+    ]
+    from kiro_crew.dashboard import transient_resume, work_dispatch_batch
+
+    # Its own task: neither it nor the steps below can stop or delay the other.
+    _track(
+        state,
+        asyncio.get_running_loop().create_task(
+            transient_resume.reschedule_after_start(state, names)
+        ),
+    )
+    bound = [(name, key) for name, key in names if is_bound(key)]
+    if bound:
+        eligible = await asyncio.to_thread(lambda: [name for name, key in bound if open_item(key)])
+        rec = recovery(state)
+        for name in eligible:
+            rec.schedule(name, "restart", "", STARTUP_DELAY_SECS + random.uniform(0, 10))
+        logger.info(
+            "worker recovery: %d interrupted worker(s) to resume after the start", len(eligible)
+        )
+    await report_orphans(state)
+    # Last, once a seed turn can be admitted: the batch items the stop left unstarted.
+    await work_dispatch_batch.restart_unstarted(state)
+
+
+#: How long after the start an open item's worker must still have no session before
+#: the item is told: a dispatch in flight at the start binds before its slot exists.
+ORPHAN_GRACE_SECS = 60.0
+ORPHAN_SUMMARY = (
+    "The worker's session was not open after the Kiro Crew gateway restarted, so "
+    "nothing can resume its turn. Dispatch this item again."
+)
+
+
+#: The summary for a worker whose session is open but never got its seed.
+UNSEEDED_SUMMARY = (
+    "The worker's session was open after the Kiro Crew gateway restarted, but its "
+    "seed was never delivered, so it has nothing to do. Dispatch this item again."
+)
+#: Rows that open a turn: a session holding none was never seeded.
+_TURN_ROLES = frozenset({"user", "nudge", "inject"})
+
+
+def _never_seeded(slot: Any) -> bool:
+    """Whether *slot* holds no turn at all: no opening row, none running, none queued.
+
+    Reads the sidebar's rows (``summary_rows``), so a restored slot whose window is
+    still pending answers from its tail and nothing is read from disk on the loop.
+    """
+    from kiro_crew.dashboard.slot_projection import summary_rows
+
+    rows = summary_rows(slot) or []
+    return (
+        not getattr(slot, "turn_running", False)
+        and not getattr(slot, "running", False)
+        and not getattr(slot, "_queue", None)
+        and not any(isinstance(r, dict) and r.get("role") in _TURN_ROLES for r in rows)
+    )
+
+
+def _unseeded_keys(state: Any) -> set[str]:
+    return {
+        _worker_key(_session_key(slot))
+        for slot in list(getattr(state, "_slots", {}).values())
+        if _never_seeded(slot)
+    }
+
+
+def _live_keys(state: Any) -> set[str]:
+    keys: set[str] = set()
+    for slot in list(getattr(state, "_slots", {}).values()):
+        if _never_seeded(slot):
+            # Open but never seeded: as good as gone to the item (UNSEEDED_SUMMARY).
+            continue
+        keys.add(_worker_key(slot.key))
+        keys.add(_worker_key(_session_key(slot)))
+    for key in getattr(state, "_slots_under_construction", None) or ():
+        keys.add(_worker_key(key))
+    return keys
+
+
+def orphaned_items(live: set[str]) -> list[tuple[str, str, str]]:
+    """``(worker_key, conductor_key, item_id)`` of open items whose worker has no session.
+
+    A local binding whose item still names that worker, is open, neither ``done``
+    nor already ``blocked``, holds no reason, and whose worker key is not in *live*
+    while its conductor's is: a conductor that is gone too has nobody to tell, and a
+    ``blocked`` item already says why. Blocking IO.
+    """
+    import json
+
+    found: list[tuple[str, str, str]] = []
+    try:
+        files = sorted(work_ledger.bindings_dir().glob("*.json"))
+    except OSError:
+        return found
+    for path in files:
+        try:
+            worker = json.loads(path.read_text(encoding="utf-8")).get("worker_slot_key")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if not isinstance(worker, str) or not worker or _worker_key(worker) in live:
+            continue
+        binding = work_ledger.read_binding(worker)
+        if binding is None or _worker_key(binding[0]) not in live:
+            continue
+        item = work_ledger.read_work_item(*binding)
+        if (
+            item is None
+            or item.is_terminal
+            or item.status in ("done", "blocked")
+            or item.reason is not None
+            or item.worker_instance_id
+            or _worker_key(item.worker_session_key or "") != _worker_key(worker)
+        ):
+            continue
+        found.append((worker, binding[0], binding[1]))
+    return found
+
+
+async def report_orphans(state: Any) -> int:
+    """After a start, tell every open item whose worker session did not come back.
+
+    Checked twice, ``ORPHAN_GRACE_SECS`` apart, so a worker whose slot is still being
+    created is not reported. Each gets a ``blocked`` report (it wakes the conductor)
+    instead of staying open with no status and no reason. Returns how many.
+    """
+    from kiro_crew.dashboard.memory_guard_report import record_gateway_report
+
+    first = await asyncio.to_thread(orphaned_items, _live_keys(state))
+    if not first:
+        return 0
+    await asyncio.sleep(ORPHAN_GRACE_SECS)
+    again = set(await asyncio.to_thread(orphaned_items, _live_keys(state)))
+    unseeded = _unseeded_keys(state)
+    told = 0
+    for worker, conductor_key, item_id in first:
+        if (worker, conductor_key, item_id) not in again:
+            continue
+        got = await record_gateway_report(
+            state,
+            _worker_key(worker),
+            conductor_key,
+            item_id,
+            UNSEEDED_SUMMARY if _worker_key(worker) in unseeded else ORPHAN_SUMMARY,
+            apply=work_ledger.apply_setup_failure_report,
+            operation="worker_recovery_report",
+        )
+        told += bool(got)
+    logger.info("worker recovery: %d item(s) whose worker session did not come back", told)
+    return told

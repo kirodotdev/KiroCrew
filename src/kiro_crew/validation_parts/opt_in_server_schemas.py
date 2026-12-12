@@ -279,6 +279,11 @@ WORK_LEDGER_READ_SCHEMA = ToolSchema(
         # whether it PARSES is the route's check, with the store's own reader.
         FieldSpec("since", str, max_len=40),
         FieldSpec("compact", bool),
+        # ``summary``: counts for the whole board and one page of the rows that need
+        # the conductor; ``limit`` and ``after`` page it (``work_board_summary``).
+        FieldSpec("summary", bool),
+        FieldSpec("limit", int, min_val=1, max_val=200),
+        FieldSpec("after", str, max_len=16, pattern=re.compile(r"^\d{1,2}:it_[0-9a-f]{8}$")),
     ],
 )
 WORK_LEDGER_REBUILD_SCHEMA = ToolSchema(tool_name="work_ledger_rebuild")
@@ -300,8 +305,9 @@ WORK_LEDGER_RECORD_SCHEMA: ToolSchema = ToolSchema(
         FieldSpec("goal", str, max_len=2000),
         FieldSpec("round", int, min_val=0, max_val=1_000_000),
         FieldSpec("fails", int, min_val=0, max_val=1_000_000),
-        # The store re-checks the same range; refusing here names the field early.
-        FieldSpec("concurrency_cap", int, min_val=1, max_val=32),
+        # The widest range the store accepts (the runtime fabric's); the store refuses
+        # past the bound in force (``work_ledger_records.max_goal_concurrency_cap``).
+        FieldSpec("concurrency_cap", int, min_val=1, max_val=1_000_000),
         FieldSpec("new_goal", bool),
         # ``ask``: the store re-checks every cap and that ``pick`` is one of the labels.
         FieldSpec("what", str, max_len=WORK_ASK_WHAT_CHARS),
@@ -404,6 +410,10 @@ MCP_WORK_SCHEMAS: dict[str, ToolSchema] = {
         fields=[
             FieldSpec("items", list, max_items=256),
             next(f for f in WORK_LEDGER_RECORD_SCHEMA.fields if f.name == "item_id"),
+            # ``settle``: record each verdict and close each pass, as the caller;
+            # ``close_workers``: with it, close each accepted item's worker chat.
+            FieldSpec("settle", bool),
+            FieldSpec("close_workers", bool),
         ],
     ),
 }

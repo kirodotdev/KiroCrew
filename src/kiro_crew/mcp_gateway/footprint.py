@@ -49,7 +49,6 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kiro_crew import platform_compat
 from kiro_crew.mcp_gateway import STUB_MODULE
 from kiro_crew.mcp_gateway.hashing import expand_stub_flags
 from kiro_crew.mcp_utils import mcp_server_alias
@@ -192,7 +191,9 @@ def measure(
     Returns ``None`` when the process table cannot be read at all (off Linux,
     ``/proc`` unlistable).
     """
-    children = platform_compat.proc_child_map(proc_root=proc_root)
+    from kiro_crew.proc_walk_shared import measured_child_map
+
+    children = measured_child_map(proc_root=proc_root)
     if children is None:
         return None
     # One name space: a stub's ``--server`` and the pool's backend rows carry

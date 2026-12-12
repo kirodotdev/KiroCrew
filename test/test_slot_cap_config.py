@@ -168,8 +168,21 @@ def test_the_default_still_refuses_the_fifty_first_session(tmp_path: Path, monke
     assert err.value.status == 409
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize("raw", ["1", "sessions_per_creator"])
+def test_kirocrew_no_limits_lifts_the_per_creator_cap(tmp_path: Path, monkeypatch, raw):
+    """A conductor dispatching 64 workers had 14 refused at 50 under
+    ``KIROCREW_NO_LIMITS=all``, the switch that lifts every limit for a measuring run."""
+    monkeypatch.setenv("KIROCREW_NO_LIMITS", raw)
+    state = _make_state(tmp_path)
+    lead = _caller(state, monkeypatch)
+    _hold(state, lead, DEFAULT_MAX_PER_CREATOR)
+
+    assert _create(state, lead)["ok"] is True
+
+
 def test_a_raised_cap_admits_a_create_the_default_refuses(tmp_path: Path, monkeypatch):
-    _set_cap(tmp_path, 60)
+    _set_cap(tmp_path, DEFAULT_MAX_PER_CREATOR + 10)
     state = _make_state(tmp_path)
     lead = _caller(state, monkeypatch)
     _hold(state, lead, DEFAULT_MAX_PER_CREATOR)

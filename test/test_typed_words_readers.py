@@ -118,14 +118,14 @@ READERS: dict[str, Reader] = {
         "judges the chat's reply language under Auto from the person's own words; a "
         "turn marked injected is not judged",
     ),
-    "src/kiro_crew/dashboard/chat_turn/prompt_assembly.py::_context_but_typed_words": Reader(
+    "src/kiro_crew/dashboard/chat_turn/prompt_mentions.py::_context_but_typed_words": Reader(
         {"SOURCE_USER": 2},
         0,
         "splits a mention's expansion into the body as injected context and the words "
         "typed beside it as the user segment; it reads the user segment only to keep "
         "those typed words the person's, so it narrows toward context and grants nothing",
     ),
-    "src/kiro_crew/dashboard/chat_turn/prompt_assembly.py::_resolve_prompt_mention": Reader(
+    "src/kiro_crew/dashboard/chat_turn/prompt_mentions.py::_resolve_prompt_mention": Reader(
         {"SOURCE_USER": 1},
         0,
         "labels a package prompt's body as injected context and the words typed beside "

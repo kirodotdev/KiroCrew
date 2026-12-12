@@ -70,11 +70,13 @@ def conducting_worker_kit(spec: dict[str, Any]) -> dict[str, Any]:
     # ``agent`` facade's module graph is heavy and must not load with every
     # importer of the worker projection, and the rules live behind that facade.
     from kiro_crew import agent as agent_mod
+    from kiro_crew import fabric_fields
     from kiro_crew.context_assembly.member import ledger_rules_block
     from kiro_crew.platform.governance import sanitize_agent_config_governance
 
     allowed = [ref for ref in spec.get("allowedTools") or [] if isinstance(ref, str)]
-    for ref in (*agent_mod._LEDGER_CONDUCTOR_WORK_GRANTS, *agent_mod._CONDUCTOR_DASHBOARD_GRANTS):
+    dashboard = fabric_fields.granted(agent_mod._CONDUCTOR_DASHBOARD_GRANTS)
+    for ref in (*agent_mod._LEDGER_CONDUCTOR_WORK_GRANTS, *dashboard):
         if ref not in allowed:
             allowed.append(ref)
     spec["allowedTools"] = allowed

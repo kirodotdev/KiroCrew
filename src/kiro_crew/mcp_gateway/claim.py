@@ -43,7 +43,8 @@ import logging
 import os
 import secrets
 from collections import OrderedDict
-from typing import Any, Optional
+from collections.abc import Collection
+from typing import Any, Callable, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.loop_lock import LoopBoundLock
@@ -289,9 +290,9 @@ async def send_claim(
     claim pool that cannot run the build (the host refused it a thread,
     ``RuntimeError`` or ``MemoryError``, or it refuses new work after shutdown
     at exit) logs at warning and returns False rather than raising into the
-    session start that awaits the claim — the stub-side recaller poll remains
-    as the fallback repair path, and a claim retry happens naturally on the
-    next rekey.
+    session start that awaits the claim. A stub with no session token may still
+    be named by its recaller poll; a token-carrying one waits for a later claim,
+    which the next turn's ``reclaim`` sends.
     """
     try:
         return await asyncio.wait_for(
@@ -309,7 +310,13 @@ async def send_claim(
         )
     except (OSError, asyncio.TimeoutError, ValueError, RuntimeError, MemoryError) as exc:
         logger.warning(
-            "claim-push failed (recaller fallback still applies): pid=%d " "session_key=%s: %s",
+            "claim-push failed (%s): pid=%d session_key=%s: %s",
+            # gatewayd never lets a recaller name a token-carrying stub (``daemon.identity``).
+            (
+                "its stubs stay unnamed until a later claim lands"
+                if stub_session_token
+                else "recaller fallback still applies"
+            ),
             pid,
             session_key,
             exc,
@@ -450,11 +457,45 @@ def _remember_claim(stub_session_token: str, frame: dict) -> None:
     """
     _SENT_CLAIMS.pop(stub_session_token, None)
     _SENT_CLAIMS[stub_session_token] = frame
-    for token, kept in list(_SENT_CLAIMS.items()):
-        if len(_SENT_CLAIMS) <= MAX_SESSION_BINDINGS:
-            return
-        if not platform_compat.pid_exists(kept["pid"]):
-            _SENT_CLAIMS.pop(token, None)
+    _drop_dead_over_cap(_SENT_CLAIMS, "claim", lambda kept: kept["pid"])
+
+
+#: Per table over the cap with every entry live, the size the next pass waits for.
+_NEXT_PASS: dict[str, int] = {}
+
+
+def _drop_dead_over_cap(
+    table: "OrderedDict[str, Any]", name: str, pid_of: Callable[[Any], int]
+) -> list[str]:
+    """Past the cap drop the oldest entries whose runtime pid is gone; return their tokens.
+
+    A pass that leaves *table* over the cap is not rerun until it doubles; logged once.
+    One that ends at or under the cap forgets that mark and logs nothing.
+    """
+    if len(table) <= MAX_SESSION_BINDINGS:
+        _NEXT_PASS.pop(name, None)
+        return []
+    if len(table) <= _NEXT_PASS.get(name, 0):
+        return []
+    dropped: list[str] = []
+    for token, kept in list(table.items()):
+        if len(table) <= MAX_SESSION_BINDINGS:
+            break
+        if not platform_compat.pid_exists(pid_of(kept)):
+            table.pop(token, None)
+            dropped.append(token)
+    if len(table) <= MAX_SESSION_BINDINGS:  # the overflow ended: no mark, no line
+        _NEXT_PASS.pop(name, None)
+        return dropped
+    if name not in _NEXT_PASS:
+        logger.warning(
+            "%s cache holds %d live sessions, over the %d backstop; " "not evicting a live session",
+            name,
+            len(table),
+            MAX_SESSION_BINDINGS,
+        )
+    _NEXT_PASS[name] = 2 * len(table)
+    return dropped
 
 
 def forget_agent_binding(stub_session_token: str) -> None:
@@ -479,21 +520,9 @@ def _evict_dead_bindings_over_cap() -> None:
     daemon restart. If every entry over the cap is still live, they are kept and
     the overflow is logged once rather than evicting one of them.
     """
-    if len(_BOUND_AGENTS) <= MAX_SESSION_BINDINGS:
-        return
-    for token, (pid, _start, _agents) in list(_BOUND_AGENTS.items()):
-        if len(_BOUND_AGENTS) <= MAX_SESSION_BINDINGS:
-            return
-        if not platform_compat.pid_exists(pid):
-            _BOUND_AGENTS.pop(token, None)
-            _CONFINED_BINDINGS.discard(token)
-    if len(_BOUND_AGENTS) > MAX_SESSION_BINDINGS:
-        logger.warning(
-            "agent-binding cache holds %d live sessions, over the %d backstop; "
-            "not evicting a live session",
-            len(_BOUND_AGENTS),
-            MAX_SESSION_BINDINGS,
-        )
+    _CONFINED_BINDINGS.difference_update(
+        _drop_dead_over_cap(_BOUND_AGENTS, "agent-binding", lambda kept: kept[0])
+    )
 
 
 #: How deep :func:`stub_entry_agents` looks: the ``session/new`` params, a
@@ -737,7 +766,9 @@ async def replay_agent_bindings(socket_path: Optional[str]) -> int:
     return sent
 
 
-async def replay_claims(socket_path: Optional[str]) -> int:
+async def replay_claims(
+    socket_path: Optional[str], tokens: Optional[Collection[str]] = None
+) -> int:
     """Re-send the last claim of every live session to the daemon on *socket_path*.
 
     A restarted daemon holds no token -> session claims (they live only in its
@@ -752,12 +783,13 @@ async def replay_claims(socket_path: Optional[str]) -> int:
     older frame. A session whose runtime process is gone is dropped, not named:
     its pid may belong to another process by now. A daemon that does not answer
     within the claim budget ends the replay, so the agent bindings are not kept
-    waiting behind one timeout per session.
+    waiting behind one timeout per session. *tokens*, when given, limits it to
+    those sessions, in the same order.
     """
     if not socket_path:
         return 0
     sent = 0
-    for token in list(_SENT_CLAIMS):
+    for token in [t for t in _SENT_CLAIMS if tokens is None or t in tokens]:
         async with _CLAIM_ORDER:
             frame = _SENT_CLAIMS.get(token)
             if frame is None:

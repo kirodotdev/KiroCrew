@@ -144,6 +144,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     # Owner gate (handlers_instances_gate._guard); writes nothing.
     ("GET", "/api/instances/bots"): RouteAccess("instances.bots.read", UNSTABLE),
+    # Internal secret plus the ledger fence (handlers/work_grant_mcp.py): adds MCP
+    # servers to the worker an open item on the caller's own ledger is bound to.
+    ("POST", "/api/work-ledger/grant-mcp"): RouteAccess("work_ledger.mcp_grant.change", UNSTABLE),
     # Owner gate (handlers_instances_gate._guard); mints a pane-relay capability
     # (instance_pane_relay), refused while instances.pane_relay is off and unless
     # the forward is up. RFC rfc-remote-crew-pane-relay, Phase 1a.
@@ -254,6 +257,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/tailnet/mobile/clear-overrides"): RouteAccess(
         "tailnet.mobile.clear_overrides", UNSTABLE
     ),
+    # The work ledger's gate (handlers/work_ledger.py): the caller's own ledger only.
+    # Creates every item of a batch, then starts their sessions after the reply.
+    ("POST", "/api/work-ledger/dispatch"): RouteAccess("work_ledger.dispatch", UNSTABLE),
+    # Strict internal path (/api/agent-ask), plus each entry's own signed session token
+    # checked against the card's owner (handlers/agent_ask_watch.py). It marks the
+    # named cards polled, so it is not a `.read`.
+    ("POST", "/api/agent-ask/watch"): RouteAccess("agent_ask.watch", UNSTABLE),
     # Gateway auth middleware: 403 without a token (tips.api_tips_exploratory); reads only.
     ("GET", "/api/tips/exploratory"): RouteAccess("tips.exploratory.read", UNSTABLE),
     # Gateway auth middleware, as the artifact detail route (artifacts_parts/library_reads.py);

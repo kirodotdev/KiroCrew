@@ -220,7 +220,7 @@ async def _apply_source_link_unlink(request: web.Request) -> web.Response:
         # turns a committed 200 into a 500 the client rolls back — it only flags
         # ``publication_needed`` so a later push re-converges the client with disk.
         try:
-            state.push_slots_update()
+            state.push_slots_update(inline=True)
             publication_needed = False
         except Exception:
             publication_needed = True

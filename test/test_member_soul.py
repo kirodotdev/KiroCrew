@@ -497,3 +497,25 @@ class TestRouteRefusals:
                 )
         assert resp.status == 200
         state.sessions.mark_needs_reinjection.assert_called_once()
+
+
+class TestTurnPathConfigRead:
+    def test_member_soul_reads_the_member_sections_config(self, monkeypatch):
+        """The Soul resolves from the config read the member section uses (main's
+        ``context.config`` memo, 1626585a402), so a turn's Soul and its member section
+        never resolve against two configs."""
+        from kiro_crew.config import load_memo
+
+        adopted = KiroCrewConfig()
+        adopted.agents = {ADA: KiroCrewAgentConfig(kiro_agent="kirocrew", description="Ada")}
+        monkeypatch.setattr(
+            load_memo,
+            "memoized",
+            lambda key, load, pick: pick(adopted if key == "context.config" else load()),
+        )
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: KiroCrewConfig()))
+        write_member_soul(ADA, member=ADA, text="ADA_SOUL_TEXT", voice=True)
+
+        from kiro_crew.context_assembly.member import member_soul
+
+        assert member_soul(ADA, member_is_id=False) == ("ADA_SOUL_TEXT", True)

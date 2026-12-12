@@ -1330,6 +1330,38 @@ def test_the_host_token_scan_can_fail() -> None:
         assert not _host_tokens(spelling, hosts), spelling
 
 
+@pytest.mark.parametrize("backend, lifted", [("kas", True), ("claude", False), ("codex", False)])
+def test_the_scope_and_xdist_hops_judge_the_engines_own_backend(
+    monkeypatch, tmp_path, runtime_fabric_on, backend, lifted
+) -> None:
+    """On a KAS gateway whose chats share, the scope built for a claude or codex engine
+    and its xdist cap read main's memory guards (``limits_off.arriving``); a KAS
+    engine's read the gateway's lift."""
+    from kiro_crew import limits_off
+
+    for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV, limits_off.START_LIMITS_ENV):
+        monkeypatch.delenv(env, raising=False)
+    monkeypatch.setattr(limits_off, "_default_backend", lambda: "kas")
+    monkeypatch.setattr(limits_off, "_backend_shares", lambda b: b == "kas")
+    _launch_env(monkeypatch)
+    seen: list[tuple[str, bool]] = []
+
+    def _scope(argv):
+        seen.append(("scope", limits_off.lifted(limits_off.HOST_MEMORY)))
+        return argv
+
+    def _xdist(env):
+        seen.append(("xdist", limits_off.lifted(limits_off.HOST_MEMORY)))
+
+    tools = dataclasses.replace(
+        _launch_tools(_Recording(), scratch=_Scratch(tmp_path / "scratch")),
+        cgroup_scope_argv=_scope,
+        inject_xdist_auto_cap=_xdist,
+    )
+    _run_launch(_FakeHost(tmp_path), _request(backend=backend), tools)
+    assert seen == [("scope", lifted), ("xdist", lifted)]
+
+
 def test_the_post_spawn_stop_gets_the_spawns_own_instance_token(monkeypatch, tmp_path) -> None:
     """The token the spawn stamps on the child's environment is the one the post-spawn
     stop vouches a reaped leader's group with."""

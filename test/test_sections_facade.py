@@ -26,6 +26,7 @@ _OWNERS = tuple(
         "agent_env",
         "agent_fields",
         "agent",
+        "agent_permissions",
         "session",
         "limits",
         "tailnet",

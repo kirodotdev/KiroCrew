@@ -990,6 +990,14 @@ ACP_BACKEND_PROMPT_HANDLER_COMMANDS: Mapping[str, frozenset[str]] = MappingProxy
 # line either.
 ACP_BACKENDS_STRUCTURED_REFUSAL = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 
+# Backends whose throttle error frame names Kiro's per-user request-rate limit
+# (``USER_REQUEST_RATE_EXCEEDED`` or the engine's own sentence for it, read by
+# ``acp.user_rate_limit_errors.is_user_rate_limit``): the reason the agent budget's
+# learned throttle cap learns from (``kiro_crew.learned_throttle_cap``). Kiro CLI and
+# KAS both answer through Kiro's service. A harness outside it never moves the cap,
+# and its throttles hold new agent turns instead (``AgentBudget.note_throttle``).
+ACP_BACKENDS_LEARNED_THROTTLE_CAP = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
+
 # Backends that report a TERMINAL provider failure of a prompt turn as an
 # ``agent_message_chunk`` with no ``messageId``, and then answer the prompt with
 # ``stopReason: "end_turn"`` as though the turn had succeeded.
@@ -1081,6 +1089,18 @@ ACP_BACKENDS_REPORT_USAGE = frozenset(
 # prompt timeout, so it stays out until its end signal is known.
 # See docs/request-for-change/rfc-agent-started-turns.md.
 ACP_BACKENDS_AGENT_STARTED_TURNS = frozenset({ACP_BACKEND_CLAUDE})
+
+# Backends on whose runtime sessions a PERMISSION REQUEST that arrives while no turn
+# reads opens an agent-started turn on the session it is routed to, so it gets the
+# chat's mode policy and approval card instead of the between-turns fail-closed
+# answer. Only a request opens one, and the turn ends once its queue stays empty for
+# one poll (``session_handle_dispatch.QUEUE_POLL_SECS``), since such a backend marks
+# no cycle end. KAS is the member: a workflow step's request names the step's
+# session and is routed to the run's parent (``_kiro/workflow/node_start``), and the
+# step keeps running after the parent's turn ends
+# (``test/fixtures/acp_frames/kas/workflow-run-live.jsonl``). kiro-cli is not a member:
+# it runs no workflow engine whose steps outlive the turn.
+ACP_BACKENDS_REQUEST_STARTED_TURNS = frozenset({ACP_BACKEND_KAS})
 
 # Backends where, while a native sub-agent's card is open, a permission request on
 # the session is the sub-agent's and not the parent's own. Only a member may take

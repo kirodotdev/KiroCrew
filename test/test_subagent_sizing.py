@@ -132,6 +132,9 @@ class TestTheSubagentAutoCapIsACountCeiling:
             "agent.subagent_mem_buffer_pct",
             "agent.subagent_cost_gb",
             "session.pool_size",
+            "agent.acp_backend",
+            "agent.chat_runtime_sharing_harnesses",
+            "dashboard.feature_previews",
         )
         assert set(SubagentManager.SIZING_CONFIG_PATHS) <= set(SubagentManager.LIVE_CONFIG_PATHS)
 

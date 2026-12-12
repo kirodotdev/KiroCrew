@@ -7,6 +7,7 @@ under load.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from typing import Any, Final, cast
 
@@ -176,6 +177,7 @@ from kiro_crew.crew_log.projection_worktree import (
     _worktree_start,
     _worktree_step,
 )
+from kiro_crew.crew_log.schema import MAX_ENTRY_BYTES
 
 # The ledger fold reads a record whose semantics -- which phases end a workstream,
 # which event kinds exist, how much of each field is kept -- belong to the ledger
@@ -437,6 +439,37 @@ def _work_opaque(state: Mapping[str, Any]) -> int:
     return count
 
 
+#: Added to each whole-kept value's serialized size: a Python dict holds a few times
+#: its JSON bytes, and a tiny map's fixed cost is larger than its text.
+_OPAQUE_OVERHEAD_BYTES = 512
+_OPAQUE_SIZE_FACTOR = 4
+
+
+def _opaque_size(value: Any) -> int:
+    try:
+        raw = len(json.dumps(value, ensure_ascii=False, default=str).encode("utf-8"))
+    except (TypeError, ValueError):
+        return MAX_ENTRY_BYTES
+    return _OPAQUE_OVERHEAD_BYTES + _OPAQUE_SIZE_FACTOR * raw
+
+
+def _work_opaque_bytes(state: Mapping[str, Any]) -> int:
+    """``work``: what :func:`_work_opaque`'s values weigh, each by its own size."""
+    total = 0
+    items = state.get("items")
+    if isinstance(items, dict):
+        for item in items.values():
+            if isinstance(item, Mapping):
+                for key in ("acceptance", "artifacts"):
+                    if item.get(key):
+                        total += _opaque_size(item[key])
+    parked = state.get("parked")
+    if isinstance(parked, dict):
+        for held in parked.values():
+            total += _opaque_size(held)
+    return total
+
+
 def _panel_rows(state: Mapping[str, Any]) -> int:
     """``panel``: each owner keeps one whole published document and its history tail.
 
@@ -656,6 +689,7 @@ _FOLDS: Final[dict[str, _Fold]] = {
         copy_state=_work_copy,
         count_rows=_work_rows,
         count_opaque=_work_opaque,
+        weigh_opaque=_work_opaque_bytes,
         # Four past the base. The state carries ``closed``, ``tombstones`` and
         # ``forgotten``, and a closed item past the window leaves ``items``: a
         # savepoint of the shape that holds every item would resume holding them.

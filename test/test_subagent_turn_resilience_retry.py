@@ -1292,3 +1292,65 @@ async def test_a_throttle_on_a_row_that_already_ended_stops_the_run():
     assert "throttling" in info.error
     assert calls == ["built_message"]  # no in-turn retry
     assert mgr._taskq.state_of(info.id) == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_a_subagent_turn_teaches_from_its_own_retry(monkeypatch):
+    """A sub-agent's throttle teaches the agent budget's learned cap (one shared call)."""
+    from kiro_crew import learned_throttle_cap
+    from kiro_crew.acp.transport_errors import AcpError
+
+    taught: list[str] = []
+    monkeypatch.setattr(
+        learned_throttle_cap,
+        "teach_from_throttle",
+        lambda exc, *, key="", account="", signal=None: taught.append(key) or True,
+    )
+    err = AcpError("ThrottlingException: too many requests", transient=True)
+    err.throttle = True
+    err.user_rate_limit = True
+
+    calls: list[str] = []
+
+    def stream_factory(msg: str, *a, **kw):
+        calls.append(msg)
+
+        async def _gen():
+            if len(calls) == 1:
+                raise err
+            yield _text_event("done")
+            yield _complete_event()
+
+        return _gen()
+
+    mgr = _manager(_mock_sessions(stream_factory))
+    with patch("kiro_crew.subagent.transient_retry_delay", return_value=0.0):
+        info = await _spawn_and_wait(mgr)
+    assert "done" in info.result
+    assert len(taught) == 1 and taught[0]
+
+
+@pytest.mark.asyncio
+async def test_a_subagent_parked_on_the_coordinator_is_off_the_learned_cap(monkeypatch):
+    """A run parked by the dependency coordinator has no model call in flight: it
+    stops counting against the agent budget's learned cap while it waits."""
+    from kiro_crew import agent_budget
+
+    budget = agent_budget.AgentBudget(read_free=lambda: 64, floor=0, cap_enabled=lambda: True)
+    learned = budget._cap()
+    learned.cap = learned.level = 5  # a cap learned just now
+    learned._throttle_at = time.monotonic()
+    monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)
+    calls, stream_factory = _throttle_first_prompt()
+    mgr = _manager(_mock_sessions(stream_factory))
+    await wait_taskq_open(mgr)
+    seen: list[int] = []
+
+    async def _park(info, signal):
+        seen.append(budget.agent_in_flight)
+        return True
+
+    mgr._yield_for_dependency = _park
+    info = await _spawn_with_queue(mgr)
+    assert info.error == ""
+    assert seen == [0]  # the parked run is not an agent turn in flight

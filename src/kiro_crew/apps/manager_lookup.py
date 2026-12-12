@@ -11,10 +11,12 @@ as ``kiro_crew.apps.manager.<name>``, and a patch there reaches this module too
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import json
 import logging
 import stat
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
@@ -296,11 +298,12 @@ def _app_agent_names(
 
     names: set[str] = set()
     screened_root = screen_app_path(app_root) if manifest.agents else None
-    accepted = [
-        rel
-        for rel in map(str, manifest.agents)
-        if rel and not _app_path_refusal(rel, app_root, screened_root)
-    ]
+    rels = [rel for rel in map(str, manifest.agents) if rel]
+    accepted = [rel for rel in rels if not _app_path_refusal(rel, app_root, screened_root)]
+    # A refused path is a refused read (an unchecked root refuses every path): noted
+    # without a stat, so an answer that rests on it is never remembered.
+    for rel in set(rels).difference(accepted):
+        _note_read(app_root / rel, None)
     admit = None
     if shipped:
         from kiro_crew.skills_discovery import _builtin_app_file_admission
@@ -308,6 +311,7 @@ def _app_agent_names(
         admit = _builtin_app_file_admission(app_root, [APP_MANIFEST_FILENAME, *accepted])
     for rel in accepted:
         data = _owner_json(app_root / rel, admit_hardlinked=admit)
+        _note_read(app_root / rel, data)
         if data is None:
             continue
         name = data.get("name", Path(rel.replace("\\", "/")).stem)
@@ -366,7 +370,7 @@ def owning_app_for_agent(
             # One session start asks this for each of its sub-agent targets.
             declared = reuse(
                 ("app-agents", str(entry)),
-                functools.partial(_declared_agents, entry),
+                functools.partial(_remembered_declared_agents, entry),
                 weight=lambda kept: len(str(entry))
                 + (len(kept[0]) + sum(map(len, kept[2])) if kept else 0),
             )
@@ -381,6 +385,80 @@ def owning_app_for_agent(
     return None
 
 
+#: ``str(entry)`` -> (the stamps of every file :func:`_declared_agents` read for it,
+#: its answer). Each chat start asks who owns its agent, and reading every app's
+#: manifest and agent files through the screened reader took 70-90 ms on an idle
+#: 20-app home, far more in a burst. An answer is reused only while every file it was
+#: read from stats the same; any change, a file gone or a stat that fails reads the
+#: app again, through the same screens.
+_DECLARED_MEMO: dict[str, tuple[tuple[Any, ...], Any]] = {}
+_DECLARED_MEMO_MAX = 512
+_RACY_WINDOW_NS = 2_000_000_000
+#: The files :func:`_declared_agents` reads, collected for :func:`_remembered_declared_agents`.
+_READS: contextvars.ContextVar[list[Path | None] | None] = contextvars.ContextVar(
+    "app_declared_agent_reads", default=None
+)
+
+
+def _note_read(path: Path, data: object) -> None:
+    """Stamp *path* only once :func:`_owner_json` accepted it; a refusal is never kept."""
+    reads = _READS.get()
+    if reads is not None:
+        reads.append(path if data is not None else None)
+
+
+def _stamps(paths: list[Path | None]) -> tuple[Any, ...] | None:
+    out = []
+    for path in paths:
+        if path is None:
+            return None
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        out.append((str(path), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size))
+    return tuple(out)
+
+
+def _remembered_declared_agents(entry: Path) -> tuple[str, bool, frozenset[str]] | None:
+    """:func:`_declared_agents`, reused while the files it read are unchanged.
+
+    With the Runtime Fabric off every call reads the app again, as on main, and so does
+    every call on Windows, where ``st_ctime_ns`` is creation time: an old file edited
+    during the read would pass the racy window below.
+    """
+    from kiro_crew import platform_compat
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on() or platform_compat.IS_WINDOWS:
+        return _declared_agents(entry)
+    key = str(entry)
+    held = _DECLARED_MEMO.get(key)
+    if held is not None:
+        paths: list[Path | None] = [Path(row[0]) for row in held[0]]
+        if _stamps(paths) == held[0]:
+            return held[1]  # type: ignore[no-any-return]
+    # Kept only when no file it read changed within the racy window before the read
+    # began: a file edited while it was being read stats newer than that, so it is
+    # read again next time instead of serving the answer read before the edit.
+    # shortcut: compares the file's ctime with this host's wall clock, so a data home
+    # on a server whose clock runs more than the window behind could keep such an
+    # answer; compare against a stamp taken from the filesystem if that ever matters.
+    started_ns = time.time_ns()
+    read: list[Path | None] = []
+    token = _READS.set(read)
+    try:
+        value = _declared_agents(entry)
+    finally:
+        _READS.reset(token)
+    stamped = _stamps(read)
+    if stamped and all(row[4] < started_ns - _RACY_WINDOW_NS for row in stamped):
+        if len(_DECLARED_MEMO) >= _DECLARED_MEMO_MAX:
+            _DECLARED_MEMO.clear()
+        _DECLARED_MEMO[key] = (stamped, value)
+    return value
+
+
 def _declared_agents(entry: Path) -> tuple[str, bool, frozenset[str]] | None:
     """*entry*'s label, whether it is enabled and the agent names it declares, or
     ``None`` when *entry* is not a readable app (:func:`owning_app_for_agent`).
@@ -391,6 +469,7 @@ def _declared_agents(entry: Path) -> tuple[str, bool, frozenset[str]] | None:
     state are not read.
     """
     raw_meta = _owner_json(entry / INSTALLED_META_FILENAME)
+    _note_read(entry / INSTALLED_META_FILENAME, raw_meta)
     if raw_meta is None:
         return None
     shipped_root = shipped_builtin_app_root(entry.name)
@@ -402,6 +481,7 @@ def _declared_agents(entry: Path) -> tuple[str, bool, frozenset[str]] | None:
 
         admit = _builtin_app_file_admission(root, [APP_MANIFEST_FILENAME])
     raw_manifest = _owner_json(root / APP_MANIFEST_FILENAME, admit_hardlinked=admit)
+    _note_read(root / APP_MANIFEST_FILENAME, raw_manifest)
     if raw_manifest is None:
         return None
     manifest = AppManifest.from_dict(raw_manifest)

@@ -1,0 +1,82 @@
+"""After a restart the slot index reads no header the last process already proved.
+
+A 20,000-session home made the first ``session_units_by_slot`` after a restart read
+every unit's header on a pool thread, which held the GIL and stalled the event loop
+8.1 s (a 2000-session ramp). The proved rows are kept in a file beside the unit root,
+so the next process reads one file and only the headers of units new since.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from kiro_crew.crew_log import slot_index_file, store, store_units
+from kiro_crew.crew_log.schema import KIND_SESSION
+from kiro_crew.crew_log.store import CrewLog
+
+
+def _restart(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What a new gateway process starts with: no index in memory."""
+    monkeypatch.setattr(store_units, "_slot_index", None)
+    monkeypatch.setattr(store, "_PROVED_ROWS", [None])
+    monkeypatch.setattr(store, "_SLOT_INDEX_TRUST", [None])
+
+
+def _counting(monkeypatch: pytest.MonkeyPatch) -> "list[str]":
+    reads: "list[str]" = []
+    real = store_units._proved_header
+
+    def counted(directory: Path):
+        reads.append(directory.name)
+        return real(directory)
+
+    monkeypatch.setattr(store, "_proved_header", counted)
+    return reads
+
+
+def test_a_restart_reads_only_the_headers_of_units_new_since(monkeypatch) -> None:
+    monkeypatch.setattr(slot_index_file, "WRITE_AFTER_READS", 2)
+    store.crew_log_root(KIND_SESSION).mkdir(parents=True, exist_ok=True)
+    for i in range(5):
+        CrewLog.create(KIND_SESSION, f"sess-{i}", owner="o", agent="kirocrew", slot=f"chat-{i % 2}")
+    _restart(monkeypatch)
+    first = store_units.session_units_by_slot()
+    assert sum(len(units) for units in first.values()) == 5
+
+    _restart(monkeypatch)
+    CrewLog.create(KIND_SESSION, "sess-new", owner="o", agent="kirocrew", slot="chat-0")
+    reads = _counting(monkeypatch)
+    again = store_units.session_units_by_slot()
+    assert len(reads) == 1, reads
+    assert again["chat-0"][-1] == "sess-new"
+    assert {k: v for k, v in again.items() if k != "chat-0"} == {
+        k: v for k, v in first.items() if k != "chat-0"
+    }
+
+
+def test_a_file_for_another_root_is_not_used(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(slot_index_file, "WRITE_AFTER_READS", 1)
+    root = store.crew_log_root(KIND_SESSION)
+    root.mkdir(parents=True, exist_ok=True)
+    CrewLog.create(KIND_SESSION, "sess-a", owner="o", agent="kirocrew", slot="chat-a")
+    _restart(monkeypatch)
+    store_units.session_units_by_slot()
+    path = slot_index_file.path_for(root)
+    assert path.is_file()
+    assert slot_index_file.load(root, ("other", 0, 0)) == {}
+
+
+def test_a_damaged_file_reads_every_header(monkeypatch) -> None:
+    monkeypatch.setattr(slot_index_file, "WRITE_AFTER_READS", 1)
+    root = store.crew_log_root(KIND_SESSION)
+    root.mkdir(parents=True, exist_ok=True)
+    CrewLog.create(KIND_SESSION, "sess-a", owner="o", agent="kirocrew", slot="chat-a")
+    _restart(monkeypatch)
+    store_units.session_units_by_slot()
+    slot_index_file.path_for(root).write_text("{not json", encoding="utf-8")
+    _restart(monkeypatch)
+    reads = _counting(monkeypatch)
+    assert store_units.session_units_by_slot() == {"chat-a": ("sess-a",)}
+    assert len(reads) == 1

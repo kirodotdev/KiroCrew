@@ -12,7 +12,7 @@ Instance fields written: ``_dead``, ``_death_expected``, ``_death_label``,
 ``_death_reason``, ``_death_summary``, ``_death_tail``, ``_pending_init_notifications``,
 ``_delegate_launch_failure_message``, ``_kas_extract_server_path``, ``_pending_requests``,
 ``_routed_requests``, ``_saw_auth_failure``, ``_saw_delegate_launch_failure``,
-``_saw_kas_engine_refusal``, ``_saw_sandbox_init_failure``,
+``_saw_kas_engine_refusal``, ``_saw_sandbox_init_failure``, ``_scope_unit``,
 ``_stall_turn_sessions``, ``_stderr_lines``,
 ``_stdin_stall_death``.
 
@@ -43,6 +43,7 @@ from kiro_crew.acp.transport_errors import (
 )
 from kiro_crew.acp.transport_framing import settle_drain
 from kiro_crew.acp.types import ACP_BACKEND_KAS
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.runtime_ownership import outstanding_leases
 from kiro_crew.session_pid import (
@@ -56,6 +57,27 @@ if TYPE_CHECKING:
 
 #: The runtime's logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.acp.runtime")
+# The scope stops scheduled after a root's OOM kill, held until each ends.
+_SCOPE_STOPS: set[asyncio.Future[None]] = set()
+
+
+def _stop_scope_if_oom_killed(unit: str) -> None:
+    """Stop this instance's scope *unit* as systemd's default ``OOMPolicy=stop`` would
+    have: when it still exists and its ``memory.events`` counts a kernel OOM kill.
+    Any doubt (no slice, no scope, a failed read) stops nothing. Blocking: off the loop."""
+    from kiro_crew.session_scope_reap import _instance_scope_dir, _systemctl_stop
+
+    base, _reason = _instance_scope_dir()
+    for scope in (base / unit, *base.glob(f"*/{unit}")) if base is not None else ():
+        try:
+            events = (scope / "memory.events").read_text(encoding="utf-8").split()
+        except OSError:
+            continue
+        if "oom_kill" in events[:-1] and events[events.index("oom_kill") + 1] != "0":
+            logger.warning(
+                "AcpRuntime: OOM-killed root's scope %s stopped=%s", unit, _systemctl_stop(unit)
+            )
+        return
 
 
 # Cap on the stderr text folded into a process-exit death reason. The reason
@@ -901,6 +923,17 @@ async def _retire_tracking_after_exit(self: AcpRuntime) -> None:
     # "killed" without naming who killed would defeat the attribution the
     # kill path's own docstring requires.
     self._note_reaped(process.returncode, after_kill=False)
+    # OOMPolicy=continue on the scope (``cgroup_scope_argv``) leaves the root's
+    # tree running when the kernel kills the root itself, where systemd's default
+    # policy stops the scope. So that one case stops it here and no other exit does
+    # (docs/decisions: a scope with no runtime left is the operator's to stop), off
+    # this task: a kill() here would cancel its caller. With the runtime fabric off
+    # nothing runs here, as on main: the scope keeps the policy and its tree.
+    unit, self._scope_unit = self._scope_unit, ""
+    if platform_compat.IS_LINUX and unit and not self._death_expected and runtime_fabric_on():
+        task = asyncio.ensure_future(asyncio.to_thread(_stop_scope_if_oom_killed, unit))
+        _SCOPE_STOPS.add(task)
+        task.add_done_callback(_SCOPE_STOPS.discard)
     if platform_compat.IS_WINDOWS:
         # A sweep ends only the descendants a line names, so drain the whole tree
         # now the way ``_kill_inner`` does, its job included; the drain retires the

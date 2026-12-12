@@ -41,6 +41,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kiro_crew import fabric_texts
+
 logger = logging.getLogger(__name__)
 
 #: The one interval of every work-ledger patrol: this default patrol, and a loop the
@@ -104,6 +106,32 @@ PATROL_MESSAGE = (
 SHIPPED_PATROL_MESSAGES: frozenset[str] = frozenset(
     {
         PATROL_MESSAGE,
+        fabric_texts.ON_TEXTS["patrol_message"],  # what an on run armed
+        # what an on run armed with the 7-day backstop wording
+        "Conductor patrol (armed by the gateway when you dispatched work and had no "
+        "active loop). Run work_ledger_read with compact=true, or with summary=true "
+        "past about 30 items or once a compact read comes back truncated, unless this "
+        "wake names an item whose status is done. For done items call the accept_eval "
+        "tool with no arguments: it reads each done item's bar from your ledger and "
+        "returns the worker's report beside each verdict. Settle a pass with one write, "
+        "work_ledger_record action=close state=accepted verdict=pass; record any other "
+        "answer with work_ledger_record action=verdict. With more than a few done "
+        "items, call accept_eval with settle=true instead, but not for a done that "
+        "finished a step while its own acceptance is a later step: settle records that "
+        "as a fail, so check it with item_id. A done whose report says it finished a "
+        "step and whose own acceptance is a later step is not a failed attempt: do not "
+        "count it in fails or reject it; send it the next step with session_send with "
+        "steer: true. Answer question and blocked items with session_send with steer: "
+        "true. An item whose reason is approval waits on a person, and so does one "
+        "whose reason is needs_human unless your own rules let you decide it. Do not "
+        "answer such an item yourself: load and call work_ask_record for it, then put "
+        "the question to the user in your reply, not with ask_question, which would "
+        "block this turn. Ignore progress. This loop has no cycle cap; its one bound is "
+        "the 7-day runaway backstop. When you close the last item, send the user one "
+        "final report (what landed, what is left, links) in that turn: once every item "
+        "is closed and your turn is over, the gateway ends this loop, so open the next "
+        "item in that same turn to keep it. If the user says stop while items are open, "
+        "send that report, then, in a later step, call autonudge_stop.",
         "Conductor patrol (armed by the gateway when you dispatched work and had no "
         "active loop). Run work_ledger_read with compact=true, unless this wake names "
         "an item whose status is done. For done items call the accept_eval tool with no "
@@ -336,6 +364,20 @@ def is_fixed_patrol_payload(loop: Any) -> bool:
     )
 
 
+def fire_text(loop: Any) -> str:
+    """The text to fire for *loop* now: every nudge fire path reads it at its snapshot.
+
+    A stored loop keeps the text it was armed with, and a gateway restart can flip the
+    Runtime Fabric switch under it. A loop that is still the fixed default patrol
+    (:func:`is_fixed_patrol_payload`) speaks the switch this gateway runs under now,
+    whichever one armed it; any other message is the conductor's own and is sent as
+    written. The stored row is never rewritten.
+    """
+    if is_fixed_patrol_payload(loop):
+        return fabric_texts.text("patrol_message", PATROL_MESSAGE)
+    return loop.message
+
+
 async def attested_caller_slot(request: Any, state: Any) -> str:
     """The binding key of the member thread this dispatch request comes from, or "".
 
@@ -526,7 +568,7 @@ async def ensure_patrol(
             svc=svc,
             state=state,
             slot_key=slot,
-            message=PATROL_MESSAGE,
+            message=fabric_texts.text("patrol_message", PATROL_MESSAGE),
             idle_secs=PATROL_INTERVAL_SECS,
             max_cycles=PATROL_MAX_CYCLES,
             max_runtime_secs=patrol_max_runtime_secs(),

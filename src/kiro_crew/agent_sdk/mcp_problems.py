@@ -36,6 +36,22 @@ MCP_STATUS_CAP = 256
 #: in these runs, so they wait longer. Bounded, so a server that never answers
 #: costs a run this much and no more.
 UNATTENDED_MCP_WAIT_SECS = 30.0
+#: The same hold for a run whose session opened on a SHARED process. One engine
+#: starts every co-tenant's servers on one node thread, so a wave of runs on one
+#: process takes longer to come up than one run on its own (a test host,
+#: 32 sub-agents at once on one engine: 36 of 64 runs prompted past 30 s with
+#: servers still starting, 8 of them without Kiro Crew's own). Still bounded: a
+#: server that never comes up costs a run this long, not forever.
+SHARED_RUNTIME_MCP_WAIT_SECS = 120.0
+
+
+def unattended_mcp_wait(*, shared_runtime: bool) -> float:
+    """The first-prompt hold for an unattended run, by where its session opened. With
+    the runtime fabric off every run holds main's :data:`UNATTENDED_MCP_WAIT_SECS`."""
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    longer = shared_runtime and runtime_fabric_on()
+    return SHARED_RUNTIME_MCP_WAIT_SECS if longer else UNATTENDED_MCP_WAIT_SECS
 
 
 def session_mcp_problems(provider: Any) -> str:

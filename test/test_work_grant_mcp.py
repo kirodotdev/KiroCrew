@@ -1,0 +1,758 @@
+"""``work_grant_mcp``: a conductor adds MCP servers to a worker that asked.
+
+Every case drives the real ``POST /api/work-ledger/grant-mcp`` handler against the
+real ledger store in a private data home. The worker's execution record is a
+dict-backed stand-in for ``execution_context``'s reader and writer, so each test
+reads exactly what the route wrote. Pinned: the fence and its order (each refusal
+writes nothing), the record then the ledger with the record put back on a failed
+second write, delivery at a turn boundary on KAS and on the reload hosts, the fixed
+notice, governance unchanged, the grant dropped when its item closes, and the tool.
+claude, codex and pi are covered by the reload seam's own contract here, not live.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+
+from kiro_crew import execution_context
+from kiro_crew import work_ledger as wl
+from kiro_crew import worker_mcp_selection as sel
+from kiro_crew.dashboard.handlers import work_grant_mcp as grant
+from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.dashboard.session_control_parts import worker_mcp_servers
+from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("runtime_fabric_on")]
+
+CONDUCTOR = "chat-d-conductor"
+WORKER_KEY = "chat-w-worker"
+_ACCEPT = {"kind": "human_approval"}
+WORKER = "kirocrew-worker"
+#: The route's own backend reader, before the autouse fixture replaces it.
+_REAL_SLOT_BACKEND = grant._slot_backend
+
+
+def _spec() -> dict:
+    servers = {"kirocrew-core": {}, "kirocrew-work": {}, "slack": {}, "puppeteer": {}}
+    return {
+        "name": WORKER,
+        "tools": [f"@{n}" for n in servers],
+        "allowedTools": ["@slack/read"],
+        "mcpServers": servers,
+    }
+
+
+class _Records:
+    """The worker's execution record, read and written as the route does."""
+
+    def __init__(self) -> None:
+        self.by_key: dict[str, ExecutionContext] = {}
+        self.fail_next_bind = False
+        self.logged: list[tuple[str, dict]] = []
+
+    def read(self, key: str, **_kw: Any) -> ExecutionContext | None:
+        return self.by_key.get(key)
+
+    def bind(self, key: str, execution: ExecutionContext, **kw: Any) -> None:
+        expected = kw.get("expected", ...)
+        if expected is not ... and self.by_key.get(key) != expected:
+            raise ValueError("session changed during admission")
+        self.by_key[key] = execution
+
+
+@pytest.fixture
+def records() -> _Records:
+    return _Records()
+
+
+@pytest.fixture(autouse=True)
+def _world(tmp_path, records, _floor_monkeypatch: pytest.MonkeyPatch):
+    mp = _floor_monkeypatch
+    # Before the records below are built: off, a record carries no selection at all.
+    mp.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    mp.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+
+    async def _recognized(*a: Any, **k: Any) -> None:
+        return None
+
+    mp.setattr(routes, "_recognize_session", _recognized)
+    mp.setattr(routes, "_is_restricted_session", lambda *a: False)
+    mp.setattr(routes, "reaches_a_channel", lambda state, sk: False)
+    mp.setattr(execution_context, "read_session_execution", records.read)
+    mp.setattr(execution_context, "bind_session_execution", records.bind)
+    mp.setattr(worker_mcp_servers, "_child_spec", lambda *a, **_k: _spec())
+    mp.setattr(grant, "_slot_backend", lambda slot, execution: (slot.backend_id, None))
+    records.by_key[WORKER_KEY] = ExecutionContext(
+        None, MemoryStoreRef("default"), "template", WORKER, mcp_selection=()
+    )
+    # The ledger records into the crew log; a grant's decide goes there too.
+    mp.setattr(routes, "unit_for_session_key", lambda sessions, key: f"unit:{key}")
+    mp.setattr(routes.crew_log_emit, "enabled", lambda: True)
+    mp.setattr(
+        routes.crew_log_emit,
+        "on_work_recorded",
+        lambda unit, data: records.logged.append((unit, data)) or True,
+    )
+
+
+@pytest.fixture
+def delivered(_floor_monkeypatch):
+    calls: list[tuple[str, str, str]] = []
+
+    async def fake(state, slot, session_key, backend, notice, *, reload_row):
+        calls.append((session_key, backend, notice))
+        return grant.NOW
+
+    _floor_monkeypatch.setattr(grant, "deliver", fake)
+    return calls
+
+
+def _worker_slot(backend: str = "kas") -> Any:
+    return SimpleNamespace(key=WORKER_KEY, backend_id=backend, project="")
+
+
+def _open_item(bound: bool = True, key: str = CONDUCTOR) -> str:
+    wl.ensure_conductor(key, depth=0, parent_item=None)
+    created = wl.apply_conductor_action(key, "create", title="t", acceptance=_ACCEPT)
+    item_id = created["item"].item_id
+    if bound:
+        wl.apply_conductor_action(key, "bind", item_id=item_id, worker_session_key=WORKER_KEY)
+    return item_id
+
+
+def _req(body: dict[str, Any], slot: Any = None, caller: str = CONDUCTOR) -> web.Request:
+    app = web.Application()
+    app["state"] = MagicMock()
+    req = make_mocked_request("POST", grant.ROUTE, app=app, headers={"X-Session-Key": caller})
+    req["internal_auth"] = True
+    req.json = AsyncMock(return_value=body)  # type: ignore[method-assign]
+    return req
+
+
+async def _grant(body: dict[str, Any], *, slot: Any = "default", caller: str = CONDUCTOR):
+    worker = _worker_slot() if slot == "default" else slot
+    grant_live = (worker, WORKER_KEY) if worker is not None else (None, "")
+    original = grant._live_worker
+    grant._live_worker = lambda state, key: grant_live  # type: ignore[assignment]
+    try:
+        resp = await grant.api_work_grant_mcp(_req(body, caller=caller))
+    finally:
+        grant._live_worker = original  # type: ignore[assignment]
+    return resp.status, json.loads(resp.text)
+
+
+def _granted(records: _Records) -> tuple[str, ...]:
+    return records.by_key[WORKER_KEY].mcp_granted
+
+
+# ── the fence: every refusal writes nothing ───────────────────────────
+
+
+async def test_no_ledger_is_refused(records, delivered):
+    status, body = await _grant({"item_id": "it_x", "servers": ["slack"]})
+    assert (status, body["code"]) == (404, wl.CODE_NO_LEDGER)
+    assert _granted(records) == () and delivered == []
+
+
+async def test_another_conductors_item_reads_as_not_found(records, delivered):
+    item_id = _open_item(key="chat-other-conductor")
+    wl.ensure_conductor(CONDUCTOR, depth=0, parent_item=None)
+
+    status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    assert (status, body["code"]) == (404, "item_not_found")
+    assert _granted(records) == () and delivered == []
+
+
+async def test_a_closed_item_is_refused(records, delivered):
+    item_id = _open_item()
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
+
+    status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    assert (status, body["code"]) == (409, "item_not_open")
+    assert _granted(records) == ()
+
+
+async def test_an_unbound_item_is_refused(records, delivered):
+    item_id = _open_item(bound=False)
+
+    status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    assert (status, body["code"]) == (409, "item_not_bound")
+
+
+async def test_a_remote_binding_is_refused_even_beside_a_local_slot_of_its_name(records, delivered):
+    """L6: a remote item's worker runs on a peer; a local slot of the same key is not it."""
+    item_id = _open_item(bound=False)
+    wl.apply_remote_bind(
+        CONDUCTOR, item_id, worker_session_key=WORKER_KEY, worker_instance_id="crew-peer-1"
+    )
+
+    status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    assert (status, body["code"]) == (409, "item_not_bound")
+    assert _granted(records) == () and delivered == []
+
+
+async def test_a_bound_session_that_is_not_open_is_refused(records, delivered):
+    item_id = _open_item()
+
+    status, body = await _grant({"item_id": item_id, "servers": ["slack"]}, slot=None)
+
+    assert (status, body["code"]) == (409, "item_not_bound")
+
+
+async def test_a_name_the_worker_could_not_have_had_is_refused(records, delivered):
+    item_id = _open_item()
+
+    status, body = await _grant({"item_id": item_id, "servers": ["github"]})
+
+    assert (status, body["code"]) == (409, "unknown_mcp_server")
+    assert "puppeteer, slack" in body["error"]
+    assert _granted(records) == () and delivered == []
+    assert wl.read_work_item(CONDUCTOR, item_id).decision == ""
+
+
+async def test_a_backend_outside_the_set_is_refused(records, delivered):
+    item_id = _open_item()
+
+    status, body = await _grant(
+        {"item_id": item_id, "servers": ["slack"]}, slot=_worker_slot(backend="")
+    )
+
+    assert (status, body["code"]) == (409, "mcp_selection_unsupported")
+    assert _granted(records) == ()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"servers": ["slack"]}, {"item_id": "x", "servers": []}, {"item_id": "x", "servers": "slack"}],
+)
+async def test_a_malformed_call_is_refused(body, records):
+    status, reply = await _grant(body)
+    assert (status, reply["code"]) == (400, "invalid_value")
+
+
+async def test_a_narrowed_conductor_cannot_grant_what_it_lacks(records, delivered):
+    """M1: a grant is held to the granting conductor's own selection, as dispatch is."""
+    records.by_key[CONDUCTOR] = ExecutionContext(
+        None, MemoryStoreRef("default"), "template", "kirocrew-conductor", mcp_selection=()
+    )
+    item_id = _open_item()
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert (status, body["code"]) == (409, "unknown_mcp_server")
+    assert _granted(records) == () and delivered == []
+    assert wl.read_work_item(CONDUCTOR, item_id).decision == ""
+
+
+async def test_the_granter_is_read_under_its_authenticated_history_key(records, delivered):
+    """The record is stored under the key the MCP process presents, not the ledger fold."""
+    history_key = f"dashboard:{CONDUCTOR}"
+    records.by_key[history_key] = ExecutionContext(
+        None, MemoryStoreRef("default"), "template", "kirocrew-conductor", mcp_selection=()
+    )
+    item_id = _open_item()
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]}, caller=history_key)
+
+    assert (status, body["code"]) == (409, "unknown_mcp_server")
+
+
+async def test_a_narrowed_conductor_grants_what_it_holds(records, delivered):
+    records.by_key[CONDUCTOR] = ExecutionContext(
+        None, MemoryStoreRef("default"), "template", "kirocrew-conductor", mcp_selection=("slack",)
+    )
+    item_id = _open_item()
+
+    status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    assert status == 200 and body["servers_added"] == ["slack"]
+
+
+# ── the grant ─────────────────────────────────────────────────────────
+
+
+async def test_a_grant_writes_the_record_then_the_item_and_delivers(records, delivered):
+    item_id = _open_item()
+    wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="build it")
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"], "reason": "page"})
+
+    assert status == 200, body
+    assert body["servers_added"] == ["puppeteer"] and body["delivery"] == grant.NOW
+    assert _granted(records) == ("puppeteer",)
+    assert sel.selection_of(records.by_key[WORKER_KEY]) == ("puppeteer",)
+    decision = wl.read_work_item(CONDUCTOR, item_id).decision
+    assert decision.startswith(grant.granted_text(["puppeteer"]))
+    assert "Earlier decision: build it" in decision and "page" not in decision
+    assert delivered == [(WORKER_KEY, "kas", grant.granted_text(["puppeteer"]))]
+    # The item and its binding are the same: the worker goes on with them.
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert item.state == "open" and item.worker_session_key == WORKER_KEY
+
+
+async def test_a_name_already_held_writes_nothing(records, delivered):
+    item_id = _open_item()
+    await _grant({"item_id": item_id, "servers": ["slack"]})
+    delivered.clear()
+
+    status, body = await _grant({"item_id": item_id, "servers": ["slack", "kirocrew-core"]})
+
+    assert status == 200 and body["servers_added"] == [] and body["already_granted"] == ["slack"]
+    assert delivered == []
+
+
+async def test_a_worker_with_every_server_has_nothing_to_grant(records, delivered):
+    records.by_key[WORKER_KEY] = ExecutionContext(
+        None, MemoryStoreRef("default"), "template", WORKER
+    )
+    item_id = _open_item()
+
+    status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    assert status == 200 and body["servers_added"] == [] and delivered == []
+
+
+async def test_a_failed_ledger_write_puts_the_record_back(records, delivered, monkeypatch):
+    item_id = _open_item()
+
+    def boom(*a, **k):
+        raise wl.WorkLedgerError("disk full", code="io_error")
+
+    monkeypatch.setattr(wl, "apply_conductor_action", boom)
+    status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    # Answered as the record route answers a store error (``_refuse_store_error``).
+    assert status == 400 and body["code"] == "io_error"
+    assert _granted(records) == () and delivered == []
+
+
+async def test_a_delivery_that_raises_leaves_the_grant_standing(records, monkeypatch):
+    """L4: the grant is committed, so the answer says so instead of a 500."""
+
+    async def boom(*a, **k):
+        raise RuntimeError("reload failed")
+
+    monkeypatch.setattr(grant, "deliver", boom)
+    item_id = _open_item()
+
+    status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    assert status == 200 and body["servers_added"] == ["slack"]
+    assert body["delivery"] == grant.NOT_DELIVERED
+    assert "the grant stands" in body["note"]
+    assert _granted(records) == ("slack",)
+
+
+async def test_a_grant_adds_no_allowed_tool_or_auto_approve(records, delivered):
+    """Governance: the granted worker reads what one dispatched with the server reads."""
+    item_id = _open_item()
+    await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    after = sel.narrowed_spec(_spec(), sel.selection_of(records.by_key[WORKER_KEY]))
+    dispatched = sel.narrowed_spec(_spec(), ("slack",))
+
+    assert after == dispatched
+    assert set(after["allowedTools"]) <= set(_spec()["allowedTools"])
+    assert all("autoApprove" not in e for e in after["mcpServers"].values())
+
+
+async def test_closing_the_item_drops_the_grant(records, delivered):
+    item_id = _open_item()
+    await _grant({"item_id": item_id, "servers": ["slack"]})
+    delivered.clear()
+    original = grant._live_worker
+    grant._live_worker = lambda state, key: (_worker_slot(), WORKER_KEY)  # type: ignore[assignment]
+    try:
+        await grant.drop_grants(MagicMock(), WORKER_KEY)
+    finally:
+        grant._live_worker = original  # type: ignore[assignment]
+
+    assert _granted(records) == ()
+    assert sel.selection_of(records.by_key[WORKER_KEY]) == ()
+    assert delivered == [(WORKER_KEY, "kas", "")]
+
+
+@pytest.mark.parametrize(
+    ("key", "hist"),
+    [
+        (WORKER_KEY, f"dashboard:{WORKER_KEY}"),
+        (f"dashboard_{WORKER_KEY}", f"dashboard:{WORKER_KEY}"),
+        ("slack:1785370133.085469", "slack:1785370133.085469"),  # a channel-born worker
+        ("cron-1a2b3c4d", "cron:1a2b3c4d"),  # a cron-born one
+    ],
+)
+async def test_closing_the_item_of_an_archived_worker_drops_the_grant(
+    key, hist, records, delivered
+):
+    """The worker's tab was archived before its item closed: the record still carries the
+    grant and a revive would restore it, so it is cleared with no slot, under the key the
+    record is stored at; nothing to tell."""
+    records.by_key[hist] = replace(records.by_key[WORKER_KEY], mcp_granted=("slack",))
+    no_slots = SimpleNamespace(get_slot=lambda name: None)
+
+    await grant.drop_grants(no_slots, key)
+
+    assert records.by_key[hist].mcp_granted == ()
+    assert delivered == []
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="known gap: a tab linked to a channel after it started keeps its record under "
+    "the link key, which a close with no slot cannot derive",
+)
+async def test_closing_the_item_of_an_archived_linked_worker_drops_the_grant(records, delivered):
+    link_key = "slack:1785370133.085469"
+    records.by_key[link_key] = replace(records.by_key[WORKER_KEY], mcp_granted=("slack",))
+
+    await grant.drop_grants(SimpleNamespace(get_slot=lambda name: None), WORKER_KEY)
+
+    assert records.by_key[link_key].mcp_granted == ()
+
+
+async def test_the_record_route_drops_the_grant_at_close(monkeypatch):
+    seen: list[str] = []
+
+    async def fake(state, key):
+        seen.append(key)
+
+    monkeypatch.setattr(grant, "drop_grants", fake)
+    monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: f"unit:{key}")
+    monkeypatch.setattr(routes.crew_log_emit, "enabled", lambda: True)
+    monkeypatch.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: True)
+    item_id = _open_item()
+    req = _req({"action": "close", "item_id": item_id, "state": "abandoned"})
+    req.app["state"].get_slot = MagicMock(return_value=None)
+
+    resp = await routes.api_work_ledger_record(req)
+
+    assert resp.status == 200, resp.text
+    assert seen == [WORKER_KEY]
+
+
+async def test_a_new_item_bound_to_the_session_drops_any_grant_left(monkeypatch):
+    """L2: retire, destroy, a revived slot or a failed clear all end at the next bind."""
+    from kiro_crew.dashboard.handlers import work_ledger_conductor
+
+    seen: list[str] = []
+
+    async def fake(state, key):
+        seen.append(key)
+
+    monkeypatch.setattr(grant, "drop_grants", fake)
+    monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: f"unit:{key}")
+    monkeypatch.setattr(routes.crew_log_emit, "enabled", lambda: True)
+    monkeypatch.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: True)
+    monkeypatch.setattr(work_ledger_conductor, "_refuse_unowned_worker", lambda *a: None)
+    patrol = AsyncMock(return_value=("armed", ""))
+    monkeypatch.setattr(work_ledger_conductor.conductor_patrol, "ensure_patrol", patrol)
+    monkeypatch.setattr(work_ledger_conductor.conductor_patrol, "patrol_note", lambda *a: "")
+    item_id = _open_item(bound=False)
+    req = _req({"action": "bind", "item_id": item_id, "worker_session_key": WORKER_KEY})
+    req.app["state"].get_slot = MagicMock(return_value=None)
+
+    resp = await routes.api_work_ledger_record(req)
+
+    assert resp.status == 200, resp.text
+    assert seen == [WORKER_KEY]
+
+
+# ── delivery at a turn boundary ───────────────────────────────────────
+
+
+def _state_with(provider: Any) -> Any:
+    state = MagicMock()
+    state.sessions.get_provider = MagicMock(return_value=provider)
+    state._background_tasks = set()
+    return state
+
+
+def _queued_slot() -> Any:
+    slot = SimpleNamespace(key=WORKER_KEY, queued=[])
+    slot.queue_append = lambda text, kind=None: slot.queued.append((text, kind))
+    return slot
+
+
+@pytest.mark.parametrize(("busy", "when"), [(False, grant.NOW), (True, grant.AT_TURN_END)])
+async def test_kas_marks_the_reinjection_and_tells_the_worker(busy, when, monkeypatch):
+    from kiro_crew.dashboard import queue_edit_hold
+
+    drained: list[Any] = []
+
+    async def drain(state, slot):
+        drained.append(slot)
+
+    monkeypatch.setattr(queue_edit_hold, "drain_if_idle", drain)
+    provider = MagicMock()
+    provider.has_active_turn = MagicMock(return_value=busy)
+    slot = _queued_slot()
+
+    out = await grant.deliver(
+        _state_with(provider), slot, WORKER_KEY, "kas", "Granted: x", reload_row=grant.GRANTED_ROW
+    )
+
+    assert out == when
+    provider.mark_mcp_config_changed.assert_called_once_with()
+    assert slot.queued == [("[Automation notice] Granted: x", "automation_notice")]
+
+
+async def test_kas_with_no_live_process_lands_at_the_next_start():
+    slot = _queued_slot()
+    out = await grant.deliver(
+        _state_with(None), slot, WORKER_KEY, "kas", "", reload_row=grant.WITHDRAWN_ROW
+    )
+    assert out == grant.AT_NEXT_START and slot.queued == []
+
+
+@pytest.mark.parametrize("backend", ["claude", "codex", "pi"])
+@pytest.mark.parametrize(
+    ("outcome", "when", "told"),
+    [
+        ("reloaded", grant.NOW, True),
+        ("busy", grant.AT_TURN_END, False),
+        ("gone", grant.NOT_DELIVERED, False),
+    ],
+)
+async def test_a_reload_host_reloads_when_idle_and_tells_after(
+    backend, outcome, when, told, monkeypatch
+):
+    from kiro_crew.dashboard import crewmate_worker_reload as reload_mod
+    from kiro_crew.dashboard import queue_edit_hold
+
+    async def drain(state, slot):
+        return None
+
+    async def reload_if_idle(state, slot, *, notice, on_reloaded):
+        if outcome == "reloaded":
+            on_reloaded()
+        return outcome
+
+    monkeypatch.setattr(queue_edit_hold, "drain_if_idle", drain)
+    monkeypatch.setattr(reload_mod, "reload_if_idle", reload_if_idle)
+    slot = _queued_slot()
+
+    out = await grant.deliver(
+        _state_with(MagicMock()),
+        slot,
+        WORKER_KEY,
+        backend,
+        "Granted: x",
+        reload_row=grant.GRANTED_ROW,
+    )
+
+    assert out == when
+    assert bool(slot.queued) is told
+
+
+@pytest.mark.parametrize("backend", ["claude", "codex", "pi"])
+async def test_dropping_grants_on_a_reload_host_says_servers_were_removed(
+    backend, records, monkeypatch
+):
+    from kiro_crew.dashboard import crewmate_worker_reload as reload_mod
+
+    rows: list[str] = []
+
+    async def reload_if_idle(state, slot, *, notice, on_reloaded):
+        rows.append(notice)
+        return reload_mod.RELOADED
+
+    monkeypatch.setattr(reload_mod, "reload_if_idle", reload_if_idle)
+    item_id = _open_item()
+    await _grant({"item_id": item_id, "servers": ["slack"]}, slot=_worker_slot(backend))
+    rows.clear()
+    monkeypatch.setattr(grant, "_live_worker", lambda state, key: (_worker_slot(backend), key))
+
+    await grant.drop_grants(MagicMock(), WORKER_KEY)
+
+    assert len(rows) == 1 and "to add" not in rows[0]
+    assert rows == [grant.WITHDRAWN_ROW]
+
+
+# ── the tool and the conductor's grant ────────────────────────────────
+
+
+async def test_the_conductor_may_call_it_unasked():
+    from kiro_crew.agent_parts.spec_grants import _CONDUCTOR_DASHBOARD_GRANTS
+
+    assert "@kirocrew-dashboard/work_grant_mcp" in _CONDUCTOR_DASHBOARD_GRANTS
+
+
+async def test_the_tool_forwards_and_says_when():
+    from kiro_crew.mcp_dashboard import TABLE
+    from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
+    from kiro_crew.mcp_tools.table import Caller, ToolContext
+
+    reply = {"item_id": "it_0000abcd", "servers_added": ["slack"], "delivery": "at_turn_end"}
+    dash = InMemoryDashboardClient({f"POST {grant.ROUTE}": lambda req: reply})
+    out = TABLE.call(
+        "work_grant_mcp",
+        {"item_id": "it_0000abcd", "servers": ["slack"]},
+        ToolContext(dash, Caller.strict("dashboard:chat-1-100")),
+    )
+
+    assert "Granted slack" in out and "when its running turn ends" in out
+    assert [r.body for r in dash.requests] == [{"item_id": "it_0000abcd", "servers": ["slack"]}]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"item_id": "it_0000abcd", "servers": ["x" * 129]},
+        {"item_id": "it_0000abcd", "servers": [f"s{i}" for i in range(17)]},
+        {"item_id": "not-an-item", "servers": ["slack"]},
+        {"item_id": "it_0000abcd", "servers": ["slack"], "extra": 1},
+    ],
+)
+async def test_the_tool_refuses_out_of_bounds_args_before_the_route(args):
+    from kiro_crew.mcp_dashboard import TABLE
+    from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
+    from kiro_crew.mcp_tools.table import Caller, ToolContext
+
+    dash = InMemoryDashboardClient({f"POST {grant.ROUTE}": lambda req: {}})
+    out = TABLE.call(
+        "work_grant_mcp", args, ToolContext(dash, Caller.strict("dashboard:chat-1-100"))
+    )
+
+    assert out.startswith("Error:") and dash.requests == []
+
+
+@pytest.mark.parametrize(("stored", "runtime"), [("", "kas"), ("claude", "claude"), ("kiro", "")])
+async def test_the_workers_backend_is_its_slots_pick_else_the_default(stored, runtime):
+    execution = ExecutionContext(None, MemoryStoreRef("default"), "template", WORKER)
+
+    assert _REAL_SLOT_BACKEND(SimpleNamespace(backend=stored), execution) == (runtime, None)
+
+
+# ── the checks the route reaches through the facade ─────
+
+
+async def test_a_ledger_read_error_reads_as_no_such_item(records, delivered, monkeypatch):
+    wl.ensure_conductor(CONDUCTOR, depth=0, parent_item=None)
+
+    def broken(*_a, **_kw):
+        raise wl.WorkLedgerError("unreadable item", code="x")
+
+    monkeypatch.setattr(wl, "read_work_item", broken)
+    status, body = await _grant({"item_id": "it_abc123", "servers": ["slack"]})
+
+    assert (status, body["code"]) == (404, "item_not_found")
+    assert _granted(records) == ()
+
+
+async def test_an_unreadable_ledger_is_a_503_not_a_missing_item(records, delivered, monkeypatch):
+    wl.ensure_conductor(CONDUCTOR, depth=0, parent_item=None)
+
+    def broken(*_a, **_kw):
+        raise OSError("disk")
+
+    monkeypatch.setattr(wl, "read_work_item", broken)
+    status, body = await _grant({"item_id": "it_abc123", "servers": ["slack"]})
+
+    assert (status, body["code"]) == (503, "ledger_unreadable")
+    assert _granted(records) == ()
+
+
+async def test_the_decision_is_cut_to_the_fields_bound(records, delivered, monkeypatch):
+    monkeypatch.setattr(grant, "_decision", lambda names, prior: "x" * (wl.MAX_DECISION_CHARS + 50))
+    item_id = _open_item()
+
+    status, _body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    assert status == 200
+    decides = [d for _u, d in records.logged if d.get("action") == "decide"]
+    assert len(decides[-1]["decision"]) == wl.MAX_DECISION_CHARS
+
+
+async def test_the_grants_write_is_a_decide_in_its_fields_and_its_action(
+    records, delivered, monkeypatch
+):
+    """The action word rides twice into the commit path, once in the cleaned fields and
+    once as the action; both are ``decide``."""
+    handed: list[tuple[str, dict]] = []
+    real = routes._record_conductor_write
+
+    async def spy(state, key, unit, action, cleaned, **kw):
+        handed.append((action, dict(cleaned)))
+        return await real(state, key, unit, action, cleaned, **kw)
+
+    monkeypatch.setattr(routes, "_record_conductor_write", spy)
+    item_id = _open_item()
+
+    status, _body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    assert status == 200
+    assert [(a, c["action"], c["item_id"]) for a, c in handed] == [("decide", "decide", item_id)]
+
+
+async def test_a_refused_name_is_audited_as_denied(records, delivered, monkeypatch):
+    audits: list[tuple] = []
+    monkeypatch.setattr(routes, "_audit", lambda *a, **kw: audits.append((a, kw)))
+    item_id = _open_item()
+
+    status, body = await _grant({"item_id": item_id, "servers": ["no-such-server"]})
+
+    assert status == 409 and body["code"] == "unknown_mcp_server"
+    assert any(
+        a[2] == "denied"
+        and kw.get("error") == "unknown_mcp_server"
+        and kw.get("resources") == item_id
+        for a, kw in audits
+    )
+
+
+async def test_the_grants_decide_is_recorded_like_every_conductor_write(
+    records, delivered, monkeypatch
+):
+    """The decide reaches the crew log the ledger is rebuilt from, under the board
+    lock, as the record route and the session_send hand-back write theirs."""
+    import contextlib
+
+    from kiro_crew.dashboard.handlers import work_ledger_conductor
+
+    locked: list[str] = []
+    real = work_ledger_conductor._board_lock
+
+    @contextlib.asynccontextmanager
+    async def lock(slot):
+        locked.append(slot)
+        async with real(slot):
+            yield
+
+    monkeypatch.setattr(routes, "_board_lock", lock)
+    item_id = _open_item()
+
+    status, _body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    assert status == 200
+    decides = [d for _u, d in records.logged if d.get("action") == "decide"]
+    assert decides and decides[-1]["item_id"] == item_id
+    assert "slack" in decides[-1]["decision"]
+    assert CONDUCTOR in locked
+
+
+async def test_a_stale_derived_mirror_is_named_not_a_500(records, delivered, monkeypatch):
+    """H3: as spawn, continue and create answer it."""
+    from kiro_crew.agent import DerivedSpecStale
+
+    def stale(*_a, **_kw):
+        raise DerivedSpecStale("mirror out of date")
+
+    monkeypatch.setattr(worker_mcp_servers, "_child_spec", stale)
+    item_id = _open_item()
+
+    status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    assert (status, body["code"]) == (409, sel.STALE_CODE)
+    assert _granted(records) == () and delivered == []

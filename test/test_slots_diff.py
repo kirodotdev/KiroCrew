@@ -19,7 +19,11 @@ import pytest
 
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.state_parts import slots_diff
-from kiro_crew.dashboard.websocket_hub import SLOT_DIFF_WS_FLAG, SLOT_PATCH_WS_FLAG
+from kiro_crew.dashboard.websocket_hub import (
+    SLOT_DIFF_ADDS_WS_FLAG,
+    SLOT_DIFF_WS_FLAG,
+    SLOT_PATCH_WS_FLAG,
+)
 
 _ENVELOPE_SKIP = ("type", "data", "slotsSeq")
 
@@ -27,9 +31,10 @@ _ENVELOPE_SKIP = ("type", "data", "slotsSeq")
 class _WS(dict):
     """A socket double: the flag mapping ``api_ws`` writes, plus what it was sent."""
 
-    def __init__(self, *, diff: bool, patch: bool = True) -> None:
+    def __init__(self, *, diff: bool, patch: bool = True, adds: bool = False) -> None:
         super().__init__({"_is_dashboard_user": True, SLOT_PATCH_WS_FLAG: patch})
         self[SLOT_DIFF_WS_FLAG] = diff
+        self[SLOT_DIFF_ADDS_WS_FLAG] = diff and adds
         self.closed = False
         self.sent: list[dict[str, Any]] = []
 
@@ -71,6 +76,9 @@ class _Client:
             delta = changed.pop(row["key"], None)
             rows.append(row if delta is None else delta["row"])
         assert not changed, "a delta named a row the client does not hold"
+        for added in data.get("added", []):
+            assert all(row["key"] != added["key"] for row in rows), "an added row is held"
+            rows.append(added["row"])
         self.rows = rows
         self.envelope = {**self.envelope, **data["envelope"]}
         self.seq = data["seq"]
@@ -133,11 +141,14 @@ def _seed(state: DashboardState) -> None:
     state.get_or_create_slot("chat-c").append("user", "hello", "msg")
 
 
-def test_rebuilt_lists_equal_full_frames_across_mutations(state: DashboardState) -> None:
+@pytest.mark.parametrize("adds", [False, True], ids=["slot_diff.1", "slot_diff.2"])
+def test_rebuilt_lists_equal_full_frames_across_mutations(
+    state: DashboardState, adds: bool
+) -> None:
     _seed(state)
-    owner_diff = _connect(state, _WS(diff=True), owner=True)
+    owner_diff = _connect(state, _WS(diff=True, adds=adds), owner=True)
     owner_legacy = _connect(state, _WS(diff=False, patch=False), owner=True)
-    user_diff = _connect(state, _WS(diff=True), owner=False)
+    user_diff = _connect(state, _WS(diff=True, adds=adds), owner=False)
     user_legacy = _connect(state, _WS(diff=False, patch=False), owner=False)
     sockets = [owner_diff, owner_legacy, user_diff, user_legacy]
     clients = {id(owner_diff): _Client(), id(user_diff): _Client()}
@@ -164,6 +175,16 @@ def test_rebuilt_lists_equal_full_frames_across_mutations(state: DashboardState)
         ("slot removed", lambda: state._slots.pop("chat-b")),
         ("new slot", lambda: state.get_or_create_slot("chat-d").append("user", "hi", "msg")),
         ("after new slot", lambda: c.append("assistant", "back", "msg")),
+        ("three new slots", lambda: [state.get_or_create_slot(f"chat-n{i}") for i in range(3)]),
+        ("new slot and a rename", lambda: (state.get_or_create_slot("chat-e"), retitle())),
+        (
+            "row moved to the end",
+            lambda: state._slots.update({"chat-a": state._slots.pop("chat-a")}),
+        ),
+        (
+            "removed and added",
+            lambda: (state._slots.pop("chat-n1"), state.get_or_create_slot("chat-f")),
+        ),
     ]
     kinds: set[str] = set()
     applied = {id(ws): 0 for ws in sockets}
@@ -439,18 +460,37 @@ def test_delta_full_frame_reasons() -> None:
     base = _base(["a", "b", "c"], env)
     texts = [_text({"key": k}) for k in ("a", "b", "c")]
     reordered = [_text({"key": k}) for k in ("b", "a", "c")]
-    assert slots_diff._delta(base, ["b", "a", "c"], reordered, env) == "rows_added_or_moved"
+    # A reorder is the rows after the first out-of-place one, removed and added again.
+    assert slots_diff._delta_with_adds(base, ["b", "a", "c"], reordered, env) == (
+        [],
+        ["a", "c"],
+        [],
+        [("a", reordered[1]), ("c", reordered[2])],
+    )
+    moved = [_text({"key": k}) for k in ("a", "c", "b")]
+    assert slots_diff._delta_with_adds(base, ["a", "c", "b"], moved, env) == (
+        [],
+        ["b"],
+        [],
+        [("b", moved[2])],
+    )
     added = texts + [_text({"key": "d"})]
-    assert slots_diff._delta(base, ["a", "b", "c", "d"], added, env) == "rows_added_or_moved"
+    assert slots_diff._delta_with_adds(base, ["a", "b", "c", "d"], added, env) == (
+        [],
+        [],
+        [],
+        [("d", added[3])],
+    )
+    assert slots_diff._delta_with_adds(base, ["a", "a"], texts[:2], env) == "rows_added_or_moved"
     assert (
-        slots_diff._delta(base, ["a", "b", "c"], texts, {**env, "slotsHeldKeys": "[]"})
+        slots_diff._delta_with_adds(base, ["a", "b", "c"], texts, {**env, "slotsHeldKeys": "[]"})
         == "envelope_keys"
     )
-    rows, removed, moved = slots_diff._delta(  # type: ignore[misc]
+    rows, removed, moved, added = slots_diff._delta_with_adds(  # type: ignore[misc]
         base, ["a", "c"], [texts[0], _text({"key": "c", "x": 1})], {"yolo": "true"}
     )
     assert rows == [("c", _text({"key": "c", "x": 1}))]
-    assert removed == ["b"] and moved == [("yolo", "true")]
+    assert removed == ["b"] and moved == [("yolo", "true")] and added == []
 
 
 @pytest.mark.parametrize("flip", ["held_keys", "rebuilding"])
@@ -514,3 +554,65 @@ def test_overlapping_passes_mint_distinct_seqs(
     assert len(seqs) == 4 and len(set(seqs)) == 4
     base = state._slot_diff_bases[slots_diff.OWNER_VIEW]  # type: ignore[index]
     assert base.seq == seqs[-1]
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_new_slot_is_a_delta_for_slot_diff_2_and_a_full_list_for_slot_diff_1(
+    state: DashboardState,
+) -> None:
+    _seed(state)
+    old = _connect(state, _WS(diff=True), owner=True)
+    new = _connect(state, _WS(diff=True, adds=True), owner=True)
+    _flush(state, [old, new])
+    old.sent.clear()
+    new.sent.clear()
+    # Creating a slot pushes the list at once.
+    state.get_or_create_slot("chat-d")
+    old_frame, new_frame = _only_slot_frame(old), _only_slot_frame(new)
+    assert old_frame["type"] == "slots"
+    assert new_frame["type"] == "slots_diff"
+    assert [a["key"] for a in new_frame["data"]["added"]] == ["chat-d"]
+    assert new_frame["data"]["rows"] == [] and new_frame["data"]["removed"] == []
+    # The row text is the full list's, so the client's list is the full frame's.
+    assert _text(new_frame["data"]["added"][0]["row"]) == _text(old_frame["data"][-1])
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_long_run_of_dispatches_rebuilds_the_full_list_at_every_step(
+    state: DashboardState,
+) -> None:
+    """1000 slots added in bursts, with renames, removals and moves between them."""
+    import random
+
+    rng = random.Random(7)  # flake-ok: seeded, so the sequence is fixed
+    new = _connect(state, _WS(diff=True, adds=True), owner=True)
+    legacy = _connect(state, _WS(diff=False, patch=False), owner=True)
+    client = _Client()
+    n = 0
+    full_at: list[int] = []  # the list length of each full frame
+    for _step in range(60):
+        new.sent.clear()
+        legacy.sent.clear()
+        # One coalesced list per step, as the serving loop's window makes it.
+        with state.suspend_slots_push():
+            for _ in range(rng.randint(1, 30)):
+                state.get_or_create_slot(f"chat-w{n}")
+                n += 1
+            keys = list(state._slots)
+            for key in rng.sample(keys, min(3, len(keys))):
+                slot = state._slots[key]
+                slot.title, slot._titled = f"t{rng.random():.6f}", True
+            if rng.random() < 0.3 and len(keys) > 5:
+                state._slots.pop(rng.choice(keys))
+            if rng.random() < 0.2 and len(keys) > 5:
+                moved = rng.choice(list(state._slots))
+                state._slots[moved] = state._slots.pop(moved)
+        for frame in new.sent:
+            if frame["type"] == "slots":
+                full_at.append(len(frame["data"]))
+            client.apply(frame)
+        last = [f for f in legacy.sent if f["type"] == "slots"][-1]
+        assert _text(client.rows) == _text(last["data"])
+    assert n > 900 and client.resyncs == 0
+    # Only a short list is ever sent whole: when the delta is over half of it.
+    assert full_at and max(full_at) < 100, full_at

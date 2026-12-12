@@ -980,10 +980,10 @@ class TestSetStubNameGate:
         written = json.loads(cfg.read_text())["mcp_gateway"]
         # The click is recorded as a decision over the roster, so the colon name
         # has to survive into `stub_overrides` and resolve into the effective set.
-        from kiro_crew.config.loader import _resolve_stub_servers
+        from handlers_mcp_coverage_helpers import _effective_stubs
 
         assert written["stub_overrides"] == {"auto-improvement:auto-improvement": True}
-        assert _resolve_stub_servers(written) == ["auto-improvement:auto-improvement"]
+        assert _effective_stubs(written) == ["auto-improvement:auto-improvement"]
 
 
 # api_mcp_global_scopes — the extra_mcp_scopes() seam surfaced to the UI

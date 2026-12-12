@@ -252,13 +252,18 @@ def derive_principal(
     direct_peer: ForwardedPeer | None,
     remote: str,
     forwarded: bool,
+    unix_self: bool = False,
 ) -> Principal:
     """Pick the principal the strongest available evidence supports.
 
     Pure, so the precedence is testable without a request. *forwarded* is
     whether the request carried any forwarding header; a forwarded request is
     never the local operator, because the socket then belongs to a proxy and
-    the person behind it is unknown unless the daemon said who.
+    the person behind it is unknown unless the daemon said who. *unix_self* is
+    whether it arrived on the gateway's ``AF_UNIX`` socket from a peer the kernel
+    confirms runs as this process's user (``kirocrew chat``): that has no
+    ``remote``, and it is stronger evidence of the local operator than a
+    loopback address, which any local user can connect from.
     """
     from kiro_crew.dashboard.urls import is_loopback
 
@@ -270,9 +275,18 @@ def derive_principal(
         return tailnet_principal(serve_peer.login, serve_peer.node, Provenance.TAILSCALE_SERVE)
     if direct_peer is not None:
         return tailnet_principal(direct_peer.login, direct_peer.node, Provenance.TAILSCALE_DIRECT)
-    if remote and is_loopback(remote) and not forwarded:
+    if not forwarded and (unix_self or (remote and is_loopback(remote))):
         return local_operator_principal(token_subject)
     return Principal.unknown()
+
+
+def _unix_peer_is_self(request: web.Request) -> bool:
+    """Whether *request* came over the gateway's unix socket from this user (kernel-checked)."""
+    from kiro_crew.dashboard.token_auth import _unix_request_socket
+    from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self
+
+    sock = _unix_request_socket(request)
+    return sock is not None and check_peer_is_self(sock) is PeerCredResult.MATCH
 
 
 def _transport_of(request: web.Request) -> Transport:
@@ -443,6 +457,7 @@ async def _derive_actor(
         direct_peer=direct_peer,
         remote=request.remote or "",
         forwarded=is_proxied_request(request),
+        unix_self=not request.remote and _unix_peer_is_self(request),
     )
     request[DEVICE_REQUEST_KEY] = _device_of(principal, serve_peer or direct_peer)
     request_id = uuid.uuid4().hex

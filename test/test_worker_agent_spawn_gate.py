@@ -433,12 +433,16 @@ def test_the_kas_session_projection_converts_the_refusal_into_its_abort_type():
     """The KAS session projection keeps a gate of its own: it is not a spawn, it is the
     ``session/new`` extras, and its answer becomes the session's whole tool surface. A
     refusal there must reach the caller as the type that ABORTS the session, not as a
-    warning line beside the best-effort materialization."""
+    warning line beside the best-effort materialization.
+
+    The projection is built by ``kas_projection.project``, which the harness calls for
+    every session start, so the gate is read where it is held."""
     import inspect
 
-    from kiro_crew.acp.harness import kas
+    from kiro_crew.acp.harness import kas, kas_projection
 
-    src = inspect.getsource(kas)
+    assert "kas_projection.project, request" in inspect.getsource(kas.KasHarness.session_extras)
+    src = inspect.getsource(kas_projection.project)
     assert "except agent_mod.DerivedSpecStale as exc:" in src
     after = src.split("except agent_mod.DerivedSpecStale as exc:", 1)[1]
     assert "raise AcpRuntimeError(str(exc)) from exc" in after.split("\n\n", 1)[0]
@@ -641,7 +645,7 @@ def test_the_kas_projection_is_built_from_the_spec_read_under_the_gate(tmp_path,
     import inspect
 
     from kiro_crew.acp import kas_agents
-    from kiro_crew.acp.harness import kas
+    from kiro_crew.acp.harness import kas_projection
 
     builder = inspect.getsource(kas_agents.build_kas_custom_agents)
     assert "load_agent_spec(" not in builder, (
@@ -649,7 +653,9 @@ def test_the_kas_projection_is_built_from_the_spec_read_under_the_gate(tmp_path,
         "verified under the gate"
     )
 
-    extras = inspect.getsource(kas.KasHarness.session_extras)
+    # The harness's session extras build through ``kas_projection.project``
+    # (see the test above for the route); the gate and the spec it hands on are there.
+    extras = inspect.getsource(kas_projection.project)
     assert "require_fresh_derived_spec" in extras
     after_gate = extras.split("require_fresh_derived_spec", 1)[1]
     assert (

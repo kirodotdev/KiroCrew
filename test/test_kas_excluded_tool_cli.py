@@ -91,8 +91,8 @@ def preview(monkeypatch):
     def _set(value: bool | None, *, sharing: bool = False) -> None:
         cfg = KiroCrewConfig()
         previews: dict = {} if value is None else {"kas_subagents": value}
-        if sharing:
-            previews["chat_runtime_sharing"] = True
+        # Sharing is on unless its preview holds False.
+        previews["chat_runtime_sharing"] = sharing
         cfg.dashboard.feature_previews = previews
         monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda _cls, *a, **k: cfg))
 
@@ -423,12 +423,14 @@ async def test_a_session_the_preview_does_not_reach_keeps_the_rule(
 
 
 @pytest.mark.asyncio
-async def test_the_chat_runtime_sharing_preview_keeps_the_rule(agents_dir, preview):
-    """A chat on a shared runtime is placed by a spec that starts no native sub-agent."""
+async def test_chat_runtime_sharing_reads_the_rule_as_without_it(agents_dir, preview):
+    """No engine below the native floor shares a chat, so sharing changes no rule."""
     _write(agents_dir, "mine", excludedTools=_IDS)
+    preview(True, sharing=False)
+    unshared = _held(await _entry())
     preview(True, sharing=True)
 
-    assert _held(await _entry())
+    assert _held(await _entry()) == unshared
 
 
 @pytest.mark.asyncio

@@ -179,8 +179,10 @@ async def stream_and_collect(
     on_compaction: Callable[[LLMEvent], None] | None = None,
     on_tool_gate: Callable[[str, bool, bool, str, bool], None] | None = None,
     retry_transient: bool = True,
+    transient_retries: int = _TRANSIENT_RETRIES,
     max_turns: int | None = None,
     session_key: str = "",
+    budget_key: str = "",
     agent: str = "",
     app: str = "",
     app_run: tuple[str, str] = ("", ""),
@@ -268,9 +270,16 @@ async def stream_and_collect(
             retried in-place with bounded backoff. Set False from callers that
             already own an outer transient-retry loop, so the inner arm doesn't
             compound their attempts (retry-layer amplification).
+        transient_retries: How many in-place transient retries a prompt gets
+            (``_TRANSIENT_RETRIES`` by default). A step of a wide fan-out passes
+            ``WIDE_FANOUT_TRANSIENT_RETRIES``: hundreds of steps throttle at once.
         max_turns: Optional cap on tool-call iterations per prompt. When reached,
             the event loop breaks and returns whatever text has been collected.
             None (default) means no limit.
+        budget_key: The key the turn holds its agent-budget slot under, when it is
+            not *session_key* (a workflow step): a throttled attempt teaches the
+            learned throttle cap under it, and its retry sleep stops counting
+            against that cap.
         session_key: Calling surface's session key, forwarded to the PreToolUse
             gate. Empty (default) preserves every existing caller's behavior.
         agent: Calling agent name, forwarded to the gate alongside *session_key*.
@@ -449,172 +458,185 @@ async def stream_and_collect(
                 if allow_image
                 else provider.stream(message, allow_image=False)
             )
-            async for event in events:
-                if continuing:
-                    # Past a completion the continuation follows: the rest of
-                    # this prompt's stream is read to its end, never acted on.
-                    continue
-                if _undelivered_watch is not None:
-                    # A dispatched worker's report the harness never delivered.
-                    if event.kind == EVENT_TOOL_CALL:
-                        _undelivered_watch.on_call(event)
-                    elif event.kind == EVENT_TOOL_RESULT:
-                        await _undelivered_watch.on_result(event)
-                if on_event is not None:
-                    try:
-                        await on_event(event)
-                    except Exception:
-                        logger.warning(
-                            "stream_and_collect: on_event observer failed", exc_info=True
-                        )
-                if spec_hooks is not None:
-                    await spec_hooks.observe(event)
-                result_text = refusal.fold(event, result_text)
-                if event.kind == EVENT_TEXT_CHUNK:
-                    text = event.text
-                    if not result_text:
-                        held = echo_held + text
-                        # Whole placeholders before the last one are done with: the
-                        # hold stays at the size of one, however many it opens with.
-                        start, cut = 0, echo_prefix_len(held)
-                        while cut and (more := echo_prefix_len(held, start + cut)):
-                            start, cut = start + cut, more
-                        held = held[start:]
-                        if could_be_echo(held):
-                            echo_held = held
-                            continue
-                        # The placeholder, then the model's own words after it.
-                        text = held[cut:].lstrip() if cut else held
-                        if cut and text and could_be_echo(text):
-                            # The placeholder, then the start of another one: held
-                            # until it ends or stops matching.
-                            echo_held = held
-                            continue
-                        echo_held = ""
-                    result_text += text
-                    if on_chunk:
-                        on_chunk(text)
-                elif event.kind == EVENT_PERMISSION_REQUEST:
-                    # Captures this decision's outcome and mechanism, so a hard
-                    # security block is distinguishable from a governance denial
-                    # or an unattended-approval timeout. Only the former says
-                    # anything about the job itself.
-                    _decision: list[tuple[str, str, str]] = []
-                    with unattended_turn(unattended):
-                        approved = await _resolve_permission(
-                            provider,
-                            event,
-                            approval_policy,
-                            hooks,
-                            on_tool_approval,
-                            session_key=session_key,
-                            agent=agent,
-                            app=app,
-                            app_run=app_run,
-                            also_agent=also_agent,
-                            turn_floor=turn_floor,
-                            turn_withdrawal=turn_withdrawal,
-                            on_decision=lambda outcome, mech, why: _decision.append(
-                                (outcome, mech, why)
-                            ),
-                            **(
-                                {"spec_floor": spec_hooks.refusal}
-                                if spec_hooks is not None and spec_hooks.gated
-                                else {}
-                            ),
-                        )
-                    if on_tool_gate:
-                        _mech, _why = _decision[-1][1:] if _decision else ("", "")
-                        gate_this_attempt.append(
-                            (
-                                event.title or "",
-                                approved,
-                                _mech.startswith("always_deny"),
-                                _why,
-                                _mech == "spec_hook_refused",
-                                _call_fingerprint(event),
-                            )
-                        )
-                        if event.tool_call_id:
-                            gate_decided_ids.add(event.tool_call_id)
-                    if not approved:
+            try:
+                async for event in events:
+                    if continuing:
+                        # Past a completion the continuation follows: the rest of
+                        # this prompt's stream is read to its end, never acted on.
                         continue
-                elif event.kind == EVENT_TOOL_CALL:
-                    settle_echo_hold()
-                    tool_call_count += 1
-                    # Sticky across attempts (never reset in the retry loop):
-                    # once ANY attempt fired a tool, a transient path must not
-                    # replay the original prompt — see _turn_tool_activity.
-                    _turn_tool_activity = True
-                    if on_tool_gate:
-                        executed_calls.append((event.tool_call_id or "", event.title or ""))
-                    if max_turns is not None and tool_call_count > max_turns:
-                        logger.warning(
-                            "max_turns=%d exceeded (%d tool calls), breaking",
-                            max_turns,
-                            tool_call_count,
-                        )
+                    if _undelivered_watch is not None:
+                        # A dispatched worker's report the harness never delivered.
+                        if event.kind == EVENT_TOOL_CALL:
+                            _undelivered_watch.on_call(event)
+                        elif event.kind == EVENT_TOOL_RESULT:
+                            await _undelivered_watch.on_result(event)
+                    if on_event is not None:
+                        try:
+                            await on_event(event)
+                        except Exception:
+                            logger.warning(
+                                "stream_and_collect: on_event observer failed", exc_info=True
+                            )
+                    if spec_hooks is not None:
+                        await spec_hooks.observe(event)
+                    result_text = refusal.fold(event, result_text)
+                    if event.kind == EVENT_TEXT_CHUNK:
+                        text = event.text
+                        if not result_text:
+                            held = echo_held + text
+                            # Whole placeholders before the last one are done with: the
+                            # hold stays at the size of one, however many it opens with.
+                            start, cut = 0, echo_prefix_len(held)
+                            while cut and (more := echo_prefix_len(held, start + cut)):
+                                start, cut = start + cut, more
+                            held = held[start:]
+                            if could_be_echo(held):
+                                echo_held = held
+                                continue
+                            # The placeholder, then the model's own words after it.
+                            text = held[cut:].lstrip() if cut else held
+                            if cut and text and could_be_echo(text):
+                                # The placeholder, then the start of another one: held
+                                # until it ends or stops matching.
+                                echo_held = held
+                                continue
+                            echo_held = ""
+                        result_text += text
+                        if on_chunk:
+                            on_chunk(text)
+                    elif event.kind == EVENT_PERMISSION_REQUEST:
+                        # Captures this decision's outcome and mechanism, so a hard
+                        # security block is distinguishable from a governance denial
+                        # or an unattended-approval timeout. Only the former says
+                        # anything about the job itself.
+                        _decision: list[tuple[str, str, str]] = []
+                        with unattended_turn(unattended):
+                            approved = await _resolve_permission(
+                                provider,
+                                event,
+                                approval_policy,
+                                hooks,
+                                on_tool_approval,
+                                session_key=session_key,
+                                agent=agent,
+                                app=app,
+                                app_run=app_run,
+                                also_agent=also_agent,
+                                turn_floor=turn_floor,
+                                turn_withdrawal=turn_withdrawal,
+                                on_decision=lambda outcome, mech, why: _decision.append(
+                                    (outcome, mech, why)
+                                ),
+                                **(
+                                    {"spec_floor": spec_hooks.refusal}
+                                    if spec_hooks is not None and spec_hooks.gated
+                                    else {}
+                                ),
+                            )
+                        if on_tool_gate:
+                            _mech, _why = _decision[-1][1:] if _decision else ("", "")
+                            gate_this_attempt.append(
+                                (
+                                    event.title or "",
+                                    approved,
+                                    _mech.startswith("always_deny"),
+                                    _why,
+                                    _mech == "spec_hook_refused",
+                                    _call_fingerprint(event),
+                                )
+                            )
+                            if event.tool_call_id:
+                                gate_decided_ids.add(event.tool_call_id)
+                        if not approved:
+                            continue
+                    elif event.kind == EVENT_TOOL_CALL:
+                        settle_echo_hold()
+                        tool_call_count += 1
+                        # Sticky across attempts (never reset in the retry loop):
+                        # once ANY attempt fired a tool, a transient path must not
+                        # replay the original prompt — see _turn_tool_activity.
+                        _turn_tool_activity = True
+                        if on_tool_gate:
+                            executed_calls.append((event.tool_call_id or "", event.title or ""))
+                        if max_turns is not None and tool_call_count > max_turns:
+                            logger.warning(
+                                "max_turns=%d exceeded (%d tool calls), breaking",
+                                max_turns,
+                                tool_call_count,
+                            )
+                            _sel().log_tool_invocation(
+                                session_key="",
+                                source="llm_helpers",
+                                tool_name=event.title or "",
+                                tool_kind=event.tool_kind,
+                                outcome="denied_max_turns",
+                                metadata={"max_turns": max_turns, "count": tool_call_count},
+                            )
+                            break
+                        # Fire PreToolUse hooks for auto-approved tools (informational only)
                         _sel().log_tool_invocation(
                             session_key="",
                             source="llm_helpers",
-                            tool_name=event.title or "",
+                            tool_name=event.title,
                             tool_kind=event.tool_kind,
-                            outcome="denied_max_turns",
-                            metadata={"max_turns": max_turns, "count": tool_call_count},
+                            outcome="auto_approved",
                         )
+                        # The turn's own session names the caller, so a bot- or
+                        # folder-scoped hook is judged for this turn (a cron job's
+                        # turn gets no other PreToolUse fire).
+                        await fire_tool_hooks(
+                            get_global_hook_store(),
+                            event.title,
+                            event.tool_input,
+                            session_key=session_key or None,
+                            raw_tool_params=getattr(event, "raw_tool_params", None),
+                        )
+                    elif event.kind == EVENT_STEER_CONSUMED:
+                        consumed_this_attempt.append(event.text or "")
+                    elif event.kind == CONTEXT_EVENT_COMPACTION:
+                        if on_compaction:
+                            try:
+                                on_compaction(event)
+                            except Exception:
+                                logger.debug("on_compaction callback failed", exc_info=True)
+                    elif event.kind == EVENT_COMPLETE:
+                        settle_echo_hold()
+                        follow_up = (
+                            timed_out_continuation(event)
+                            if timed_out_sent < STOP_RECOVERY_MAX_RETRIES
+                            else ""
+                        )
+                        if follow_up:
+                            # A call's own silence timer ended this prompt: its
+                            # completion is not the turn's. Once the stream has run
+                            # out, the same session is told the call timed out.
+                            timed_out_sent += 1
+                            continuation = follow_up
+                            continuing = True
+                            continue
+                        if on_complete:
+                            try:
+                                on_complete(event)
+                            except Exception:
+                                logger.debug("on_complete callback failed", exc_info=True)
+                        unfinished = unfinished_turn_error(
+                            event, _join_continued(continued_text, result_text)
+                        )
+                        if unfinished is not None:
+                            raise unfinished
                         break
-                    # Fire PreToolUse hooks for auto-approved tools (informational only)
-                    _sel().log_tool_invocation(
-                        session_key="",
-                        source="llm_helpers",
-                        tool_name=event.title,
-                        tool_kind=event.tool_kind,
-                        outcome="auto_approved",
-                    )
-                    # The turn's own session names the caller, so a bot- or
-                    # folder-scoped hook is judged for this turn (a cron job's
-                    # turn gets no other PreToolUse fire).
-                    await fire_tool_hooks(
-                        get_global_hook_store(),
-                        event.title,
-                        event.tool_input,
-                        session_key=session_key or None,
-                        raw_tool_params=getattr(event, "raw_tool_params", None),
-                    )
-                elif event.kind == EVENT_STEER_CONSUMED:
-                    consumed_this_attempt.append(event.text or "")
-                elif event.kind == CONTEXT_EVENT_COMPACTION:
-                    if on_compaction:
-                        try:
-                            on_compaction(event)
-                        except Exception:
-                            logger.debug("on_compaction callback failed", exc_info=True)
-                elif event.kind == EVENT_COMPLETE:
-                    settle_echo_hold()
-                    follow_up = (
-                        timed_out_continuation(event)
-                        if timed_out_sent < STOP_RECOVERY_MAX_RETRIES
-                        else ""
-                    )
-                    if follow_up:
-                        # A call's own silence timer ended this prompt: its
-                        # completion is not the turn's. Once the stream has run
-                        # out, the same session is told the call timed out.
-                        timed_out_sent += 1
-                        continuation = follow_up
-                        continuing = True
-                        continue
-                    if on_complete:
-                        try:
-                            on_complete(event)
-                        except Exception:
-                            logger.debug("on_complete callback failed", exc_info=True)
-                    unfinished = unfinished_turn_error(
-                        event, _join_continued(continued_text, result_text)
-                    )
-                    if unfinished is not None:
-                        raise unfinished
-                    break
+            finally:
+                # A ``break`` or a raise in this loop leaves the stream suspended at a
+                # yield. Closed here, its own ``aclosing`` blocks unwind now, on this
+                # task; left to the collector, the finalizer closes it from wherever
+                # the collection happened (``ValueError: async generator already
+                # executing``, reported at whatever line was running, 4x256 workflow).
+                aclose = getattr(events, "aclose", None)
+                if aclose is not None:
+                    try:
+                        await aclose()
+                    except Exception:  # noqa: BLE001 - a close never replaces the outcome
+                        logger.debug("stream_and_collect: closing the stream failed", exc_info=True)
             settle_echo_hold()
             if continuing:
                 continued_text = _join_continued(continued_text, result_text)
@@ -626,6 +648,14 @@ async def stream_and_collect(
             return strip_steering_markers(_join_continued(continued_text, result_text))
         except AcpError as exc:
             msg = str(exc)
+            if acp_error_is_transient(exc):
+                # A throttled attempt teaches the agent budget's learned cap; the
+                # step keeps its place while it sleeps before the retry below.
+                from kiro_crew.learned_throttle_cap import account_of, teach_from_throttle
+
+                teach_from_throttle(
+                    exc, key=budget_key or session_key, account=account_of(provider)
+                )
             if is_context_overflow_error(exc):
                 # Left on the provider for ``recycle_background``: a caller that
                 # swallows this error (history consolidation does) still has its
@@ -688,7 +718,7 @@ async def stream_and_collect(
                 and not (result_text or refusal.kept)
                 and not _turn_tool_activity
                 and acp_error_is_transient(exc)
-                and transient_attempts < _TRANSIENT_RETRIES
+                and transient_attempts < transient_retries
             ):
                 transient_attempts += 1
                 # Exponential backoff with per-process jitter (see _JITTER_RNG):
@@ -702,11 +732,16 @@ async def stream_and_collect(
                 logger.warning(
                     "Transient backend error (attempt %d/%d), retrying in %.1fs: %s",
                     transient_attempts,
-                    _TRANSIENT_RETRIES,
+                    transient_retries,
                     delay,
                     exc,
                 )
-                await asyncio.sleep(delay)
+                # Asleep before its retry, the turn has no model call in flight.
+                # Imported here: an MCP server imports this module before it lists.
+                from kiro_crew.agent_budget import AGENT_BUDGET
+
+                async with AGENT_BUDGET.off_cap(budget_key or session_key):
+                    await asyncio.sleep(delay)
                 retrying = True
                 continue
 
@@ -734,7 +769,7 @@ async def stream_and_collect(
                 and not _turn_tool_activity
                 and _fb_state is not None
                 and acp_error_is_transient(exc)
-                and transient_attempts >= _TRANSIENT_RETRIES
+                and transient_attempts >= transient_retries
                 and getattr(exc, "user_rate_limit", False) is not True
             ):
                 if _fb_state.should_retry_active():

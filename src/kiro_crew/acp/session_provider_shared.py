@@ -271,6 +271,26 @@ def note_unconfirmed_teardown(
         )
 
 
+def close_after_unconfirmed_close(runtime: Any) -> None:
+    """Close *runtime* to new chats after a co-tenant's close went unconfirmed.
+
+    An unconfirmed ``session/close`` (a timeout, a stalled stdin) may leave the
+    session resident, so counting its returned lease as free room would oversell
+    the process. Closed, it keeps its holders and dies with the last of them
+    (``RuntimeOwnership.close_to_joins``). Never raises.
+    """
+    pid = getattr(runtime, "pid", None)
+    if not isinstance(pid, int):
+        return
+    try:
+        from kiro_crew.metrics.chat_runtime_share import record_reclaimed
+
+        if RUNTIME_OWNERSHIP.close_to_joins(pid):
+            record_reclaimed("unconfirmed_close")
+    except Exception:  # noqa: BLE001 - teardown never raises
+        logger.debug("AcpSessionProvider.shutdown: close to joins failed", exc_info=True)
+
+
 async def shutdown_shared(self: AcpSessionProvider) -> None:
     """Leave a process that may still be serving other chat sessions.
 
@@ -338,9 +358,14 @@ async def shutdown_shared(self: AcpSessionProvider) -> None:
             note_unconfirmed_teardown(self, RuntimeTreeGone(self._runtime), sid)
         elif not (destroyed and teardown_confirmed(self._runtime, sid, killed=False)):
             note_unconfirmed_teardown(self, self._runtime, sid)
+            # The session may still be resident, so the lease returned below frees
+            # no room: the process takes no new chat and drains instead. A handle
+            # with no id never had a session there.
+            if sid:
+                close_after_unconfirmed_close(self._runtime)
         lease = self._runtime_lease
         if lease is not None:
-            release_task = asyncio.ensure_future(RUNTIME_OWNERSHIP.release(lease))
+            release_task = asyncio.ensure_future(RUNTIME_OWNERSHIP.release(lease, keep_spare=True))
             while not release_task.done():
                 try:
                     await asyncio.shield(release_task)

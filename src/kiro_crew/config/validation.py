@@ -543,6 +543,14 @@ class ConfigCache:
                 )
         return None
 
+    def section(self, fingerprint: tuple, key: str) -> dict | None:
+        """``{key: deep copy}`` (``{}`` if absent) of the entry *fingerprint* names, else None."""
+        with self._lock:
+            if self._entry is None or self._entry[0] != fingerprint:
+                return None
+            data = self._entry[1]
+            return {key: copy.deepcopy(data[key])} if key in data else {}
+
     def store(
         self,
         data: dict,

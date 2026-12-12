@@ -412,3 +412,46 @@ def test_the_fingerprint_read_waits_for_a_sign_in_between_its_marker_and_its_sav
     reader.join(timeout=5)
     assert reader_was_waiting == [True]
     assert seen == [bridge._identity_digest(_token("at-b"), store.signin_generation())]
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="Windows locks are exclusive")
+def test_identity_readers_hold_the_sign_out_lock_together(tmp_path, monkeypatch):
+    """Every chat start reads the identity under the sign-out lock. Readers take it
+    shared, so a burst of starts reads at once; a sign-in, which holds it exclusively,
+    still waits for them and they for it."""
+    import threading
+
+    from kiro_crew.auth import bridge
+
+    store = TokenStore(tmp_path)
+    store.save(
+        KasToken(
+            access_token="at-a",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            provider="Google",
+            identity="social",
+            profile_arn="arn:aws:kiro:us-east-1:1:profile/p1",
+        )
+    )
+    monkeypatch.setattr(bridge, "default_token_store", lambda: store)
+    inside = threading.Event()
+    release = threading.Event()
+    second_ran: list[bool] = []
+
+    def first_reader() -> None:
+        inside.set()
+        assert release.wait(10), "release was never set"
+
+    holder = threading.Thread(target=lambda: store.with_signout_lock(first_reader, shared=True))
+    holder.start()
+    assert inside.wait(10)
+    try:
+        reader = threading.Thread(
+            target=lambda: second_ran.append(bool(bridge.vault_identity_claims()[0]))
+        )
+        reader.start()
+        reader.join(10)
+        assert second_ran == [True], "a second reader waited for the first"
+    finally:
+        release.set()
+        holder.join(10)

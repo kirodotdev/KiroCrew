@@ -234,8 +234,8 @@ def unprovable_session_units() -> int:
 
 #: The cached slot map, the root identity it was built from, and the children that
 #: scan could NOT prove. Replaced WHOLE, so a reader loads one reference and sees
-#: either the old triple or the new one. Rebuilds take ``_SLOT_INDEX_BUILD`` one at a
-#: time, so callers that miss together share one scan. ``None`` means nothing is cached.
+#: either the old triple or the new one. Callers that miss together share one listing
+#: (:func:`_shared_listing`). ``None`` means nothing is cached.
 _slot_index: "tuple[tuple[Any, ...], dict[str, tuple[str, ...]], tuple[str, ...]] | None" = None
 
 #: ``[0]`` is ``(stat, triple, first_listed_ns, verified)`` for the ``_slot_index``
@@ -271,9 +271,11 @@ _PROVED_ROWS: (
     "list[tuple[tuple[Any, ...], dict[str, tuple[str, str, int] | None], object] | None]"
 ) = [None]
 
-#: Held while :func:`session_units_by_slot` lists the root and reads headers, so callers
-#: that miss the cache together share one listing. The O(1) cache hit never takes it.
-_SLOT_INDEX_BUILD = threading.Lock()
+#: The listings :func:`_shared_listing` runs: how many started and finished, whether one
+#: is running, and the latest one's outcome. Guarded by :data:`_SLOT_SCAN_DONE`. The O(1)
+#: cache hit never takes it.
+_SLOT_SCAN_STATE: "dict[str, Any]" = {"started": 0, "done": 0, "running": False, "outcome": None}
+_SLOT_SCAN_DONE = threading.Condition()
 
 
 def _monotonic_ns() -> int:
@@ -415,7 +417,6 @@ def session_units_by_slot(
     # since, in this process or any other (see ``_RACY_WINDOW_NS``), so the listing and
     # its sort are skipped. Children the map could not prove are still re-checked: a
     # header published inside an existing directory does not touch the root's stat.
-    now_ns = _monotonic_ns()
     stat_key = _root_stat_key(root)
     cached = _slot_index
     trust = _SLOT_INDEX_TRUST[0]
@@ -431,44 +432,103 @@ def session_units_by_slot(
         if strict:
             _refuse_unprovable_unit(root, cached[2], omit_disproved=omit_disproved)
         return cached[1]
-    # One listing at a time. A caller that arrives while another is listing waits for
-    # it and then finds that listing's map by fingerprint, instead of reading every
-    # header again beside it: at startup many pool threads ask at once, and N parallel
-    # full scans cost each of them about N times one scan, all of it holding the GIL.
-    with _SLOT_INDEX_BUILD:
-        return _list_slot_index(
-            root, stat_key, now_ns, strict=strict, omit_disproved=omit_disproved
-        )
+    return _shared_listing(root, strict=strict, omit_disproved=omit_disproved)
+
+
+class _RootUnlistable(Exception):
+    """The session root could not be listed; ``args[0]`` is the ``OSError``.
+
+    Its own type, so the gate shares exactly this ending and no other ``OSError``.
+    """
+
+
+def _shared_listing(
+    root: Path, *, strict: bool, omit_disproved: bool = False
+) -> "dict[str, tuple[str, ...]]":
+    """The slot map from a listing that STARTED after this call did.
+
+    At most one listing runs. A caller that arrives while one runs waits for the next
+    one, which the first caller to find none running starts, and every caller waiting
+    for it takes its outcome: a listing that began before a caller arrived could miss
+    the unit that caller just created, and one that began after cannot. So N misses at
+    once cost at most two listings, not N. Taking main's listing one caller at a time
+    reused a finished map only when the root's fingerprint had not moved, and while
+    sessions start it always moves, so every waiter listed again behind the others.
+
+    The shared listing makes no unprovable-unit check: that check is the strict
+    caller's own, so each strict caller makes it after the gate, against the map and
+    the unproven names of the listing it took. So a listing ends one of three ways, as
+    a caller's own listing on main does: a map (shared), an ``OSError`` from listing the
+    root (shared: a strict caller raises it, the others read the empty map), or no
+    answer (any other exception: it reaches only the caller that ran the listing, and
+    the waiters go round again, the first of them listing for itself, as a waiter on
+    main's lock would).
+    """
+    with _SLOT_SCAN_DONE:
+        want = _SLOT_SCAN_STATE["started"] + 1
+        while True:
+            if _SLOT_SCAN_STATE["done"] >= want:
+                outcome = _SLOT_SCAN_STATE["outcome"]
+                break
+            if not _SLOT_SCAN_STATE["running"]:
+                _SLOT_SCAN_STATE["running"] = True
+                _SLOT_SCAN_STATE["started"] += 1
+                mine = _SLOT_SCAN_STATE["started"]
+                outcome = None
+                break
+            _SLOT_SCAN_DONE.wait()
+    if outcome is None:
+        try:
+            # The clock, then the stat, then the listing, as main takes them
+            # (``_next_trust``), so the trust record names a stat no older than the list.
+            now_ns, stat_key = _monotonic_ns(), _root_stat_key(root)
+            by_slot, unproven_names = _list_slot_index(root, stat_key, now_ns)
+            outcome = ("ok", by_slot, unproven_names)
+        except _RootUnlistable as unlistable:
+            outcome = ("error", unlistable.args[0], ())
+        finally:
+            with _SLOT_SCAN_DONE:
+                _SLOT_SCAN_STATE["running"] = False
+                if outcome is not None:
+                    _SLOT_SCAN_STATE["done"] = mine
+                    _SLOT_SCAN_STATE["outcome"] = outcome
+                _SLOT_SCAN_DONE.notify_all()
+    kind, value, unproven = outcome
+    if kind == "error":
+        if strict:
+            raise value
+        return {}
+    if strict:
+        _refuse_unprovable_unit(root, unproven, omit_disproved=omit_disproved)
+    return value  # type: ignore[no-any-return]
 
 
 def _list_slot_index(
-    root: Path,
-    stat_key: "tuple[Any, ...] | None",
-    now_ns: int,
-    *,
-    strict: bool,
-    omit_disproved: bool = False,
-) -> "dict[str, tuple[str, ...]]":
-    """The listing half of :func:`session_units_by_slot`, run under ``_SLOT_INDEX_BUILD``."""
+    root: Path, stat_key: "tuple[Any, ...] | None", now_ns: int
+) -> "tuple[dict[str, tuple[str, ...]], tuple[str, ...]]":
+    """The listing half of :func:`session_units_by_slot`, run by :func:`_shared_listing`.
+
+    Returns the map and the children it could not prove. An ``OSError`` from listing
+    the root propagates; what a caller does with it, and the unprovable-unit check a
+    strict caller makes, are the caller's (:func:`_shared_listing`).
+    """
     global _slot_index
+    from kiro_crew.crew_log import slot_index_file
+
     try:
         names = sorted(os.listdir(root))
         listed_ns = _monotonic_ns()
-    except OSError:
+    except OSError as exc:
         # No store, or one that could not be scanned. A read takes the empty listing;
-        # a caller that would VALIDATE against the listing passes ``strict`` and gets
-        # the failure instead, because an empty listing taken for a scan that failed
-        # would let it validate against a record that is not there.
-        if strict:
-            raise
-        return {}
+        # a caller that would VALIDATE against the listing gets the failure instead,
+        # because an empty listing taken for a scan that failed would let it validate
+        # against a record that is not there (:func:`_shared_listing`).
+        raise _RootUnlistable(exc) from exc
     fingerprint = _slot_root_fingerprint(root, names)
     cached = _slot_index
     if cached is not None and cached[0] == fingerprint and not _any_now_provable(root, cached[2]):
         _SLOT_INDEX_TRUST[0] = _next_trust(stat_key, cached, now_ns, listed_ns)
-        if strict:
-            _refuse_unprovable_unit(root, cached[2], omit_disproved=omit_disproved)
-        return cached[1]
+        return cached[1], cached[2]
     rows: "dict[str, list[tuple[int, str]]]" = {}
     unproven: list[str] = []
     # Headers proved by the previous listing of this same root are reused, so a rebuild
@@ -488,14 +548,31 @@ def _list_slot_index(
         if held_memo is not None and held_memo[0] == root_id and held_memo[2] is _slot_index
         else {}
     )
+    if held_memo is None:
+        # A new process: the rows an earlier one proved (``slot_index_file``).
+        prior = slot_index_file.load(root, root_id)
     memo: "dict[str, tuple[str, str, int] | None]" = {}
-    for name in names:
+    # When the listing only GAINED names since the map this memo built, read just those
+    # and change only the slots they joined; any name of the memo gone from the listing
+    # (names are unique, so the count says it) rebuilds in full. ``prior`` is non-empty
+    # here only when it is this map's own memo or rows a new process loaded from the
+    # file, and the file's rows never extend a map.
+    visit: "list[str] | None" = None
+    if cached is not None and held_memo is not None and prior:
+        visit = [name for name in names if name not in prior]
+        if len(names) - len(visit) == len(prior):
+            memo = dict(prior)
+        else:
+            visit = None
+    read_now = 0
+    for name in names if visit is None else visit:
         if name in prior:
             row = prior[name]
             memo[name] = row
             if row is not None:
                 rows.setdefault(row[0], []).append((row[2], row[1]))
             continue
+        read_now += 1
         parsed = _proved_header(root / name)
         if parsed is None:
             # Kept, not forgotten. ``create`` makes the directory and PUBLISHES the
@@ -524,14 +601,24 @@ def _list_slot_index(
         order = created if isinstance(created, int) and not isinstance(created, bool) else 0
         memo[name] = (unit_slot, unit_id, order)
         rows.setdefault(unit_slot, []).append((order, unit_id))
+    if visit is not None:
+        # Only the slots a new unit joined change; their pairs are taken from the rows
+        # themselves, the same (order, id) pairs the full loop collects for them.
+        touched: "dict[str, list[tuple[int, str]]]" = {key: [] for key in rows}
+        for row in memo.values():
+            if row is not None and row[0] in touched:
+                touched[row[0]].append((row[2], row[1]))
+        rows = touched
     by_slot = {key: tuple(unit for _order, unit in sorted(found)) for key, found in rows.items()}
+    if visit is not None and cached is not None:
+        by_slot = {**cached[1], **by_slot}
     built = (fingerprint, by_slot, tuple(unproven))
+    if read_now >= slot_index_file.WRITE_AFTER_READS:
+        slot_index_file.save(root, root_id, memo)
     _PROVED_ROWS[0] = (root_id, memo, built)
     _slot_index = built
     _SLOT_INDEX_TRUST[0] = _next_trust(stat_key, built, now_ns, listed_ns)
-    if strict:
-        _refuse_unprovable_unit(root, tuple(unproven), omit_disproved=omit_disproved)
-    return by_slot
+    return by_slot, built[2]
 
 
 def _unproven_holding_content(

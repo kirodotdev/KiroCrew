@@ -20,7 +20,7 @@ identity and the member mount. Both start paths record the digest on the
 handle; the re-inject composes its load, compares, and sends nothing when the
 two are equal.
 
-Two values differ on every request without changing what the session runs, so
+Three values differ on every request without changing what the session runs, so
 they are normalized out:
 
 * the per-session stub token (``KIROCREW_STUB_SESSION_TOKEN``), minted fresh by
@@ -30,6 +30,8 @@ they are normalized out:
 * the start priority (``KIROCREW_STUB_START_PRIORITY``) a ``session/new`` with a
   person waiting puts on each stub (``attach_stub_start_priority``). It orders
   server starts in the broker's queue and changes nothing a server runs with.
+* with the Runtime Fabric on, the composition's own HTTP grant token, minted fresh as
+  the stub token is; the grant's server argv, which no front element shows, is digested.
 
 Everything else counts. Comparing each part whole, not a list of the fields
 that matter, means a field this module does not know about makes the
@@ -44,7 +46,9 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+from kiro_crew.mcp_gateway.http_session import granted_frame
 from kiro_crew.start_priority import START_PRIORITY_ENV
 
 #: Stands in for the session's stub token in the digested text.
@@ -129,6 +133,10 @@ def projection_fingerprint(
         "helperParent": helper_parent,
     }
     text = json.dumps(carried, sort_keys=True, separators=(",", ":"), default=str)
+    grant = granted_frame(stub_token) if stub_token and runtime_fabric_on() else {}
+    if grant:
+        text = text.replace(grant["token"], "<http-grant-token>")
+        text += json.dumps(grant["servers"], sort_keys=True)
     if stub_token:
         text = text.replace(stub_token, _TOKEN_PLACEHOLDER)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()

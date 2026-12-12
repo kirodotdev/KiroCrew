@@ -49,6 +49,7 @@ from kiro_crew.mcp_shared import (
     call_tool_with_logging,
     run_mcp_stdio_loop,
 )
+from kiro_crew.mcp_shared_calls import PENDING_CALL_WAIT_MAX_SECONDS
 from kiro_crew.mediated_request_capability import MAX_REQUEST_PAYLOAD_BYTES
 from kiro_crew.port_resolution import resolve_client_port_src
 from kiro_crew.session_token_sig import session_token_header
@@ -444,4 +445,7 @@ def run_mcp_server() -> None:
         _list_tools,
         _call_tool,
         advertise_caller_identity=ADVERTISE_CALLER_IDENTITY,
+        # An approved call's grant lives this long past its approval
+        # (``mediated_request_capability._PENDING_TTL_SECONDS``).
+        pending_wait_max_secs=PENDING_CALL_WAIT_MAX_SECONDS,
     )

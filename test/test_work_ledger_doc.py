@@ -174,3 +174,19 @@ def test_the_doc_lists_every_acceptance_kind_the_evaluator_handles(doc_text: str
         f"handles {sorted(offered)}; an invented kind returns 'unknown accept kind'"
     )
     assert 'no "run this command" kind' in doc_text
+
+
+def test_the_doc_quotes_the_fabrics_caps_too(doc_text: str) -> None:
+    """With the Runtime Fabric preview on, the open-item cap is a memory guard."""
+    from kiro_crew import limits_off
+    from kiro_crew.work_ledger import (
+        FABRIC_MAX_ITEMS_PER_CONDUCTOR,
+        UNSHARED_MAX_ITEMS_PER_CONDUCTOR,
+    )
+
+    assert limits_off.LEDGER_ITEMS in limits_off.OFF_BY_DEFAULT
+    assert (
+        f"no cap on open items per conductor by default ({FABRIC_MAX_ITEMS_PER_CONDUCTOR} with\n"
+        f"`{limits_off.MEMORY_GUARDS_ENV}=1`, {UNSHARED_MAX_ITEMS_PER_CONDUCTOR} where chats do "
+        "not share processes)" in doc_text
+    )

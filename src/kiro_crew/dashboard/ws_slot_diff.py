@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from aiohttp import web
 
 from kiro_crew.dashboard import websocket_hub as _ws_hub
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -60,6 +61,19 @@ def note_missing_caps(dashboard_user: bool, declared: Collection[str]) -> None:
         "ws: a dashboard socket connected without %s; it gets the full slot list on "
         "every push (logged once per process)",
         ",".join(missing),
+    )
+
+
+def set_flags(ws: web.WebSocketResponse, patch_capable: bool, declared: Collection[str]) -> None:
+    """Record ``slot_diff.1`` and ``slot_diff.2`` for a socket that applies ``slot_patch``.
+
+    ``slot_diff.2`` (added rows in a delta) is Runtime Fabric behaviour: with the
+    fabric off a tab that declares it is served ``slot_diff.1`` frames, as on main.
+    """
+    diff = patch_capable and _ws_hub.SLOT_DIFF_CAPABILITY in declared
+    ws[_ws_hub.SLOT_DIFF_WS_FLAG] = diff
+    ws[_ws_hub.SLOT_DIFF_ADDS_WS_FLAG] = (
+        diff and _ws_hub.SLOT_DIFF_ADDS_CAPABILITY in declared and runtime_fabric_on()
     )
 
 

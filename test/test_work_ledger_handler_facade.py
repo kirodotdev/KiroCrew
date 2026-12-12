@@ -83,6 +83,7 @@ _KNOWN_SEAMS = frozenset(
 _ROUTES = frozenset(
     {
         "api_work_brief",
+        "api_work_dispatch_batch",
         "api_work_ledger_accept_eval",
         "api_work_ledger_get",
         "api_work_ledger_rebuild",
@@ -157,15 +158,17 @@ def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() 
 
 
 def test_the_audit_row_is_held_by_every_owner_that_writes_one() -> None:
-    """``_audit`` is defined once and called from five other owners; each holds it, so a
+    """``_audit`` is defined once and called from seven other owners; each holds it, so a
     facade patch of it sees every refusal the routes audit."""
     holders = sorted(m.__name__ for m in _family() if "_audit" in vars(m))
     assert holders == [
+        f"{PACKAGE}.work_ledger_bind_checks",
         f"{PACKAGE}.work_ledger_caller",
         f"{PACKAGE}.work_ledger_conductor",
         f"{PACKAGE}.work_ledger_read",
         f"{PACKAGE}.work_ledger_recording",
         f"{PACKAGE}.work_ledger_refusals",
+        f"{PACKAGE}.work_ledger_store_route",
         f"{PACKAGE}.work_ledger_worker",
     ]
 

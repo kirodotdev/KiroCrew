@@ -172,7 +172,7 @@ def test_a_handoff_moves_the_target_under_the_new_manager_in_the_tree(tmp_path, 
     monkeypatch.setattr(emit, "enabled", lambda: True)
     monkeypatch.setattr(emit, "on_session_adopted", _adopted)
     monkeypatch.setattr(sc, "_live_sid_of", lambda _state, key: f"sid-{key}")
-    monkeypatch.setattr(sc, "_slot_tree_parent", lambda key: (True, lead.key, {}))
+    monkeypatch.setattr(sc, "_slot_tree_parent", lambda key, *_: (True, lead.key, {}))
     monkeypatch.setattr(sc, "_recorded_sid_of", _sid)
 
     result = _hand(state, lead, worker, conductor)

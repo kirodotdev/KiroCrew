@@ -922,7 +922,12 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         tool_search_min_tokens=section.read("tool_search_min_tokens", _safe_int),
         session_sharing=bool(section.get("session_sharing")),
         chat_runtime_sharing_max_sessions=section.read(
-            "chat_runtime_sharing_max_sessions", _safe_int, 1, 64
+            "chat_runtime_sharing_max_sessions", _safe_int, 0, 512
+        ),
+        chat_runtime_sharing_isolate_people=(
+            isolate
+            if isinstance(isolate := section.get("chat_runtime_sharing_isolate_people"), bool)
+            else None
         ),
         chat_runtime_sharing_harnesses=_chat_runtime_sharing_harnesses(
             section.get("chat_runtime_sharing_harnesses")
@@ -1055,6 +1060,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         adaptive_floor=section.read("adaptive_floor", _safe_int, 1, 64),
         adaptive_initial=section.read("adaptive_initial", _safe_int, 1, 64),
         adaptive_slow_start=section.read("adaptive_slow_start", _safe_bool),
+        learned_throttle_cap=section.read("learned_throttle_cap", _safe_bool),
         controller_sample_secs=section.read("controller_sample_secs", _safe_int, 1, 300),
         # Dependency coordinator (taskq/dependency.py coordinator_from_config).
         dependency_max_attempts=section.read("dependency_max_attempts", _safe_int, 1, 1000),
@@ -1083,6 +1089,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         subagent_result_ttl_secs=section.read("subagent_result_ttl_secs", _safe_int),
         # Same band workflows/service.py clamp_run_timeout enforces, so a
         # hand-edited file and the live-bound setter agree.
+        workflow_default_width=section.read("workflow_default_width", _safe_int, 1, 256),
         workflow_run_timeout_secs=section.read("workflow_run_timeout_secs", _safe_int, 60, 21600),
         kas_workflows=section.read("kas_workflows", _safe_bool),
         subagent_cwd_allowed_roots=(
@@ -1493,6 +1500,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         mcp_probe_timeout_secs=section.read(
             "mcp_probe_timeout_secs", _safe_int, MCP_PROBE_TIMEOUT_MIN, MCP_PROBE_TIMEOUT_MAX
         ),
+        session_create_rate=section.read("session_create_rate", _safe_int, 0, 10_000),
         loop_stall_exit_after_secs=(
             None
             if (loop_stall := section.get("loop_stall_exit_after_secs")) is None

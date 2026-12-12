@@ -53,9 +53,10 @@ _SPAWN_INPUT_KEYED = {
     # The telemetry opt-out, judged once by the placement and sent in the founding
     # KAS initialize, which otherwise judges it at spawn.
     "kas_telemetry": "kas_telemetry",
-    # Whether the session is a Bot's: a Bot session carries its member id (and its
-    # store, beside it), a plain chat none, so the two never share and two Bots never do.
-    "member_context": "member_id",
+    # Whether the session is a Bot's: off KAS a Bot session carries its member id and
+    # store in its trust scope, so a Bot and a plain chat never share and two Bots never
+    # do. On KAS each session sends its own projection, so the scope leaves them empty.
+    "member_context": "trust_scope",
 }
 
 #: Runtime constructor parameter -> why it is NOT a compatibility property.
@@ -63,10 +64,10 @@ _SPAWN_INPUT_KEYED = {
 #: re-deriving it, and a boolean invites flipping.
 _SPAWN_INPUT_NOT_KEYED = {
     "shared_scratch": (
-        "The scratch tree a resumed chat was recorded in. Sessions of one tree share "
-        "by tree_root, which IS keyed; a joiner runs in the directory the process it "
+        "The scratch tree a resumed chat was recorded in. Sessions of one scope share "
+        "by trust_scope, which IS keyed; a joiner runs in the directory the process it "
         "joins mounts and records that one, so keying the directory only split one "
-        "tree into one process per directory it had ever recorded."
+        "scope into one process per directory it had ever recorded."
     ),
     "max_age_secs": (
         "A recycle threshold, not an input the child behaves differently under. "
@@ -119,6 +120,12 @@ _SETTINGS_KEYED = {
 #: it. Neither population above can carry these, and a field with no producer at
 #: all is dead weight in a compatibility key -- so each names its source here.
 _OBSERVED_KEYED = {
+    "project_seal": (
+        "The project MCP files that exist in the session's folder, which the spawn "
+        "seals read-only once (project_mcp_targets via the project_folder wrap "
+        "option). Keyed in place of work_dir where the folder is per session, so a "
+        "session never runs on a process that left its own files unsealed."
+    ),
     "sandbox_mode": (
         "The effective tier: the raw sandbox_mode parameter clamped by the governed "
         "sandbox.min_level floor, which wrap_argv reads at spawn rather than taking "
@@ -137,15 +144,11 @@ _OBSERVED_KEYED = {
         "layer writes; a grant revoked in it cannot be undone inside a running "
         "process, so two generations must be two keys."
     ),
-    "tree_root": (
-        "The root of the session's tree, read from the gateway's slot lineage at the "
-        "start. It is no spawn input: it is the sharing scope, so sessions share only "
-        "inside one tree and a process dying takes at most one tree with it."
-    ),
-    "memory_store": (
-        "The Bot session's memory store, read from its execution record beside its "
-        "member id. A store is per member, so a session of another store must never "
-        "land on this Bot's process even when a lineage names one root."
+    "trust_scope": (
+        "The person the session's work runs for (admission's binding, else the slot's "
+        "creator), then, off KAS, its Bot and memory store from its execution record. "
+        "It is no spawn input: co-tenants of one process can read each other's tokens, "
+        "so two people must never share one."
     ),
     "tool_surface_pinned": (
         "Whether the session's own spec grants no tool_search loader while Tool Search "

@@ -26,8 +26,8 @@ def setting(monkeypatch):
     def _set(on: bool, *, sharing: bool = False) -> None:
         cfg = KiroCrewConfig()
         previews = {engine.KAS_SUBAGENTS_PREVIEW: True} if on else {}
-        if sharing:
-            previews["chat_runtime_sharing"] = True
+        # Sharing is on unless its preview holds False.
+        previews["chat_runtime_sharing"] = sharing
         cfg.dashboard.feature_previews = previews
         monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda _cls, *a, **k: cfg))
 
@@ -114,11 +114,12 @@ def test_who_reads_the_engine_sentence(setting, label, agent, key, value, expect
     assert engine.contract_names_engine_subagents(label, agent, key) is bool(expected)
 
 
-def test_the_sharing_preview_keeps_todays_sentence(setting):
+def test_sharing_keeps_the_sentence(setting):
+    """No engine below the native floor shares a chat, so sharing leaves the tool on."""
     setting(True, sharing=True)
     assert (
         engine.contract_names_engine_subagents(PROVIDER_LABEL_KAS, "kirocrew", "dashboard:t1")
-        is False
+        is True
     )
 
 
@@ -178,3 +179,24 @@ def test_the_engine_sentence_says_who_runs_and_what_a_refusal_means():
     assert tail.endswith(engine.SPAWN_SUB_AGENTS_SENTENCE)
     assert only in _render("replace")
     assert "invoke_sub_agent" not in _render(False)
+
+
+def test_a_measured_engine_keeps_the_sentence_under_the_sharing_preview(setting, monkeypatch):
+    """From KAS 0.66.117 every native sub-agent frame names its parent, and no older
+    engine shares a chat, so sharing reads no engine and leaves the tool on."""
+    import kiro_crew.acp.chat_runtime_sharing as sharing
+
+    assert sharing.KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE <= sharing.KAS_CHAT_SHARING_MIN_ENGINE
+    floors: list[tuple[int, int, int]] = []
+
+    def ready(pin="", floor=sharing.KAS_CHAT_SHARING_MIN_ENGINE):
+        floors.append(floor)
+        return False
+
+    monkeypatch.setattr(sharing, "kas_chat_sharing_ready", ready)
+    setting(True, sharing=True)
+    assert (
+        engine.contract_names_engine_subagents(PROVIDER_LABEL_KAS, "kirocrew", "dashboard:t1")
+        is True
+    )
+    assert floors == []

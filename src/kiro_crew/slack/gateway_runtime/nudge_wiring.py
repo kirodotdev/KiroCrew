@@ -204,6 +204,19 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
             self._notify_nudge_expired(loop)
         elif event == "held" and loop is not None:
             self._notify_nudge_held(loop)
+        elif event == "backing_off" and loop is not None and self.dashboard_state:
+            # A work-ledger patrol whose cycles keep failing backs off; it is not stopped.
+            key = loop.slot_key
+            meta = None if is_channel_key(key) else self._notif_meta(f"dashboard:{key}")
+            self.dashboard_state.notify(
+                "agent",
+                "Patrol keeps trying, less often — its cycles keep failing",
+                "Its board has open tasks. The next try is one patrol interval away, each "
+                "failure doubles the wait up to an hour, and a cycle that completes ends it.",
+                meta=meta,
+                channel=MONITOR_CHANNEL,
+                i18n={"id": "patrol_backing_off"},
+            )
         elif (
             loop is not None
             and is_structured_monitor_loop(loop)

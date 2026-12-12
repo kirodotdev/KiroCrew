@@ -146,9 +146,23 @@ class TestProviderEligibility:
         runtime = _runtime(tmp_path, engine="0.66.103")
         assert _started_provider(runtime).is_session_sharing_eligible is False
 
-    def test_a_kas_parent_on_a_chat_shared_process_is_not_eligible(self, tmp_path, cfg):
+    def test_a_kas_parent_on_a_chat_shared_process_is_eligible(self, tmp_path, cfg):
+        """Deliberate difference from main: chats share a process by default on this
+        line, keyed to one trust scope, so the provider does not pass main's
+        ``chat_shared`` refusal; every other refusal still applies."""
         provider = _started_provider(_runtime(tmp_path), chat_shared=True)
-        assert provider.is_session_sharing_eligible is False
+        assert provider.is_session_sharing_eligible is True
+
+    def test_a_confined_pooled_parent_keeps_its_children_confined(self, tmp_path, cfg):
+        """A chat-shared parent spawned looser than the tier a fresh start gets now
+        hosts no sub-agent (main's ``sandbox_tier_tightened``); one spawned at that
+        tier hosts them on its own confined process."""
+        cfg.agent.sandbox = "strict"
+        looser = _started_provider(_runtime(tmp_path, sandbox_mode="standard"), chat_shared=True)
+        assert looser.is_session_sharing_eligible is False
+        confined = _started_provider(_runtime(tmp_path, sandbox_mode="strict"), chat_shared=True)
+        assert confined.is_session_sharing_eligible is True
+        assert confined._client._runtime.sandbox_mode == "strict"
 
     def test_a_kiro_parent_is_unchanged(self, tmp_path, cfg):
         runtime = _runtime(tmp_path, backend=ACP_BACKEND_KIRO, engine="", caps={})
@@ -324,7 +338,9 @@ class TestPlacementReason:
                 lambda p: setattr(
                     p.session, "provider", _started_provider(p.runtime, chat_shared=True)
                 ),
-                "the parent's KAS process serves other chats",
+                # A pooled chat's process hosts its sub-agents on this line
+                # (``is_session_sharing_eligible``), so no reason is given.
+                "",
                 id="chat-shared",
             ),
             pytest.param(

@@ -213,13 +213,19 @@ class TestApiSpawn:
         )
         resp = _run(mod.api_spawn, req)
         assert resp.status == 200
-        assert _payload(resp) == {
+        payload = _payload(resp)
+        # A run on the default agent is told what it was not given; the names are the
+        # home's own servers, so only the receipt's shape is pinned here.
+        left_out = payload.pop("mcp_servers_left_out", None)
+        note = payload.pop("mcp_note", "")
+        assert payload == {
             "id": "a9",
             "task": "build it",
             "status": "spawned",
             "conversation": "a9",
             "parent_work_supported": False,
         }
+        assert left_out is None or note.startswith("MCP servers not given to this sub-agent")
         kwargs = mgr.spawn.call_args.kwargs
         assert kwargs["silent"] is True
         assert kwargs["keep"] is True

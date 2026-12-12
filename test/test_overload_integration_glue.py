@@ -949,6 +949,10 @@ class _Info:
         self.parent_session_key = "web-a"
         self.batch_id = ""
 
+    def start_backend(self, resolve: Any) -> str:
+        """A run on the gateway's own sharing backend (``SubagentInfo.start_backend``)."""
+        return "kas"
+
 
 def test_resume_entry_is_granted_before_the_stagger_and_does_not_consume_it() -> None:
     import time as _t

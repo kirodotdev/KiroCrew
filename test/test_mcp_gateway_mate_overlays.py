@@ -539,6 +539,7 @@ class TestTheKasWorkerStubSetIsOneLookup:
         assert seen[0]["session_key"] == "chat-1"
         assert seen[1]["worker_stub_names"] == frozenset({SERVER})
 
+    @pytest.mark.usefixtures("runtime_fabric_on")  # handed names for "a" are the fabric's
     @pytest.mark.asyncio
     async def test_kas_subtracts_the_handed_names_for_the_worker(self, monkeypatch, tmp_path):
         from kiro_crew import agent as agent_mod
@@ -571,7 +572,9 @@ class TestTheKasWorkerStubSetIsOneLookup:
         await kas.session_extras(WORKER, work_dir=str(tmp_path), worker_stub_names=handed)
         await kas.session_extras(WORKER, work_dir=str(tmp_path))
         await kas.session_extras("a", work_dir=str(tmp_path), worker_stub_names=handed)
-        assert subtracted == [handed, frozenset({"by-name"}), frozenset({"by-name"})]
+        # Any agent's handed names are the injected set: a confined session hands its
+        # own when Kiro Crew's servers stay in its spec (crew_placement).
+        assert subtracted == [handed, frozenset({"by-name"}), handed]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

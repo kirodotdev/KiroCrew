@@ -10,7 +10,7 @@ of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_announced_children``, ``_announced_overflow``, ``_dropped_frames_flushed_at``,
 ``_roster_overflow_peak``, ``_roster_overflow_repeats``, ``_roster_overflow_summary_at``,
 ``_subagent_owner``, ``_subagent_roster_overflow``, ``_subagent_sessions``,
-``_unrouted_child_frames``.
+``_unrouted_child_frames``, ``_workflow_step_nodes``.
 
 Instance fields read: ``_dropped_frames``, ``_session_queues``.
 """
@@ -33,6 +33,13 @@ from kiro_crew.acp.session_handle import NATIVE_CHILD_ROSTER_CAP
 from kiro_crew.acp.types import (
     METHOD_REQUEST_PERMISSION,
     JsonRpcMessage,
+)
+from kiro_crew.kas_workflows.wire import (
+    NODE_STATUS_PENDING,
+    NOTIFY_NODE_COMPLETE,
+    STATUS_PAUSED,
+    STATUS_RUNNING,
+    TERMINAL_RUN_STATUSES,
 )
 from kiro_crew.metrics.events import DROPPED_FRAMES, emit_counter
 from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
@@ -338,6 +345,61 @@ def _note_announced_child(self: AcpRuntime, frame_sid: str, params: dict) -> boo
         return False
     self._announced_children[child] = owner
     return True
+
+
+def _note_workflow_step(self: AcpRuntime, params: dict) -> None:
+    """Route a KAS workflow step's session to the session that started its run.
+
+    The engine opens each step's session itself, so Crew never registered it, and
+    the step's ``session/request_permission`` and ``session/update`` frames name the
+    step's own ``sessionId``: unrouted, a step's approval would be auto-rejected.
+    ``_kiro/workflow/node_start`` is the one frame that names both ids
+    (``sessionId`` the step, ``parentSessionId`` the run's parent), so the step is
+    recorded there as the parent's announced child and its frames take the owned
+    child route (:func:`_route_owned_child_frame`), approvals included.
+
+    Only a parent registered on this runtime, and only a first record: a later
+    frame cannot move a step to another owner. Ids are checked like any announced
+    child's, under the same ``NATIVE_CHILD_ROSTER_CAP``, and released when the step
+    ends (:func:`_note_workflow_step_end`).
+    """
+    step = params.get("sessionId")
+    owner = params.get("parentSessionId")
+    if not isinstance(step, str) or not step or len(step) > MAX_ACP_SESSION_ID_LEN:
+        return
+    if not isinstance(owner, str) or owner not in self._session_queues or owner == step:
+        return
+    if step in self._session_queues or step in self._announced_children:
+        return
+    if len(self._announced_children) >= NATIVE_CHILD_ROSTER_CAP:
+        self._announced_overflow += 1
+        return
+    self._announced_children[step] = owner
+    self._workflow_step_nodes[step] = (params.get("workflowId"), params.get("nodeId"))
+
+
+def _note_workflow_step_end(self: AcpRuntime, method: str, params: dict) -> None:
+    """Release the routes of the KAS workflow steps a ``node_complete`` or a
+    terminal ``run_complete`` ends, so finished steps do not hold the roster cap.
+
+    Neither frame names the step's session, so it is found by the run and node its
+    ``node_start`` named. A paused step, and every step of a run that ``run_complete``
+    reports paused, keeps its route: it is resumed in the same session.
+    """
+    run = params.get("workflowId")
+    if method == NOTIFY_NODE_COMPLETE:
+        if params.get("status") in (NODE_STATUS_PENDING, STATUS_RUNNING, STATUS_PAUSED):
+            return
+        node = params.get("nodeId")
+        ended = [s for s, key in self._workflow_step_nodes.items() if key == (run, node)]
+    elif isinstance(params.get("status"), str) and params.get("status") in TERMINAL_RUN_STATUSES:
+        ended = [s for s, key in self._workflow_step_nodes.items() if key[0] == run]
+    else:
+        return
+    for step in ended:
+        del self._workflow_step_nodes[step]
+        if self._announced_children.get(step) == params.get("parentSessionId"):
+            del self._announced_children[step]
 
 
 def _note_roster_overflow(self: AcpRuntime, overflow: int) -> None:

@@ -81,8 +81,8 @@ def work_slots_naming_board(slot: str) -> "tuple[str, ...]":
 #: Item records the fold may hold per board at once -- the fold's own memory bound.
 #: The fold FORGETS a closed item once :data:`WORK_CLOSED_WINDOW` newer closed items
 #: sit behind it (:func:`_work_settle`), so during a replay it holds the items open at
-#: that point in the conductor's log (the writer caps those at
-#: ``work_ledger.MAX_ITEMS_PER_CONDUCTOR``, 32) plus that window, never the board's
+#: that point in the conductor's log (uncapped by default, ``limits_off.LEDGER_ITEMS``)
+#: plus that window, never the board's
 #: lifetime total. Creates and closes interleave in the conductor's own units, which
 #: fold first and in order, so the peak is bounded by open fan-out, not by history.
 #: This ceiling therefore guards only a log the writer did not produce: a create past

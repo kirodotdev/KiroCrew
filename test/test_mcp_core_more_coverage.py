@@ -1144,7 +1144,9 @@ class TestResourceStatusTool:
             if cap == "raise"
             else (lambda _c: cap)
         )
-        with patch("kiro_crew.resource_status.probe", return_value=rstatus):
+        # No gateway answers here, so the tool falls back to its own probe.
+        no_gateway = patch("kiro_crew.mcp_tools.spawn._gateway_spawn_reading", return_value=None)
+        with patch("kiro_crew.resource_status.probe", return_value=rstatus), no_gateway:
             with patch("kiro_crew.mcp_tools.spawn.KiroCrewConfig", cfg):
                 with patch("kiro_crew.mcp_tools.spawn.resolve_max_subagents", resolver):
                     # A tool server owns no controller, so the live cap is an
@@ -1438,21 +1440,56 @@ class TestAdaptiveExecCap:
     "module_name, entry_name, expected",
     [
         ("kiro_crew.mcp_core", "run_mcp_core_server", True),
-        ("kiro_crew.mcp_cron", "run_mcp_server", False),
-        ("kiro_crew.mcp_work", "run_mcp_server", False),
-        ("kiro_crew.mcp_guide", "run_mcp_server", False),
-        ("kiro_crew.mcp_panel", "run_mcp_server", False),
+        ("kiro_crew.mcp_cron", "run_mcp_server", True),
+        ("kiro_crew.mcp_work", "run_mcp_server", True),
+        ("kiro_crew.mcp_guide", "run_mcp_server", True),
+        ("kiro_crew.mcp_panel", "run_mcp_server", True),
+        ("kiro_crew.mcp_dashboard", "run_mcp_server", True),
+        ("kiro_crew.mcp_mate", "run_mcp_server", True),
+        ("kiro_crew.mcp_crew_log", "run_mcp_server", True),
+        ("kiro_crew.mcp_debug", "run_mcp_server", True),
+        ("kiro_crew.mcp_secrets", "run_mcp_server", False),
     ],
 )
-def test_only_kirocrew_core_opts_into_the_inflight_report(
-    module_name: str, entry_name: str, expected: bool, monkeypatch
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_a_server_that_parks_its_calls_opts_into_the_inflight_report(
+    module_name: str, entry_name: str, expected: bool, fabric: bool, monkeypatch, request
 ) -> None:
-    """Opting in lowers the gateway's recycle ceiling under a running call, so
-    it is reserved for the one server that parks ``DeferredTool`` calls."""
+    """Opting in lowers the gateway's recycle ceiling under a running call, so it is
+    for the servers that park ``DeferredTool`` calls: with the runtime fabric on every
+    shared Crew backend, whose calls all run off the tool thread (``offload_calls``);
+    off, as on main, ``kirocrew-core`` alone."""
     import importlib
 
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
+    else:
+        expected = module_name == "kiro_crew.mcp_core"
     module = importlib.import_module(module_name)
     captured: dict[str, Any] = {}
     monkeypatch.setattr(module, "run_mcp_stdio_loop", lambda *a, **k: captured.update(k))
     getattr(module, entry_name)()
     assert captured.get("reports_inflight", False) is expected
+
+
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_the_early_initialize_answer_reports_inflight_as_the_loop_does(
+    request, monkeypatch, fabric
+) -> None:
+    """The answer a server gives before its loop starts (``_answer_early``) reads the
+    same switch: off, only ``kirocrew-core`` advertises the in-flight report."""
+    from kiro_crew import mcp_shared
+    from kiro_crew import mcp_shared_listing as listing
+    from kiro_crew.mcp_caller import INFLIGHT_CAPABILITY_KEY
+
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
+    sent: list = []
+    monkeypatch.setattr(mcp_shared, "respond", lambda _id, result, error=None: sent.append(result))
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+    for name, want in (("kirocrew-core", True), ("kirocrew-cron", fabric)):
+        server = listing.StdioServer(name=name, version="1", list_tools=list, reports_inflight=True)
+        sent.clear()
+        assert listing._answer_early(server, listing.EarlyFrames(), init)
+        experimental = sent[0]["capabilities"].get("experimental", {})
+        assert (INFLIGHT_CAPABILITY_KEY in experimental) is want, name

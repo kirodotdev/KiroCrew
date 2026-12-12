@@ -375,10 +375,15 @@ class SessionConfig:
         metadata=_meta(
             "Sessions per Creator",
             "How many live sessions one creator may hold: a Bot's own chat, a "
-            "conductor, or any session that opens other sessions (10-450). A "
+            "conductor, or any session that opens other sessions (10-450). Left "
+            "at 50, the runtime_fabric feature preview on lifts it where this "
+            "gateway's chats share engines or are refused them for a structural "
+            "reason, and the new session runs on Kiro Agent. Another number "
+            "you set holds everywhere. A "
             "creator that holds this many cannot open another until it closes "
             "one. The chats you open yourself do not count. All sessions together "
-            "still stop at 500. Read at each session create, so a change needs no "
+            "still stop at 500, except where that preview lifts that ceiling too, "
+            "whatever number is set here. Read at each session create, so a change needs no "
             "restart.",
         ),
     )

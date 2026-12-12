@@ -1220,6 +1220,7 @@ class GatewayOrchestrator:
     _refresh_mcp_resolutions = _mcp_broker._refresh_mcp_resolutions
     _stop_mcp_broker = _mcp_broker._stop_mcp_broker
     _stop_mcp_broker_for_exit = _mcp_broker._stop_mcp_broker_for_exit
+    _keep_mcp_handshakes = _mcp_broker._keep_mcp_handshakes
     _apply_mcp_gateway_enabled = _mcp_broker._apply_mcp_gateway_enabled
     _apply_mcp_stub = _mcp_broker._apply_mcp_stub
     _refresh_mcp_overlays = _mcp_broker._refresh_mcp_overlays

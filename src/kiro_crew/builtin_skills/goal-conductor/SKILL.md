@@ -175,7 +175,8 @@ work apply as written there. For code work, read
 
 For each item in the round, call `work_dispatch` with the item's `title`, its
 `acceptance`, the `agent` and the `seed` described below; it binds before it
-seeds. Round 0's `action=goal` must exist first. Read
+seeds. With the Runtime Fabric feature preview on, 10+ like items go in ONE call
+(`items`). Round 0's `action=goal` must exist first. Read
 `<this skill's dir>/references/dispatch.md` when it refuses or answers
 `outcome=outcome_unknown`: never dispatch again before you read the board.
 
@@ -320,6 +321,8 @@ Each cycle:
    write more only in the cases it names. Never stop bare after your tool
    calls: that keeps the empty-response recovery.
 
+Runtime Fabric on, past ~30 items: `references/patrol-statuses.md` "Large boards".
+
 ### Close the round
 
 When every item in the round has landed, in that same turn: report what each
@@ -359,17 +362,14 @@ and the no-progress check from
 `conductor.goal_items_used`, not by counting `items`:
 
 - **Concurrency cap.** A bound the user set is `concurrency_cap` (`work_ledger_record` `action=goal`
-  `concurrency_cap=<N>`, 1 to 32), written before the first `create`. With no
-  bound set, the store's own 32 refuses first. A `create` past a user-set cap
-  is refused `goal_concurrency_cap_reached`. Either refusal is about how much
-  runs in parallel, never about the total: keep patrolling what is in flight
-  and dispatch the refused work when an item lands. Never ask to raise the
-  cap: wait for a seat.
-- **Item total.** The goal's total, every round's items and re-plans
-  included, has no cap. It is `goal_items_used` on `work_ledger_read`'s
-  `conductor` block, so a round report can state it. Only a goal the user
-  replaced starts a new count: record it with `action=goal` `new_goal=true`.
-  Rewording the goal keeps the count.
+  `concurrency_cap=<N>`), written before the first `create`. With the Runtime
+  Fabric off it is 1 to 32, and with no bound set the store's own 32 refuses
+  first; with it on, unset is `conductor.concurrency_cap`. A `create` past a
+  user-set cap is refused `goal_concurrency_cap_reached`. Either refusal is
+  about how much runs in parallel, never about the total: keep patrolling what
+  is in flight and dispatch the refused work when an item lands. Never ask to
+  raise the cap: wait for a seat.
+- **Item total.** Read `references/round-close.md` "Item total".
 - **No progress.** When **two rounds in a row** land with no item accepted,
   tell the user what failed and why, as a statement, not a question. Then
   narrow the next round to the failing items and re-plan them once. If a third

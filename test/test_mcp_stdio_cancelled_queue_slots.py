@@ -154,3 +154,35 @@ def test_a_queue_of_live_calls_at_its_cap_is_still_refused_busy(monkeypatch):
     finally:
         release.set()
         harness.close()
+
+
+def _buffered_times(harness) -> dict:
+    """The loop's own ``id(request) -> buffered at`` table, read off its running frame."""
+    import sys
+
+    for frame in sys._current_frames().values():
+        while frame is not None:
+            if frame.f_code.co_name == "_run_stdio_dispatch_loop":
+                return frame.f_locals["_pending_since"]
+            frame = frame.f_back
+    raise AssertionError("the dispatch loop is not running")
+
+
+def test_a_cancelled_call_settled_at_the_cap_leaves_no_wait_entry(monkeypatch):
+    """The settle takes the cancelled call out of the queue and out of the wait table,
+    so the table holds exactly the calls still queued."""
+    monkeypatch.setattr(mcp_shared, "PENDING_CALLS_MAX", 3)
+    call_tool, started, release = _slow_then_echo()
+    harness = _LoopHarness(monkeypatch, call_tool)
+    try:
+        harness.send(_tools_call(1, "slow"))
+        assert started.wait(30.0), "the slow call never started"
+        for rid in (2, 3, 4):
+            harness.send(_tools_call(rid, "echo"))
+        harness.send(_cancel(3))
+        harness.send(_tools_call(5, "echo"))  # at the cap: the settle drops 3
+        _barrier(harness, "barrier")
+        assert len(_buffered_times(harness)) == 3  # 2, 4 and 5
+    finally:
+        release.set()
+        harness.close()

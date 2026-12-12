@@ -8,12 +8,13 @@ bookkeeping, deferred resets, eager spawn and the MCP report.
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, ``_created_by``,
-``_created_by_sid``, ``_crew_log_opened_sid``, ``_crew_log_pending_channel``,
+``_created_by_sid``, ``_crew_log_fresh``, ``_crew_log_fresh_answered``, ``_crew_log_opened_sid``, ``_crew_log_pending_channel``,
 ``_crew_log_previous_from_mapping``, ``_crew_log_previous_sid``,
 ``_crew_log_previous_undecided``, ``_detail_render_lock``, ``_eager_spawn_failures``,
 ``_eager_spawn_reported_resume``, ``_eager_spawn_retry_at``, ``_eager_spawn_task``,
 ``_engine_promoted_model``, ``_fork_lock``, ``_fork_title_spent``,
 ``_hidden_scratch_notice_shown``, ``_human_seen``, ``_last_stop_reason``, ``_lineage_minted``,
+``_live_attribution``,
 ``_mcp_banner_shown``, ``_mcp_report``,
 ``_mcp_report_session_id``, ``_mcp_sign_in_notice_shown``, ``_memory_assignment_from_history``,
 ``_model_pick_lock``, ``_model_withheld``,
@@ -202,6 +203,15 @@ def init_session_fields(self: _ChatSlot) -> None:
     # are written by a background writer that may not have run yet. "" = this
     # process has not opened a crew log for this slot.
     self._crew_log_opened_sid = ""
+    # Whether this process minted the slot's key new (a new chat, or a session
+    # created by an agent or a work dispatch) and no claim has read its
+    # predecessor yet: its first read takes the store's empty answer without
+    # listing the store (``crew_log_attribution._slot_predecessor_store``).
+    self._crew_log_fresh = False
+    # Whether that first read was answered from the mark. Never cleared: every
+    # later read that finds the latch decided (first, the turn after the eager
+    # prefetch) lists nothing, as the write-once latch would discard what it found.
+    self._crew_log_fresh_answered = False
     # Whether the crew-log class recorder has recorded this slot as published to
     # a channel. `chat_runner._crew_log_class` folds it into the class (the name is
     # `chat_runner.PENDING_CHANNEL_ATTR`), so a log opened after the link is gone
@@ -316,6 +326,9 @@ def init_session_fields(self: _ChatSlot) -> None:
     #: until stamped or read back, then write-once. Persisted by the
     #: metadata codec's ``attribution`` row.
     self._attribution = None
+    #: The attribution THIS process stamped on the slot from a request, never
+    #: persisted: chat runtime sharing trusts only it (``live_slot_creator``).
+    self._live_attribution = None
     #: Shared Crew participants (``shared_crew.participants``): the people who
     #: have written here, for the session and Bot rows' initials. Persisted by the
     #: metadata codec's ``participants`` row.

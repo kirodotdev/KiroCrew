@@ -21,8 +21,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import time
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from kiro_crew import kiro_sandbox_conflict
 from kiro_crew.acp._frame_record import record_sent_frame
@@ -341,6 +342,7 @@ async def _write_response_bounded(
         data,
         bound_secs=_RESPONSE_WRITE_BOUND_SECS,
         before_write=checks,
+        busy=_reader_busy_probe(self),
     ):
         return
     safe_id = _loggable_request_id(request_id)
@@ -356,6 +358,115 @@ async def _write_response_bounded(
         f"stdin stalled: no write progress for {window:g}s while "
         f"delivering response to req={safe_id}"
     )
+
+
+#: How long one reading of an engine's tree CPU, counted from when its walk STARTED
+#: reading the tree, serves every writer waiting on it.
+_TREE_CPU_SAMPLE_SECS = 1.0
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def _reader_busy_probe(runtime: AcpRuntime) -> Callable[[], Awaitable[bool]] | None:
+    """Whether the runtime's process tree used CPU since the last ask, for a stalled write.
+
+    One shared engine serves every session on it, so declaring it dead for a
+    window in which it read nothing ends all of them. A tree still burning CPU
+    is busy, not gone (``transport_framing._BUSY_READER_BOUND_SECS`` bounds how
+    long that holds). The TREE, because the runtime's own pid is often a sandbox
+    launcher whose engine is a child. Read only once a window has gone flat: the
+    first ask takes the baseline and answers busy, so a dead reader is found one
+    window later and a write that never stalls reads nothing. ``None`` without a
+    pid, which keeps the plain progress bound.
+
+    Every writer on one runtime shares one walk at a time (:func:`_shared_tree_cpu`)
+    and keeps its own baseline. A shared reading started reading the tree at most
+    :data:`_TREE_CPU_SAMPLE_SECS` before the writer asked, so it compares two
+    readings whose starts are at least a window less that second apart: the
+    comparison a reading of its own would make, over an interval at most 1 s
+    shorter.
+    """
+    pid = getattr(runtime._process, "pid", None)
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    last: list[tuple[int, int] | None] = [None]
+
+    async def busy() -> bool:
+        seq, now = await _shared_tree_cpu(runtime, pid, newer_than=last[0][0] if last[0] else 0)
+        if now is None:
+            return False
+        before, last[0] = last[0], (seq, now)
+        # A falling total is a child that exited, not an idle tree: any change moved.
+        return before is None or now != before[1]
+
+    return busy
+
+
+def _timed_tree_cpu(pid: int) -> tuple[float, int | None]:
+    """``(when the walk started reading, tree CPU)``, run on the worker thread."""
+    started = _now()
+    return started, _tree_cpu(pid)
+
+
+async def _shared_tree_cpu(
+    runtime: AcpRuntime, pid: int, *, newer_than: int
+) -> tuple[int, int | None]:
+    """``(reading number, tree CPU)`` of a walk numbered above *newer_than*, started
+    reading the tree no more than :data:`_TREE_CPU_SAMPLE_SECS` before this call.
+
+    One walk per runtime at a time, on a worker thread. A writer that finds one
+    running awaits it on the event loop instead of walking again in a thread of its
+    own: on a stalled engine of 282 sessions every waiting writer walked the whole
+    tree at once and held 13-23 of the 32 default-pool threads every route shares
+    (1 conductor and 1000 workers). Freshness is counted from when a walk started: a finished
+    reading is reused, and a running walk joined, only if it started within the
+    window. A writer that meets a running walk that started earlier waits for it,
+    holding no thread, then starts or joins a newer one.
+    """
+    while True:
+        at = _now()
+        kept = getattr(runtime, "_tree_cpu_sample", None)
+        if (
+            isinstance(kept, tuple)
+            and kept[0] == pid
+            and kept[1] > newer_than
+            and at - kept[2] < _TREE_CPU_SAMPLE_SECS
+        ):
+            return kept[1], kept[3]
+        walk = getattr(runtime, "_tree_cpu_walk", None)
+        if isinstance(walk, tuple) and walk[0] == pid and not walk[3].done():
+            # Submitted at walk[2], so it started reading no earlier than that.
+            if walk[1] > newer_than and at - walk[2] < _TREE_CPU_SAMPLE_SECS:
+                # Shielded: a writer whose own wait is cancelled must not cancel
+                # the walk the other writers await.
+                return walk[1], (await asyncio.shield(walk[3]))[1]
+            await asyncio.wait([walk[3]])
+            continue
+        seq = int(getattr(runtime, "_tree_cpu_seq", 0) or 0) + 1
+        runtime._tree_cpu_seq = seq
+        submitted = _now()
+        future = asyncio.ensure_future(asyncio.to_thread(_timed_tree_cpu, pid))
+
+        def _keep(done: asyncio.Future[tuple[float, int | None]], seq: int = seq) -> None:
+            if not done.cancelled() and done.exception() is None:
+                started, value = done.result()
+                runtime._tree_cpu_sample = (pid, seq, started, value)
+
+        future.add_done_callback(_keep)
+        runtime._tree_cpu_walk = (pid, seq, submitted, future)
+        return seq, (await asyncio.shield(future))[1]
+
+
+def _tree_cpu(pid: int) -> int | None:
+    """CPU time of *pid*'s process tree (Linux) or of *pid* (elsewhere), or None."""
+    from kiro_crew import platform_compat
+
+    if sys.platform.startswith("linux"):
+        sample = platform_compat.proc_subtree_sample(pid, rss=False, jiffies=True)
+        return sample.jiffies if sample.jiffies is not None else None
+    return platform_compat.proc_cpu_nanos_for_pid(pid)
 
 
 async def _write_request_bounded(
@@ -415,6 +526,7 @@ async def _write_request_bounded(
         bound_secs=_RESPONSE_WRITE_BOUND_SECS,
         before_write=checks,
         on_written=self._record_sent,
+        busy=_reader_busy_probe(self),
     )
     if result is RequestWriteResult.OK:
         return

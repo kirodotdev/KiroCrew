@@ -72,6 +72,7 @@ _DASHBOARD_TOOL_CALLS = {
     "session_read_message": {"target": "chat-2"},
     "session_summary": {"target": "chat-2"},
     "work_dispatch": {"title": "t", "acceptance": {}, "agent": "a", "seed": "s"},
+    "work_grant_mcp": {"item_id": "it_1", "servers": ["slack"]},
     "session_queue": {"target": "chat-2"},
     "crew_list": {},
     "worker_capabilities": {},

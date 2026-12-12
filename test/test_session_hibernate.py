@@ -1,0 +1,206 @@
+"""Idle hibernation: a resumable KAS session leaves its process after five idle minutes.
+
+Its conversation stays on disk and the next message loads it back, so the sweep
+ends the resident copy long before the idle timeout. That timeout still decides
+the session's expiry: the consolidation runs once it has passed, unless the
+session came back first. Only a KAS session in persistent memory mode
+hibernates; the off switch is an environment variable, not a setting.
+"""
+
+from __future__ import annotations
+
+import time
+from unittest.mock import AsyncMock
+
+import pytest
+
+from kiro_crew.config import KiroCrewConfig
+from kiro_crew.metrics.usage_attrs import _CURRENT_TRIGGER, TRIGGER_CRON, TRIGGER_USER
+from kiro_crew.session import SessionManager
+from kiro_crew.session_idle_clock import (
+    AUTOMATED_HIBERNATE_AFTER_SECS,
+    HIBERNATE_AFTER_SECS,
+    HIBERNATE_OFF_ENV,
+    SHARED_HIBERNATE_AFTER_SECS,
+)
+
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")  # the fabric's own behaviour
+
+KEY = "dashboard:chat-hibernate"
+TIMEOUT = 10_000
+
+
+def _factory(*, kas: bool = True, shared: bool = False):
+    def factory(session_key=None, agent=None, channel_id=None, **kwargs):
+        provider = AsyncMock()
+        provider._client._shared_runtime = shared
+        provider.context_usage_pct = lambda: 0.0
+        provider.has_active_turn = lambda: False
+        provider.is_kas_backend = kas
+        provider.memory_mode = "persistent"
+        return provider
+
+    return factory
+
+
+def _manager(**kw) -> tuple[SessionManager, list[str]]:
+    expired: list[str] = []
+    manager = SessionManager(KiroCrewConfig(), provider_factory=_factory(**kw))
+    manager.on_session_expire = expired.append
+    return manager, expired
+
+
+async def _turn(manager: SessionManager, trigger: str = TRIGGER_USER) -> None:
+    previous = _CURRENT_TRIGGER.get()
+    _CURRENT_TRIGGER.set(trigger)
+    try:
+        await manager.get_or_create(KEY)
+        manager.release(KEY)
+    finally:
+        _CURRENT_TRIGGER.set(previous)
+
+
+async def _idle_for(manager: SessionManager, secs: float) -> None:
+    async with manager._lock:
+        manager._sessions[KEY].last_used = time.monotonic() - secs
+
+
+@pytest.mark.asyncio
+async def test_an_idle_kas_session_hibernates_without_expiring():
+    manager, expired = _manager()
+    await _turn(manager)
+    await _idle_for(manager, HIBERNATE_AFTER_SECS + 60)
+    await manager._expire_idle(TIMEOUT)
+    assert KEY not in manager._sessions, "the resident copy stayed past the hibernation"
+    assert expired == [], "hibernation ran the expiry early"
+    assert KEY in manager._cleanup.state.hibernated
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_hibernated_session_expires_once_its_idle_timeout_passes():
+    manager, expired = _manager()
+    await _turn(manager)
+    await _idle_for(manager, HIBERNATE_AFTER_SECS + 60)
+    await manager._expire_idle(TIMEOUT)
+    # The timeout passes with the session still away.
+    manager._cleanup.state.hibernated[KEY] = time.monotonic() - 1
+    await manager._expire_idle(TIMEOUT)
+    assert expired == [KEY]
+    assert KEY not in manager._cleanup.state.hibernated
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_came_back_is_on_its_own_clock_again():
+    manager, expired = _manager()
+    await _turn(manager)
+    await _idle_for(manager, HIBERNATE_AFTER_SECS + 60)
+    await manager._expire_idle(TIMEOUT)
+    await _turn(manager)  # the next message brings it back
+    manager._cleanup.state.hibernated[KEY] = time.monotonic() - 1
+    await manager._expire_idle(TIMEOUT)
+    assert KEY in manager._sessions and expired == []
+    assert KEY not in manager._cleanup.state.hibernated
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_an_automated_turn_hibernates_after_a_short_window():
+    manager, _expired = _manager()
+    await _turn(manager, TRIGGER_CRON)
+    await _idle_for(manager, AUTOMATED_HIBERNATE_AFTER_SECS + 1)
+    await manager._expire_idle(TIMEOUT)
+    assert KEY not in manager._sessions
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_an_automated_turn_whose_engine_still_works_is_not_closed():
+    """The engine keeps working after a cron or worker turn (a background shell, a
+    KAS workflow): its frames keep the session resident through the window."""
+    manager, _expired = _manager()
+    await _turn(manager, TRIGGER_CRON)
+    await _idle_for(manager, 5)
+    manager._sessions[KEY].provider.session_activity_at = time.monotonic()
+    await manager._expire_idle(TIMEOUT)
+    assert KEY in manager._sessions
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kw", [{"kas": False}, {"memory_mode": "incognito"}, {"memory_mode": "temporary"}]
+)
+async def test_only_a_resumable_kas_session_hibernates(kw):
+    manager, _expired = _manager(kas=kw.get("kas", True))
+    await _turn(manager)
+    # The memory mode comes from the session's execution record, set at the start.
+    manager._sessions[KEY].provider.memory_mode = kw.get("memory_mode", "persistent")
+    await _idle_for(manager, HIBERNATE_AFTER_SECS + 60)
+    await manager._expire_idle(TIMEOUT)
+    assert KEY in manager._sessions
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_the_off_switch_keeps_the_session_resident(monkeypatch):
+    monkeypatch.setenv(HIBERNATE_OFF_ENV, "1")
+    manager, _expired = _manager()
+    await _turn(manager)
+    await _idle_for(manager, HIBERNATE_AFTER_SECS + 60)
+    await manager._expire_idle(TIMEOUT)
+    assert KEY in manager._sessions
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trigger", [TRIGGER_USER, TRIGGER_CRON])
+async def test_a_session_on_a_shared_process_stays_resident_for_half_an_hour(trigger):
+    """On a shared process an idle session costs megabytes and leaving costs a
+    close on the busy node thread, so it stays until 30 idle minutes."""
+    manager, expired = _manager(shared=True)
+    await _turn(manager, trigger)
+    await _idle_for(manager, HIBERNATE_AFTER_SECS + 60)
+    await manager._expire_idle(TIMEOUT)
+    assert KEY in manager._sessions
+    await _idle_for(manager, SHARED_HIBERNATE_AFTER_SECS + 60)
+    await manager._expire_idle(TIMEOUT)
+    assert KEY not in manager._sessions
+    assert expired == []
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_session_with_background_work_is_never_hibernated():
+    """A backgrounded command keeps running after the turn; hibernating the
+    session would close it. Its age past the hold does not matter here: only the
+    ordinary idle timeout (and the hold) may end it, as without hibernation."""
+    manager, expired = _manager()
+    await _turn(manager)
+    manager._sessions[KEY].provider.background_launch = lambda: (7200.0, "npm run dev")
+    await _idle_for(manager, SHARED_HIBERNATE_AFTER_SECS + 60)
+    await manager._expire_idle(TIMEOUT)
+    assert KEY in manager._sessions, "hibernation ended a session that owns background work"
+    assert KEY not in manager._cleanup.state.hibernated
+    assert expired == []
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_session_with_an_armed_monitor_is_never_hibernated(monkeypatch):
+    """A monitor armed from the chat's slot keeps its session resident."""
+    from kiro_crew import autonudge
+
+    class _Service:
+        def get_by_slot(self, slot):
+            return object() if slot == KEY.split(":", 1)[1] else None
+
+    monkeypatch.setattr(autonudge, "get_instance", lambda: _Service())
+    manager, expired = _manager()
+    await _turn(manager)
+    await _idle_for(manager, SHARED_HIBERNATE_AFTER_SECS + 60)
+    await manager._expire_idle(TIMEOUT)
+    assert KEY in manager._sessions, "hibernation ended a session with an armed monitor"
+    assert expired == []
+    await manager.close_all()

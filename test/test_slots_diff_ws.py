@@ -25,7 +25,7 @@ from chat_test_helpers import _make_app, _make_state
 from kiro_crew.dashboard import revocation_gen, token_auth, ws_event_scope
 from kiro_crew.dashboard.handlers import updates
 from kiro_crew.dashboard.state import SlotOrigin
-from kiro_crew.dashboard.websocket_hub import SLOT_DIFF_CAPABILITY
+from kiro_crew.dashboard.websocket_hub import SLOT_DIFF_ADDS_CAPABILITY, SLOT_DIFF_CAPABILITY
 from kiro_crew.testing.wait import finished
 
 _SLOT = "slots-diff-e2e"
@@ -44,7 +44,7 @@ def e2e_state(tmp_path, monkeypatch):
     monkeypatch.setattr(token_auth, "_revoked_store_singleton", None)
     monkeypatch.setattr(revocation_gen, "_gen", 0)
     # Through the facade: every state part that binds the name sees the patch.
-    monkeypatch.setattr("kiro_crew.dashboard.state._slots_broadcast_interval_for", lambda _n: 0.0)
+    monkeypatch.setattr("kiro_crew.dashboard.state._slots_broadcast_interval_for", lambda *_a: 0.0)
     stopped = asyncio.Event()
     monkeypatch.setattr(updates, "shutdown_event", stopped)
     monkeypatch.setattr("kiro_crew.dashboard.ws.shutdown_event", stopped)
@@ -201,3 +201,37 @@ async def test_an_app_token_declaring_the_capability_gets_no_diff(e2e_state, mon
         # The socket was served: it got plain slot lists, never a numbered one.
         assert len([f for f in app_frames if f.get("type") == "slots"]) >= 1
         assert not [f for f in app_frames if f.get("type") == "slots_diff" or "slotsSeq" in f]
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize("disabled", [False, True], ids=["served", "kill-switch"])
+@pytest.mark.asyncio
+async def test_a_new_slot_reaches_a_slot_diff_2_tab_as_an_added_row(
+    e2e_state, monkeypatch, disabled
+):
+    if disabled:
+        monkeypatch.setenv("KIROCREW_WS_DISABLED_CAPS", SLOT_DIFF_ADDS_CAPABILITY)
+    app = _app(e2e_state)
+    async with TestClient(TestServer(app)) as client:
+        origin = str(client.make_url("/")).rstrip("/")
+        app["allowed_origins"].add(origin)
+        client.session.headers["Origin"] = origin
+        token = token_auth.generate_token("local-app")
+        old_tab = await _open(client, token, f"slot_patch,{SLOT_DIFF_CAPABILITY}")
+        new_tab = await _open(
+            client, token, f"slot_patch,{SLOT_DIFF_CAPABILITY},{SLOT_DIFF_ADDS_CAPABILITY}"
+        )
+        _push_and_fence(e2e_state)  # both tabs now hold a numbered base
+        await _slot_frames_until_fence(old_tab)
+        await _slot_frames_until_fence(new_tab)
+
+        _push_and_fence(e2e_state, lambda: e2e_state.get_or_create_slot(f"{_SLOT}-new"))
+        old = await _slot_frames_until_fence(old_tab)
+        new = await _slot_frames_until_fence(new_tab)
+        assert old[0]["type"] == "slots"  # slot_diff.1 cannot say "added": the whole list
+        if disabled:
+            assert new[0]["type"] == "slots"
+            return
+        assert new[0]["type"] == "slots_diff"
+        assert [a["key"] for a in new[0]["data"]["added"]] == [f"{_SLOT}-new"]
+        assert new[0]["data"]["added"][0]["row"] == old[0]["data"][-1]

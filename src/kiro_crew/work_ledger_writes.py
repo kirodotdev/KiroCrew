@@ -10,6 +10,7 @@ reads, imports and patches as ``kiro_crew.work_ledger.<name>``.
 
 from __future__ import annotations
 
+import contextvars
 import secrets
 from typing import Any
 
@@ -31,17 +32,18 @@ from kiro_crew.work_ledger_records import (
     CODE_NO_LEDGER,
     CODE_UNKNOWN_ITEM,
     CONDUCTOR_ACTIONS,
+    FABRIC_DEFAULT_GOAL_CONCURRENCY_CAP,
     ITEM_STATES,
     LEGACY_GOAL_BASE,
     MAX_DECISION_CHARS,
     MAX_EVENT_TEXT_CHARS,
     MAX_GOAL_CHARS,
-    MAX_GOAL_CONCURRENCY_CAP,
-    MAX_ITEMS_PER_CONDUCTOR,
     MAX_SUMMARY_CHARS,
     MAX_TITLE_CHARS,
+    PAST_DEFAULTS_GOAL_CONCURRENCY_CAP,
     SCHEMA_VERSION,
     TERMINAL_ITEM_STATES,
+    UNSHARED_MAX_ITEMS_PER_CONDUCTOR,
     VERDICTS,
     ConductorRecord,
     WorkItem,
@@ -51,6 +53,8 @@ from kiro_crew.work_ledger_records import (
     _settle_goal_base,
     coerce_guidance,
     logger,
+    max_goal_concurrency_cap,
+    max_items_per_conductor,
 )
 from kiro_crew.work_ledger_rules import (
     _require_acceptance,
@@ -392,10 +396,10 @@ def _write_goal(
     checked_concurrency = (
         None if concurrency_cap is None else _require_count(concurrency_cap, "concurrency_cap")
     )
-    if checked_concurrency is not None and not 1 <= checked_concurrency <= MAX_GOAL_CONCURRENCY_CAP:
+    ceiling = max_goal_concurrency_cap()
+    if checked_concurrency is not None and not 1 <= checked_concurrency <= ceiling:
         raise WorkLedgerError(
-            f"concurrency_cap must be between 1 and {MAX_GOAL_CONCURRENCY_CAP}; "
-            f"got {checked_concurrency}",
+            f"concurrency_cap must be between 1 and {ceiling}; " f"got {checked_concurrency}",
             code=CODE_INVALID_VALUE,
             field="concurrency_cap",
         )
@@ -439,6 +443,12 @@ def _write_goal(
         return current
 
 
+#: The id a create takes instead of a fresh one: set only by the gateway's batch
+#: dispatch, around its own create, to the id it minted and stored the spec under.
+#: No request field reaches it, so no caller chooses an id.
+PRESET_ITEM_ID: contextvars.ContextVar[str] = contextvars.ContextVar("preset_item_id", default="")
+
+
 def _create_item(
     slot_key: str,
     record: ConductorRecord,
@@ -478,8 +488,16 @@ def _create_item(
         _refuse_if_host_critical()
         if checked_round is None:
             checked_round = live.round
-        item_id = mint_item_id()
-        while (items_dir(slot_key) / f"{item_id}.json").exists():
+        item_id = PRESET_ITEM_ID.get()
+        if item_id and (
+            not _ITEM_ID_RE.fullmatch(item_id) or (items_dir(slot_key) / f"{item_id}.json").exists()
+        ):
+            raise WorkLedgerError(
+                f"item id {item_id!r} is taken or malformed",
+                code=CODE_INVALID_VALUE,
+                field="item_id",
+            )
+        while not item_id or (items_dir(slot_key) / f"{item_id}.json").exists():
             item_id = mint_item_id()
         item = WorkItem(
             item_id=item_id,
@@ -522,6 +540,21 @@ def _admit_create_locked(slot_key: str) -> ConductorRecord:
         live.created_total = len(_stored_item_ids(slot_key))
     # A header from before the per-goal count: its goal counts from here.
     _settle_goal_base(live)
+    lifted = _ledger_items_lifted()
+    # The goal's own fan-out bound, only on a board that recorded a goal (a queue
+    # board never does). A bound below the store's is one the user set.
+    # Lifted, a cap equal to a shipped default (today's or an earlier one) is not one
+    # the user set; any other value is, larger or smaller.
+    # shortcut: a user who set exactly a shipped default reads as unset (limits_off._stored
+    # does so for today's default only); upgrade if goals need to record who set the cap.
+    default_lifted = lifted and (
+        live.concurrency_cap == FABRIC_DEFAULT_GOAL_CONCURRENCY_CAP
+        or live.concurrency_cap in PAST_DEFAULTS_GOAL_CONCURRENCY_CAP
+    )
+    if lifted and (live.goal_version <= 0 or default_lifted):
+        # Neither cap can refuse, so the board is not listed: a listing per create
+        # made a batch of 1000 creates on a 4000-item board take 100 s.
+        return live
     # Only OPEN items count toward either fan-out cap; a torn record has no
     # state and counts toward neither.
     open_items = [
@@ -534,27 +567,43 @@ def _admit_create_locked(slot_key: str) -> ConductorRecord:
         "create it again. If two open lines of work have stopped being two, merge "
         "them: close one line's items and reseed the surviving worker with the rest."
     )
-    if len(open_items) >= MAX_ITEMS_PER_CONDUCTOR:
+    from kiro_crew import limits_off
+
+    cap = limits_off.unless_unshared(
+        None, max_items_per_conductor(), UNSHARED_MAX_ITEMS_PER_CONDUCTOR
+    )
+    if len(open_items) >= cap and not lifted:
         raise WorkLedgerError(
-            f"conductor holds {len(open_items)} open items; the cap is "
-            f"{MAX_ITEMS_PER_CONDUCTOR}, so nothing was created. {wait_for_a_seat} "
-            "This cap is fixed",
+            f"conductor holds {len(open_items)} open items; the cap is {cap}, so nothing "
+            f"was created. {wait_for_a_seat} This cap is fixed",
             code=CODE_ITEM_CAP_EXCEEDED,
             field="items",
         )
-    # The goal's own fan-out bound, only on a board that recorded a goal (a queue
-    # board never does). A bound below the store's is one the user set.
-    if live.goal_version > 0 and len(open_items) >= live.concurrency_cap:
+    if live.goal_version > 0 and len(open_items) >= live.concurrency_cap and not default_lifted:
         raise WorkLedgerError(
             f"this goal holds {len(open_items)} open items and its concurrency cap "
             f"is {live.concurrency_cap}, so nothing was created. {wait_for_a_seat} "
             "Do not ask to raise it. Only a bound the user sets changes "
             "it, with work_ledger_record action=goal concurrency_cap=<new cap> "
-            f"(at most {MAX_GOAL_CONCURRENCY_CAP})",
+            f"(at most {max_goal_concurrency_cap()})",
             code=CODE_GOAL_CONCURRENCY_CAP_REACHED,
             field="concurrency_cap",
         )
     return live
+
+
+def _ledger_items_lifted() -> bool:
+    """Whether the open-item caps are lifted: by default, or by a measuring run."""
+    from kiro_crew import limits_off
+
+    return limits_off.lifted(limits_off.LEDGER_ITEMS) or limits_off.lifted(limits_off.WORK_LEDGER)
+
+
+def _ledger_limits_lifted() -> bool:
+    """Whether a measuring run lifted the ledger's own caps (``limits_off``)."""
+    from kiro_crew import limits_off
+
+    return limits_off.lifted(limits_off.WORK_LEDGER)
 
 
 def _refuse_if_host_critical() -> None:
@@ -569,6 +618,8 @@ def _refuse_if_host_critical() -> None:
     calls the store through ``asyncio.to_thread``) and the probe is one memory read.
     Checked after the caps, so a board at a cap still hears about the cap.
     """
+    if _ledger_limits_lifted():
+        return
     decision = resource_status.admission_check()
     if not decision.admitted:
         raise WorkLedgerError(
@@ -910,6 +961,75 @@ def apply_worker_report(
         event = _commit_item_locked(
             slot_key, item, "report", checked_summary, status=checked_status
         )
+        return {"item": item, "event": event}
+
+
+def apply_setup_failure_report(
+    slot_key: str, item_id: str, *, summary: Any
+) -> dict[str, Any] | None:
+    """The gateway's ``blocked`` report on a worker's item whose session failed to start.
+
+    The worker never ran, so it can report nothing, and its item would otherwise stay
+    open with no reason until the stale backstop. ``blocked`` with no ``reason``: a
+    start that failed is the setup's, which the conductor can retry or re-plan, and
+    no person must act. Written as :func:`apply_guard_report` is: ``artifacts``,
+    ``pr`` and ``discussion`` are kept, and a ``done`` or a reasoned report is left
+    alone (``None``: nothing written). The worker's own next report replaces it.
+    """
+    checked_summary = _require_text(summary, MAX_SUMMARY_CHARS, "summary")
+    checked_id = _require_item_id(item_id)
+    with item_lock(slot_key, checked_id, create=False):
+        item = read_work_item(slot_key, checked_id)
+        if item is None:
+            raise WorkLedgerError(
+                f"unknown item {checked_id!r}", code=CODE_UNKNOWN_ITEM, field="item_id"
+            )
+        if item.is_terminal:
+            raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
+        if item.status == "done" or item.reason is not None:
+            return None
+        item.status = "blocked"
+        item.reason = None
+        item.wake_at = None
+        item.summary = checked_summary
+        item.last_report_at = _now_iso()
+        item.received_at = None
+        event = _commit_item_locked(slot_key, item, "report", checked_summary, status="blocked")
+        return {"item": item, "event": event}
+
+
+def apply_recovery_report(
+    slot_key: str, item_id: str, *, summary: Any, wake_at: Any
+) -> dict[str, Any] | None:
+    """The gateway's ``progress`` trace on a worker's item when it resumes the worker.
+
+    The worker's turn was cut short and ``dashboard/worker_recovery.py`` carries it
+    on with no person pressing Resume; this is the trace that resume leaves. A
+    ``progress`` report wakes nobody, and ``wake_at`` keeps the stale backstop quiet
+    while the resumed turn waits for its turn. Written as :func:`apply_guard_report`
+    is: ``artifacts``, ``pr`` and ``discussion`` are kept, and a ``done`` or a
+    reasoned report is left alone (``None``). The worker's own next report replaces it.
+    """
+    checked_summary = _require_text(summary, MAX_SUMMARY_CHARS, "summary")
+    checked_wake_at = _require_wake_at(wake_at, "progress")
+    checked_id = _require_item_id(item_id)
+    with item_lock(slot_key, checked_id, create=False):
+        item = read_work_item(slot_key, checked_id)
+        if item is None:
+            raise WorkLedgerError(
+                f"unknown item {checked_id!r}", code=CODE_UNKNOWN_ITEM, field="item_id"
+            )
+        if item.is_terminal:
+            raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
+        if item.status == "done" or item.reason is not None:
+            return None
+        item.status = "progress"
+        item.reason = None
+        item.wake_at = checked_wake_at
+        item.summary = checked_summary
+        item.last_report_at = _now_iso()
+        item.received_at = None
+        event = _commit_item_locked(slot_key, item, "report", checked_summary, status="progress")
         return {"item": item, "event": event}
 
 

@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
+from kiro_crew.agent_budget import AGENT_BUDGET, workflow_run_key
 from kiro_crew.feature_days import record_feature
 from kiro_crew.metrics.events import WORKFLOW_RUNS, emit_counter
 from kiro_crew.strict_json import json_plain
@@ -61,6 +62,17 @@ from .registry import (
     STATUS_FINISHED,
     start_background_run,
 )
+from .runner_errors import (  # noqa: F401 -- the runner stays their import path
+    CEILING_MAX_LABEL_CHARS,
+    CEILING_MAX_NAMED_AGENTS,
+    MAX_AGENT_ERROR_CHARS,
+    MAX_RUN_ERROR_CHARS,
+    _ceiling_error_text,
+    _fallback_label,
+    _redact_then_cut,
+    describe_agent_error,
+    describe_run_error,
+)
 from .schema import run_with_schema
 from .step_transcripts import StepTranscript
 from .validate import CORE_CTX_SURFACE, check_ctx_surface, validate
@@ -75,40 +87,63 @@ try:
 except ImportError:  # pragma: no cover - SEL is app-layer optional for the engine
     _sel = None  # type: ignore[assignment]
 
-# Optional dependency (gate F1, same rationale as ``_sel``): credential / exfil
-# redaction lives in the app layer. Applied to captured agent-failure text before
-# it is persisted, because a transport-level error can echo back a URL carrying a
-# token. Absent (standalone engine) → the text is stored as-is, still truncated.
-try:
-    from kiro_crew.security import redact_credentials as _redact_credentials
-    from kiro_crew.security import redact_exfiltration_urls as _redact_exfil
-except ImportError:  # pragma: no cover - security is app-layer optional
-    _redact_credentials = None  # type: ignore[assignment]
-    _redact_exfil = None  # type: ignore[assignment]
-
 # Wall-clock ceiling per run (the spec's ``runner.DEFAULT_RUN_TIMEOUT_SECS``).
 DEFAULT_RUN_TIMEOUT_SECS = 3600
+#: The warm pool width of a run with no ``concurrency`` when the config cannot be
+#: read (``agent.workflow_default_width``); the agent budget bounds it further.
+DEFAULT_BUDGET_WIDTH = 16
+#: Most thunks one ``parallel`` and items one ``pipeline`` take; past it the call is
+#: refused with ``BudgetExceeded``, never cut short.
+MAX_FANOUT_ENTRIES = 4096
+
+
+def default_width() -> int:
+    """``agent.workflow_default_width``: the width of a run that sets no concurrency."""
+    try:
+        from kiro_crew.config import live
+
+        cfg = live.snapshot()
+        width = int(getattr(getattr(cfg, "agent", None), "workflow_default_width", 0) or 0)
+    except Exception:  # noqa: BLE001 - an unreadable config keeps the default
+        width = 0
+    return width if width > 0 else DEFAULT_BUDGET_WIDTH
+
+
+def run_width(concurrency: Optional[int]) -> int:
+    """The fan-out cap of a run whose ``concurrency`` is *concurrency*.
+
+    A set ``concurrency`` is its own. Unset, with the runtime fabric off, main's warm
+    pool of four (the run itself is unbounded); with it on, :func:`default_width` under
+    the agent budget's limit, the pool lazy (a worker starts only for a call waiting
+    on one), and with no budget (``KIROCREW_NO_LIMITS``) nothing bounds it.
+    """
+    from kiro_crew import limits_off
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if concurrency and concurrency > 0:
+        return concurrency
+    if not runtime_fabric_on():
+        return 4
+    if AGENT_BUDGET.enabled:
+        return max(1, min(default_width(), int(AGENT_BUDGET.limit())))
+    return limits_off.UNLIMITED
+
+
+def _refuse_oversized_fanout(kind: str, count: int) -> None:
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    # With the runtime fabric off, main's: no bound on a call's entries.
+    if count > MAX_FANOUT_ENTRIES and runtime_fabric_on():
+        raise BudgetExceeded(
+            f"{kind} of {count} entries refused: at most {MAX_FANOUT_ENTRIES} per call"
+        )
+
 
 # Bounds on a caller-supplied per-run ceiling. The ceiling is the runaway
 # backstop, so a caller may LENGTHEN it for a genuinely long investigation but can
 # never disable it — and can't set one so short the run cannot even author itself.
 MIN_RUN_TIMEOUT_SECS = 60
 MAX_RUN_TIMEOUT_SECS = 6 * 3600
-
-# Cap on a persisted per-agent failure description: enough to identify the fault,
-# short enough that a wide fan-out of failures can't bloat the run record.
-MAX_AGENT_ERROR_CHARS = 500
-
-# Cap on a run's own failure text (a script's exception, an authoring failure):
-# it is stored on the run, listed with it and sent back into the chat.
-MAX_RUN_ERROR_CHARS = 2000
-
-# Bounds on the ceiling error text (see ``_ceiling_error_text``). A run can fan
-# out over many agent calls with script-supplied (unbounded) labels; name only
-# the first few, truncate each label, and backstop the whole text at
-# ``MAX_AGENT_ERROR_CHARS`` so the stored/injected error can't bloat the record.
-CEILING_MAX_NAMED_AGENTS = 5
-CEILING_MAX_LABEL_CHARS = 60
 
 # ``agent_progress`` bounds. A call reports the first tool call it starts at once,
 # then its newest one at most this often: the run record is rewritten whole every
@@ -162,115 +197,6 @@ def clamp_run_timeout(value: Optional[int], *, default: int = DEFAULT_RUN_TIMEOU
     if secs <= 0:
         return default
     return max(MIN_RUN_TIMEOUT_SECS, min(secs, MAX_RUN_TIMEOUT_SECS))
-
-
-def _redact_then_cut(text: str, limit: int) -> str:
-    """*text* with recognized secrets scrubbed, then cut to *limit* characters
-    with a visible "…".
-
-    Redact BEFORE cutting. Cutting first can slice a token in half, which
-    destroys the pattern the redactors match on — and the surviving prefix is
-    still real key material (see the note in security.redact_credentials about
-    never emitting even a short prefix).
-    """
-    if _redact_exfil is not None:
-        text, _ = _redact_exfil(text)
-    if _redact_credentials is not None:
-        text, _ = _redact_credentials(text)
-    if len(text) > limit:
-        text = text[:limit] + "…"
-    return text
-
-
-def describe_agent_error(exc: BaseException) -> str:
-    """Bounded, redacted one-liner explaining why an agent call failed.
-
-    Recording only ``ok=False`` makes a post-mortem impossible — you cannot tell
-    a throttle from a bad prompt from a crashed backend. Type + message is the
-    smallest thing that answers that.
-
-    No traceback on purpose: the frames add bulk without saying more than the
-    type does, and they are the part most likely to carry local filesystem detail
-    into a run record that is later surfaced over HTTP and into chat.
-
-    Recognized credential formats are scrubbed here as defense in depth (the HTTP
-    and chat surfaces redact again on the way out); this is not a guarantee about
-    arbitrary secret-looking text.
-    """
-    # Redacting the whole text costs more than cutting first, but it is one
-    # exception message, not a stream.
-    try:
-        text = f"{type(exc).__name__}: {exc}"
-    except Exception:  # noqa: BLE001 - a message that cannot be printed
-        text = f"{type(exc).__name__}: <unprintable>"
-    return _redact_then_cut(text.strip(), MAX_AGENT_ERROR_CHARS)
-
-
-def describe_run_error(exc: BaseException) -> str:
-    """``repr(exc)`` redacted, then cut to ``MAX_RUN_ERROR_CHARS``.
-
-    A script builds its own exception, so its ``repr`` can be any size, can hold
-    a secret, and can raise (an int past the interpreter's digit limit, a nested
-    value past the recursion limit); the type name stands in for a ``repr`` that
-    raises.
-    """
-    try:
-        text = repr(exc)
-    except Exception:  # noqa: BLE001 - any repr failure gets the same stand-in
-        text = f"{type(exc).__name__}(<unprintable>)"
-    return _redact_then_cut(text, MAX_RUN_ERROR_CHARS)
-
-
-def _fallback_label(prompt: str) -> str:
-    """Display label for an unlabeled agent call: the first 40 characters of its
-    prompt, taken AFTER redacting the complete prompt. Cutting first can leave a
-    fragment of a secret too short for any later redactor to match. Display only;
-    the prompt sent to the model is unchanged."""
-    if _redact_exfil is not None:
-        prompt, _ = _redact_exfil(prompt)
-    if _redact_credentials is not None:
-        prompt, _ = _redact_credentials(prompt)
-    return prompt[:40]
-
-
-def _ceiling_error_text(base: str, in_flight: list, last_event_s_ago: float) -> str:
-    """Build the ceiling ``run_failed`` error text so it names the stalled
-    agent(s), not just the wall-clock limit.
-
-    Keeps the ``run exceeded {N}s`` prefix (``base``) and appends which agent
-    calls were still running and how long the run had been silent, e.g.
-    ``run exceeded 3600s; agent a3 "compose" still running, no event for 3540s``.
-    With no call in flight (a script stuck in its own code), it reports
-    ``no agent call in flight, no event for Ns`` so the two cases read apart.
-
-    Bounded on purpose: a wide fan-out (``ctx.parallel`` over many
-    ``ctx.agent`` calls with no concurrency cap) can leave hundreds of calls in
-    flight, each with a script-supplied label of any length. This text is
-    stored on the run record and injected into chat, so it names at most
-    ``CEILING_MAX_NAMED_AGENTS`` calls ("and K more" for the rest), truncates
-    each label to ``CEILING_MAX_LABEL_CHARS`` (after redacting the full label),
-    and fits the whole string to ``MAX_AGENT_ERROR_CHARS`` by shrinking only the
-    label section, so the silence suffix is never cut.
-    """
-    suffix = f", no event for {last_event_s_ago}s"
-    more = ""
-    if in_flight:
-        shown = in_flight[:CEILING_MAX_NAMED_AGENTS]
-        parts = []
-        for c in shown:
-            label = _redact_then_cut(str(c["label"]), CEILING_MAX_LABEL_CHARS)
-            parts.append(f'agent {c["agent_id"]} "{label}" still running')
-        who = "; ".join(parts)
-        if len(in_flight) > len(shown):
-            more = f"; and {len(in_flight) - len(shown)} more"
-    else:
-        who = "no agent call in flight"
-    # Only the agent-label section shrinks to fit the cap; the prefix, the
-    # "and K more" count and the silence suffix always stay whole.
-    budget = MAX_AGENT_ERROR_CHARS - len(base) - len("; ") - len(more) - len(suffix)
-    if len(who) > budget:
-        who = who[: max(budget - 1, 0)] + "…"
-    return f"{base}; {who}{more}{suffix}"
 
 
 def _call_fingerprint(prompt: str, opts: dict, position: tuple) -> str:
@@ -639,8 +565,15 @@ class _RunContext:
         session: Optional[str] = None,
         nudge: Optional[dict] = None,
         backend: Optional[str] = None,
+        mcp_servers: Optional[list[str]] = None,
         memory: bool = False,
     ) -> Any:
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if mcp_servers is not None and not runtime_fabric_on():  # main has no such keyword
+            raise TypeError(
+                f"{type(self).__qualname__}.agent() got an unexpected keyword argument 'mcp_servers'"
+            )
         # B6 cap + A4 ceiling are checked BEFORE the call so a script cannot run
         # past either limit. would_exceed lets us stop at the boundary cleanly.
         # Taken before the first await, so calls that start together in one
@@ -701,6 +634,13 @@ class _RunContext:
         # Only when named, so a call that names no backend keeps its fingerprint.
         if backend:
             opts["backend"] = backend
+        # The MCP servers the step carries (``automated_mcp_scope``): only an
+        # asking call names them.
+        if mcp_servers is not None:
+            from kiro_crew.worker_mcp_selection import parse
+
+            # A string is refused invalid_field_type, never read as its letters.
+            opts["mcp_servers"] = list(parse(mcp_servers) or ())
         # Same rule for memory: only an asking call names it.
         if memory is True:
             opts["memory"] = True
@@ -855,10 +795,12 @@ class _RunContext:
 
             return run
 
+        _refuse_oversized_fanout("parallel", len(thunks))
         branches = [in_branch(i, t) for i, t in enumerate(thunks)]
         return await _parallel(branches, limit=self._concurrency)
 
     async def pipeline(self, items: list, *stages: Callable) -> list:
+        _refuse_oversized_fanout("pipeline", len(items))
         group = self._call_position()
         # One scope per item, shared by its stages: an item's stages run one
         # after another, so its calls keep one ordinal sequence.
@@ -1190,7 +1132,49 @@ class WorkflowRunner:
 
         While tracing is on the run is one trace (``tracing/workflows.py``): its root
         is opened here, around everything the run does, and records how it ended.
+
+        Before anything else the run takes one slot in the gateway's agent budget
+        (``kiro_crew.agent_budget``), and each step past the first takes its own,
+        in line as the run's child: a person's work ahead of it, background work
+        behind. The run is the child of the session that launched it, so a turn
+        that waits on its run lends it its slot instead of both waiting. The wait is
+        not run time: the deadline starts once held. It holds no slot ahead of a
+        step, since taking its whole width at start would keep people's chats
+        waiting on slots no step uses.
         """
+        run_key = workflow_run_key(run_id)
+        if session_key:
+            AGENT_BUDGET.note_parent(run_key, session_key)
+        try:
+            await AGENT_BUDGET.acquire(run_key)
+        except asyncio.CancelledError:
+            # Cancelled in line: the run ends as any cancelled run does, with a
+            # result rather than a raise (``run_background`` maps it).
+            event = EventStream(run_id, clock=host_now_iso).run_cancelled(
+                str(kwargs.get("now", "")), reason="cancelled"
+            )
+            if on_event is not None:
+                try:
+                    on_event(event)
+                except Exception:  # noqa: BLE001 - subscriber must not break the run
+                    pass
+            return RunResult(run_id, ok=False, result=None, events=[event], error="cancelled")
+        try:
+            return await self._run_traced(
+                source, run_id=run_id, session_key=session_key, on_event=on_event, **kwargs
+            )
+        finally:
+            AGENT_BUDGET.release(run_key)
+
+    async def _run_traced(
+        self,
+        source: str,
+        *,
+        run_id: str,
+        session_key: str,
+        on_event: Optional[Callable[[WorkflowEvent], None]],
+        **kwargs: Any,
+    ) -> RunResult:
         name = ""
         if trace_provider.peek() is not None and source:
             vr = validate(source)

@@ -1,0 +1,212 @@
+"""A shared backend answers ``tools/list`` off its read loop, a person's first.
+
+One ``kirocrew-core`` process serves every session. Each list reads the session's tool
+policy and builds the whole tool list, both through the gateway, and the read loop did
+that inline, one list at a time: after an engine kill about 800 sessions restarted at
+once, queued behind each other past the engine's connect timeout, and the person's own
+list waited in the same queue. A server that offloads its calls
+(``run_mcp_stdio_loop(offload_calls=True)``) answers each list on its own pool, ranked
+by the caller's origin like its calls.
+"""
+
+from __future__ import annotations
+
+import threading
+from typing import Any
+
+import pytest
+from mcp_shared_helpers import _framing_undetected, _initialize, _LoopHarness  # noqa: F401
+
+from kiro_crew import mcp_shared, mcp_shared_dispatch
+from kiro_crew.mcp_caller import ORIGIN_PERSON, CallerContext, build_caller_meta
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+#: The list pool is the runtime fabric's; off, a list is answered inline, as on main
+#: (``test_runtime_fabric_mcp_loop_off``).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
+#: How long a test waits for an answer the fix gives at once and the inline loop never
+#: gives while the first list is held.
+_ANSWER_WAIT = 5.0
+
+
+def _list(req_id: int, key: str, origin: str = "") -> dict[str, Any]:
+    ctx = CallerContext(session_key=key, from_gateway=True, origin=origin)
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "method": "tools/list",
+        "params": {"_meta": build_caller_meta(ctx)},
+    }
+
+
+class _HeldFirstList:
+    """A tool list whose first build waits for ``release``, as one held by a slow gateway."""
+
+    def __init__(self) -> None:
+        self.release = threading.Event()
+        self.held = threading.Event()
+        self._calls = 0
+        self._lock = threading.Lock()
+
+    def __call__(self) -> list[dict[str, Any]]:
+        with self._lock:
+            self._calls += 1
+            first = self._calls == 1
+        if first:
+            self.held.set()
+            assert self.release.wait(FALLBACK_TIMEOUT_SECS), "release was never set"
+        return [{"name": "a", "inputSchema": {}}, {"name": "b", "inputSchema": {}}]
+
+
+def _harness(monkeypatch, list_fn) -> _LoopHarness:
+    harness = _LoopHarness(
+        monkeypatch,
+        lambda name, args: "ok",
+        loop_kwargs={"offload_calls": True},
+        list_tools_fn=list_fn,
+        server_name="kirocrew-core",
+    )
+    harness.send(_initialize(0))
+    harness.wait_for(lambda: any(r[0] == 0 for r in harness.responses))
+    return harness
+
+
+def _ids(harness: _LoopHarness) -> list[Any]:
+    return [r[0] for r in harness.responses]
+
+
+def test_a_second_sessions_list_is_answered_while_the_first_is_still_being_built(monkeypatch):
+    lists = _HeldFirstList()
+    harness = _harness(monkeypatch, lists)
+    try:
+        harness.send(_list(1, "dashboard:w1"))
+        assert lists.held.wait(FALLBACK_TIMEOUT_SECS)
+        harness.send(_list(2, "dashboard:w2"))
+        harness.send({"jsonrpc": "2.0", "id": 3, "method": "ping"})
+        harness.wait_for(lambda: {2, 3} <= set(_ids(harness)), timeout=_ANSWER_WAIT)
+        assert 1 not in _ids(harness)
+    finally:
+        lists.release.set()
+    harness.wait_for(lambda: 1 in _ids(harness), timeout=FALLBACK_TIMEOUT_SECS)
+    harness.close()
+
+
+def test_a_persons_list_goes_before_the_workers_lists_queued_ahead_of_it(monkeypatch):
+    monkeypatch.setattr(mcp_shared_dispatch, "LIST_STEP_WORKERS", 1)
+    lists = _HeldFirstList()
+    harness = _harness(monkeypatch, lists)
+    try:
+        harness.send(_list(1, "dashboard:w1"))
+        assert lists.held.wait(FALLBACK_TIMEOUT_SECS)
+        harness.send(_list(2, "dashboard:w2"))
+        harness.send(_list(3, "dashboard:w3"))
+        harness.send(_list(4, "dashboard:person", ORIGIN_PERSON))
+        # The ping is read after the three lists, so once it is answered all three
+        # wait on the one list thread.
+        harness.send({"jsonrpc": "2.0", "id": 5, "method": "ping"})
+        harness.wait_for(lambda: 5 in _ids(harness), timeout=_ANSWER_WAIT)
+    finally:
+        lists.release.set()
+    harness.wait_for(lambda: {1, 2, 3, 4} <= set(_ids(harness)), timeout=FALLBACK_TIMEOUT_SECS)
+    order = [i for i in _ids(harness) if i in (2, 3, 4)]
+    assert order == [4, 2, 3]
+    harness.close()
+
+
+def test_each_list_is_filtered_by_its_own_callers_policy(monkeypatch):
+    lists = _HeldFirstList()
+    lists.release.set()
+    harness = _harness(monkeypatch, lists)
+    policies = {
+        "dashboard:s1": mcp_shared.ToolPolicy(frozenset({"b"}), ""),
+        "dashboard:s2": mcp_shared.ToolPolicy(frozenset(), ""),
+    }
+    monkeypatch.setattr(mcp_shared, "_resolve_tool_policy", lambda key="", **_kw: policies[key])
+    for n in range(10):
+        harness.send(_list(10 + n, "dashboard:s1" if n % 2 == 0 else "dashboard:s2"))
+    harness.wait_for(
+        lambda: set(range(10, 20)) <= set(_ids(harness)), timeout=FALLBACK_TIMEOUT_SECS
+    )
+    answers = {r[0]: [t["name"] for t in r[1]["tools"]] for r in harness.responses if r[0] != 0}
+    for n in range(10):
+        assert answers[10 + n] == (["a"] if n % 2 == 0 else ["a", "b"])
+    harness.close()
+
+
+def test_a_server_that_does_not_offload_still_lists_on_the_read_loop(monkeypatch):
+    seen: list[str] = []
+
+    def list_fn() -> list[dict[str, Any]]:
+        seen.append(threading.current_thread().name)
+        return []
+
+    harness = _LoopHarness(monkeypatch, lambda name, args: "ok", list_tools_fn=list_fn)
+    harness.send(_initialize(0))
+    harness.send(_list(1, "dashboard:w1"))
+    harness.wait_for(lambda: 1 in _ids(harness))
+    assert not any(name.endswith("-list-0") for name in seen)
+    harness.close()
+
+
+def test_a_queued_list_reads_the_policy_when_it_runs_not_when_it_queued(monkeypatch):
+    monkeypatch.setattr(mcp_shared_dispatch, "LIST_STEP_WORKERS", 1)
+    lists = _HeldFirstList()
+    harness = _harness(monkeypatch, lists)
+    policy = {"excluded": frozenset()}
+    monkeypatch.setattr(
+        mcp_shared,
+        "_resolve_tool_policy",
+        lambda key="", **_kw: mcp_shared.ToolPolicy(policy["excluded"], ""),
+    )
+    try:
+        harness.send(_list(1, "dashboard:w1"))
+        assert lists.held.wait(FALLBACK_TIMEOUT_SECS)
+        harness.send(_list(2, "dashboard:w2"))
+        harness.send({"jsonrpc": "2.0", "id": 3, "method": "ping"})
+        harness.wait_for(lambda: 3 in _ids(harness), timeout=_ANSWER_WAIT)
+        policy["excluded"] = frozenset({"b"})  # the operator excludes a tool meanwhile
+    finally:
+        lists.release.set()
+    harness.wait_for(lambda: 2 in _ids(harness), timeout=FALLBACK_TIMEOUT_SECS)
+    answer = next(r for r in harness.responses if r[0] == 2)
+    assert [t["name"] for t in answer[1]["tools"]] == ["a"]
+    harness.close()
+
+
+def test_a_list_that_raises_on_the_pool_is_answered_and_the_pool_lists_on(monkeypatch):
+    calls = {"n": 0}
+
+    def list_fn() -> list[dict[str, Any]]:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("gateway read broke")
+        return [{"name": "a", "inputSchema": {}}]
+
+    harness = _harness(monkeypatch, list_fn)
+    harness.send(_list(1, "dashboard:w1"))
+    harness.wait_for(lambda: 1 in _ids(harness), timeout=FALLBACK_TIMEOUT_SECS)
+    harness.send(_list(2, "dashboard:w1"))
+    harness.wait_for(lambda: 2 in _ids(harness), timeout=FALLBACK_TIMEOUT_SECS)
+    answers = {r[0]: r for r in harness.responses}
+    assert answers[1][2]["message"] == "Internal error"
+    assert [t["name"] for t in answers[2][1]["tools"]] == ["a"]
+    harness.close()
+
+
+def test_a_list_is_answered_inline_when_the_list_pool_cannot_start(monkeypatch):
+    real_pool = mcp_shared._StepPool
+
+    def no_list_threads(workers: int, name: str):
+        if name.endswith("-list"):
+            raise RuntimeError("can't start new thread")
+        return real_pool(workers, name)
+
+    monkeypatch.setattr(mcp_shared, "_StepPool", no_list_threads)
+    harness = _harness(monkeypatch, lambda: [{"name": "a", "inputSchema": {}}])
+    harness.send(_list(1, "dashboard:w1"))
+    harness.wait_for(lambda: 1 in _ids(harness), timeout=FALLBACK_TIMEOUT_SECS)
+    answer = next(r for r in harness.responses if r[0] == 1)
+    assert answer[2] is None
+    assert [t["name"] for t in answer[1]["tools"]] == ["a"]
+    harness.close()

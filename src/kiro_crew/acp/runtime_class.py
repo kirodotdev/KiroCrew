@@ -128,6 +128,7 @@ class AcpRuntime:
     _record_tree_before_failed_start_kill = _rt_launch._record_tree_before_failed_start_kill
     _kill_failed_start_escapees = _rt_launch._kill_failed_start_escapees
     _handshake_client_capabilities = _rt_launch._handshake_client_capabilities
+    _with_return_gate = _rt_launch._with_return_gate
     _projected_spawn_spec = _rt_launch._projected_spawn_spec
     _source_agent = staticmethod(_rt_launch._source_agent)
     # The spawn entry point: ``kiro_crew.acp.runtime_spawn_entry``.
@@ -278,6 +279,8 @@ class AcpRuntime:
     routes_roster_children_to = _rt_frames.routes_roster_children_to
     unrouted_child_frames = _rt_frames.unrouted_child_frames
     _note_announced_child = _rt_frames._note_announced_child
+    _note_workflow_step = _rt_frames._note_workflow_step
+    _note_workflow_step_end = _rt_frames._note_workflow_step_end
     _note_roster_overflow = _rt_frames._note_roster_overflow
     _flush_roster_overflow = _rt_frames._flush_roster_overflow
     _end_roster_overflow_episode = _rt_frames._end_roster_overflow_episode
@@ -707,6 +710,20 @@ class AcpRuntime:
         # The background descendant passes still running
         # (_record_tree_in_background). Every kill waits for them.
         self._start_tree_scans: set[asyncio.Task[None]] = set()
+        # The tree pass queued behind a running one, and whether it retries when empty
+        # (_record_tree_in_background).
+        self._tree_scan_queued: asyncio.Task[None] | None = None
+        self._tree_scan_queued_retry = False
+        # The last reading of the tree's CPU a stalled write's busy probe took:
+        # (pid, reading number, monotonic time its walk started reading, value), the
+        # walk running now (pid, reading number, monotonic time it was submitted,
+        # future of (started, value)) and the last number handed out
+        # (runtime_wire._shared_tree_cpu).
+        self._tree_cpu_sample: tuple[int, int, float, int | None] | None = None
+        self._tree_cpu_walk: (
+            tuple[int, int, float, asyncio.Future[tuple[float, int | None]]] | None
+        ) = None
+        self._tree_cpu_seq = 0
         # Two independent clocks so a failure never extends the life of an old
         # success: ``_entitlement_probe_result_at`` is stamped ONLY when a
         # non-empty result is stored (that result may be replayed until it
@@ -882,6 +899,9 @@ class AcpRuntime:
         # to the same root owner. Bounded by NATIVE_CHILD_ROSTER_CAP and pruned
         # when the owner unregisters.
         self._announced_children: dict[str, str] = {}
+        # Each KAS workflow step in that map, by the (run, node) its node_start
+        # named, so its node_complete / run_complete can release it.
+        self._workflow_step_nodes: dict[str, tuple[object, object]] = {}
         # Announcements refused at that cap since the map was last emptied.
         self._announced_overflow: int = 0
         # The router that owns a harness-native workflow engine's frames

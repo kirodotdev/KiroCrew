@@ -1167,7 +1167,7 @@ async def _reconcile_with_status(state: "DashboardState", window_minutes: int) -
             # Checked after an incomplete pass too: a flip comes from the tabs'
             # turn leases, not from the session listing.
             if _linked_running_flipped(state):
-                state.push_slots_update()
+                state.push_slots_update(inline=True)
             return result
     except Exception:
         _hold_every_channel_key(state)

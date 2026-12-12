@@ -160,6 +160,10 @@ class MemberLog:
         #: The stat the loaded events were read at, or None when nothing is loaded
         #: or the read raced a write. Compared by :meth:`refresh_if_changed`.
         self._loaded_stat: _Stat | None = None
+        #: Counts the whole-file loads of this instance. An adopted own append does
+        #: not count, so a reader holding a value derived from the events (the
+        #: service's activity index) knows the events were replaced when it moves.
+        self.load_generation = 0
 
     @property
     def path(self) -> Path:
@@ -251,6 +255,7 @@ class MemberLog:
     def _ensure_loaded(self) -> None:
         if self._loaded:
             return
+        self.load_generation += 1
         # Sampled BEFORE the read and compared with a fresh sample after it. The log
         # has two writers, so a stat taken only after the parse can stamp a later
         # commit onto older events, and `refresh_if_changed` would then keep them

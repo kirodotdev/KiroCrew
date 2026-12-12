@@ -99,6 +99,11 @@ async def _one_row_flush(tmp_path: Path) -> tuple[_Counts, list[dict]]:
         counting = True
         slots[N_SLOTS // 2].title = "Renamed session"
         state.push_slots_update()
+        # A list this long is built in slices on a task (``slots_push._run_slots_pass``):
+        # the flush is counted until that task ends, not only until the push returns.
+        sliced = getattr(state, "_slots_pass_task", None)
+        if sliced is not None:
+            await sliced
         counting = False
         await _drain()
     assert state._slots_broadcast_timer is None, "the flush was deferred to a timer"

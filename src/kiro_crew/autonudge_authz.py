@@ -27,7 +27,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable, Literal, Protocol, runtime_checkable
 
-from kiro_crew import autonudge_provider_trust
+from kiro_crew import autonudge_provider_trust, fabric_texts
 from kiro_crew.autonudge import (
     MAX_BANNER_CHARS,
     AutoNudgeStaleBaseline,
@@ -161,7 +161,7 @@ def admits_member_default_patrol(
         and not (stop_sentinel_path or "").strip()
         and gate is True
         and watch == conductor_patrol.PATROL_WATCH
-        and message == conductor_patrol.PATROL_MESSAGE
+        and message == fabric_texts.text("patrol_message", conductor_patrol.PATROL_MESSAGE)
         and idle_secs == conductor_patrol.PATROL_INTERVAL_SECS
         and max_cycles == conductor_patrol.PATROL_MAX_CYCLES
         and max_runtime_secs == conductor_patrol.patrol_max_runtime_secs()

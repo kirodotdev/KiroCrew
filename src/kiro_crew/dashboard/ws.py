@@ -735,10 +735,8 @@ async def _serve_ws(
     ws[SLOT_PATCH_WS_FLAG] = bool(ws["_is_dashboard_user"]) and (
         SLOT_PATCH_CAPABILITY in declared_caps
     )
-    # ``slot_diff.1`` beside it: send the coalesced list as row deltas.
-    ws[_ws_hub.SLOT_DIFF_WS_FLAG] = bool(ws[SLOT_PATCH_WS_FLAG]) and (
-        _ws_hub.SLOT_DIFF_CAPABILITY in declared_caps
-    )
+    # ``slot_diff.1`` beside it: send the coalesced list as row deltas (``.2``: added rows too).
+    _ws_slot_diff.set_flags(ws, bool(ws[SLOT_PATCH_WS_FLAG]), declared_caps)
     # ``fold_delta.1``: send this tab only the boards it watches (dashboard users only).
     state.set_fold_delta_capable(ws, _ws_hub.FOLD_DELTA_CAPABILITY in declared_caps)
     # ``fold_delta.2`` beside it: this tab applies ``slot_fold`` deltas for ``work``.

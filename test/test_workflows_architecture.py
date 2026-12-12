@@ -41,8 +41,9 @@ ALLOWED_SIBLING_IMPORTS: dict[str, set[str]] = {
     "step_transcripts": set(),  # leaf: in-memory step transcripts for the run page, stdlib only
     "agent_exec": set(),  # production agent_fn adapter; imports llm_helpers (external),
     #                       no intra-pkg siblings — an OPTIONAL adapter, not engine layer
-    "agent_pool": set(),  # warm-session agent_fn adapter; imports acp.worker_pool +
-    #                       llm_helpers (external), no intra-pkg siblings — OPTIONAL adapter
+    "agent_pool": {"shared_nodes"},  # warm-session agent_fn adapter; imports
+    #                       acp.worker_pool + llm_helpers (external) and the
+    #                       shared_nodes leaf — OPTIONAL adapter
     "shared_nodes": set(),  # which process a step's session opens on; external deps only
     "store": set(),  # durable JSON-per-run persistence; imports config.paths + security
     #                  (external), no intra-pkg siblings — an OPTIONAL persistence adapter
@@ -51,6 +52,7 @@ ALLOWED_SIBLING_IMPORTS: dict[str, set[str]] = {
     "library": {"store", "validate"},
     "context": {"validate"},
     "budget_watch": set(),  # leaf: warn-only estimate of a run's token use, stdlib only
+    "runner_errors": set(),  # leaf: a run's bounded, redacted failure texts; security (external)
     "runner": {
         "validate",
         "dsl",
@@ -60,6 +62,7 @@ ALLOWED_SIBLING_IMPORTS: dict[str, set[str]] = {
         "registry",
         "budget_watch",
         "step_transcripts",
+        "runner_errors",
     },
     # run-to-revision update below service: handed the service, never imports it
     "update_from_run": {"library", "validate", "registry"},

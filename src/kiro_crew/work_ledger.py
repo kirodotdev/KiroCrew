@@ -158,8 +158,9 @@ def rebuild_from_projection(slot_key: str) -> dict[str, Any]:
         omitted = folded.get("omitted")
         if len(fold_items) >= WORK_ITEM_LIMIT and (not isinstance(omitted, int) or omitted > 0):
             # The fold holds at most ``WORK_ITEM_LIMIT`` items and counts creates past
-            # that in ``omitted``. A board the writer admits (at most 32 open) never
-            # fills it, so this is defensive. A full fold reporting omissions may be a
+            # that in ``omitted``. A board the writer admits (no open bound by default
+            # where chats share, 256 there with KIROCREW_MEMORY_GUARDS=1, 32 where they do
+            # not, guards on or off) never fills it, so this is defensive. A full fold reporting omissions may be a
             # PREFIX of the board: rebuilding from it would unlink every newer item,
             # open ones included, so it is refused. An unreadable count counts as full.
             raise WorkLedgerError(
@@ -1042,6 +1043,9 @@ from kiro_crew.work_ledger_records import (  # noqa: E402, F401
     DEFAULT_GOAL_CONCURRENCY_CAP,
     DEFAULT_STALE_WINDOW_SECS,
     EVENT_KINDS,
+    FABRIC_DEFAULT_GOAL_CONCURRENCY_CAP,
+    FABRIC_MAX_GOAL_CONCURRENCY_CAP,
+    FABRIC_MAX_ITEMS_PER_CONDUCTOR,
     ITEM_STATES,
     LEGACY_GOAL_BASE,
     MAX_ARTIFACT_KEY_CHARS,
@@ -1060,10 +1064,12 @@ from kiro_crew.work_ledger_records import (  # noqa: E402, F401
     MAX_TITLE_CHARS,
     MAX_WAKE_AT_SECS,
     MIN_PR,
+    PAST_DEFAULTS_GOAL_CONCURRENCY_CAP,
     PENDING_BUDGET_SECS,
     SCHEMA_VERSION,
     STALE_ELIGIBLE_STATUSES,
     TERMINAL_ITEM_STATES,
+    UNSHARED_MAX_ITEMS_PER_CONDUCTOR,
     VERDICTS,
     WAITING_STATUSES,
     WORKER_STATUSES,
@@ -1080,7 +1086,10 @@ from kiro_crew.work_ledger_records import (  # noqa: E402, F401
     _settle_goal_base,
     _stored_concurrency_cap,
     coerce_guidance,
+    default_goal_concurrency_cap,
     logger,
+    max_goal_concurrency_cap,
+    max_items_per_conductor,
     parse_stamp,
 )
 from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
@@ -1132,6 +1141,7 @@ from kiro_crew.work_ledger_rules import (  # noqa: E402, F401
     _file_pins_concrete,
     _is_placeholder,
     _is_zoned_instant,
+    _recovery_wake_off,
     _report_clock,
     _require_acceptance,
     _require_artifacts,
@@ -1255,10 +1265,13 @@ from kiro_crew.work_ledger_undelivered import (  # noqa: E402, F401
     undelivered_seen,
 )
 from kiro_crew.work_ledger_writes import (  # noqa: E402, F401
+    PRESET_ITEM_ID,
     RELEASE_WORKER_DELETED,
     _admit_create_locked,
     _create_item,
     _header_under_lock,
+    _ledger_items_lifted,
+    _ledger_limits_lifted,
     _read_binding_text,
     _refuse_if_host_critical,
     _refuse_if_worker_holds_open_item,
@@ -1274,6 +1287,8 @@ from kiro_crew.work_ledger_writes import (  # noqa: E402, F401
     apply_guard_report,
     apply_local_release,
     apply_person_steer,
+    apply_recovery_report,
+    apply_setup_failure_report,
     apply_worker_report,
     create_bound_item,
     ensure_conductor,
@@ -1344,6 +1359,7 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
         coerce_discussion,
         coerce_retired_bindings,
         discussion_problem,
+        is_recovery_trace,
         verdict_after_report,
         work_event_id,
         worker_statuses,

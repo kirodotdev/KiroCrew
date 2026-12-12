@@ -1192,3 +1192,15 @@ async def test_resumed_session_does_not_surface_duplicate_dashboard_slot(monkeyp
     await dispatcher.handle_message(_message("continue here"))
 
     assert calls == []
+
+
+@pytest.mark.parametrize("person", [True, False])
+@pytest.mark.asyncio
+async def test_a_channel_turn_is_a_person_turn_only_from_its_person_origin(person) -> None:
+    """The shared pipeline (``messaging/dispatch``) reads the asker's start priority,
+    which a transport sets FOREGROUND only from ``person_origin``."""
+    from dataclasses import replace
+
+    dispatcher, _client, _sessions = _dispatcher({"u1"}, _log())
+    await dispatcher.handle_message(replace(_message("start two sub-agents"), person_origin=person))
+    assert dispatcher.ctx_builder.last_build_kwargs["person_turn"] is person

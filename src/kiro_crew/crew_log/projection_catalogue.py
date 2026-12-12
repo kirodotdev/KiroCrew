@@ -363,6 +363,10 @@ class _Fold:
     lazy_reason: str = ""
     count_rows: Callable[[Mapping[str, Any]], int] | None = None
     count_opaque: Callable[[Mapping[str, Any]], int] | None = None
+    #: The bytes those whole-kept values serialize to, when the fold can weigh them
+    #: in O(item cap): charged instead of :data:`MAX_ENTRY_BYTES` each, so a board of
+    #: thousands of small ``acceptance`` maps is not charged 64 KiB per map.
+    weigh_opaque: Callable[[Mapping[str, Any]], int] | None = None
     carried_defaults: tuple[tuple[str, Any], ...] = ()
 
     def __post_init__(self) -> None:

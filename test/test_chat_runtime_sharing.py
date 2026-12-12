@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from chat_runtime_sharing_helpers import confirming, make_placement
+from sharing_isolated import _people_isolated  # noqa: F401
 
 import kiro_crew.runtime_ownership as ro
 from kiro_crew.acp.chat_runtime_sharing import (
@@ -369,14 +370,24 @@ class TestChatSharingEligibility:
         assert chat_sharing_ineligible_reason(**{**args, "memory_mode": "incognito"}) == (
             "memory_mode_not_shareable"
         )
-        assert chat_sharing_ineligible_reason(**{**args, "session_key": "cron:nightly"}) == (
+        assert chat_sharing_ineligible_reason(**{**args, "session_key": "hook:nightly"}) == (
             "origin_not_dashboard"
+        )
+
+    @pytest.mark.parametrize("key", ["cron:nightly-digest", "cron:nightly-digest:3f9a1c2e"])
+    def test_a_cron_run_may_share(self, key):
+        """A cron run joins with its own teardown audited (``SHAREABLE_ORIGINS``)."""
+        assert eligible_for_chat_sharing(
+            session_key=key,
+            memory_mode="persistent",
+            sharing_enabled=True,
+            **_SHAREABLE,
+            member_context=False,
         )
 
     @pytest.mark.parametrize(
         "key",
         [
-            "cron:nightly-digest",
             "hook:pre-commit",
             "task:runner-7",
             "subagent:abc123",
@@ -401,7 +412,11 @@ class TestPerHarnessSwitches:
     def _cfg(self, stored):
         from types import SimpleNamespace
 
-        return SimpleNamespace(agent=SimpleNamespace(chat_runtime_sharing_harnesses=stored))
+        # The preview turned on by hand: the switches of every harness then apply.
+        return SimpleNamespace(
+            agent=SimpleNamespace(chat_runtime_sharing_harnesses=stored),
+            dashboard=SimpleNamespace(feature_previews={"chat_runtime_sharing": True}),
+        )
 
     def test_the_table_is_the_chat_sharing_set_and_kas_defaults_on(self):
         from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES
@@ -563,7 +578,7 @@ class TestTheRefusalNamesItsBranch:
             ({"backend": ACP_BACKEND_KIRO}, "backend_not_chat_shareable"),
             ({"harness_enabled": False}, "harness_switched_off"),
             ({"memory_mode": "incognito"}, "memory_mode_not_shareable"),
-            ({"session_key": "cron:nightly-digest"}, "origin_not_dashboard"),
+            ({"session_key": "hook:pre-commit"}, "origin_not_dashboard"),
         ],
     )
     def test_each_refusal_names_its_own_branch(self, overrides, reason):
@@ -616,47 +631,53 @@ class TestTheCapIsGovernedByTheSwitch:
         assert chat_runtime_cap(sharing_enabled=True, configured=25) == 25
         assert chat_runtime_cap(sharing_enabled=True, configured=2) == 2
 
-    @pytest.mark.parametrize("nonsense", [0, -1, -100])
-    def test_a_cap_below_one_reads_as_one_rather_than_zero(self, nonsense):
-        """A zero cap would make every acquisition spawn AND refuse to serve.
-
-        The loader clamps this already; the floor here is the second line of the
+    @pytest.mark.parametrize("nonsense", [-1, -100])
+    def test_a_negative_cap_reads_as_one(self, nonsense):
+        """The loader clamps this already; the floor here is the second line of the
         same defence, and it lands on the behaviour that shipped before sharing.
         """
         assert chat_runtime_cap(sharing_enabled=True, configured=nonsense) == 1
 
-    def test_the_default_config_ships_sharing_off(self):
+    def test_the_default_config_ships_sharing_on_with_the_fabric(self, runtime_fabric_on):
         from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_enabled
         from kiro_crew.config.loader import KiroCrewConfig
 
         cfg = KiroCrewConfig()
-        assert chat_runtime_sharing_enabled(cfg) is False
+        assert chat_runtime_sharing_enabled(cfg) is True
         assert cfg.agent.chat_runtime_sharing_max_sessions == 10
         assert (
             chat_runtime_cap(
                 sharing_enabled=chat_runtime_sharing_enabled(cfg),
                 configured=cfg.agent.chat_runtime_sharing_max_sessions,
             )
-            == 1
+            == 64
         )
 
+    @pytest.mark.parametrize("fabric", ["1", "0"])
     @pytest.mark.parametrize(
-        "previews,on",
+        "previews",
         [
-            ({}, False),
-            ({"chat_runtime_sharing": False}, False),
-            ({"chat_runtime_sharing": "true"}, False),
-            ({"chat_runtime_sharing": 1}, False),
-            ({"chat_runtime_sharing": True}, True),
+            {},
+            {"chat_runtime_sharing": False},
+            {"chat_runtime_sharing": "true"},
+            {"chat_runtime_sharing": 1},
+            {"chat_runtime_sharing": True},
+            None,
         ],
     )
-    def test_only_a_true_preview_turns_sharing_on(self, previews, on):
+    def test_sharing_follows_the_fabric_not_the_preview(self, monkeypatch, previews, fabric):
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+        on, by_hand = fabric == "1", False
         from types import SimpleNamespace
 
-        from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_enabled
+        from kiro_crew.acp.chat_runtime_sharing import (
+            chat_runtime_sharing_enabled,
+            chat_runtime_sharing_preview_on,
+        )
 
         cfg = SimpleNamespace(dashboard=SimpleNamespace(feature_previews=previews))
         assert chat_runtime_sharing_enabled(cfg) is on
+        assert chat_runtime_sharing_preview_on(cfg) is by_hand
 
     def test_an_lts_build_reads_a_stored_true_as_off(self, monkeypatch):
         # An LTS build locks every preview off; a true carried over from another
@@ -669,6 +690,7 @@ class TestTheCapIsGovernedByTheSwitch:
         cfg = SimpleNamespace(
             dashboard=SimpleNamespace(feature_previews={"chat_runtime_sharing": True})
         )
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
         monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
         edition_locks.reset_logged()
         assert chat_runtime_sharing_enabled(cfg) is False
@@ -1215,7 +1237,7 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
                 for n in (1, 2):
                     p = make_placement(
                         session_key=f"dashboard:chat-{n}-1790000000",
-                        tree_root="dashboard:chat-1-1790000000",
+                        principal="owner-1",
                     )
                     p._read_confirmation = confirming(("gen-1", "acct-A", "auto", False, True))
                     await p.place(spawn)

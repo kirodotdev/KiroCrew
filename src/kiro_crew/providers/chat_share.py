@@ -40,12 +40,15 @@ import json
 import logging
 import os
 import secrets
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from kiro_crew import turn_timing
 from kiro_crew.acp.chat_runtime_sharing import (
+    KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE,
     ChatRuntimeKey,
     agent_pins_tool_surface,
     agent_spawns_native_subagents,
@@ -53,13 +56,18 @@ from kiro_crew.acp.chat_runtime_sharing import (
     chat_runtime_cap,
     chat_runtime_sharing_enabled,
     chat_runtime_sharing_harness_enabled,
+    chat_runtime_sharing_preview_on,
     chat_sharing_ineligible_reason,
     kas_chat_sharing_ready,
     keys_tool_surface,
     member_scope_of,
+    note_kas_ready,
     per_session_fields,
-    share_tree_root_of,
+    project_seal_of,
+    share_principal_of,
+    trust_scope_for,
 )
+from kiro_crew.acp.mcp_session_report import sanitize_sink_text
 from kiro_crew.acp.runtime import AcpRuntimeError
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
@@ -575,15 +583,21 @@ class ChatSharePlacement:
         forward_ssh: bool,
         agent_env: dict[str, str] | None = None,
         kas_telemetry: bool = True,
-        tree_root: str = "",
+        principal: str = "",
         member_scope: tuple[str, str] = ("", ""),
         tool_surface_pinned: bool = False,
         harness_era: str | None = None,
+        project_seal: tuple[str, ...] = (),
     ) -> None:
         self._provider = provider
-        # The sharing scope, read once at this start: sessions share only inside
-        # one tree, and a Bot session only with its own member and store.
-        self._tree_root = tree_root or session_key
+        #: The provider's start-queue callbacks, pinned by a test: a lease-table wait is queue time.
+        names = ("_on_gate_queued", "_on_gate_acquired")
+        self._clock = tuple(getattr(provider, name, None) for name in names)
+        # The folder's sealed project MCP files, keyed where the folder is not.
+        self._project_seal = project_seal
+        # The trust scope, read once at this start: sessions share only with the
+        # same person's, and a Bot session only with its own member and store.
+        self._principal = principal or session_key
         self._member_scope = member_scope
         # An agent whose spec decides the process's Tool Search keeps its agent and
         # spec keyed (``agent_pins_tool_surface``), so it never joins another spec.
@@ -665,10 +679,9 @@ class ChatSharePlacement:
             harness_pin=getattr(p, "_harness_pin", "") or "",
             agent_env=self._agent_env,
             kas_telemetry=self._kas_telemetry,
-            tree_root=self._tree_root,
-            member_id=self._member_scope[0],
-            memory_store=self._member_scope[1],
+            trust_scope=trust_scope_for(p._client.backend, self._principal, self._member_scope),
             tool_surface_pinned=self._tool_surface_pinned,
+            project_seal=self._project_seal,
         )
 
     @property
@@ -756,11 +769,14 @@ class ChatSharePlacement:
         a tree it mounts), and a join that does not mount it adopts it at once
         (:meth:`_keep_unmounted_scratch`).
         """
+        turn_timing.lap_start("place")
         if recorded_scratch is not None:
             from kiro_crew import agent_scratch
 
             await asyncio.to_thread(agent_scratch.shared_scratch_window, recorded_scratch)
+            turn_timing.lap("place", "to_thread_shared_scratch_window")
         runtime = await self._place(spawn)
+        turn_timing.lap("place", "_place")
         try:
             return await self._keep_unmounted_scratch(recorded_scratch, runtime, spawn)
         except BaseException:
@@ -774,25 +790,30 @@ class ChatSharePlacement:
                     await _settle_release(lease),
                     "chat runtime sharing: scratch retention cancelled",
                 )
+                turn_timing.lap("place", "_kill_stranded")
             raise
 
     async def _place(self, spawn: Callable[[], Awaitable[AcpRuntime]]) -> AcpRuntime:
         """Take a lease on a compatible runtime (or found one), then confirm the placement."""
         for _ in range(_PLACEMENT_ATTEMPTS):
             placed = await RUNTIME_OWNERSHIP.acquire(
-                self.key, self.session_key, spawn, cap=self.cap
+                self.key, self.session_key, spawn, cap=self.cap, clock=self._clock
             )
+            turn_timing.lap("place", "acquire")
             try:
                 generation, era, tier, forward, telemetry = await self._read_confirmation()
+                turn_timing.lap("place", "_read_confirmation")
                 # A KAS key carries no spec, so the spec-decided admission (native
                 # subagents, tool surface) is read again here, inside the same
                 # release guard.
                 native = not self._keys_spec and await self._spec_needs_own_process_now()
+                turn_timing.lap("place", "_spec_needs_own_process_now")
             except BaseException:
                 await _kill_stranded(
                     await _settle_release(placed.lease),
                     "chat runtime sharing: placement cancelled before confirm",
                 )
+                turn_timing.lap("place", "_kill_stranded")
                 raise
             # An empty re-read is not evidence the account held: it fails closed
             # to a retry, where the empty era becomes a unique token. A key whose
@@ -818,9 +839,11 @@ class ChatSharePlacement:
                         await _settle_release(placed.lease),
                         "chat runtime sharing: spec changed during placement",
                     )
+                    turn_timing.lap("place", "_kill_stranded")
                     return await self._place_alone(spawn, "spec changed during placement")
                 if placed.joined:
                     await self._admit_joiner(placed)
+                    turn_timing.lap("place", "_admit_joiner")
                 return self._accept(placed)
             logger.info(
                 "chat runtime sharing: a keyed input moved during placement "
@@ -835,6 +858,7 @@ class ChatSharePlacement:
                 await _settle_release(placed.lease),
                 "chat runtime sharing: placement moved before confirm",
             )
+            turn_timing.lap("place", "_kill_stranded")
             self._spec_generation = generation
             self._raw_era = era
             self._era = era or f"unverified-{uuid.uuid4().hex}"
@@ -849,13 +873,16 @@ class ChatSharePlacement:
     async def _spec_needs_own_process_now(self) -> bool:
         """Re-read the spec-decided admission after the acquisition (fails closed).
 
-        True when the spec now grants native subagents, or now fixes the process's
-        tool surface (``agent_pins_tool_surface``) though the key was built without.
+        True when the spec's native subagents now keep the chat off a shared process
+        (the same rule as the admission, :func:`_refuses_native_subagents`, so a KAS
+        engine that routes their frames lets them share here too), or the spec now
+        fixes the process's tool surface (``agent_pins_tool_surface``) though the key
+        was built without.
         """
         backend = self._provider._client.backend
         try:
-            if await asyncio.to_thread(
-                agent_spawns_native_subagents, self._work_dir, self._agent, backend
+            if await _refuses_native_subagents(
+                self._provider, self._work_dir, self._agent, backend
             ):
                 return True
             if not keys_tool_surface(backend):
@@ -873,14 +900,16 @@ class ChatSharePlacement:
         self, spawn: Callable[[], Awaitable[AcpRuntime]], why: str
     ) -> AcpRuntime:
         """Found this session a process under a key nothing can match."""
-        # A unique spec generation and tree root: a KAS key leaves the spec
-        # generation out, so only a unique root makes that key unmatchable.
+        # A unique spec generation and principal: a KAS key leaves the spec
+        # generation out, so only a unique scope makes that key unmatchable.
         self._spec_generation = f"unsettled-{uuid.uuid4().hex}"
-        self._tree_root = self._spec_generation
+        self._principal = self._spec_generation
         self.joinable = False
         self.key = self._build_key()
         logger.warning("chat runtime sharing: %s; this session takes its own process", why)
-        placed = await RUNTIME_OWNERSHIP.acquire(self.key, self.session_key, spawn, cap=self.cap)
+        placed = await RUNTIME_OWNERSHIP.acquire(
+            self.key, self.session_key, spawn, cap=self.cap, clock=self._clock
+        )
         return self._accept(placed)
 
     def _accept(self, placed: Acquisition) -> AcpRuntime:
@@ -986,7 +1015,9 @@ class ChatSharePlacement:
         self.key = self._build_key()
         return await self.place(spawn, recorded_scratch)
 
-    async def abandon(self, runtime: AcpRuntime, session_id: str | None) -> None:
+    async def abandon(
+        self, runtime: AcpRuntime, session_id: str | None, failure: BaseException | None = None
+    ) -> None:
         """Undo a start that failed after placement, without ending co-tenants.
 
         The session (when one was created) is evicted from the process, keeping
@@ -994,7 +1025,10 @@ class ChatSharePlacement:
         start held its last lease. Runs to completion through any cancellation: a
         cancellation landing in the eviction still returns the lease (the release
         is in a ``finally``) and is re-raised after it, so the process never leaks.
+        A joiner whose MCP init *failure* means the engine went bad closes it to
+        joins first (:func:`_close_poisoned`).
         """
+        _close_poisoned(runtime, self.joined, failure)
         try:
             if session_id:
                 try:
@@ -1014,23 +1048,84 @@ class ChatSharePlacement:
                 )
 
 
+#: Refusals that say only that the start's harness does not share. Sharing is on
+#: by default, so every chat on such a harness meets one: INFO, unless the preview
+#: was turned on by hand, when the operator asked for sharing and is told why not.
+_HARNESS_REFUSALS = frozenset({"backend_not_chat_shareable", "harness_switched_off"})
+
+
+#: Prefix of the error a session start raises when a server's MCP init failed
+#: (``session_handle_mcp.wait_mcp_ready``).
+_MCP_INIT_FAILED = "KAS managed MCP initialization failed: "
+#: How long a server failing on a fresh engine marks a later failure as the same.
+_FRESH_FAILURE_WINDOW_SECS = 600.0
+#: Server name -> monotonic time it last failed MCP init on an engine this start
+#: founded. Process-wide cache of failures, bounded by the servers declared.
+_FRESH_MCP_FAILURES: dict[str, float] = {}
+
+
+def _failed_mcp_server(failure: BaseException | None) -> str:
+    """The server named by an MCP init failure, or ``""`` for any other error."""
+    text = str(failure or "")
+    if not text.startswith(_MCP_INIT_FAILED):
+        return ""
+    return text[len(_MCP_INIT_FAILED) :].split(":", 1)[0].strip()
+
+
+def _close_poisoned(runtime: object, joined: bool, failure: BaseException | None) -> None:
+    """Close *runtime* to joins when a join failed MCP init there and a fresh engine did not.
+
+    One failed MCP init left a shared engine failing every later join (1000-worker
+    run: 213 and 192) while placement kept joining it, so a joiner's failure closes
+    it: it drains, and new starts found a fresh engine. A failure on an engine this
+    start founded is recorded instead, and while the same server failed on a fresh
+    engine within :data:`_FRESH_FAILURE_WINDOW_SECS` a joiner's failure is that
+    same fault (a broken MCP config): the error goes to the chat, and the engine
+    stays open so each next chat does not found another that fails. Never raises.
+    """
+    server = _failed_mcp_server(failure)
+    if not server:
+        return
+    now = time.monotonic()
+    if not joined:
+        _FRESH_MCP_FAILURES[server] = now
+        return
+    if now - _FRESH_MCP_FAILURES.get(server, float("-inf")) <= _FRESH_FAILURE_WINDOW_SECS:
+        logger.warning(
+            "chat runtime sharing: %s fails MCP init on fresh engines too; "
+            "keeping the engine open to joins",
+            sanitize_sink_text(server, 120),
+        )
+        return
+    pid = getattr(runtime, "pid", None)
+    try:
+        if isinstance(pid, int) and RUNTIME_OWNERSHIP.close_to_joins(pid):
+            logger.warning(
+                "chat runtime sharing: closed PID %s to joins after %s failed MCP init",
+                pid,
+                sanitize_sink_text(server, 120),
+            )
+    except Exception:  # noqa: BLE001 - a failed close never masks the start's error
+        logger.debug("chat runtime sharing: close to joins failed", exc_info=True)
+
+
 def _log_why_not_joined(key: ChatRuntimeKey, session_key: str, runtime: object) -> None:
     """One INFO line naming which key fields keep a founded start off each live process.
 
     Only field names and whether each side is empty: a key holds paths, env and
     an account era, none of which belong in a log. A candidate is a live process
-    of the same session tree; with none, the line says so.
+    of the same trust scope; with none, the line says so.
     """
     try:
         names = [f.name for f in dataclasses.fields(key)]
         candidates = [
             other
             for other in RUNTIME_OWNERSHIP.live_keys(exclude=runtime)
-            if isinstance(other, ChatRuntimeKey) and other.tree_root == key.tree_root
+            if isinstance(other, ChatRuntimeKey) and other.trust_scope == key.trust_scope
         ]
         if not candidates:
             logger.info(
-                "chat-runtime-sharing founded: no live process in this tree session=%s",
+                "chat-runtime-sharing founded: no live process in this trust scope session=%s",
                 session_key,
             )
             return
@@ -1125,6 +1220,7 @@ async def resolve_chat_share(
         enabled = chat_runtime_sharing_enabled(cfg)
         backend = provider._client.backend
         harness_enabled = chat_runtime_sharing_harness_enabled(cfg, backend)
+        preview_on = chat_runtime_sharing_preview_on(cfg)
         configured_cap = int(
             getattr(cfg.agent, "chat_runtime_sharing_max_sessions", CHAT_RUNTIME_CAP)
         )
@@ -1149,11 +1245,12 @@ async def resolve_chat_share(
         member_context=provider.member_context,
         remote_workspace=remote_workspace,
         kas_engine_ready=True,
-        member_shares_root=True,
+        member_scope_known=True,
         harness_enabled=harness_enabled,
     )
     if refusal:
-        logger.warning(
+        logger.log(
+            (logging.INFO if refusal in _HARNESS_REFUSALS and not preview_on else logging.WARNING),
             "chat-runtime-sharing ineligible reason=%s backend=%s session=%s",
             refusal,
             backend,
@@ -1161,22 +1258,17 @@ async def resolve_chat_share(
         )
         record_refused(refusal, backend=backend)
         return None
-    # Read on the loop: the reader walks the gateway's live slots.
-    tree_root = share_tree_root_of(session_key)
+    # Read on the loop: the reader looks up the gateway's live slot.
+    principal = share_principal_of(session_key, getattr(provider, "owning_app", "") or "")
     kas_ready = False
     if backend == ACP_BACKEND_KAS and harness_enabled:
-        kas_ready = await asyncio.to_thread(
-            kas_chat_sharing_ready, getattr(provider, "_harness_pin", "") or ""
-        )
-    member_scope: tuple[str, str] = ("", "")
-    member_shares_root = False
-    if provider.member_context:
-        # A Bot session shares only inside its own Bot's tree: the root must be
-        # the same member on the same store. Both records read off the loop.
-        member_scope, root_scope = await asyncio.to_thread(
-            lambda: (member_scope_of(session_key), member_scope_of(tree_root))
-        )
-        member_shares_root = bool(member_scope[0]) and root_scope == member_scope
+        pin = getattr(provider, "_harness_pin", "") or ""
+        kas_ready = await asyncio.to_thread(kas_chat_sharing_ready, pin)
+        # The agent budget's lean price reads this answer (``last_kas_ready``).
+        note_kas_ready(pin, kas_ready)
+    # The member record: a Bot session whose record is unreadable is refused, and
+    # off KAS the Bot and store split the key (``trust_scope_for``). Read off the loop.
+    member_scope = await asyncio.to_thread(member_scope_of, session_key)
     refusal = chat_sharing_ineligible_reason(
         session_key=session_key,
         memory_mode=provider.memory_mode,
@@ -1185,14 +1277,12 @@ async def resolve_chat_share(
         member_context=provider.member_context,
         remote_workspace=remote_workspace,
         kas_engine_ready=kas_ready,
-        member_shares_root=member_shares_root,
+        member_scope_known=bool(member_scope[0]),
         harness_enabled=harness_enabled,
     )
     if not refusal and _seeds_auto_permission_mode(provider, backend):
         refusal = "auto_permission_mode"
-    if not refusal and await asyncio.to_thread(
-        agent_spawns_native_subagents, work_dir, agent, backend
-    ):
+    if not refusal and await _refuses_native_subagents(provider, work_dir, agent, backend):
         refusal = "native_subagents"
     if refusal:
         logger.warning(
@@ -1208,7 +1298,9 @@ async def resolve_chat_share(
 
     per_session = per_session_fields(backend)
 
-    def _read_placement_inputs() -> tuple[str, str, bool, dict[str, str], bool, bool, str | None]:
+    def _read_placement_inputs() -> (
+        tuple[str, str, bool, dict[str, str], bool, bool, str | None, tuple[str, ...]]
+    ):
         configured_env = agent_env_overlay()
         telemetry = _kas_telemetry_for(backend, work_dir, configured_env, extra_env)
         pinned = keys_tool_surface(backend) and agent_pins_tool_surface(
@@ -1226,6 +1318,7 @@ async def resolve_chat_share(
             telemetry,
             pinned,
             _self_signed_era(backend, extra_env),
+            project_seal_of(work_dir) if "work_dir" in per_session else (),
         )
 
     (
@@ -1236,7 +1329,12 @@ async def resolve_chat_share(
         telemetry,
         pinned,
         harness_era,
+        project_seal,
     ) = await asyncio.to_thread(_read_placement_inputs)
+    from kiro_crew.limits_off import arriving
+
+    with arriving(backend):  # the per-process session cap judges this chat's backend
+        cap = chat_runtime_cap(sharing_enabled=True, configured=configured_cap)
     return ChatSharePlacement(
         provider,
         work_dir=work_dir,
@@ -1248,17 +1346,46 @@ async def resolve_chat_share(
         configured_model=configured_model,
         launch_agent=launch_agent,
         session_key=session_key,
-        cap=chat_runtime_cap(sharing_enabled=True, configured=configured_cap),
+        cap=cap,
         spec_generation=generation,
         sandbox_tier=tier,
         forward_ssh=forward,
         agent_env=configured_env,
         kas_telemetry=telemetry,
-        tree_root=tree_root,
+        principal=principal,
         member_scope=member_scope,
         tool_surface_pinned=pinned,
         harness_era=harness_era,
+        project_seal=project_seal,
     )
+
+
+async def _refuses_native_subagents(
+    provider: AcpProvider, work_dir: str | Path, agent: str, backend: str
+) -> bool:
+    """Whether *agent*'s native sub-agents keep this chat off a shared process.
+
+    Off the loop. A KAS engine at or above ``KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE``
+    names the parent's session on every sub-agent frame, so the frames route to
+    this chat beside its co-tenants and the spec is not read at all. Every other
+    harness, and an older or unreadable KAS engine, keeps a process per such chat.
+    """
+    if backend == ACP_BACKEND_KAS:
+        if await asyncio.to_thread(
+            kas_chat_sharing_ready,
+            getattr(provider, "_harness_pin", "") or "",
+            KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE,
+        ):
+            return False
+        # Below the floor on this chat's own route, the engine's sub-agent mount
+        # (``kas_engine_subagents``, read for the default route) may still be on, and
+        # it is not in the spec read below: the ``kas_subagents`` preview refuses.
+        from kiro_crew.acp.kas_engine_subagents import kas_subagents_preview_on
+        from kiro_crew.config import live
+
+        if kas_subagents_preview_on(live.snapshot()):
+            return True
+    return await asyncio.to_thread(agent_spawns_native_subagents, work_dir, agent, backend)
 
 
 __all__ = [

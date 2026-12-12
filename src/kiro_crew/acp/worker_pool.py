@@ -16,12 +16,19 @@ Engine guarantees (the semantics any consumer relies on):
   * **Lazy** — workers are created on demand, never eagerly. An unused pool
     spawns nothing.
   * **Bounded concurrency** — at most ``max_workers`` tasks run at once
-    (== max live workers); further callers block on a semaphore.
+    (== max live workers, unless ``prepare_ahead``); further callers block on a
+    semaphore.
   * **Throttled startup** — at most ``max_starting`` workers cold-start
     simultaneously (process launch + handshake is the expensive part).
   * **Optional clean-slate reset** — before a *reused* worker runs the next
     task its context is reset via ``worker.reset()``. Skipped for a freshly
     created worker (already clean) and when the caller passes ``reset=False``.
+  * **Optional reset ahead** — with ``prepare_ahead``, while tasks wait for a
+    turn, a worker whose task ended is reset in the background (``worker.prepare_reuse()``) before it rejoins
+    the idle set, and its ``reset()`` at the next task runs only what must see
+    that moment. While tasks wait for a turn, up to ``spare`` workers beyond
+    ``max_workers`` may be started so a task does not wait for a reset; turns
+    stay at most ``max_workers``.
   * **Self-healing** — a worker found dead on acquire (or that raised during a
     task) is shut down and replaced; it never re-enters the idle set.
 
@@ -131,6 +138,8 @@ class WorkerPool:
         max_starting: int = DEFAULT_MAX_STARTING,
         default_timeout: float = DEFAULT_TASK_TIMEOUT,
         name: str = "worker-pool",
+        prepare_ahead: bool = False,
+        spare: int = 0,
     ) -> None:
         if worker_factory is None:  # type: ignore[truthy-function]
             raise ValueError("worker_factory is required")
@@ -149,6 +158,16 @@ class WorkerPool:
         # worker. Kept in sync across start/reset/retire so a worker's live process
         # is always protected and a retired one is always released.
         self._protected: dict[int, int] = {}
+        #: Reset a worker in the background as soon as its task ends
+        #: (``worker.prepare_reuse()``), so the next task does not wait for it.
+        self._prepare_ahead = prepare_ahead
+        #: Workers beyond ``max_workers`` the pool may hold while others prepare;
+        #: never more turns than ``max_workers`` at once.
+        self._spare = max(0, spare) if prepare_ahead else 0
+        self._preparing: set[asyncio.Task] = set()
+        #: Tasks waiting for a turn permit: only a backlog starts a spare worker.
+        self._waiting = 0
+        self._ready = asyncio.Condition(self._lock)
 
     # ── Introspection (status / tests) ──
     @property
@@ -215,14 +234,18 @@ class WorkerPool:
         need_new = False
         worker: Optional[PoolWorker] = None
         async with self._lock:
-            while self._idle:
-                cand = self._idle.pop()
-                if cand.is_alive():
-                    worker = cand
+            while True:
+                while self._idle:
+                    cand = self._idle.pop()
+                    if cand.is_alive():
+                        worker = cand
+                        break
+                    # Dead idle worker: drop it and free its slot so we can replace it.
+                    self._created -= 1
+                    reap.append(cand)
+                if worker is not None or not self._wait_for_prepared():
                     break
-                # Dead idle worker: drop it and free its slot so we can replace it.
-                self._created -= 1
-                reap.append(cand)
+                await self._ready.wait()
             if worker is None:
                 self._created += 1
                 need_new = True
@@ -258,13 +281,53 @@ class WorkerPool:
             raise
         return worker, False
 
+    def _wait_for_prepared(self) -> bool:
+        """Whether a task with no idle worker waits for one being prepared. Holds the lock.
+
+        A spare worker is started only for a backlog (tasks waiting for a turn) and
+        only up to ``max_workers + spare``; otherwise a worker being prepared is
+        nearer than a cold start.
+        """
+        if not self._preparing:
+            return False
+        return self._waiting == 0 or self._created >= self._max_workers + self._spare
+
+    async def _prepare_then_idle(self, worker: PoolWorker) -> None:
+        healthy = False
+        try:
+            prepare = getattr(worker, "prepare_reuse", None)
+            if prepare is not None:
+                await prepare()
+                self._sync_protection(worker)
+            healthy = not self._closing and worker.is_alive()
+        except Exception:
+            logger.debug("%s: preparing a worker ahead failed", self._name, exc_info=True)
+            healthy = not self._closing and worker.is_alive()
+        finally:
+            async with self._lock:
+                # Out of the set before waiters look again, or one would wait on it.
+                current = asyncio.current_task()
+                if current is not None:
+                    self._preparing.discard(current)  # type: ignore[arg-type]
+                if healthy:
+                    self._idle.append(worker)
+                else:
+                    self._created -= 1
+                self._ready.notify_all()
+            if not healthy:
+                await self._retire(worker)
+
     async def acquire(self) -> tuple[PoolWorker, bool]:
         """Acquire a worker (blocks while all ``max_workers`` are busy).
 
         Returns (worker, reused). The caller MUST ``release`` it afterwards."""
         if self._closing:
             raise RuntimeError(f"{self._name} is shutting down")
-        await self._task_sema.acquire()
+        self._waiting += 1
+        try:
+            await self._task_sema.acquire()
+        finally:
+            self._waiting -= 1
         ok = False
         try:
             worker, reused = await self._get_or_create()
@@ -278,9 +341,22 @@ class WorkerPool:
     async def release(self, worker: PoolWorker, healthy: bool = True) -> None:
         """Return a worker to the idle set, or retire it if unhealthy/closing."""
         try:
-            if healthy and not self._closing and worker.is_alive():
+            if (
+                healthy
+                and not self._closing
+                and worker.is_alive()
+                and self._prepare_ahead
+                # Only for a backlog: a lone caller's next task would wait for the
+                # reset anyway, and the last task's would never be used.
+                and self._waiting > 0
+            ):
+                task = asyncio.ensure_future(self._prepare_then_idle(worker))
+                self._preparing.add(task)
+                task.add_done_callback(self._preparing.discard)
+            elif healthy and not self._closing and worker.is_alive():
                 async with self._lock:
                     self._idle.append(worker)
+                    self._ready.notify_all()
             else:
                 async with self._lock:
                     self._created -= 1
@@ -317,6 +393,9 @@ class WorkerPool:
     async def shutdown(self) -> None:
         """Retire all idle workers. In-flight workers retire on their release."""
         self._closing = True
+        if self._preparing:
+            # Each ends by retiring its worker now that the pool is closing.
+            await asyncio.gather(*list(self._preparing), return_exceptions=True)
         async with self._lock:
             idle = self._idle[:]
             self._idle.clear()

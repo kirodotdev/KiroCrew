@@ -89,9 +89,19 @@ class StdioServer(NamedTuple):
     error_prefix_is_error: bool = False
     reports_inflight: bool = False
     instructions: str = ""
+    #: Every call runs off the tool thread (``run_mcp_stdio_loop(offload_calls=)``).
+    offload_calls: bool = False
     #: A step this server owes before it reads its first request, or ``None``. Run
     #: wherever that first read happens; it must be safe to run more than once.
     before_first_request: Callable[[], None] | None = None
+
+    def inflight(self) -> bool:
+        """:attr:`reports_inflight`, read when the server starts: with the runtime fabric
+        off only ``kirocrew-core`` reports, as on main."""
+        from kiro_crew.edition_locks import runtime_fabric_on
+        from kiro_crew.session_directive import CORE_MCP_SERVER
+
+        return self.reports_inflight and (self.name == CORE_MCP_SERVER or runtime_fabric_on())
 
     def loop_options(self) -> dict[str, Any]:
         """The keyword arguments ``run_mcp_stdio_loop`` takes for this server.
@@ -102,8 +112,9 @@ class StdioServer(NamedTuple):
         options: dict[str, Any] = {
             "advertise_caller_identity": self.advertise_caller_identity,
             "error_prefix_is_error": self.error_prefix_is_error,
-            "reports_inflight": self.reports_inflight,
+            "reports_inflight": self.inflight(),
             "instructions": self.instructions,
+            "offload_calls": self.offload_calls,
         }
         return {name: value for name, value in options.items() if value}
 
@@ -320,7 +331,7 @@ def _answer_early(server: StdioServer, early: EarlyFrames, frame: dict[str, Any]
                 server.name,
                 server.version,
                 advertise_caller_identity=server.advertise_caller_identity,
-                reports_inflight=server.reports_inflight,
+                reports_inflight=server.inflight(),
                 instructions=server.instructions,
             ),
         )

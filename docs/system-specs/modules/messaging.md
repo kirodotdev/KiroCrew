@@ -845,6 +845,80 @@ live renderer's `observe` as the driver's `event_tap`:
 
 Pure helper Renderers use to honor `capabilities.max_message_chars`. Returns `[]` for empty input; a non-positive `max_chars` disables chunking (single chunk); otherwise splits into `max_chars`-sized pieces. Together with the `max_buttons` cap this is how a renderer *degrades* an over-cap message or choice set for a lower-capability channel.
 
+### Re-send after a throttle or 5xx (`TurnDriver._events`)
+
+A channel thread has no dashboard slot, so `dashboard/transient_resume.py` cannot
+resume it. Instead the turn re-sends its own prompt, inside the same turn, when the
+provider throttles it or answers a 5xx before any output. The driver does this only
+when its builder passes `still_due`, and `dispatch_recovery.turn_still_due`, the one
+builder ChannelTurns, the Slack transport and Telegram call, returns `None` while the
+runtime fabric is off (`edition_locks.runtime_fabric_on`): off, nothing is re-sent, as
+on main.
+The re-send is for a person's message only:
+ChannelTurns passes `dispatch_recovery.turn_still_due` for an inbound message and not
+for a monitor wake, and the Slack transport and Telegram pass it. A throttled wake ends
+as it did before the re-send existed, because a wake's own checks
+(`MonitorCompletionHook.authorize()`, run once at its first send) are not asked again.
+The nudge channel fire does not opt in, nor do cron, heartbeat and
+`stream_and_collect`, which run their own retry. On the Slack transport, Telegram and every ChannelTurns
+channel without `still_admitted`, an operator's change to who may use the channel
+(channels governance, the Slack owner and shared lists, Telegram `allowed_user_ids`)
+applies from the next message, and a message already admitted finishes, re-sends
+included. A channel that supplies `still_admitted` (iMessage's roster) asks it before
+every send of the turn, re-sends included, as it does on the base.
+
+- **Which errors.** `backend_errors.acp_error_resume_cause` decides, the same
+  predicate `transient_resume.ended_on_transient` reads, and answers `throttle` or
+  `server_error`. A usage limit, a dropped connection, a sign-out or any non-transient
+  error is raised as it came. A content refusal is a stop reason, not an error, so it
+  never reaches the predicate.
+- **Before output only.** After anything the person saw (a text chunk, a thought, a
+  tool call, a permission request or a folded steer: the provider events behind
+  `dispatch._EMITTED_KINDS`, plus a thought), nothing is re-sent.
+- **One copy of the prompt.** KAS stores the prompt's row before the model request,
+  so a failed prompt stays in its history for both causes. Before each re-send the
+  driver calls `provider.discard_unanswered_prompt()`, the rewind the dashboard's
+  throttle retry uses (`recovery._discard_unanswered_attempt`). The dashboard does
+  not rewind before a 5xx re-send, but this path does. When the rewind answers
+  anything but True, or raises, the error is raised as it came, with no re-send. Only
+  KAS through the session provider can rewind. On a dedicated `AcpClient` or another
+  harness there is no re-send; the throttle still teaches the learned cap first, as
+  each sibling caller's throttle does (`dispatch_recovery.drop_failed_prompt`).
+- **Waits and count.** It waits `throttle_retry_delay(n)` for a throttle and
+  `transient_retry_delay(n)` for a 5xx, the curves `stream_and_collect` uses, in slices
+  of at most 1 s (`dispatch_recovery.wait_while_due`) that read the due rule between
+  them, so a Stop, a `/new` or a shutdown ends the wait within a second. It
+  re-sends at most `TRANSIENT_RETRIES` times and then raises the last error, so each
+  channel's failure path and text are unchanged. Each throttle short of that budget goes
+  to `learned_throttle_cap.teach_from_throttle` once, as each dashboard retry does. A
+  channel turn started by a person holds a `PRIORITY_PERSON` budget slot under its
+  session key, so the teach lands on `note_person_throttle`; a background turn's lands
+  on the shared cap. The turn keeps its admission and agent-budget place and takes no
+  second one.
+- **The due rule.** A re-send passes every check the first send passed, at the same
+  baselines. `dispatch_recovery.turn_still_due` first asks the builder's own closing
+  gate without the turn ceiling (ChannelTurns: `still_admitted` and
+  `sessions.begin_turn`; the Slack transport and
+  Telegram: `sessions.begin_turn`, the shutdown and update-pause check), which raises
+  as it would have at the first send and ends the turn through the same handler. Then
+  `dispatch_recovery.turn_moved_on`, the compaction replay's "stopped or superseded"
+  rule, compares the Stop count and the conversation generation with their values at
+  the claim. The rule is asked after the wait, before a prompt is opened, and again
+  under the write lock (`_resend_gate`, with the caller's `prompt_gate` first), with no
+  await before the prompt is written. The first send carries the caller's
+  `prompt_gate` as before. A Stop does not cancel a turn waiting here, because no
+  prompt is active then, so a Stop or a `/new` ends the turn the way a Stop ends a live
+  one: a `cancelled` completion and nothing more. `crew_pause` is not read.
+- **No stacking.** A transient-compaction replay (`_TransientCompactionRetryGuard`)
+  builds its driver without `still_due`. One message is therefore sent at most
+  `1 + TRANSIENT_RETRIES + _COMPACTION_FAILED_RETRIES` times (6), as
+  `test/test_channel_turn_resend.py` pins.
+- **Limits.** The legacy native Slack handler is untouched. The Slack transport and
+  Telegram hold no `still_admitted`, so neither send asks it. A Slack thread has no
+  `/new` (a new session is a new thread). A Slack `!stop` during the wait answers
+  "Nothing running." because no prompt is active, though it ends the turn. A gateway
+  restart during the wait loses the turn, as a restart mid-turn does today.
+
 ## Channel turn ceiling (`turn_ceiling.py`)
 
 A chat channel can be made to answer itself (the reply comes back as inbound), and a

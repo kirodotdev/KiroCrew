@@ -123,6 +123,14 @@ def _isolate_config_dir(tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
 
 
+@pytest.fixture(autouse=True)
+def _instant_slot_list_pass(_floor_monkeypatch):
+    """A slot-list pass takes no time here, so the window after it is the floor
+    (``_SLOTS_BROADCAST_INTERVAL_S``) these tests wait out, not ten times however
+    long this host took to build the list (``slots_frame._slots_broadcast_interval_for``)."""
+    _floor_monkeypatch.setattr("kiro_crew.dashboard.state_parts.slots_push._pass_clock", lambda: 0.0)
+
+
 class TestCreateInFolder:
     @pytest.mark.asyncio
     async def test_create_with_folder_files_the_slot(self, tmp_path):

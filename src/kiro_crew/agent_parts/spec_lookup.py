@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import stat
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -49,17 +50,31 @@ def _read_spec_capped(path: Path) -> dict | None:
     return _read_agent_spec(path, operation="agent_spec_lookup", source="unknown")
 
 
+#: The declared names :func:`_scanned_name` read, by path and file identity, kept
+#: across session starts: every start of every chat scanned the same folder again
+#: (2.6% of the gateway's held GIL at 100 chats). Bounded; a full table starts over.
+_SCANNED_NAMES: dict[tuple[str, tuple[int, ...]], tuple[str | None]] = {}
+_SCANNED_NAMES_MAX = 4096
+
+
 def _scanned_name(path: Path) -> tuple[str | None] | None:
     """The ``name`` *path*'s spec declares, for the scan of :func:`_resolve_spec_path`.
 
     ``None`` when the file is not a JSON object; ``(None,)`` when it declares no
-    string name. Read through :func:`_read_spec_capped`. One session start runs that
-    scan once for its own agent and once for each sub-agent target, over the same
-    folder. Inside ``build_reuse.one_build`` a file is read once and only its
-    declared name is kept, under the file's identity (device, inode, size,
-    modification and change times), so a spec written meanwhile, a materialized one
-    included, is read again.
+    string name. Read through :func:`_read_spec_capped`. Only the declared name is
+    kept, under the file's identity (device, inode, size, modification and change
+    times), so a spec written meanwhile, a materialized one included, is read again.
+    The caller judges the path (:func:`_spec_path_is_safe`, which refuses a link and
+    applies the sensitive-path fence) before every call, so a kept name never stands
+    in for that check; it stands in only for reading bytes the same inode held.
+    A file whose times are inside :mod:`~kiro_crew.agent_discovery_parts.dir_revision`'s
+    racy window (a same-size rewrite in one clock tick leaves them equal), and any
+    file where that module pins every entry on its bytes (Windows, whose change time
+    is the creation time), is read but not kept.
+    Inside one ``build_reuse.one_build`` every file is read once, whatever it holds.
+    Across builds only a JSON object's declared name, outside the racy window, is kept.
     """
+    from kiro_crew import agent_discovery as discovery
     from kiro_crew.build_reuse import reuse
 
     def read() -> tuple[str | None] | None:
@@ -69,13 +84,27 @@ def _scanned_name(path: Path) -> tuple[str | None] | None:
         declared = data.get("name")
         return (declared if isinstance(declared, str) else None,)
 
+    cutoff = time.time_ns() - discovery._AGENTS_DIR_RACY_WINDOW_NS
     st = path.lstat()
     identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-    return reuse(
+    key = (str(path), identity)
+    if key in _SCANNED_NAMES:
+        return _SCANNED_NAMES[key]
+    name = reuse(
         ("agent-spec-name", str(path), identity),
         read,
         weight=lambda kept: len(str(path)) + len((kept or (None,))[0] or ""),
     )
+    if name is None:
+        # Not kept across builds: a refusal or a read that lost to another
+        # program's hold is asked again next time.
+        return None
+    if discovery._PIN_EVERY_ENTRY_ON_BYTES or max(st.st_mtime_ns, st.st_ctime_ns) > cutoff:
+        return name
+    if len(_SCANNED_NAMES) >= _SCANNED_NAMES_MAX:
+        _SCANNED_NAMES.clear()
+    _SCANNED_NAMES[key] = name
+    return name
 
 
 def _spec_path_is_safe(path: Path, agents_dir: Path) -> bool:

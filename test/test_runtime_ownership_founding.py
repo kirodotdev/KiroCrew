@@ -204,3 +204,33 @@ def _instant(pid: int):
         return _Runtime(pid)
 
     return spawn
+
+
+class _AgedRuntime(_Runtime):
+    def __init__(self, pid: int) -> None:
+        super().__init__(pid)
+        self.aged = False
+
+    def _stale_by_age(self) -> bool:
+        return self.aged
+
+
+def test_a_process_past_its_age_ceiling_drains_instead_of_taking_joiners() -> None:
+    """Recycled by draining: its holders stay, the next chat founds a new process."""
+    table = ro.RuntimeOwnership()
+    old, new = _AgedRuntime(4101), _AgedRuntime(4102)
+    made = iter([old, new])
+
+    async def spawn():
+        return next(made)
+
+    async def scenario():
+        first = await table.acquire("k", "dashboard:chat-1", spawn, cap=10)
+        old.aged = True
+        second = await table.acquire("k", "dashboard:chat-2", spawn, cap=10)
+        return first, second
+
+    first, second = asyncio.run(scenario())
+    assert first.runtime is old and second.runtime is new and second.joined is False
+    assert table.leases_on_runtime(old) == 1
+    assert asyncio.run(table.release(first.lease)) is old

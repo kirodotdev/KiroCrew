@@ -33,7 +33,7 @@ from kiro_crew.config.memory_sections import (
     relevance_rule_mode_from,
     rule_authority_order_mode_from,
 )
-from kiro_crew.embeddings import PRIORITY_INTERACTIVE
+from kiro_crew.embeddings import query_priority
 from kiro_crew.lesson_validation import (
     _NON_WORD_TO_SPACE,
     LESSON_APPLIES_ON_TOPIC,
@@ -1608,7 +1608,7 @@ def startup_lesson_query(store: VectorMemoryStore, query_text: str) -> _RecallQu
         with store._db_lock:
             generation = store._space_generation
             signature = store.recorded_embedding_space()
-        vector = store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True)
+        vector = store._try_embed(query_text, query_priority(), query=True)
     except (OSError, ValueError, RuntimeError, vector_memory.sqlite3.Error):
         logger.debug("startup lesson query embed skipped", exc_info=True)
         return _RecallQuery(None, None, None)
@@ -1663,7 +1663,7 @@ def rank_lessons(
     if recall_query is not None:
         query_emb = recall_query.vector
     elif store.embed_fn:
-        query_emb = store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True)
+        query_emb = store._try_embed(query_text, query_priority(), query=True)
     else:
         query_emb = None
     # Same row-side derivation, and the same width rule, as the semantic scan:

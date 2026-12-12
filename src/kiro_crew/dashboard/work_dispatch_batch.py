@@ -1,0 +1,744 @@
+"""Batch dispatch: one ``work_dispatch`` call creates many items and the gateway starts them.
+
+A conductor that dispatches one item per tool call spends one model step (about 1.8 s)
+and one turn of the shared ``kirocrew-dashboard`` lane (about 3 s) per item, and its
+own turn ends long before 1000 (a real run stopped at 810). ``work_dispatch`` with
+``items`` sends ONE call: a template (title, acceptance, seed with ``{{name}}``
+placeholders) and per-item values. ``POST /api/work-ledger/dispatch`` creates every
+item at once, returns, and hands the session starts to :class:`_Starts`, which runs
+them in the gateway one after another, in the order the dispatch path always used:
+open the session, bind the item, then seed it. Nothing of that runs in the MCP lane.
+
+Nothing fails silently. A start that fails is written on its item: a failed
+``session_create`` or ``bind`` records a ``decide`` naming the step and the error (the
+item stays open with no worker, which the board summary lists as ``unbound``), and a
+failed seed files the gateway's ``blocked`` report on the bound item, which wakes the
+conductor. Items still waiting to start are counted as ``starting`` by the summary.
+A gateway restart drops the queue; its items read ``unbound`` and ``work_dispatch``
+with ``retry_unbound=true`` starts them again from the stored template. Once the gateway
+is stopping the queue starts nothing more, and a start in flight that has not bound yet
+ends not started (its new session closed); a bind whose commit crosses the stop is
+started and keeps today's path. After the restart :func:`restart_unstarted` starts each
+live conductor's unstarted items by the same rule, including one the conductor meant to
+leave unstarted but did not close.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+from kiro_crew.atomic_write import replace_with_retry
+
+logger = logging.getLogger(__name__)
+
+#: Items one batch call may carry.
+MAX_BATCH_ITEMS = 1000
+
+#: A placeholder: ``{{name}}``, a short identifier.
+_PLACEHOLDER = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_]{0,31})\}\}")
+
+#: Longest per-item value.
+MAX_VALUE_CHARS = 2000
+
+#: Template fields copied to the session, as ``session_create`` takes them
+#: (``skills`` as its ``trigger_skills``, checked there against the child's scope;
+#: ``mcp_servers`` the same for every item, checked there against each child's spec).
+SESSION_FIELDS: tuple[str, ...] = (
+    "agent",
+    "agent_kind",
+    "model",
+    "reasoning_effort",
+    "skills",
+    "mcp_servers",
+)
+
+#: The stored template of each batch, under the conductor's board.
+BATCH_DIR = "dispatch"
+
+
+#: Every batch start on a board, one item id a line, written before its create.
+STARTS_FILE = "starts.log"
+
+
+def note_start(board: Path, item_id: str) -> None:
+    """Record one start of *item_id* under *board*, synced to disk. BLOCKING.
+
+    Serialized by the one start lane, which every caller holds.
+    """
+    from kiro_crew.atomic_write import append_line
+
+    append_line(board / BATCH_DIR / STARTS_FILE, item_id, fsync=True)
+
+
+def start_counts(board: Path) -> Counter[str]:
+    """How many starts *board*'s record holds per item. BLOCKING."""
+    try:
+        text = (board / BATCH_DIR / STARTS_FILE).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return Counter()
+    return Counter(line for line in text.splitlines() if line)
+
+
+def spent_decision(limit: int) -> str:
+    """The decide on an item the restart pass will not start again."""
+    return (
+        f"This item was started {limit} times (the conductor's own retries count too), so "
+        "the gateway will not start it again after a restart; dispatch it again "
+        "(work_dispatch retry_unbound=true) or close it."
+    )
+
+
+def _stopping() -> bool:
+    """Whether the gateway is stopping: a start begun now would not outlive it."""
+    from kiro_crew import shutdown_event
+
+    return shutdown_event.is_set()
+
+
+class BatchError(ValueError):
+    """A batch the route refuses as a whole (``code``, message)."""
+
+    def __init__(self, message: str, code: str = "invalid_value") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _value(raw: Any) -> str | int:
+    if isinstance(raw, bool) or not isinstance(raw, (str, int)):
+        raise BatchError("every per-item value must be a string or an integer")
+    if isinstance(raw, str) and len(raw) > MAX_VALUE_CHARS:
+        raise BatchError(f"a per-item value is over {MAX_VALUE_CHARS} characters")
+    return raw
+
+
+def render(template: Any, values: dict[str, Any]) -> Any:
+    """*template* with every ``{{name}}`` replaced from *values*.
+
+    Strings are rendered inside lists and objects too, so an acceptance can name a
+    per-item path. A string that is exactly one placeholder takes the value's own type,
+    so ``"pr": "{{pr}}"`` with an integer value stays an integer. A placeholder with no
+    value raises :class:`BatchError` naming it.
+    """
+    if isinstance(template, str):
+        whole = _PLACEHOLDER.fullmatch(template)
+        if whole is not None:
+            name = whole.group(1)
+            if name not in values:
+                raise BatchError(f"no value for {{{{{name}}}}}")
+            return values[name]
+
+        def _sub(match: re.Match[str]) -> str:
+            name = match.group(1)
+            if name not in values:
+                raise BatchError(f"no value for {{{{{name}}}}}")
+            return str(values[name])
+
+        return _PLACEHOLDER.sub(_sub, template)
+    if isinstance(template, list):
+        return [render(v, values) for v in template]
+    if isinstance(template, dict):
+        return {k: render(v, values) for k, v in template.items()}
+    return template
+
+
+def plan(body: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any] | str]]:
+    """``(template, per-item specs)`` for a batch *body*; an unrenderable item is its error.
+
+    Raises :class:`BatchError` for a batch that is wrong as a whole.
+    """
+    items = body.get("items")
+    if not isinstance(items, list) or not items:
+        raise BatchError("items must be a non-empty list of objects")
+    if len(items) > MAX_BATCH_ITEMS:
+        raise BatchError(f"at most {MAX_BATCH_ITEMS} items per call (got {len(items)})")
+    for name in ("title", "seed", "agent"):
+        if not isinstance(body.get(name), str) or not body[name]:
+            raise BatchError(f"{name} is required")
+    if not isinstance(body.get("acceptance"), dict):
+        raise BatchError("acceptance must be an object")
+    if body.get("backend") or body.get("folder"):
+        raise BatchError(
+            "backend and folder are taken by a one-item work_dispatch only",
+            code="unsupported_in_batch",
+        )
+    template = {
+        k: body[k]
+        for k in ("title", "acceptance", "seed", "session_title", *SESSION_FIELDS)
+        if body.get(k) not in (None, "")
+    }
+    specs: list[dict[str, Any] | str] = []
+    for index, raw in enumerate(items):
+        try:
+            if not isinstance(raw, dict):
+                raise BatchError("an item must be an object of values")
+            values = {str(k): _value(v) for k, v in raw.items()}
+            spec = {
+                "title": str(render(template["title"], values)),
+                "acceptance": render(template["acceptance"], values),
+                "seed": str(render(template["seed"], values)),
+            }
+            if template.get("session_title"):
+                spec["session_title"] = str(render(template["session_title"], values))
+            specs.append(spec)
+        except BatchError as exc:
+            specs.append(f"item {index}: {exc}")
+    return template, specs
+
+
+def store_specs(
+    board: Path, batch_id: str, template: dict[str, Any], started: dict[str, Any]
+) -> None:
+    """Keep the batch's session template and each item's seed. BLOCKING.
+
+    Written before the items are created, under the ids they are then created with,
+    and once more after them when some create was refused, to the ones that exist.
+    Read again only by ``retry_unbound``: the queue is in memory, so after a gateway
+    restart this file is where an unstarted item's seed still is. A seed no item
+    records is never started.
+    """
+    directory = board / BATCH_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    session = {k: template[k] for k in SESSION_FIELDS if k in template}
+    payload = {"session": session, "items": started}
+    path = directory / f"{batch_id}.json"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload), encoding="utf-8")
+    replace_with_retry(tmp, path)
+
+
+def stored_specs(board: Path) -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
+    """Every stored item spec of the batches under *board* (the conductor's ledger
+    directory): ``{item_id: (session, spec)}``. BLOCKING."""
+    found: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+    directory = board / BATCH_DIR
+    if not directory.is_dir():
+        return found
+    for path in sorted(directory.glob("*.json")):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            logger.warning("batch dispatch: unreadable batch file %s", path)
+            continue
+        session = payload.get("session") or {}
+        for item_id, spec in (payload.get("items") or {}).items():
+            found[str(item_id)] = (session, spec)
+    return found
+
+
+class _Starts:
+    """The gateway's queue of session starts, one at a time across every batch.
+
+    One lane, because the start path paces itself (an engine still connecting others
+    holds a new start) and a wider lane only made more starts time out. Keyed by
+    conductor so the board summary can tell a queued start from a lost one.
+    """
+
+    def __init__(self) -> None:
+        self._queued: dict[str, set[str]] = {}
+        self._lock: asyncio.Lock | None = None
+
+    def queued(self, key: str) -> frozenset[str]:
+        return frozenset(self._queued.get(key, ()))
+
+    def add(self, key: str, item_ids: list[str]) -> None:
+        self._queued.setdefault(key, set()).update(item_ids)
+
+    def done(self, key: str, item_id: str) -> None:
+        held = self._queued.get(key)
+        if held is not None:
+            held.discard(item_id)
+            if not held:
+                self._queued.pop(key, None)
+
+    def lane(self) -> asyncio.Lock:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
+
+
+STARTS = _Starts()
+
+#: The running start tasks, held so the loop does not drop one mid-batch.
+_TASKS: set["asyncio.Task[None]"] = set()
+
+
+def spawn(coro: Any) -> None:
+    """Run *coro* (a :func:`start_items`) in the background, holding its task."""
+    task = asyncio.ensure_future(coro)
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+
+
+def queued_item_ids(key: str) -> frozenset[str]:
+    """Item ids of *key*'s board whose session start is still queued in this gateway."""
+    return STARTS.queued(key)
+
+
+def scope_fence(key: str) -> tuple[bool | None, str]:
+    """The session-control scope gate for *key*, as the HTTP route applies it. BLOCKING.
+
+    ``(fence, "")``: ``None`` for an owner / Global caller (fenced inline as on the
+    route), ``True`` for a crew member admitted to a member-open surface. ``(None,
+    code)`` for a caller the route would refuse.
+    """
+    from kiro_crew.dashboard import session_control as sc
+
+    try:
+        execution = sc.read_session_execution(key)
+    except (OSError, ValueError):
+        return None, "member_identity_unavailable"
+    store = execution.store.legacy_name if execution is not None else ""
+    if not store:
+        return None, ""
+    if sc.member_admitted_to_scoped_surface(key, store):
+        return True, ""
+    return None, "member_scope_denied"
+
+
+def _say(exc: BaseException) -> str:
+    code = getattr(exc, "code", "") or type(exc).__name__
+    message = getattr(exc, "message", "") or str(exc)
+    return f"{code}: {message}"[:400]
+
+
+async def start_items(
+    state: Any,
+    key: str,
+    session: dict[str, Any],
+    queue: list[tuple[str, dict[str, Any]]],
+    *,
+    fence: bool | None,
+    write: Any,
+    bind: Any,
+) -> None:
+    """Open, bind and seed each queued item, one at a time, writing every failure on it.
+
+    *write* is ``(action, fields) -> error text or ""``, the conductor's own record
+    write as *key*; *bind* is ``(item_id, worker) -> error text or ""``, the record
+    route's bind with its ownership checks. Never raises.
+    """
+    from kiro_crew import cpu_lane
+    from kiro_crew.dashboard import session_control as sc
+    from kiro_crew.dashboard.setup_failure_report import record_setup_failure
+    from kiro_crew.start_priority import StartPriority
+
+    # Nobody waits on a batch's starts: their gateway work yields to a person's turn.
+    cpu_lane.set_priority(StartPriority.BACKGROUND)
+    record = write
+
+    async def logged(action: str, fields: dict[str, Any]) -> str:
+        why = await record(action, fields)
+        if why:
+            item = fields.get("item_id")
+            logger.warning("batch dispatch: the %s on item %r was refused: %r", action, item, why)
+        return why
+
+    write = logged
+
+    for item_id, spec in queue:
+        try:
+            while True:
+                # Outside the lane: one conductor at its own cap must not hold every
+                # other conductor's starts.
+                seated = await _wait_for_a_seat(state, key)
+                async with STARTS.lane():
+                    # Another start of this creator may have taken the seat while this
+                    # one queued for the lane: a busy seat is waited for, not refused.
+                    try:
+                        if seated and _seat_refusal(state, key) is not None:
+                            continue
+                    except Exception:  # noqa: BLE001 - the create's own gate still decides
+                        logger.debug("batch dispatch: seat check failed", exc_info=True)
+                    # Before anything is made: a cancel here leaves no half-made start.
+                    await cpu_lane.pace_background_start()
+                    await _start_one(
+                        state,
+                        key,
+                        session,
+                        item_id,
+                        spec,
+                        fence=fence,
+                        write=write,
+                        bind=bind,
+                        sc=sc,
+                        record_setup_failure=record_setup_failure,
+                    )
+                break
+        except Exception:  # noqa: BLE001 - one item's fault must not stop the rest
+            logger.exception("batch dispatch: starting item %s failed", item_id)
+            await write(
+                "decide",
+                {
+                    "item_id": item_id,
+                    "decision": "work_dispatch could not start this item "
+                    "(an internal error; see the gateway log). Dispatch it again.",
+                },
+            )
+        finally:
+            STARTS.done(key, item_id)
+
+
+#: How often a start that has no seat looks again, and how long it waits in all
+#: before it tries the create anyway (whose refusal is then written on the item).
+SEAT_POLL_SECS = 2.0
+SEAT_WAIT_MAX_SECS = 3600.0
+
+
+def _seat_refusal(state: Any, key: str) -> str | None:
+    """Why a session for *key* cannot open now (its own or the gateway's slot cap)."""
+    from kiro_crew.dashboard.session_control_parts.caller_access import caller_slot_key
+    from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, creator_slot_cap_refusal, live_slot_cap
+    from kiro_crew.worker_mcp_selection import arriving_as
+
+    caller = caller_slot_key(state, key) or key
+    with arriving_as(caller):  # a worker runs where its conductor's Bot or the gateway runs
+        if state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS):
+            return "the gateway's live-session cap"
+        return creator_slot_cap_refusal(state, caller)
+
+
+async def _wait_for_a_seat(state: Any, key: str) -> bool:
+    """Wait while *key* holds as many live sessions as its cap allows.
+
+    ``True`` once a seat is free; ``False`` when it stopped looking (the gateway is
+    stopping, the check failed, or :data:`SEAT_WAIT_MAX_SECS` passed), and the
+    create's own gate then decides.
+
+    A batch opens sessions faster than its conductor closes finished ones, and a
+    create refused for the cap is not one to retry blindly: the refused create has
+    already spent its item's exemption from the session-create window, so its retry
+    is paced at that window's 20 per 5 minutes. Waiting here keeps the create from
+    being refused at all; the seat frees as the conductor closes accepted workers.
+    """
+    waited = 0.0
+    while waited < SEAT_WAIT_MAX_SECS:
+        try:
+            if _seat_refusal(state, key) is None:
+                return True
+        except Exception:  # noqa: BLE001 - the create's own gate still decides
+            logger.debug("batch dispatch: seat check failed", exc_info=True)
+            return False
+        if _stopping():
+            return False
+        await asyncio.sleep(SEAT_POLL_SECS)
+        waited += SEAT_POLL_SECS
+    return False
+
+
+async def _start_one(
+    state: Any,
+    key: str,
+    session: dict[str, Any],
+    item_id: str,
+    spec: dict[str, Any],
+    *,
+    fence: bool | None,
+    write: Any,
+    bind: Any,
+    sc: Any,
+    record_setup_failure: Any,
+) -> None:
+    def _failed(step: str, why: str) -> dict[str, Any]:
+        return {
+            "item_id": item_id,
+            "decision": (
+                f"work_dispatch stopped at step {step}: {why}. The item has no worker; "
+                "dispatch it again (work_dispatch retry_unbound=true) or close it; the "
+                "gateway starts it again after a restart unless you close it."
+            )[:2000],
+        }
+
+    from kiro_crew.dashboard.handlers import work_ledger as routes
+    from kiro_crew.dashboard.session_control_parts.caller_access import release_ledger_exempt
+
+    # Inside the lane, so a start of this item queued twice (the route's retry_unbound
+    # beside the start pass) reads the first one's bind here and opens nothing.
+    if _stopping() or not await asyncio.to_thread(routes.batch_item_unstarted, key, item_id):
+        return
+    # Before the create, so a start that takes the gateway down still counts.
+    if not await asyncio.to_thread(routes.batch_note_start, key, item_id):
+        logger.warning("batch dispatch: item %r not started: its start was not recorded", item_id)
+        return
+    await sc.prewarm_enabled_check()
+    try:
+        created = await sc.create_session(
+            state,
+            caller_session_key=key,
+            title=str(spec.get("session_title") or spec.get("title") or ""),
+            agent=str(session.get("agent") or ""),
+            agent_kind=str(session.get("agent_kind") or ""),
+            model=str(session.get("model") or ""),
+            reasoning_effort=session.get("reasoning_effort"),
+            trigger_skills=session.get("skills"),
+            mcp_servers=session.get("mcp_servers"),
+            caller_fenced=fence,
+            ledger_item_id=item_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - written on the item
+        release_ledger_exempt(state, key, item_id)
+        if not _stopping():
+            await write("decide", _failed("session_create", _say(exc)))
+        return
+    worker = str(created.get("target") or "")
+    if not worker:
+        await write("decide", _failed("session_create", "the reply named no session"))
+        return
+    if _stopping():
+        # The last check before the bind: once the bind commits, the item is started.
+        try:
+            await sc.close_target(state, caller_session_key=key, target=worker)
+        except Exception:  # noqa: BLE001 - an unbound, unseeded session is left
+            logger.info("batch dispatch: could not close %s while stopping", worker)
+        return
+    why = await bind(item_id, worker)
+    if why:
+        logger.warning("batch dispatch: the bind of item %r was refused: %r", item_id, why)
+        try:
+            await sc.close_target(state, caller_session_key=key, target=worker)
+        except Exception:  # noqa: BLE001 - the decide below still names it
+            logger.info("batch dispatch: could not close %s after a failed bind", worker)
+        await write("decide", _failed("bind", why))
+        return
+    try:
+        await sc.send_to_target(
+            state,
+            caller_session_key=key,
+            target=worker,
+            message=str(spec.get("seed") or ""),
+            caller_fenced=fence,
+        )
+    except Exception as exc:  # noqa: BLE001 - the bound item carries it
+        await record_setup_failure(state, worker, f"its seed was not delivered ({_say(exc)})")
+
+
+async def _session_refusal(state: Any, sk: str) -> str:
+    """Why the work ledger's entry gate refuses *sk* for its session's own state; ``""``.
+
+    The route's own calls in the route's order (``work_ledger_caller._caller_key``),
+    minus the two that read the request (the internal secret and the header), plus
+    the batch route's code-channel refusal. Fails closed.
+    """
+    from kiro_crew.dashboard import session_control
+    from kiro_crew.dashboard.handlers import work_ledger as routes
+    from kiro_crew.dashboard.handlers._shared import is_restricted_session_key
+    from kiro_crew.history import is_incognito_transcript
+
+    try:
+        refusal = await routes._recognize_session(
+            state, sk, "work_dispatch_batch", blocks_persisted_mode=is_incognito_transcript
+        )
+        if refusal is not None:
+            return "not recognised"
+        if is_restricted_session_key(state, sk):
+            return "restricted"
+        await session_control.load_code_channel_lineage()
+        why, _slot, _admission, via_code_channel = routes.caller_admission_with_route(state, sk)
+    except Exception:  # noqa: BLE001 - an answer that could not be had starts nothing
+        logger.warning("batch dispatch: the entry gate could not judge a session", exc_info=True)
+        return "gate error"
+    if why:
+        return "channel session"
+    return "code channel" if via_code_channel else ""
+
+
+#: The conductor's own call the start pass stands in for: ``work_dispatch`` with
+#: ``retry_unbound``, as its MCP server names it.
+_DISPATCH_SERVER, _DISPATCH_TOOL = "kirocrew-dashboard", "work_dispatch"
+
+
+def _dispatch_event() -> Any:
+    """One permission event shaped like the conductor's ``retry_unbound`` call.
+
+    The fields an ACP permission event carries for that call; every decider reads
+    them by name, and the ACP type itself stays behind the agent-SDK boundary.
+    """
+    from types import SimpleNamespace
+
+    title = f"@{_DISPATCH_SERVER}/{_DISPATCH_TOOL}"
+    return SimpleNamespace(
+        kind="permission_request",
+        title=title,
+        wire_title=title,
+        tool_kind="other",
+        tool_name=_DISPATCH_TOOL,
+        mcp_server_name=_DISPATCH_SERVER,
+        raw_tool_params={"retry_unbound": True},
+        mcp_identity_trusted=True,
+        raw_params_trusted=True,
+    )
+
+
+def _pre_tool_hook_applies(state: Any, slot: Any, sk: str) -> bool:
+    """Whether a PreToolUse script hook could meet the conductor's call; never run here.
+
+    No matcher of the pass's own: any enabled PreToolUse hook in the Hooks page's
+    store, the agent spec's own hooks (user level, or a crewmate's session spec) or
+    the user's hook files is a yes, whatever it matches. So is a source this pass
+    cannot read or tie to the conductor: no store, an unreadable spec, a spec the
+    turn reads for another agent (the turn's own ``resolve_session_agent_bindings``),
+    a project spec, a session folder's hooks. BLOCKING.
+    """
+    from kiro_crew.agent_sdk.agent_specs import agent_spec_absent
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY
+    from kiro_crew.agent_sdk.spec_hooks import crew_fired_spec_hooks, user_hook_files
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.loader_agents import resolve_agent_bindings
+    from kiro_crew.config.paths import spec_dir_for
+    from kiro_crew.dashboard.chat_handlers import configured_backend_for_session
+    from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE
+    from kiro_crew.session_agent_selection import resolve_session_agent_bindings
+
+    agent = str(getattr(slot, "agent", "") or "")
+    store = getattr(state, "_hook_store", None)
+    if store is None:
+        return True
+    try:
+        cfg = KiroCrewConfig.load()
+        project, kind = getattr(slot, "project", None), getattr(slot, "agent_kind", "")
+        turn_agent = resolve_session_agent_bindings(
+            resolve_agent_bindings, cfg, sk, agent or None, project or None, agent_kind=kind or ""
+        ).kiro_agent
+        if (turn_agent or agent) != agent:
+            return True
+        # A project spec (a backend that reads one) or a session folder's hooks (an
+        # agent with no user-level spec) needs the session's directory: not read here.
+        if configured_backend_for_session(sk, cfg) not in ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY:
+            return True
+        if agent_spec_absent(spec_dir_for(agent), agent):
+            return True
+        spec_hooks = crew_fired_spec_hooks(agent, session_key=sk)[0]
+    except Exception:  # noqa: BLE001 - the decider blocks an unreadable spec too
+        return True
+    return any(
+        hook.enabled and hook.event == HOOK_EVENT_PRE_TOOL_USE
+        for hook in (*store.list_all(), *spec_hooks, *user_hook_files())
+    )
+
+
+async def _tool_gate_refusal(
+    state: Any, slot: Any, sk: str, *, answers: list[Any] | None = None
+) -> str:
+    """Why the conductor's own ``work_dispatch`` would not run unattended now; ``""``.
+
+    Main's own deciders, in the approval decider's order: the held Bot rules and the
+    person rule, the PreToolUse gate as an unattended turn, any PreToolUse script
+    hook that would run (:func:`_pre_tool_hook_applies`), then Trust or YOLO
+    (``chat_runner._slot_is_trusted``, private: the decider's own check). Anything
+    but an approval that needs no person starts nothing, and a raise is a refusal.
+    """
+    from kiro_crew import mate_held_rules, person_ask
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.hooks import TOOL_DENY, hook_gate_kwargs, unattended_turn, uncounted_gate
+
+    agent = str(getattr(slot, "agent", "") or "")
+    if not agent:
+        return "no agent"
+    event = _dispatch_event()
+    try:
+        if await asyncio.to_thread(mate_held_rules.held_for, event, session_key=sk, agent=agent):
+            return "held"
+        if await person_ask.needs_person(event):
+            return "needs a person"
+        app = str(getattr(slot, "_app", "") or "")
+        gate = state.context_builder.hooks.on_tool_call
+        kwargs = dict(session_key=sk, agent=agent, app=app, **hook_gate_kwargs(event))
+        with unattended_turn(True), uncounted_gate():
+            result = await asyncio.to_thread(gate, event.title, **kwargs)
+        if answers is not None:
+            answers.append(result)
+        if result.action == TOOL_DENY:
+            return "denied"
+        if await asyncio.to_thread(_pre_tool_hook_applies, state, slot, sk):
+            return "hook"
+        if chat_runner._slot_is_trusted(slot) or (
+            state.is_yolo_active() and state.yolo_reaches(slot)
+        ):
+            return ""
+    except Exception:  # noqa: BLE001 - a decider that raised approved nothing
+        logger.warning("batch dispatch: the tool gate could not judge a board", exc_info=True)
+        return "gate error"
+    return "needs a person"
+
+
+async def _restart_gate_refusal(state: Any, slot: Any, sk: str) -> str:
+    """:func:`_tool_gate_refusal`, recorded as the restart pass's own check.
+
+    The gate is asked uncounted there, so it writes no governance row or counter as
+    the conductor's; this one SEL row says what was checked, for whom, and why it
+    refused (the gate's own reason, bounded; the writer redacts it).
+    """
+    seen: list[Any] = []
+    why = await _tool_gate_refusal(state, slot, sk, answers=seen)
+    reason = str(getattr(seen and seen[-1], "reason", "") or "")[:300] if why == "denied" else ""
+    try:
+        from kiro_crew.sel import sel
+
+        sel().log_api_access(
+            caller=sk,
+            operation="work_dispatch.restart_check",
+            outcome="denied" if why else "allowed",
+            source="background",
+            resources=f"agent={getattr(slot, 'agent', '')} tool={_DISPATCH_SERVER}/{_DISPATCH_TOOL}",
+            error=f"{why}: {reason}" if reason else why,
+        )
+    except Exception:  # noqa: BLE001 - the audit never changes the verdict
+        logger.debug("batch dispatch: the restart check's audit row failed", exc_info=True)
+    return why
+
+
+async def restart_unstarted(state: Any) -> int:
+    """After a restart: start again the unstarted batch items of every live conductor.
+
+    Acts for a conductor that asked for nothing, so only for a session open here, on
+    its own board (the directory its key names), past the route's session gate and
+    fence and the conductor's own tool gate (:func:`_tool_gate_refusal`), through the
+    route's own writes. Returns how many items it queued.
+    """
+    from kiro_crew import session_ledger
+    from kiro_crew.dashboard import worker_recovery
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.dashboard.handlers import work_ledger as routes
+
+    started = 0
+    seen: set[str] = set()
+    for slot in list(getattr(state, "_slots", {}).values()):
+        try:
+            sk = effective_session_key(slot)
+            key = session_ledger.ledger_key(sk)
+            if key in seen or not await asyncio.to_thread(routes.batch_board_ready, key):
+                continue
+            seen.add(key)
+            limit = worker_recovery.MAX_TRIES
+            # Nothing to start or say on this board: no gate asked, no audit, no log.
+            todo, _ = await routes.retry_unbound_as(
+                state, key, None, "restart", max_starts=limit, dry_run=True
+            )
+            if not todo:
+                continue
+            why = await _session_refusal(state, sk)
+            if not why:
+                fence, why = await asyncio.to_thread(scope_fence, key)
+            if why:
+                logger.info("batch dispatch: no restart start for a %s conductor", why)
+                continue
+            why = await _restart_gate_refusal(state, slot, sk)
+            if why:
+                left, _ = await routes.retry_unbound_as(
+                    state, key, fence, "restart", refused=why, max_starts=limit
+                )
+                logger.info("batch dispatch: %d item(s) of a board left unstarted: %s", left, why)
+                continue
+            retried, _ = await routes.retry_unbound_as(
+                state, key, fence, "restart", max_starts=limit
+            )
+            started += retried
+        except Exception:  # noqa: BLE001 - one board's fault must not end the others'
+            logger.warning("batch dispatch: the start pass skipped a board", exc_info=True)
+    logger.info("batch dispatch: %d unstarted item(s) queued to start after the restart", started)
+    return started

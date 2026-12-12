@@ -1399,7 +1399,7 @@ def build_config(
             if isinstance(r, dict) and r.get("repo")
         ],
         market_registries=_market_registry_ids(data.get("market_registries")),
-        mcp_gateway=_build_mcp_gateway_config(mcp_gateway_data),
+        mcp_gateway=_build_mcp_gateway_config(mcp_gateway_data, data),
         mcp=_build_mcp_config(mcp_data),
         instances=_build_instances_config(connect_timeout_raw, instances_data, mint_timeout_raw),
         heartbeat=_build_heartbeat_config(heartbeat_data),

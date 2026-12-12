@@ -30,6 +30,24 @@ _PROMPT_BUSY_DELAY = 1.5  # seconds between retries
 # does not. Kept separate from the prompt-busy budget above.
 _TRANSIENT_RETRIES = 3
 _TRANSIENT_DELAY = 2.0  # base seconds; exponential backoff + jitter
+#: The transient budget of a step in a wide fan-out (a workflow step): 4 runs of
+#: 256 spent all 3 retries above and leaned on the task queue's re-run for the
+#: rest, a 10-minute tail; Claude Code retries a 429 up to 11 times and lost no
+#: agent at 1024 wide. 10 retries on the capped curves wait about 6 minutes (other
+#: transients) to 8-9 minutes (throttles).
+WIDE_FANOUT_TRANSIENT_RETRIES = 10
+
+
+def wide_fanout_transient_retries() -> int:
+    """A wide fan-out step's budget now: :data:`WIDE_FANOUT_TRANSIENT_RETRIES` with
+    the runtime fabric on, else main's :data:`_TRANSIENT_RETRIES`."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    return WIDE_FANOUT_TRANSIENT_RETRIES if runtime_fabric_on() else _TRANSIENT_RETRIES
+
+
+#: The longest one transient retry waits, so a long budget does not double past it.
+TRANSIENT_DELAY_CAP = 60.0
 # The interactive ladder's base for a throttle. KAS already retries a throttled
 # request for about 6 s inside one attempt (3 tries, 1 s then 2 s apart), so a
 # 2 s gap rarely outlasts the throttle window; one KAS attempt's length does.
@@ -406,7 +424,7 @@ def transient_retry_delay(attempt: int) -> float:
     per-process jitter, so every caller that retries transient backend errors
     backs off on the identical curve and co-located peers don't retry in
     lockstep (see ``_JITTER_RNG``)."""
-    base = _TRANSIENT_DELAY * (2 ** (attempt - 1))
+    base = min(_TRANSIENT_DELAY * (2 ** (attempt - 1)), TRANSIENT_DELAY_CAP)
     return base + _JITTER_RNG.random() * 0.25 * base
 
 
@@ -414,9 +432,11 @@ def throttle_retry_delay(attempt: int) -> float:
     """The :func:`transient_retry_delay` curve from :data:`THROTTLE_RETRY_BASE_DELAY`.
 
     The interactive ladder's wait before re-sending a turn the provider throttled
-    (``acp_error_is_throttle``); every other transient keeps the 2 s base.
+    (``acp_error_is_throttle``); every other transient keeps the 2 s base. Capped
+    at :data:`TRANSIENT_DELAY_CAP` like that curve, so a wide fan-out step's long
+    budget (:data:`WIDE_FANOUT_TRANSIENT_RETRIES`) does not double past it.
     """
-    base = THROTTLE_RETRY_BASE_DELAY * (2 ** (attempt - 1))
+    base = min(THROTTLE_RETRY_BASE_DELAY * (2 ** (attempt - 1)), TRANSIENT_DELAY_CAP)
     return base + _JITTER_RNG.random() * 0.25 * base
 
 
@@ -480,6 +500,15 @@ def acp_error_is_server_error(exc: BaseException) -> bool:
     if client is None:
         return False
     return bool(client.classify_provider_error(str(exc)).kind == client.PROVIDER_ERROR_HTTP_5XX)
+
+
+def acp_error_resume_cause(exc: BaseException) -> str:
+    """``"throttle"`` / ``"server_error"``: the same prompt may be sent again. Else ``""``."""
+    if getattr(exc, "usage_limit", False) is True or acp_error_is_connection_failure(exc):
+        return ""
+    if acp_error_is_throttle(exc):
+        return "throttle"
+    return "server_error" if acp_error_is_server_error(exc) else ""
 
 
 def acp_error_is_capacity_or_throttle(exc: BaseException) -> bool:

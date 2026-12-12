@@ -1391,7 +1391,7 @@ EXPANSIONS_OFF_META_KEY = "expansions_off"
 #: starts. The drain honours it only when every consumed entry carries it, so a
 #: typed message drained beside it keeps its FOREGROUND start. A ``meta`` key, so
 #: the durable copy keeps it; like ``COMMANDS_OFF_META_KEY`` it only ever REMOVES
-#: something (a place in the person-only start reserve).
+#: something (a place in the person's class of the start queues).
 START_BACKGROUND_META_KEY = "start_background"
 
 #: The turn tasks the queue drain started from entries that ALL carried

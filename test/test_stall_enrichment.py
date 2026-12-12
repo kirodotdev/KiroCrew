@@ -22,7 +22,7 @@ from kiro_crew.dashboard.stall_enrichment import (
     collect_stall_enrichment,
     describe_loop_thread,
 )
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 
 def test_decode_proc_addr_ipv4() -> None:
@@ -116,7 +116,7 @@ def wait_until_inside_handle(thread_id: int) -> None:
 
     wait_until(
         _inside_handle,
-        timeout=5.0,
+        timeout=FALLBACK_TIMEOUT_SECS,
         describe=lambda: "the loop thread never entered the scheduled callback",
     )
 
@@ -137,6 +137,7 @@ def test_loop_thread_capture_names_a_native_callback() -> None:
     # The line number is the Python version's own; the file and function are not.
     assert lines[0].startswith(f"loop thread {thread_id:#x} is at (asyncio/events.py:")
     assert lines[0].endswith("):_run")
+    lines = [line for line in lines if not line.startswith("  from (")]
     assert lines[1:] == [
         "  asyncio Handle._run is running _thread.lock.acquire "
         "(a native callable with no Python frame of its own)"
@@ -161,11 +162,11 @@ def test_loop_thread_capture_shows_a_python_callback_frame() -> None:
                 lines = describe_loop_thread(thread_id)
                 return lines[0].endswith("):hold")
 
-            wait_until(_in_hold, timeout=5.0, describe=lambda: lines)
+            wait_until(_in_hold, timeout=FALLBACK_TIMEOUT_SECS, describe=lambda: lines)
         finally:
             gate.release()
 
-    assert lines == [lines[0]]
+    assert [line for line in lines if not line.startswith("  from (")] == [lines[0]]
     assert lines[0].startswith(f"loop thread {thread_id:#x} is at (")
     assert "test_stall_enrichment.py:" in lines[0]
     assert lines[0].endswith("):hold")
@@ -322,3 +323,60 @@ def test_lag_episodes_inside_the_cooldown_capture_once(caplog) -> None:
     _beat(wd, 3.0)
     assert calls == [3.0, 3.0]
     assert dump_file.writes == []
+
+
+def test_loop_thread_capture_names_the_frames_that_called_it() -> None:
+    """The s22 2000-session stall named only ``_read_ready``: which reader, and what
+    called into it, is what finds the blocking call."""
+    gate = threading.Lock()
+    gate.acquire()
+
+    def inner() -> None:
+        gate.acquire()
+        gate.release()
+
+    def outer() -> None:
+        inner()
+
+    with loop_thread() as (loop, thread_id):
+        loop.call_soon_threadsafe(outer)
+        try:
+            lines: list[str] = []
+
+            def _in_inner() -> bool:
+                nonlocal lines
+                lines = describe_loop_thread(thread_id)
+                return lines[0].endswith("):inner")
+
+            wait_until(_in_inner, timeout=FALLBACK_TIMEOUT_SECS, describe=lambda: lines)
+        finally:
+            gate.release()
+
+    assert any(line.startswith("  from (") and line.endswith("):outer") for line in lines), lines
+
+
+def test_a_thread_parked_in_a_native_queue_get_is_idle() -> None:
+    """A pool worker waiting in ``SimpleQueue.get`` has no Python frame for the
+    wait, so 98 parked workers read as busy in the s22 capture."""
+    import queue
+
+    from kiro_crew.dashboard.stall_enrichment import describe_busy_threads
+
+    q: "queue.SimpleQueue[object]" = queue.SimpleQueue()
+
+    def parked_worker_loop() -> None:
+        q.get()
+
+    worker = threading.Thread(target=parked_worker_loop, name="parked-native-get", daemon=True)
+    worker.start()
+    try:
+        wait_until(
+            lambda: worker.ident in sys._current_frames(),
+            timeout=FALLBACK_TIMEOUT_SECS,
+            describe=lambda: "worker never ran",
+        )
+        lines = describe_busy_threads(None)
+        assert not any("parked-native-get" in line for line in lines), lines
+    finally:
+        q.put(None)
+        worker.join(timeout=FALLBACK_TIMEOUT_SECS)

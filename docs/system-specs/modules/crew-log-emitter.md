@@ -135,6 +135,40 @@ cached against the root's identity, plus a line pair per unit of the slot) so th
 hops a thread for it, and it is keyed by the
 SLOT rather than the session key, which is what a unit's header records.
 
+A slot whose key THIS process minted, and that no claim has read yet, skips the SECOND
+source's listing and takes its answer for an empty store, `("", True, True)` (the slot's
+`_crew_log_fresh`, set by `get_or_create_slot(crew_log_fresh=True)` for a minted key only, from
+the dashboard new chat, the first send that creates its slot, and `session_create`, which a work
+dispatch goes through). The code after the read runs unchanged on that answer. The first read is
+whichever claim comes first: turn admission (`turn_admission._turn_admit`) or the eager prefetch
+(`eager_spawn._spawn_admitted_prefetch`). The mark is consumed by that first read,
+before any `session/opened` can create a unit under the key, so any
+later claim, one after a first open that failed included, reads the store. Once the mark answered a read
+(`_crew_log_fresh_answered`, never cleared), every later read that finds the slot's latch
+decided lists nothing and answers as tier 1 does; the first such read is the turn admission
+after an eager prefetch took the mark. The latch is write-once, so the listing's answer would have been discarded; the edge the create
+records is the same. A read with no latch taken, such as the test's retry after a failed open,
+still lists. A slot never marked lists as before. Fork, import, revive,
+restore, channel-born, Slack, task-review, cron, member, workflow and app slots are never marked.
+The skip changes one answer: when the store holds a unit the listing cannot prove, under ANY
+slot, the listing answers UNDECIDED for every slot (the create writes a break), while a marked
+slot does not list and answers decided (the create states the chain starts), which is the true
+answer for a key this process minted.
+The answer is right because a minted key `chat-<N>-<unix second>` has no unit: inside one process
+the counter only rises. It is wrong in one case, accepted: the counter is not persisted
+(`reseed_slot_counter` passes only the slots a restore brings back), so after a restart, a mint
+in the same unix second an earlier process minted the same counter value in (a backward clock
+step, or a restart inside one second), with that earlier slot closed and its units still on
+disk, repeats the key. The new chat's first unit then states it starts the chain
+(`previous_none`) beside the old chain. While the new chat
+holds that one unit, `slot_chain_head` names the OLD chain's head (two uncited units, and only the
+old head records an edge), so a restart inside that window writes the next unit citing the old
+head and leaves the new chat's first unit uncited. At the new chat's second unit both uncited
+units record an edge and the read answers UNDECIDED. Without the skip, the read names the old head
+at the first unit already, and that unit cites it: the same cross-chat edge, one unit earlier. A
+repeated key is already two chats under one key in every store keyed by it (the transcript, the
+session mapping).
+
 THIRD, `SessionManager.mapped_sid`, the slot's session mapping read without pruning, for a slot
 the store says has NO unit at all -- its first crew log, or a launch with the crew log off. An
 UNDECIDED store read does not reach it, and neither does a decided-empty one whose edge is TAKEN
@@ -256,7 +290,7 @@ unset here -- see "Reconnect is not resume" below for what it is for.
 | `write/dropped` | writer recovery, before that session's next ordinary append | dropped count and bytes |
 | `session/adopted` | `on_session_adopted`, when a session is adopted under a new parent | the new `parent`, and `previous_parent` when there was one |
 | `session/released` | `on_session_released`, when a session is released from its parent | `previous_parent` when there was one |
-| `session/spawned` | `on_session_spawned`, from `_record_spawn` (`dashboard/session_control_parts/session_create.py`) when a minted create or fork commits, into the CREATOR's log (its slot's newest unit once a carry moved past the one the caller named, as an adoption or release is); nothing when the creator has no ACP session yet | the child's slot |
+| `session/spawned` | `on_session_spawned`, from `_record_spawn` (`dashboard/session_control_parts/spawn_edge.py`) for a minted create or fork, before the child's birth record, into the CREATOR's log (its slot's newest unit once a carry moved past the one the caller named, as an adoption or release is); nothing when the creator has no ACP session yet | the child's slot |
 | `panel/published` | `on_panel_published`, from `panel_publish`, into the member's own DM session log | the published panel |
 | `crew/dispatch` / `crew/report` | `on_crew_dispatch` / `on_crew_report`, into the crew kind's log | the dispatch and the child's report |
 | `object/observed` | `monitoring.controller.MonitorController.tick`, after the service has published a probe's observation whose fingerprint differs from the one it held, into the log of the monitor's OWNER session, named by the host's resolver; and `warm_task_brief_inputs.read_live_prs`, once per pull request whose fresh read changed, into the conductor slot's own session (`producer: warm_brief`). No extra GitHub call: each records a read it already made | `producer` (closed: `probe`, `warm_brief`), the monitored `kind`, the subject's full `target` URL, the probe's `fingerprint`, the canonical `facts` snapshot verbatim (short by named members in `facts_omitted` only when the line would not fit), `observed_at` -- no turn |

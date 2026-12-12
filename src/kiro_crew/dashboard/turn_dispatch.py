@@ -28,6 +28,7 @@ from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import ContextVar
 from typing import Any, Literal
 
+from kiro_crew import turn_timing
 from kiro_crew.acp.client import resolve_prompt_timeout
 from kiro_crew.config import load_memo
 from kiro_crew.config.loader import (
@@ -678,6 +679,7 @@ async def _bounded_turn(
     # never runs, so the dispatch helper must close the still-unclaimed input.
     if _started is not None:
         _started.append(None)
+    turn_timing.mark("turn_task_started")
 
     loop = asyncio.get_running_loop()
     deadline_fired = False

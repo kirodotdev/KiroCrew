@@ -289,6 +289,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         embedding_weight_repack,
         embedding_work,
         enter_work_phase,
+        query_priority,
         small_memory_host,
         stop_if_abandoned,
         work_phase,

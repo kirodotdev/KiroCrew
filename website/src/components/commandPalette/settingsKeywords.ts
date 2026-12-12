@@ -282,7 +282,6 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'connections.remember-mcp-sign-ins-across-sessions': ['stay signed in to mcp', 'mcp oauth tokens', 'mcp asks to sign in again', 'mcp login'],
 
   // Developer
-  'developer.acp-runtime-sharing': ['shared runtime', 'save memory', 'one process for many chats', 'acp pool'],
   'developer.agent-harness-for-worker-chats': ['claude for workers', 'codex workers', 'worker harness', 'different engine for workers'],
   'developer.also-send-screenshots-of-the-agent-s-browser-tab': ['jev screenshots', 'decision model screenshots', 'browser screenshots off machine'],
   'developer.also-send-snippets-of-recalled-memories-so-jev-can-drop-the-ones-that-do-not-help': ['jev memory snippets', 'memory recall snippets', 'decision model memories'],
@@ -312,6 +311,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.remote-dispatch': ['run tasks on other machines', 'remote workers', 'dispatch to connected machines'],
   'developer.reply-threads-on-bot-chat-messages': ['threads in bot chat', 'reply in a thread', 'bot message threads'],
   'developer.run-a-local-gateway': ['local gateway', 'start the gateway', 'gateway on this computer', 'app cannot connect'],
+  'developer.runtime-fabric': ['shared runtime', 'save memory', 'one process for many chats', 'acp pool', 'shared engines'],
   'developer.send-pending-approvals-to-chat-apps': ['approvals in slack', 'approve from slack', 'approval notifications in chat apps'],
   'developer.session-environments': ['remote workspace', 'cloud workspace', 'coder', 'sprites', 'run a chat in a container'],
   'developer.shared-crew': ['share my crew', 'invite people', 'people tab', 'team crew', 'multi user'],

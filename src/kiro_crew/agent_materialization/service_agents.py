@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import agent as agent_mod
-from kiro_crew import agent_discovery, agent_spec_injections, agent_state
+from kiro_crew import agent_discovery, agent_spec_injections, agent_state, fabric_texts
 from kiro_crew.agent_files import (
     DASHBOARD_MANAGER_AGENT_FILENAME as _DASHBOARD_MANAGER_AGENT_FILENAME,
 )
@@ -36,6 +36,7 @@ from kiro_crew.agent_materialization import (
     managed_mcp,
     skill_resources,
 )
+from kiro_crew.fabric_fields import granted
 from kiro_crew.user_json import strict_json_equal
 
 
@@ -736,7 +737,7 @@ def _mount_team_lead_dispatch(config: dict) -> None:
     loader = ("tool_search",) if {"tool_search", "*"} & set(tools) else ()
     grants = (
         *loader,
-        *agent_mod._CONDUCTOR_DASHBOARD_GRANTS,
+        *granted(agent_mod._CONDUCTOR_DASHBOARD_GRANTS),
         *agent_mod._LEDGER_CONDUCTOR_WORK_GRANTS,
     )
     config["allowedTools"] = list(dict.fromkeys((*allowed, *grants)))
@@ -840,7 +841,7 @@ def _install_team_lead_agent() -> None:
     # skill points at "your prompt's" rules instead of restating them.
     config["prompt"] = conductor_agents.with_conductor_ask(
         f"{agent_mod._TEAM_LEAD_SYSTEM_PROMPT.rstrip()}\n\n"
-        f"{agent_mod._SHARED_CONDUCTOR_RULES_BLOCK}"
+        f"{fabric_texts.rules_block(agent_mod._SHARED_CONDUCTOR_RULES_BLOCK, agent_mod._LEDGER_CONDUCTOR_RULES)}"
     )
     # The skills this agent is told to read: ``team-lead`` ("read it before acting on
     # a goal"), ``goal-conductor`` for the patrol procedure the charter shares with

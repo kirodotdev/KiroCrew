@@ -44,6 +44,12 @@ straight onto the loop is identified by name rather than by elimination.
 The full stack is not repeated here: faulthandler's dump and the diag
 recorder's ``loop_stall`` event already carry it.
 
+It adds **every other thread that is not idle** too (:func:`describe_busy_threads`):
+a loop that sits at a non-blocking syscall for many seconds is waiting for the
+GIL, and the thread holding it is the one in a long native call. faulthandler
+cannot be relied on to name it: it prints at most 100 threads, newest first, so
+on a gateway with more the oldest ones, the loop thread among them, are cut.
+
 The socket table is Linux-``/proc`` based (no subprocesses, no psutil — the
 gateway venv does not ship psutil, and spawning a subprocess from a
 watchdog thread in a sick process is riskier than reading procfs).  Socket
@@ -65,11 +71,12 @@ import sys
 import time
 import types
 from pathlib import Path
+from typing import Any
 
 from kiro_crew.acp.liveness import socket_inodes
 from kiro_crew.diag.threads import _redact_frame
 
-__all__ = ["collect_stall_enrichment", "describe_loop_thread"]
+__all__ = ["collect_stall_enrichment", "describe_busy_threads", "describe_loop_thread"]
 
 # /proc/net/tcp{,6} socket-state code for ESTABLISHED.
 _TCP_ESTABLISHED = "01"
@@ -185,7 +192,7 @@ def _callable_name(callback: object) -> tuple[str, bool]:
     return (f"{module}.{name}" if isinstance(module, str) else name), native
 
 
-def describe_loop_thread(thread_id: int | None) -> list[str]:
+def describe_loop_thread(thread_id: int | None, callers: bool = True) -> list[str]:
     """Return lines naming where the event-loop thread is right now.
 
     *thread_id* is the loop thread's ``threading.get_ident()``, recorded by the
@@ -196,7 +203,9 @@ def describe_loop_thread(thread_id: int | None) -> list[str]:
     ``Handle._run``, a second line names the callback the handle is running
     and says whether it is native: a native callback contributes no frame of
     its own, so this line is the only record of what the loop is inside.
-    Called from the watchdog's daemon thread; never raises.
+    With *callers*, a transport ``_read_ready`` frame's protocol (``reading for``)
+    and up to :data:`_LOOP_OUTER_FRAMES` outer frames (``from``) follow; without,
+    the lines end there. Called from the watchdog's daemon thread; never raises.
     """
     if thread_id is None:
         return []
@@ -221,6 +230,95 @@ def describe_loop_thread(thread_id: int | None) -> list[str]:
                     else "a Python callable"
                 )
                 lines.append(f"  asyncio Handle._run is running {name} ({kind})")
+        if not callers:
+            return lines
+        reader = _reader_protocol(frame)
+        if reader:
+            lines.append(f"  reading for {reader}")
+        outer = frame.f_back
+        for _ in range(_LOOP_OUTER_FRAMES):
+            if outer is None:
+                break
+            ocode = outer.f_code
+            lines.append(
+                "  from " + _redact_frame(ocode.co_filename, outer.f_lineno or 0, ocode.co_name)
+            )
+            outer = outer.f_back
     except Exception as exc:  # noqa: BLE001 — a frame read must never hurt the watchdog
         return [f"(loop thread frame read failed: {exc!r})"]
     return lines
+
+
+#: Outer frames of the loop thread a capture names, innermost first.
+_LOOP_OUTER_FRAMES = 12
+
+
+def _reader_protocol(frame: Any) -> str:
+    """The protocol a transport's ``_read_ready`` frame is reading for, or ``""``.
+
+    A loop stopped in a pipe or socket read names no caller of its own; the
+    protocol's type says which reader it is (an engine's stdout, a stub socket).
+    """
+    if frame.f_code.co_name != "_read_ready":
+        return ""
+    transport = frame.f_locals.get("self")
+    protocol = getattr(transport, "_protocol", None)
+    if protocol is None:
+        return ""
+    kind = type(protocol)
+    return f"{kind.__module__}.{kind.__qualname__}"
+
+
+def _parked_in_native_wait(frame: Any) -> bool:
+    """Whether *frame*'s current line is a blocking ``get``/``wait`` call made in C.
+
+    A pool worker waiting in ``queue.SimpleQueue.get`` has no Python frame for
+    the wait, so its innermost frame is its own loop; its line says it waits.
+    """
+    import linecache
+
+    text = linecache.getline(frame.f_code.co_filename, frame.f_lineno or 0)
+    return any(call in text for call in (".get(", ".wait(", ".select(", ".acquire("))
+
+
+#: Innermost functions of a thread parked on a wait, a queue or a selector.
+_IDLE_FUNCTIONS = frozenset({"wait", "get", "_wait_for_tstate_lock", "select", "poll", "acquire"})
+_IDLE_FILES = ("threading.py", "queue.py", "selectors.py")
+#: Most busy threads one capture names.
+_MAX_BUSY_THREADS = 40
+
+
+def describe_busy_threads(loop_thread_id: int | None) -> list[str]:
+    """One line per other thread that is not parked on a wait, a queue or a selector.
+
+    Each names the thread's innermost Python frame, which for a thread inside a
+    long native call is the line that made it. At most :data:`_MAX_BUSY_THREADS`.
+    Called from the watchdog's daemon thread; never raises.
+    """
+    import threading
+
+    try:
+        frames = sys._current_frames()
+        own = threading.get_ident()
+        names = {t.ident: t.name for t in threading.enumerate()}
+    except Exception as exc:  # noqa: BLE001 — enrichment must never hurt the watchdog
+        return [f"(thread capture failed: {exc!r})"]
+    lines: list[str] = []
+    busy = 0
+    for ident, frame in frames.items():
+        if ident in (loop_thread_id, own):
+            continue
+        try:
+            code = frame.f_code
+            if code.co_name in _IDLE_FUNCTIONS or code.co_filename.endswith(_IDLE_FILES):
+                continue
+            if _parked_in_native_wait(frame):
+                continue
+            busy += 1
+            if len(lines) < _MAX_BUSY_THREADS:
+                where = _redact_frame(code.co_filename, frame.f_lineno or 0, code.co_name)
+                lines.append(f"thread {ident:#x} ({names.get(ident, '?')}) is at {where}")
+        except Exception:  # noqa: BLE001 — one unreadable frame skips that thread only
+            continue
+    header = f"{busy} other thread(s) not idle, of {len(frames)}"
+    return [header, *lines]

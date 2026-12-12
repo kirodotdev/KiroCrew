@@ -76,21 +76,26 @@ def _pid_is_still_held(
     of the session table: a joiner takes its lease during ``provider.start`` and
     enters the table only once that returns, so the table can show no survivor
     for a process somebody holds. A LEASE is a chat session resident on the
-    process, a TENANCY is a subagent mid-turn on it; both are parties the gate
-    refuses a kill for. The session being reset needs no excluding: its own
-    shutdown already released what it held. A dead runtime's holdings are not
-    counted, so a crashed process is still reaped and its children swept.
+    process, a TENANCY is a subagent mid-turn on it, and a live warm SPARE is the
+    table's to end; the gate refuses a kill for each. The session being reset needs no
+    excluding: its own shutdown already released what it held. A dead runtime's holdings
+    are not counted, so a crashed process is still reaped and its children swept.
 
-    A session on a SHARED chat runtime counts both. Every other reset passes
+    A session on a SHARED chat runtime counts all three. Every other reset passes
     ``RUNTIME_TENANCY.claims_on_pid`` as *holders*, so only a tenancy spares its
     process.
     """
     from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+    from kiro_crew.runtime_spare import spares_on_pid
 
     if holders is None:
 
         def holders(p: int) -> int:
-            return RUNTIME_OWNERSHIP.leases_on_pid(p) + RUNTIME_TENANCY.claims_on_pid(p)
+            return (
+                RUNTIME_OWNERSHIP.leases_on_pid(p)
+                + RUNTIME_TENANCY.claims_on_pid(p)
+                + spares_on_pid(RUNTIME_OWNERSHIP, p)
+            )
 
     try:
         return bool(holders(pid))
@@ -421,6 +426,12 @@ async def reset(
                         new_pids,
                     )
                 )
+        if pid and is_shared_chat_runtime(session.provider):
+            from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+
+            # The last holder's reset ends its engine: closed, its release keeps no spare.
+            if RUNTIME_OWNERSHIP.lease_keys_on_pid(pid) == {key}:
+                RUNTIME_OWNERSHIP.close_to_joins(pid)
         try:
             await shutdown_retiring_unused(owner._session_map, key, session.provider)
         except BaseException as exc:  # noqa: BLE001 - re-raised below, after the cancel

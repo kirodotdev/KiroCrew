@@ -15,7 +15,7 @@ to custom agents, needs an explicit owner decision.
 | Agent | MCP servers | New server from the MCP page? | Skills | New skill? |
 |---|---|---|---|---|
 | The conductor in conductor mode (`kirocrew-conductor`) | Crew's own: `kirocrew-core`, `kirocrew-dashboard`, `kirocrew-work` | No | Its fixed mapped list | No |
-| Conductor mode worker (`kirocrew-worker`) | Same as the default `kirocrew` agent | Yes | Whole catalog (or the default agent's mapped set) | Yes |
+| Conductor mode worker (`kirocrew-worker`) | Its spec: same as the default `kirocrew` agent. Dispatched by a conductor: Crew's own plus the ones the conductor names | Yes, when named | Whole catalog (or the default agent's mapped set) | Yes |
 | Mate conductor (`kirocrew-mate-conductor`) | In its spec: `kirocrew-core`, `kirocrew-cron`, `kirocrew-guide`, `kirocrew-mate`, `kirocrew-work`. Per session: `kirocrew-dashboard`, `kirocrew-panel` | No | Its mapped skills; this release also the user's (deprecated) | This release: yes. Next: no |
 | Mate worker (`kirocrew-mate-worker`) | Platform servers + that mate's own additions | Only when added to that mate | Worker base + that mate's own additions | Only when added to that mate |
 
@@ -48,7 +48,11 @@ to custom agents, needs an explicit owner decision.
 - **MCP servers.** The worker mirrors the default agent's `tools`,
   `allowedTools`, `excludedTools`, `mcpServers` and `model`
   (`src/kiro_crew/agent_materialization/worker_agent.py`), so a server installed
-  on the MCP page reaches it as it reaches `kirocrew`.
+  on the MCP page reaches its spec as it reaches `kirocrew`. A worker a goal
+  conductor dispatches gets Crew's own servers plus the ones the conductor names
+  (`session_create(mcp_servers=...)`); naming none gives it `kirocrew-core` and
+  `kirocrew-work` only, on that
+  worker's record ([session-control](../system-specs/modules/session-control.md)).
 - **Skills.** It carries the default agent's `skill://` mappings
   (`_mirror_worker_skill_resources` in the same file). With none it is a
   whole-catalog template (`WHOLE_CATALOG_TEMPLATES` in

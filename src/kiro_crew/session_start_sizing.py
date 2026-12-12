@@ -299,6 +299,10 @@ def resolve_session_start_sizing(configured: object) -> SessionStartSizing:
 
 def effective_session_start_concurrency(configured: object) -> int:
     """The gate width for *configured* (an int, or ``"auto"``)."""
+    from kiro_crew import limits_off
+
+    if limits_off.lifted(limits_off.START_GATES):
+        return limits_off.UNLIMITED
     return resolve_session_start_sizing(configured).limit
 
 
@@ -310,6 +314,10 @@ def cached_session_start_concurrency(configured: object) -> int:
     takes ``_host_lock``: reading the module global is a single reference
     load, and a published reading is immutable (a refresh publishes a new one).
     """
+    from kiro_crew import limits_off
+
+    if limits_off.lifted(limits_off.START_GATES):
+        return limits_off.UNLIMITED
     if not is_auto(configured):
         return int(configured)  # type: ignore[call-overload]
     host = _host_cached

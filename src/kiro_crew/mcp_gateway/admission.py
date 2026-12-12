@@ -77,7 +77,7 @@ def derive_spawn_gate_ceiling(configured_max: int, subagent_ceiling: int) -> int
 
     The gate bounds how many backend processes fork and initialize at once. Its
     configured ceiling (8 by default) is far below the subagent ceiling
-    (``agent.subagent_auto_max``, 32, or an explicit ``agent.max_subagents``),
+    (``agent.subagent_auto_max``, 64, or an explicit ``agent.max_subagents``),
     so a fan-out the subagent cap admits in full had its backend initializations
     queued behind eight windows: the gate, not memory, became the bound on how
     many subagents could get started. Raising the ceiling to the subagent

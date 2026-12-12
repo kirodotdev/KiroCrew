@@ -31,9 +31,12 @@ application code may not import ``kiro_crew.acp``
 
 from __future__ import annotations
 
+import contextlib
 import logging
-from typing import Callable
+import weakref
+from typing import Any, Callable
 
+from kiro_crew import limits_off
 from kiro_crew.session_start_sizing import (
     cached_session_start_concurrency,
     effective_session_start_concurrency,
@@ -57,7 +60,8 @@ def auto_cold_start_limits(start_width: int) -> tuple[int, int]:
     """``(cold_start, runtime_spawn)`` for a ``session/new`` gate *start_width*.
 
     Width 4 or less: 4 / 2; width 8: 8 / 4; width 16: 16 / 8. The width already
-    folds in the host's cores and free memory (``session_start_sizing``).
+    folds in the host's cores and free memory (``session_start_sizing``). A
+    backend whose chats share processes lifts the cold-start width (:func:`_resolve`).
     """
     cold = min(AUTO_COLD_START_CEILING, max(COLD_START_DEFAULT, start_width))
     spawn = min(AUTO_RUNTIME_SPAWN_CEILING, max(RUNTIME_SPAWN_DEFAULT, start_width // 2))
@@ -88,7 +92,21 @@ def _resolve(
     config's stray attribute -- falls back to *default*: ``int(MagicMock())`` is
     1, which would silently serialise every start.
     """
+    if limits_off.lifted(limits_off.START_GATES):
+        return limits_off.UNLIMITED, False
     configured = getattr(agent, name, "auto")
+    if is_auto(configured) and pick == 0 and limits_off.shares_processes():
+        # On a backend whose chats share processes, ``_start_sem`` is held by
+        # every start, a join to a running shared process included, from before
+        # the spawn until the session's MCP servers report; its ``auto`` width
+        # queued a burst of joins 8 at a time behind starts that spawn nothing (a
+        # 64-chat burst on one host: 31 s of a 63 s first token). What a cold
+        # start costs is bounded where a process is made, the runtime spawn
+        # admission, so ``auto`` leaves this one a barrier for the identity sweep
+        # (``PrioritySemaphore.drain``) only. Every other backend starts a full
+        # process per chat and keeps main's width, and so does a start on such a
+        # backend on this gateway (:func:`unshared_permit`).
+        return limits_off.UNLIMITED, True
     if is_auto(configured):
         width_of = (
             effective_session_start_concurrency if probe else cached_session_start_concurrency
@@ -105,6 +123,39 @@ def _resolve(
 def cached_cold_start_concurrency(agent: object) -> int:
     """``SessionManager._start_sem``'s background width, from the cache; loop safe."""
     return _resolve(agent, "cold_start_concurrency", COLD_START_DEFAULT, 0, probe=False)[0]
+
+
+#: The main-width permits a cold start off the sharing backend also holds, per ``_start_sem``.
+_UNSHARED: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
+
+
+def unshared_permit(sem: Any, backend: object, priority: Any) -> Any:
+    """A second permit, at main's width, for a cold start on *backend* where *sem*'s own
+    width is lifted because chats share; none for a start on the sharing backend (KAS,
+    ``SHARING_ON_BY_DEFAULT``) or where nothing is lifted."""
+    from kiro_crew.agent_sdk.chat_runtime_sharing import SHARING_ON_BY_DEFAULT
+    from kiro_crew.config import live
+    from kiro_crew.session_allocation import new_cold_start_semaphore
+
+    if backend in SHARING_ON_BY_DEFAULT or not limits_off.shares_processes():
+        return contextlib.nullcontext()
+    if sem not in _UNSHARED:  # widened with *sem* (:func:`widen_unshared`)
+        _UNSHARED[sem] = new_cold_start_semaphore(unshared_width(live.adopted().agent))
+    return _UNSHARED[sem].held(priority)
+
+
+def unshared_width(agent: object) -> int:
+    """``_start_sem``'s background width where chats share nothing (main's)."""
+    with limits_off.arriving(None):
+        return cached_cold_start_concurrency(agent)
+
+
+def widen_unshared(sem: Any, agent: object) -> None:
+    """Grow the main-width permit kept for *sem* where ``widen_cold_start_queues`` grows *sem*."""
+    from kiro_crew.session_allocation import widen_cold_start_semaphore
+
+    if (kept := _UNSHARED.get(sem)) is not None:
+        widen_cold_start_semaphore(kept, unshared_width(agent))
 
 
 def cached_runtime_spawn_concurrency(agent: object) -> int:

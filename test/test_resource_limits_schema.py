@@ -35,6 +35,7 @@ _ALL_KEYS = (
     "max_address_space_mb",
     "max_cpu_seconds",
     "cpu_weight",
+    "background_cpu_weight",
     "max_cpu_percent",
     "max_total_memory_mb",
     "max_total_processes",

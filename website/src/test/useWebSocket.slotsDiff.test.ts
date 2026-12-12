@@ -135,3 +135,115 @@ describe('useWebSocket slots_diff', () => {
     expect(resyncs(ws)).toBe(2)
   })
 })
+
+/** The server's rule (`state_parts/slots_diff._delta`): rows kept in the held
+ *  order, then every row from the first out-of-order one on is added. */
+function diffOf(held: ChatSlot[], next: ChatSlot[], base: number, seq: number) {
+  const position = new Map(held.map((row, i) => [row.key, i]))
+  const heldText = new Map(held.map(row => [row.key, JSON.stringify(row)]))
+  let last = -1
+  let tail = next.length
+  for (let i = 0; i < next.length; i++) {
+    const at = position.get(next[i].key) ?? -1
+    if (at <= last) { tail = i; break }
+    last = at
+  }
+  const kept = new Set(next.slice(0, tail).map(row => row.key))
+  return {
+    base, seq,
+    rows: next.slice(0, tail).filter(row => heldText.get(row.key) !== JSON.stringify(row)).map(row => ({ key: row.key, row })),
+    removed: held.filter(row => !kept.has(row.key)).map(row => row.key),
+    envelope: {},
+    added: next.slice(tail).map(row => ({ key: row.key, row })),
+  }
+}
+
+describe('useWebSocket slots_diff added rows (slot_diff.2)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    WS_INSTANCES.length = 0
+    globalStore.dispatch(sseSlots([]))
+    vi.stubGlobal('WebSocket', MockWebSocket)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  function mountOpened() {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderHook(() => useWebSocket(), {
+      wrapper: ({ children }: { children: React.ReactNode }) => createElement(Provider, { store: globalStore },
+        createElement(QueryClientProvider, { client: qc }, children)),
+    })
+    const ws = WS_INSTANCES[0]
+    act(() => { ws.simulateOpen() })
+    return ws
+  }
+
+  const stored = () => JSON.stringify(globalStore.getState().dashboard.slots)
+
+  it('declares slot_diff.2 beside slot_diff.1', () => {
+    expect(mountOpened().url).toContain('slot_diff.1,slot_diff.2')
+  })
+
+  it('after N diffs that add, remove, rename and move rows, holds exactly the full list', () => {
+    const ws = mountOpened()
+    let server: ChatSlot[] = [rowA, rowB]
+    let seq = 1
+    act(() => { ws.simulateMessage({ type: 'slots', data: server, ...envelope, slotsSeq: seq }) })
+    let n = 0
+    // A fixed script, no randomness: each step is one coalesced list.
+    const steps: Array<(list: ChatSlot[]) => ChatSlot[]> = []
+    for (let i = 0; i < 40; i++) {
+      steps.push(list => [...list, ...Array.from({ length: (i % 7) + 1 }, () => ({ key: `w${n++}`, title: `w${n}`, agent: 'kirocrew-worker', running: true } as ChatSlot))])
+      if (i % 3 === 0) steps.push(list => list.map((row, j) => (j === i % list.length ? { ...row, title: `${row.title}!`, running: false } : row)))
+      if (i % 5 === 0) steps.push(list => list.filter((_row, j) => j !== (i * 3) % list.length))
+      if (i % 4 === 0) steps.push(list => { const j = (i * 7) % list.length; return [...list.slice(0, j), ...list.slice(j + 1), list[j]] })
+    }
+    for (const step of steps) {
+      const next = step(server)
+      act(() => { ws.simulateMessage({ type: 'slots_diff', data: diffOf(server, next, seq, seq + 1) }) })
+      server = next
+      seq += 1
+      const viaDiffs = stored()
+      // The same list as a full frame lands in the same place.
+      act(() => { ws.simulateMessage({ type: 'slots', data: server, ...envelope, slotsSeq: seq }) })
+      expect(stored()).toBe(viaDiffs)
+    }
+    expect(server.length).toBeGreaterThan(100)
+    expect(resyncs(ws)).toBe(0)
+  })
+
+  it('asks for a resync when an added row is one it already holds', () => {
+    const ws = mountOpened()
+    act(() => { ws.simulateMessage({ type: 'slots', data: [rowA], ...envelope, slotsSeq: 1 }) })
+    const before = listed()
+    act(() => { ws.simulateMessage({ type: 'slots_diff', data: { base: 1, seq: 2, rows: [], removed: [], envelope: {}, added: [{ key: 'slot-a', row: rowA }] } }) })
+    expect(listed()).toBe(before)
+    expect(resyncs(ws)).toBe(1)
+  })
+})
+
+describe('useWebSocket in the look-preview frame', () => {
+  beforeEach(() => {
+    WS_INSTANCES.length = 0
+    vi.stubGlobal('WebSocket', MockWebSocket)
+    window.history.replaceState(null, '', '/chat?look-preview=1')
+  })
+
+  afterEach(() => {
+    window.history.replaceState(null, '', '/')
+    vi.unstubAllGlobals()
+  })
+
+  it('opens no socket, so the parent tab keeps the only stream socket, and reads as connected', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderHook(() => useWebSocket(), {
+      wrapper: ({ children }: { children: React.ReactNode }) => createElement(Provider, { store: globalStore },
+        createElement(QueryClientProvider, { client: qc }, children)),
+    })
+    expect(WS_INSTANCES).toHaveLength(0)
+    expect(globalStore.getState().dashboard.connected).toBe(true)
+  })
+})

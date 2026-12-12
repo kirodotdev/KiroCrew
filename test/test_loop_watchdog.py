@@ -13,6 +13,7 @@ syscall, one holding the GIL.
 from __future__ import annotations
 
 import ctypes
+import itertools
 import logging
 import os
 import signal
@@ -308,6 +309,7 @@ class _PagingFixture:
             arm_later=self.arms.append,
             cancel_later=lambda: None,
             loop_major_faults=read_major_faults,
+            loop_progress=lambda _tid: None,
             log=log,
         )
         # The daemon thread runs a no-op, so only the test steps check().
@@ -340,6 +342,75 @@ def test_a_paging_loop_thread_re_arms_the_exit_and_says_so_once() -> None:
         assert "40 major faults" in fx.paging_lines()[0]
     finally:
         fx.wd.stop()
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_paging_loop_pauses_new_session_starts() -> None:
+    from kiro_crew import start_pause
+
+    start_pause.reset_for_tests()
+    fx = _PagingFixture()
+    try:
+        fx.poll_at(10.0)  # the baseline
+        assert not start_pause.paused()
+        fx.poll_at(15.0, add_faults=40)
+        assert start_pause.paused()
+    finally:
+        fx.wd.stop()
+        start_pause.reset_for_tests()
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize("platform", ["macos", "windows"])
+def test_the_macos_and_windows_readers_pause_starts_under_pressure(platform) -> None:
+    """Each platform's paging reader, under memory pressure, reaches the pause."""
+    from kiro_crew import start_pause
+    from kiro_crew.dashboard import loop_watchdog
+
+    start_pause.reset_for_tests()
+    fx = _PagingFixture()
+    counts = itertools.count(10, 50)
+    if platform == "macos":
+
+        def reader(tid: int | None) -> int | None:
+            return loop_watchdog.read_loop_pageins_under_pressure(
+                tid,
+                pressure_level=lambda: loop_watchdog.MEMORY_PRESSURE_WARN,
+                pageins=lambda _pid: next(counts),
+            )
+
+    else:
+
+        def reader(tid: int | None) -> int | None:
+            return loop_watchdog.read_process_pagefaults_under_pressure(
+                tid, under_pressure=lambda: True, page_faults=lambda: next(counts)
+            )
+
+    fx.wd._loop_major_faults = reader
+    try:
+        fx.poll_at(10.0)
+        assert not start_pause.paused()
+        fx.poll_at(15.0)
+        assert start_pause.paused()
+        assert len(fx.paging_lines()) == 1
+    finally:
+        fx.wd.stop()
+        start_pause.reset_for_tests()
+
+
+def test_a_flat_silence_pauses_no_start() -> None:
+    from kiro_crew import start_pause
+
+    start_pause.reset_for_tests()
+    fx = _PagingFixture()
+    try:
+        fx.poll_at(10.0)
+        fx.poll_at(15.0)
+        fx.poll_at(20.0)
+        assert not start_pause.paused()
+    finally:
+        fx.wd.stop()
+        start_pause.reset_for_tests()
 
 
 def test_paging_before_the_first_beat_still_defers_the_exit() -> None:
@@ -574,6 +645,7 @@ class _MacosPagingFixture:
             loop_major_faults=_macos_reader(
                 pressure=lambda: self.pressure, pageins=lambda _p: self.pageins
             ),
+            loop_progress=lambda _tid: None,
             paging_grace_max=(  # flake-ok: fake-clock seconds, checked by hand-stepped polls, never a wall wait
                 loop_watchdog.PAGING_GRACE_MAX_SECS_MACOS
                 if paging_grace_max is None
@@ -1058,7 +1130,8 @@ def test_suspend_clock_none_disables_the_comparison() -> None:
     for _ in range(3):
         clock.advance(5.0)
         assert wd.check() is False
-    assert not any("suspend" in m for m in handler.messages)
+    # The resume report itself: a stall enrichment dump names this test's own frame.
+    assert not any("was suspended" in m for m in handler.messages)
 
 
 class _UnbiasedInterruptTime:

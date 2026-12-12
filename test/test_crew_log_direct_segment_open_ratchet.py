@@ -135,6 +135,7 @@ FRAMER_CALLERS: "dict[str, dict[str, str]]" = {
 NOT_A_SEGMENT: "dict[str, dict[str, str]]" = {
     "crew_log/lease.py": {"_take": "the unit's lease file"},
     "crew_log/pending_open.py": {"_drain": "pending-open marker files"},
+    "crew_log/slot_index_file.py": {"load": "the slot index's kept header rows"},
     "crew_log/session_tree_projection_checkpoint.py": {
         "_load_checkpoint": "the session-tree checkpoint JSON",
         "checkpoint_refusal": "the session-tree checkpoint's refusal marker",

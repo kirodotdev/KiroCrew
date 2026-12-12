@@ -9,6 +9,7 @@ that asked for it.
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING
 
 from kiro_crew.mcp_gateway.daemon import logger
@@ -520,3 +521,56 @@ def _audit_declaring_agent_denied(
         )
     except Exception:  # pragma: no cover — audit must never break the handler
         logger.debug("SEL audit emit for declaring-agent refusal failed", exc_info=True)
+
+
+#: The HTTP front's refusals of one kind for one caller share a window: the first
+#: is written, the rest are counted onto the next row (``repeated=N``).
+_FRONT_WINDOW_SECS = 60.0
+#: (operation, caller, reason) -> [window start, refusals not yet written].
+_FRONT_REFUSALS: dict[tuple[str, str, str], list[float]] = {}
+_FRONT_KEYS_MAX = 1024
+
+
+def _audit_front(
+    operation: str, outcome: str, caller: str, reason: str = "", resources: str = ""
+) -> None:
+    """One SEL event for a decision of the HTTP front (``http_front``): a grant, a revoke,
+    or a refusal (``outcome="denied"``, coalesced per window). The bearer token is never
+    named. Wrapped defensively: an audit failure never changes the decision."""
+    if outcome == "denied":
+        key, now = (operation, caller, reason), time.monotonic()
+        slot = _FRONT_REFUSALS.get(key)
+        if slot is not None and now - slot[0] < _FRONT_WINDOW_SECS:
+            slot[1] += 1
+            return
+        if slot is None and len(_FRONT_REFUSALS) >= _FRONT_KEYS_MAX:
+            flush_front_refusals(force=True)
+        _FRONT_REFUSALS[key] = [now, 0]
+        if slot is not None and slot[1]:
+            resources = f"{resources} repeated={int(slot[1])}".strip()
+    _write_front(operation, outcome, caller, reason, resources)
+
+
+def flush_front_refusals(force: bool = False) -> None:
+    """Write the counts of refusal windows that ended (every one when *force*)."""
+    now = time.monotonic()
+    for key, (start, count) in list(_FRONT_REFUSALS.items()):
+        if force or now - start >= _FRONT_WINDOW_SECS:
+            del _FRONT_REFUSALS[key]
+            if count:
+                operation, caller, reason = key
+                _write_front(operation, "denied", caller, reason, f"repeated={int(count)}")
+
+
+def _write_front(operation: str, outcome: str, caller: str, reason: str, resources: str) -> None:
+    try:
+        facade.SecurityEventLog().log_api_access(
+            caller=caller or "unverified-peer",
+            operation=operation,
+            outcome=outcome,
+            source="gateway",
+            resources=resources,
+            error=reason,
+        )
+    except Exception:  # pragma: no cover — audit must never break the front
+        logger.debug("SEL audit emit for an HTTP front decision failed", exc_info=True)

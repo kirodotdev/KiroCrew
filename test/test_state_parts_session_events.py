@@ -13,6 +13,7 @@ once when the RSS recycle stops recycling a session that keeps coming back.
 from __future__ import annotations
 
 import logging
+from unittest.mock import MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
@@ -306,3 +307,21 @@ def test_an_idle_expiry_of_a_turn_that_may_still_start_adds_nothing(
         for r in caplog.records
         if r.name == "kiro_crew.dashboard.state" and r.levelno == logging.ERROR
     ] == []
+
+
+def test_turn_waiting_names_only_the_session_a_turn_is_admitting_onto(wired):
+    """The sweep's ``turn_waiting`` reads the marker the runner publishes at
+    admission and clears when the turn ends, so it is true only in between."""
+    state, slot, _on_recycled, _on_stuck, _banners = wired
+    turn_waiting = state.sessions.turn_waiting
+
+    assert turn_waiting("dashboard:t1") is False  # no turn
+    slot._active_turn_session_key = "dashboard:t1"
+    slot.task = MagicMock(done=MagicMock(return_value=False))  # its turn runs
+    assert turn_waiting("dashboard:t1") is True
+    assert turn_waiting("dashboard:gone") is False  # another key, no slot
+    slot.task = MagicMock(done=MagicMock(return_value=True))  # a teardown left the marker
+    assert turn_waiting("dashboard:t1") is False
+    slot.task = None
+    slot._active_turn_session_key = ""  # the turn ended
+    assert turn_waiting("dashboard:t1") is False

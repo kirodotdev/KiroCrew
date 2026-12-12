@@ -29,6 +29,27 @@ receives that same context before provider allocation. Explicit member selection
 uses the existing member's store; a missing member never falls back to Global.
 Ordinary tasks without a member retain their existing V1 memory behavior.
 
+**MCP servers.** `start_background(mcp_servers=...)` (the `task_run` tool's
+`mcp_servers`, forwarded by `POST /api/taskrunner` only when named, and refused
+`invalid_field_type` when it is not a list of names) scopes the run's record once, at
+start, through `automated_mcp_scope.step_execution`, for a run an agent starts by
+tool (`source` `mcp` from `task_run`, or `cron`) or one that names servers
+(`automated_mcp_scope.scopes_task_run`). A run a person starts from a surface that
+cannot name servers (`/task run`, the Tasks page) keeps its servers as before. On the
+default agent or the worker mirror every step carries only the named servers,
+Kiro Crew's own included (`mcp_bare`), and never more than the starting session. With
+none named, that default applies only on KAS; a run that starts on claude, codex or pi
+keeps every server, as with the preview off, unless the starting session is narrowed:
+then its steps keep that narrowing, and for a step on the default agent or the worker
+mirror (not a Bot's or a member's run) the start reply's `mcp_servers_note` names the
+Kiro Crew servers it carries (`worker_mcp_selection.inherited_note`).
+A run on another agent keeps its servers unless some are named. The record is
+persisted with the run, so a resume or restart keeps the same set. Each step's
+first turn carries the `[WORKER MCP]` not-given block (`context_assembly.worker_mcp`,
+which reads the record's own agent when the turn names none), and the start reply
+carries `mcp_servers_left_out` / `mcp_servers_left_out_more` for what the steps
+lack (`automated_mcp_scope.run_reply_keys`), which `task_run` prints.
+
 A run that names no `agent` runs its steps, review and decompose as the agent of
 the chat that started it: `workflow_memory.inherited_step_agent` reads the
 captured carrier, and a `template` record not bound to a member gives its
@@ -330,7 +351,7 @@ class TaskRunner:
     def attach_workflow_service(self, service: WorkflowRunPublisher | None) -> None
     async def plan(self, input_text: str = "", source: str = "text", spec_path: str = "", agent: str = "", workspace_dir: str = "", workflow_name: str = "", workflow_id: str = "", workflow_slug: str = "", workflow_revision: int = 0, workflow_source: str = "", session_key: str = "", execution_context: ExecutionContext | None = None, start_priority: StartPriority = BACKGROUND) -> Project
     async def run(self, spec_path: str | Path, task_id: str = "", name: str = "", source: str = "", workspace_dir: str = "", auto_approve: bool = False, input_content: str | None = None) -> Project
-    async def start_background(self, spec_path: str | Path, agent: str = "", name: str = "", source: str = "", workspace_dir: str = "", auto_approve: bool = False, *, session_key: str = "", execution_context: ExecutionContext | None = None, input_content: str | None = None, task_id: str = "") -> str
+    async def start_background(self, spec_path: str | Path, agent: str = "", name: str = "", source: str = "", workspace_dir: str = "", auto_approve: bool = False, *, session_key: str = "", execution_context: ExecutionContext | None = None, input_content: str | None = None, task_id: str = "", mcp_servers: list[str] | None = None) -> str
     def cancel(self, task_id: str | None = None, *, exact: bool = False) -> None  # None = cancel all
     def pause(self, task_id: str) -> None
     def status(self) -> dict

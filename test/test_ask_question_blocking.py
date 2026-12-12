@@ -755,8 +755,8 @@ def test_an_attested_call_emits_no_denial_audit(attested, monkeypatch):
 
 
 def test_wait_ignores_the_request_body(attested):
-    """The slice is fixed server-side: a caller cannot shorten or lengthen it, and
-    a body that is not even JSON is not an error."""
+    """The slice is fixed server-side: a caller cannot set it, and a body that is
+    not even JSON is not an error. The one exception is ``peek``, below."""
 
     async def go():
         st = _HandlerState()
@@ -782,6 +782,26 @@ def test_wait_ignores_the_request_body(attested):
         return seen
 
     assert _run(go()) == [attested.ASK_WAIT_SLICE_SECS] * 3
+
+
+def test_wait_with_peek_reads_the_card_without_waiting(attested):
+    """A watched call told its card ended reads it at once (``/api/agent-ask/watch``)."""
+
+    async def go():
+        st = _HandlerState()
+        await QuestionCoordinator.open_agent_ask(st, "a1", "chat-1", SK, QUESTIONS)
+        seen: list[float] = []
+        orig = st.wait_agent_ask
+
+        async def spy(ask_id, session_key, slice_secs):
+            seen.append(slice_secs)
+            return await orig(ask_id, session_key, slice_secs)
+
+        st.wait_agent_ask = spy
+        resp = await attested.api_agent_ask_wait(_request(st, {"peek": True}, ask_id="a1"))
+        return _json_body(resp), seen
+
+    assert _run(go()) == ((200, {"status": "pending"}), [0.0])
 
 
 def test_open_refuses_an_unattested_session_key(attested):

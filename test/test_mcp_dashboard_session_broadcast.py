@@ -548,27 +548,48 @@ class TestBroadcastSchema:
     def test_an_oversized_target_list_is_refused_at_the_schema(self) -> None:
         """Refused with the field named, rather than after a round trip.
 
-        Sized FROM the cap. A literal here is the second number the constant's own
-        comment warns about: raise the cap and a hardcoded list falls under it, so
-        the test keeps passing while exercising no refusal at all.
+        Sized FROM the schema's bound, the runtime fabric's (the widest the verb
+        ever takes). A literal here is the second number the constant's own comment
+        warns about: raise the cap and a hardcoded list falls under it, so the test
+        keeps passing while exercising no refusal at all.
         """
+        from kiro_crew.validation_parts.input_bounds import FABRIC_MAX_BROADCAST_TARGETS
+
         with pytest.raises(ValidationError):
             validate_tool_args(
                 {
                     "message": "hi",
                     "mode": "queue",
-                    "targets": [f"chat-{i}" for i in range(validation.MAX_BROADCAST_TARGETS + 1)],
+                    "targets": [f"chat-{i}" for i in range(FABRIC_MAX_BROADCAST_TARGETS + 1)],
                 },
                 SESSION_BROADCAST_SCHEMA,
             )
 
-    def test_the_schema_and_backend_share_one_target_cap(self) -> None:
+    def test_the_schema_bounds_outside_and_the_backend_refuses_past_the_bound_in_force(
+        self,
+    ) -> None:
+        """The schema is built at import, before the runtime fabric is frozen, so it
+        carries the fabric's number; the bound in force (main's 50 with the fabric
+        off) is the backend's, which ``test_session_broadcast.py`` refuses past."""
+        from kiro_crew.validation_parts.input_bounds import (
+            FABRIC_MAX_BROADCAST_TARGETS,
+            max_broadcast_targets,
+        )
+
         targets = next(
             field for field in SESSION_BROADCAST_SCHEMA.fields if field.name == "targets"
         )
-        assert hasattr(validation, "MAX_BROADCAST_TARGETS")
-        assert targets.max_items == validation.MAX_BROADCAST_TARGETS
-        assert sc.MAX_BROADCAST_TARGETS == validation.MAX_BROADCAST_TARGETS
+        assert targets.max_items == FABRIC_MAX_BROADCAST_TARGETS
+        assert sc.MAX_BROADCAST_TARGETS == validation.MAX_BROADCAST_TARGETS == 50
+        assert max_broadcast_targets() == validation.MAX_BROADCAST_TARGETS
+        validate_tool_args(
+            {
+                "message": "hi",
+                "mode": "queue",
+                "targets": [f"chat-{i}" for i in range(validation.MAX_BROADCAST_TARGETS + 1)],
+            },
+            SESSION_BROADCAST_SCHEMA,
+        )
 
 
 def test_both_tools_are_advertised_and_identity_gated() -> None:

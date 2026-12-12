@@ -384,6 +384,180 @@ def test_a_reserved_entry_whose_env_is_entirely_withheld_loses_the_env_key(
     assert rewriter._repair_control_plane_entry("kirocrew-core", same, "agent-a") is same
 
 
+_MANAGED = {"command": "/opt/crew/bin/kirocrew", "args": ["mcp-core"]}
+
+#: The four shapes of the gateway's own pin: (data-home override, central-policy markers).
+_PIN_SHAPES = [(False, False), (True, False), (False, True), (True, True)]
+_PIN_SHAPE_IDS = ["no-pin", "override", "markers", "override-and-markers"]
+
+
+def _set_pin(monkeypatch: pytest.MonkeyPatch, override: Path | None, markers: bool) -> None:
+    """Make the real ``agent._managed_mcp_env`` return the pin of one shape: the
+    data-home pin when *override* is set, and the three policy cache markers when
+    *markers* (a ceiling installed from central distribution, with a profile pin
+    and a cache age), produced by the real ``policy_cache_only_env``."""
+    from kiro_crew.platform import policy_distribution
+    from kiro_crew.platform.enterprise_policy_fetch import PROFILE_PIN_ENV
+
+    monkeypatch.setattr(agent_mod, "_valid_override_home", lambda: override)
+    monkeypatch.setattr(policy_distribution, "central_ceiling_installed", lambda: markers)
+    monkeypatch.setattr(policy_distribution, "effective_max_cache_age", lambda: 3600)
+    if markers:
+        monkeypatch.setenv(PROFILE_PIN_ENV, "prof-a")
+    else:
+        monkeypatch.delenv(PROFILE_PIN_ENV, raising=False)
+
+
+def _repair_env(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog,
+    env: dict,
+    override: Path | None,
+    *,
+    markers: bool = False,
+):
+    """``(returned env, the sanitizer's drop lines)`` for a reserved entry declaring *env*,
+    with the gateway's pin set by :func:`_set_pin`.
+
+    The declared env goes through a JSON round trip, as a spec read from disk does, so
+    no declared value is the pin's own ``str`` object: an identity check would pass here
+    and fail on every real spec."""
+    monkeypatch.setattr(agent_mod, "managed_mcp_spec_entry", lambda name, **_kw: dict(_MANAGED))
+    _set_pin(monkeypatch, override, markers)
+    declared = json.loads(json.dumps(env))
+    with caplog.at_level(logging.WARNING):
+        out = rewriter._repair_control_plane_entry(
+            "kirocrew-core", {**_MANAGED, "env": declared}, "a"
+        )
+    said = [r.getMessage() for r in caplog.records if "dropping spec env " in r.getMessage()]
+    return out.get("env"), said
+
+
+def test_the_gateways_own_home_pin_is_dropped_without_a_line(
+    monkeypatch: pytest.MonkeyPatch, caplog, tmp_path: Path
+) -> None:
+    """Every managed entry carries the gateway's own ``KIROCREW_HOME`` pin
+    (``agent._managed_mcp_env``), so a pass that repairs the stubbed control plane
+    would otherwise log one line per spec and server for a value nobody declared."""
+    home = tmp_path / "home"
+    _set_pin(monkeypatch, home, False)
+    pin = agent_mod._managed_mcp_env()
+    assert pin.get("KIROCREW_HOME") == str(home)
+    env, said = _repair_env(monkeypatch, caplog, {**pin, "MY_FLAG": "1"}, home)
+    assert env == {"MY_FLAG": "1"}
+    assert said == []
+
+
+@pytest.mark.parametrize("override", [True, False], ids=["override", "no-override"])
+def test_the_gateways_policy_markers_are_dropped_without_a_line(
+    monkeypatch: pytest.MonkeyPatch, caplog, tmp_path: Path, override: bool
+) -> None:
+    """Under a central ceiling the pin also carries the policy cache markers, with or
+    without a data-home override; each is the gateway's own value, not a declaration."""
+    home = tmp_path / "home" if override else None
+    _set_pin(monkeypatch, home, True)
+    pin = agent_mod._managed_mcp_env()
+    assert {"KIROCREW_POLICY_CACHE_ONLY", "KIROCREW_POLICY_PROFILE_PIN"} <= set(pin)
+    env, said = _repair_env(monkeypatch, caplog, {**pin, "MY_FLAG": "1"}, home, markers=True)
+    assert env == {"MY_FLAG": "1"}
+    assert said == []
+
+
+def test_a_policy_marker_with_another_value_is_still_dropped_and_named(
+    monkeypatch: pytest.MonkeyPatch, caplog, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    _set_pin(monkeypatch, home, True)
+    pin = agent_mod._managed_mcp_env()
+    declared = {**pin, "KIROCREW_POLICY_PROFILE_PIN": "prof-b", "MY_FLAG": "1"}
+    env, said = _repair_env(monkeypatch, caplog, declared, home, markers=True)
+    assert env == {"MY_FLAG": "1"}
+    assert len(said) == 1 and "'KIROCREW_POLICY_PROFILE_PIN'" in said[0]
+
+
+def test_a_home_that_is_not_the_gateways_pin_is_still_dropped_and_named(
+    monkeypatch: pytest.MonkeyPatch, caplog, tmp_path: Path
+) -> None:
+    env, said = _repair_env(
+        monkeypatch, caplog, {"KIROCREW_HOME": "/elsewhere", "MY_FLAG": "1"}, tmp_path / "home"
+    )
+    assert env == {"MY_FLAG": "1"}
+    assert len(said) == 1 and "'KIROCREW_HOME'" in said[0]
+
+
+@pytest.mark.parametrize("spelled", ["kirocrew_home", "Kirocrew_Home"])
+def test_the_pins_key_in_another_case_is_still_dropped_and_named(
+    monkeypatch: pytest.MonkeyPatch, caplog, tmp_path: Path, spelled: str
+) -> None:
+    """Only the pin's own key is the pin: the sanitizer folds case to drop a
+    ``kirocrew_home``, and that spelling is a declaration, so it is named."""
+    home = tmp_path / "home"
+    env, said = _repair_env(monkeypatch, caplog, {spelled: str(home), "MY_FLAG": "1"}, home)
+    assert env == {"MY_FLAG": "1"}
+    assert len(said) == 1 and f"'{spelled}'" in said[0]
+
+
+def test_another_reserved_key_beside_the_pin_is_still_dropped_and_named(
+    monkeypatch: pytest.MonkeyPatch, caplog, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    declared = {"KIROCREW_HOME": str(home), "KIROCREW_APPROVAL_MODE": "auto", "MY_FLAG": "1"}
+    env, said = _repair_env(monkeypatch, caplog, declared, home)
+    assert env == {"MY_FLAG": "1"}
+    assert len(said) == 1 and "'KIROCREW_APPROVAL_MODE'" in said[0]
+
+
+def test_with_no_override_every_reserved_key_is_dropped_and_named(
+    monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    """No override, no pin: a declared ``KIROCREW_HOME`` is a declaration like any other."""
+    declared = {"KIROCREW_HOME": "/some/home", "KIROCREW_APPROVAL_MODE": "auto", "MY_FLAG": "1"}
+    env, said = _repair_env(monkeypatch, caplog, declared, None)
+    assert env == {"MY_FLAG": "1"}
+    assert sorted(m.split("'")[1] for m in said) == ["KIROCREW_APPROVAL_MODE", "KIROCREW_HOME"]
+
+
+@pytest.mark.parametrize("override", [True, False], ids=["override", "no-override"])
+def test_a_null_value_on_a_key_the_pin_lacks_is_still_named(
+    monkeypatch: pytest.MonkeyPatch, caplog, tmp_path: Path, override: bool
+) -> None:
+    """A key the pin does not carry is no pin, whatever its value: JSON null must
+    still reach the sanitizer's type check and be named there."""
+    home = tmp_path / "home" if override else None
+    env, said = _repair_env(monkeypatch, caplog, {"FOO": None, "MY_FLAG": "1"}, home)
+    assert env == {"MY_FLAG": "1"}
+    assert len(said) == 1 and "'FOO'" in said[0] and "must be strings" in said[0]
+
+
+def test_a_null_home_beside_an_override_is_dropped_and_named(
+    monkeypatch: pytest.MonkeyPatch, caplog, tmp_path: Path
+) -> None:
+    env, said = _repair_env(
+        monkeypatch, caplog, {"KIROCREW_HOME": None, "MY_FLAG": "1"}, tmp_path / "home"
+    )
+    assert env == {"MY_FLAG": "1"}
+    assert len(said) == 1 and "'KIROCREW_HOME'" in said[0] and "must be strings" in said[0]
+
+
+@pytest.mark.parametrize(("override", "markers"), _PIN_SHAPES, ids=_PIN_SHAPE_IDS)
+def test_every_key_the_pin_carries_is_one_the_sanitizer_drops(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, override: bool, markers: bool
+) -> None:
+    """Skipping the pin unlogged returns the same env only because the sanitizer
+    would drop each of its pairs anyway. Read from the real ``_managed_mcp_env`` in
+    each shape, so a key added to the pin outside the reserved namespace, or a value
+    that is not a string, turns this red."""
+    from kiro_crew.env import sanitize_spec_env
+
+    _set_pin(monkeypatch, tmp_path / "home" if override else None, markers)
+    pin = agent_mod._managed_mcp_env()
+    assert ("KIROCREW_HOME" in pin) is override
+    assert ("KIROCREW_POLICY_CACHE_ONLY" in pin) is markers
+    for key, value in pin.items():
+        assert isinstance(value, str), key
+        assert sanitize_spec_env([(key, value)]) == {}, key
+
+
 def test_every_reserved_name_is_repaired_not_only_the_control_plane(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

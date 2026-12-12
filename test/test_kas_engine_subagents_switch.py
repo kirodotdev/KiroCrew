@@ -58,8 +58,8 @@ def setting(monkeypatch):
     def _set(on: bool, *, sharing: bool = False) -> None:
         cfg = KiroCrewConfig()
         previews = {engine.KAS_SUBAGENTS_PREVIEW: True} if on else {}
-        if sharing:
-            previews["chat_runtime_sharing"] = True
+        # Sharing is on unless its preview holds False.
+        previews["chat_runtime_sharing"] = sharing
         cfg.dashboard.feature_previews = previews
         monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda _cls, *a, **k: cfg))
 
@@ -543,12 +543,15 @@ async def test_the_runtime_names_a_remote_workspace_only_when_one_is_set(attache
 
 
 @pytest.mark.asyncio
-async def test_the_sharing_preview_keeps_the_mount_off(agents_dir, setting, monkeypatch):
+async def test_sharing_leaves_the_mount_as_it_is(agents_dir, setting, monkeypatch):
+    """No engine below the native floor shares a chat, so sharing changes no mount."""
     from kiro_crew.acp.chat_runtime_sharing import agent_spawns_native_subagents
 
     _write(agents_dir, _default_spec())
+    setting(True, sharing=False)
+    unshared = await _batch()
     setting(True, sharing=True)
-    assert await _batch() == await _mains_batch(monkeypatch)
+    assert await _batch() == unshared
     # The process-sharing decision reads the spec on disk, which the mount never
     # touches, so it answers as on main under either value.
     on = agent_spawns_native_subagents(None, "kirocrew", "kas")
@@ -640,6 +643,9 @@ def test_only_the_kas_projection_and_the_contract_read_the_switch():
         # The KAS projection's reading of a shell grant beside `denyByDefault`.
         "acp/kas_shell_grant_lift.py",
         "context_assembly/agent_spec.py",
+        # KAS chat sharing: below the native sub-agent floor, the mount the switch
+        # turns on is not in the spec the sharing check reads, so it refuses.
+        "providers/chat_share.py",
     ]
 
 
@@ -650,7 +656,8 @@ def test_the_batch_seam_is_called_only_by_the_kas_harness():
         for p in root.rglob("*.py")
         if "native_batch(" in p.read_text(encoding="utf-8") and p.name != "kas_native_batch.py"
     )
-    assert callers == ["acp/harness/kas.py"]
+    # The harness's projection body lives beside it (kas_projection.project).
+    assert callers == ["acp/harness/kas_projection.py"]
 
 
 # ── the never-defer list and the job-tool budget do not move ─────────────────

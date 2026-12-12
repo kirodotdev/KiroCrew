@@ -83,6 +83,8 @@ class _ChatSlot:
         "_crew_log_previous_undecided",
         "_crew_log_previous_from_mapping",
         "_crew_log_opened_sid",
+        "_crew_log_fresh",
+        "_crew_log_fresh_answered",
         "_crew_log_pending_channel",
         "mode",
         "_memory_assignment_from_history",
@@ -154,6 +156,7 @@ class _ChatSlot:
         "_last_stop_reason",
         "_created_by",
         "_attribution",
+        "_live_attribution",
         "_participants",
         "_participants_dropped",
         "_created_by_sid",
@@ -488,6 +491,8 @@ class _ChatSlot:
     _crew_log_previous_undecided: bool | None
     _crew_log_previous_from_mapping: bool
     _crew_log_opened_sid: str
+    _crew_log_fresh: bool
+    _crew_log_fresh_answered: bool
     _crew_log_pending_channel: bool
     served_model: str
     _engine_promoted_model: str
@@ -517,6 +522,8 @@ class _ChatSlot:
     _last_stop_reason: str
     _created_by: str
     _attribution: Any
+    #: The attribution this process stamped (``shared_crew.attribution``); memory only.
+    _live_attribution: Any
     _participants: list[dict[str, Any]]
     _participants_dropped: dict[str, Any]
     _created_by_sid: str

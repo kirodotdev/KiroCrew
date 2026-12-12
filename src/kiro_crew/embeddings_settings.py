@@ -341,6 +341,16 @@ SESSION_QUERY_INSTRUCTION = (
 )
 
 
+def query_priority() -> int:
+    """A recall query's priority: its turn's (``embedding_work``, set by the prompt
+    build), so a worker turn's recall queues behind a person's; interactive when no
+    owner named one (a search box, or a work carrying only a deadline)."""
+    work = embedding_work.get()
+    if work is not None and work.priority < PRIORITY_BULK:
+        return work.priority
+    return PRIORITY_INTERACTIVE
+
+
 def _work_for_priority(priority: int) -> EmbeddingWork:
     """Only explicit deadlines expire bulk work waiting on the shared duty cycle."""
     return embedding_work.get() or EmbeddingWork(

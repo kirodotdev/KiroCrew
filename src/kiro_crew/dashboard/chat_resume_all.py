@@ -181,7 +181,7 @@ def collect_interrupted_idle(
     state: DashboardState,
     *,
     crew_mode: bool = False,
-    modes: frozenset[str] = CHAT_PAGE_MODES,
+    modes: frozenset[str] | None = CHAT_PAGE_MODES,
 ) -> list[tuple[str, _ChatSlot]]:
     """The ``(name, slot)`` pairs the button acts on, in registration order.
 
@@ -201,7 +201,8 @@ def collect_interrupted_idle(
     *modes* is the slot modes a candidate may have. The default is the chat
     page's, the rows the button counts. A wider set adds candidates only: the
     listed roots whose workers stay with their conductor are still the chat
-    page's rows.
+    page's rows. ``None`` takes any mode; the worker recovery narrows those to
+    sessions bound to a work item itself.
     """
     now = time.time()
     subs = getattr(state, "subagents", None)
@@ -225,7 +226,7 @@ def collect_interrupted_idle(
         # *modes* only. By default the chat page's own sessions, as the sidebar
         # lists them (``isChatPageSurface``): a member's DM thread or a sub-agent
         # row lives on another page, so the button never counts it.
-        if (getattr(slot, "mode", "") or "") not in modes:
+        if modes is not None and (getattr(slot, "mode", "") or "") not in modes:
             continue
         # A Crew Mode worker whose root is listed: the sidebar's ``crewModeView``
         # drops it (the root's Crew panel lists it), so the button never counts

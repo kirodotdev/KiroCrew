@@ -2,7 +2,8 @@
 
 Engines before 0.66.104 (kiro-agent#3741) queue the custom-agent turns of every
 session on one process behind a single model slot, so chats sharing such a
-process would wait for each other. Each test below reddens when the gate it
+process would wait for each other; sharing is on by default, so the floor is the
+engine verified end to end, 0.66.117. Each test below reddens when the gate it
 names is removed:
 
 * bundle below the floor refused -- drop the version compare on the bundle arm;
@@ -86,10 +87,10 @@ def relay(monkeypatch, tmp_path):
     return set_cli
 
 
-def test_the_floor_is_the_first_engine_that_runs_chats_in_parallel():
+def test_the_floor_is_the_engine_verified_end_to_end():
     from kiro_crew.acp.kas_pin import KAS_PIN_VERSION
 
-    assert KAS_CHAT_SHARING_MIN_ENGINE == (0, 66, 104)
+    assert KAS_CHAT_SHARING_MIN_ENGINE == (0, 66, 117)
     # The stock bundle install must pass, or the preview never shares on it.
     assert engine_shares_chats(KAS_PIN_VERSION)
     assert not engine_shares_chats(None)
@@ -97,10 +98,23 @@ def test_the_floor_is_the_first_engine_that_runs_chats_in_parallel():
 
 
 @pytest.mark.parametrize(
-    "engine,ready",
-    [("0.66.104", True), ("0.67.0", True), ("0.66.103", False), ("0.66.33", False)],
+    "fabric,engine,ready",
+    [
+        (True, "0.66.117", True),
+        (True, "0.67.0", True),
+        (True, "0.66.116", False),
+        (True, "0.66.104", False),
+        # Off, main's floor, 0.66.104.
+        (False, "0.66.104", True),
+        (False, "0.66.116", True),
+        (False, "0.66.103", False),
+    ],
 )
-def test_bundle_route_reads_the_installed_bundle(route, bundle_engine, engine, ready):
+def test_bundle_route_reads_the_installed_bundle(
+    request, route, bundle_engine, fabric, engine, ready
+):
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
     route(bundle=True)
     bundle_engine(engine)
     assert kas_chat_sharing_ready() is ready
@@ -117,7 +131,7 @@ def test_relay_with_a_queueing_engine_is_refused_whatever_kiro_cli_says(
 ):
     """kiro-cli 3.2.1 passes the old ">= 3.1.0" rule but ships 0.66.102, which queues."""
     route(bundle=False)
-    bundle_engine("0.66.104")  # the relay must not read the bundle's engine
+    bundle_engine("0.66.117")  # the relay must not read the bundle's engine
     relay((3, 2, 1), {"3.2.1-8785b0a4": "0.66.102", "3.0.0-28b8ec0b": "0.66.70"})
     assert kas_chat_sharing_ready() is False
 
@@ -125,13 +139,13 @@ def test_relay_with_a_queueing_engine_is_refused_whatever_kiro_cli_says(
 def test_relay_with_a_parallel_engine_is_allowed(route, relay):
     route(bundle=False)
     # Another kiro-cli version's extract is not the one Crew spawns.
-    relay((3, 3, 0), {"3.3.0-aaaa": "0.66.104", "3.2.1-bbbb": "0.66.102"})
+    relay((3, 3, 0), {"3.3.0-aaaa": "0.66.117", "3.2.1-bbbb": "0.66.102"})
     assert kas_chat_sharing_ready() is True
 
 
 def test_relay_answers_the_oldest_of_several_extracts(route, relay):
     route(bundle=False)
-    relay((3, 3, 0), {"3.3.0-aaaa": "0.66.104", "3.3.0-bbbb": "0.66.102"})
+    relay((3, 3, 0), {"3.3.0-aaaa": "0.66.117", "3.3.0-bbbb": "0.66.102"})
     assert kas_chat_sharing_ready() is False
 
 
@@ -139,7 +153,7 @@ def test_relay_answers_the_oldest_of_several_extracts(route, relay):
     "cli,extracts",
     [
         ((3, 3, 0), {}),  # kiro-cli never unpacked its engine here
-        (None, {"3.3.0-aaaa": "0.66.104"}),  # kiro-cli version unreadable
+        (None, {"3.3.0-aaaa": "0.66.117"}),  # kiro-cli version unreadable
         ((3, 3, 0), {"3.3.0-aaaa": "not-a-version"}),
     ],
 )
@@ -204,7 +218,7 @@ def test_an_unreadable_route_is_refused(monkeypatch, bundle_engine):
         raise RuntimeError("config unreadable")
 
     monkeypatch.setattr(kas_route, "resolve_kas_route", boom)
-    bundle_engine("0.66.104")
+    bundle_engine("0.66.117")
     assert kas_chat_sharing_ready() is False
 
 
@@ -219,6 +233,40 @@ def test_the_session_pin_decides_the_route_the_gate_reads(monkeypatch, bundle_en
         return kas_route.KasRoute(bundle=True, reason="configured")
 
     monkeypatch.setattr(kas_route, "resolve_kas_route", route)
-    bundle_engine("0.66.104")
+    bundle_engine("0.66.117")
     assert kas_chat_sharing_ready("kiro") is True
     assert seen == ["kiro"]
+
+
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_native_sub_agents_share_only_from_the_measured_engine(request, fabric):
+    from kiro_crew.acp.chat_runtime_sharing import KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE as floor
+
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
+    assert floor == (0, 66, 117)  # flake-ok: the measured engine floor, pinned on purpose
+    # The native floor is 0.66.117 in both switch positions.
+    assert engine_shares_chats("0.66.117", floor)
+    assert not engine_shares_chats("0.66.116", floor)
+    # With sharing on by default the chat floor is the same verified engine; off, main's.
+    assert engine_shares_chats("0.66.116") is not fabric
+    assert engine_shares_chats("0.66.104") is not fabric
+    assert not engine_shares_chats("0.66.103")
+    assert engine_shares_chats("0.66.117")
+    assert not engine_shares_chats(None, floor)
+
+
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_the_native_floor_holds_on_the_bundle_route_with_the_switch_off(
+    request, route, bundle_engine, fabric
+):
+    """Only the default chat floor follows the switch: a caller that asks for the
+    native floor reads 0.66.117 off as on."""
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
+    from kiro_crew.acp.chat_runtime_sharing import KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE as floor
+
+    route(bundle=True)
+    bundle_engine("0.66.110")
+    assert kas_chat_sharing_ready("", floor) is False
+    assert kas_chat_sharing_ready() is not fabric

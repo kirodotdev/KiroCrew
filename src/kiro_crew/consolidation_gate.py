@@ -1,23 +1,68 @@
-"""The one-slot gate every memory consolidation pass in a process holds.
+"""The gate every memory consolidation pass in a process holds, and its session lanes.
 
 ``mc-membg`` bounds threads, not passes: without this gate each idle or ending
-session starts its own multi-minute pass, and several of them at once in the
+session starts its own multi-minute pass, and too many of them at once in the
 process that also serves HTTP and the websocket starve the event loop through
-the GIL. One gate per event loop, because an asyncio primitive belongs to the
-loop that first waits on it.
+the GIL. The gate admits :data:`CONSOLIDATION_LANES` passes at once, and each
+model turn takes one of that many background session keys
+(:data:`CONSOLIDATE_KEYS`), so the turns run side by side, each on a fresh
+conversation, instead of one after another through one session. With one gate
+slot per key, a pass that holds the gate always finds a key free. One gate per
+event loop, because an asyncio primitive belongs to the loop that first waits on it.
+
+The lanes are Runtime Fabric behaviour (``edition_locks.runtime_fabric_on``): with
+the fabric off the gate admits one pass on the first key, ``_consolidate``, as on main.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+from collections.abc import AsyncIterator
+from typing import Final
 
-_GATE: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
+from kiro_crew.edition_locks import runtime_fabric_on
+
+#: Consolidation passes one process runs at once.
+CONSOLIDATION_LANES: Final = 8
+
+#: The background session keys consolidation turns run on, one per lane. Every
+#: reader of a consolidation key matches this tuple, never a prefix.
+CONSOLIDATE_KEYS: Final[tuple[str, ...]] = ("_consolidate",) + tuple(
+    f"_consolidate-{n}" for n in range(2, CONSOLIDATION_LANES + 1)
+)
+
+_GATE: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore, list[str]] | None = None
+
+
+def _gate_state() -> tuple[asyncio.Semaphore, list[str]]:
+    global _GATE
+    loop = asyncio.get_running_loop()
+    if _GATE is None or _GATE[0] is not loop:
+        lanes = CONSOLIDATION_LANES if runtime_fabric_on() else 1
+        _GATE = (loop, asyncio.Semaphore(lanes), list(CONSOLIDATE_KEYS[:lanes]))
+    return _GATE[1], _GATE[2]
 
 
 def consolidation_pass_gate() -> asyncio.Semaphore:
     """Return the running loop's consolidation gate, creating it on first use."""
-    global _GATE
-    loop = asyncio.get_running_loop()
-    if _GATE is None or _GATE[0] is not loop:
-        _GATE = (loop, asyncio.Semaphore(1))
-    return _GATE[1]
+    return _gate_state()[0]
+
+
+@contextlib.asynccontextmanager
+async def consolidation_lane() -> AsyncIterator[str]:
+    """A free consolidation session key for one model turn, given back after it.
+
+    A pass holds a gate slot and there are as many keys as slots, so a pass always
+    finds one. A caller that finds none takes the first key, whose session then
+    serves it after the turn already on it.
+    """
+    free = _gate_state()[1]
+    key = free.pop(0) if free else CONSOLIDATE_KEYS[0]
+    try:
+        yield key
+    finally:
+        if key not in free:
+            # Back to the front: the next turn reuses the warmest lane, so turns that
+            # come one at a time stay on one session.
+            free.insert(0, key)

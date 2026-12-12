@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from kiro_crew.mcp_gateway import live_bound
+
 logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 #: Argument names that hold a filesystem path (compared lower-cased). A schema
@@ -163,9 +165,10 @@ def tools_confinable(tools: Any) -> Optional[bool]:
 
 # ── session folders ──
 
-_FOLDERS: "OrderedDict[str, str]" = OrderedDict()
+#: session key -> (folder, the claiming runtime's pid, that pid's start id).
+_FOLDERS: "OrderedDict[str, tuple[str, int, Optional[str]]]" = OrderedDict()
 _LOCK = threading.Lock()
-#: How many session folders the table has dropped at its bound (oldest first).
+#: How many session folders the table has dropped at its bound (runtime gone).
 _EVICTED = [0]
 
 
@@ -175,31 +178,44 @@ def _valid_folder(folder: Any) -> str:
     return folder if os.path.isabs(folder) else ""
 
 
-def record_session_folder(session_key: str, folder: Any) -> bool:
-    """Remember *session_key*'s folder. Only an absolute path is kept; returns whether it was."""
+def record_session_folder(
+    session_key: str,
+    folder: Any,
+    *,
+    if_unknown: bool = False,
+    pid: int = 0,
+    pid_start_id: Optional[str] = None,
+) -> bool:
+    """Remember *session_key*'s folder. Only an absolute path is kept; returns whether it was.
+
+    *if_unknown* keeps a folder already recorded: a replayed HTTP re-grant never
+    replaces the one a newer claim set. *pid* and *pid_start_id* name the session's
+    runtime: past the bound only an entry whose runtime is gone is dropped
+    (``live_bound``), so a live session in a long turn keeps its folder. With no
+    *pid* (0) the entry counts as gone, so past the bound the write that made it
+    may drop it at once; the claim and the grant always pass theirs.
+    """
     clean = _valid_folder(folder)
     if not isinstance(session_key, str) or not session_key or not clean:
         return False
     if len(session_key) > _MAX_SESSION_KEY_LEN:
         return False
     with _LOCK:
+        if if_unknown and session_key in _FOLDERS:
+            return False
         _FOLDERS.pop(session_key, None)
-        _FOLDERS[session_key] = os.path.normpath(clean)
-        while len(_FOLDERS) > _MAX_SESSIONS:
-            _FOLDERS.popitem(last=False)
-            _EVICTED[0] += 1
-            if _EVICTED[0] == 1:
-                logger.warning(
-                    "folder scope: over %d sessions; the oldest session's folder is forgotten",
-                    _MAX_SESSIONS,
-                )
+        _FOLDERS[session_key] = (os.path.normpath(clean), pid, pid_start_id)
+        _EVICTED[0] += live_bound.drop_gone_over(
+            _FOLDERS, _MAX_SESSIONS, lambda v: (v[1], v[2]), "folder scope"
+        )
     return True
 
 
 def session_folder(session_key: str) -> str:
     """The folder recorded for *session_key*, or ``""`` when none is known."""
     with _LOCK:
-        return _FOLDERS.get(session_key, "")
+        entry = _FOLDERS.get(session_key)
+        return entry[0] if entry is not None else ""
 
 
 def forget_session_folders() -> None:

@@ -1,0 +1,236 @@
+"""The gateway's read of a lazy-cache record is bounded in size and never blocks.
+
+``<data home>/cache/mcp-lazy`` is writable from inside the agent sandbox, and
+``kas_mcp_lazy_launch.list_generation`` runs on the gateway's event loop. A FIFO, a
+link to an endless file, an oversized file or a directory at ``<key>.json`` must
+give generation ``"0"`` at once. Each case runs in a child interpreter under a
+deadline, so a read that blocks loses that child, never the pytest worker.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from kiro_crew.testing.wait import default_timeout
+
+_KEY = "c" * 64
+_CHILD = r"""
+import sys
+# A memory ceiling, so a read that slurps an endless file fails here, not the host. The
+# test is POSIX-only (pytestmark); macOS refused this RLIMIT_AS in CI (``current limit
+# exceeds maximum limit``), so there the child has no memory ceiling and the run's
+# deadline bounds it in time only.
+if sys.platform not in ("win32", "darwin"):
+    import resource
+    resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+from kiro_crew.acp.kas_mcp_lazy_launch import list_generation
+print(list_generation(sys.argv[1]))
+"""
+
+pytestmark = [
+    pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs and RLIMIT_AS"),
+    pytest.mark.usefixtures("runtime_fabric_on"),
+]
+
+
+def _generation(home: Path, key: str = _KEY) -> str:
+    env = {**os.environ, "KIROCREW_HOME": str(home)}
+    done = subprocess.run(
+        [sys.executable, "-c", _CHILD, key],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    return done.stdout.strip()
+
+
+def _record_path(home: Path, key: str = _KEY) -> Path:
+    folder = home / "cache" / "mcp-lazy"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / f"{key}.json"
+
+
+def test_a_real_record_gives_its_generation(tmp_path: Path) -> None:
+    lists = {"tools/list\0null": {"tools": [{"name": "real"}]}}
+    _record_path(tmp_path).write_text(json.dumps({"lists": lists}), encoding="utf-8")
+    generation = _generation(tmp_path)
+    assert len(generation) == 16 and generation != "0"
+
+
+def test_a_fifo_gives_no_generation_and_does_not_block(tmp_path: Path) -> None:
+    os.mkfifo(_record_path(tmp_path))
+    assert _generation(tmp_path) == "0"
+
+
+def test_a_link_to_an_endless_file_gives_no_generation(tmp_path: Path) -> None:
+    _record_path(tmp_path).symlink_to("/dev/zero")
+    assert _generation(tmp_path) == "0"
+
+
+def test_a_record_over_the_cap_gives_no_generation(tmp_path: Path) -> None:
+    from kiro_crew.acp import kas_mcp_lazy_launch
+
+    cap = getattr(kas_mcp_lazy_launch, "RECORD_READ_MAX_BYTES", 1 << 20)
+    pad = "x" * (cap + 1)
+    lists = {"tools/list\0null": {"tools": [{"name": "big", "description": pad}]}}
+    _record_path(tmp_path).write_text(json.dumps({"lists": lists}), encoding="utf-8")
+    assert _generation(tmp_path) == "0"
+
+
+def test_a_directory_in_place_of_the_record_gives_no_generation(tmp_path: Path) -> None:
+    _record_path(tmp_path).mkdir()
+    assert _generation(tmp_path) == "0"
+
+
+def test_a_fifo_in_place_of_the_folder_gives_no_generation(tmp_path: Path) -> None:
+    (tmp_path / "cache").mkdir()
+    os.mkfifo(tmp_path / "cache" / "mcp-lazy")
+    assert _generation(tmp_path) == "0"
+
+
+def test_a_key_naming_another_folder_gives_no_generation(tmp_path: Path) -> None:
+    lists = {"tools/list\0null": {"tools": [{"name": "elsewhere"}]}}
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache" / "x.json").write_text(json.dumps({"lists": lists}), encoding="utf-8")
+    _record_path(tmp_path)
+    assert _generation(tmp_path, "../x") == "0"
+
+
+def test_only_real_sockets_under_live_are_asked(tmp_path: Path, monkeypatch) -> None:
+    import socket
+
+    from kiro_crew.acp import kas_mcp_lazy_launch, kas_mcp_list_ask
+
+    monkeypatch.setattr(kas_mcp_lazy_launch, "cache_dir", lambda: tmp_path)
+    live = tmp_path / "live"
+    live.mkdir()
+    prefix = _KEY[:16]
+    (live / f"{prefix}.1").write_text("", encoding="utf-8")
+    (live / f"{prefix}.2").symlink_to("/dev/zero")
+    # A socket path has a length limit, so bind from inside the folder.
+    monkeypatch.chdir(live)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.bind(f"{prefix}.3")
+        assert kas_mcp_list_ask.running_launchers(_KEY) == [live / f"{prefix}.3"]
+        monkeypatch.setattr(kas_mcp_list_ask, "LIVE_SCAN_MAX", 2)
+        assert kas_mcp_list_ask.running_launchers(_KEY) == []
+    finally:
+        sock.close()
+
+
+def test_a_link_in_place_of_the_live_folder_is_not_listed(tmp_path: Path, monkeypatch) -> None:
+    import socket
+
+    from kiro_crew.acp import kas_mcp_lazy_launch, kas_mcp_list_ask
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache" / "live").symlink_to(elsewhere)
+    monkeypatch.setattr(kas_mcp_lazy_launch, "cache_dir", lambda: tmp_path / "cache")
+    monkeypatch.chdir(elsewhere)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.bind(f"{_KEY[:16]}.1")
+        assert kas_mcp_list_ask.running_launchers(_KEY) == []
+    finally:
+        sock.close()
+
+
+def test_no_read_of_the_cache_folder_runs_on_the_event_loop(tmp_path: Path, monkeypatch) -> None:
+    """Rule: the gateway reads nothing under ``cache/mcp-lazy`` on its event loop.
+
+    A planted folder can make each read cost tens of milliseconds, and on the loop
+    that stops every chat, not only the session start that asked.
+    """
+    import asyncio
+    import threading
+
+    from kiro_crew.acp import kas_mcp_lazy_launch, kas_mcp_list_ask
+
+    monkeypatch.setattr(kas_mcp_lazy_launch, "cache_dir", lambda: tmp_path)
+    on_loop: list[str] = []
+    real_generation = kas_mcp_lazy_launch.list_generation
+
+    called: set[str] = set()
+
+    def _note(name: str) -> None:
+        called.add(name)
+        if threading.current_thread() in loop:
+            on_loop.append(name)
+
+    def _generation(key: str) -> str:
+        _note("list_generation")
+        return real_generation(key)
+
+    def _launchers(key: str) -> list:
+        _note("running_launchers")
+        return []
+
+    monkeypatch.setattr(kas_mcp_lazy_launch, "list_generation", _generation)
+    monkeypatch.setattr(kas_mcp_list_ask, "running_launchers", _launchers)
+    monkeypatch.setattr(kas_mcp_list_ask.os, "name", "posix")
+    plain = {"name": "plain", "command": "/opt/srv", "args": [], "env": []}
+    agents = [{"id": "w", "mcpServers": {"fetch": {"command": "uvx", "args": ["x"]}}}]
+
+    async def _start() -> None:
+        loop.append(threading.current_thread())
+        await kas_mcp_list_ask.scoped_current(agents, [plain], "dashboard:chat-a")
+
+    loop: list[threading.Thread] = []
+    asyncio.run(_start())
+    assert called == {"list_generation", "running_launchers"}
+    assert on_loop == []
+
+
+def test_a_deeply_nested_record_gives_no_generation(tmp_path: Path) -> None:
+    """RecursionError, not only OSError and ValueError, must end in "0"."""
+    _record_path(tmp_path).write_text("[" * 50_000 + "]" * 50_000, encoding="utf-8")
+    assert _generation(tmp_path) == "0"
+
+
+def test_a_link_under_live_to_a_socket_elsewhere_is_not_asked(tmp_path: Path, monkeypatch) -> None:
+    import socket
+
+    from kiro_crew.acp import kas_mcp_lazy_launch, kas_mcp_list_ask
+
+    monkeypatch.setattr(kas_mcp_lazy_launch, "cache_dir", lambda: tmp_path / "cache")
+    live = tmp_path / "cache" / "live"
+    live.mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.bind("s")
+        (live / f"{_KEY[:16]}.1").symlink_to(elsewhere / "s")
+        assert kas_mcp_list_ask.running_launchers(_KEY) == []
+    finally:
+        sock.close()
+
+
+def test_a_real_sized_record_gives_its_true_generation(tmp_path: Path, monkeypatch) -> None:
+    """About 5 KB, the size of the catalog's mcp-time record, is far inside the cap."""
+    import hashlib
+
+    from kiro_crew.acp import kas_mcp_lazy_launch
+
+    monkeypatch.setattr(kas_mcp_lazy_launch, "cache_dir", lambda: tmp_path)
+    tools = [{"name": f"t{n}", "description": "d" * 60, "inputSchema": {}} for n in range(50)]
+    lists = {"tools/list\0null": {"tools": tools}}
+    text = json.dumps({"init": {}, "lists": lists})
+    assert 4_000 < len(text) < 8_000
+    (tmp_path / f"{_KEY}.json").write_text(text, encoding="utf-8")
+    blob = json.dumps(lists, sort_keys=True, separators=(",", ":"), default=str)
+    expected = hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+    assert kas_mcp_lazy_launch.list_generation(_KEY) == expected

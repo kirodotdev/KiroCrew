@@ -611,28 +611,91 @@ def _spawned_child_slot(entry: "Entry") -> "str | None":
     return slot if isinstance(slot, str) and slot else None
 
 
+class SpawnWindow:
+    """The ``session/spawned`` entries one creator unit contributes, and its flags.
+
+    Up to *limit* every spawn is held, so the held set is a pure function of the log.
+    Past it the spawns that cannot matter go first: a child in *parented* has a record
+    of its own naming a parent, which the fold applies over any spawn and which
+    ``created()`` reads as the child's creation record, so its spawn answers nothing.
+    A load-bearing spawn (a child with no such record) is the only source of its edge,
+    so *limit* does not evict it: a conductor that dispatched more workers than *limit*
+    before they ran would otherwise lose its oldest ones at a restart. *limit* bounds the
+    spare spawns; the load-bearing ones are held up to ``TREE_UNIT_CAP``, the most the
+    projection keeps, and past it the oldest goes and ``cut`` is set. ``hit_cap`` is set
+    whenever the cap evicted or refused anything, so a caller never caches a held set
+    that depended on *parented*.
+    """
+
+    def __init__(self, limit: int, parented: "Container[str]") -> None:
+        # Here, not at the top: ``session_tree`` imports this module.
+        from kiro_crew.crew_log import session_tree
+
+        self.limit = max(limit, 0)
+        self.parented = parented
+        self.bearing_limit = session_tree.TREE_UNIT_CAP
+        self._spare: "deque[Entry]" = deque()
+        self._bearing: "deque[Entry]" = deque()
+        self.cut = False
+        self.hit_cap = False
+
+    def add(self, entry: Entry) -> None:
+        if not self.limit:
+            return
+        # Imported here, not at module level: the store facade serves every name an
+        # owner binds, and the switch is not one of its names.
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if not runtime_fabric_on():
+            # Off, main's read: the newest *limit* spawns of every child, whatever
+            # *parented* says; an eviction is ``cut`` when its child is not in it.
+            if len(self._bearing) == self.limit:
+                self.hit_cap = True
+                self.cut |= _spawned_child_slot(self._bearing.popleft()) not in self.parented
+            self._bearing.append(entry)
+            return
+        spare = _spawned_child_slot(entry) in self.parented
+        if len(self._spare) + len(self._bearing) >= self.limit:
+            self.hit_cap = True
+            if self._spare:
+                self._spare.popleft()
+            elif spare:
+                return
+        (self._spare if spare else self._bearing).append(entry)
+        if len(self._bearing) > self.bearing_limit:
+            self._bearing.popleft()
+            self.cut = True
+
+    def entries(self) -> "list[Entry]":
+        """The held spawns, oldest first."""
+        return sorted([*self._spare, *self._bearing], key=lambda entry: entry.seq)
+
+
 def find_spawned_entries(
     directory: Path, limit: int, self_parented: "Container[str]" = frozenset()
 ) -> "tuple[list[Entry], bool, bool]":
-    """The NEWEST *limit* ``session/spawned`` entries in *directory*'s surviving log,
-    oldest first, plus two flags: whether any older LOAD-BEARING one was left out
-    (``cut``), and whether the per-unit cap was hit at all (``hit_cap``).
+    """The ``session/spawned`` entries in *directory*'s surviving log that
+    :class:`SpawnWindow` holds, oldest first, plus two flags: whether any LOAD-BEARING
+    one was left out (``cut``: past ``TREE_UNIT_CAP`` of them), and whether the per-unit cap
+    was hit at all (``hit_cap``).
 
     The whole log, every segment, because a creator records its children over its
-    whole life and any of them may still be waiting for a first turn. The newest are
-    kept because the newest children are the ones most likely to have no log of their
-    own yet. A reader holds what it returns, so the bound is the caller's.
+    whole life and any of them may still be waiting for a first turn, so a spawn whose
+    child has no record of its own is held, up to ``TREE_UNIT_CAP`` of them: the most
+    the projection keeps.
 
-    The held set is ALWAYS the newest *limit* spawns of every child, independent of
-    *self_parented* -- a pure function of this log, so a caller may cache it by this
-    log's identity.
+    Up to *limit* spawns the held set is every spawn -- a pure function of this log, so
+    a caller may cache it by this log's identity. Past *limit* (:class:`SpawnWindow`)
+    the spawns of *self_parented* children are evicted, the oldest first; past
+    ``TREE_UNIT_CAP`` load-bearing ones the oldest of those goes too and the read is
+    ``cut``. A capped read is never cached (``hit_cap`` below).
 
     *self_parented* names child slots the caller already knows have a parent edge of
     their OWN -- the child opened a log that names a parent, which the fold applies
     instead of this spawn (:func:`session_tree.fold_tree`: a spawn fills a child's
-    citation "only when none of the child's own records names a parent"). It affects
-    ONLY the ``cut`` flag: an evicted spawn whose child is self-parented is not counted
-    lost, since the fold would discard it anyway. Without this, a long-running creator
+    citation "only when none of the child's own records names a parent"), and which
+    ``created()`` reads as its creation record. An evicted spawn whose child is
+    self-parented is not counted lost. Without this, a long-running creator
     that evicted more than *limit* children over its life -- all long since started and
     self-recorded -- would report ``cut`` on every scan, which the fold's reader turns
     into "lineage unknown" and uses to refuse adopt/release authority checks
@@ -660,16 +723,7 @@ def find_spawned_entries(
         if (first := _segment_first_seq(child)) is not None
     ]
     found.sort(key=lambda pair: pair[0])
-    kept: "deque[Entry]" = deque(maxlen=max(limit, 0))
-    # The held set is the newest *limit* spawns of EVERY child, independent of
-    # *self_parented*: it is cached by the creator log's own identity, so it must stay a
-    # pure function of that log. Filtering the held set by the children's logs would let
-    # a later change to a child's log (its deletion, a retracted parent) leave a stale
-    # cache missing a now-needed edge. *self_parented* instead relaxes only the cut flag:
-    # a dropped spawn is counted lost only when its child is NOT self-parented, since the
-    # fold would discard a self-parented child's spawn anyway.
-    cut = False
-    hit_cap = False
+    window = SpawnWindow(limit, self_parented)
     for _first, segment in found:
         if segment.stat().st_size == 0:
             continue
@@ -683,22 +737,14 @@ def find_spawned_entries(
                         continue
                     entry = Entry.from_dict(parsed)
                     if entry is not None and entry.type == _SPAWNED_TYPE:
-                        # Appending to a full maxlen deque evicts the oldest. The cap
-                        # was hit either way (hit_cap, which gates CACHING); the eviction
-                        # is only a lost answer -- cut, which gates the INCOMPLETE
-                        # signal -- when the evicted child is not self-parented.
-                        if kept.maxlen and len(kept) == kept.maxlen:
-                            hit_cap = True
-                            if _spawned_child_slot(kept[0]) not in self_parented:
-                                cut = True
-                        kept.append(entry)
+                        window.add(entry)
             except UnreadableRecord as exc:
                 # Same conversion :func:`_scan_whole_for_types` makes, so every caller
                 # guards one pair of exception types.
                 raise ValueError(
                     f"crew log segment {segment.name} holds an unreadable record"
                 ) from exc
-    return list(kept), cut, hit_cap
+    return window.entries(), window.cut, window.hit_cap
 
 
 def _type_needle(entry_type: str) -> bytes:

@@ -220,6 +220,7 @@ async def take_runtime_hop(info: Any, manager: Any) -> None:
         raise RuntimeError(f"could not record the move to {backend_to_stored(hop)!r}")
     info.failover_from = info.failover_from or current
     info.backend = hop
+    info.__dict__.pop("_start_backend", None)  # re-read where it now runs (start_backend)
     info.resolved_model = ""
     logger.warning(
         "Subagent %s: %s on %r before any output; agent.acp_failover moved it to %r",

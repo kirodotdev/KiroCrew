@@ -328,9 +328,9 @@ def _read_mcp_registry_mode() -> bool:
     try:
         # Function-local like spec_build._background_agent_model's: importing the
         # loader at module scope closes an import cycle through the config plane.
-        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config import live
 
-        return KiroCrewConfig.load().agent.mcp_registry_mode is True
+        return live.adopted().agent.mcp_registry_mode is True
     except Exception:
         # A config that cannot be loaded is not a governed declaration. Fall back
         # to the base file so a partially broken overlay still cannot flip the

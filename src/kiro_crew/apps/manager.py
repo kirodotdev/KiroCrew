@@ -125,6 +125,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         update_app,
     )
     from kiro_crew.apps.manager_lookup import (  # noqa: F401
+        _DECLARED_MEMO,
+        _DECLARED_MEMO_MAX,
+        _RACY_WINDOW_NS,
+        _READS,
         AgentOwner,
         _absence_is_genuine,
         _add_adoption_row,
@@ -135,8 +139,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _app_display_name,
         _app_registered_agent,
         _declared_agents,
+        _note_read,
         _owner_json,
+        _remembered_declared_agents,
         _screened_spec_path,
+        _stamps,
         app_agent_backend_refusal,
         app_agent_launch_refusal,
         app_command_agent_refusal,
@@ -311,6 +318,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import asyncio  # noqa: F401
     import contextlib  # noqa: F401
+    import contextvars  # noqa: F401
     import errno  # noqa: F401
     import functools  # noqa: F401
     import ipaddress  # noqa: F401

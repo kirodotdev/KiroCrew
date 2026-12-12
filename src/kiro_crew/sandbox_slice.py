@@ -8,7 +8,6 @@ Windows resource ceiling, and :func:`cgroup_scope_argv`. One of the owners
 
 from __future__ import annotations
 
-import errno
 import logging
 import os
 import re
@@ -22,6 +21,7 @@ from kiro_crew import platform_compat
 from kiro_crew.sandbox_cgroup import (
     _CGROUP_AGENTS_SLICE,
     _agents_slice_name,
+    _background_cpu_weight,
     _cgroup_limits_from_config,
     _cgroup_scope_epoch,
     _cpu_controller_delegated,
@@ -29,6 +29,7 @@ from kiro_crew.sandbox_cgroup import (
     _read_resource_limits,
     _scope_memory_high_mb,
     _warn_cgroup_unavailable,
+    _with_host_room,
 )
 
 # Logged under the sandbox's name, which operator log filters, level settings
@@ -104,11 +105,33 @@ def _default_slice_memory_high_mb() -> int:
     try:
         total_bytes = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
         mb = int(total_bytes * _SLICE_MEMORY_HIGH_FRACTION) // (1024 * 1024)
+        # Below the slice's memory.max where a small host lowers that line
+        # (:func:`_with_host_room`), at the same 0.75 : 0.80 proportion to it.
+        share = int(total_bytes * _CGROUP_TOTAL_MEMORY_FRACTION) // (1024 * 1024)
+        line = _with_host_room(share, total_bytes)
+        if line < share:
+            mb = int(line * _SLICE_MEMORY_HIGH_FRACTION / _CGROUP_TOTAL_MEMORY_FRACTION)
         if mb > 0:
             return mb
     except (ValueError, OSError, AttributeError):
         pass
     return _SLICE_FALLBACK_MEMORY_HIGH_MB
+
+
+def _desired_slice_memory_high() -> str:
+    """The slice ``MemoryHigh`` to apply: ``infinity`` while memory limits are lifted.
+
+    ``limits_off.HOST_MEMORY`` (lifted by default). The soft ceiling throttles every
+    agent scope together once their sum passes it: 50 chats on a 32 GB host reached
+    23.1 GB, the kernel throttled every KAS engine, and their ``initialize`` timed
+    out at 90 s. The hard ``MemoryMax`` stays, so the slice is still OOM-killed
+    before the host and the gateway outside it are.
+    """
+    from kiro_crew import limits_off
+
+    if limits_off.lifted(limits_off.HOST_MEMORY):
+        return "infinity"
+    return f"{_default_slice_memory_high_mb()}M"
 
 
 def _ensure_agent_slice_memory_high() -> None:
@@ -137,7 +160,7 @@ def _ensure_agent_slice_memory_high() -> None:
     if _SLICE_MEMHIGH_DISABLED:
         return
     epoch = _cgroup_scope_epoch()
-    desired = f"{_default_slice_memory_high_mb()}M"
+    desired = _desired_slice_memory_high()
     if desired == _SLICE_MEMHIGH_APPLIED:
         return
     try:
@@ -323,6 +346,7 @@ def _reconcile_slice_memory_high_off_thread() -> None:
 # or a POSIX rlimit. The Windows Job object carries per-spawn processes and
 # memory only, so a value set for any of these is accepted but not enforced.
 _WINDOWS_INERT_RESOURCE_LIMIT_KEYS = (
+    "background_cpu_weight",
     "cpu_weight",
     "max_address_space_mb",
     "max_cpu_percent",
@@ -664,16 +688,7 @@ def cgroup_scope_argv(argv: list[str]) -> list[str]:
     # the SHARED slice MemoryHigh, which throttles every runtime together.
     memory_high_mb = _scope_memory_high_mb(max_mem_mb, limits_config)
     memory_high = [] if memory_high_mb is None else ["-p", f"MemoryHigh={memory_high_mb}M"]
-    # Under Shared Crew the scope joins its principal's slice, a child of the
-    # instance slice, so every ceiling above it keeps applying. The lookup is in
-    # memory; any failure takes the instance slice rather than costing the
-    # spawn its ceiling.
-    try:
-        from kiro_crew.shared_crew.containment import scope_parent_slice
-
-        parent_slice = scope_parent_slice() or _agents_slice_name()
-    except Exception:
-        parent_slice = _agents_slice_name()
+    parent_slice = scope_parent_slice_name()
     props = [
         "-p",
         f"TasksMax={max_procs}",
@@ -709,6 +724,64 @@ def cgroup_scope_argv(argv: list[str]) -> list[str]:
         "--",
         *argv,
     ]
+
+
+def scope_parent_slice_name() -> str:
+    """The slice a scope :func:`cgroup_scope_argv` builds now is placed in.
+
+    Under Shared Crew the scope joins its principal's slice, a child of the
+    instance slice, so every ceiling above it keeps applying. The lookup is in
+    memory; any failure takes the instance slice rather than costing the spawn
+    its ceiling.
+    """
+    try:
+        from kiro_crew.shared_crew.containment import scope_parent_slice
+
+        return scope_parent_slice() or _agents_slice_name()
+    except Exception:
+        return _agents_slice_name()
+
+
+def scope_slice_of(argv: list[str]) -> str:
+    """The ``--slice=`` a :func:`cgroup_scope_argv` result names, or ``""`` (no scope)."""
+    try:
+        end = argv.index("--")
+    except ValueError:
+        return ""
+    return next((a.split("=", 1)[1] for a in argv[:end] if a.startswith("--slice=")), "")
+
+
+def background_scope_argv(argv: list[str]) -> list[str]:
+    """*argv* (a :func:`cgroup_scope_argv` result) with the background ``CPUWeight``.
+
+    For an agent engine no person waits on (a dispatched worker's, a workflow
+    step's, cron's, memory cleanup's) and the MCP servers and tools it starts:
+    under CPU contention a person's engine gets the CPU first, and an idle host
+    still gives background work every core. A weight only; no other property
+    changes. An argv with no ``CPUWeight`` property before ``--`` (no scope, no
+    delegated cpu controller) comes back as it is, and so does every argv with the
+    runtime fabric off. Reads config: off the loop.
+    """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return argv
+    try:
+        end = argv.index("--")
+    except ValueError:
+        return argv
+    at = next(
+        (i for i in range(1, end) if argv[i - 1] == "-p" and argv[i].startswith("CPUWeight=")),
+        None,
+    )
+    if at is None:
+        return argv
+    try:
+        weight = int(argv[at].split("=", 1)[1])
+    except ValueError:
+        return argv
+    background = _background_cpu_weight(weight, _read_resource_limits())
+    return [*argv[:at], f"CPUWeight={background}", *argv[at + 1 :]]
 
 
 def name_scope_unit(argv: list[str], token: str, prefix: str = _SCOPE_UNIT_PREFIX) -> list[str]:
@@ -785,12 +858,15 @@ def _default_max_total_tasks(total_memory_mb: int | None = None) -> int:
 
 def _default_max_total_memory_mb() -> int:
     """Default aggregate ``memory.max`` (MB) for the agents slice: a fixed
-    fraction (:data:`_CGROUP_TOTAL_MEMORY_FRACTION`) of physical RAM, falling
+    fraction (:data:`_CGROUP_TOTAL_MEMORY_FRACTION`) of physical RAM, less on a
+    small host (:func:`_with_host_room`), falling
     back to :data:`_CGROUP_FALLBACK_MAX_TOTAL_MEMORY_MB` when RAM is unreadable.
     """
     try:
         total_bytes = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
-        mb = int(total_bytes * _CGROUP_TOTAL_MEMORY_FRACTION) // (1024 * 1024)
+        mb = _with_host_room(
+            int(total_bytes * _CGROUP_TOTAL_MEMORY_FRACTION) // (1024 * 1024), total_bytes
+        )
         if mb > 0:
             return mb
     except (ValueError, OSError, AttributeError):
@@ -933,7 +1009,7 @@ def _fill_unset_parent_limits(systemctl: str, total_mem_mb: int, total_tasks: in
     )
 
 
-def ensure_agents_slice_limits() -> bool:
+def ensure_agents_slice_limits(*, tasks: bool = True) -> bool:
     """Apply the aggregate cgroup ceiling to the agents slice. Idempotent.
 
     Runs ``systemctl --user set-property --runtime`` on the slice
@@ -961,6 +1037,7 @@ def ensure_agents_slice_limits() -> bool:
     Blocking (shells out): call off-loop (``asyncio.to_thread``).
 
     Returns True when the ceiling is in place (now or from an earlier call).
+    With *tasks* False (the pressure sampler's restore) ``TasksMax`` is not written.
     """
     global _SLICE_LIMITS_APPLIED, _SLICE_LIMITS_EPOCH
     if _SLICE_LIMITS_APPLIED:
@@ -993,7 +1070,7 @@ def ensure_agents_slice_limits() -> bool:
         unit,
         f"MemoryMax={total_mem_mb}M",
         "MemorySwapMax=0",
-        f"TasksMax={total_tasks}",
+        *([f"TasksMax={total_tasks}"] if tasks else []),
     ]
     parent = _agents_slice_cgroup_dir()
     target = None if parent is None else _slice_limits_dir(parent)
@@ -1026,14 +1103,14 @@ def ensure_agents_slice_limits() -> bool:
     # A write below the ceiling the slice already had is the one that starves
     # running agents (EAGAIN on fork once the slice fills), so default log
     # levels must keep it.
-    lowered = (prev_tasks or 0) > total_tasks or (prev_mem or 0) > total_mem_mb * 1024 * 1024
+    lowered = (prev_mem or 0) > total_mem_mb * 1024 * 1024
+    lowered = lowered or (tasks and (prev_tasks or 0) > total_tasks)
     logger.log(
         logging.WARNING if lowered else logging.INFO,
-        "aggregate cgroup ceiling on %s: MemoryMax=%dM MemorySwapMax=0 TasksMax=%d, "
+        "aggregate cgroup ceiling on %s: %s, "
         "was pids.max=%s memory.max=%s (per-scope ceilings unchanged)",
         unit,
-        total_mem_mb,
-        total_tasks,
+        " ".join(cmd[5:]),
         prev_tasks or "max",
         prev_mem or "max",
     )
@@ -1164,6 +1241,60 @@ def agents_slice_throttling() -> bool:
 # lazily from the current values on first read: kills that predate this
 # process must not fire a spurious warning at boot.
 _SLICE_OOM_SEEN: dict[str, int] | None = None
+# Whether this process already put its own pair back once: the first restore
+# logs a WARNING, later ones INFO, so a writer every tick floods nothing.
+_SLICE_MEMHIGH_RESTORED = False
+
+
+def _restore_own_slice_pair(slice_dir: Path) -> None:
+    """Put this process's own ``MemoryHigh`` and ``MemoryMax`` back where they are past.
+
+    Only with the runtime fabric on. A process with it off writes main's pair once
+    per login session (a higher ``MemoryMax`` under 15 GiB, a finite ``MemoryHigh``
+    where this one lifts it), which this process's start and caches would keep.
+    Each half is written only one way, so a restore never raises ``MemoryMax`` and
+    two gateways never take turns: ``MemoryHigh`` when the slice reads it finite
+    where this process lifts it, or above its own finite line; ``MemoryMax`` (with
+    ``MemorySwapMax=0``, which only tightens) when the slice reads it above its own
+    line. A restore does not write ``TasksMax``. ``MemoryHigh`` goes first, under the
+    reconcile mutex. It writes neither when the result would hold ``memory.high``
+    above ``memory.max``, while its ``MemoryHigh`` is disarmed, or when the high write
+    fails: then the pair it read stays. A process whose configured
+    ``max_total_memory_mb`` is below its own finite ``MemoryHigh`` has that inverted
+    pair as its own, so after an off write of main's pair it writes neither half:
+    main, which has no restore, ends the same.
+    """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    global _SLICE_MEMHIGH_APPLIED, _SLICE_LIMITS_APPLIED, _SLICE_MEMHIGH_RESTORED
+    if not runtime_fabric_on() or _SLICE_MEMHIGH_DISABLED or not _SLICE_LIMITS_APPLIED:
+        return
+    own = _desired_slice_memory_high()
+    own_high = None if own == "infinity" else int(own[:-1]) * 1024 * 1024
+    own_max = _slice_limits_from_config()[0] * 1024 * 1024
+    high = read_cgroup_int(slice_dir / "memory.high")
+    mem_max = read_cgroup_int(_slice_limits_dir(slice_dir) / "memory.max")
+    high_off = high is not None and (own_high is None or high > own_high)
+    max_off = mem_max is not None and mem_max > own_max
+    after_high, after_max = (own_high if high_off else high), (own_max if max_off else mem_max)
+    inverted = after_high is not None and after_max is not None and after_high > after_max
+    if not (high_off or max_off) or inverted:
+        return
+    past = [f"memory.high {high}"] * high_off + [f"memory.max {mem_max}"] * max_off
+    level = logging.INFO if _SLICE_MEMHIGH_RESTORED else logging.WARNING
+    logger.log(
+        level, "agent slice %s set elsewhere: re-applying this gateway's line", " and ".join(past)
+    )
+    _SLICE_MEMHIGH_RESTORED = True
+    with _SLICE_MEMHIGH_MUTEX:
+        if high_off:
+            _SLICE_MEMHIGH_APPLIED = None
+            _ensure_agent_slice_memory_high()
+            if _SLICE_MEMHIGH_DISABLED:
+                return
+        if max_off:
+            _SLICE_LIMITS_APPLIED = False
+            ensure_agents_slice_limits(tasks=False)
 
 
 def check_agents_slice_pressure() -> str | None:
@@ -1209,6 +1340,7 @@ def check_agents_slice_pressure() -> str | None:
                 ensure_agents_slice_limits()
         except OSError:
             pass
+    _restore_own_slice_pair(slice_dir)
     events = _read_cgroup_counters(slice_dir / "memory.events")
     local = _read_cgroup_counters(slice_dir / "memory.events.local")
     # ``oom_kill`` counts processes killed by ANY OOM killer, the host-wide
@@ -1296,316 +1428,3 @@ def check_agents_slice_pressure() -> str | None:
     )
     logger.warning("%s", message)
     return message
-
-
-# ── proactive page-cache reclaim on the agents slice ──
-# The kernel charges page cache to the cgroup that read the file, so ordinary
-# file-heavy agent work (build trees, checkouts, logs) fills the slice's
-# memory.high with CLEAN cache. memory.current then sits at memory.high and the
-# kernel throttles the whole agent subtree while it reclaims, even though almost
-# none of that memory is process memory. Writing the slice's memory.reclaim
-# drops the cache up front, so the throttle never engages for cache alone. The
-# resource-pressure sampler calls reclaim_agents_slice_page_cache() from its
-# worker thread every tick; the writes themselves run in their own thread so a
-# slow reclaim cannot eat the sampler's probe budget.
-
-# Default trigger: reclaim once memory.current reaches this percent of
-# memory.high. Overridden by resource_limits.slice_reclaim_trigger_pct (0 turns
-# the feature off; 50..99 is accepted, anything else uses this default).
-_SLICE_RECLAIM_DEFAULT_TRIGGER_PCT = 95
-_SLICE_RECLAIM_MIN_TRIGGER_PCT = 50
-_SLICE_RECLAIM_MAX_TRIGGER_PCT = 99
-# Reclaim brings memory.current down to about this fraction of memory.high --
-# or ten points under a lower configured trigger, so a reclaim always ends
-# below the line that started it.
-_SLICE_RECLAIM_TARGET_FRACTION = 0.85
-_SLICE_RECLAIM_TARGET_GAP_PCT = 10
-# Only reclaim when reclaimable file cache is at least this share of
-# memory.current. Below it the pressure is process memory, which reclaim
-# cannot free without swap, so writing would only stall the slice.
-_SLICE_RECLAIM_FILE_SHARE_MIN = 0.5
-# One memory.reclaim write asks for at most this much; the kernel holds the
-# writer until it has reclaimed the amount or given up, so a bounded chunk
-# bounds one write.
-_SLICE_RECLAIM_CHUNK_BYTES = 1024 * 1024 * 1024
-# An episode stops issuing chunks after this long; whatever is left waits for
-# the next episode.
-_SLICE_RECLAIM_EPISODE_BUDGET_SECS = 10.0
-# At most one episode per this many seconds.
-_SLICE_RECLAIM_MIN_INTERVAL_SECS = 60.0
-# A planned reclaim smaller than this is skipped. Arbitrary: a few MiB is too
-# little cache to be what holds a slice at its ceiling.
-_SLICE_RECLAIM_MIN_BYTES = 4 * 1024 * 1024
-# Host swap is read here. Module-level so tests can point it at a file.
-_PROC_MEMINFO = "/proc/meminfo"
-
-# Set after memory.reclaim proved unusable (missing on a pre-5.19 kernel,
-# refused, or rejected); the feature then stays off for the process.
-_SLICE_RECLAIM_DISARMED = False
-# time.monotonic() when the last episode started, for the rate limit.
-_SLICE_RECLAIM_LAST_AT: float | None = None
-# Held by the running episode's thread, so episodes never overlap.
-_SLICE_RECLAIM_LOCK = threading.Lock()
-# Each "skipped" reason is logged once per process at INFO.
-_SLICE_RECLAIM_SKIP_LOGGED: set[str] = set()
-
-
-def _slice_reclaim_trigger_pct() -> int:
-    """The configured trigger percent, ``0`` when the feature is off.
-
-    ``resource_limits.slice_reclaim_trigger_pct``: unset uses
-    :data:`_SLICE_RECLAIM_DEFAULT_TRIGGER_PCT`, ``0`` is off, 50..99 is used as
-    written, and a value the parse refuses or one under 50 uses the default.
-    """
-    try:
-        # circular import: same function-level pattern as _cgroup_limits_from_config.
-        # The full load, so a value (the off switch included) set only in the
-        # config.local.json overlay counts.
-        from kiro_crew.config.loader import KiroCrewConfig
-
-        pct = KiroCrewConfig.load().resource_limits.slice_reclaim_trigger_pct
-    except Exception:
-        logger.debug("slice reclaim: config unavailable, using the default trigger")
-        return _SLICE_RECLAIM_DEFAULT_TRIGGER_PCT
-    if pct == 0:
-        return 0
-    if pct is None or not (_SLICE_RECLAIM_MIN_TRIGGER_PCT <= pct <= _SLICE_RECLAIM_MAX_TRIGGER_PCT):
-        return _SLICE_RECLAIM_DEFAULT_TRIGGER_PCT
-    return pct
-
-
-def _slice_reclaimable_file(stat: dict[str, int]) -> int:
-    """Clean file cache reclaim can drop without writeback or swap.
-
-    In cgroup v2 ``file`` includes ``shmem`` (tmpfs, shared anonymous memory),
-    which reclaim can only swap, and dirty or in-flight pages need writeback
-    first; none of those count.
-    """
-    reclaimable = (
-        stat.get("file", 0)
-        - stat.get("shmem", 0)
-        - stat.get("file_dirty", 0)
-        - stat.get("file_writeback", 0)
-    )
-    return max(reclaimable, 0)
-
-
-def _plan_slice_reclaim(
-    slice_dir: Path, trigger_pct: int
-) -> tuple[int, int, dict[str, int]] | None:
-    """``(bytes_to_reclaim, target_current, memory.stat)``, or None for no reclaim.
-
-    All three must hold: ``memory.high`` is finite, ``memory.current`` is at
-    least *trigger_pct* percent of it, and reclaimable file cache is at least
-    :data:`_SLICE_RECLAIM_FILE_SHARE_MIN` of ``memory.current``. The amount
-    brings ``memory.current`` to the target, capped at the reclaimable cache.
-    """
-    high = read_cgroup_int(slice_dir / "memory.high")
-    current = read_cgroup_int(slice_dir / "memory.current")
-    if not high or current is None or current * 100 < high * trigger_pct:
-        return None
-    stat = _read_cgroup_counters(slice_dir / "memory.stat")
-    reclaimable = _slice_reclaimable_file(stat)
-    if reclaimable < current * _SLICE_RECLAIM_FILE_SHARE_MIN:
-        return None
-    target_fraction = min(
-        _SLICE_RECLAIM_TARGET_FRACTION, (trigger_pct - _SLICE_RECLAIM_TARGET_GAP_PCT) / 100
-    )
-    target = int(high * target_fraction)
-    amount = min(current - target, reclaimable)
-    if amount < _SLICE_RECLAIM_MIN_BYTES:
-        return None
-    return amount, target, stat
-
-
-def _host_swap_total_kb() -> int | None:
-    """``SwapTotal`` from ``/proc/meminfo`` in kB, or None when unreadable."""
-    try:
-        for line in Path(_PROC_MEMINFO).read_text(encoding="utf-8").splitlines():
-            key, _, rest = line.partition(":")
-            if key == "SwapTotal":
-                value = rest.split()
-                return int(value[0]) if value and value[0].isdigit() else None
-    except OSError:
-        return None
-    return None
-
-
-def _slice_reclaim_cannot_swap(slice_dir: Path) -> bool:
-    """Whether a reclaim on the slice can only drop cache, never swap anon out.
-
-    True when the slice's ``memory.swap.max`` reads ``0`` (what
-    ``ensure_agents_slice_limits`` sets with ``MemorySwapMax=0``) or the host
-    has no swap at all. Anything unreadable counts as "might swap".
-    """
-    if read_cgroup_int(slice_dir / "memory.swap.max") == 0:
-        return True
-    return _host_swap_total_kb() == 0
-
-
-def _write_memory_reclaim(path: Path, nbytes: int) -> None:
-    """Ask the kernel to reclaim *nbytes* from the cgroup owning *path*.
-
-    Raises ``OSError`` as the kernel reports it: ``EAGAIN`` means it reclaimed
-    less than asked.
-    """
-    fd = os.open(path, os.O_WRONLY | getattr(os, "O_CLOEXEC", 0))
-    try:
-        os.write(fd, str(nbytes).encode("ascii"))
-    finally:
-        os.close(fd)
-
-
-def _disarm_slice_reclaim(reason: object, *, level: int = logging.WARNING) -> None:
-    """Turn the reclaim off for this process, with one log line at *level*."""
-    global _SLICE_RECLAIM_DISARMED
-    if _SLICE_RECLAIM_DISARMED:
-        return
-    _SLICE_RECLAIM_DISARMED = True
-    logger.log(
-        level,
-        "agent slice %s: proactive page-cache reclaim is off for this process (%s); "
-        "the slice MemoryHigh ceiling still applies. See "
-        "https://github.com/kirodotdev/KiroCrew/blob/main/"
-        "docs/architecture/resource-protection.md",
-        _CGROUP_AGENTS_SLICE,
-        reason,
-    )
-
-
-def _log_slice_reclaim_skip_once(reason: str) -> None:
-    if reason in _SLICE_RECLAIM_SKIP_LOGGED:
-        return
-    _SLICE_RECLAIM_SKIP_LOGGED.add(reason)
-    logger.info("agent slice %s: page-cache reclaim skipped: %s", _CGROUP_AGENTS_SLICE, reason)
-
-
-def _run_slice_reclaim_episode(slice_dir: Path, amount: int, target: int) -> None:
-    """Write *amount* bytes to the slice's ``memory.reclaim`` in bounded chunks.
-
-    Stops early once ``memory.current`` reaches *target*, when the kernel
-    answers ``EAGAIN`` (it reclaimed less than asked, which is normal), or when
-    the episode's time budget runs out. Any other error disarms the feature.
-    Logs one INFO line with the before and after figures. Never raises; always
-    releases :data:`_SLICE_RECLAIM_LOCK`.
-    """
-    try:
-        before_current = read_cgroup_int(slice_dir / "memory.current")
-        before = _read_cgroup_counters(slice_dir / "memory.stat")
-        reclaim_path = slice_dir / "memory.reclaim"
-        deadline = time.monotonic() + _SLICE_RECLAIM_EPISODE_BUDGET_SECS
-        remaining = amount
-        requested = 0
-        while remaining > 0:
-            chunk = min(_SLICE_RECLAIM_CHUNK_BYTES, remaining)
-            try:
-                _write_memory_reclaim(reclaim_path, chunk)
-            except OSError as exc:
-                if exc.errno == errno.EAGAIN:
-                    logger.debug("agent slice reclaim: kernel reclaimed less than %d bytes", chunk)
-                    requested += chunk
-                    break
-                _disarm_slice_reclaim(f"memory.reclaim write failed: {exc}")
-                return
-            requested += chunk
-            remaining -= chunk
-            current = read_cgroup_int(slice_dir / "memory.current")
-            if current is not None and current <= target:
-                break
-            if time.monotonic() >= deadline:
-                break
-        after_current = read_cgroup_int(slice_dir / "memory.current")
-        after = _read_cgroup_counters(slice_dir / "memory.stat")
-        logger.info(
-            "agent slice %s: reclaimed page cache (asked %d bytes): memory.current "
-            "%s -> %s, file %d -> %d, anon %d -> %d",
-            _CGROUP_AGENTS_SLICE,
-            requested,
-            before_current,
-            after_current,
-            before.get("file", 0),
-            after.get("file", 0),
-            before.get("anon", 0),
-            after.get("anon", 0),
-        )
-    except Exception:
-        logger.debug("agent slice reclaim episode failed", exc_info=True)
-    finally:
-        _SLICE_RECLAIM_LOCK.release()
-
-
-def reclaim_agents_slice_page_cache() -> threading.Thread | None:
-    """Start a page-cache reclaim on the agents slice when clean cache holds it at its ceiling.
-
-    Called each tick of the resource-pressure sampler, from its worker thread.
-    The decision costs a handful of cgroup file reads and, once the slice is
-    near its ceiling, one config load; when it says reclaim, the
-    writes run in a new daemon thread, which is returned so a caller can wait
-    for it. Returns None when nothing was started.
-
-    Nothing happens when the slice cannot be read (not Linux, no cgroup v2, the
-    slice not materialized), inside a pod (``KIROCREW_POD`` set: the slice is
-    the user's live one), when the feature is off
-    (``resource_limits.slice_reclaim_trigger_pct`` = 0) or disarmed, within
-    :data:`_SLICE_RECLAIM_MIN_INTERVAL_SECS` of the last episode, or when a
-    reclaim could push process memory to swap. Never raises.
-    """
-    global _SLICE_RECLAIM_LAST_AT
-    if _SLICE_RECLAIM_DISARMED:
-        return None
-    # A pod gateway shares the user's slice with the live one; only a gateway
-    # outside a pod reclaims it.
-    if os.environ.get("KIROCREW_POD"):
-        return None
-    try:
-        slice_dir = _agents_slice_cgroup_dir()
-        if slice_dir is None:
-            return None
-        now = time.monotonic()
-        last = _SLICE_RECLAIM_LAST_AT
-        if last is not None and now - last < _SLICE_RECLAIM_MIN_INTERVAL_SECS:
-            return None
-        # Cheap pre-check before the config read: no accepted trigger is under
-        # the minimum percent, so a slice below it never needs the config.
-        high = read_cgroup_int(slice_dir / "memory.high")
-        current = read_cgroup_int(slice_dir / "memory.current")
-        if not high or current is None or current * 100 < high * _SLICE_RECLAIM_MIN_TRIGGER_PCT:
-            return None
-        trigger_pct = _slice_reclaim_trigger_pct()
-        if trigger_pct == 0:
-            return None
-        plan = _plan_slice_reclaim(slice_dir, trigger_pct)
-        if plan is None:
-            return None
-        amount, target, _stat = plan
-        if not _slice_reclaim_cannot_swap(slice_dir):
-            _log_slice_reclaim_skip_once(
-                "the slice may swap (memory.swap.max is not 0 and the host has swap), "
-                "so a reclaim could push agent memory to swap"
-            )
-            return None
-        if not (slice_dir / "memory.reclaim").exists():
-            # The normal state on an older kernel, not a fault.
-            _disarm_slice_reclaim(
-                "this kernel has no memory.reclaim (needs Linux 5.19+)", level=logging.INFO
-            )
-            return None
-        if not _SLICE_RECLAIM_LOCK.acquire(blocking=False):
-            return None
-        _SLICE_RECLAIM_LAST_AT = now
-        worker = threading.Thread(
-            target=_run_slice_reclaim_episode,
-            args=(slice_dir, amount, target),
-            name="agent-slice-reclaim",
-            daemon=True,
-        )
-        try:
-            worker.start()
-        except RuntimeError:
-            _SLICE_RECLAIM_LOCK.release()
-            logger.debug("agent slice reclaim: could not start the worker thread")
-            return None
-        return worker
-    except Exception:
-        logger.debug("agent slice reclaim check failed", exc_info=True)
-        return None

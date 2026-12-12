@@ -28,14 +28,25 @@ from kiro_crew.sel import sel
 from kiro_crew.session_directive import neutralize_markers
 from kiro_crew.validation_parts.field_engine import ValidationError
 
-# Max tools/call requests buffered while a tool worker is busy.
-# Overflow gets an immediate JSON-RPC busy error instead of silence.
+# Max tools/call requests buffered while a tool worker is busy; overflow gets a
+# JSON-RPC busy error. Main's bound, the one the loop enforces with the runtime
+# fabric off.
 PENDING_CALLS_MAX = 32
+# The bound with the runtime fabric on: a memory bound only (a request is a small
+# dict, about 1 KB), sized past any fleet one gateway runs (many conductors of 1000
+# workers, each worker's calls), so a call waits its turn instead of being refused.
+FABRIC_PENDING_CALLS_MAX = 65536
+# How long a buffered ``kirocrew-secrets`` call may wait for the worker before it
+# is answered busy (``run_mcp_stdio_loop(pending_wait_max_secs=)``): its approved
+# grant's life is sized on it (``mediated_request_capability``). Every other
+# server's buffered call waits as long as its caller does.
+PENDING_CALL_WAIT_MAX_SECONDS = 2560.0
 
 # One gateway pool shares one backend: bound what the pending queue drains into.
-# Each parked entry holds a dict slot and at most one pool step; twice the queue
-# bound leaves generous room for waiting calls without unbounded retention.
-DEFERRED_PARKED_MAX = 64
+# A parked entry is a dict slot; its steps run on the bounded step pool. Refusing a
+# parked call may repeat work it already did (a spawn POSTed its children), so the
+# bound sits past any fleet one gateway runs, as the pending queue's does.
+DEFERRED_PARKED_MAX = 16384
 
 # Max cancelled-request ids retained. ``notifications/cancelled`` can arrive
 # for any request id over the life of the (long-lived, per-session) MCP server
@@ -170,6 +181,11 @@ class DeferredTool:
         """
         return None
 
+    def watch(self) -> Any:
+        """The handle a loop watches this call through instead of stepping it, or
+        ``None`` (the default): see :mod:`kiro_crew.mcp_ask_watch`."""
+        return None
+
     def on_answered(self, written: bool) -> None:
         """Hook run once, AFTER the driver wrote the answer that carries the text
         :meth:`on_settled` was handed.
@@ -196,6 +212,88 @@ class DeferredTool:
         has always had: :meth:`on_answered` with False.
         """
         self.on_answered(False)
+
+
+#: Threads a server that runs every call off its tool thread
+#: (``run_mcp_stdio_loop(offload_calls=True)``) runs them on. Each Crew call mostly
+#: waits on a loopback round trip to the gateway, so this is how many callers one
+#: shared backend serves at once.
+OFFLOAD_STEP_WORKERS = 32
+
+#: What a whole call the loop must stop answering is answered with once it has
+#: started: it may have done some or all of its work, so "retry" could repeat it.
+ABANDONED_WHILE_RUNNING = (
+    "This call was still running when the server had to stop answering it, so its "
+    "outcome is unknown: some or all of it may have taken effect. Do not repeat it "
+    "as it was; first check what it would have changed, then redo only what is missing."
+)
+
+
+class OnStepPool(DeferredTool):
+    """A tool call that runs, whole, as its first step on the step pool.
+
+    One shared Crew backend serves every session of the gateway through one tool
+    thread, and a call that held it for its whole length held every other session's
+    call behind it (the 1000-worker run: reports waited 1680 s behind a board read).
+    The loop wraps each call in one of these when the server asks
+    (``offload_calls``): the tool thread frees at once, and a call that is itself
+    deferred carries on as its own steps.
+    """
+
+    def __init__(self, run: Callable[[], "str | DeferredTool"]) -> None:
+        self._run: "Callable[[], str | DeferredTool] | None" = run
+        self._inner: DeferredTool | None = None
+        self._queued_at = time.monotonic()
+        self.phase = "queued"
+
+    @property
+    def whole_call(self) -> bool:
+        """Still queued or running as one whole call (not yet its own steps)."""
+        return self._inner is None
+
+    def due_at(self) -> float:
+        return self._inner.due_at() if self._inner is not None else self._queued_at
+
+    def step(self) -> str | None:
+        if self._inner is not None:
+            return self._inner.step()
+        run, self._run = self._run, None
+        if run is None:  # pragma: no cover - the driver never steps a settled call
+            return None
+        self.phase = "running"
+        result = run()
+        if isinstance(result, DeferredTool):
+            self._inner = result
+            return None
+        return result
+
+    def cancel(self) -> None:
+        self._run = None
+        if self._inner is not None:
+            self._inner.cancel()
+
+    def progress_phase(self) -> str:
+        return self._inner.progress_phase() if self._inner is not None else self.phase
+
+    def abandon(self) -> str | None:
+        if self._inner is not None:
+            return self._inner.abandon()
+        if self.phase == "running":
+            # Started: some or all of its work may be done, so a retry may repeat it.
+            return ABANDONED_WHILE_RUNNING
+        # Not run yet: nothing was done, so the caller may retry.
+        return None
+
+    def on_settled(self, text: str) -> None:
+        if self._inner is not None:
+            self._inner.on_settled(text)
+
+    def on_answered(self, written: bool) -> None:
+        if self._inner is not None:
+            self._inner.on_answered(written)
+
+    def watch(self) -> Any:
+        return self._inner.watch() if self._inner is not None else None
 
 
 def drive_deferred(deferred: DeferredTool, *, clock: Any = time) -> str:
@@ -254,6 +352,9 @@ class _MappedDeferred(DeferredTool):
     def on_answered(self, written: bool) -> None:
         self._inner.on_answered(written)
 
+    def watch(self) -> Any:
+        return self._inner.watch()
+
     def on_relayed(self, text: str) -> None:
         self._inner.on_relayed(text)
 
@@ -278,13 +379,17 @@ PROGRESS_HEARTBEAT_SECS = 30.0
 DEFERRED_STEP_STUCK_SECS = 60.0
 
 #: Threads the loop runs deferred steps on. A ``wait`` step is a millisecond
-#: keepalive, but an ``ask_question`` step holds the server's fixed
-#: ``ASK_WAIT_SLICE_SECS`` long-poll, a parent's resume probe is held server-side
+#: keepalive; the parked asks share at most ``mcp_ask_watch.WATCH_JOBS`` watch
+#: requests of one ``ASK_WAIT_SLICE_SECS`` slice each, a parent's resume probe is held server-side
 #: up to 8s and a ``spawn_sub_agents`` pass waits on its children for up to 2s (in
 #: at most half of these threads at once), so the pool is sized
 #: for a few of those in flight at once without starving the quick steps. The
 #: bound exists so a gateway that stops answering cannot grow threads without limit.
 DEFERRED_STEP_WORKERS = 8
+
+
+#: :meth:`_StepPool.submit`'s rank for a step whose caller names no origin.
+STEP_RANK_DEFAULT = 2
 
 
 class _StepPool:
@@ -294,12 +399,21 @@ class _StepPool:
     the item, so a failed thread start raises while the item still runs later,
     consuming an answer for a call already failed. Here ``submit`` cannot fail;
     only construction can, with nothing queued. A partly started pool is released
-    and construction raises, because ``DEFERRED_PARKED_MAX`` assumes ``workers``
-    threads and too few would delay an ask's poll past its answer grace.
+    and construction raises, because the ask watch (``mcp_ask_watch``) assumes
+    ``workers`` threads and too few would delay an ask's poll past its answer grace.
     """
 
+    #: Below every step, so a worker exits only once the queue ahead of it drains.
+    _SHUTDOWN_RANK = 1 << 30
+
     def __init__(self, workers: int, name: str) -> None:
-        self._queue: "queue.SimpleQueue[_StepPool._Item | None]" = queue.SimpleQueue()
+        import itertools  # the facade's import inventory is frozen
+
+        #: ``(rank, seq, item)``: a lower rank first (``submit``), arrival order within.
+        self._queue: "queue.PriorityQueue[tuple[int, int, _StepPool._Item | None]]" = (
+            queue.PriorityQueue()
+        )
+        self._seq = itertools.count()
         self._threads: list[threading.Thread] = []
         for i in range(workers):
             thread = threading.Thread(target=self._run, name=f"{name}-{i}", daemon=True)
@@ -332,15 +446,21 @@ class _StepPool:
                 self.fn = None
                 self.args = ()
 
-    def submit(self, fn: Callable[..., Any], *args: Any) -> "concurrent.futures.Future[Any]":
-        """Queue ``fn(*args)``; never starts a thread, so it never raises."""
+    def submit(
+        self, fn: Callable[..., Any], *args: Any, rank: int = STEP_RANK_DEFAULT
+    ) -> "concurrent.futures.Future[Any]":
+        """Queue ``fn(*args)``; never starts a thread, so it never raises.
+
+        A lower *rank* runs first (a person's call, then a conductor's: the
+        dispatch loop's ``step_rank``), each rank in arrival order.
+        """
         item = self._Item(fn, args)
-        self._queue.put(item)
+        self._queue.put((rank, next(self._seq), item))
         return item.fut
 
     def _run(self) -> None:
         while True:
-            item = self._queue.get()
+            _rank, _seq, item = self._queue.get()
             if item is None:
                 return
             fut, fn, args = item.fut, item.fn, item.args
@@ -356,7 +476,7 @@ class _StepPool:
     def shutdown(self) -> None:
         """Let every worker exit once the queue ahead of the sentinel drains."""
         for _ in self._threads:
-            self._queue.put(None)
+            self._queue.put((self._SHUTDOWN_RANK, next(self._seq), None))
 
 
 class _DeferredEntry:
@@ -670,6 +790,9 @@ class _AuditedDeferred(DeferredTool):
 
     def on_answered(self, written: bool) -> None:
         self._inner.on_answered(written)
+
+    def watch(self) -> Any:
+        return self._inner.watch()
 
     def on_relayed(self, text: str) -> None:
         self._inner.on_relayed(text)

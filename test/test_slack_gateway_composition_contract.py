@@ -311,6 +311,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_refresh_mcp_resolutions", "async method", "(self) -> 'dict'"),
         ("_stop_mcp_broker", "async method", "(self) -> 'None'"),
         ("_stop_mcp_broker_for_exit", "async method", "(self) -> 'None'"),
+        ("_keep_mcp_handshakes", "async method", "(self, *, restarting: 'bool') -> 'None'"),
         (
             "_refresh_mcp_overlays",
             "async method",

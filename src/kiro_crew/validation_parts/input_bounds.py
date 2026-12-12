@@ -28,7 +28,7 @@ MAX_LONG_STRING = 50_000  # task specs, inline content
 # audit write, and for a steer an RPC that suspends -- so an unbounded audience is
 # a way to occupy the event loop for as long as the caller likes.
 #
-# The VALUE is tied to ``dashboard.state.MAX_SLOTS_PER_CREATOR`` (50, the default
+# The VALUE is tied to ``dashboard.state.MAX_SLOTS_PER_CREATOR`` (the default
 # per-creator slot cap) and must never fall below it. The broadcast's `all: true` audience is "every live session
 # this caller created" (``broadcast_audience``), and that set is bounded by the
 # per-creator slot cap and by nothing else -- so a cap under it makes the
@@ -39,7 +39,7 @@ MAX_LONG_STRING = 50_000  # task specs, inline content
 # of merely unlikely to.
 #
 # shortcut: this bound does not follow ``session.max_per_creator``. An owner who
-# raises that setting above 50 lets one creator hold more sessions than one
+# raises that setting above the bound lets one creator hold more sessions than one
 # broadcast reaches, so its `all: true` then answers ``too_many_targets`` and the
 # caller sends to named subsets of up to this many. Upgrade when a creator that
 # large needs one-call fan-out: the request budget below must grow with it.
@@ -49,14 +49,30 @@ MAX_LONG_STRING = 50_000  # task specs, inline content
 # held by a test instead: ``test_session_broadcast.py`` asserts
 # ``MAX_BROADCAST_TARGETS >= MAX_SLOTS_PER_CREATOR``. Raise that cap and the test
 # names this line; lower this one and it names it too. A full audience of slow
-# targets takes ``cap * BROADCAST_TARGET_ALLOWANCE_SECS`` (250 s), longer than an
+# targets takes ``cap * BROADCAST_TARGET_ALLOWANCE_SECS``, longer than an
 # MCP tool call lives, so the backend stops starting targets at
 # ``BROADCAST_DELIVERY_BUDGET_SECS`` and the targets past it come back unsent.
 #
 # It lives HERE, with the other input bounds, because the argument schema and the
 # verb must refuse at the same number: two literals would let one layer enforce a
 # stale cap while the other's refusal code and documentation named a different one.
+#
+# This is main's bound, in force while the runtime fabric is off; with it on the
+# bound is :data:`FABRIC_MAX_BROADCAST_TARGETS`, as the per-creator cap is 256 there.
+# The argument schema is built at import, before the switch is frozen, so it carries
+# the fabric's number as its outer bound in both states, and every verb that handles
+# the call refuses past :func:`max_broadcast_targets`, the bound in force, before it
+# delivers to anyone.
 MAX_BROADCAST_TARGETS = 50
+FABRIC_MAX_BROADCAST_TARGETS = 256
+
+
+def max_broadcast_targets() -> int:
+    """The broadcast audience bound in force now (the fabric's with it on)."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    return FABRIC_MAX_BROADCAST_TARGETS if runtime_fabric_on() else MAX_BROADCAST_TARGETS
+
 
 # Maximum session-status rows retained for a caller. Unlike the live-slot cap,
 # this bounds the durable transcript roster left by sessions that were created

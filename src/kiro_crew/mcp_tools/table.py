@@ -41,6 +41,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
+from kiro_crew.fabric_fields import tool_off
 from kiro_crew.mcp_shared import call_tool_with_logging
 from kiro_crew.mcp_tool_titles import with_titles
 from kiro_crew.mcp_tools.dashboard_client import (
@@ -227,7 +228,7 @@ class ToolTable:
 
     def validate(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         """``args`` checked against ``name``'s registered schema, or as sent."""
-        schema = self._validators.get(name)
+        schema = None if tool_off(name) else self._validators.get(name)
         if schema:
             return validate_tool_args(args, schema)
         return args
@@ -238,7 +239,8 @@ class ToolTable:
         A body's exceptions propagate, exactly as the stdio loop has always
         received them.
         """
-        tool = self._by_name.get(name)
+        # A runtime fabric tool is unknown while the fabric is off, as on main.
+        tool = None if tool_off(name) else self._by_name.get(name)
         session_key = ctx.caller.attribution() or self.server
 
         def _dispatch(_name: str, valid: dict[str, Any]) -> str:

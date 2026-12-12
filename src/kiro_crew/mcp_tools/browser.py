@@ -60,6 +60,7 @@ from kiro_crew.chat_attachments import _encode_destination
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
+from kiro_crew.mcp_tools.ask_watch import WatchedAsk
 from kiro_crew.mcp_tools.catalog.browser import (  # noqa: F401
     BROWSER_OPS,
     _ask_roles,
@@ -934,7 +935,7 @@ def _card_wait(
     )
 
 
-class _CardWait(DeferredTool):
+class _CardWait(WatchedAsk, DeferredTool):
     """The parked ``js``, ``cdp`` or ``http_get`` while the user decides on its card.
 
     The card is a blocking agent ask the op route opened
@@ -971,6 +972,9 @@ class _CardWait(DeferredTool):
     def progress_phase(self) -> str:
         return self.phase
 
+    def watch_key(self) -> str:
+        return self.session_header
+
     def cancel(self) -> None:
         try:
             mcp_core._post(
@@ -994,14 +998,14 @@ class _CardWait(DeferredTool):
             pass
         reply = mcp_core._post(
             f"/api/agent-ask/{self.ask_id}/wait",
-            {},
+            self.wait_body(),
             timeout=ASK_WAIT_SLICE_SECS + 15,
             session_key=self.session_header,
         )
         answered = reply.get("status") if isinstance(reply, dict) else None
         if answered == "pending":
             self.errors = 0
-            self.next_due = mcp_core.time.monotonic()
+            self.next_due = self.next_poll_at()
             return None
         if not answered:
             self.errors += 1

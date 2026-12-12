@@ -172,6 +172,8 @@ from kiro_crew.agent_parts.spec_grants import (
     _WORKER_WORK_GRANTS,
 )
 from kiro_crew.agent_parts.spec_lookup import (
+    _SCANNED_NAMES,
+    _SCANNED_NAMES_MAX,
     _claimed_pin_path,
     _conflicting_spec_for,
     _pinned_spec_path,
@@ -542,6 +544,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
     )
     from kiro_crew.agent_materialization.worker_agent import (  # noqa: F401
         _DEFAULT_SPEC_OBSERVATION_ATTEMPTS,
+        _DERIVED_AGENTS,
         _WORKER_AGENT_FILENAME,
         _WORKER_MIRRORED_KEYS,
         _WORKER_MIRRORED_SHAPES,
@@ -1225,6 +1228,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "rederive_worker_agent",
         "_install_dashboard_author_agent",
         "_WORKER_AGENT_FILENAME",
+        "_DERIVED_AGENTS",
     ),
     "kiro_crew.agent_materialization.guide_platform": (
         "grant_guide_platform_once",

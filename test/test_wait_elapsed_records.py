@@ -18,7 +18,7 @@ import pytest
 from kiro_crew import embeddings_child, executors, kiro_cli, kiro_prerequisite
 from kiro_crew import sandbox as sandbox_mod
 from kiro_crew.kiro_prerequisite_process import ProcessResult
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import await_until, until_parked
 
 
 class _Clock:
@@ -171,7 +171,8 @@ async def test_a_long_unbounded_admission_wait_logs_one_debug_line(monkeypatch, 
     for _ in range(held):
         await admission.acquire()
     run = asyncio.ensure_future(executors.run_in_memory_background_pool(lambda: "done"))
-    await asyncio.sleep(0)
+    # Parked on the admission itself, past the background place taken before it.
+    await until_parked(admission)
     assert not run.done()
     clock.now += 6.0
     for _ in range(held):

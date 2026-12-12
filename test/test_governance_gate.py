@@ -203,3 +203,33 @@ def test_file_read_title_not_name_gate_governed(profiles_dir, monkeypatch):
     hooks = HookManager()
     result = hooks.on_tool_call("Reading /home/user/project/file.txt", session_key="dashboard:s")
     assert result.action != TOOL_DENY
+
+
+def test_a_deny_saved_while_a_session_runs_binds_its_next_call(profiles_dir, monkeypatch):
+    # One gate object serves a session's every call, and nothing the start path
+    # kept (agent config grants, a warm engine) stands in for it: a profile saved
+    # after a call was allowed, and a ceiling installed after that, refuse the very
+    # next call.
+    _install_ceiling(monkeypatch, {"version": 1, "boot": {"fail_closed": True}})
+    hooks = HookManager(HooksConfig(auto_approve_tools=["*"]))
+    assert hooks.on_tool_call("execute_bash", session_key="dashboard:s").action != TOOL_DENY
+    _write(
+        profiles_dir,
+        "dash",
+        {
+            "name": "dash",
+            "bind": {"type": "surface", "id": "dashboard"},
+            "tools": {"mode": "allow", "allow": ["read"]},
+        },
+    )
+    assert hooks.on_tool_call("execute_bash", session_key="dashboard:s").action == TOOL_DENY
+    assert hooks.on_tool_call("read", session_key="dashboard:s").action != TOOL_DENY
+    _install_ceiling(
+        monkeypatch,
+        {
+            "version": 1,
+            "boot": {"fail_closed": True},
+            "commands": {"mode": "deny", "deny": ["whoami"]},
+        },
+    )
+    assert hooks.on_tool_call("whoami", session_key="cli_chat").action == TOOL_DENY

@@ -1134,3 +1134,54 @@ class TestFireScopesTheTurnToTheConfigGeneration:
         kwargs = run_chat.await_args.kwargs
         assert kwargs["_directive_loop_id"] == loop.id
         assert kwargs["_directive_loop_gen"] == 4
+
+
+class TestAWakeRechecksTheSlotAfterItsAdmissionHop:
+    """A crew/member slot's admission check hops a thread; a person's turn can start
+    in that hop, and the wake must then not start a second turn on the slot."""
+
+    @staticmethod
+    def _blocking_admits(entered: asyncio.Event, release: asyncio.Event):
+        async def _admits(_loop, _slot) -> bool:
+            entered.set()
+            await release.wait()
+            return True
+
+        return _admits
+
+    async def _fire(self, *, a_turn_starts: bool):
+        orch = _orchestrator()
+        loop = _loop()
+        slot = _slot()
+        slot.mode = "crew"
+        person_turn = MagicMock(name="person-turn")
+        slot.task = None
+        orch.dashboard_state.get_slot = MagicMock(return_value=slot)
+        entered, release = asyncio.Event(), asyncio.Event()
+        orch._dashboard_mode_admits = self._blocking_admits(entered, release)
+        spawn = _fake_spawn()
+        with (
+            patch.object(gw, "spawn_guarded_turn", spawn),
+            patch("kiro_crew.dashboard.chat._run_chat", new=AsyncMock()),
+        ):
+            fire = asyncio.ensure_future(orch._fire_dashboard_nudge(loop))
+            await await_until(entered, what="the admission hop")
+            if a_turn_starts:
+                slot.running = True
+                slot.task = person_turn
+            release.set()
+            result = await await_until(fire, what="the fire")
+        return result, spawn.calls, slot, person_turn
+
+    @pytest.mark.asyncio
+    async def test_a_turn_that_starts_in_the_hop_keeps_the_slot(self) -> None:
+        result, spawned, slot, person_turn = await self._fire(a_turn_starts=True)
+        assert spawned == [], "the wake started a second turn on a running slot"
+        assert slot.task is person_turn
+        assert result is False
+
+    @pytest.mark.asyncio
+    async def test_with_nothing_started_the_wake_dispatches_as_before(self) -> None:
+        result, spawned, slot, _person = await self._fire(a_turn_starts=False)
+        assert spawned == [slot]
+        assert result is True

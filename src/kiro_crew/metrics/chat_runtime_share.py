@@ -133,10 +133,15 @@ REFUSAL_REASONS: tuple[str, ...] = (
 #: ``8-10`` holds the default per-process cap
 #: (``agent.chat_runtime_sharing_max_sessions``, 10), so a full process reads apart
 #: from a half-full one; ``11+`` is only reachable with a raised cap.
-TENANT_BUCKETS: tuple[str, ...] = ("0", "1", "2", "3", "4-7", "8-10", "11+")
+TENANT_BUCKETS: tuple[str, ...] = ("0", "1", "2", "3", "4-7", "8-10", "11-32", "33-64", "65+")
 
 #: ``(upper edge INCLUSIVE, name)`` for every tenant bucket above ``3``.
-_TENANT_RANGES: tuple[tuple[int, str], ...] = ((7, "4-7"), (10, "8-10"))
+_TENANT_RANGES: tuple[tuple[int, str], ...] = (
+    (7, "4-7"),
+    (10, "8-10"),
+    (32, "11-32"),
+    (64, "33-64"),
+)
 
 #: The kind of session tree a placed chat's process serves: a Bot's tree (every
 #: session a Bot opened, under its member identity) or any other chat tree.
@@ -164,7 +169,7 @@ RSS_BUCKET_EDGE_MB: tuple[tuple[int, str], ...] = (
 )
 RSS_BUCKETS: tuple[str, ...] = tuple(n for _, n in RSS_BUCKET_EDGE_MB) + ("gt_8g",)
 
-RECLAIM_REASONS: tuple[str, ...] = ("rss",)
+RECLAIM_REASONS: tuple[str, ...] = ("rss", "age", "unconfirmed_close")
 
 BOOL_VALUES: tuple[str, ...] = ("true", "false")
 
@@ -202,7 +207,7 @@ def tenants_bucket(count: Any) -> str:
     for edge, name in _TENANT_RANGES:
         if n <= edge:
             return name
-    return "11+"
+    return "65+"
 
 
 def delay_bucket(seconds: Any) -> str:
@@ -331,7 +336,11 @@ def record_rss_sample(*, tenants: Any, rss_mb: Any) -> None:
 
 
 def record_reclaimed(reason: str) -> None:
-    """A shared process was closed to new chats so it drains (over its RSS ceiling)."""
+    """A shared process was closed to new chats so it drains.
+
+    *reason*: over its RSS ceiling (``rss``), past its age ceiling (``age``), or a
+    co-tenant's close the host did not confirm (``unconfirmed_close``).
+    """
     emit_counter(RECLAIMED, {"reason": _closed(reason, RECLAIM_REASONS)})
 
 

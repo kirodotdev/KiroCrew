@@ -2,9 +2,12 @@
 
 Both cold-start queues had fixed widths (4 background permits on
 ``SessionManager._start_sem``, 2 on the per-loop runtime spawn + initialize
-admission). They are now read from config, and the default ``"auto"`` follows
-the effective ``session_start_concurrency`` width (``cold_start_sizing``), never
-below the old widths.
+admission). They are now read from config. The default ``"auto"`` leaves
+``_start_sem`` a barrier only (:data:`limits_off.UNLIMITED`) on a backend whose
+chats share processes: every start held it, a join to a running shared process
+included, so a burst of joins queued behind it 8 at a time. Every other backend
+keeps main's width, which follows the start width. The spawn admission's ``auto`` follows the effective
+``session_start_concurrency`` width, never below the old width.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ from unittest import mock
 
 import pytest
 
-from kiro_crew import cli_doctor, cold_start_sizing, session_start_sizing
+from kiro_crew import cli_doctor, cold_start_sizing, limits_off, session_start_sizing
 from kiro_crew.acp import runtime_start
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.schema import build_json_schema
@@ -65,6 +68,16 @@ def _agent(**fields: Any) -> Any:
     for name, value in fields.items():
         setattr(agent, name, value)
     return agent
+
+
+U = limits_off.UNLIMITED
+
+
+@pytest.fixture(autouse=True)
+def _process_per_session(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Size as main does: a backend that starts a process per chat. The test of
+    the sharing backend's lift sets its own answer."""
+    _floor_monkeypatch.setattr(limits_off, "_shares", lambda: False)
 
 
 def _widths(agent: object) -> tuple[int, int]:
@@ -186,6 +199,7 @@ def test_a_stray_value_falls_back_to_the_old_widths(stray: Any) -> None:
     agent = _agent(cold_start_concurrency=stray, runtime_spawn_concurrency=stray)
     assert _widths(agent) == (4, 2)
     assert _widths(mock.MagicMock()) == (4, 2)
+    # No attribute at all reads as the default, ``auto``.
     assert _widths(None) == (4, 2)
 
 
@@ -306,7 +320,7 @@ def test_session_manager_never_probes_the_host(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(session_start_sizing, "probe_host_capacity", probe)
     mgr = _manager(KiroCrewConfig())
     assert probes == []
-    assert _background_width(mgr) == cold_start_sizing.COLD_START_DEFAULT
+    assert _background_width(mgr) == 4
     assert (
         cold_start_sizing.configured_runtime_spawn_width()
         == cold_start_sizing.RUNTIME_SPAWN_DEFAULT
@@ -520,3 +534,40 @@ def test_doctor_prints_resolved_auto_limits(
     cli_doctor._doctor_overload_resilience(cfg)
     out = capsys.readouterr().out
     assert "cold_start_concurrency=16 (auto) runtime_spawn_concurrency=8 (auto) " in out
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_each_runtime_has_its_own_session_new_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One loop-wide gate of 8 made every shared process's ``session/new`` wait for
+    every other's; ``auto`` gives each runtime its own gate of 8, an explicit
+    ``session_start_concurrency`` is per runtime, and ``start_gates`` lifts it."""
+    monkeypatch.setattr(runtime_start.live, "snapshot", lambda: None)
+
+    class _Runtime:
+        pass
+
+    a, b = _Runtime(), _Runtime()
+    gate_a = runtime_start.runtime_session_start_gate(a)
+    assert runtime_start.runtime_session_start_gate(a) is gate_a
+    assert runtime_start.runtime_session_start_gate(b) is not gate_a
+    assert gate_a.limit == runtime_start.PER_RUNTIME_SESSION_STARTS == 8
+    monkeypatch.setattr(
+        runtime_start.live,
+        "snapshot",
+        lambda: SimpleNamespace(agent=SimpleNamespace(session_start_concurrency=3)),
+    )
+    assert runtime_start.runtime_session_start_gate(_Runtime()).limit == 3
+    monkeypatch.setenv(limits_off.ENV, "start_gates")
+    assert runtime_start.runtime_session_start_gate(_Runtime()).limit == U
+
+
+@pytest.mark.parametrize(("shares", "cold"), [(False, 8), (True, U)])
+def test_only_a_sharing_backend_lifts_the_cold_start_width(
+    monkeypatch: pytest.MonkeyPatch, shares: bool, cold: int
+) -> None:
+    """A Kiro CLI or Claude gateway starts a full process per chat, so its
+    ``auto`` cold-start width stays main's (here 8 at a start width of 8). Only a
+    backend whose chats share processes, by positive identity, lifts it."""
+    _pin_auto_width(monkeypatch, 8)
+    monkeypatch.setattr(limits_off, "_shares", lambda: shares)
+    assert _widths(_agent(session_start_concurrency="auto")) == (cold, 4)

@@ -655,6 +655,12 @@ async def _start_next_queued_turn(
 
     if slot._queue and crew_pause.holds_slot(slot):
         return False
+    # A dispatched worker's throttle retry waits out its backoff off the turn; the
+    # worker recovery starts the drain when the hold ends.
+    from kiro_crew.dashboard import worker_recovery
+
+    if slot._queue and worker_recovery.holding(state, slot):
+        return False
 
     # A drain that follows a turn's end marks that end before it writes anything:
     # the drop notices, the held-note flush and the cancellation notices below

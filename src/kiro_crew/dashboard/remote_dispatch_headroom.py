@@ -75,9 +75,9 @@ def remote_dispatch_settings() -> RemoteDispatchSettings:
     create exactly as it is without the preview.
     """
     try:
-        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config import live
 
-        section = KiroCrewConfig.load().work_ledger
+        section = live.adopted().work_ledger
     except Exception:
         logger.warning("remote dispatch: config unreadable; preview treated as off", exc_info=True)
         return _DISABLED

@@ -1,0 +1,125 @@
+"""A ``background_turn`` done for one chat, on that chat's person's own KAS process.
+
+The memory consolidation of one session's transcript (and the skill candidates it
+extracts) is that session's work. :func:`person_background_for_turn` opens a fresh
+background-agent session on the session's own process
+(:mod:`kiro_crew.acp.person_background`) and :func:`person_background_turn` drives
+one turn on it, then deletes the session and its record and records the spend as
+``background_turn`` does. Anything that cannot go there answers None and keeps the
+shared background session it always used.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Any
+
+from kiro_crew.llm_helpers_parts.turn_usage import (
+    _billing_stats,
+    _provider_label,
+    provider_last_turn_usage,
+    usage_has_billing,
+)
+from kiro_crew.metrics.usage_attrs import TRIGGER_SYSTEM
+from kiro_crew.start_priority import StartPriority
+from kiro_crew.tracing import surfaces as trace_surfaces
+
+logger = logging.getLogger("kiro_crew.llm_helpers")
+
+
+async def person_background_for_turn(
+    owner_session_key: str,
+    *,
+    agent: str | None,
+    memory_store: str,
+    spawn_backend: str | None,
+    open_person: Callable[[str, StartPriority], Awaitable[Any]],
+) -> Any:
+    """The owner's person session for a background-agent turn, or None.
+
+    Only for the background agent, and only once its authored spec reads tool-less
+    (the same pre-spawn read ``background_turn`` takes; any other answer leaves the
+    repair and refusal to that path). A member store must still be a private V2
+    store, as the dedicated consolidation session requires.
+    """
+    from kiro_crew.session import BACKGROUND_AGENT  # circular import
+
+    if not owner_session_key or (agent is not None and agent != BACKGROUND_AGENT):
+        return None
+    if memory_store:
+        from kiro_crew.memory_stores import memory_store_version, require_memory_store
+
+        await asyncio.to_thread(require_memory_store, memory_store)
+        if memory_store_version(memory_store) != 2:
+            raise ValueError("Dedicated member consolidation requires private V2 memory")
+    from kiro_crew.agent_sdk.agent_specs import authored_spec_toolless_verdict
+
+    verdict = await asyncio.to_thread(
+        authored_spec_toolless_verdict, BACKGROUND_AGENT, backend=spawn_backend
+    )
+    if verdict is not True:
+        return None
+    return await open_person(owner_session_key, StartPriority.BACKGROUND)
+
+
+@asynccontextmanager
+async def person_background_turn(
+    person: Any,
+    sessions: Any,
+    *,
+    task: str,
+    agent: str | None,
+    crew_log_owner: str,
+    crew_log_kind: str,
+    crew_log_session_key: str,
+    usage_key: str,
+    record_crew_log: Callable[..., None],
+) -> AsyncIterator[Any]:
+    """Yield a provider over *person*'s session for ONE turn, then destroy it and account."""
+    from kiro_crew.agent_sdk.person_background import AcpSessionProvider
+    from kiro_crew.session import BACKGROUND_AGENT  # circular import
+
+    client = AcpSessionProvider(person.handle, person.runtime, agent=BACKGROUND_AGENT)
+    stats_before = _billing_stats(client)
+    turn_started = time.monotonic()
+    try:
+        with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND):
+            yield client
+    finally:
+        turn_elapsed_ms = int((time.monotonic() - turn_started) * 1000)
+        usage = provider_last_turn_usage(client, since=stats_before)
+        try:
+            await person.destroy()
+        except Exception:
+            logger.debug("person background teardown failed task=%s", task, exc_info=True)
+        try:
+            from kiro_crew.dashboard.handlers.usage import persist_token_record_async
+
+            if usage_has_billing(usage):
+                record_crew_log(
+                    crew_log_owner,
+                    crew_log_kind,
+                    usage,
+                    model=str(getattr(client, "served_model", "") or "").strip(),
+                    provider=_provider_label(client),
+                    elapsed_ms=turn_elapsed_ms,
+                    sessions=sessions,
+                    crew_log_session_key=crew_log_session_key,
+                )
+                await persist_token_record_async(
+                    usage_key,
+                    "",
+                    usage,
+                    _provider_label(client),
+                    surface=f"bg:{task}",
+                    agent=agent or BACKGROUND_AGENT,
+                    elapsed_ms=turn_elapsed_ms,
+                    model_source=client,
+                    trigger=TRIGGER_SYSTEM,
+                )
+        except Exception:
+            logger.debug("person background accounting failed task=%s", task, exc_info=True)

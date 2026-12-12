@@ -367,12 +367,15 @@ def _admission_request(state, body, *, path="/api/taskrunner/start"):
         {"workspace_dir": "other-workspace"},
         {"source": "mcp"},
         {"auto_approve": True},
+        {"mcp_servers": ["slack"]},
     ],
-    ids=["spec", "agent", "name", "workspace", "source", "auto-approve"],
+    ids=["spec", "agent", "name", "workspace", "source", "auto-approve", "mcp-servers"],
 )
 async def test_taskrunner_start_digest_binds_requested_work(
-    service, monkeypatch, tmp_path, changed
+    service, monkeypatch, tmp_path, changed, request
 ):
+    if "mcp_servers" in changed:  # a start names its servers with the runtime fabric on only
+        request.getfixturevalue("runtime_fabric_on")
     import json
     from unittest.mock import MagicMock
 

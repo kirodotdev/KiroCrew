@@ -380,6 +380,7 @@ which is how a fan-out takes it from 4 past 8 toward the derived ceiling.
 | `adaptive_initial` | `4` | **inert** (not flagged deprecated, see above): the exec cap starts at its ceiling. Kept on load and save |
 | `adaptive_slow_start` | `true` | before the first corroborated pressure, double a cap below its ceiling per clear 5 s window instead of `+1` per 30 s; `false` = `+1` per clear 30 s window from the start, with the exec success bar still scaled to the live cap (`min(DEFAULT_INCREASE_SUCCESSES, cap)`) |
 | `controller_sample_secs` | `5` | sampling interval (1..300) |
+| `learned_throttle_cap` | `true` | learn a cap on concurrent agent turns from per-account rate throttles ("Learned throttle cap") |
 
 `adaptive_concurrency = false` costs the launch nothing, not even an import.
 `slack.gateway` names `AdaptiveController` under `TYPE_CHECKING` only and imports
@@ -582,7 +583,8 @@ produces, reads as unknown). Where it is empty the configured ceiling is printed
 and labelled as one -- "N (configured ceiling)" in the prompt, "Your configured
 sub-agent ceiling is N; the cap actually in force may be lower" in the tool
 description. `resolve_max_subagents` never answers 0, so the figure is always a
-number (`subagent_auto_max`, 32, at defaults on any host; 3 where host memory
+number (`subagent_auto_max`, 64 at defaults where chats share an engine and 32
+where they do not, though a KAS gateway whose engine cannot share keeps 64, on any host; 3 where host memory
 cannot be read); "several" is left only for a config that cannot be loaded.
 Pinned by `test_subagent_memory_bounds_concurrency.py::
 test_the_prompt_figure_is_the_auto_ceiling_on_any_host` and
@@ -595,13 +597,137 @@ records the process RSS and CPU-utilization histograms
 (`kirocrew.process.memory.rss_sampled`, `kirocrew.process.cpu.utilization`;
 `PROCESS_RSS_SAMPLED` and `PROCESS_CPU_UTILIZATION` in `metrics/events.py`).
 
+## Learned throttle cap
+
+`agent_budget.py` + `learned_throttle_cap.py`. The model account's per-account
+rate limit is not readable by any client, moves, and is shared with every other
+client on the same sign-in. What Crew does see is the throttle itself, so the agent
+budget learns from it how many **agent turns** (`PRIORITY_CHILD` and
+`PRIORITY_BACKGROUND`: sub-agents, task steps, workflow steps, dispatched workers,
+cron and `_bg` work) run at once, and agent work past that count waits in the
+budget's line, holding no session, in the line's own order. It is a gate in front
+of the same line, never a refusal: nothing is dropped or failed by it.
+
+| Rule | Detail |
+|---|---|
+| Off until needed | the cap is `None` until the first per-account throttle; admission is unchanged |
+| Who it holds | agent turns only (`_held_back`: priority above `PRIORITY_CONDUCTOR`). A person's turns and a conductor's own are not counted and never wait; a child its parent lends a slot to still starts on the loan |
+| Free place | agent work runs one below the cap (`max(1, cap - 1)`), so a person's turn always finds a place on the account |
+| Level | the cap an agent-side throttle set. A person's throttle cuts the cap to one below the agent turns running, at once, and leaves the level |
+| What moves it | a throttle `throttle_teaches_cap` accepts: `KIND_RATE_LIMITED`, `AcpError.user_rate_limit`, no retry-after |
+| Decrease | the cap (or, with none yet, the agent turns in flight) times `DEFAULT_DECREASE_FACTOR` (0.5), floor 1, even when that is below the turns still running: the account limits how fast requests arrive, and a turn past it waits inside the engine instead of failing, so a cut to the turns running changes nothing. A further throttle moves nothing inside `DEFAULT_DECREASE_COOLDOWN_SECS` or while more agent turns run than the cap (the last cut has not taken effect yet), so a burst is one cut |
+| Increase | `+1` per `DEFAULT_INCREASE_CLEAN_SECS` with no throttle, once `min(DEFAULT_INCREASE_SUCCESSES, cap)` agent turns ended since the last change and agent work waited on the cap (congestion avoidance), only back up to the level |
+| Probe | at the level, with agent work waiting and no throttle for `PROBE_SECS`, the level rises by `PROBE_STEP` (2: agents run one below the cap, so they, not a person, meet a limit that did not move). The step never grows: the engine retries most throttles inside the model call and Crew hears only the ones it gave up on, so a quiet stretch is no proof of room |
+| Retry sleeps | a held agent turn asleep before its own retry (`stream_and_collect`'s transient ladder, a sub-agent's in-turn ladder, a sub-agent parked on the dependency coordinator) is wrapped in `AgentBudget.off_cap`: it keeps its slot and session but does not count against the cap, and on waking it passes the cap again, ahead of new work. No new slot or session is ever taken for it |
+| Parked turns | a held agent turn whose every open tool call has been parkable for `PARK_SECS` (the policy's `DEFAULT_INCREASE_CLEAN_SECS`) stops counting, keeping its slot and session; it counts again the moment it is not parkable, over the cap if need be. The session handle reports the state under the session's own key (`acp/turn_park.py`, `AgentBudget.note_in_tool`): a dispatch restarts the wait (the model just ran), and so does a call's end (a model step may follow it, even with calls left open; with none left the turn is not parkable). The model's text, kiro-cli's `tool_call_chunk` (the model writing a call's input), a native sub-agent's frame and the per-prompt clear make the turn not parkable. Parkable: a shell call, an MCP call (Kiro Crew's own `wait`, `ask_question`, `spawn_run` and `spawn_sub_agents` included: a Crew sub-agent holds its own counted slot), a named built-in, also while it waits on an approval card. Never parkable: a harness's own sub-agent call (`HARNESS_SUBAGENT_TOOLS`), any turn with a native sub-agent this prompt (`_native_child_sids`, the KAS roster), a built-in its harness never ends (`is_unterminated_builtin`), a call with no `toolCallId`, a nameless built-in, a tracker that evicted a call. Parking and a retry sleep are one state per held turn (`_Held.retrying`, `_Held.parked`, `_Held.counts`) moved by `_recount`. Tracked while the setting is on, cap learned or not, so the first throttle's base is the turns that count; with no cap admission reads no count and is unchanged. Only harnesses in `ACP_BACKENDS_LEARNED_THROTTLE_CAP` report. A parkable report naming a key that holds no slot, while the setting is on, changes nothing and is counted (`park_unknown_keys`); a `_bg` one-liner's handle names no key and holds no slot by design |
+| Who teaches | every path an agent turn meets a throttle on calls `teach_from_throttle`: the chat recovery (`_report_throttle`, from both the retry arm and the after-output continue arm, `_on_acp_posttoken_transient`), `stream_and_collect` (workflow steps under `budget_key`, cron, background, task turns), a sub-agent's turn |
+| Lift | no throttle and no NEW agent work waiting on the cap for `DEFAULT_IDLE_RECOVERY_SECS`: the cap is gone. An admitted turn back from its retry sleep and waiting on the cap (`_resumers`) may earn a `+1` but never holds the lift off (`note_pressed(admitted=True)`). The line's recheck timer (`_arm_recheck`) also runs while such a turn waits and tries the lift, so it lands on time even when nothing else asks for a place; the timer is armed when a turn parks and cancelled when no turn waits either way |
+| Account | keyed to the sign-in the throttled turn's process loaded (its spawn stamp); a throttle under another sign-in starts over. One gateway learns one cap; two gateways on one account each learn their own share from their own throttles |
+| Other throttles | a throttle with a retry-after holds new agent turns for that long (at most `RETRY_AFTER_HOLD_MAX_SECS`); any other throttle, or every throttle with the setting off, holds them for `THROTTLE_HOLD_SECS` as before. A quota or credit exhaustion is terminal and reaches neither |
+| Harnesses | `ACP_BACKENDS_LEARNED_THROTTLE_CAP` (Kiro CLI, KAS; defined in `agent_sdk/backends_turns.py`, exempt from X-capture as a standard `session/prompt` JSON-RPC error): the harnesses whose frames carry the per-account reason. Any other harness never moves the cap |
+| Switch | `agent.learned_throttle_cap` (default `true`, live), read only while the runtime fabric is on (`edition_locks.runtime_fabric_on`); off there is no cap and no budget, and a chat turn's throttle reaches the adaptive controller only, as on main |
+| Visible | one `learned throttle cap: A -> B agent turns (why)` log line per change; the budget's `queued (...)` line ends `held by <holder>` (`learned cap N with M in flight`, `a throttle hold` or `the width`, `AgentBudget._holder`), and while waiters remain its 30 s re-check writes at most one `agent budget: N waiting, held by <holder>` line per `WAIT_LOG_SECS` (60 s); `AgentBudget.state()["learned_cap"]`; `learned_cap_state()` carries `agent_in_flight` (what the cap counts), `parked` and `park_unknown_keys` beside it; with the Runtime Fabric preview on, `resource_status.adaptive_state()` carries `learned_throttle_cap` (off, the block is the controller's alone), so `/api/spawn/adaptive` and the `resource_status` tool's adaptive block print "Learned throttle cap" |
+
+Known limits: the cap lives in memory, so a restart forgets it and the next throttle
+burst teaches it again; two gateways on one account each learn their own share from
+their own throttles; a throttle the engine absorbs by retrying inside one model call
+reaches Crew as nothing at all (no ACP notice), so it teaches nothing. On a 1x300
+fleet run Crew saw about one throttled attempt in ten; the cap therefore settles near,
+not below, the account's limit, and a person's request can still meet the
+throttles that happen before Crew hears one. A fan-out admitted all at once (64
+sub-agents, a wide workflow) has only admitted turns waiting, so after a quiet
+`DEFAULT_IDLE_RECOVERY_SECS` its cap lifts and is learned again at the next throttle
+(model-free rows: 1.4 -> 2 and 0.4 -> 1.8 lifts per run). A small fan-out after a
+throttle it did not cause still runs below its width until the lift: four or eight
+sub-agents after another client's 30 s burst took about 338 s against 267 / 279 s (model-free)
+with no cap.
+
+It reuses the policy's decrease factor, cooldown, clean window, wave size and idle
+recovery constants instead of running a second controller. What it cannot see: it
+counts turns, and an engine may run several model streams inside one turn (its own
+sub-agents, a workflow inside the engine); a turn waiting out a retry inside itself
+counts while it waits. A tool that itself calls the model on the same account leaves
+the count with its parked turn.
+
+A parked turn coming back is held on KAS (the return gate). A KAS engine asks its
+client for the `postToolUse` hooks list after every tool call and sends no model
+request until it has the answer. The gate exists only with the runtime fabric on
+(`edition_locks.runtime_fabric_on()`); with it off, no hooks are announced and a
+list gets main's answer from the hook store (agent-host-contract.md). While this cap
+is on, the handshake of a local KAS
+engine no person waits on (`launch._no_person_waits`, the class its CPU weight uses)
+announces `hooks: {enabled: true}` (`runtime_spawn_launch._with_return_gate`). Every
+list is answered empty, and `executeHook` stays refused. For an agent turn whose
+last report took it out of a park, the `postToolUse` answer waits in the
+`_resumers` line, first in, first out (`AgentBudget.takes_return`), except that a
+person's own sub-agent's return goes before every other held return. That is the
+class its claim was made in (`PRIORITY_PERSON_CHILD`, which its spawn latched on
+`SubagentInfo.person_child`; the budget keeps the key in `_person_children` while it
+holds or waits for a slot). The parent's turn is not read. Among a person's
+sub-agents, and among the rest, the order stays first come first served. The other
+held returns each move one return place back, and an `off_cap` waiter keeps its
+place, so nothing else waits longer. It waits while
+agent turns are at the learned cap, or with no cap at the start width
+(`learned_throttle_cap.StartWidth`). The start width is twice the most agent turns
+in flight in a clean 30 s window, over the last 60 such windows. A throttled window
+is dropped, and an idle one adds nothing, so the last width learned stays. It is
+none (no hold) only while no window ever had an agent turn. The width is compared
+with the agent turns in flight of a kind the gate holds (`_held_kind_agents`, the turns
+whose return `takes_return` once took, `_Held.held_kind`), not with every agent turn: a
+Claude Code or Codex worker on a KAS gateway, a turn on an engine not told hooks are
+on, and a KAS turn of a kind the hold point lets go never fill it, so a held return
+never waits on them. Turns held at the width
+fill it, so each clean window doubles it until the first throttle, but never past
+`START_WIDTH_CEILING` (336): 1,000 returns over 2 minutes would otherwise reach
+about 1,000 in flight before any throttle. The learned cap then rules, and it is
+not bound by that ceiling: it grows by its own increase and probe rules. Every
+count these rules read is read with the parks swept (`_sweep_parked`),
+so a hold never depends on a status read. A person's throttle
+pauses the release of return holds only (an `off_cap` waiter keeps main's rule)
+until that person's retry has run (a grant, then its release), at most
+`PERSON_PAUSE_SECS`. Only three kinds are ever held: a sub-agent's or workflow step's
+key (`runtime_spread.is_busy_key`), a session running the Bot worker agent now
+(`kas_projected_agent == MATE_WORKER_AGENT`), or a work-item-bound session (a stat of
+its binding, run last). The hold point asks the kind before `takes_return`, so a turn
+of any other kind never joins the line or the width's count, and asks it only of a turn
+`could_take` (memory only) says the budget could take: an agent turn back from a park
+and not in a retry. A person's or a conductor's turn, and one that never parked, pays
+no stat; an agent turn back from a park pays one, room or not, since its kind decides
+whether it counts for the width. Every other turn, a person's own chat woken
+by cron included, is answered at once. `RETURN_HOLD_MAX_SECS` is a stuck-line
+detector, not a per-hold timer: when the line has let nobody go for that long, its
+front return hold goes (walking past `off_cap` waiters, and even during a person's
+pause), which counts as the line moving, so the next goes no sooner than one bound
+later. The count starts when the first return hold joins a line that holds none. A
+held workflow step can still reach its own 1,800 s send timeout and fail, as it does
+on main through throttle retries. Stop, session close and
+shutdown cancel it (`_cancel_hook_tasks`); the turn ending, as when its engine
+exits, drops it (`_forget`). Every way out answers the list and lets the turn count
+again, also when a cancel or the bound ended the hold in the same loop step as
+another turn's release. While a list is held the stale-turn probe stays off
+(`_no_tool_in_flight`); at the release it is armed as a call's last frame arms it,
+with the idle clock starting at the release (`note_keepalive`). Other engines and harnesses get main's handshake, and there
+a parked turn coming back cannot be slowed: when many return at once they all count
+again past the cap and only new agent work waits. In a simulation of a throttled
+account, not measured on a host (1000 parked turns released within 60 s), the next
+300 s held up to 530 agent turns in flight against a cap near 32, and a person's
+probe met a throttle on 6 of 10 tries with a first token of up to about 10 s;
+nothing was lost there. The handle cannot see two things, and either leaves a
+turn off the count until its next frame, so more agent turns run than the cap: a
+call whose terminal frame never comes, and a model step that sends Crew no frame
+at all. A park report dropped while the setting was off keeps that turn counted
+until its next dispatch. A turn that ends while parked, or in its retry sleep,
+adds nothing to the ended turns the cap's `+1` waits for.
+
 ## Dependency signals
 
 Per-provider throttling stays in that provider's dependency channel: the policy
 reports `throttled_providers` and the controller calls its
 `on_provider_throttle(scope, count)` listener on every `record_provider_throttle`.
 The `DependencyCoordinator` of [`taskq.md`](taskq.md) is the intended subscriber;
-the controller itself never lowers a host cap for a 429.
+the controller itself never lowers a host cap for a 429. The agent budget's
+learned throttle cap (above) is the one count a 429 moves, and it counts agent
+turns, not host capacity.
 
 ## Tests
 

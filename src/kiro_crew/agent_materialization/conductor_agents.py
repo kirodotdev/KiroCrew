@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import agent as agent_mod
-from kiro_crew import agent_discovery, template_mcp_additions
+from kiro_crew import agent_discovery, fabric_fields, fabric_texts, template_mcp_additions
 from kiro_crew.agent_files import CONDUCTOR_AGENT_FILENAME as _CONDUCTOR_AGENT_FILENAME
 from kiro_crew.agent_files import (
     LEDGER_CONDUCTOR_AGENT_FILENAME as _LEDGER_CONDUCTOR_AGENT_FILENAME,
@@ -231,6 +231,7 @@ _SHIPPED_GRANT_HISTORY: dict[str, frozenset[str]] = {
         | {"@kirocrew-core/select_crew", "@kirocrew-core/reset_conversation"}
         | _HISTORY_DASHBOARD_VERBS
         | {"@kirocrew-dashboard/chat_folder_file_self", "@kirocrew-dashboard/worker_capabilities"}
+        | {"@kirocrew-dashboard/work_grant_mcp"}
         | _HISTORY_WORK_VERBS
         | {"@kirocrew-work/work_ledger_rebuild", "@kirocrew-work/work_ask_record"}
         | _HISTORY_CHECK_VERBS
@@ -241,6 +242,7 @@ _SHIPPED_GRANT_HISTORY: dict[str, frozenset[str]] = {
         | {"@kirocrew-core/select_crew", "@kirocrew-core/reset_conversation"}
         | _HISTORY_DASHBOARD_VERBS
         | {"@kirocrew-dashboard/chat_folder_file_self", "@kirocrew-dashboard/worker_capabilities"}
+        | {"@kirocrew-dashboard/work_grant_mcp"}
         | _HISTORY_WORK_VERBS
         | {"@kirocrew-work/work_ledger_rebuild", "@kirocrew-work/work_ask_record"}
         | _HISTORY_CHECK_VERBS
@@ -651,7 +653,7 @@ def _conductor_shipped_grants() -> tuple[str, ...]:
     and its ledger alias merge against the same tuple."""
     return _conductor_shipped(
         agent_mod._CONDUCTOR_CORE_GRANTS,
-        agent_mod._CONDUCTOR_DASHBOARD_GRANTS,
+        fabric_fields.granted(agent_mod._CONDUCTOR_DASHBOARD_GRANTS),
         agent_mod._LEDGER_CONDUCTOR_WORK_GRANTS,
     )
 
@@ -727,7 +729,7 @@ def _conductor_spec(
     config["description"] = description
     # The charter already states the work-ledger flow in detail, so the shared
     # protocol block (``_conductor_prompt``) is not appended here.
-    config["prompt"] = with_conductor_ask(agent_mod._CONDUCTOR_SYSTEM_PROMPT)
+    config["prompt"] = with_conductor_ask(fabric_texts.joined(agent_mod._CONDUCTOR_PROMPT_SECTIONS))
     # The skills this prompt names: ``goal-conductor`` carries the operating
     # procedure it says to read first, ``dashboard`` is how it changes the page
     # it reports on, and ``WIDGET_POINTER_SKILLS`` are how it draws the

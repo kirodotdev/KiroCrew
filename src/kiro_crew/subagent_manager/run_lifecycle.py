@@ -20,8 +20,8 @@ The manager fields this module uses. Writes: ``_completion_keep``,
 ``_completion_keep_chars``, ``_process_handles``, ``_published_depths``, ``_report_tasks``,
 ``_running_count``, ``_run_task_owners``, ``_tasks``, ``_teardown_gates``. Reads: ``_admission``,
 ``_await_report``, ``_claim_finalize``, ``_default_timeout``, ``_default_turn_limit``,
-``_drain_queue``, ``_effective_turn_limit``, ``_fire_event``, ``_on_event``, ``_record_cost``,
-``_release_slot``, ``_retain_process_handles``, ``_run_inner``,
+``_drain_queue``, ``_effective_turn_limit``, ``_fire_event``, ``_get_parent_runtime``,
+``_on_event``, ``_record_cost``, ``_release_slot``, ``_retain_process_handles``, ``_run_inner``,
 ``_schedule_cancel_recovery``, ``_sessions``, ``_sessions_under``, ``_shutting_down``,
 ``_sigkill_sessions``, ``_spawn_terminal_report``, ``_taskq_dependency_coordinator``,
 ``_teardown_run_session``, ``_tombstone_landed``, ``_write_tombstone``,
@@ -496,9 +496,30 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             info.timeout_secs = self._manager._default_timeout
         # This run's turns sit under the spawn that admitted it, in the parent's
         # trace (tracing/subagents.py). ``wait_for`` runs the body in this task.
+        # The run holds its slot in the agent budget from here to its last turn,
+        # as its parent's child, and waits in line before any session exists. A
+        # dedicated session's own claim on the same key adds nothing; its
+        # release at teardown ends the slot. Outside the deadline: a wait in
+        # line is not run time.
+        from kiro_crew.agent_budget import (
+            AGENT_BUDGET,
+            PRIORITY_CHILD,
+            PRIORITY_PERSON_CHILD,
+            main_price,
+        )
+        from kiro_crew.subagent_manager.admission.start_backend import spawn_backend
         from kiro_crew.tracing import subagents as trace_subagents
         from kiro_crew.tracing import turns as trace_turns
+        from kiro_crew.worker_mcp_selection import subagent_can_be_lean
 
+        AGENT_BUDGET.note_parent(session_key, parent_key)
+        host = self._manager._get_parent_runtime(parent_key)
+        lean = await asyncio.to_thread(subagent_can_be_lean, host, info)
+        # A person's own sub-agent waits ahead of other children: the class its spawn
+        # latched (``info.person_child``), never read again here.
+        priority = PRIORITY_PERSON_CHILD if info.person_child else PRIORITY_CHILD
+        price = main_price(info.start_backend(spawn_backend))
+        await AGENT_BUDGET.acquire(session_key, priority=priority, lean=lean, own_engine=price)
         _trace_root = trace_subagents.bind_child(info)
         try:
             await asyncio.wait_for(
@@ -506,6 +527,7 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             )
         finally:
             trace_turns.release_turn_root(_trace_root)
+            AGENT_BUDGET.release(session_key)
         if info._reap_started and not info.done:
             # Returned with no ending while a reap is in flight -- the tail
             # records nothing for a whole answer a reap got to first: the

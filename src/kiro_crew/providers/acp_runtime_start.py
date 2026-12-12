@@ -1366,6 +1366,11 @@ async def _start_kiro_runtime_impl(
 
         # A live reload re-sends exactly the policy this SID stated.
         self.kas_memory_mode = handle.kas_memory_mode
+        if share is not None:
+            from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+
+            # This session is up: its shared process may take the next start.
+            RUNTIME_OWNERSHIP.mark_started(share.lease)
         # Replace the placeholder AcpClient with the real AcpSessionProvider
         provider = AcpSessionProvider(
             handle,
@@ -1447,7 +1452,7 @@ async def _start_kiro_runtime_impl(
                 # mid-turn on it. The session is evicted (keeping its record),
                 # the lease released, and the runtime killed only when this
                 # start held its last lease.
-                await share.abandon(runtime, getattr(handle, "session_id", None))
+                await share.abandon(runtime, getattr(handle, "session_id", None), setup_exc)
                 _keep_abandoned_close(self, runtime, getattr(handle, "session_id", None), setup_exc)
             else:
                 killed = False

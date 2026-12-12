@@ -174,9 +174,9 @@ QUOTE_INSTRUCTION: Final = (
 def configured_mode() -> str:
     """``memory.lesson_tier_policy`` from the live config; the default when unreadable."""
     try:
-        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config import live
 
-        raw = getattr(KiroCrewConfig.load().memory, "lesson_tier_policy", None)
+        raw = getattr(live.adopted().memory, "lesson_tier_policy", None)
     except Exception:
         logger.debug("Could not read memory.lesson_tier_policy; using the default", exc_info=True)
         raw = None

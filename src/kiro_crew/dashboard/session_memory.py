@@ -90,7 +90,9 @@ def _host_children() -> Optional[dict[int, list[int]]]:
     validated lineage route, and the figures that need a pid set read as unknown.
     """
     if sys.platform == "linux":
-        return proc_child_map()
+        from kiro_crew.proc_walk_shared import measured_child_map
+
+        return measured_child_map(walk=proc_child_map)
     if sys.platform == "darwin":
         return _darwin_child_map()
     return None
@@ -542,7 +544,7 @@ _OWNERSHIP_CONFIRM_SAMPLES = 2
 
 #: The manager accessors whose pids count as claimed, beyond the session rows
 #: themselves. Named rather than inlined so a test can pin this list against
-#: ``session_cleanup._active_pids``: a claim source present there and missing
+#: ``session_cleanup_reconcile._active_pids``: a claim source present there and missing
 #: here turns a well-owned runtime into a reported leak.
 _CLAIM_SOURCES = ("_pool_pids", "_in_flight_pids", "_companion_runtime_pids")
 
@@ -551,7 +553,7 @@ def _claimed_pids(sessions: "SessionManager", rows: Iterable[Mapping[str, object
     """Every pid something claims as a runtime it owns.
 
     The SAME union the periodic sweep protects with
-    (``session_cleanup._active_pids``): the session rows themselves, plus the
+    (``session_cleanup_reconcile._active_pids``): the session rows themselves, plus the
     warm pool, plus runtimes whose spawn is still in flight, plus companion
     (sub-agent) runtimes. Assembled from the manager's own accessors rather than
     by calling the sweep's private helper, so the two readers stay independent --

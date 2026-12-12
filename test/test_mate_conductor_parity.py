@@ -70,6 +70,7 @@ ALLOWLIST: dict[str, str] = {
     "prompt:shell_scope": "states why the root conductor's shell exists; a crewmate's conductor has the default shell for any work",
     "prompt:dispatch_in_one_call": "work_dispatch requires `agent`, which a crewmate's session_create overrides to kirocrew-mate-worker; the crewmate runs the four calls",
     "prompt:dispatch_session_create": "names an explicit `agent`; a crewmate's session_create forces kirocrew-mate-worker, so its step 2 is worded in conductor.patrol",
+    "prompt:dispatch_mcp_servers": "a crewmate's worker runs its own kit and takes no conductor default (worker_mcp_servers), so it has no servers to name",
     "prompt:which_agent": "a crewmate's session_create always opens kirocrew-mate-worker (session_create.py), so there is no agent to choose",
     "prompt:patrol_refused": "a crewmate whose arm is refused keeps its [Worker report] turns as the patrol instead of a blocking `wait`, worded in conductor.patrol",
     "prompt:rounds_back_to_back": "a crewmate's thread is driven by the user and its Heartbeat, not by a round loop",
@@ -639,12 +640,18 @@ def test_a_new_root_charter_section_is_caught(monkeypatch: pytest.MonkeyPatch) -
         test_every_root_charter_section_is_shared_or_allowlisted()
 
 
-def test_every_allowlist_entry_is_still_a_difference(specs) -> None:
+def test_every_allowlist_entry_is_still_a_difference(runtime_fabric_on, specs) -> None:
     """A reason for a difference that does not exist is a stale exemption that
     would let the next real one through unremarked."""
     root, mate = specs
     rules = agent._LEDGER_CONDUCTOR_RULES
-    live = {f"prompt:{n}" for n, _t in agent._CONDUCTOR_PROMPT_SECTIONS if n not in rules}
+    from kiro_crew import fabric_texts
+
+    live = {
+        f"prompt:{n}"
+        for n, _t in fabric_texts.sections(agent._CONDUCTOR_PROMPT_SECTIONS)
+        if n not in rules
+    }
     for kind, names in _differences(root, mate).items():
         live |= {f"{kind}:{n}" for n in names}
     stale = sorted(set(ALLOWLIST) - live)

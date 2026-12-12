@@ -10,8 +10,10 @@ clears it on a delivered turn. Callers import these names from
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from kiro_crew import runtime_death
 from kiro_crew.agent_sdk.drivers.acp_vocab import is_runtime_death
@@ -39,6 +41,69 @@ def session_stop_generation(sessions: Any, session_key: str) -> int:
     except Exception:
         return 0
     return value if isinstance(value, int) else 0
+
+
+def turn_moved_on(
+    sessions: Any, session_key: str, stop_gen: int | None, conv_gen: int | None
+) -> str:
+    """``"stopped"`` after a Stop since *stop_gen*, ``"superseded"`` after a ``/new``
+    since *conv_gen* (both read at the claim), else ``""``: a replay is not due."""
+    if session_stop_generation(sessions, session_key) != stop_gen:
+        return "stopped"
+    return (
+        "superseded" if session_conversation_generation(sessions, session_key) != conv_gen else ""
+    )
+
+
+def turn_still_due(
+    sessions: Any,
+    session_key: str,
+    stop_gen: int | None,
+    conv_gen: int | None,
+    gate: Callable[[], None] | None = None,
+) -> Callable[[], bool] | None:
+    """``TurnDriver``'s ``still_due``: *gate*, the first send's closing gate without the
+    turn ceiling (default ``sessions.begin_turn``, the shutdown and update-pause check),
+    raises as it would have there; then :func:`turn_moved_on` decides.
+
+    ``None`` with the runtime fabric off: the driver then re-sends nothing, as on main.
+    The one place that decides for every builder (ChannelTurns, the Slack transport,
+    Telegram)."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return None
+    check = gate or (lambda: sessions.begin_turn(session_key))
+
+    def due() -> bool:
+        check()
+        return not turn_moved_on(sessions, session_key, stop_gen, conv_gen)
+
+    return due
+
+
+async def wait_while_due(delay: float, still_due: Callable[[], bool]) -> bool:
+    """Sleep *delay* in slices of at most 1 s; False as soon as *still_due* says so."""
+    while delay > 0 and still_due():
+        await _sleep(min(delay, 1.0))
+        delay -= 1.0
+    return still_due()
+
+
+_sleep = asyncio.sleep  # the wait before a re-send; tests replace it
+
+
+async def drop_failed_prompt(provider: Any, exc: BaseException, key: str) -> bool:
+    """Before a re-send: *exc* teaches the learned cap (only a throttle can), as each
+    dashboard retry does, then the backend drops the failed prompt. False when it did
+    not: then nothing is re-sent, so the model never reads the prompt twice."""
+    # Read at call time, as its other callers do (``turn_stream``, ``turn_off_cap``).
+    from kiro_crew.learned_throttle_cap import account_of, teach_from_throttle
+
+    teach_from_throttle(exc, key=key, account=account_of(provider))
+    with contextlib.suppress(Exception):  # the dashboard's recovery._discard_unanswered_attempt
+        return await provider.discard_unanswered_prompt() is True
+    return False
 
 
 def session_conversation_generation(sessions: Any, session_key: str) -> int:

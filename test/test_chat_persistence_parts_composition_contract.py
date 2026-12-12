@@ -600,11 +600,11 @@ class TestPatchReach:
         assert saved == [slot]
 
     def test_the_restore_budget_is_read_through_the_facade(self, monkeypatch) -> None:
-        state = SimpleNamespace(live_slot_count=lambda: 3)
+        state = SimpleNamespace(live_slot_count=lambda: 3, _slots={})
         monkeypatch.setattr(cp, "RESTORE_SLOT_BUDGET", 4)
-        assert cp._over_restore_budget(state, "k", set()) is False
+        assert cp._over_restore_budget(state, "k", set(), set()) is False
         monkeypatch.setattr(cp, "RESTORE_SLOT_BUDGET", 3)
-        assert cp._over_restore_budget(state, "k", set()) is True
+        assert cp._over_restore_budget(state, "k", set(), set()) is True
 
     def test_a_rehydrate_normalizes_the_key_through_the_facade(self, monkeypatch) -> None:
         asked: list[str] = []

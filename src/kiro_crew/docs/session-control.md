@@ -16,7 +16,7 @@ owner modules. Two halves:
   `session_set_color`, `session_set_note`, `session_close`, `session_revive`, `session_history_list`,
   `session_broadcast`,
   `session_status`, `session_adopt`, `session_handoff`, `session_release`,
-  `session_move_to_column`, `work_dispatch`, `crew_list`, `worker_capabilities`. These reach another session.
+  `session_move_to_column`, `work_dispatch`, `work_grant_mcp` (with the Runtime Fabric feature preview on), `crew_list`, `worker_capabilities`. These reach another session.
 - **Sidebar shape** — `chat_folder_tree`, `chat_folder_create`,
   `chat_folder_move`, `chat_folder_update`, `chat_folder_move_session`, `chat_folder_delete`,
   `chat_tag_list`, `chat_tag_create`, `chat_tag_update`, `chat_tag_assign`,
@@ -300,7 +300,7 @@ retries them for you.
 
 Read the rows. Treating the call as all-or-nothing is how a worker silently
 misses an instruction its siblings acted on. Nothing retries a refused row, and
-at most **50** sessions are reachable in one call — an audience over that is
+at most **50** sessions are reachable in one call (256 with the `runtime_fabric` feature preview on) — an audience over that is
 refused rather than truncated, because a silently-cut broadcast is one you
 believe reached everyone.
 
@@ -546,11 +546,14 @@ or skill name or keyword, at most 100 characters). Template additions count only
 reads them at spawn. It answers for the worker your next `session_create` or
 `work_dispatch` would open: a Bot's own chat, and its worker that conducts, get
 the Bot's worker whatever `agent` names, as `session_create` does. With no
-`query` it lists that worker's MCP server names. With a `query` it says yes or no,
+`query` it lists that worker's MCP server names: the ones your dispatch would
+accept (your own narrowing applied, a switched-off server left out) plus the ones
+every worker keeps. With a `query` it says yes or no,
 names the worker's servers whose name or one of whose tools contains it (a tool
 hit as `server/tool`), and names the switched-on servers this gateway has that
 match while the worker lacks them. Names only, 30 per list and then a count, so
-the answer stays a line or two. A tool match is a hint: tool names are compared
+the answer stays a line or two; a name that cannot be shown exactly as it is is
+counted, not shown. A tool match is a hint: tool names are compared
 literally and gateway-wide per-tool switch-offs are not read, so the worker's MCP
 report after the dispatch stays the authority.
 
@@ -580,6 +583,33 @@ just now the answer says so instead of saying no.
 It writes nothing. It passes the caller checks
 `session_status` passes, so a channel-linked, mirrored, incognito or app-scoped
 session is refused. It is auto-approved for conductors, team leads and Bots.
+
+With the Runtime Fabric feature preview on, `session_create` and `work_dispatch` take `mcp_servers`: the MCP server names
+the new worker may use, from [WORKER MCP] or `worker_capabilities`. `kirocrew-core`
+and `kirocrew-work`, which a worker needs to report to its conductor, are always kept;
+Kiro Crew's other servers are named like any other. A `kirocrew-worker` any session opens with no list gets Kiro
+`kirocrew-core` and `kirocrew-work` only. A name the worker does not have, or a harness that cannot
+narrow a worker, refuses the create, and the reply names the servers left out.
+
+### `work_grant_mcp`
+
+With the Runtime Fabric feature preview on only; off, the tool is not listed and is refused as unknown.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `item_id` | yes | An open item on your ledger, bound to a worker |
+| `servers` | yes | 1 to 16 server names to add, as [WORKER MCP] lists them |
+| `reason` | no | Up to 200 characters, kept in the audit record only |
+
+Adds MCP servers to the worker that asked for them, without a new session. Each
+name must be one that worker could have had at dispatch, and the worker must run on
+a harness that narrows workers (`mcp_selection_unsupported` otherwise); every
+refusal changes nothing. The server reaches the worker at its turn boundary,
+never cutting a running tool call: on KAS by re-injecting the session, elsewhere by
+reloading it once idle. The worker keeps its conversation and its item, is told by
+a fixed notice naming the servers, and its item's decision says so too. The grant
+adds no auto-approval: each call of the server meets the permission gate. Closing
+the item takes it back. It is auto-approved for conductors.
 
 ### `session_run_queued`
 
@@ -1030,7 +1060,7 @@ Refusals only a revive gives:
 |---|---|
 | `member_thread_target` | The match is a Bot's thread, which is not addressable |
 | `folder_not_found` | The `folder` you named does not exist; nothing was revived |
-| `creator_slot_cap_reached` | HTTP 409: you already hold the per-caller live-session cap (`session.max_per_creator`, 50 by default). The message says how many you hold and where the owner raises the limit |
+| `creator_slot_cap_reached` | HTTP 409: you already hold the per-caller live-session cap (`session.max_per_creator`; enforced only with `KIROCREW_MEMORY_GUARDS=1`). The message says how many you hold and where the owner raises the limit |
 | `resume_in_progress` | HTTP 409: the session is being resumed elsewhere. Try again |
 | `resume_conflict` | HTTP 409: the session is being deleted. Try again |
 | `resume_session_deleted` | HTTP 409: the session was deleted while it was being resumed |
@@ -1336,7 +1366,7 @@ gateway-issued key counts. Refusals you should expect, by code:
 | `reload_failed` | Reload: the teardown failed before the target's process was removed. Nothing was torn down |
 | `invalid_broadcast_mode` | `session_broadcast` needs `mode` to be `queue` or `steer`; there is no default |
 | `caller_changed_mid_broadcast` | The calling session moved workspace while a broadcast was in flight, so its per-target report is withheld. The deliveries already happened — do not re-send |
-| `too_many_targets` | A broadcast reaches at most 50 sessions. Refused, never truncated — name a subset |
+| `too_many_targets` | A broadcast reaches at most 50 sessions (256 with the Runtime Fabric feature preview on). Refused, never truncated — name a subset |
 | `target_required` | The broadcast selected no session. Name the sessions, or pass `all: true`. Leaving the target list out, or sending an empty one, reaches nobody |
 | `audience_conflict` | The broadcast named sessions and also passed `all: true`. Pass one of the two |
 | `delivery_timeout` | One target exceeded its per-delivery bound, so the broadcast cancelled that call and continued. Re-send only when the row says the steer await was never entered (the hand-over was not reached). Inside or after the steer await the outcome is unknown: do not re-send. Pending or queued text may still run: never re-send. An unavailable original slot means the outcome is unknown and the row advises neither action. No case claims delivery or certain execution |
@@ -1415,12 +1445,28 @@ get the exemption, start a new chat or reconnect the chat in your Slack DM.
 | `agent.crew_panel` | `true` | A Bot publishes its own webview, shown on the **Dashboard** tab of its thread on the Bots page. Its own mount and its own switch, so withdrawing session control leaves the drawer alone and withdrawing the drawer leaves session control alone |
 
 Rate limits are per caller, per verb, over a 300-second window: **20** session
-creates (forks included), **10** folder creates, **10** tag creates, **10** board-column creates. Capacity ceilings sit behind
-them: 500 live sessions, 50 per creator, 500 folders. The per-creator number is
-the default of `session.max_per_creator`: the owner raises it, up to 450, in
-Settings > Chat > Sessions > Sessions per creator, and the change applies to
-the next create with no restart. An agent can only propose the change on a
-card that you apply.
+creates (forks included; with the `runtime_fabric` feature preview on, `dashboard.session_create_rate`, `0` for none), **10** folder creates, **10** tag creates, **10** board-column creates. Capacity ceilings sit behind
+them: 500 live sessions, 50 per creator, 500 folders, with the `runtime_fabric`
+feature preview off (the default). With it on, the per-creator count depends
+on where sessions are placed. Where the gateway shares engines there is no
+per-creator cap unless the owner set one. Where a session is refused a shared
+engine for a structural reason, the count lift stays and the session pays the
+own-engine price. Anywhere else the per-creator cap is 50. The live-session
+ceiling is lifted in the same two placements. A Claude Code or Codex session on such a
+gateway still meets 500 live sessions and 50 per creator (or the number the owner set),
+counting only the sessions that run outside the shared engine. Both are memory guards that
+`KIROCREW_MEMORY_GUARDS=1` enforces everywhere; where the gateway shares
+engines or refuses them for a structural reason, the per-creator cap is then
+256 unless the owner set one. The owner sets `session.max_per_creator`, up to
+450, in Settings > Chat > Sessions > Sessions per creator; a number the owner
+set holds in every placement, and the change applies to the next create with
+no restart. An agent can only propose the change on a card that you apply.
+
+A `session_create` past its window is not refused: it waits, behind the same
+caller's earlier creates, until the window has room, so a runaway loop is slowed
+to the window's rate. A `work_dispatch` create for an open, unbound item on the
+caller's own work ledger is not counted at all; the ledger bounds it. A fork and
+a revive still answer `create_rate_limited`.
 
 A Bot also has its own limit: how many of its own worker sessions may be open
 at once (`max_workers` on its record, 1 to 32; 0, the default, sets no limit,

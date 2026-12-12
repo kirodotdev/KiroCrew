@@ -54,6 +54,7 @@ from kiro_crew.work_vocab import (
     WORK_MAX_DEPTH_SETTING,
     coerce_discussion,
     discussion_problem,
+    is_recovery_trace,
 )
 
 # Validation. Every bound is checked BEFORE the first write, so a refusal leaves
@@ -440,6 +441,14 @@ def is_stale(
     return moment - stamped > timedelta(seconds=max(window_secs, 0.0))
 
 
+def _recovery_wake_off(item: WorkItem) -> bool:
+    """With the runtime fabric off, a ``wake_at`` the gateway's worker recovery filed
+    (``work_vocab.is_recovery_trace``) holds nothing: no resume follows it, as on main."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    return is_recovery_trace(item.summary) and not runtime_fabric_on()
+
+
 def quiet_since(item: WorkItem, *, wake: bool = True) -> str:
     """The stamp :func:`is_stale` measures *item*'s quiet window from, ``""`` for none.
 
@@ -450,7 +459,7 @@ def quiet_since(item: WorkItem, *, wake: bool = True) -> str:
     """
     handed_back = _decided_after_report(item) if item.status in WAITING_STATUSES else None
     since = handed_back or _report_clock(item) or item.created_at or ""
-    if wake and item.wake_at:
+    if wake and item.wake_at and not _recovery_wake_off(item):
         due = parse_stamp(item.wake_at)
         start = parse_stamp(since) if since else None
         if due is not None and start is not None and due > start:

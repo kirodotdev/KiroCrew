@@ -259,7 +259,7 @@ def vault_identity_claims() -> tuple[str, dict[str, str]]:
         # save, so the token and the marker always describe one sign-in: an
         # unlocked read could pair the previous account's token with the new
         # account's marker and fingerprint it as the new account.
-        store.with_signout_lock(_read_token_and_marker)
+        store.with_signout_lock(_read_token_and_marker, shared=True)
     except Exception:  # noqa: BLE001 - detection must never fail a turn
         return "", {}
     token, signin_generation = read[0] if read else (None, "")

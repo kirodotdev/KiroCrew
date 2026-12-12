@@ -1,13 +1,18 @@
 # Dynamic Sub-Agent Max Count
 
-Free memory, not a count, bounds how many sub-agents run at once. Each start is
-admitted only if the host still has `agent.spawn_min_memory_gb` (2 GB) free
-after it, counting what the starts already admitted will grow to (the *memory
-floor*, below). The count cap is a high ceiling on top of that:
-`agent.max_subagents = 0` (the default) means `agent.subagent_auto_max`, 32. On
-a 16-32 GB host, memory runs out long before 32 sub-agents start, so the floor
-is what you see. The ceiling stands in for limits the floor cannot see: your
-LLM provider's concurrency, and the host's file-descriptor and process limits.
+Free memory, not a count, bounds how many sub-agents run at once. Memory is the
+agent budget's job: it prices every start against free memory when it is granted
+and queues what does not fit. Where chats do not share an engine, each start must
+also leave `agent.spawn_min_memory_gb` (2 GB) free after it, counting what the
+starts already admitted will grow to (the *memory floor*, below). The count cap is
+a fixed bound on runaway fan-out, with no host input: `agent.max_subagents = 0`
+(the default) means `agent.subagent_auto_max`, 64 where chats share an engine and
+32 where each chat has its own process. There a stored 3 to 63 applies, and 64
+or more reads as the default and gives 32; pin `agent.max_subagents` for more. A
+KAS gateway whose engine cannot share (below the sharing floor, KAS machine mode,
+or an MCP-registry host) keeps 64: the agent budget prices each engine it starts.
+It also stands in for your LLM provider's concurrency and the host's
+file-descriptor and process limits.
 
 The count used to be sized from host memory as well, and an adaptive cap started
 at 4 and halved whenever the gateway's event loop lagged or memory ran low.
@@ -57,13 +62,15 @@ unnecessary workers.
 
 ```
 cap = agent.max_subagents            if it is > 0 (floored at 3)
-cap = max(3, agent.subagent_auto_max) otherwise
+cap = max(3, agent.subagent_auto_max) otherwise (32 where chats do not share,
+                                      unless 3 to 63 is stored; a KAS gateway
+                                      whose engine cannot share keeps 64)
 cap = memory-sized (see below)       when agent.spawn_min_memory_gb <= 0
 cap = 3                              when host memory cannot be read at all
 ```
 
-- **No memory term, no CPU term.** Memory is judged start by start by the floor,
-  which prices each start at what it will settle at; sizing the count from the
+- **No memory term, no CPU term.** Memory is judged start by start by the agent
+  budget (and, where chats do not share, the floor); sizing the count from the
   same memory as well only stalled work while memory was still free. CPU
   over-commit only slows work down, and slow, failing work is exactly what the
   adaptive controller backs off on.
@@ -157,9 +164,13 @@ with room for 48 agents in RAM may only get useful throughput from a handful
 before requests start queueing. Many sub-agents also mean many open files and
 processes.
 
-`agent.subagent_auto_max` (default **32**) is an honest ceiling for those
-unmodeled limits. On most hosts memory binds below it. If you've confirmed your
-provider serves more concurrency and the host has the memory, raise it. Kiro
+`agent.subagent_auto_max` (default **64**, **32** where chats do not share, though a
+KAS gateway whose engine cannot share keeps 64) is an
+honest ceiling for those unmodeled limits; it stops one message fanning out
+without bound. A home that stored the old default 32 drops it once at its first
+load and runs 64; a 32 you store after that is kept. Values above 64 are clamped
+to 64, so where chats do not share a stored 64 or more reads as the default and
+gives 32; pin `agent.max_subagents` there to run more than 32. Kiro
 Crew does **not** yet measure provider saturation beyond backing off on 429s per
 provider — a deliberate simplification we may revisit.
 
@@ -180,7 +191,7 @@ oldest such start goes next, so none is starved.
 | `agent.max_subagents` | `0` | `0` = auto: the `subagent_auto_max` ceiling (default); `>0` = explicit cap |
 | `agent.subagent_mem_buffer_pct` | `20` | % of memory reserved for the OS and other processes when sizing the TaskRunner's auto parallel-step cap; it sizes the sub-agent auto cap only while `spawn_min_memory_gb <= 0` disables the floor |
 | `agent.subagent_cost_gb` | `0.5` | Minimum price of a warming dedicated start in the admission gate (the measured or learned projection applies when higher); also the TaskRunner figure's fallback (GB/agent) until a learned cost exists, and the sub-agent auto cap's while `spawn_min_memory_gb <= 0` |
-| `agent.subagent_auto_max` | `32` | The sub-agent count ceiling when `max_subagents=0` (provider-concurrency and fd/PID stand-in); memory binds below it on most hosts. With the floor disabled it caps the memory-sized figure instead |
+| `agent.subagent_auto_max` | `64` | The sub-agent count ceiling when `max_subagents=0`: a fixed runaway bound (provider-concurrency and fd/PID stand-in), 32 where chats do not share unless 3 to 63 is stored (64 or more gives 32; pin `max_subagents` for more); a KAS gateway whose engine cannot share keeps 64. The agent budget bounds memory. With the floor disabled it caps the memory-sized figure instead |
 | `agent.spawn_min_memory_gb` | `2.0` | Free memory (GB) that must remain after admitting a start; a spawn that does not fit waits in the queue, never refused (one in temporary or incognito memory mode, or with `agent.task_queue_enabled` off, is lost if the gateway restarts), for at most `agent.subagent_queue_max_wait_secs` before it ends as `never started: waiting for memory (not enough memory freed up in time); retry once memory frees up`. `0` disables the gate, and the sub-agent auto cap is then sized from memory like the TaskRunner figure |
 | `agent.subagent_spawn_stagger_secs` | `0.25` | Delay between successive spawns (initial fill and queued drain), so a high cap never bursts on cold start |
 | `session.pool_size` | `0` | Warm-pool size; reserved in the TaskRunner figure's memory term when > 0 (and in the sub-agent auto cap's while the floor is disabled) |

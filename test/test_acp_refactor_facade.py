@@ -1790,6 +1790,8 @@ _UNRESOLVED_FACADE_PATCHES: dict[tuple[str, str], int] = {
     ): 1,
     ("test/test_session_core_audit.py", "test_resolve_agent_model_serves_cache_within_ttl"): 1,
     ("test/test_subagent_shared_scratch.py", "TestSpawnersMountTheTreeWindow._install_capture"): 5,
+    # The running event loop's own clock, handed in by the test: no facade, no module binding.
+    ("test/test_runtime_found_price.py", "_Shifted.on"): 1,
 }
 
 

@@ -29,6 +29,7 @@ from typing import (  # noqa: F401
 
 from kiro_crew import (  # noqa: F401
     context_omissions,
+    cpu_lane,
     injection_receipts,
     mcp_apps_kas,
     mcp_apps_render,
@@ -208,10 +209,10 @@ from kiro_crew.dashboard.chat_turn.native_cards import (
 )
 from kiro_crew.dashboard.chat_turn.permission_prompt import _on_permission_prompt
 from kiro_crew.dashboard.chat_turn.prompt_assembly import (  # noqa: F401
-    _expand_prompt_mention,
     _turn_build_prompt,
     _turn_settle_debts,
 )
+from kiro_crew.dashboard.chat_turn.prompt_mentions import _expand_prompt_mention  # noqa: F401
 from kiro_crew.dashboard.chat_turn.queue_cycle import (
     TURN_FAILED_META,
     _arm_synthesis_recheck,
@@ -327,11 +328,11 @@ from kiro_crew.dashboard.chat_turn.tool_rows import (
     _tool_call_ws_payload,
     _tool_meta,
 )
-from kiro_crew.dashboard.chat_turn.turn_admission import (
+from kiro_crew.dashboard.chat_turn.turn_admission import _turn_admit
+from kiro_crew.dashboard.chat_turn.turn_channel_pin import (
     _channels_judging_turn,
     _refuse_channel_turn,
     _source_channel_mismatch,
-    _turn_admit,
 )
 from kiro_crew.dashboard.chat_turn.turn_context import hand_merge_cards_to_open_twin  # noqa: F401
 from kiro_crew.dashboard.chat_turn.turn_dispatch_gates import (
@@ -361,7 +362,11 @@ from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
     register_turn_observer,
     unanswered_turn_opener,
 )
-from kiro_crew.dashboard.chat_turn.turn_reply_seams import _flush_thinking_stream, _notify_turn_died
+from kiro_crew.dashboard.chat_turn.turn_reply_seams import (  # noqa: F401
+    _flush_thinking_stream,
+    _notify_turn_died,
+    _ring_turn_died,
+)
 from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _turn_stop_hook
 from kiro_crew.dashboard.chat_turn.turn_stats import (  # noqa: F401
     _MAX_MODEL_ID_LEN,
@@ -562,7 +567,7 @@ from kiro_crew.slack.code_channels.binding import (
 from kiro_crew.slack.code_channels.worker_approvals import finish as finish_worker_approval
 from kiro_crew.slack.code_channels.worker_approvals import start as start_worker_approval_relay
 from kiro_crew.slack.handler import _reply_by_voice, post_linked_approval
-from kiro_crew.start_priority import StartPriority
+from kiro_crew.start_priority import PrioritySemaphore, StartPriority
 from kiro_crew.steering_plan import entries_matching_a_file
 from kiro_crew.tracing import turns as trace_turns
 from kiro_crew.trust_patterns import (  # noqa: F401 -- compatibility re-export
@@ -705,12 +710,13 @@ _RECIPIENT_LOGGED_CAP = 512
 _name_grant_refusal_off_loop = refusal_for_command_off_loop
 
 
-# Global cap on concurrent speculative spawns. Bounds the process/RSS burst
-# when many slots fire signals at once (bulk restore, slot surfing); a spawn
-# that cannot get a permit simply skips — the first message cold-starts as
-# it does today, so the cap only ever degrades back to current behavior.
+# Concurrent speculative spawns that FOUND a process. Bounds the process/RSS
+# burst when many slots fire signals at once (bulk restore, slot surfing). A
+# start that joins a shared process takes no permit; one that must found a
+# process waits its turn here at its start priority instead of being skipped
+# (``eager_spawn._eager_start_place``).
 _EAGER_SPAWN_MAX_CONCURRENT = 2
-_eager_spawn_sem = asyncio.Semaphore(_EAGER_SPAWN_MAX_CONCURRENT)
+_eager_spawn_sem = PrioritySemaphore(_EAGER_SPAWN_MAX_CONCURRENT)
 
 
 # Insertion-ordered arm registry (loop-owned, like all chat_runner state):
@@ -1164,6 +1170,7 @@ async def _run_chat(
     _timed = _prompt_depth == 0 and not _synthetic_payload and not _agent_started
     if _timed:
         turn_timing.ensure(slot.key, "runner")
+        turn_timing.note_attended(_directive_user_origin)
     _flow = await _turn_open(turn)
     if _flow is _Flow.END:
         if _timed:
@@ -1237,6 +1244,8 @@ async def _run_chat(
         message = turn.message
         if _timed:
             turn_timing.mark("prompt_built")
+        # Background work yields only while a person waits on the claim and the build.
+        cpu_lane.person_turn_end(turn)
 
         # No await from here to the stream loop: begin_turn (in _turn_dispatch_gates) and the
         # stream's turn registration stay one yield-free span.
@@ -1297,6 +1306,7 @@ async def _run_chat(
             event_stream = client.stream(prompt)
         if _timed:
             turn_timing.mark("stream_open")
+            turn_timing.note_runtime(client)
             # The stream's own wait: stream open to its first event of any kind,
             # stored beside ``ttft_ms``, whose clock starts before admission.
             turn._first_event = _FirstVisibleClock(time.monotonic())
@@ -1310,7 +1320,10 @@ async def _run_chat(
         async for event in event_stream:
             if _timed:
                 turn_timing.mark("first_event")
+                turn_timing.note_first_event()
+                turn_timing.tool_event(event)
             turn._first_event.mark("event")
+            cpu_lane.person_frame_close(turn)
             prompt_answered(slot)
             _disarm_first_event_notice(turn)
             # A usage_update moves the counts without an event of its own, so
@@ -1628,6 +1641,8 @@ async def _run_chat(
         await _on_error(turn, exc)
     finally:
         running_bot_turns.end(turn)  # first, so nothing below can skip it; never raises
+        cpu_lane.person_turn_end(turn)
+        cpu_lane.person_frame_close(turn)
         _disarm_first_event_notice(turn)
         trace_turns.release_turn_root(_trace_root)
         state.release_turn_heartbeat(turn)

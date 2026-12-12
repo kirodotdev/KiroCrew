@@ -91,7 +91,7 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, log: 'ConversationLog', memory: 'MemoryStore', sessions: 'SessionManager | None' = None, lesson_store: 'LessonStore | None' = None, history_idle_secs: 'float' = 10800, vector_store: \"'VectorMemoryStore | None'\" = None, migrated: 'bool' = False, skills_loader: \"'SkillsLoader | None'\" = None, auto_skills_enabled: 'bool' = False, auto_refine_enabled: 'bool' = False, auto_min_tool_calls: 'int' = 5, auto_similarity_threshold: 'float' = 0.85, approval_required: 'bool' = True, max_auto_skills: 'int' = 100, stale_after_days: 'int' = 30, archive_after_days: 'int' = 90, generate_scripts: 'bool' = True, judge_model: 'str' = '') -> 'None'",
+        "(self, log: 'ConversationLog', memory: 'MemoryStore', sessions: 'SessionManager | None' = None, lesson_store: 'LessonStore | None' = None, history_idle_secs: 'float' = 10800, vector_store: \"'VectorMemoryStore | None'\" = None, migrated: 'bool' = False, skills_loader: \"'SkillsLoader | None'\" = None, auto_skills_enabled: 'bool' = False, auto_refine_enabled: 'bool' = False, auto_min_tool_calls: 'int' = 5, auto_similarity_threshold: 'float' = 0.85, approval_required: 'bool' = True, max_auto_skills: 'int' = 100, stale_after_days: 'int' = 30, archive_after_days: 'int' = 90, generate_scripts: 'bool' = True, judge_model: 'str' = '', consolidate_dispatched_workers: 'bool' = False) -> 'None'",
     ),
     "_acquire_consolidation_lease": (
         "function",
@@ -312,6 +312,8 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     "consolidate_now": ("function", True, False, "(self, key: 'str') -> 'bool'"),
     "consolidate_session": ("function", False, False, "(self, key: 'str') -> 'None'"),
     "maybe_consolidate": ("function", False, False, "(self, key: 'str') -> 'None'"),
+    "note_person_opened": ("function", False, False, "(self, key: 'str') -> 'None'"),
+    "quiet_worker": ("function", False, False, "(self, key: 'str') -> 'bool'"),
     "reconfigure": ("function", False, False, "(self, cfg: 'object') -> 'None'"),
     "retry_eligible": (
         "function",

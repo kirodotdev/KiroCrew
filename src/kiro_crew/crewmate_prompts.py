@@ -60,9 +60,12 @@ def placeholders(key: str) -> frozenset[str]:
 
 
 def text(key: str) -> str:
-    """Piece *key* as written in the file."""
+    """Piece *key* as written in the file (with the runtime fabric on, as written in
+    ``crewmate_prompts_fabric.json`` where that file has it: ``fabric_texts.text``)."""
+    from kiro_crew import fabric_texts
+
     try:
-        return _table()[key]
+        return fabric_texts.text(f"crewmate:{key}", _table()[key])
     except KeyError:
         raise PromptError(f"no Bot prompt {key!r} in {PROMPTS_PATH.name}") from None
 

@@ -490,7 +490,10 @@ first session (`_start_kiro_runtime_impl` in `providers/acp_runtime_start.py`,
 which records the write as its `set_model` phase) and a sub-agent's session on
 its parent's runtime (`_apply_shared_start_model` in
 `subagent_parts/model_choice.py`, reached from `subagent_manager/run_start.py`,
-through the SDK's thin delegation in `agent_sdk/drivers/acp.py`). So the steps
+through the SDK's thin delegation in `agent_sdk/drivers/acp.py`). A background
+task's session on its person's own KAS process (`acp/person_background.py`) goes
+through it too, with the background agent's `acp_effective_model` selection, so it
+runs on the background role's model, never on the chat's. So the steps
 cannot differ between a dedicated process and a shared one:
 
 1. `""` or `auto` sends nothing: the harness picks.

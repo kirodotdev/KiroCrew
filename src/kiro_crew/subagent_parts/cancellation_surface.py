@@ -5,7 +5,7 @@ into :class:`~kiro_crew.subagent_manager.CancellationCoordinator`.
 Each function takes the manager as ``self`` and is bound as the ``SubagentManager``
 attribute of the same name in :mod:`kiro_crew.subagent_parts.manager`.
 
-Manager fields read: ``_admission``, ``_cancellation``, ``_published_depths``,
+Manager fields read: ``_admission``, ``_agents``, ``_cancellation``, ``_published_depths``,
 ``_shutting_down``.
 
 Manager fields written: none.
@@ -13,6 +13,7 @@ Manager fields written: none.
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -275,6 +276,41 @@ async def cancel_for_teardown(
         # a successor queues during the awaits above must still be spared. A
         # read the store refused keeps it recording for the reaper's retry.
         self._cancellation.release_teardown_snapshot(fence)
+
+
+async def close_live_shared_sessions(self: SubagentManager, agent_ids: "Sequence[str]") -> int:
+    """Close the session of each named run still live on a shared process.
+
+    A parent end's backstop for a cancel that failed or outran its bound. On a
+    process several chats hold, the runtime release that backs the cancel up is
+    refused, so a run left live there would keep its session, its copy of the user
+    servers and its seat until its own deadline. This ends the run by its session,
+    the close the reaper's session-sharing arm does (``_force_reap``), and leaves
+    the process, its other sessions and their runs alone. A run on a process of its
+    own is the release's to end, and one already done, ending or being reaped is
+    skipped.
+    """
+    # The facade's own logger, by name: an owner imports the facade for types only.
+    logger = logging.getLogger("kiro_crew.subagent")
+    closed = 0
+    for agent_id in agent_ids:
+        info = self._agents.get(agent_id)
+        provider = info._shared_provider if info is not None else None
+        if info is None or provider is None or not info._session_sharing:
+            continue
+        # A reap in flight owns the close (``_force_reap``'s session-sharing arm);
+        # closing beside it would close the session twice.
+        if info.done or info._ending_claimed or info._reap_started:
+            continue
+        try:
+            provider.set_keep_transcript(True)
+            await provider.shutdown()
+            closed += 1
+        except Exception:
+            logger.warning(
+                "Parent end: closing the shared session of %s failed", agent_id, exc_info=True
+            )
+    return closed
 
 
 async def retry_owed_teardown_sweeps(self: SubagentManager) -> int:

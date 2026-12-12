@@ -20,6 +20,12 @@ _src_dir = os.path.join(_repo_root, "src")
 if _src_dir not in sys.path:
     sys.path.insert(0, _src_dir)
 
+from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV  # noqa: E402
+
+# A default the Runtime Fabric moves (``mcp_gateway.stub_servers``) is the off one in the
+# committed baseline, whatever the shell that built it carries.
+os.environ.pop(RUNTIME_FABRIC_ENV, None)
+
 from kiro_crew.config.schema import SCHEMA_REGISTRY, config_entry_to_dict  # noqa: E402
 
 

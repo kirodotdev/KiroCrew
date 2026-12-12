@@ -38,7 +38,7 @@ def _install_builtins_that_declare_agent_tools() -> None:
 
 
 @pytest.mark.parametrize("server", sorted(_SERVERS))
-def test_every_listed_tool_carries_its_declared_title(server: str, monkeypatch) -> None:
+def test_every_listed_tool_carries_its_declared_title(server: str, monkeypatch, request) -> None:
     # The title table covers every DECLARED tool. ``kirocrew-core`` lists an app's
     # tools only while that app is enabled, and the isolated test home has
     # none installed, so the gate is held open here to compare the whole table.
@@ -53,6 +53,8 @@ def test_every_listed_tool_carries_its_declared_title(server: str, monkeypatch) 
     from kiro_crew import remote_dispatch
 
     monkeypatch.setattr(remote_dispatch, "remote_dispatch_enabled", lambda: True)
+    # And work_grant_mcp, listed only while the runtime fabric is on.
+    request.getfixturevalue("runtime_fabric_on")
     listed = {t["name"]: t.get("title") for t in _SERVERS[server]._list_tools()}
     table = _table()[server]
     # Every listed tool has a row, so a tool with no title and no row still fails.

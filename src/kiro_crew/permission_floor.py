@@ -38,6 +38,7 @@ from typing import Any
 from kiro_crew import hooks as hooks_mod
 from kiro_crew import sel as sel_mod
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.config.floor_hooks import live_hooks_section
 from kiro_crew.hooks import hook_gate_kwargs
 
 logger = logging.getLogger(__name__)
@@ -118,7 +119,7 @@ def refusal_for(
     """
     try:
         manager = hooks_mod.HookManager(
-            hooks_mod.hooks_config_from_config_dict(KiroCrewConfig.load().hooks)
+            hooks_mod.hooks_config_from_config_dict(live_hooks_section(KiroCrewConfig.load))
         )
         counting = hooks_mod.uncounted_gate() if security_only else contextlib.nullcontext()
         with counting:

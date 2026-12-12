@@ -76,6 +76,19 @@ misconfigured. `select_crew` and `session_create` are also **not wired**:
 `select_crew` returns a crew's resolved configuration and binds nothing, so you
 pass the agent name to `session_create` yourself.
 
+**Name the servers an item needs (Runtime Fabric feature preview on).** With the
+preview off, `mcp_servers` and `work_grant_mcp` do not exist and every worker starts
+with every MCP server: skip this paragraph. On, a `kirocrew-worker` on claude, codex, kas or
+pi starts with only `kirocrew-core` and `kirocrew-work`, the servers it needs to
+report to you; on any other harness it starts
+with every MCP server, and `mcp_servers` is refused there. Pass the ones the item's work will call in `mcp_servers` on
+`work_dispatch`, exact names from [WORKER MCP]. Research, code and review items
+usually need none; name a server only for a step that calls it. When a worker's
+`question` carries `mcp_request`, and each name is in [WORKER MCP] and the item
+needs it, call `work_grant_mcp` with the item and those names: it lands at the
+worker's turn boundary and the worker goes on. Otherwise answer with
+`work_ledger_record action=decide` and say why.
+
 **A worker needs no memory of its own.** Always dispatch `kirocrew-worker` with
 `agent_kind: "template"`: the worker then runs the `kirocrew-worker` template on
 YOUR memory, which is what a one-item worker needs; nothing else about the

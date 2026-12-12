@@ -55,6 +55,19 @@ def agents_dir(tmp_path, monkeypatch):
     return d
 
 
+def write_stub_roster(names) -> None:
+    """Write the test home's ``config.json`` routing exactly *names*.
+
+    The config a hand-written overlay with ``stub_servers=names`` stands for: a
+    confined session's placement (``mcp_gateway.crew_placement``) reads it.
+    """
+    from kiro_crew.config.loader import config_path
+
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"mcp_gateway": {"stub_servers": sorted(names)}}), "utf-8")
+
+
 def _write_spec(agents_dir: Path, *, servers: dict, tools: list | None) -> None:
     spec: dict = {"name": "kirocrew", "mcpServers": servers}
     if tools is not None:

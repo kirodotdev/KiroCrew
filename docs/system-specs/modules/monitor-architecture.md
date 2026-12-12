@@ -150,7 +150,9 @@ sub-agent sharing the slot. A crew conductor therefore refuses it. A member
 (Bot) slot admits it only as the exact fixed patrol on the attested
 caller's own thread (`autonudge_authz.admits_member_default_patrol`; the route
 reads the caller through `conductor_patrol.attested_caller_slot`: transport
-attestation plus a member execution record). Its trust entry is a
+attestation plus a member execution record; the batch `work_dispatch` route reads
+it from its own request and passes it to each of its binds, and a restart's start
+pass, which has no request, passes none). Its trust entry is a
 default-patrol grant, not a self-arm: the fire-time guard admits its wakes only
 while the stored row still carries the fixed patrol
 (`conductor_patrol.is_fixed_patrol_payload`). The default patrol tells the conductor
@@ -250,7 +252,15 @@ writes (a `decision`, a `verdict`, an `ask`; `ledger_wake.repeats_wait`): the
 same status, the same `reason` as the cause last delivered for the item
 (`ledger_wake.cause_token`, kept in the seen set), and for a `question` the same
 summary. A new reason or a re-worded question is news. A `done` repeat is
-suppressed only back to back; every `reply` is a new ask and wakes.
+suppressed only back to back; every `reply` is a new ask and wakes. The gateway's
+report of a worker death (`work_vocab.is_death_report`: the give-up in the gateway's
+own shape, "Cause: <why>. Automatic resume gave up …" or an earlier build's prefix
+first, and the report filed while `work_ledger.auto_resume` is off) repeats nothing in
+either rule, and nothing repeats one: the recovery files it once per death, so each
+one wakes (after the worker's own `blocked` too), and the worker's report right after
+one is news (its `blocked` wakes the conductor again; `progress` never wakes). The probe and the push (`conductor_wake._repeats_status`)
+both read it through `ledger_wake.repeats_status`, which takes the report's text. Two of them in the same second are one event (the content-addressed
+id collapses them) and one wake.
 
 The work-ledger probe is the one kernel-path probe that wakes once per token for
 the item's life rather than re-asserting after the re-alert window. It re-reads
@@ -265,6 +275,10 @@ set in the
 gate's terminal recheck cannot spend the loop's own wake), bounded by
 `_MAX_REMEMBERED_TOKENS` and `_MAX_WATCHERS_PER_ITEM`, and dropped when the item
 closes. A newer stall token replaces older ones, since only the newest can recur.
+The file is parsed at most once per write: reads share one parse keyed on the
+file's inode, mtime and size, and a charge, under the file's lock, stores the map
+it wrote under the stamp of the file it just put there. A replace by any other
+writer changes that stamp, so it is read; a write that fails stores nothing.
 A `done` item whose `pending` verdict named a `pending_wake_at` raises one more
 wake once that time has come (`work_ledger.is_recheck_due`): the token
 `recheck:<pending_wake_at>` in the same seen set, replacing an older recheck token,
@@ -316,8 +330,10 @@ A delivered work-ledger wake is a POINTER, not a copy of the board.
 `ledger_wake.wake_turn_text` prefixes the nudge with the kernel's structural briefs
 naming what moved (truncated at `MAX_WAKE_BRIEF_CHARS`, 4000) and then one
 `WAKE_READ_POINTER` line telling the conductor to call
-`work_ledger_read(item_id=<id>)` for the item a brief named, or
-`work_ledger_read(compact=true)` for the board. The conductor reads the ledger
+`accept_eval(item_id=<id>)` for a done item (`accept_eval(settle=true)` for
+several), `work_ledger_read(item_id=<id>)` for another item a brief named, or
+`work_ledger_read(compact=true)` for the board (`summary=true` past about 30
+items). The conductor reads the ledger
 itself, through its own identity-gated, audited and containment-judged route.
 
 The wake does not carry the board inline. That would make the cost of one item
@@ -371,10 +387,11 @@ hook, background-turn budget and run kwargs): an idle slot runs that starter,
 which, once it admits the turn, writes the nudge row through
 `session_deliver.write_origin_row` (the `automation` origin, plus its `monitor`
 record), the same mapping a steered wake uses; a running slot declines it, and the
-fire then steers a work-ledger wake or leaves the cycle to the turn's end. The
-wake's text goes out as injected context, so a picture it names reaches the model
-as its path: the starter runs its turn with `_text_injected`, and a requeued
-wake's entry carries `TEXT_INJECTED_META_KEY` for the drain.
+fire then steers a work-ledger wake or leaves the cycle to the turn's end. The starter
+asks again after its last await (the crew/member mode check reads a trust record off
+the loop): a Pause all, or a turn that started on the slot meanwhile (`slot.running`;
+the wake itself reserves nothing), answers `BUSY`, so the cycle waits for that turn's
+end and no second turn runs on the slot. That late `BUSY` is not steered. The wake's text goes out as injected context, so a picture it names reaches the model as its path: the starter runs its turn with `_text_injected`, and a requeued wake's entry carries `TEXT_INJECTED_META_KEY` for the drain.
 
 The `monitoring/` package now has a different extension point:
 `models.MonitorProbe`, a structural Protocol with no behaviour inheritance, plus
@@ -508,6 +525,29 @@ with the deadline. A structured monitor and a person-wait hold keep it too. A ca
 work-ledger watch with open items is extended at that wake and re-armed toward its
 unchanged deadline; one whose open items all wait on a person holds there, which
 moves its deadline one interval past the wake.
+
+A failing work-ledger patrol backs off instead of standing down. When `_timer`
+finds five failed cycles in a row (`_CONSECUTIVE_FAILURE_STANDDOWN_AFTER`) on an
+active loop that observes a work ledger (`_observes_work_ledger`) whose board has an
+open item at that tick (`_ledger_has_open_items`), `_ledger_backoff` keeps the loop
+active, with no `expired` emit and no `stopped_reason`, and defers the wake by the
+loop's interval doubled per failure past the bound, at most an hour
+(`_LEDGER_BACKOFF_MAX_SECS`). The deferral moves the loop's deadline
+(`next_due_ts`) to the deferred wake, persisted and announced with an `updated`
+frame, so the dashboard shows the countdown and keeps Fire now live. One wake per failure count is deferred
+(`_ledger_backoff_paid`); the next tick fires a cycle, which the gate never answers
+idle while the streak is above zero. The first deferral of a streak emits
+`backing_off`, and the gateway sends one bell note on the monitor channel
+(i18n id `patrol_backing_off`) saying the patrol keeps trying and when. While the
+entry exists, a worker's pull-forward (`fire_now(defer_if_firing=True)`, the crew-log
+wake) is refused with 409 and logged at DEBUG by its caller, so reports wait for the
+back-off's own tick, which reads all of them; a person's Fire now still runs a cycle
+at once. A landed cycle clears the streak and the entry (`notify_cycle_landed`), and
+so do a revival and a remove or replacement (`remove_sync`). The entry is in memory
+only: after a restart a streak still at or over the bound waits one more back-off at
+its next tick, without standing down. A loop without that watch, a board with no open
+item, a person's stop, the approval stall, the cycle cap and the runtime budget are
+unchanged. The start-failure stand-down does not back off.
 
 A prompt-path work-ledger watch is the one loop whose own bounds do not end it
 while its subject is live. When `_timer` finds the cycle cap or the runtime

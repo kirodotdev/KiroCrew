@@ -1,9 +1,10 @@
 """The conductor's writes: ``POST /api/work-ledger/record`` and ``/rebuild``.
 
-The one probe, commit and record path every conductor action takes, the ledger it
-bootstraps, the store call each action routes to, the counter a committed write is
-owed, the ownership checks a ``bind`` must pass, the patrol a bind arms, the rebuild
-from the crew log, and whether a session holds a ledger at all.
+The one probe, commit and record path every conductor action takes, the counter a
+committed write is owed, the ownership check a ``bind`` must pass, the patrol a bind
+arms, the rebuild from the crew log, and whether a session holds a ledger at all. The
+other checks a bind or dispatch passes are in ``work_ledger_bind_checks``; the ledger
+a write opens and its store call are in ``work_ledger_store_route``.
 
 Served through :mod:`kiro_crew.dashboard.handlers.work_ledger`, which callers and tests
 import and patch; this module never imports it.
@@ -14,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import json
 import logging
 import weakref
 from collections.abc import Awaitable, Callable
@@ -31,6 +33,14 @@ from kiro_crew.dashboard import (
     session_managers,
     trace_binding,
 )
+from kiro_crew.dashboard.handlers.work_ledger_bind_checks import (
+    _is_code_channel_worker,
+    _refuse_code_channel_worker,
+    _refuse_dispatch_without_ledger,
+    _refuse_dispatched_worker,
+    _refuse_granted_bind_too_deep,
+    _worker_slot,
+)
 from kiro_crew.dashboard.handlers.work_ledger_caller import (
     _caller_key,
     _code_channel_caller,
@@ -38,11 +48,7 @@ from kiro_crew.dashboard.handlers.work_ledger_caller import (
     _readmit_caller,
     _refuse_non_internal,
 )
-from kiro_crew.dashboard.handlers.work_ledger_read import (
-    _MAX_EVENT_TAIL,
-    _published_payload,
-    worker_holds_open_item,
-)
+from kiro_crew.dashboard.handlers.work_ledger_read import _MAX_EVENT_TAIL, _published_payload
 from kiro_crew.dashboard.handlers.work_ledger_recording import (
     _WIDEST_COUNTER,
     _WIDEST_EVENT_TEXT,
@@ -77,6 +83,7 @@ from kiro_crew.dashboard.handlers.work_ledger_refusals import (
     _refuse_store_error,
     _validation_code,
 )
+from kiro_crew.dashboard.handlers.work_ledger_store_route import _bootstrap, _write
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.metrics import work as work_metrics
 from kiro_crew.tracing import work as trace_work
@@ -86,7 +93,6 @@ from kiro_crew.work_vocab import (
     WORK_CONDUCTOR_FIELDS,
     WORK_MAX_ARTIFACT_VALUE_CHARS,
     WORK_MAX_DEPTH_MAX,
-    WORK_MAX_DEPTH_MIN,
     WORK_MAX_RETIRE_REASON_CHARS,
 )
 
@@ -444,6 +450,12 @@ async def _record_conductor_write(
                 key,
                 item.item_id,
             )
+        if action in ("close", "bind") and item is not None and item.worker_session_key:
+            # A grant never outlives its item (``work_grant_mcp``): dropped at its
+            # close, and again when a new item binds, which covers every other end.
+            from kiro_crew.dashboard.handlers.work_grant_mcp import drop_grants
+
+            await drop_grants(state, item.worker_session_key)
         if action == "goal":
             await asyncio.to_thread(_mark_goal_recorded, key)
         # Counted here and not a line earlier: every refusal above returns, and a
@@ -467,6 +479,10 @@ async def _record_conductor_write(
         remote = bool(getattr(item, "worker_instance_id", None))
         crew_store = _crew_store(key) if action == "bind" and not remote else ""
         worker_slot = getattr(item, "worker_session_key", "") or ""
+        if action == "bind" and worker_slot and not remote:
+            from kiro_crew.dashboard.quiet_workers import note_bound  # a leaf, not a served name
+
+            note_bound(state, worker_slot)
         if item is not None and crew_store and worker_slot:
             # The crew-side record of the fact the entry above recorded: a dispatch
             # is a crew handing one item to a target, and ``bind`` is the action
@@ -571,13 +587,22 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
     # a refusal, so ANY presence of the key counts as one (rfc-work-dispatch.md,
     # record-route amendment).
     dispatch = DISPATCH_FIELD in body
+    # ``accept_eval settle=true close_workers=true`` marks its ``close``: once the
+    # close lands, the item's worker chat is closed too. Kept off the schema (the
+    # ``work_ledger_record`` tool's input), so the write itself is unchanged. Only
+    # with the runtime fabric on: off the field stays in the body and the schema
+    # refuses it, as main does.
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    marks = (DISPATCH_FIELD, CLOSE_WORKER_FIELD) if runtime_fabric_on() else (DISPATCH_FIELD,)
+    close_worker = CLOSE_WORKER_FIELD in marks and body.get(CLOSE_WORKER_FIELD) is True
     # A dispatch's worker guidance and the agent it will open, which the create
     # judges (``worker_guidance``); like the mark, never seen by the schema.
     dispatch_extra = {k: body.get(k) for k in _DISPATCH_GUIDANCE_FIELDS if k in body}
     body = {
         k: v
         for k, v in body.items()
-        if k != DISPATCH_FIELD and not (dispatch and k in _DISPATCH_GUIDANCE_FIELDS)
+        if k not in marks and not (dispatch and k in _DISPATCH_GUIDANCE_FIELDS)
     }
     try:
         cleaned = validate_tool_args(_drop_nulls(body), WORK_LEDGER_RECORD_SCHEMA)
@@ -662,7 +687,360 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
         resp = await _forward_remote_decide(state, key, cleaned, resp)
     elif resp.status == 200 and cleaned.get("item_id"):
         await _close_remote_item(state, key, str(cleaned["item_id"]), request)
+        if close_worker and action == "close":
+            resp = await _close_worker_chat(state, key, str(cleaned["item_id"]), resp)
     return resp
+
+
+async def _batch_record(
+    state: DashboardState,
+    key: str,
+    body: dict[str, Any],
+    *,
+    dispatch: bool = False,
+    attested_caller: str = "",
+) -> tuple[int, dict[str, Any]]:
+    """One conductor write as *key*, the record route's own checks and commit.
+
+    For the batch dispatch (``work_dispatch_batch``), which writes as the conductor
+    from the gateway and has no request of its own: the schema, the crew-log field
+    screen, the acting unit and the dirty-cache refusal, then
+    :func:`_record_conductor_write`. A bind also passes the bind checks the route
+    applies under ``HANDOFF_LOCK``; the session-ownership check is the one it skips,
+    because the batch opened that session itself as *key* a moment before.
+    """
+    import json
+
+    try:
+        cleaned = validate_tool_args(_drop_nulls(body), WORK_LEDGER_RECORD_SCHEMA)
+        cleaned = crew_log_emit.safe_work_fields(cleaned)
+    except (ValidationError, crew_log_emit.WorkFieldError) as exc:
+        return 400, {"error": str(exc), "code": work_ledger.CODE_INVALID_VALUE}
+    action = str(cleaned.get("action") or "")
+    operation = "work_dispatch_batch"
+    # The board's own unit when the conductor's session is not loaded (a restart's start pass).
+    unit, urefusal = await asyncio.to_thread(_acting_unit, state, key, operation, action, key)
+    refusal: web.Response | None = urefusal
+    if refusal is None:
+        refusal = await _refuse_if_dirty(key, key, operation)
+    if refusal is None:
+        assert unit is not None
+        guard: contextlib.AbstractAsyncContextManager[Any] = (
+            session_managers.HANDOFF_LOCK if action == "bind" else contextlib.nullcontext()
+        )
+        async with guard:
+            if action == "bind":
+                worker = cleaned.get("worker_session_key")
+                refusal = await _refuse_granted_bind_too_deep(state, key, worker)
+                if refusal is None:
+                    refusal = await _refuse_dispatched_worker(key, worker)
+            if refusal is None:
+                refusal = await _record_conductor_write(
+                    state,
+                    key,
+                    unit,
+                    action,
+                    cleaned,
+                    operation=operation,
+                    dispatch=dispatch,
+                    attested_caller=attested_caller if action == "bind" else "",
+                )
+    payload = json.loads(refusal.text) if refusal.text else {}
+    return refusal.status, payload
+
+
+def _batch_writers(state: DashboardState, key: str, attested_caller: str = "") -> tuple[Any, Any]:
+    """``(write, bind)`` for a batch's starts: *key*'s own record writes and bind checks.
+
+    *attested_caller* is the dispatch request's :func:`conductor_patrol.attested_caller_slot`,
+    passed to a bind as the one-item route passes it; a restart's start pass has none.
+    """
+
+    async def _write(action: str, fields: dict[str, Any]) -> str:
+        body = {"action": action, **fields}
+        status, payload = await _batch_record(state, key, body, attested_caller=attested_caller)
+        return "" if status == 200 else str(payload.get("error") or status)
+
+    async def _bind(item_id: str, worker: str) -> str:
+        return await _write("bind", {"item_id": item_id, "worker_session_key": worker})
+
+    return _write, _bind
+
+
+async def retry_unbound_as(
+    state: DashboardState,
+    key: str,
+    fence: bool | None,
+    label: str,
+    *,
+    refused: str = "",
+    max_starts: int | None = None,
+    dry_run: bool = False,
+    attested_caller: str = "",
+) -> tuple[int, int]:
+    """Queue a start for every unstarted item of *key*'s stored batches, audited as *label*.
+
+    Unstarted: open, never bound (no worker now, no retired binding), in a stored
+    batch, no start queued. The one rule for the route's ``retry_unbound`` and the
+    start pass after a restart (``work_dispatch_batch.restart_unstarted``).
+    ``(items queued, queued before)``.
+    """
+    from kiro_crew.dashboard import work_dispatch_batch as batch
+
+    write, bind = _batch_writers(state, key, attested_caller)
+    board = work_ledger.conductor_dir(key)
+    stored = await asyncio.to_thread(batch.stored_specs, board)
+    items = await asyncio.to_thread(work_ledger.list_work_items, key)
+    starts = await asyncio.to_thread(batch.start_counts, board) if max_starts else {}
+    # Read after the last await and added before the next, so two choosers running
+    # together never both queue one item.
+    queued = batch.queued_item_ids(key)
+    retry = [
+        item.item_id
+        for item in items
+        if not item.is_terminal
+        and not item.worker_session_key
+        and not item.retired_bindings
+        and item.item_id in stored
+        and item.item_id not in queued
+    ]
+    # The restart pass's bound on starts; the route's own retry has none.
+    spent = {i for i in retry if max_starts and starts.get(i, 0) >= max_starts}
+    retry = [i for i in retry if i not in spent]
+    said = batch.spent_decision(max_starts or 0)
+    unsaid = [i.item_id for i in items if i.item_id in spent and i.decision != said and not i.ask]
+    if dry_run:  # what a call would do: starts, and decides still owed
+        return len(retry) + len(unsaid), len(queued)
+    for item_id in unsaid:  # starts nothing, so it is owed whatever the gate answers
+        why = await write("decide", {"item_id": item_id, "decision": said})
+        if why:
+            logger.warning("batch dispatch: the decide on item %r was refused: %r", item_id, why)
+    if refused:  # counted and audited as a denied call, nothing queued
+        _audit(
+            key, "work_dispatch_batch", "denied", resources=f"{label} {len(retry)}", error=refused
+        )
+        return len(retry), len(queued)
+    by_session: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    sessions: dict[str, dict[str, Any]] = {}
+    for item_id in retry:
+        stored_session, stored_spec = stored[item_id]
+        tag = json.dumps(stored_session, sort_keys=True)
+        sessions[tag] = stored_session
+        by_session.setdefault(tag, []).append((item_id, stored_spec))
+    batch.STARTS.add(key, retry)
+    for tag, queue in by_session.items():
+        batch.spawn(
+            batch.start_items(state, key, sessions[tag], queue, fence=fence, write=write, bind=bind)
+        )
+    _audit(key, "work_dispatch_batch", "ok", resources=f"{label} {len(retry)}")
+    return len(retry), len(queued)
+
+
+def batch_item_unstarted(key: str, item_id: str) -> bool:
+    """Whether *item_id* on *key*'s board is open with no worker: one item read. BLOCKING."""
+    item = work_ledger.read_work_item(session_ledger.ledger_key(key), item_id)
+    return (
+        item is not None
+        and not item.is_terminal
+        and not item.worker_session_key
+        and not item.retired_bindings
+    )
+
+
+def batch_note_start(key: str, item_id: str) -> bool:
+    """Record a start of *item_id* on *key*'s board before it is made; whether it was. BLOCKING."""
+    from kiro_crew.dashboard import work_dispatch_batch as batch
+
+    try:
+        batch.note_start(work_ledger.conductor_dir(session_ledger.ledger_key(key)), item_id)
+    except (WorkLedgerError, OSError):
+        return False
+    return True
+
+
+def batch_board_ready(key: str) -> bool:
+    """Whether *key* has a board holding stored batches. BLOCKING."""
+    from kiro_crew.dashboard import work_dispatch_batch as batch
+
+    try:
+        if work_ledger.read_conductor(key) is None:
+            return False
+        return (work_ledger.conductor_dir(key) / batch.BATCH_DIR).is_dir()
+    except (WorkLedgerError, OSError):
+        return False
+
+
+async def api_work_dispatch_batch(request: web.Request) -> web.Response:
+    """POST /api/work-ledger/dispatch — ``work_dispatch`` with ``items``.
+
+    Creates every item now (as marked dispatch creates: never opens a ledger), stores
+    the batch template, queues the session starts in the gateway
+    (:mod:`kiro_crew.dashboard.work_dispatch_batch`) and answers at once with the
+    counts and only the items that were not created. ``retry_unbound=true`` instead
+    queues a start for every open item of a stored batch that has no worker and no
+    queued start (a start that failed, or a queue a restart dropped).
+    """
+    from kiro_crew.budget_report import forecast_reply
+    from kiro_crew.dashboard import work_dispatch_batch as batch
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        # Main has no batch route: not found, before anything is read or created. The
+        # MCP tool relays this answer, so the gateway alone decides.
+        return web.json_response(
+            {
+                "error": "work_dispatch takes one item here: `items` and `retry_unbound` "
+                "need the Runtime Fabric feature preview, which is off. Dispatch each "
+                "item in its own call.",
+                "code": "not_found",
+            },
+            status=404,
+        )
+    key, refusal = await _caller_key(request, "work_dispatch_batch")
+    if refusal is not None:
+        return refusal
+    assert key is not None
+    body, bad = await _json_object(request)
+    if bad is not None:
+        return bad
+    assert body is not None
+    state: DashboardState = request.app["state"]
+    if _code_channel_caller(request):
+        return _refuse_403(
+            "code_channel", "a code channel's conductor dispatches one item per call"
+        )
+    if await asyncio.to_thread(work_ledger.read_conductor, key) is None:
+        return _refuse_409(
+            work_ledger.CODE_NO_LEDGER,
+            "work_dispatch never opens a work ledger; record your goal first "
+            "(work_ledger_record action=goal)",
+        )
+    fence, denied = await asyncio.to_thread(batch.scope_fence, key)
+    if denied:
+        return _refuse_403(denied, "this session's memory scope may not open sessions")
+
+    attested = await conductor_patrol.attested_caller_slot(request, state)
+    _write, _bind = _batch_writers(state, key, attested)
+    if body.get("retry_unbound") is True:
+        retried, queued_before = await retry_unbound_as(
+            state, key, fence, "retry", attested_caller=attested
+        )
+        return web.json_response({"retried": retried, "queued_before": queued_before})
+
+    try:
+        template, specs = batch.plan(body)
+    except batch.BatchError as exc:
+        return _refuse_400(exc.code, str(exc))
+    created: dict[str, dict[str, Any]] = {}
+    not_created: list[dict[str, Any]] = []
+    # Each spec is stored under an id minted here BEFORE its item is created with that id,
+    # so an item never exists without its spec; a spec whose create never ran names no
+    # item, and retry_unbound starts only items, so it is never dispatched.
+    minted = {i: work_ledger.mint_item_id() for i, p in enumerate(specs) if not isinstance(p, str)}
+    batch_id = work_ledger.mint_item_id().replace("it_", "b_")
+    board = work_ledger.conductor_dir(key)
+    if minted:
+        planned_specs = {minted[i]: specs[i] for i in minted}
+        await asyncio.to_thread(batch.store_specs, board, batch_id, template, planned_specs)
+    for index, planned in enumerate(specs):
+        if isinstance(planned, str):
+            not_created.append({"index": index, "code": "invalid_value", "error": planned})
+            continue
+        spec: dict[str, Any] = planned
+        preset = work_ledger.PRESET_ITEM_ID.set(minted[index])
+        try:
+            status, payload = await _batch_record(
+                state,
+                key,
+                {"action": "create", "title": spec["title"], "acceptance": spec["acceptance"]},
+                dispatch=True,
+            )
+        finally:
+            work_ledger.PRESET_ITEM_ID.reset(preset)
+        item_id = str((payload.get("item") or {}).get("item_id") or "")
+        if status != 200 or not item_id:
+            not_created.append(
+                {
+                    "index": index,
+                    "code": str(payload.get("code") or status),
+                    "error": str(payload.get("error") or "the reply named no item")[:300],
+                }
+            )
+            continue
+        created[item_id] = spec
+    if len(created) < len(minted):  # the stored file keeps only the items that exist
+        await asyncio.to_thread(batch.store_specs, board, batch_id, template, created)
+    if created:
+        session = {k: template[k] for k in batch.SESSION_FIELDS if k in template}
+        batch.STARTS.add(key, list(created))
+        batch.spawn(
+            batch.start_items(
+                state, key, session, list(created.items()), fence=fence, write=_write, bind=_bind
+            )
+        )
+    _audit(
+        key,
+        "work_dispatch_batch",
+        "ok" if created else "denied",
+        resources=f"{len(created)} created, {len(not_created)} not",
+    )
+    ids = list(created)
+    return web.json_response(
+        {
+            **forecast_reply(body, len(created)),  # only when asked (``forecast_n``)
+            "batch_id": batch_id,
+            "created": len(created),
+            "first_item_id": ids[0] if ids else None,
+            "last_item_id": ids[-1] if ids else None,
+            "starting": len(created),
+            "not_created": not_created[:50],
+            "not_created_total": len(not_created),
+        }
+    )
+
+
+async def _close_worker_chat(
+    state: DashboardState, key: str, item_id: str, resp: web.Response
+) -> web.Response:
+    """Close the worker chat of *item_id*, which this write just closed.
+
+    The same archival ``session_close`` performs, as the conductor (``close_target``
+    checks the conductor may close it: it opened it). A local worker only; a remote
+    item's slot is :func:`_close_remote_item`'s. The outcome rides on the reply as
+    ``worker_closed`` (``true``, or the refusal's code); a refusal leaves the item
+    closed and the chat open, which the conductor's ``session_close`` can still do.
+    """
+    import json
+
+    from kiro_crew.dashboard import session_control as sc
+
+    try:
+        payload = json.loads(resp.body) if isinstance(resp.body, bytes | str) else None
+    except ValueError:
+        payload = None
+    if not isinstance(payload, dict):
+        return resp
+    item = payload.get("item") or {}
+    worker = str(item.get("worker_session_key") or "")
+    if not worker or item.get("worker_instance_id"):
+        return resp
+    outcome: Any = True
+    try:
+        await sc.close_target(state, caller_session_key=key, target=worker)
+    except sc.SessionControlError as exc:
+        outcome = exc.code or "refused"
+    except Exception:  # noqa: BLE001 - the item is closed; the chat close is best effort
+        logger.exception("work ledger: closing %s's worker chat failed", item_id)
+        outcome = "close_failed"
+    _audit(
+        key,
+        "work_ledger_record.close_worker",
+        "ok" if outcome is True else "failure",
+        resources=item_id,
+        error="" if outcome is True else str(outcome),
+    )
+    payload["worker_closed"] = outcome
+    return web.json_response(payload)
 
 
 async def _record_conductor_retire(
@@ -849,34 +1227,8 @@ async def _dispatch_guidance(
 #: The body field ``work_dispatch`` marks its step-1 create with.
 DISPATCH_FIELD = "dispatch"
 
-
-async def _refuse_dispatch_without_ledger(key: str) -> web.Response | None:
-    """``no_ledger`` when *key* owns no ledger, else ``None``.
-
-    The one remedy is ``action=goal``: unlike ``_own_ledger``'s text, it does not
-    suggest ``action=create``, which ``work_dispatch`` would send marked again.
-    """
-    # Strict, as in ``_own_ledger``: an I/O fault on conductor.json is a
-    # transient 503, never a false "no ledger, open one with action=goal".
-    try:
-        record = await asyncio.to_thread(work_ledger.read_conductor, key, strict=True)
-    except OSError:
-        _audit(key, "work_dispatch", "denied", error="ledger_unreadable")
-        return _refuse_503(
-            "ledger_unreadable",
-            "This session's work ledger could not be read right now (a transient "
-            "I/O error). Retry; it was not interpreted as having no ledger. "
-            "Nothing was created.",
-        )
-    if record is not None:
-        return None
-    _audit(key, "work_dispatch", "denied", error=work_ledger.CODE_NO_LEDGER)
-    return _refuse_404(
-        work_ledger.CODE_NO_LEDGER,
-        "work_dispatch never opens a work ledger, and this session owns none. Open "
-        "it with work_ledger_record action=goal, then dispatch again. Nothing was "
-        "created.",
-    )
+#: The body field ``accept_eval settle=true close_workers=true`` marks a close with.
+CLOSE_WORKER_FIELD = "close_worker"
 
 
 async def holds_ledger(session_key: str) -> bool:
@@ -932,20 +1284,6 @@ async def api_work_ledger_rebuild(request: web.Request) -> web.Response:
         return _refuse_503("ledger_write_failed", "ledger write failed; try again")
     _audit(key, "work_ledger_rebuild", "ok", resources=f"items={counts['items']}")
     return web.json_response({"ok": True, **counts})
-
-
-def _worker_slot(state: DashboardState, worker_session_key: str) -> Any:
-    """The open slot for *worker_session_key* under any spelling it is filed as."""
-    folded = session_ledger.ledger_key(worker_session_key)
-    for candidate in dict.fromkeys((worker_session_key, folded, f"dashboard_{folded}")):
-        try:
-            slot = state.get_slot(candidate)
-        except Exception:  # pragma: no cover - a slot-table read must not 500
-            logger.debug("slot lookup failed for %s", candidate, exc_info=True)
-            slot = None
-        if slot is not None:
-            return slot
-    return None
 
 
 def _close_warning(state: DashboardState, worker_session_key: str) -> str:
@@ -1060,48 +1398,6 @@ def _refuse_unowned_worker(
     return None
 
 
-def nests_too_deep(manager_key: str, worker_key: str) -> bool:
-    """Whether a conducting *worker_key* would nest too deep under *manager_key*.
-
-    A session that conducts keeps the depth it opened its ledger at, so it may move
-    only under a manager whose own ledger sits at least one level above it; a manager
-    with no ledger cannot take it. ``False`` when *worker_key* conducts nothing.
-    Blocking; an unreadable header raises ``OSError``.
-    """
-    worker = work_ledger.read_conductor(session_ledger.ledger_key(worker_key), strict=True)
-    if worker is None:
-        return False
-    manager = work_ledger.read_conductor(session_ledger.ledger_key(manager_key), strict=True)
-    return manager is None or manager.depth + 1 > worker.depth
-
-
-async def _refuse_granted_bind_too_deep(
-    state: DashboardState, conductor_key: str, worker_session_key: Any
-) -> web.Response | None:
-    """Refuse a bind a handoff admitted when the worker's own ledger would nest too deep.
-
-    Only a bind admitted through a moved right reaches the check: a creator's bind
-    is judged as it always was.
-    """
-    if not isinstance(worker_session_key, str) or not worker_session_key:
-        return None
-    slot = _worker_slot(state, worker_session_key)
-    if slot is None or not session_managers.bind_granted(slot):
-        return None
-    try:
-        too_deep = await asyncio.to_thread(nests_too_deep, conductor_key, worker_session_key)
-    except OSError:
-        too_deep = True
-    if not too_deep:
-        return None
-    _audit(conductor_key, "work_ledger_record", "denied", resources="bind", error="depth_exceeded")
-    return _refuse_409(
-        "depth_exceeded",
-        "That worker session conducts its own ledger at a depth this conductor's "
-        "ledger is not above, so binding it here would nest its workers past the cap.",
-    )
-
-
 async def release_on_handoff(
     state: DashboardState, caller_session_key: str, worker_key: str, manager_key: str
 ) -> tuple[str, str]:
@@ -1191,172 +1487,6 @@ async def release_on_handoff(
     )
 
 
-async def _refuse_dispatched_worker(
-    conductor_key: str, worker_session_key: Any
-) -> web.Response | None:
-    """Refuse a ``bind`` whose worker session is still bound to an OPEN item.
-
-    Asked after :func:`_refuse_unowned_worker`, so another conductor's session is
-    refused as not-owned whatever its binding says. The binding and item reads run
-    in a worker thread: they are store reads, and on the loop thread the store's
-    retry on a transient read error is skipped, so a valid rebind would be refused.
-    """
-    if not isinstance(worker_session_key, str) or not worker_session_key:
-        return None
-    folded = session_ledger.ledger_key(worker_session_key)
-    if await asyncio.to_thread(worker_holds_open_item, folded):
-        # ONE OPEN item per worker session. A worker has a single binding file, so a
-        # second bind would repoint its only report channel away from an item that
-        # is still waiting on it. Once that item is terminal its channel is already
-        # dead (reports are refused ``item_closed``), so a rebind loses nothing and
-        # is the only way to give a still-running worker its channel back. The
-        # predicate is the one slot retention asks, and it fails closed: an
-        # unreadable binding or item counts as open. The store re-checks under the
-        # worker's binding lock.
-        #
-        # A report the worker composed before the rebind lands on the new item, because a report
-        # resolves its binding when it lands; that is the point of a rebind -- the
-        # conductor is handing this worker's next words to the new item.
-        _audit(
-            conductor_key,
-            "work_ledger_record",
-            "denied",
-            resources="bind",
-            error="worker_already_dispatched",
-        )
-        return _refuse_409(
-            "worker_already_dispatched",
-            "That worker session is still bound to an open item. A session holds one "
-            "open item at a time: close that item first (the session can then be bound "
-            "to this one), or create a new session for this item.",
-        )
-    return None
-
-
-def _is_code_channel_worker(state: DashboardState, sk: str) -> str:
-    """The code-channel session that created *sk*, ``""`` when none.
-
-    ``session_control.code_channel_root`` -- read from persisted facts, so it holds
-    whether or not the worker is bound yet and whether or not its conductor is
-    still open. ``session_control.LINEAGE_UNAVAILABLE`` when the code-channel
-    store could not be read, which no session can be shown not to be.
-    """
-    slot_key = session_control.caller_slot_key(state, sk)
-    slot = state.get_slot(slot_key) if slot_key else None
-    return session_control.code_channel_root(state, slot) if slot is not None else ""
-
-
-def _refuse_code_channel_worker(
-    key: str, code_channel_worker: str, resources: str
-) -> web.Response | None:
-    """``depth_exceeded`` for a code channel's worker (or an unknowable lineage)."""
-    if code_channel_worker == session_control.LINEAGE_UNAVAILABLE:
-        _audit(
-            key,
-            "work_ledger_record",
-            "denied",
-            resources=resources,
-            error="code_channel_lineage_unavailable",
-        )
-        return _refuse_409(
-            work_ledger.CODE_DEPTH_EXCEEDED,
-            "The Slack code-channel store (slack-code-channels.json) could not be read, "
-            "so this session cannot be shown not to be a code-channel worker. Repair "
-            "the file and restart the gateway.",
-        )
-    if code_channel_worker:
-        _audit(
-            key, "work_ledger_record", "denied", resources=resources, error="code_channel_worker"
-        )
-        return _refuse_409(
-            work_ledger.CODE_DEPTH_EXCEEDED,
-            "This session was dispatched from a Slack code channel, and code-channel "
-            "dispatch is one level deep: it may work and report, never conduct.",
-        )
-    return None
-
-
-async def _bootstrap(
-    key: str, *, code_channel: bool = False, code_channel_worker: str = ""
-) -> None | web.Response:
-    """Open this session's ledger if it has none, deriving depth from its parent.
-
-    A session that is ITSELF bound to an item is a second-level conductor, so its
-    depth is one past its parent's and its ``parent_item`` is the item it was
-    dispatched for. An existing ledger is returned untouched. For a new one,
-    :func:`work_ledger.child_depth` refuses past the cap, which
-    is how a grandchild is stopped from conducting — the refusal surfaces as
-    ``depth_exceeded`` (409) at the moment the child tries to open a ledger,
-    rather than later when it tries to create an item.
-
-    A Slack code channel's conductor (*code_channel*, admitted through the
-    dispatch exemption) opens its ledger at ``WORK_MAX_DEPTH_MIN - 1``, the last
-    conducting level under the LOWEST cap ``work_ledger.max_depth`` allows, so
-    no later lowering of the cap leaves the channel unable to dispatch.
-    ``ensure_conductor`` never rewrites an existing depth, and such a slot could
-    not have opened a ledger before the exemption existed.
-
-    The depth is not what keeps its workers from conducting (a raised cap would
-    admit one more level): their lineage is. A session a code channel's session
-    created (*code_channel_worker*) may not conduct at all, bound or not, at any
-    cap: it is refused ``depth_exceeded`` here, at the first goal or create, and
-    before an existing ledger is let through.
-    """
-    worker_refusal = _refuse_code_channel_worker(key, code_channel_worker, "bootstrap")
-    if worker_refusal is not None:
-        return worker_refusal
-    # A ledger that already exists keeps working whatever the cap has become since it
-    # opened: lowering ``work_ledger.max_depth`` refuses NEW ledgers and new items past
-    # the cap (``child_depth`` below, ``create`` in the store), never a ``goal`` update
-    # of a ledger that is already open. An unreadable header reads as absent here, so it
-    # falls through to the normal path and its strict re-read.
-    if await asyncio.to_thread(work_ledger.read_conductor, key) is not None:
-        return None
-    depth = WORK_MAX_DEPTH_MIN - 1 if code_channel else 0
-    parent_item: str | None = None
-    binding = await asyncio.to_thread(work_ledger.read_binding, key)
-    if binding is not None:
-        parent_key, parent_item = binding
-        parent = await asyncio.to_thread(work_ledger.read_conductor, parent_key)
-        if parent is None:
-            # REFUSE rather than assume depth 0. ``read_conductor`` answers ``None``
-            # for an absent record AND for a torn or unreadable one, and treating
-            # that as "no parent" would compute ``child_depth(0) == 1`` for a child
-            # whose parent is really at depth 1 — then PERSIST that 1, granting one
-            # extra generation that no later read corrects. A cap that fails open on
-            # an unreadable input is not a cap, so this is the one place the
-            # ledger's read-as-absent convention must not be inherited.
-            _audit(
-                key,
-                "work_ledger_record",
-                "denied",
-                resources="bootstrap",
-                error="parent_unreadable",
-            )
-            return _refuse_409(
-                "parent_unreadable",
-                "This session is bound to a work item, but its conductor's own "
-                "ledger is not readable, so the nesting depth of a ledger opened "
-                "here cannot be established. Retry once the parent's record is "
-                "readable.",
-            )
-        try:
-            # Off the loop: the cap comes from the config file.
-            depth = await asyncio.to_thread(work_ledger.child_depth, parent.depth)
-        except WorkLedgerError as exc:
-            _audit(key, "work_ledger_record", "denied", resources="bootstrap", error=exc.code)
-            return _refuse_store_error(exc)
-    try:
-        await asyncio.to_thread(_ensure, key, depth, parent_item if binding is not None else None)
-    except WorkLedgerError as exc:
-        _audit(key, "work_ledger_record", "denied", resources="bootstrap", error=exc.code)
-        return _refuse_store_error(exc)
-    except OSError:
-        logger.warning("work ledger bootstrap failed for %s", key, exc_info=True)
-        return _refuse_503("ledger_write_failed", "ledger write failed; try again")
-    return None
-
-
 def _set_pair_field(action: str, value: Any) -> Any:
     """A pair field as the entry logs it: a retire that unbound the item logs ``""``,
     since an absent field reads as "unchanged" to the fold."""
@@ -1378,92 +1508,6 @@ def _widest_retired_bindings() -> list[dict[str, Any]]:
     }
     return [dict(entry) for _ in range(work_ledger.MAX_RETIRED_BINDINGS)]
 
-
-def _ensure(key: str, depth: int, parent_item: str | None) -> work_ledger.ConductorRecord:
-    return work_ledger.ensure_conductor(key, depth=depth, parent_item=parent_item)
-
-
-def _write(key: str, action: str, cleaned: dict[str, Any]) -> dict[str, Any]:
-    """Route one validated action to the store call that owns it."""
-    if action == "destroy":
-        # Reached only from the hub's own close of a retired peer slot.
-        return work_ledger.apply_remote_destroy(
-            key,
-            str(cleaned.get("item_id") or ""),
-            worker_session_key=cleaned.get("worker_session_key"),
-            worker_instance_id=cleaned.get("worker_instance_id"),
-        )
-    if action == "retire":
-        # Reached only through ``remote_ingest._commit_retire``: the hub's own
-        # ingest (wave 8) and the conductor's ``action=retire``, which the record
-        # route hands there before any write, so the pair always comes from the item.
-        return work_ledger.apply_remote_retire(
-            key,
-            str(cleaned.get("item_id") or ""),
-            worker_session_key=cleaned.get("worker_session_key"),
-            worker_instance_id=cleaned.get("worker_instance_id"),
-            reason=cleaned.get("reason"),
-        )
-    if action == "release":
-        # Reached only from the history delete (``release_deleted_worker``), never
-        # from the record route: ``release`` is not in :data:`RECORD_ACTIONS`.
-        return work_ledger.apply_local_release(
-            key,
-            str(cleaned.get("item_id") or ""),
-            worker_session_key=cleaned.get("worker_session_key"),
-        )
-    if action == "bind" and cleaned.get("worker_instance_id"):
-        # Reached only from the gateway's own remote create, never from the record
-        # route: its schema has no ``worker_instance_id``. The peer's slot key is
-        # not folded, since no local binding file is written for it.
-        return work_ledger.apply_remote_bind(
-            key,
-            str(cleaned.get("item_id") or ""),
-            worker_session_key=cleaned.get("worker_session_key"),
-            worker_instance_id=cleaned.get("worker_instance_id"),
-        )
-    if action == "ask":
-        return work_ledger.apply_ask_record(
-            key,
-            str(cleaned.get("item_id") or ""),
-            what=cleaned.get("what"),
-            why=cleaned.get("why"),
-            options=cleaned.get("options"),
-            pick=cleaned.get("pick"),
-            pick_why=cleaned.get("pick_why"),
-        )
-    if action == "accept":
-        return work_ledger.apply_acceptance_update(
-            key,
-            str(cleaned.get("item_id") or ""),
-            acceptance=cleaned.get("acceptance"),
-        )
-    # ``worker_session_key`` is folded exactly as the caller's own key is, so the
-    # digest the conductor binds is the digest the worker resolves to.
-    worker_key = cleaned.get("worker_session_key")
-    if isinstance(worker_key, str) and worker_key:
-        worker_key = session_ledger.ledger_key(worker_key)
-    return work_ledger.apply_conductor_action(
-        key,
-        action,
-        item_id=cleaned.get("item_id") or None,
-        title=cleaned.get("title"),
-        acceptance=cleaned.get("acceptance"),
-        worker_session_key=worker_key,
-        decision=cleaned.get("decision"),
-        verdict=cleaned.get("verdict"),
-        state=cleaned.get("state"),
-        goal=cleaned.get("goal"),
-        round_number=cleaned.get("round"),
-        fails=cleaned.get("fails"),
-        concurrency_cap=cleaned.get("concurrency_cap"),
-        new_goal=cleaned.get("new_goal"),
-        pending_wake_at=cleaned.get("pending_wake_at"),
-        guidance=cleaned.get("guidance") if action == "create" else None,
-    )
-
-
-# ── a deleted worker chat's release ───────────────────────────────────────
 
 #: The history delete's refusal when the worker's open item could not be released.
 CODE_WORKER_RELEASE_UNRECORDED = "worker_release_unrecorded"

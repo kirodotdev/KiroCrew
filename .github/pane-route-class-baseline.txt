@@ -290,6 +290,7 @@ PATCH /api/memory/provider/items/{id}
 PATCH /v1/crew/artifacts/{artifact_id}
 PATCH /v1/crew/owner/grants/{grant_id}
 POST /api/agent-ask/open
+POST /api/agent-ask/watch
 POST /api/agent-ask/{ask_id}/wait
 POST /api/agent-ask/{ask_id}/withdraw
 POST /api/agent-panel/dashboard/apply
@@ -560,6 +561,8 @@ POST /api/terminal/sessions
 POST /api/update-message
 POST /api/update/approve
 POST /api/update/revalidate
+POST /api/work-ledger/dispatch
+POST /api/work-ledger/grant-mcp
 POST /api/work-ledger/rebuild
 POST /api/work-ledger/record
 POST /api/work-ledger/report

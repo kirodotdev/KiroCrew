@@ -33,6 +33,7 @@ if TYPE_CHECKING:
         open_dump_file,
         platform_compat,
         read_loop_pageins_under_pressure,
+        read_process_pagefaults_under_pressure,
         record_healthy_boot,
         register_pre_exec_stop,
         resolve_loop_stall_exit_after,
@@ -89,6 +90,8 @@ async def _open_loop_watchdog(_launch_environment: dict[str, str]) -> LoopStallW
     # The desktop app's own liveness probe ends a silent gateway about a minute in, so
     # a gateway it hosts keeps the exact alarm through a host memory stall too.
     desktop_hosted = hosted_by_desktop()
+    from kiro_crew.edition_locks import runtime_fabric_on
+
     # Through a host memory stall the watchdog asks the memory guard, off the loop,
     # to stop trees before it exits, and writes why it held or exited
     # (rfc-host-memory-guard.md §4.7).
@@ -112,6 +115,15 @@ async def _open_loop_watchdog(_launch_environment: dict[str, str]) -> LoopStallW
             host_stalled=host_memory_stalled,
             tree_hold=tree_hold,
             reasons=_reasons,
+        )
+    elif platform_compat.IS_WINDOWS and runtime_fabric_on():
+        # Windows has no per-thread fault count either: the process's page faults,
+        # counted only while the host is short of memory or commit. Only with the
+        # runtime fabric preview on; off, Windows takes main's branch below.
+        watchdog = LoopStallWatchdog(
+            dump_file=_dump_file,
+            exit_after=_exit_after,
+            loop_major_faults=read_process_pagefaults_under_pressure,
         )
     else:
         watchdog = LoopStallWatchdog(

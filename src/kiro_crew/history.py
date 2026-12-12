@@ -488,6 +488,10 @@ class ConversationLog:
         #: event loop may mark it stale — an unsynchronized rebuild/read/clear
         #: produced a transient empty index or ``AttributeError``.
         self._tab_id_index: dict[str, list[str]] | None = None
+        #: The transcript file names the built index covers, or ``None``: what lets a
+        #: save naming a new tab id join the index without a rebuild
+        #: (``TranscriptReadProjection.note_tab_id``). Guarded by ``self._lock``.
+        self._tab_index_names: set[str] | None = None
         #: session key → (mtime, tab_id) memo feeding the rebuild above. A plain
         #: dict, not an _LRUCache: the rebuild is a cyclic scan, which defeats a
         #: bounded LRU. Values are 12-char ids.
@@ -886,6 +890,9 @@ class ConversationLog:
 
     def note_tab_id(self, key: str, tab_id: str | None) -> None:
         self._read_projection.note_tab_id(key, tab_id)
+
+    def note_first_tab_id(self, key: str, tab_id: str) -> bool:
+        return self._read_projection.note_created_tab_key(key, tab_id)
 
     @overload
     def delete_session(

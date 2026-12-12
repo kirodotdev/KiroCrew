@@ -135,6 +135,9 @@ SPAWN_RUN_SCHEMA = ToolSchema(
         # Display only: the task the sub-agent receives is unchanged, and the
         # value is normalized to one bounded line (``normalize_spawn_label``).
         FieldSpec("label", str, max_len=MAX_SHORT_STRING),
+        # The MCP servers each child carries beside its kind's kept set
+        # (``automated_mcp_scope``); the names are checked at the spawn route.
+        FieldSpec("mcp_servers", list, max_items=64, item_type=str, item_max_len=128),
         # light=True marks a helper job (search, lookup, run-and-report,
         # summarize). While ``agent.subagent_light_tier`` is on, the gateway
         # fills a model and effort the call left unset from the ``subagent_light``
@@ -189,6 +192,8 @@ SPAWN_CONTINUE_SCHEMA = ToolSchema(
         FieldSpec("agent", str, max_len=MAX_SHORT_STRING, pattern=REGISTERED_AGENT_NAME_RE),
         FieldSpec("max_turns", int, min_val=0, max_val=SUBAGENT_MAX_TURNS_CEILING),
         FieldSpec("model", str, max_len=MAX_SHORT_STRING, pattern=_MODEL_NAME_RE),
+        # Servers the run reported missing (``mcp_grant_record``, fenced by the parent).
+        FieldSpec("mcp_servers", list, max_items=64, item_type=str, item_max_len=128),
     ],
 )
 
@@ -229,6 +234,8 @@ SPAWN_SUB_AGENTS_SCHEMA = ToolSchema(
             item_type=dict,
         ),
         FieldSpec("cwd", str, max_len=MAX_MEDIUM_STRING),
+        # As on spawn_run: the servers each child carries beside its kept set.
+        FieldSpec("mcp_servers", list, max_items=64, item_type=str, item_max_len=128),
         # As on spawn_run: batch-wide completion-notification opt-out.
         FieldSpec("silent", bool),
         # Context groups, as on spawn_run: batch-wide, all default True.
@@ -397,6 +404,8 @@ TASK_RUN_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("spec", str, required=True, max_len=MAX_LONG_STRING),
         FieldSpec("name", str, max_len=200),
+        # The MCP servers every step carries (``automated_mcp_scope.step_execution``).
+        FieldSpec("mcp_servers", list, max_items=64, item_type=str, item_max_len=128),
         # Unset: agent.subagent_memory decides whether the run's steps get memory.
         FieldSpec("include_memory", bool),
     ],

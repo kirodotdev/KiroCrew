@@ -14,6 +14,7 @@ Instance fields read: ``_handle``, ``_harness_options``, ``_runtime``,
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING
 
@@ -30,7 +31,11 @@ logger = logging.getLogger("kiro_crew.acp.session_provider")
 
 
 async def new_conversation(
-    self: AcpSessionProvider, *, member_session_key: str = "", channel_id: str = ""
+    self: AcpSessionProvider,
+    *,
+    member_session_key: str = "",
+    channel_id: str = "",
+    end_old_in_background: bool = False,
 ) -> None:
     """Reset to a fresh conversation on the SAME warm runtime (kiro path).
 
@@ -61,6 +66,13 @@ async def new_conversation(
     ``WorkerPool.reset`` already treats an exception here as "no cheap path"
     and falls back to a hard ``SessionManager.reset``, which is slower but
     correct for every backend.
+
+    ``end_old_in_background`` (a workflow pool worker) returns once the fresh
+    session is committed and ends the old one in a task: the fresh handle's queue
+    is its own session id, so nothing the old session answers reaches the next
+    task, and the next task does not wait for the engine to answer
+    ``_kiro/session/delete``, which a busy shared engine timed out at 5 s, 75
+    times in one 1000-step run. Every other caller waits for the end, as before.
     """
     # A plain membership test, with no sentinel handling: kiro's own backend
     # id IS the empty string (``ACP_BACKEND_KIRO = ""``), so an unset
@@ -104,7 +116,7 @@ async def new_conversation(
 
     with person_turn_claim(getattr(old, "kas_folder_hooks_projected", False) is True):
         new_handle = await self._runtime.create_session(
-            cwd=self._runtime._work_dir,
+            cwd=self._work_dir,
             agent=getattr(self, "_session_agent", "") or self._runtime._agent or None,
             crew_agent=getattr(self, "_session_crew_agent", None),
             member_context=getattr(self, "_session_member_context", None),
@@ -204,8 +216,6 @@ async def new_conversation(
     # provider already serves (empty on a worker no session has claimed yet,
     # where rekey() does the naming instead).
     self.reclaim()
-    # Best-effort teardown of the old session on the shared process so its
-    # context doesn't linger (RSS growth). Never let cleanup mask success.
     if self.backend == ACP_BACKEND_KAS:
         # KAS's teardown verb deletes the record, and that delete reads the engine's
         # whole session store first: on a large store it outlasts the teardown bound,
@@ -213,21 +223,38 @@ async def new_conversation(
         # instead and its delete goes to the ``released_sessions`` sweep, due at once
         # (``_release_ending``; an incognito or temporary one is still deleted here).
         old.defer_record_delete = True
+    ending = _end_replaced_session(self._session_key, self._runtime, old)
+    if not end_old_in_background:
+        await ending
+        return
+    task = asyncio.ensure_future(ending)
+    _ENDING.add(task)
+    task.add_done_callback(_ENDING.discard)
+
+
+#: Replaced sessions still being ended, held so a pending task is not collected.
+_ENDING: set[asyncio.Future[None]] = set()
+
+
+async def _end_replaced_session(session_key: str, runtime: object, old: object) -> None:
+    """End *old* on its shared process so its context does not linger (RSS growth).
+
+    Best-effort: a destroy that raised or returned with the close unconfirmed
+    (``teardown_confirmed``, the judge every Bot-chat teardown uses) is
+    registered for retry, so a later trust revocation finds and closes it.
+    """
     _destroy_failed = False
     try:
-        await old.destroy()
+        await old.destroy()  # type: ignore[attr-defined]
     except Exception:
         logger.debug("new_conversation: old session destroy failed", exc_info=True)
         _destroy_failed = True
-    # A destroy that raised or returned with the close unconfirmed
-    # (``teardown_confirmed``, the judge every Bot-chat teardown uses) is
-    # registered for retry, so a later trust revocation finds and closes it.
     old_sid = getattr(old, "session_id", None)
-    if _destroy_failed or not teardown_confirmed(self._runtime, old_sid, killed=False):
+    if _destroy_failed or not teardown_confirmed(runtime, old_sid, killed=False):  # type: ignore[arg-type]
         try:
             from kiro_crew.bot_chat_app_tools import note_unconfirmed_close
 
-            note_unconfirmed_close(self._session_key, self._runtime, old_sid)
+            note_unconfirmed_close(session_key, runtime, old_sid)
         except Exception:  # noqa: BLE001
             logger.warning(
                 "new_conversation: note_unconfirmed_close failed for replaced session %s",

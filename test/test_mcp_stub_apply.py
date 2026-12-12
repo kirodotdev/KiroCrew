@@ -549,6 +549,40 @@ async def test_a_sharing_apply_publishes_a_broker_that_failed_to_start_as_down(
     assert orch.dashboard_state._mcp_gateway_down is False
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.asyncio
+async def test_sharing_off_that_leaves_nothing_served_clears_the_served_set(
+    monkeypatch,
+) -> None:
+    """Kiro Crew's own servers leave with sharing. When they were all that was
+    served, nothing is served after the stop: the page must not read a broker that
+    is down, and the next stub apply must not see a change and reset open chats."""
+    from kiro_crew.config.integration_sections import (
+        MANAGED_STUB_FOLLOWERS,
+        MANAGED_STUB_LEADER,
+    )
+
+    monkeypatch.setattr("kiro_crew.slack.gateway.is_gateway_supported", lambda: True)
+    orch = _orch([])
+    orch._mcp_gateway_manager = MagicMock()
+    orch._mcp_stub_servers_started = frozenset({MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS})
+    calls = _pin_broker_calls(monkeypatch, orch)
+
+    await orch._apply_mcp_gateway_enabled(False)
+
+    assert calls == [("stop", frozenset())]
+    assert orch._mcp_stub_servers_started == frozenset()
+    assert orch.dashboard_state._mcp_gateway_down is False
+
+    reset = AsyncMock(return_value=2)
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.sessions.reset_sessions", reset)
+    out = await orch._apply_mcp_stub()
+
+    assert calls == [("stop", frozenset())]
+    reset.assert_not_awaited()
+    assert out["sessions_reset"] == 0
+
+
 #: The broker functions log through the gateway module's logger.
 _BROKER_LOG = "kiro_crew.slack.gateway"
 

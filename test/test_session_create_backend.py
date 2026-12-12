@@ -158,6 +158,21 @@ class TestTheRoute:
         assert status == 400
         assert payload["code"] == "backend_with_crew"
 
+    @pytest.mark.parametrize("fabric", [False, True])
+    def test_mcp_servers_with_crew_is_refused_only_with_the_fabric_on(
+        self, tmp_path, selectable, fabric, request
+    ):
+        """Off, main ignores ``mcp_servers``, so a crew create is answered by the crew
+        path alone."""
+        if fabric:
+            request.getfixturevalue("runtime_fabric_on")
+        state = _make_state(tmp_path)
+        caller = state.get_or_create_slot("chat-1")
+
+        _status, payload = _post(state, caller, {"mcp_servers": ["x"], "crew": "elsewhere"})
+
+        assert (payload.get("code") == "mcp_servers_with_crew") is fabric
+
     def test_the_model_is_judged_against_the_pick(self, tmp_path, selectable, monkeypatch):
         from kiro_crew.dashboard import chat_handlers
 

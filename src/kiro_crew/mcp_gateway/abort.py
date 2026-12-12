@@ -69,9 +69,13 @@ class RuntimeAbortTarget:
 
     _wire_pid: int
     _socket_path: str
+    #: The session's stub token, so a shared process's other sessions keep their calls.
+    _stub_session_token: str = ""
 
     @classmethod
-    def build(cls, pid: object, socket_path: object) -> "RuntimeAbortTarget | None":
+    def build(
+        cls, pid: object, socket_path: object, stub_session_token: object = ""
+    ) -> "RuntimeAbortTarget | None":
         """A target for ``pid`` on ``socket_path``, or ``None`` when unroutable.
 
         The only constructor, and the only place this module judges an address:
@@ -84,7 +88,8 @@ class RuntimeAbortTarget:
             return None
         if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
             return None
-        return cls(pid, socket_path)
+        token = stub_session_token if isinstance(stub_session_token, str) else ""
+        return cls(pid, socket_path, token)
 
     @property
     def audit_label(self) -> str:
@@ -113,30 +118,42 @@ def schedule_abort_for(
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    task = loop.create_task(send_abort(target._socket_path, [target._wire_pid], reason))
+    task = loop.create_task(
+        send_abort(
+            target._socket_path,
+            [target._wire_pid],
+            reason,
+            stub_session_token=target._stub_session_token,
+        )
+    )
     _PENDING.add(task)
     task.add_done_callback(_PENDING.discard)
 
 
-def build_abort_frame(pids: list[int], reason: str) -> dict:
+def build_abort_frame(pids: list[int], reason: str, stub_session_token: str = "") -> dict:
     """Assemble the one-shot abort frame sent to gatewayd, with its sender proof.
 
-    Reads the token-signing key on the first call in a process, so call it off the
-    event loop.
+    *stub_session_token* names the one session to abort on a process that serves
+    several; without it gatewayd cancels every call under the pids. Reads the
+    token-signing key on the first call in a process, so call it off the event loop.
     """
     # Imported here, not at module top, to keep it off the MCP tool-listing path.
     from kiro_crew.mcp_gateway import control_proof
 
-    return control_proof.sign({"type": "abort", "pids": pids, "reason": reason})
+    frame: dict = {"type": "abort", "pids": pids, "reason": reason}
+    if stub_session_token:
+        frame["stub_session_token"] = stub_session_token
+    return control_proof.sign(frame)
 
 
 async def _send_abort_inner(
     socket_path: str,
     pids: list[int],
     reason: str,
+    stub_session_token: str = "",
 ) -> dict:
     """Unbounded socket round-trip; ``send_abort`` enforces the time budget."""
-    frame = await asyncio.to_thread(build_abort_frame, pids, reason)
+    frame = await asyncio.to_thread(build_abort_frame, pids, reason, stub_session_token)
     reader, writer = await transport.connect(socket_path)
     try:
         writer.write(json.dumps(frame).encode("utf-8") + b"\n")
@@ -169,6 +186,8 @@ async def send_abort(
     socket_path: str,
     pids: list[int],
     reason: str = "session hard-stop",
+    *,
+    stub_session_token: str = "",
 ) -> dict:
     """Send one abort frame to gatewayd. Returns the ack dict.
 
@@ -180,7 +199,7 @@ async def send_abort(
     """
     try:
         return await asyncio.wait_for(
-            _send_abort_inner(socket_path, pids, reason),
+            _send_abort_inner(socket_path, pids, reason, stub_session_token),
             timeout=_ABORT_TIMEOUT_SECS,
         )
     except (OSError, asyncio.TimeoutError, ValueError) as exc:

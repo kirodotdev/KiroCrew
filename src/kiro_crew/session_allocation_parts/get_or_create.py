@@ -43,7 +43,7 @@ from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from kiro_crew import agent_scratch, agent_scratch_trees, model_scope
+from kiro_crew import agent_scratch, agent_scratch_trees, cold_start_sizing, model_scope
 from kiro_crew.agent_sdk import kas_approve_for_me
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
@@ -345,8 +345,10 @@ async def _held_start_permit(
     *,
     on_queued: Callable[..., None] | None,
     on_acquired: Callable[..., None] | None,
+    backend: object = None,
 ) -> AsyncIterator[None]:
-    """Hold a ``_start_sem`` permit at *priority* for one cold start.
+    """Hold a ``_start_sem`` permit at *priority* for one cold start on *backend*
+    (``cold_start_sizing.unshared_permit``).
 
     ``on_queued`` / ``on_acquired`` are a subagent run's start-clock callbacks
     (``on_gate_queued`` / ``on_gate_acquired``), fired with
@@ -356,7 +358,7 @@ async def _held_start_permit(
     sem = self._start_sem
     notify_start_queue(self._deps.logger, on_queued, START_QUEUE_COLD_START)
     started = time.monotonic()
-    async with sem.held(priority):
+    async with sem.held(priority), cold_start_sizing.unshared_permit(sem, backend, priority):
         wait_ms = (time.monotonic() - started) * 1000.0
         notify_start_queue(self._deps.logger, on_acquired, wait_ms, START_QUEUE_COLD_START)
         if wait_ms >= START_QUEUE_LOG_MIN_MS:
@@ -1430,6 +1432,7 @@ async def _get_or_create_impl(
             start_priority,
             on_queued=extra_factory_kwargs.get("on_gate_queued"),
             on_acquired=extra_factory_kwargs.get("on_gate_acquired"),
+            backend=getattr(getattr(provider, "capabilities", None), "backend", None),
         ):
             try:
                 for attempt in range(2):

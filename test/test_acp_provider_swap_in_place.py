@@ -120,7 +120,7 @@ async def test_a_bot_chat_swap_keeps_its_mount_channel_and_effort() -> None:
     await provider.new_conversation()
 
     provider._client.new_conversation.assert_awaited_once_with(  # type: ignore[attr-defined]
-        member_session_key="member:bot-1", channel_id="C123"
+        member_session_key="member:bot-1", channel_id="C123", end_old_in_background=False
     )
     provider.essential_delivery.invalidate.assert_called_once_with()
     provider._apply_initial_effort.assert_awaited_once_with()

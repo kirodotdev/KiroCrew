@@ -520,7 +520,11 @@ an element: `codex.py`, `opencode.py` and `mimocode.py` call it directly, and
 through opencode's `place_single_binary_array`.
 `claude_code.py` does not use it at all,
 because a claude MCP child inherits the adapter's process env and needs no
-element-level carry. `control_plane_identity_env` is that carried env, and
+element-level carry. `control_plane_identity_env` is that carried env, built on
+`control_plane_instance_env` (which gateway the server belongs to: the data home
+under an override, the bound port, and with the Runtime Fabric on
+`KIROCREW_RUNTIME_FABRIC=1`, so a server whose launcher clears the environment
+reads its gateway's frozen switch; off, nothing is added), and
 `identity_bound_crew_servers` derives which managed servers must not be mounted
 at all — mounted without an identity they would answer `not_bound` to every
 call.
@@ -1197,6 +1201,14 @@ every other mirrored harness.
 
 ## Ownership and refresh
 
+**A second Kiro Crew on the same `$HOME`.** `~/.kiro/agents` here is kiro-cli's
+agents folder: `$KIRO_HOME/agents` when `KIRO_HOME` is set. A second data home on
+the same `$HOME` must be started with `KIRO_HOME=<its data home>/kiro`, or it
+shares this folder with the first install and its worker dispatches are refused
+as stale. That second install then reads its agents, MCP servers, skills and Bots
+under `<its data home>/kiro`, not from `~/.kiro`
+(`docs/system-specs/modules/config.md`, "A second data home on the same `$HOME`").
+
 Kiro Crew owns and rewrites these thirteen filenames in `~/.kiro/agents/`
 (`src/kiro_crew/agent_files.py`, `OWNED_KIRO_AGENT_FILES`); this table is that
 list's one copy in the docs. The two Bot specs (`kirocrew-mate-conductor.json`,
@@ -1266,6 +1278,15 @@ not resurrected on the next boot.
 | an app's generated agent | the App Kit | regenerated on app refresh; containment fields are framework-owned |
 | your own `<name>.json` / `<name>.md` | yours | `model` / `skills` via the Template pane and `toolAliases` on rebuild; nothing else. `.md` is read-only to Crew entirely |
 | `<project>/.kiro/agents/*` | the checkout's | never rewritten; shadows the user-level spec of the same name on kiro-cli only |
+
+With the Runtime Fabric feature preview on, a dispatched worker's session can carry fewer MCP servers than
+`kirocrew-worker.json` declares: the selection on its execution record (`worker_mcp_selection`, set by a
+conductor's `mcp_servers` or default, widened by `work_grant_mcp`) switches the others
+off (`disabled: true`) and drops their `@server` refs from `tools` and `allowedTools` for
+that session only, on claude, codex, KAS and pi. The file itself is never narrowed. The
+same holds for a `spawn_run` or `spawn_sub_agents` run on `kirocrew` or
+`kirocrew-worker` (it keeps `kirocrew-core` plus the call's `mcp_servers`) and for a
+workflow or task-runner step on them (it keeps only what its run names).
 
 **Crew's servers on your own agent.** A Crew session on your own user-level
 spec (one Crew did not write: hand-authored, or installed by a tool) gets

@@ -1,0 +1,176 @@
+"""Background work done FOR one person, run on that person's own KAS process.
+
+A title, a summary, a memory consolidation of one chat's transcript is work on
+that chat's behalf. Instead of the gateway-wide ``_bg`` runtime it runs on the
+shared KAS process the chat itself is on: one fresh session per task, created
+tool-free (the background agent, an empty MCP array), destroyed with its record
+when the task ends, so no task shares context with another or with the chat.
+
+Who the process belongs to is not judged here. :func:`share_principal_of` is the
+one judgement (``shared_crew.attribution.individual_principal_id``), and this
+asks it about the owning chat: the task joins only when the owner is a known
+person and the process's key was placed for that same person. Anything else (no
+owner, an unknown or system owner, a process of its own, a closed or dead one, a
+non-KAS harness, a failed start) answers None, and the caller keeps the
+``_bg`` path it always had.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+from collections.abc import Hashable
+from typing import Any
+
+from kiro_crew.acp.chat_runtime_sharing import share_principal_of
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+from kiro_crew.start_priority import StartPriority
+
+logger = logging.getLogger(__name__)
+
+
+def _lease_key(owner_session_key: str) -> str:
+    """The lease-table name of an owner's background tasks: one per owner, bounded."""
+    return f"{owner_session_key}#bg"
+
+
+class PersonBackgroundSession:
+    """One task's session on its owner's process: the handle, plus its lease.
+
+    Reads through to the handle, so a one-liner drives it as any background
+    handle; :meth:`destroy` deletes the session and its record, then gives the
+    lease back, ending the process only when this was its last holder.
+    """
+
+    def __init__(self, handle: Any, runtime: Any, lease: str) -> None:
+        self._handle = handle
+        self._runtime = runtime
+        self._lease: str | None = lease
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._handle, name)
+
+    @property
+    def handle(self) -> Any:
+        return self._handle
+
+    @property
+    def runtime(self) -> Any:
+        return self._runtime
+
+    async def destroy(self) -> None:
+        try:
+            await self._handle.destroy()
+        finally:
+            await release_lease(self._runtime, self._lease)
+            self._lease = None
+            logger.info(
+                "person background: session %s destroyed on pid=%s",
+                getattr(self._handle, "session_id", "?"),
+                getattr(self._runtime, "pid", None),
+            )
+
+
+async def release_lease(runtime: Any, lease: str | None) -> None:
+    """Give *lease* back; end *runtime* only when it was the last holder."""
+    if lease is None:
+        return
+    last = await RUNTIME_OWNERSHIP.release(lease)
+    if last is not None:
+        with contextlib.suppress(Exception):
+            await runtime.kill(expected=True, reason="person background task (last holder)")
+
+
+async def _apply_background_model(handle: Any, agent: str) -> None:
+    """Put the session on *agent*'s model as the ``_bg`` runtime's start selects it.
+
+    The process runs the person's chat, so without this the task would run, and be
+    billed, on whatever that process gives a new session rather than the
+    background role's model (``agent.role_models.background``). A pin that cannot
+    be read or sent leaves the session as it is; it never fails the task.
+    """
+    import asyncio
+
+    from kiro_crew.acp.session_handle_model_selection import apply_configured_model
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    pin = ""
+    try:
+        cfg = await asyncio.to_thread(KiroCrewConfig.load)
+        pin = cfg.acp_effective_model(
+            agent, None, namespace=capabilities_for(ACP_BACKEND_KAS).model_id_namespace
+        )
+        await apply_configured_model(handle, pin, backend=ACP_BACKEND_KAS)
+    except Exception:
+        logger.warning(
+            "person background: could not apply model %s to its session", pin, exc_info=True
+        )
+
+
+async def open_person_background(
+    owner_session_key: str,
+    *,
+    agent: str,
+    start_priority: StartPriority = StartPriority.BACKGROUND,
+) -> PersonBackgroundSession | None:
+    """A fresh tool-free session on *owner_session_key*'s own KAS process, or None."""
+    if not owner_session_key:
+        return None
+    principal = share_principal_of(owner_session_key)
+    if not principal or principal == owner_session_key:
+        # Not one known person: shared for nobody, so this is not a person's task.
+        return None
+
+    def accept(key: Hashable, runtime: Any) -> bool:
+        scope = getattr(key, "trust_scope", None)
+        return (
+            isinstance(scope, tuple)
+            and bool(scope)
+            and scope[0] == principal
+            and getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS
+        )
+
+    placed = RUNTIME_OWNERSHIP.join_holder_runtime(
+        owner_session_key, _lease_key(owner_session_key), accept
+    )
+    if placed is None:
+        return None
+    runtime = placed.runtime
+    try:
+        # The ``_bg`` start gate, as on the background runtime: a task never holds a
+        # permit a person's own session/new waits for.
+        handle = await runtime.create_session(  # type: ignore[attr-defined]
+            agent=agent,
+            mcp_servers=[],
+            start_priority=start_priority,
+            bg_runtime_start=True,
+        )
+    except Exception:
+        # A refusal (the tool-surface binding check, a dying process) costs the task
+        # nothing: it runs where it always ran.
+        logger.info(
+            "person background: start on pid=%s failed; using the _bg runtime",
+            getattr(runtime, "pid", None),
+            exc_info=True,
+        )
+        await release_lease(runtime, placed.lease)
+        return None
+    except BaseException:
+        await release_lease(runtime, placed.lease)
+        raise
+    try:
+        await _apply_background_model(handle, agent)
+    except BaseException:
+        with contextlib.suppress(Exception):
+            await handle.destroy()
+        await release_lease(runtime, placed.lease)
+        raise
+    logger.info(
+        "person background: session %s on owner %s's process pid=%s",
+        getattr(handle, "session_id", "?"),
+        owner_session_key,
+        getattr(runtime, "pid", None),
+    )
+    return PersonBackgroundSession(handle, runtime, placed.lease)

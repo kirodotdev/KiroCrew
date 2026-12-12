@@ -101,6 +101,18 @@ def read_durable_vouch(session_key: str) -> dict[str, Any] | None:
     return record if isinstance(record, dict) else None
 
 
+def _off_form(record: dict[str, Any] | None) -> dict[str, Any] | None:
+    """*record* as ``ExecutionContext.to_record`` writes it with the Runtime Fabric off,
+    so a copy an on run wrote still matches the record that withdraws it."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if record is None or runtime_fabric_on():
+        return record
+    return {
+        k: v for k, v in record.items() if k not in ("mcp_selection", "mcp_granted", "mcp_bare")
+    }
+
+
 def forget_durable_vouch(session_key: str, *, only_if: dict[str, Any] | None = None) -> None:
     """Remove the record, or only when it still equals *only_if*.
 
@@ -109,7 +121,8 @@ def forget_durable_vouch(session_key: str, *, only_if: dict[str, Any] | None = N
     compare AND the unlink: a write is either seen by the compare or waits.
     """
     with _WRITE_LOCK:
-        if only_if is not None and read_durable_vouch(session_key) != only_if:
+        stored = read_durable_vouch(session_key)
+        if only_if is not None and stored != only_if and _off_form(stored) != only_if:
             return
         try:
             durable_vouch_path(session_key).unlink(missing_ok=True)

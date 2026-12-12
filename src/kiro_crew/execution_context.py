@@ -10,11 +10,12 @@ import asyncio
 import logging
 import sys
 from collections import OrderedDict
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from threading import RLock
 from typing import Any, Literal, Mapping, overload
 
 from kiro_crew.constants import MAX_SHORT_STRING
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.history_metadata_line import (
     METADATA_LINE_CORRUPT,
     METADATA_LINE_READABLE,
@@ -63,15 +64,22 @@ _VOUCHED_EXECUTIONS: "OrderedDict[tuple[str, str], ExecutionContext]" = OrderedD
 # and evicting a restricted session's carrier would drop the authority that path
 # reads instead of merely withdrawing this process's word.
 _MAX_VOUCHED_EXECUTIONS = 4096
+#: Most entries a retained MCP server tuple (``mcp_selection``, ``mcp_granted``) may hold:
+#: 16 times the selection writers' ``MAX_NAMES`` and above any grant union a real spec
+#: can reach; over it this process does not vouch the record, as for an oversized id.
+_MAX_RETAINED_SERVERS = 1024
 _vouched_overflow_reported = False
 _vouched_overflow_count = 0
 _EXECUTION_LOCK = RLock()
 
 
 def _oversized_retained_field(execution: ExecutionContext) -> str | None:
-    """Name the first retained string over the bound, or None when all fit.
+    """Say which retained field is over which bound (``"<field> exceeds 500 chars"``,
+    ``"<field> holds more than 1024 entries"``), or None when all fit.
 
-    Only the free-form fields are checked. ``selection_kind`` and ``memory_mode``
+    The free-form strings are checked, and so are the two MCP server tuples: no more
+    than :data:`_MAX_RETAINED_SERVERS` entries, each within the same string bound
+    (``mcp_bare`` is a bool). ``selection_kind`` and ``memory_mode``
     are already bounded by ``__post_init__``, which admits them from a closed set,
     and ``store`` carries no string of its own that this map retains beyond
     ``member_id``, which ``__post_init__`` requires it to equal.
@@ -84,7 +92,13 @@ def _oversized_retained_field(execution: ExecutionContext) -> str | None:
     for name in ("member_id", "template_id", "app", "selection_name", "selection_revision"):
         value = getattr(execution, name)
         if isinstance(value, str) and len(value) > MAX_SHORT_STRING:
-            return name
+            return f"{name} exceeds {MAX_SHORT_STRING} chars"
+    for name in ("mcp_selection", "mcp_granted"):
+        names = getattr(execution, name) or ()
+        if len(names) > _MAX_RETAINED_SERVERS:
+            return f"{name} holds more than {_MAX_RETAINED_SERVERS} entries"
+        if any(len(n) > MAX_SHORT_STRING for n in names):
+            return f"{name} exceeds {MAX_SHORT_STRING} chars"
     return None
 
 
@@ -108,11 +122,7 @@ def _vouch(key: tuple[str, str], execution: ExecutionContext) -> None:
         # truncated, the same policy `MAX_ACP_SESSION_ID_LEN` states for a
         # retained backend-authored id: a truncated identity would compare equal
         # to the honest session that owns the shortened form and vouch for it.
-        _note_vouched_overflow(
-            "an execution whose %s exceeds %d chars was not vouched",
-            oversized,
-            MAX_SHORT_STRING,
-        )
+        _note_vouched_overflow("an execution whose %s was not vouched", oversized)
         # Withdrawn, not left standing: this admission refused to vouch for the
         # execution, so any entry a previous admission left under the same key
         # must go with it rather than keep answering on its behalf.
@@ -320,6 +330,16 @@ class ExecutionContext:
     app: str = ""
     selection_name: str = ""
     selection_revision: str = ""
+    #: The MCP servers a conductor named for this session (``worker_mcp_selection``);
+    #: ``None`` for none, which the record omits.
+    mcp_selection: tuple[str, ...] | None = None
+    #: Servers a conductor granted the running worker since (``work_grant_mcp``),
+    #: dropped when its item closes; ``()`` for none, which the record omits.
+    mcp_granted: tuple[str, ...] = ()
+    #: A workflow or task step's record (``worker_mcp_selection.KIND_STEP``): the
+    #: selection is all it keeps, Kiro Crew's own servers included. ``False``, the
+    #: record omits it.
+    mcp_bare: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.store, MemoryStoreRef) or self.store.member_id != self.member_id:
@@ -336,10 +356,42 @@ class ExecutionContext:
             or not isinstance(self.selection_revision, str)
         ):
             raise _unavailable("invalid execution attribution")
+        for names in (self.mcp_selection, self.mcp_granted):
+            if names is not None and not (
+                isinstance(names, tuple) and all(isinstance(n, str) for n in names)
+            ):
+                raise _unavailable("invalid MCP selection")
+        if not isinstance(self.mcp_bare, bool):
+            raise _unavailable("invalid MCP selection")
         stricter_memory_mode(self.memory_mode)
 
     def to_record(self) -> dict[str, Any]:
-        return asdict(self)
+        record = asdict(self)
+        if self.mcp_selection is None:
+            del record["mcp_selection"]
+        else:
+            record["mcp_selection"] = list(self.mcp_selection)
+        if self.mcp_granted:
+            record["mcp_granted"] = list(self.mcp_granted)
+        else:
+            del record["mcp_granted"]
+        if not self.mcp_bare:
+            del record["mcp_bare"]
+        return record
+
+    def _compared(self) -> tuple[Any, ...]:
+        """The fields equality reads: with the Runtime Fabric off the three MCP selection
+        fields are baggage, carried as found and read by nothing, so not compared."""
+        skip = () if runtime_fabric_on() else ("mcp_selection", "mcp_granted", "mcp_bare")
+        return tuple(getattr(self, f.name) for f in fields(self) if f.name not in skip)
+
+    def __eq__(self, other: object) -> bool:
+        if other.__class__ is not self.__class__:
+            return NotImplemented
+        return self._compared() == other._compared()  # type: ignore[attr-defined]
+
+    def __hash__(self) -> int:
+        return hash(tuple(getattr(self, f.name) for f in fields(self) if f.name[:4] != "mcp_"))
 
     def with_mode(self, mode: str) -> ExecutionContext:
         return replace(self, memory_mode=stricter_memory_mode(self.memory_mode, mode))
@@ -412,10 +464,17 @@ def execution_from_record(
             app=payload["app"],
             selection_name=payload.get("selection_name", ""),
             selection_revision=payload.get("selection_revision", ""),
+            mcp_selection=_selection_field(payload.get("mcp_selection")),
+            mcp_granted=_selection_field(payload.get("mcp_granted")) or (),
+            mcp_bare=payload.get("mcp_bare", False),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise _unavailable("malformed execution context") from exc
     return adopt_removed_synced_crewmate(execution)
+
+
+def _selection_field(raw: Any) -> tuple[str, ...] | None:
+    return None if raw is None else tuple(raw) if isinstance(raw, list) else raw
 
 
 def _same_agent(name: str, template_id: str) -> bool:
@@ -712,7 +771,13 @@ def derive_execution(
         from kiro_crew.config.loader import KiroCrewConfig
 
         config = KiroCrewConfig.load()
-    return resolve_member_execution(config, target_member, memory_mode=mode, app=parent.app)
+    resolved = resolve_member_execution(config, target_member, memory_mode=mode, app=parent.app)
+    return replace(
+        resolved,
+        mcp_selection=parent.mcp_selection,
+        mcp_granted=parent.mcp_granted,
+        mcp_bare=parent.mcp_bare,
+    )
 
 
 def refresh_vouched_session_execution(session_key: str) -> None:

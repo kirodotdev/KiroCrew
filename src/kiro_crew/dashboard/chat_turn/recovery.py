@@ -501,7 +501,9 @@ async def _recovery_delay(secs: float) -> None:
         await asyncio.sleep(secs)
 
 
-def _shared_dependency_delay(exc: BaseException, local_delay: float, *, slot_key: str) -> float:
+def _shared_dependency_delay(
+    exc: BaseException, local_delay: float, *, slot_key: str, account: str = ""
+) -> float:
     """The delay a transient provider error should wait: the LOCAL backoff, floored
     by the dependency coordinator's shared schedule for the error's scope.
 
@@ -511,6 +513,13 @@ def _shared_dependency_delay(exc: BaseException, local_delay: float, *, slot_key
     provider wait out ONE cooldown instead of five. A typed throttle is also
     reported to the adaptive controller (``record_provider_throttle``): a
     provider 429 is a per-provider signal there, never a host signal.
+
+    The agent budget hears every throttle (:meth:`AgentBudget.note_throttle`): a
+    per-account rate throttle (``AcpError.user_rate_limit``, no retry-after) teaches
+    its learned cap; any other throttle holds new agent turns, for the server's
+    retry-after when one came. *account* names the sign-in the turn ran under.
+    *slot_key* is the turn's session key (``effective_session_key``), the key the
+    budget recorded its claim under, never the bare slot key.
     """
     from kiro_crew.taskq.dependency import (
         KIND_CONCURRENCY_EXCEEDED,
@@ -525,15 +534,13 @@ def _shared_dependency_delay(exc: BaseException, local_delay: float, *, slot_key
         return local_delay
     if signal is None or signal.terminal:
         return local_delay
-    if signal.kind in (KIND_RATE_LIMITED, KIND_CONCURRENCY_EXCEEDED):
-        try:
-            from kiro_crew.adaptive.controller import current as _current_controller
+    from kiro_crew.agent_budget import AGENT_BUDGET, PERSON_THROTTLE_DELAY_SECS
 
-            controller = _current_controller()
-            if controller is not None:
-                controller.record_provider_throttle(signal.dependency_scope)
-        except Exception:
-            logger.debug("provider throttle report failed for slot %s", slot_key, exc_info=True)
+    throttled = signal.kind in (KIND_RATE_LIMITED, KIND_CONCURRENCY_EXCEEDED)
+    if throttled:
+        _report_throttle(exc, signal, slot_key=slot_key, account=account)
+    if throttled and AGENT_BUDGET.is_person(slot_key):
+        return min(max(0.0, float(local_delay)), PERSON_THROTTLE_DELAY_SECS)
     delay = float(local_delay)
     if signal.retry_at is not None:
         delay = max(delay, float(signal.retry_at) - time.time())
@@ -541,6 +548,61 @@ def _shared_dependency_delay(exc: BaseException, local_delay: float, *, slot_key
     if shared is not None:
         delay = max(delay, shared - time.time())
     return max(0.0, delay)
+
+
+def _report_throttle(exc: BaseException, signal: Any, *, slot_key: str, account: str) -> None:
+    """Tell the agent budget and the adaptive controller that *slot_key*'s turn was
+    throttled (*signal*: its ``taskq.dependency`` signal, a rate or concurrency kind).
+
+    A per-account rate throttle teaches the budget's learned cap; any other holds new
+    agent turns, for the server's retry-after when one came. The retry arm and the
+    after-output continue arm both call it, so every throttle a chat turn surfaces
+    reaches the budget, whichever way the turn resumes.
+    """
+    from kiro_crew.agent_budget import AGENT_BUDGET
+    from kiro_crew.edition_locks import runtime_fabric_on
+    from kiro_crew.learned_throttle_cap import teach_from_throttle
+
+    # New agent turns wait while the account is throttled; a person goes first. With
+    # the runtime fabric off there is no budget to hear it: the controller only, as main.
+    if runtime_fabric_on() and not teach_from_throttle(
+        exc, key=slot_key, account=account, signal=signal
+    ):
+        AGENT_BUDGET.note_throttle(
+            retry_after=(None if signal.retry_at is None else float(signal.retry_at) - time.time()),
+        )
+    try:
+        from kiro_crew.adaptive.controller import current as _current_controller
+
+        controller = _current_controller()
+        if controller is not None:
+            controller.record_provider_throttle(signal.dependency_scope)
+    except Exception:
+        logger.debug("provider throttle report failed for slot %s", slot_key, exc_info=True)
+
+
+def _report_throttle_after_output(exc: BaseException, *, slot_key: str, account: str) -> None:
+    """:func:`_report_throttle` for a turn that already streamed output: the continue
+    arm waits its own short backoff, so only the report is wanted. Never raises.
+    Nothing with the runtime fabric off: main's after-output arm reports nothing."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return
+    from kiro_crew.taskq.dependency import (
+        KIND_CONCURRENCY_EXCEEDED,
+        KIND_RATE_LIMITED,
+        classify_exception,
+    )
+
+    try:
+        signal = classify_exception(exc)
+        if signal is None or signal.terminal:
+            return
+        if signal.kind in (KIND_RATE_LIMITED, KIND_CONCURRENCY_EXCEEDED):
+            _report_throttle(exc, signal, slot_key=slot_key, account=account)
+    except Exception:  # noqa: BLE001 - a report never fails the turn's recovery
+        logger.debug("throttle report after output failed for slot %s", slot_key, exc_info=True)
 
 
 async def _discard_unanswered_attempt(client: Any, slot_key: str) -> None:

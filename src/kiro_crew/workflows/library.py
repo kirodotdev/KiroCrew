@@ -819,3 +819,28 @@ class WorkflowDefinitionLibrary:
                 ranked.append((score, str(definition.get("updated_at", "")), definition))
         ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
         return [definition for _, _, definition in ranked[:limit]]
+
+
+def _lineage_exists(value: Any, definitions: list[dict[str, Any]]) -> bool:
+    if not isinstance(value, dict):
+        return False
+    workflow_id = value.get("workflow_id")
+    revision = value.get("revision")
+    if (
+        not isinstance(workflow_id, str)
+        or not workflow_id
+        or isinstance(revision, bool)
+        or not isinstance(revision, int)
+    ):
+        return False
+    # Two files can hold one id (a copied or restored record) and the library
+    # reads them in no fixed order, so every copy of the id is checked.
+    for definition in definitions:
+        if definition.get("id") != workflow_id:
+            continue
+        if definition.get("revision") == revision:
+            return True
+        revisions = definition.get("revisions", [])
+        if any(isinstance(item, dict) and item.get("revision") == revision for item in revisions):
+            return True
+    return False

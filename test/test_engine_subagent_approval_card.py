@@ -268,3 +268,293 @@ def test_the_card_fields_are_only_the_two_display_keys() -> None:
     cards.remember_dispatch_tasks(turn._engine_dispatch_tasks, _roster())
     got = cards.approval_card_fields(turn, _event(CALL, "kirocrew-helper"))
     assert set(got) == {"subagent_task", "asked_by_subagent"}
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_request_without_a_requester_names_its_asker_through_the_call_id() -> None:
+    """KAS 0.66.117 sends no ``requester`` on a child's approval request; the call id
+    matches the child's earlier ``tool_call``, which named its ``agentSubtaskId``."""
+    from kiro_crew.acp._dispatch import scoped_tool_cache_key
+
+    sid = "sess_c08ed9e2"
+    roster_handle = SimpleNamespace(
+        _prompt_or_tool_seen=False, _kas_subagent_roster={}, _note_native_child=lambda s: True
+    )
+    children._handle_kas_subagent(
+        roster_handle,
+        {
+            "sessionUpdate": "tool_call",
+            "toolCallId": CALL,
+            "title": "Sub-agent: kirocrew-helper",
+            "status": "pending",
+            "_meta": {"kiro": {"kind": "agent-subtask", "agentSubtaskId": SUBTASK}},
+        },
+    )
+    handle = SimpleNamespace(
+        _session_id=sid,
+        _kas_subagent_roster=roster_handle._kas_subagent_roster,
+        _native_child_call_subtask={scoped_tool_cache_key(sid, "run_command_toolu_1"): SUBTASK},
+    )
+    bare = {
+        "sessionId": sid,
+        "toolCall": {"toolCallId": "run_command_toolu_1", "status": "pending"},
+        "_meta": {"kiro": {"toolId": "run_command"}},
+    }
+    assert children.kas_asking_subagent(handle, bare, "run_command_toolu_1") == "kirocrew-helper"
+    # The parent's own call matches no child call: no asker.
+    assert children.kas_asking_subagent(handle, bare, "parent_call") == ""
+    # The engine's own requester still wins when it sends one.
+    assert children.kas_asking_subagent(handle, CHILD_REQUEST, "x") == "kirocrew-helper"
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_dispatch_update_with_no_title_keeps_the_asker_s_name() -> None:
+    """On a test host (KAS 0.66.117), the dispatch's ``tool_call_update``
+    frames carry no title, and each rewrote the roster row with an empty name, so a
+    child's shell card found its sub-agent and still named nobody. Replays the
+    recorded turn (``two-helpers-turn.jsonl``) in order."""
+    import json
+    from pathlib import Path
+
+    from kiro_crew.acp import kas_wire
+    from kiro_crew.acp._dispatch import scoped_tool_cache_key
+
+    sid = "sess_b2732ec0-3a25-4b84-a8fb-83afd1461747"
+    fixture = Path(__file__).parent / "fixtures" / "kas_native_subagents" / "two-helpers-turn.jsonl"
+    lines = fixture.read_text(encoding="utf-8").splitlines()[1:]
+    updates = [json.loads(line)["params"]["update"] for line in lines]
+    roster_handle = SimpleNamespace(
+        _prompt_or_tool_seen=False, _kas_subagent_roster={}, _note_native_child=lambda s: True
+    )
+    call = "run_command_toolu_bdrk_01LP12DFuVXtgJ8Av5yepuup"
+    calls: dict[str, str] = {}
+    # Up to the child's own tool_call: its approval request arrives right after it.
+    for update in updates:
+        children._handle_kas_subagent(roster_handle, update)
+        kiro = kas_wire.kiro_meta(update) or {}
+        if update.get("sessionUpdate") == "tool_call" and kiro.get("kind") != "agent-subtask":
+            calls[scoped_tool_cache_key(sid, update["toolCallId"])] = kiro["agentSubtaskId"]
+        if update.get("toolCallId") == call:
+            break
+    handle = SimpleNamespace(
+        _session_id=sid,
+        _kas_subagent_roster=roster_handle._kas_subagent_roster,
+        _native_child_call_subtask=calls,
+    )
+    bare = {
+        "sessionId": sid,
+        "toolCall": {"toolCallId": call},
+        "_meta": {"kiro": {"command": "echo one", "consent": {}, "consentRound": 1, "toolId": "x"}},
+    }
+    assert children.kas_asking_subagent(handle, bare, call) == "kirocrew-helper"
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize(
+    "meta,tool_call_meta",
+    [
+        ({"requester": {"subagent": {"agentSubtaskId": SUBTASK}}}, {}),
+        ({}, {"kiro": {"agentSubtaskId": SUBTASK}}),
+    ],
+    ids=["requester-without-name", "tool-call-meta"],
+)
+def test_a_request_naming_only_the_subtask_id_names_its_asker(meta, tool_call_meta, caplog) -> None:
+    """A request that carries the sub-agent's id but not its name, and whose call id
+    matches no child ``tool_call`` seen first, is named from the roster (on a test
+    host, no card of a ``use_subagent`` child named its asker)."""
+    roster_handle = SimpleNamespace(
+        _prompt_or_tool_seen=False, _kas_subagent_roster={}, _note_native_child=lambda s: True
+    )
+    children._handle_kas_subagent(
+        roster_handle,
+        {
+            "sessionUpdate": "tool_call",
+            "toolCallId": CALL,
+            "title": "Sub-agent: s1-child",
+            "status": "pending",
+            "_meta": {"kiro": {"kind": "agent-subtask", "agentSubtaskId": SUBTASK}},
+        },
+    )
+    handle = SimpleNamespace(
+        _session_id="sess_a",
+        _kas_subagent_roster=roster_handle._kas_subagent_roster,
+        _native_child_call_subtask={},
+    )
+    request = {
+        "sessionId": "sess_a",
+        "toolCall": {"toolCallId": "run_command_toolu_9", "_meta": tool_call_meta},
+        "_meta": {"kiro": {"toolId": "run_command", **meta}},
+    }
+    assert children.kas_asking_subagent(handle, request, "run_command_toolu_9") == "s1-child"
+    # A request naming nothing while sub-agents run says which fields it carried.
+    bare = {
+        "sessionId": "sess_a",
+        "toolCall": {"toolCallId": "x"},
+        "_meta": {"kiro": {"toolId": "t"}},
+    }
+    with caplog.at_level("INFO", logger="kiro_crew.acp.session_handle"):
+        assert children.kas_asking_subagent(handle, bare, "x") == ""
+    assert "names no sub-agent: meta=['toolId']" in caplog.text
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_live_handle_names_the_asker_of_a_request_with_no_requester() -> None:
+    """The same, through a real handle: the frames KAS 0.66.117 sends, in order."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    from kiro_crew.acp.session_handle import AcpSessionHandle
+    from kiro_crew.acp.types import ACP_BACKEND_KAS, JsonRpcMessage
+
+    sid = "sess_c08ed9e2"
+    rt = MagicMock()
+    rt.acp_backend = ACP_BACKEND_KAS
+    rt.pid = None
+    rt._remote_workspace = None
+    rt.is_alive = MagicMock(return_value=True)
+    rt.send_notification = AsyncMock()
+    handle = AcpSessionHandle(sid, asyncio.Queue(), rt)
+    frames = [
+        {
+            "sessionUpdate": "tool_call",
+            "toolCallId": CALL,
+            "title": "Sub-agent: kirocrew-helper",
+            "status": "in_progress",
+            "_meta": {"kiro": {"kind": "agent-subtask", "agentSubtaskId": SUBTASK}},
+        },
+        {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "run_command_toolu_1",
+            "title": "echo one",
+            "kind": "execute",
+            "status": "pending",
+            "rawInput": {"command": "echo one"},
+            "_meta": {"kiro": {"agentSubtaskId": SUBTASK, "toolOrigin": "builtin"}},
+        },
+    ]
+    for frame in frames:
+        handle._handle_update(
+            JsonRpcMessage(method="session/update", params={"sessionId": sid, "update": frame})
+        )
+    event = handle._build_permission_event(
+        JsonRpcMessage(
+            id=7,
+            method="session/request_permission",
+            params={
+                "sessionId": sid,
+                "toolCall": {"toolCallId": "run_command_toolu_1", "status": "pending"},
+                "options": [{"optionId": "allow_once", "kind": "allow_once", "name": "Allow"}],
+                "_meta": {"kiro": {"toolId": "run_command"}},
+            },
+        )
+    )
+    assert event is not None
+    assert event.requesting_subagent == "kirocrew-helper"
+
+
+# ── With the runtime fabric off: main's label (a run of 1626585a402 on the same frames) ──
+_MAIN_ASKER_LABELS = {
+    "engine_names_the_requester": "named-by-engine",
+    "one_of_two_subagents": "",
+    "one_subagent": "",
+    "parent_own_request": "",
+    "unknown_call_with_subagents_running": "",
+}
+
+_OFF_SID = "sess_c08ed9e2"
+
+
+def _off_dispatch(call, sub, name):
+    return {
+        "sessionUpdate": "tool_call",
+        "toolCallId": call,
+        "title": f"Sub-agent: {name}",
+        "status": "in_progress",
+        "_meta": {"kiro": {"kind": "agent-subtask", "agentSubtaskId": sub}},
+    }
+
+
+def _off_child_call(call, sub):
+    f = {
+        "sessionUpdate": "tool_call",
+        "toolCallId": call,
+        "title": "echo",
+        "kind": "execute",
+        "status": "pending",
+        "rawInput": {"command": "echo"},
+    }
+    if sub:
+        f["_meta"] = {"kiro": {"agentSubtaskId": sub, "toolOrigin": "builtin"}}
+    return f
+
+
+def _off_request(call, requester=None):
+    params = {
+        "sessionId": _OFF_SID,
+        "toolCall": {"toolCallId": call, "status": "pending"},
+        "options": [{"optionId": "allow_once", "kind": "allow_once", "name": "Allow"}],
+        "_meta": {"kiro": {"toolId": "run_command"}},
+    }
+    if requester:
+        params["_meta"]["kiro"]["requester"] = {"subagent": {"agentName": requester}}
+    return params
+
+
+_OFF_ASKER_CASES = {
+    "parent_own_request": (
+        [_off_child_call("run_command_p1", None)],
+        _off_request("run_command_p1"),
+    ),
+    "one_subagent": (
+        [
+            _off_dispatch("disp_1", "S1", "kirocrew-helper"),
+            _off_child_call("run_command_toolu_1", "S1"),
+        ],
+        _off_request("run_command_toolu_1"),
+    ),
+    "one_of_two_subagents": (
+        [
+            _off_dispatch("disp_1", "S1", "helper-a"),
+            _off_dispatch("disp_2", "S2", "helper-b"),
+            _off_child_call("run_command_toolu_1", "S1"),
+            _off_child_call("run_command_toolu_2", "S2"),
+        ],
+        _off_request("run_command_toolu_2"),
+    ),
+    "unknown_call_with_subagents_running": (
+        [_off_dispatch("disp_1", "S1", "helper-a")],
+        _off_request("run_command_unknown"),
+    ),
+    "engine_names_the_requester": (
+        [_off_dispatch("disp_1", "S1", "helper-a"), _off_child_call("run_command_toolu_1", "S1")],
+        _off_request("run_command_toolu_1", "named-by-engine"),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_OFF_ASKER_CASES))
+def test_with_the_fabric_off_a_request_is_labelled_as_on_main(case):
+    """Off, main's label: only the sub-agent the engine itself names as the requester."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    from kiro_crew.acp.session_handle import AcpSessionHandle
+    from kiro_crew.acp.types import ACP_BACKEND_KAS, JsonRpcMessage
+
+    frames, params = _OFF_ASKER_CASES[case]
+    rt = MagicMock()
+    rt.acp_backend = ACP_BACKEND_KAS
+    rt.pid = None
+    rt._remote_workspace = None
+    rt.is_alive = MagicMock(return_value=True)
+    rt.send_notification = AsyncMock()
+    handle = AcpSessionHandle(_OFF_SID, asyncio.Queue(), rt)
+    for f in frames:
+        handle._handle_update(
+            JsonRpcMessage(method="session/update", params={"sessionId": _OFF_SID, "update": f})
+        )
+    event = handle._build_permission_event(
+        JsonRpcMessage(id=7, method="session/request_permission", params=params)
+    )
+    assert event is not None
+    assert event.requesting_subagent == _MAIN_ASKER_LABELS[case]

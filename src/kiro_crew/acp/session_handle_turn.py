@@ -13,7 +13,7 @@ Instance fields written: ``_abandoned_prompt_id``, ``_announced_subagent_roster`
 ``_goose_steers``, ``_held_steers_unanswered``, ``_host_refusals_dropped``, ``_input_wait_emitted``,
 ``_kas_compact_turn``, ``_kas_prompt_row``, ``_kas_subagent_roster``, ``_last_stop_reason``,
 ``_legacy_subagent_tool_ids``, ``_mcp_sign_in_ask``, ``_mcp_sign_in_asked``,
-``_native_child_finished``, ``_native_child_overflow``, ``_native_child_sids``,
+``_native_child_call_subtask``, ``_native_child_finished``, ``_native_child_overflow``, ``_native_child_sids``,
 ``_native_child_subjects``, ``_native_child_titles``, ``_native_child_tool_call_ids``, ``_parked_since``, ``_parked_total``, ``_pending_reject_notices``,
 ``_permission_gate_events``, ``_permission_options``, ``_prompt_starts``,
 ``_prompt_written``, ``_skill_reads``, ``_stale_eligible``, ``_stale_probe``,
@@ -78,7 +78,10 @@ from kiro_crew.acp.prompt_blocks import (
     command_drops_pictures,
     summarize_prompt_structure,
 )
-from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID
+from kiro_crew.acp.session_handle_agent_turns import (
+    AGENT_STARTED_REQUEST_ID,
+    agent_turn_ends_on_quiet,
+)
 from kiro_crew.acp.session_handle_lifecycle import _CANCEL_GRACE_SECS
 from kiro_crew.acp.session_handle_mcp import hold_untold_first_turn
 from kiro_crew.acp.session_handle_native_children import (
@@ -93,6 +96,7 @@ from kiro_crew.acp.session_handle_runtime_contract import (
 )
 from kiro_crew.acp.session_handle_watchdog import _WORKING_NEVER_LOGGED
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
+from kiro_crew.acp.turn_park import note_park_state
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
@@ -646,6 +650,7 @@ async def _run_turn(
     self._tool_dispatched = False
     self._report_evicted_attributions()
     self._tool_tracker.clear()
+    note_park_state(self, parkable=False)
     self._reset_tool_silence()
     # A new turn starts a new batch window (``acp.batch_guard``).
     batch_window = getattr(self, "_batch_window", None)
@@ -691,6 +696,7 @@ async def _run_turn(
     self._tool_call_harness_tool_name.clear()
     self._tool_call_identity_unreadable.clear()
     self._native_child_tool_call_ids.clear()
+    self._native_child_call_subtask.clear()
     self._native_child_finished.clear()
     self._native_child_titles.clear()
     self._native_child_subjects.clear()
@@ -779,7 +785,9 @@ async def _run_turn(
         except asyncio.QueueEmpty:
             break
         _agent_frames = (
-            self._take_agent_turn_frames(stale) if host_checks_sessions(self._runtime) else []
+            self._take_agent_turn_frames(stale)
+            if host_checks_sessions(self._runtime) or agent_turn_ends_on_quiet(self._queue)
+            else []
         )
         if _agent_frames:
             break

@@ -209,8 +209,15 @@ class TestSessionSharingDecision:
         assert result is False
 
     @pytest.mark.asyncio
-    async def test_session_sharing_skipped_for_cc_overrides(self):
-        """Session sharing is NOT used when CC-specific kwargs are set."""
+    @pytest.mark.parametrize(
+        "spawn_kwargs",
+        [
+            pytest.param({"allowed_tools": ["read"]}, id="allowed_tools"),
+            pytest.param({"bare": True}, id="bare"),
+        ],
+    )
+    async def test_allowed_tools_and_bare_keep_the_dedicated_path(self, spawn_kwargs):
+        """Main's rule: a CC-specific spawn (``allowed_tools``/``bare``) does not share."""
         sessions = _mock_sessions(sharing_eligible=True)
         manager = SubagentManager(
             sessions=sessions,
@@ -224,7 +231,7 @@ class TestSessionSharingDecision:
             id="test4",
             task="hello",
             parent_session_key="dashboard:slot1",
-            allowed_tools=["read"],
+            **spawn_kwargs,
         )
         with _cfg_patch(session_sharing=True):
             result = manager._should_use_session_sharing(info)
@@ -355,8 +362,8 @@ class TestPinnedModelSharing:
             pytest.param({"cfg": {"inherited_effort": "high"}}, id="config-default-effort"),
         ],
     )
-    def test_an_effort_with_the_model_pin_keeps_the_dedicated_start(self, effort):
-        """A level is applied when a process starts, never to a session that joins one."""
+    def test_an_effort_with_the_model_pin_keeps_the_dedicated_start_on_kiro(self, effort):
+        """kiro-cli reads its level from cli.json when its process starts."""
         sessions = _mock_sessions(sharing_eligible=True)
         _pinned_parent(sessions)
         with _pin_cfg_patch(**effort.get("cfg", {})):
@@ -1033,6 +1040,52 @@ class TestSessionSharingMultiAgent:
         assert second._session_sharing is second_shares
         assert runtime.create_session.await_count == (2 if second_shares else 1)
         assert sessions.get_or_create.await_count == (0 if second_shares else 1)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("backend", "unconfirmed", "in_flight", "shares"),
+        [
+            (ACP_BACKEND_KIRO, set(), set(), True),
+            (ACP_BACKEND_KIRO, {"sess-old"}, set(), False),
+            # A sibling's close still on the wire: on its way out, not resident.
+            (ACP_BACKEND_KIRO, {"sess-old"}, {"sess-old"}, True),
+            (ACP_BACKEND_KIRO, {"sess-old", "sess-stuck"}, {"sess-old"}, False),
+            # KAS ends a closed session whether or not its answer beat the bound.
+            (ACP_BACKEND_KAS, {"sess-old"}, set(), True),
+            (ACP_BACKEND_KAS, {"sess-old", "sess-stuck"}, {"sess-old"}, True),
+        ],
+        ids=["none", "settled", "in-flight", "one-settled", "kas-settled", "kas-one-settled"],
+    )
+    async def test_a_process_holding_an_unconfirmed_close_takes_no_subagent(
+        self, backend, unconfirmed, in_flight, shares
+    ):
+        """A close the host never confirmed may have left that session resident;
+        one still awaiting its answer has not (64 queued sub-agents fell back
+        to their own processes behind their siblings' closes). KAS answers a close
+        late under load and still ends the session, so its process keeps sharing."""
+        sessions = _mock_sessions(sharing_eligible=True)
+        runtime = sessions.get_subagent_runtime.return_value
+        runtime.acp_backend = backend
+        runtime._unconfirmed_teardowns = unconfirmed
+        runtime._closes_in_flight = in_flight
+        sessions._subagent_runtimes = {"dashboard:slot1": runtime}
+        manager = SubagentManager(
+            sessions=sessions,
+            ctx_builder=_mock_ctx_builder_auto(),
+            is_yolo=lambda: True,
+        )
+        cfg_patch = _cfg_patch(session_sharing=True)
+        # No configured session effort: an unpinned KAS start with one is dedicated.
+        cfg_patch.kwargs["return_value"].resolve_session_effort.return_value = ""
+        with (
+            cfg_patch,
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+        ):
+            info = manager.spawn("task A", parent_session_key="dashboard:slot1")
+            await _wait_until_done(info)
+        assert info._session_sharing is shares
+        assert runtime.create_session.await_count == (1 if shares else 0)
 
     @pytest.mark.asyncio
     async def test_two_subagents_different_parents_get_separate_runtimes(self):

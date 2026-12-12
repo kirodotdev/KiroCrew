@@ -1,0 +1,1159 @@
+"""Hold a stdio MCP server's process only while a session is using it.
+
+``python -I -S kas_mcp_lazy.py --mode session [--idle SECS] -- COMMAND [ARG...]``
+
+KAS starts every declared stdio MCP server when a session starts and keeps it until
+the session closes, so an idle chat holds a browser server, a thought-history
+server and the rest it never calls. KAS starts this launcher in their place
+(:mod:`kiro_crew.acp.kas_mcp_lazy_launch`). It runs the server, relays the
+handshake, and then lets the server go while nothing depends on its process:
+
+* ``initialize`` and ``notifications/initialized`` are recorded. When the server
+  has to run again, the recorded handshake is replayed to the new process and its
+  answer is kept here, so KAS sees one server for the whole session. A server
+  that answers ``server/discover`` (the stateless protocol, where every request
+  carries its own client description) has that request as its handshake instead.
+* ``subscriptions/listen`` (the stateless protocol's notification stream) is an
+  open request with no answer until the stream ends. It does not keep the process
+  alive: it is sent again to a restarted process, whose acknowledgement is not
+  relayed a second time, and KAS keeps its one stream.
+* A list request (``tools/list``, ``prompts/list``, ``resources/list``,
+  ``resources/templates/list``) is answered from the last answer the server gave
+  to the same request, until the server says that list changed.
+* ``ping`` and ``logging/setLevel`` are answered here while no process runs; the
+  level is replayed to the next process.
+* Any other request starts the server again first and is then relayed.
+
+When the process may go (``--mode session``, the one mode): the server may keep
+state between calls (a browser, a thought history, a memo). Before the first such
+request the process holds nothing but the handshake, so it is stopped once the
+session has been quiet for ``--idle`` seconds. After the first such request it
+stays until the session ends, exactly as before. ``--mode shared``, which a
+declaration an engine already holds may still name, runs as ``session``.
+
+With ``--cache DIR --key KEY`` (the launch module passes both, KEY a digest of the
+declaration) the handshake answer and the list answers are also written to
+``DIR/KEY.json``, for the declaration's list generation (``--gen``) and a session
+start's ask. Nothing is answered from that file: the directory is writable from
+inside the agent sandbox, so every handshake and first list waits for the server.
+``--verify`` and ``--handshake``, which a declaration an engine already holds may
+still name, are accepted and change nothing (:data:`_VALUED_OPTIONS`).
+
+Starts are taken in turns: at most :data:`START_CAP` servers of one engine process
+(this launcher's parent) are between their start and their handshake answer at
+once, counted with lock files under ``DIR/starts`` (POSIX only). An engine
+process that starts every server of 99 sessions at once otherwise ran out of
+process ids (``spawn ... EAGAIN``).
+
+``npx -y <pkg>`` and ``uvx <pkg>`` are started without their launcher when the
+package is already where that launcher would run it from (:func:`direct_command`),
+since ``npm exec`` and ``uv`` only wait for the server while it lives.
+
+A server that exits on its own ends this launcher with the server's exit status,
+so KAS sees the same failure it saw without it. Only a stop this launcher chose
+is hidden. The server runs in a process group of its own, which a stop signals as
+a whole (``npx`` runs the server as a grandchild); a signal to this launcher stops
+the server first. On Windows the group is ended with ``taskkill /T``, started from
+the full path ``--taskkill PATH`` names (the launch module resolves it from the
+system directory): a bare name would be looked up in the current directory first.
+Without it only the server's own process is ended.
+
+Standard library only, and run as a file with ``-I -S``: one of these runs per
+session per server, so it must not import the package or ``site``.
+
+While its server runs, a launcher with a cache also listens on a socket under
+``DIR/live`` (POSIX only). A connection there asks the server every list again now
+and is answered ``1`` once the answers are in the file, ``0`` when there was
+nothing to ask. A session start asks before it declares the server
+(``kiro_crew.acp.kas_mcp_list_ask``), so a new session is declared with the lists
+the server has at that moment.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from typing import Any
+
+#: Requests whose answer depends only on the server's code and launch, not on any
+#: call a session made, so a recorded answer can stand in for a stopped process.
+LIST_METHODS = frozenset(
+    {"tools/list", "prompts/list", "resources/list", "resources/templates/list"}
+)
+#: The notification that makes a recorded list stale, per list method.
+_LIST_CHANGED = {
+    "notifications/tools/list_changed": ("tools/list",),
+    "notifications/prompts/list_changed": ("prompts/list",),
+    "notifications/resources/list_changed": ("resources/list", "resources/templates/list"),
+}
+#: Requests that start no state in the server: they never pin a ``session`` server.
+_STATELESS_REQUESTS = LIST_METHODS | {
+    "initialize",
+    "ping",
+    "logging/setLevel",
+    "server/discover",
+    "subscriptions/listen",
+}
+#: The requests that open a server for a client: replayed to a restarted process.
+_HANDSHAKES = frozenset({"initialize", "server/discover"})
+#: How often a running server is asked its lists again (``--recheck``, seconds), and a
+#: change announced to the sessions it serves. A new session does not wait for this:
+#: its start asks a running launcher on its socket (:class:`_AskSocket`). A recheck
+#: every second costs a list request per running server per second, and still leaves
+#: the first chat after a change on the old list.
+LIST_RECHECK_SECS = 30.0
+#: The directory under the cache that holds the sockets of launchers whose server runs.
+LIVE_DIR = "live"
+#: How many leading characters of the key name a launcher's socket (``KEY16.PID``).
+LIVE_KEY_CHARS = 16
+#: The longest socket path bound (``sun_path`` is 104 bytes on macOS, 108 on Linux).
+_SOCKET_PATH_MAX = 100
+#: How long an ask waits for the server's list answers.
+_ASK_ANSWER_SECS = 5.0
+#: How often the socket's accept loop looks whether it was closed.
+_ACCEPT_POLL_SECS = 1.0
+
+
+def _names_unknown_tool(msg: dict[str, Any]) -> bool:
+    """Whether a server's answer says the called tool does not exist."""
+    error = msg.get("error")
+    if isinstance(error, dict) and "unknown tool" in str(error.get("message", "")).lower():
+        return True
+    result = msg.get("result")
+    if isinstance(result, dict) and result.get("isError") is True:
+        for part in result.get("content") or ():
+            if isinstance(part, dict) and "unknown tool" in str(part.get("text", "")).lower():
+                return True
+    return False
+
+
+_LISTEN = "subscriptions/listen"
+_LISTEN_ACK = "notifications/subscriptions/acknowledged"
+#: The idle time and the requests that pin nothing of a ``session`` server, also the
+#: rule gatewayd stops an idle per-chat copy by (``mcp_gateway.http_per_chat``).
+SESSION_IDLE_SECS = 20.0
+STATELESS_REQUESTS = _STATELESS_REQUESTS
+#: How long a restarted server may take to answer the replayed ``initialize``.
+_REPLAY_TIMEOUT_SECS = 120.0
+#: How long a stopped server gets to exit on its own after its stdin closes.
+_STOP_GRACE_SECS = 2.0
+_SHIM_ID_PREFIX = "kirocrew-lazy-"
+_JSONRPC_INTERNAL_ERROR = -32603
+#: The ``list_changed`` notification that announces a new answer to a list method.
+_CHANGED_NOTE = {m: note for note, methods in _LIST_CHANGED.items() for m in methods}
+#: The longest a start waits for a turn before it goes ahead without one.
+_SLOT_WAIT_SECS = 60.0
+_SLOT_POLL_SECS = 0.1
+#: How many servers of one engine process may be starting at once.
+START_CAP = 4
+
+try:
+    import fcntl
+except ImportError:  # Windows: starts are not taken in turns there.
+    fcntl = None  # type: ignore[assignment]
+
+
+def _read_json(path: str) -> Any:
+    try:
+        with open(path, "rb") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _executable(path: str) -> bool:
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def _spec_name(spec: str) -> str:
+    """The package name of an npm *spec*: ``@scope/name@1`` -> ``@scope/name``."""
+    at = spec.find("@", 1 if spec.startswith("@") else 0)
+    return spec if at < 0 else spec[:at]
+
+
+def _launcher_operands(argv: list[str]) -> tuple[str, list[str]] | None:
+    """The package and the server's arguments of ``LAUNCHER [-y|--yes]... PKG ARG...``."""
+    i = 1
+    while i < len(argv) and argv[i] in ("-y", "--yes"):
+        i += 1
+    if i >= len(argv) or argv[i].startswith("-"):
+        return None
+    return argv[i], argv[i + 1 :]
+
+
+def _npx_direct(argv: list[str], env: dict[str, str]) -> tuple[list[str], str] | None:
+    operands = _launcher_operands(argv)
+    if operands is None or operands[0].endswith("@latest"):
+        # ``@latest`` asks npm to look for a newer release on every run.
+        return None
+    spec, rest = operands
+    home = env.get("HOME") or os.path.expanduser("~")
+    cache = env.get("npm_config_cache") or env.get("NPM_CONFIG_CACHE") or os.path.join(home, ".npm")
+    root = os.path.join(cache, "_npx")
+    try:
+        entries = sorted(os.listdir(root))
+    except OSError:
+        return None
+    name = _spec_name(spec)
+    for entry in entries:
+        install = os.path.join(root, entry)
+        manifest = _read_json(os.path.join(install, "package.json"))
+        npx = manifest.get("_npx") if isinstance(manifest, dict) else None
+        if not isinstance(npx, dict) or npx.get("packages") != [spec]:
+            continue
+        package = _read_json(os.path.join(install, "node_modules", name, "package.json"))
+        bins = package.get("bin") if isinstance(package, dict) else None
+        short = name.rsplit("/", 1)[-1]
+        if isinstance(bins, dict) and short not in bins:
+            short = next(iter(bins)) if len(bins) == 1 else ""
+        elif not isinstance(bins, (dict, str)):
+            short = ""
+        bin_dir = os.path.join(install, "node_modules", ".bin")
+        if short and _executable(os.path.join(bin_dir, short)):
+            return [os.path.join(bin_dir, short), *rest], bin_dir
+    return None
+
+
+def _uvx_direct(argv: list[str], env: dict[str, str]) -> tuple[list[str], str] | None:
+    operands = _launcher_operands(argv)
+    if operands is None or not all(c.isalnum() or c in "-_." for c in operands[0]):
+        return None
+    name, rest = operands
+    tools = env.get("UV_TOOL_DIR") or os.path.join(
+        env.get("XDG_DATA_HOME")
+        or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".local", "share"),
+        "uv",
+        "tools",
+    )
+    bin_dir = os.path.join(tools, name, "bin")
+    if _executable(os.path.join(bin_dir, name)):
+        return [os.path.join(bin_dir, name), *rest], bin_dir
+    return None
+
+
+def direct_command(argv: list[str], env: dict[str, str]) -> tuple[list[str], str] | None:
+    """*argv* without its ``npx``/``uvx`` launcher, and the bin dir to put on ``PATH``.
+
+    ``npx -y PKG ARG...`` runs ``PKG``'s bin from the ``_npx`` install npm made for
+    exactly that spec, and ``uvx NAME ARG...`` runs ``NAME`` from a ``uv tool
+    install``, which is what ``uvx`` itself runs when one is there. ``None`` means
+    the launcher must run: any other flag, a spec ending in ``@latest``, nothing
+    installed yet, or Windows.
+
+    shortcut: a ``uvx`` package that is only in uv's ephemeral cache (never
+    ``uv tool install``-ed) still runs through ``uvx``; resolve those archives too
+    if they turn out to be common.
+    """
+    if os.name == "nt" or not argv:
+        return None
+    launcher = os.path.basename(argv[0])
+    if launcher == "npx":
+        return _npx_direct(argv, env)
+    if launcher == "uvx":
+        return _uvx_direct(argv, env)
+    return None
+
+
+class _DiskCache:
+    """Where this launcher writes its server's answers; nothing here reads them back."""
+
+    def __init__(self, directory: str | None, key: str | None) -> None:
+        valid = bool(directory and key and len(key) <= 128 and key.isalnum())
+        self.path = os.path.join(directory, key + ".json") if valid and directory and key else None
+
+    def save(self, data: dict[str, Any]) -> None:
+        if self.path is None:
+            return
+        tmp = f"{self.path}.{os.getpid()}.tmp"
+        try:
+            os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, separators=(",", ":"))
+            os.replace(tmp, self.path)  # rename-ok: python -I -S script, imports no kiro_crew
+        except (OSError, TypeError, ValueError):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def list_key(method: str, params: Any) -> str:
+    """The key a handshake or list answer is recorded under (:func:`_list_key`)."""
+    return _list_key(method, params)
+
+
+def with_handshake(data: dict[str, Any], init_key: str, result: Any) -> tuple[dict[str, Any], bool]:
+    """*data* with the handshake answer *result*, and whether it was already the record.
+
+    A new handshake answer may come with other lists, so it keeps none of the old.
+    """
+    entry = {"key": init_key, "result": result}
+    if data.get("init") == entry:
+        return data, True
+    return {"init": entry, "lists": {}}, False
+
+
+def with_list(data: dict[str, Any], list_key: str, result: Any) -> bool:
+    """Record the list answer *result* in *data*; whether that changed it."""
+    lists = data.setdefault("lists", {})
+    if not isinstance(lists, dict) or lists.get(list_key) == result:
+        return False
+    lists[list_key] = result
+    return True
+
+
+class _AskSocket:
+    """Where a session start asks this launcher's running server for its lists now.
+
+    Bound only while the server runs, so a session start connects to launchers that
+    can answer, never to every idle one of a key.
+    """
+
+    def __init__(self, directory: str | None, key: str | None) -> None:
+        self.path: str | None = None
+        self.sock: socket.socket | None = None
+        if not directory or not key or not key.isalnum() or os.name == "nt":
+            return
+        if not hasattr(socket, "AF_UNIX"):
+            return
+        path = os.path.join(directory, LIVE_DIR, f"{key[:LIVE_KEY_CHARS]}.{os.getpid()}")
+        if len(path.encode("utf-8")) <= _SOCKET_PATH_MAX:
+            self.path = path
+
+    def open(self, on_ask: Any) -> None:
+        """Listen, answering each connection with ``on_ask()``. Idempotent."""
+        if self.path is None or self.sock is not None:
+            return
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
+            sock.bind(self.path)
+            sock.listen(16)
+            sock.settimeout(_ACCEPT_POLL_SECS)
+        except OSError:
+            sock.close()
+            return
+        self.sock = sock
+        threading.Thread(target=self._accept, args=(sock, on_ask), daemon=True).start()
+
+    def _accept(self, sock: socket.socket, on_ask: Any) -> None:
+        while self.sock is sock:
+            try:
+                conn, _ = sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            threading.Thread(target=self._answer, args=(conn, on_ask), daemon=True).start()
+
+    @staticmethod
+    def _answer(conn: socket.socket, on_ask: Any) -> None:
+        with conn:
+            try:
+                conn.settimeout(_ASK_ANSWER_SECS)
+                conn.sendall(b"1\n" if on_ask() else b"0\n")
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        sock, self.sock = self.sock, None
+        if sock is None or self.path is None:
+            return
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+        sock.close()
+
+
+class _StartSlots:
+    """At most *cap* starts at once among the launchers of one engine process."""
+
+    def __init__(self, directory: str | None, cap: int) -> None:
+        self.dir = os.path.join(directory, "starts") if directory and cap > 0 and fcntl else None
+        self.cap = cap
+
+    def acquire(self) -> int | None:
+        """A held turn (an open, locked fd), or ``None`` when turns are not taken."""
+        if self.dir is None or fcntl is None:
+            return None
+        owner = os.getppid()
+        try:
+            os.makedirs(self.dir, mode=0o700, exist_ok=True)
+            if not os.path.exists(os.path.join(self.dir, f"{owner}.0")):
+                self._sweep()
+        except OSError:
+            return None
+        deadline = time.monotonic() + _SLOT_WAIT_SECS
+        while True:
+            for i in range(self.cap):
+                try:
+                    fd = os.open(
+                        os.path.join(self.dir, f"{owner}.{i}"), os.O_RDWR | os.O_CREAT, 0o600
+                    )
+                except OSError:
+                    return None
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return fd
+                except OSError:
+                    os.close(fd)
+            if time.monotonic() > deadline:
+                return None
+            time.sleep(_SLOT_POLL_SECS)
+
+    def _sweep(self) -> None:
+        """Remove the turn files of engine processes that are gone."""
+        assert self.dir is not None
+        for name in os.listdir(self.dir):
+            pid = name.split(".", 1)[0]
+            if not pid.isdigit():
+                continue
+            # The signal-0 probe, not platform_compat.pid_exists: this file runs as
+            # ``python -I -S`` and imports nothing of kiro_crew. POSIX only: the
+            # turns are flock files, so ``self.dir`` is None where fcntl is absent.
+            try:
+                os.kill(int(pid), 0)
+            except ProcessLookupError:
+                try:
+                    os.unlink(os.path.join(self.dir, name))
+                except OSError:
+                    pass
+            except OSError:
+                pass
+
+
+def _release(fd: int | None) -> None:
+    if fd is not None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def windows_child_command(command: str, env: dict[str, str]) -> str | None:
+    """The file a Windows launcher should start for *command*, or ``None``.
+
+    A bare name is looked up only in the absolute entries of *env*'s ``PATH``, by
+    full path: on Windows a bare-name ``shutil.which`` searches the current
+    directory first, and so does ``CreateProcess``, so neither is given a bare
+    name. ``PATHEXT`` still applies. A command with a directory part is used as
+    given. ``None`` means nothing was found, and the caller must not start it.
+    """
+    if os.path.dirname(command):
+        return shutil.which(command) or command
+    for entry in env.get("PATH", "").split(os.pathsep):
+        found = shutil.which(os.path.join(entry, command)) if os.path.isabs(entry) else None
+        if found:
+            return found
+    return None
+
+
+def _key(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _list_key(method: str, params: Any) -> str:
+    """The recorded-answer key of a list request: its method and params, without ``_meta``."""
+    if isinstance(params, dict):
+        params = {k: v for k, v in params.items() if k != "_meta"}
+    return method + "\0" + _key(params)
+
+
+class _Backend:
+    """One run of the server process and what is still owed on it."""
+
+    def __init__(
+        self, argv: list[str], slot: int | None = None, taskkill: str | None = None
+    ) -> None:
+        #: The full path of Windows' ``taskkill`` (``--taskkill``), never a bare name.
+        self.taskkill = taskkill
+        kwargs: dict[str, Any] = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            resolved = windows_child_command(argv[0], dict(os.environ))
+            if resolved is None:
+                raise FileNotFoundError(f"{argv[0]!r} is not on the server's PATH")
+            argv = [resolved, *argv[1:]]
+        else:
+            kwargs["process_group"] = 0
+            direct = direct_command(argv, dict(os.environ))
+            if direct is not None:
+                argv, bin_dir = direct
+                env = dict(os.environ)
+                env["PATH"] = os.pathsep.join(p for p in (bin_dir, env.get("PATH", "")) if p)
+                kwargs["env"] = env
+        #: The start turn this run holds until its handshake is answered or it ends.
+        self.slot = slot
+        try:
+            # An argv list, never a shell: the server command the spec names, as KAS runs it.
+            self.proc = subprocess.Popen(
+                argv,  # noqa: E501  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=None,
+                **kwargs,
+            )
+        except BaseException:
+            self.release_slot()
+            raise
+        self.stopping = False
+        self.replayed_listen = False
+        self.ready = threading.Event()
+        self.ready_ok = False
+
+    def release_slot(self) -> None:
+        slot, self.slot = self.slot, None
+        _release(slot)
+
+    def mark_ready(self, ok: bool) -> None:
+        if ok:
+            self.ready_ok = True
+        self.ready.set()
+        self.release_slot()
+
+    def write(self, line: bytes) -> bool:
+        stdin = self.proc.stdin
+        if stdin is None:
+            return False
+        try:
+            stdin.write(line if line.endswith(b"\n") else line + b"\n")
+            stdin.flush()
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def stop(self) -> None:
+        """End the process and its group: stdin first, then a signal to the group."""
+        self.stopping = True
+        try:
+            if self.proc.stdin is not None:
+                self.proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.proc.wait(_STOP_GRACE_SECS)
+        except subprocess.TimeoutExpired:
+            self._signal_group()
+            try:
+                self.proc.wait(_STOP_GRACE_SECS)
+            except subprocess.TimeoutExpired:
+                self._signal_group(kill=True)
+                self.proc.wait(_STOP_GRACE_SECS)
+        if os.name != "nt":
+            # The server ended first, but a grandchild (``npx``'s node) may live on in
+            # the group it was started in. The group id is the server's own pid, which
+            # no other group can reuse while a member of it is alive.
+            self._signal_group(kill=True)
+
+    def _signal_group(self, kill: bool = False) -> None:
+        pid = self.proc.pid
+        if not isinstance(pid, int) or pid <= 1:
+            return
+        if os.name == "nt":
+            if not self.taskkill:
+                # No trusted path: a bare ``taskkill`` would be looked up in the
+                # current directory first, so only the server's own process ends.
+                try:
+                    self.proc.kill()
+                except OSError:
+                    pass
+                return
+            subprocess.run(
+                [self.taskkill, "/T", "/F", "/PID", str(pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            return
+        try:
+            os.killpg(pid, signal.SIGKILL if kill else signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+class LazyServer:
+    """Relay between KAS (this process's stdio) and a server started only when needed."""
+
+    def __init__(
+        self,
+        argv: list[str],
+        idle_secs: float,
+        out: Any,
+        cache: _DiskCache | None = None,
+        slots: _StartSlots | None = None,
+        recheck_secs: float = LIST_RECHECK_SECS,
+        asker: _AskSocket | None = None,
+        taskkill: str | None = None,
+    ) -> None:
+        self.cache = cache or _DiskCache(None, None)
+        #: Windows' ``taskkill`` by full path (``--taskkill``), for each server run.
+        self.taskkill = taskkill
+        #: Open while the server runs: a session start's ask for the lists now.
+        self.asker = asker or _AskSocket(None, None)
+        #: Asks waiting for the answers to the lists they had asked again.
+        self.ask_waiters: list[threading.Event] = []
+        #: How often a running server is asked its lists again (``--recheck``): a
+        #: server that changes its own tools without ``list_changed`` would
+        #: otherwise keep the old list for every session KAS serves through it.
+        self.recheck_secs = recheck_secs
+        #: When the server's lists were last asked or answered (monotonic).
+        self.lists_checked_at = time.monotonic()
+        #: The ``_meta`` of the session's latest request: a stateless-protocol server
+        #: needs that envelope on every request, a re-asked list included.
+        self.last_meta: Any = None
+        #: A restarted server whose lists are still to be asked again.
+        self.recheck_due = False
+        self.slots = slots or _StartSlots(None, 0)
+        #: What this process writes to :attr:`cache`, from its own server's answers
+        #: only: the file is never read back (the module docstring says why).
+        self.disk: dict[str, Any] = {}
+        #: The handshake params key of this session (see :func:`_list_key`).
+        self.init_key = ""
+        self.argv = argv
+        self.idle_secs = idle_secs
+        self.out = out
+        self.lock = threading.RLock()
+        self.out_lock = threading.Lock()
+        self.backend: _Backend | None = None
+        self.init_request: dict[str, Any] | None = None
+        self.initialized_seen = False
+        self.log_level: Any = None
+        self.lists: dict[str, Any] = {}
+        #: Client request id key -> the list key to record its answer under (or "").
+        self.owed: dict[str, str] = {}
+        #: Server request ids the client still owes an answer to.
+        self.asked: set[str] = set()
+        self.pinned = False
+        #: The client's open ``subscriptions/listen`` request (its line and id key).
+        self.listen: tuple[bytes, str] | None = None
+        self.last_activity = time.monotonic()
+        self.exit_code: int | None = None
+        self.done = threading.Event()
+        self._shim_seq = 0
+
+    # -- output ---------------------------------------------------------------
+    def send(self, obj: Any) -> None:
+        self.send_raw(json.dumps(obj, separators=(",", ":")).encode("utf-8"))
+
+    def send_raw(self, line: bytes) -> None:
+        with self.out_lock:
+            try:
+                self.out.write(line if line.endswith(b"\n") else line + b"\n")
+                self.out.flush()
+            except (OSError, ValueError):
+                self.finish(0)
+
+    def _error(self, req_id: Any, message: str) -> None:
+        self.send(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": _JSONRPC_INTERNAL_ERROR, "message": message},
+            }
+        )
+
+    # -- the server process ---------------------------------------------------
+    def _start(self, slot: int | None = None, taken: bool = False) -> _Backend:
+        """A new server process, after a start turn unless one was *taken* (*slot*)."""
+        backend = _Backend(
+            self.argv, slot if taken else self.slots.acquire(), taskkill=self.taskkill
+        )
+        threading.Thread(target=self._pump, args=(backend,), daemon=True).start()
+        return backend
+
+    def _await_ready(self, backend: _Backend) -> bool:
+        """Wait, lock released, for *backend*'s handshake answer. Holds the lock."""
+        if not backend.ready.is_set():
+            self.lock.release()
+            try:
+                backend.ready.wait(_REPLAY_TIMEOUT_SECS)
+            finally:
+                self.lock.acquire()
+        return backend.ready.is_set() and backend.ready_ok and self.backend is backend
+
+    def _ensure(self, slot: int | None = None, taken: bool = False) -> _Backend | None:
+        """The running server, started and re-handshaken when none runs. Holds the lock."""
+        if self.backend is not None:
+            _release(slot)
+            running = self.backend
+            return running if self._await_ready(running) else None
+        try:
+            backend = self._start(slot, taken)
+        except OSError as exc:
+            sys.stderr.write(f"kas_mcp_lazy: the MCP server did not start again: {exc}\n")
+            return None
+        self.backend = backend
+        if self.init_request is None:
+            # No handshake: the server takes its protocol era from its first
+            # request (the 2026 SDK), so the lists served from memory are asked
+            # again only after the session's own request, with its envelope
+            # (:meth:`_client_request`), never bare ahead of it.
+            backend.mark_ready(True)
+            self.asker.open(self.answer_ask)
+            self._replay_listen(backend)
+            return backend
+        replay = dict(self.init_request)
+        replay["id"] = self._shim_id()
+        self.owed[_key(replay["id"])] = "\0replay"
+        backend.write(json.dumps(replay).encode("utf-8"))
+        return backend if self._await_ready(backend) else None
+
+    def _after_handshake(self, backend: _Backend) -> None:
+        """Bring a restarted server to where the session is. Holds the lock.
+
+        Runs on the handshake answer, before the server is marked ready, so no
+        request another thread is holding reaches the server ahead of these.
+        """
+        if self.initialized_seen:
+            backend.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}')
+        if self.log_level is not None:
+            level_id = self._shim_id()
+            self.owed[_key(level_id)] = "\0quiet"
+            backend.write(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": level_id,
+                        "method": "logging/setLevel",
+                        "params": {"level": self.log_level},
+                    }
+                ).encode("utf-8")
+            )
+        self._replay_listen(backend)
+        # Every list served from memory is asked again too, the server may have
+        # changed its tools while it was stopped: after the request it was started
+        # for, so that request stays the first the server sees.
+        self.recheck_due = True
+
+    def _recheck_lists(self, backend: _Backend) -> None:
+        """Ask the running server every list it answered, again. Holds the lock."""
+        self.lists_checked_at = time.monotonic()
+        if not self.lists:
+            return
+        stateless = (
+            self.init_request is None or self.init_request.get("method") == "server/discover"
+        )
+        self._refresh_lists(backend, sorted(self.lists), self.last_meta if stateless else None)
+
+    def _refresh_lists(self, backend: _Backend, list_keys: list[str], meta: Any) -> None:
+        """Ask the server again for each of *list_keys*. Holds the lock.
+
+        *meta* is the ``_meta`` of the stateless request the server was started
+        for: that protocol needs its envelope on every request.
+        """
+        for list_key in list_keys:
+            method, _, params = list_key.partition("\0")
+            ask_id = self._shim_id()
+            self.owed[_key(ask_id)] = "\0refresh\0" + list_key
+            request: dict[str, Any] = {"jsonrpc": "2.0", "id": ask_id, "method": method}
+            body = json.loads(params) if params != "null" else None
+            if isinstance(meta, dict):
+                body = {**(body if isinstance(body, dict) else {}), "_meta": meta}
+            if body is not None:
+                request["params"] = body
+            backend.write(json.dumps(request).encode("utf-8"))
+
+    def _record(self, list_key: str | None, result: Any) -> None:
+        """Keep the handshake (``None``) or a list answer in the file. Holds the lock."""
+        if list_key is None:
+            if not self.init_key:
+                return
+            self.disk, same = with_handshake(self.disk, self.init_key, result)
+            if same:
+                return
+        elif not with_list(self.disk, list_key, result):
+            return
+        self.cache.save(self.disk)
+
+    def _replay_listen(self, backend: _Backend) -> None:
+        if self.listen is not None:
+            backend.replayed_listen = True
+            backend.write(self.listen[0])
+
+    def _shim_id(self) -> str:
+        self._shim_seq += 1
+        return f"{_SHIM_ID_PREFIX}{self._shim_seq}"
+
+    def _pump(self, backend: _Backend) -> None:
+        """Relay the server's stdout to KAS until it closes."""
+        stdout = backend.proc.stdout
+        assert stdout is not None
+        for line in iter(stdout.readline, b""):
+            self._from_server(backend, line)
+        code = backend.proc.wait()
+        with self.lock:
+            if self.backend is backend:
+                self.backend = None
+            chosen = backend.stopping
+            if not chosen:
+                for owed_key in list(self.owed):
+                    self.owed.pop(owed_key, None)
+            if self.backend is None:
+                self._no_server()
+            backend.ready.set()
+            backend.release_slot()
+        if not chosen:
+            # The server ended on its own: KAS must see that, as it would have
+            # without this launcher, so this process ends with the server's status.
+            self.finish(code if code >= 0 else 128 - code)
+            os._exit(self.exit_code or 0)
+
+    def _from_server(self, backend: _Backend, line: bytes) -> None:
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            self.send_raw(line)
+            return
+        if not isinstance(msg, dict):
+            self.send_raw(line)
+            return
+        method = msg.get("method")
+        has_id = "id" in msg
+        with self.lock:
+            if method == _LISTEN_ACK and backend.replayed_listen:
+                backend.replayed_listen = False
+                return
+            if method is None and has_id and self.listen and self.listen[1] == _key(msg.get("id")):
+                self.listen = None
+            elif method is None and has_id:
+                purpose = self.owed.pop(_key(msg.get("id")), None)
+                if purpose == "\0replay":
+                    if "result" in msg:
+                        self._record(None, msg["result"])
+                        self._after_handshake(backend)
+                    self._mark_ready(backend, "result" in msg)
+                    return
+                if purpose == "\0quiet":
+                    return
+                if purpose and purpose.startswith("\0refresh\0"):
+                    self._refreshed(purpose[len("\0refresh\0") :], msg)
+                    self._wake_asks()
+                    return
+                if purpose == "\0init":
+                    if "result" in msg:
+                        self._record(None, msg["result"])
+                    self._mark_ready(backend, "result" in msg)
+                elif purpose and "result" in msg:
+                    self.lists[purpose] = msg["result"]
+                    self._record(purpose, msg["result"])
+                elif not purpose and _names_unknown_tool(msg):
+                    # The session called a tool the server does not have: its list
+                    # is stale, so it is asked again and a change announced.
+                    self._recheck_lists(backend)
+                self.last_activity = time.monotonic()
+            elif method is not None and has_id:
+                self.asked.add(_key(msg.get("id")))
+            elif method in _LIST_CHANGED:
+                stale = _LIST_CHANGED[method]
+                for list_key in [k for k in self.lists if k.split("\0", 1)[0] in stale]:
+                    self.lists.pop(list_key, None)
+        self.send_raw(line)
+
+    def _refreshed(self, list_key: str, msg: dict[str, Any]) -> None:
+        """The server's own answer to a list served from memory. Holds the lock."""
+        if "result" not in msg:
+            return
+        result = msg["result"]
+        self.lists_checked_at = time.monotonic()
+        self._record(list_key, result)
+        if self.lists.get(list_key) == result:
+            return
+        self.lists[list_key] = result
+        note = _CHANGED_NOTE.get(list_key.split("\0", 1)[0])
+        if note:
+            self.send({"jsonrpc": "2.0", "method": note})
+
+    # -- a session start's ask ------------------------------------------------
+    def _mark_ready(self, backend: _Backend, ok: bool) -> None:
+        """*backend* answered its handshake. Holds the lock."""
+        backend.mark_ready(ok)
+        if ok and self.backend is backend:
+            self.asker.open(self.answer_ask)
+
+    def _wake_asks(self) -> None:
+        """Answer the asks once no list asked again is still owed. Holds the lock."""
+        if any(p.startswith("\0refresh\0") for p in self.owed.values()):
+            return
+        waiters, self.ask_waiters = self.ask_waiters, []
+        for done in waiters:
+            done.set()
+
+    def _no_server(self) -> None:
+        """The server stopped or ended: no ask can be answered. Holds the lock."""
+        self.asker.close()
+        self._wake_asks()
+
+    def answer_ask(self) -> bool:
+        """Ask the running server every list again; True once its answers are recorded."""
+        done = threading.Event()
+        with self.lock:
+            running = self.backend
+            if running is None or not running.ready_ok or not self.lists:
+                return False
+            self.ask_waiters.append(done)
+            self._recheck_lists(running)
+            self._wake_asks()
+        return done.wait(_ASK_ANSWER_SECS) and self.exit_code is None
+
+    # -- input from KAS -------------------------------------------------------
+    def from_client(self, line: bytes) -> None:
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            msg = None
+        with self.lock:
+            self.last_activity = time.monotonic()
+            if not isinstance(msg, dict):
+                if self.backend is not None:
+                    self.backend.write(line)
+                return
+            method = msg.get("method")
+            if method is None:
+                self._client_answer(msg, line)
+            elif "id" not in msg:
+                self._client_notification(method, line)
+            else:
+                self._client_request(msg, method, line)
+
+    def _client_answer(self, msg: dict[str, Any], line: bytes) -> None:
+        answered = _key(msg.get("id"))
+        if answered in self.asked:
+            self.asked.discard(answered)
+            if self.backend is not None:
+                self.backend.write(line)
+
+    def _client_notification(self, method: str, line: bytes) -> None:
+        if method == "notifications/initialized":
+            self.initialized_seen = True
+        # A server still starting is sent ``initialized`` after its handshake answer
+        # (:meth:`_ensure`); nothing else may reach it before that answer.
+        if self.backend is not None and self.backend.ready.is_set():
+            self.backend.write(line)
+
+    def _warm(self) -> None:
+        """Start the server behind a list answered from memory."""
+        slot = self.slots.acquire()
+        with self.lock:
+            if self.done.is_set():
+                _release(slot)
+                return
+            running = self._ensure(slot, taken=True)
+            if running is not None and self.recheck_due:
+                self.recheck_due = False
+                self._recheck_lists(running)
+
+    def _client_request(self, msg: dict[str, Any], method: str, line: bytes) -> None:
+        req_id = msg.get("id")
+        params = msg.get("params")
+        if isinstance(params, dict) and isinstance(params.get("_meta"), dict):
+            self.last_meta = params["_meta"]
+        if method in _HANDSHAKES:
+            self.init_request = {k: v for k, v in msg.items() if k != "id"}
+            self.init_request["jsonrpc"] = "2.0"
+            self.init_key = _list_key(method, params)
+            try:
+                backend = self.backend or self._start()
+            except OSError as exc:
+                sys.stderr.write(f"kas_mcp_lazy: the MCP server did not start: {exc}\n")
+                self.finish(127)
+                os._exit(127)
+            self.backend = backend
+            self.owed[_key(req_id)] = "\0init"
+            backend.write(line)
+            return
+        starting = self.backend is not None and not self.backend.ready.is_set()
+        if (self.backend is None or starting) and method == "ping":
+            self.send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+            return
+        if method == "logging/setLevel":
+            self.log_level = params.get("level") if isinstance(params, dict) else None
+            if self.backend is None:
+                self.send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+                return
+        if method == _LISTEN:
+            # Open until the stream ends; held here, not owed, so it pins nothing.
+            running = self._ensure()
+            self.listen = (line, _key(req_id))
+            if running is not None:
+                running.write(line)
+            return
+        list_key = _list_key(method, params) if method in LIST_METHODS else ""
+        if list_key and (self.backend is None or starting) and list_key in self.lists:
+            self.send({"jsonrpc": "2.0", "id": req_id, "result": self.lists[list_key]})
+            if (
+                self.backend is None
+                and time.monotonic() - self.lists_checked_at >= self.recheck_secs
+            ):
+                # Answered from memory while nothing runs: start the server behind it,
+                # whose replayed handshake asks every list again (``_after_handshake``).
+                self.lists_checked_at = time.monotonic()
+                threading.Thread(target=self._warm, daemon=True).start()
+            return
+        if method not in _STATELESS_REQUESTS:
+            self.pinned = True
+        running = self._ensure()
+        if running is None:
+            self._error(req_id, "the MCP server did not start again")
+            return
+        self.owed[_key(req_id)] = list_key
+        if not running.write(line):
+            self.owed.pop(_key(req_id), None)
+            self._error(req_id, "the MCP server is not accepting requests")
+            return
+        if self.recheck_due:
+            self.recheck_due = False
+            self._recheck_lists(running)
+
+    # -- stopping -------------------------------------------------------------
+    def idle_stop_due(self, now: float) -> bool:
+        backend = self.backend
+        return (
+            backend is not None
+            and not self.pinned
+            and backend.ready.is_set()
+            and backend.ready_ok
+            and not self.owed
+            and not self.asked
+            and now - self.last_activity >= self.idle_secs
+        )
+
+    def watch_idle(self) -> None:
+        tick = max(0.05, min(1.0, self.idle_secs / 4))
+        while not self.done.wait(tick):
+            with self.lock:
+                now = time.monotonic()
+                running = self.backend
+                # An idle stop wins: a recheck in flight would otherwise keep the
+                # server from ever going idle.
+                if not self.idle_stop_due(now):
+                    if (
+                        running is not None
+                        and running.ready.is_set()
+                        and running.ready_ok
+                        and now - self.lists_checked_at >= self.recheck_secs
+                    ):
+                        self._recheck_lists(running)
+                    continue
+                backend = self.backend
+                assert backend is not None
+                self.backend = None
+                self._no_server()
+                backend.stopping = True
+            # Outside the lock: a request arriving meanwhile starts a new process.
+            backend.stop()
+
+    def finish(self, code: int) -> None:
+        with self.lock:
+            if self.exit_code is None:
+                self.exit_code = code
+            backend = self.backend
+            self.backend = None
+            self._no_server()
+        if backend is not None:
+            backend.stop()
+        self.done.set()
+
+    def run(self, stdin: Any) -> int:
+        threading.Thread(target=self.watch_idle, daemon=True).start()
+        for line in iter(stdin.readline, b""):
+            if self.done.is_set():
+                break
+            if line.strip():
+                self.from_client(line)
+        self.finish(0)
+        return self.exit_code or 0
+
+
+_USAGE = (
+    "kas_mcp_lazy: usage: --mode session [--idle SECS] [--cache DIR --key KEY]"
+    " [--taskkill PATH] -- COMMAND"
+)
+
+
+#: shortcut: ``verify`` and ``handshake`` are parsed and unread, because an engine
+#: started before an upgrade still declares them and runs this same file; drop them
+#: one release after the release that stopped passing them.
+_VALUED_OPTIONS = (
+    "mode",
+    "idle",
+    "cache",
+    "key",
+    "verify",
+    "recheck",
+    "gen",
+    "handshake",
+    "taskkill",
+)
+
+
+def _parse(argv: list[str]) -> tuple[float, dict[str, str], list[str]]:
+    if "--" not in argv:
+        raise SystemExit(_USAGE)
+    split = argv.index("--")
+    opts, command = argv[:split], argv[split + 1 :]
+    values: dict[str, str] = {}
+    i = 0
+    while i < len(opts):
+        name = opts[i][2:] if opts[i].startswith("--") else ""
+        if name in _VALUED_OPTIONS and i + 1 < len(opts):
+            values[name] = opts[i + 1]
+            i += 2
+        else:
+            raise SystemExit(f"kas_mcp_lazy: unknown option {opts[i]!r}")
+    # shortcut: ``shared`` is accepted and runs as ``session``, because an engine started
+    # before an upgrade still declares it and runs this same file; drop it with
+    # ``verify`` and ``handshake``.
+    if values.pop("mode", "session") not in ("session", "shared") or not command:
+        raise SystemExit(_USAGE)
+    idle = values.pop("idle", None)
+    return SESSION_IDLE_SECS if idle is None else float(idle), values, command
+
+
+def main(argv: list[str] | None = None) -> int:
+    idle, opts, command = _parse(sys.argv[1:] if argv is None else argv)
+    cache_dir = opts.get("cache")
+    try:
+        recheck = max(0.05, float(opts.get("recheck", str(LIST_RECHECK_SECS))))
+    except ValueError:
+        recheck = LIST_RECHECK_SECS
+    server = LazyServer(
+        command,
+        idle,
+        sys.stdout.buffer,
+        cache=_DiskCache(cache_dir, opts.get("key")),
+        slots=_StartSlots(cache_dir, START_CAP),
+        recheck_secs=recheck,
+        asker=_AskSocket(cache_dir, opts.get("key")),
+        taskkill=opts.get("taskkill"),
+    )
+
+    def _stop(signum: int, _frame: Any) -> None:
+        server.finish(128 + signum)
+        os._exit(server.exit_code or 0)
+
+    for name in ("SIGTERM", "SIGHUP", "SIGINT"):
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _stop)
+            except (OSError, ValueError):
+                pass
+    code = server.run(sys.stdin.buffer)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

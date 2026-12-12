@@ -10,7 +10,8 @@ of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_bound_workspace_fd``, ``_child_pids``, ``_descendant_rescan_task``,
 ``_private_state_dir``, ``_process``, ``_process_instance``, ``_process_tree_confirmed_dead``,
-``_scope_unit``, ``_start_tree_scans``, ``_spawn_work_dir``, ``_unreaped_pids``, ``_windows_cleanup_receipt``.
+``_scope_unit``, ``_start_tree_scans``, ``_spawn_work_dir``, ``_tree_scan_queued``,
+``_tree_scan_queued_retry``, ``_unreaped_pids``, ``_windows_cleanup_receipt``.
 
 Instance fields read: ``_KILL_TREE_WAIT_SECS``, ``_close_remote_workspace``, ``_descendant_scan_lock``,
 ``_exit_watch_task``, ``_native_skill_projection``, ``_pid``, ``_reader_task``,
@@ -347,11 +348,34 @@ def _record_tree_in_background(self: AcpRuntime, *, retry_when_empty: bool = Fal
 
     The pass swallows its own failures, so the task never ends in an
     exception; a cancellation (loop shutdown) leaves the earlier record.
+
+    At most one pass runs and one waits per runtime. A pass asked for while one
+    runs is queued behind it, and a pass asked for while one is queued is the
+    queued one: it has not walked yet, so it sees every child forked before it
+    starts. A shared engine running a 1000-step workflow was otherwise walked
+    twice a step, a full walk of some 200 processes each time, 15% of the
+    gateway's CPU.
     """
     scans = getattr(self, "_start_tree_scans", None)
     if scans is None:
         scans = self._start_tree_scans = set()
-    task = asyncio.ensure_future(self._snapshot_descendants(retry_when_empty=retry_when_empty))
+    queued = getattr(self, "_tree_scan_queued", None)
+    if queued is not None and not queued.done():
+        if retry_when_empty:
+            self._tree_scan_queued_retry = True
+        return
+    running = [t for t in scans if not t.done()]
+    self._tree_scan_queued_retry = retry_when_empty
+
+    async def _pass() -> None:
+        if running:
+            await asyncio.wait(running)
+        # Walking from here on: a later ask queues a pass of its own.
+        self._tree_scan_queued = None
+        await self._snapshot_descendants(retry_when_empty=self._tree_scan_queued_retry)
+
+    task = asyncio.ensure_future(_pass())
+    self._tree_scan_queued = task
     scans.add(task)
     task.add_done_callback(scans.discard)
 

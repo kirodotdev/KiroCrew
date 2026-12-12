@@ -49,6 +49,7 @@ from kiro_crew.crew_log.projection_workstreams import _own_board_units, _workstr
 from kiro_crew.crew_log.schema import KIND_SESSION, Entry
 from kiro_crew.crew_log.session_tree import OpenedRecord, log_rank_of
 from kiro_crew.crew_log.store import (
+    session_units_by_slot,
     session_units_for_slot,
     unit_header_created_at,
     unit_header_slot,
@@ -468,8 +469,9 @@ def _read_workers_locked(slot: str, key: "tuple[str, str]", *, cold: bool = True
     )
     parts = [own_revision]
     workers: dict[str, Any] = {}
+    by_slot = session_units_by_slot()
     for child in workers_children(slot):
-        units = worker_units(child, units_in_succession(child))
+        units = worker_units(child, units_in_succession(child, listing=by_slot.get(child, ())))
         if not units:
             continue
         cell, revision = fold_slot_warm_revised(WORKER_FOLD_NAME, units, slot=child, cold=cold)
@@ -535,7 +537,9 @@ def newest_unit_in_succession(slot: str, *, strict: bool = False) -> str:
     return units[-1] if units else ""
 
 
-def units_in_succession(slot: str, *, strict: bool = False) -> "tuple[str, ...]":
+def units_in_succession(
+    slot: str, *, strict: bool = False, listing: "tuple[str, ...] | None" = None
+) -> "tuple[str, ...]":
     """The slot's session units ordered by DURABLE succession rather than by the clock.
 
     Read by every fold whose answer depends on which unit is folded LAST: ``usage``,
@@ -581,8 +585,11 @@ def units_in_succession(slot: str, *, strict: bool = False) -> "tuple[str, ...]"
     """
     if not slot:
         return ()
-    # The default call keeps its one-argument shape, as callers and their stand-ins use it.
-    listing = session_units_for_slot(slot, strict=True) if strict else session_units_for_slot(slot)
+    if listing is None:
+        # The default call keeps its one-argument shape, as callers and their stand-ins use it.
+        listing = (
+            session_units_for_slot(slot, strict=True) if strict else session_units_for_slot(slot)
+        )
     identity: "tuple[Any, ...]" = (str(data_home()), listing)
     with _newest_units_guard:
         held = _NEWEST_UNITS.get(slot)

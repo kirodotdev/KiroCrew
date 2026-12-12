@@ -262,6 +262,15 @@ from conftest_guards import (  # noqa: E402,F401 -- bound for pytest and importe
     per_test_guard,
     seal_guards,
 )
+from conftest_knowledge_store import (  # noqa: E402,F401 -- bound for pytest
+    _knowledge_store_cross_thread_close,
+)
+from conftest_limits_on import (  # noqa: E402,F401 -- bound for pytest
+    _memory_guards_on,
+    _runtime_fabric_off,
+    budget_reads_planted_memory,
+    runtime_fabric_on,
+)
 
 # Helpers and opt-in fixtures tests import or request by name.
 from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -432,8 +441,14 @@ from conftest_resets_bot_chat import (  # noqa: E402,F401 -- bound for pytest an
 from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_browser_host_lookups,
 )
+from conftest_resets_chat_sharing import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_isolated_people_warning,
+)
 from conftest_resets_chat_slot_crew_log import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_chat_slot_crew_log_budgets,
+)
+from conftest_resets_cold_start import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_unshared_cold_start_permits,
 )
 from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
     _fresh_command_line_unread_warnings,
@@ -463,6 +478,7 @@ from conftest_resets_crew_mode import (  # noqa: E402,F401 -- bound for pytest a
     _fresh_crew_mode_conductor,
 )
 from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_runtime_fabric_prompt_cache,
     _reset_bound_harness_bell,
     _reset_crewmate_worker_slots,
     _reset_roster_goal_facts,
@@ -534,6 +550,7 @@ from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest
     _reset_managed_env_shared_client,
 )
 from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and importers
+    _close_held_mcp_front_listeners,
     _cold_registry_loopback,
     _fresh_backend_tmp_socket_room_warnings,
     _fresh_kas_env_left_out_marks,
@@ -541,6 +558,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _no_first_sight_measure,
     _no_mcp_auto_share,
     _project_mcp_walk_stays_in_basetemp,
+    _reset_declared_mcp_servers,
     _reset_handed_mcp_path_dirs,
     _reset_light_wait_resumed,
     _reset_live_broker_manager,
@@ -561,6 +579,10 @@ from conftest_resets_memory_guard_hold import (  # noqa: E402,F401 -- bound for 
 )
 from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E402,F401
 from conftest_resets_memory_send import _reset_memory_send_notices  # noqa: E402,F401
+from conftest_resets_memos import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_fabric_caches,
+    _fresh_keyed_memos,
+)
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_pool_idle_stop_in_session,
     _path_resolver_pool_keeps_its_import_size,
@@ -590,6 +612,9 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
 from conftest_resets_run_scope import _fresh_run_cleanups_in_flight  # noqa: E402,F401
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_sandbox_exec_failure,
+    _forget_scope_stops,
+    _forget_slice_memory_high_restore,
+    _forget_slice_reclaim_episode,
     _pin_scope_oom_policy_answer,
 )
 from conftest_resets_sandbox_git_control import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -1479,25 +1504,6 @@ def _isolate_message_entry_cache():
         _cp._entry_cache_bytes = 0
         _cp._entry_cache_bounds_cached = None
         _cp._entry_cache_bounds_read_warned = False
-
-
-@pytest.fixture(autouse=True, scope="session")
-def _knowledge_store_cross_thread_close():
-    """Let ``KnowledgeStore._close_all_for_tests()`` close other threads' handles.
-
-    Production connections keep SQLite's thread-affinity guard; the test seam
-    needs it relaxed so a teardown on the loop thread can close the connections
-    executor threads opened. Flipped once per session, before any store is built
-    (the flag is read at connect time), and restored at session end.
-    """
-    from kiro_crew.knowledge import store as knowledge_store
-
-    previous = knowledge_store._ALLOW_CROSS_THREAD_CLOSE_FOR_TESTS
-    knowledge_store._ALLOW_CROSS_THREAD_CLOSE_FOR_TESTS = True
-    try:
-        yield
-    finally:
-        knowledge_store._ALLOW_CROSS_THREAD_CLOSE_FOR_TESTS = previous
 
 
 #: ``_isolate_subagents_dir``, ``_no_model_download`` and

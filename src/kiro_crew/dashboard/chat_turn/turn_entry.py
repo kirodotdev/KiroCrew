@@ -465,6 +465,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     #: at a single choke point and a future terminal arm is covered by setting
     #: this flag rather than by remembering a scattered call.
     turn.died_notice = None
+    turn.ended_on_transient = ""
 
     # Time-to-first-token clock: starts when the user's message reaches the
     # runner, stops at the first visible model output (text OR thinking chunk).
@@ -1278,7 +1279,8 @@ def _turn_start_priority(
     *start_background* drops a person's turn to BACKGROUND when its queue entries
     asked for it: the bulk Resume answers its request at once, so nobody waits on
     any one of the starts it leads to, and FOREGROUND would put each of them in
-    the person-only reserve ahead of the owner's next typed message.
+    the person's class of the start queues and the agent budget's line, level with
+    the owner's next typed message.
     """
     if start_background:
         return StartPriority.BACKGROUND

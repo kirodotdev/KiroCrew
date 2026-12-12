@@ -147,7 +147,10 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: Raised by 1 for ``mcp-core`` (507 to 508): the AWS access tool's declaration lives in
 #: its own ``kiro_crew.mcp_tools.catalog.aws_access``, which the core listing loads from
 #: ``mcp_tools.DOMAIN_MODULES`` like every other domain.
-#: Raised by 1 for ``mcp-core`` (508 to 509): a pin row now freezes a deleted copy's
+#: Raised by 1 for each server: the line-cap split of ``config.sections_agent`` moved the
+#: skip-permissions reader into the owner ``config.sections_agent_permissions``, which the
+#: ``sections`` facade imports with the rest of its owners; that one file is the whole rise.
+#: Raised by 1 more for ``mcp-core``: a pin row now freezes a deleted copy's
 #: ``agentTools``, so the core listing's ``app_agent_tools.shipped_tools`` reads that block
 #: through ``kiro_crew.apps.builtin_adoption_pins`` (a stdlib-only loader); that one file
 #: is the whole rise, and a table that freezes no ``agentTools`` still never loads it.
@@ -171,6 +174,10 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: local-assignment value helpers into the new sibling ``security.shell_normalizer_values``
 #: to stay under the 2,000-line cap, and imports them back; the module count rose by that
 #: one file and nothing new loads.
+#: Raised by 1 for each server on the runtime fabric line: the line-cap split of
+#: ``config.sections_agent`` moved the skip-permissions reader into the owner
+#: ``config.sections_agent_permissions``, which the ``sections`` facade imports with the
+#: rest of its owners; that one file is the whole rise.
 #: Raised by 1 for each server: ``mcp_gateway.claim`` reads a claim's start token on its
 #: own pool, ``kiro_crew.mcp_gateway.claim_pool`` (so busy teardown work cannot hold a
 #: claim), which it imports at its top; every module that pool imports was loaded
@@ -198,6 +205,11 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: shipped-row narrowings into ``security.deny_gate_narrowing``, which the deny gate imports
 #: when the security package loads; the module count rose by that one file and nothing new
 #: loads.
+#: Raised by 2 for ``mcp-core`` (522 to 524): the line-cap split of ``mcp_shared_dispatch``
+#: moved its request readers into ``mcp_shared_dispatch_requests`` and its wake pipe into
+#: ``mcp_shared_dispatch_wake``, which the ``mcp_shared`` facade imports with the rest of its
+#: owners; the module count rose by those two files and nothing new loads (the other three
+#: servers had room).
 #: ``mcp-work`` joined at 381 (380 loaded): it declares itself in
 #: ``kiro_crew.mcp_work_tool_list`` and lists before ``kiro_crew.mcp_work`` loads, so it no
 #: longer pays the handler import (and, with a relay, not the boot either) before its list.
@@ -208,6 +220,17 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``mcp-dashboard`` joined at 383 (382 loaded): its names, descriptions and schemas are in
 #: ``kiro_crew.mcp_dashboard_tool_list``, and ``kiro_crew.mcp_dashboard`` joins its handler
 #: rows to them by name after the list is out.
+#: Raised by 1 for ``mcp-panel`` (456 to 457) at the top-up onto main ``0d554ab3e6e``: two
+#: line-cap splits of the runtime fabric line, ``config.sections_agent_permissions`` and
+#: ``crew_log.session_tree_cycles``, load with the files they were split from; nothing new
+#: loads.
+#: Raised by 10 for ``mcp-core`` (525 to 535): the spawn tools' description names the auto
+#: sub-agent cap, which is 64 where chats share an engine and 32 where they do not, so
+#: ``host_memory`` asks ``limits_off.unless_unshared``; its sharing decision loads
+#: ``limits_off``, ``agent_sdk.chat_runtime_sharing`` and what that imports (``acp``,
+#: ``acp.chat_runtime_sharing``, ``runtime_ownership``, ``runtime_ownership_leases``,
+#: ``runtime_spread``, ``kas_registry_loopback``, ``loopback_peer``,
+#: ``shared_crew.preview``). Nothing in the denylist loads.
 #: Raised by 1 for each server: the service-manager self floor lives in the new owner
 #: ``security.argv_floor_self_service`` (``security.argv_floor_self`` sits at the line
 #: cap), which the facade imports with the rest of its owners; the module count rose by
@@ -226,6 +249,16 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``kiro_crew.lesson_tiers``, which ``validation_parts.input_bounds`` reads so a relayed list
 #: loads none of the lesson-validation chain. ``lesson_validation`` imports the leaf, so the
 #: module count rose by that one file and nothing new loads. The other servers had room.
+#: Raised by 4 for ``mcp-core`` (526 to 530) at the top-up onto main 1cc29c64343: the
+#: Runtime Fabric switch's ``kiro_crew.limits_off``, the agent permission section
+#: ``kiro_crew.config.sections_agent_permissions``, and the two owners split out of
+#: ``mcp_shared_dispatch`` (``mcp_shared_dispatch_requests``, ``mcp_shared_dispatch_wake``)
+#: load before the list. The other servers had room.
+#: Raised by 1 for ``mcp-core`` (530 to 531): the line-cap split of ``mcp_shared_dispatch``
+#: moved its tool-call queue into ``mcp_shared_dispatch_queue``, which the ``mcp_shared``
+#: facade imports with the rest of its owners; it imports only ``typing`` and
+#: ``mcp_shared_wire`` at module level, so the module count rose by that one file and nothing
+#: new loads. The other servers had room.
 #: Raised by 1 for ``mcp-core`` (526 to 527): ``ComputerUseConfig`` and its parse live in
 #: the new owner ``kiro_crew.config.sections_computer_use`` instead of
 #: ``config.integration_sections``, which the config facade imports with the other
@@ -239,6 +272,10 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: Raised by 1 for ``mcp-core`` (528 to 529): ``kiro_crew.apps.manifest_guide_targets``, the
 #: owner of the manifest's ``contributes.guideTargets`` block, which ``manifest_contributes``
 #: imports beside the other block owners; it imports nothing of the package.
+#: At the top-up onto main 7c8d101d998 both lines of raises hold: 531 + 2 = 533 for
+#: ``mcp-core``, measured on the merged tree.
+#: At the top-up onto main 1626585a402 main's raise by 1 (``manifest_guide_targets``)
+#: holds too: 533 + 1 = 534, measured on the merged tree.
 #: Raised by 1 for ``mcp-core`` (529 to 530): the Python inert-body classifier the heredoc
 #: data view asks lives in the new owner ``security.argv_floor_self_python``
 #: (``security.argv_floor_self`` sits at the line cap), which ``argv_floor_self`` imports;
@@ -250,14 +287,23 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: count rose by that one file and nothing new loads. ``mcp-dashboard`` loads the same
 #: facade and had no room left, so it rose by the same one file (384 to 385). The other
 #: servers had room.
+#: At the top-up onto main 88cc630f0f4 that raise by 1 holds too: 534 + 1 = 535.
+#: Raised by 2 for ``mcp-dashboard`` (384 to 386) at the same top-up: main's list loads 384
+#: (``config.live``, ``worker_guidance`` and ``security.argv_floor_self_python`` among them)
+#: and the runtime fabric adds ``config.sections_agent_permissions`` and
+#: ``session_directive``; 386 measured on the merged tree.
+#: At the top-up onto main b938e1cb56f both raises hold: 535 + 1 = 536 for ``mcp-core``
+#: and 386 + 1 = 387 for ``mcp-dashboard``, measured on the merged tree. The other
+#: servers had no room left there, so each rose by that one file too: ``mcp-cron`` 388,
+#: ``mcp-guide`` 382, ``mcp-mate`` 386, ``mcp-work`` 383, ``mcp-panel`` 459.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 531,
-    "mcp-cron": 387,
-    "mcp-guide": 381,
-    "mcp-mate": 385,
-    "mcp-work": 382,
-    "mcp-panel": 457,
-    "mcp-dashboard": 385,
+    "mcp-core": 536,
+    "mcp-cron": 388,
+    "mcp-guide": 382,
+    "mcp-mate": 386,
+    "mcp-work": 383,
+    "mcp-panel": 459,
+    "mcp-dashboard": 387,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
@@ -439,9 +485,16 @@ def test_the_live_hint_readers_are_inside_cores_budget(
 #: only it loads (cron schemas, member goals, monitoring, the artifact store) stay out.
 #: Lowered by 180 for ``mcp-cron`` (305 loaded): the cron engine, the script runner, the
 #: trigger client and the hook graph load on a tool's first call, not with the handlers.
+#: Raised by 1 for ``mcp-cron`` (320 to 321) when the runtime fabric met main 88cc630f0f4:
+#: main's handlers load 316, the fabric adds five (``config.sections_agent_permissions``,
+#: ``sandbox_slice_reclaim`` and the three ``mcp_shared_dispatch_*`` owners); 321 measured on
+#: the merged tree.
+#: Raised by 1 for ``mcp-cron`` (321 to 322) at the top-up onto main b938e1cb56f: main's
+#: new owner ``security.argv_floor_self_subcommand`` loads with the handlers; 322 measured
+#: on the merged tree.
 HANDLER_MODULE_CEILING = {
     "mcp-computer": 320,
-    "mcp-cron": 320,
+    "mcp-cron": 322,
     "mcp-crew-log": 320,
     "mcp-debug": 320,
     "mcp-guide": 351,

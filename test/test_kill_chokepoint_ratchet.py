@@ -115,6 +115,10 @@ BYPASS_SITES: dict[str, int] = {
     "frontend.py": 3,
     "instances/ssh_tunnel_manager_child.py": 1,
     "instances/ssh_tunnel_manager_ports.py": 1,
+    # The lazy MCP launcher stops the user MCP server it started, by its own process
+    # group. It runs as ``python -I -S`` under KAS with the standard library only, so
+    # it cannot reach the gate, and the server it stops owns no session runtime.
+    "kas_mcp_lazy.py": 1,
     "mcp_discovery_probe.py": 1,
     "mcp_gateway/daemon_control.py": 1,
     "monitoring/provider_cli.py": 1,

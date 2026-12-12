@@ -699,10 +699,21 @@ _SLOTS_BROADCAST_BYTES_PER_S: int = 256 * 1024
 _SLOTS_BROADCAST_MAX_INTERVAL_S: float = 2.0
 
 
-def _slots_broadcast_interval_for(frame_bytes: int) -> float:
-    """Coalescing window that keeps one socket's slot-list bytes near the budget."""
+# The most of the gateway loop one slot-list pass may take, averaged over its window.
+# A pass rebuilds every row on the loop (about 250 ms at 1,000 rows and 800 ms at
+# 4,000 on a test host), so past the byte ceiling a fleet's list took a
+# quarter to two fifths of the loop and a conductor's own ledger calls timed out
+# (1000 workers). The window after a pass is at least the pass over this
+# share; a list of a person's own chats passes in milliseconds and keeps the floor.
+_SLOTS_BROADCAST_LOOP_SHARE: float = 0.1
+
+
+def _slots_broadcast_interval_for(frame_bytes: int, pass_secs: float = 0.0) -> float:
+    """Coalescing window that keeps one socket's slot-list bytes near the budget, and
+    the pass that built the list to ``_SLOTS_BROADCAST_LOOP_SHARE`` of the loop."""
     stretched = frame_bytes / _SLOTS_BROADCAST_BYTES_PER_S
-    return min(_SLOTS_BROADCAST_MAX_INTERVAL_S, max(_SLOTS_BROADCAST_INTERVAL_S, stretched))
+    by_bytes = min(_SLOTS_BROADCAST_MAX_INTERVAL_S, max(_SLOTS_BROADCAST_INTERVAL_S, stretched))
+    return max(by_bytes, max(0.0, pass_secs) / _SLOTS_BROADCAST_LOOP_SHARE)
 
 
 def _channel_link_is_live(self: DashboardState, link: ChannelLink) -> bool:
@@ -1329,7 +1340,7 @@ def _attach_crew_work(self: DashboardState, rows: list[dict]) -> None:
 
 
 def serialize_slot_views(
-    self: DashboardState, *, owner: bool, user: bool = True
+    self: DashboardState, *, owner: bool, user: bool = True, bare: list[dict] | None = None
 ) -> tuple[list[dict], list[dict], list[dict] | None]:
     """One serialization pass, three audience views of the slot list.
 
@@ -1356,7 +1367,8 @@ def serialize_slot_views(
     A payload whose key has no live slot (a patched ``serialize_slots`` in
     tests, or a slot closed between the two loops) is carried over unchanged.
     """
-    bare = self.serialize_slots()
+    # *bare* is this list already built in slices (``slots_push._sliced_rows``).
+    bare = self.serialize_slots() if bare is None else bare
     from kiro_crew.slack.code_channels.dashboard_view import (
         code_channel_views,
         with_code_channels,
