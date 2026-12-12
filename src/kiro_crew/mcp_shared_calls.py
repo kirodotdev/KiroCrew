@@ -28,11 +28,14 @@ from kiro_crew.sel import sel
 from kiro_crew.session_directive import neutralize_markers
 from kiro_crew.validation_parts.field_engine import ValidationError
 
-# Max tools/call requests buffered while a tool worker is busy: a memory bound
-# only (a request is a small dict, about 1 KB). Sized past any fleet one gateway
-# runs (many conductors of 1000 workers, each worker's calls), so a call waits
-# its turn instead of being refused; overflow gets a JSON-RPC busy error.
-PENDING_CALLS_MAX = 65536
+# Max tools/call requests buffered while a tool worker is busy; overflow gets a
+# JSON-RPC busy error. Main's bound, the one the loop enforces with the runtime
+# fabric off.
+PENDING_CALLS_MAX = 32
+# The bound with the runtime fabric on: a memory bound only (a request is a small
+# dict, about 1 KB), sized past any fleet one gateway runs (many conductors of 1000
+# workers, each worker's calls), so a call waits its turn instead of being refused.
+FABRIC_PENDING_CALLS_MAX = 65536
 # How long a buffered ``kirocrew-secrets`` call may wait for the worker before it
 # is answered busy (``run_mcp_stdio_loop(pending_wait_max_secs=)``): its approved
 # grant's life is sized on it (``mediated_request_capability``). Every other
