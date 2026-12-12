@@ -119,9 +119,18 @@ Onto that base:
    already runs (the discovery module's `_commands_diverged`, which reads the
    entry's resolved `/…/bin/npx` as the source's bare `npx`) keeps the resolved
    command and hands over its `args` and `env`, so a variable added later reaches
-   the server. A source that switched programs has its command written too, and
-   the unit it replaced becomes the LAST resolution candidate: a new command that
-   does not resolve on this host keeps the old command with its own `args`/`env`
+   the server. A bare command whose source declares another `env.PATH` than the
+   one the entry was resolved on, or no longer declares a string one
+   (`_search_path_moved`, which reads the PATH as `_envs_agree` does), is
+   resolved again, because that PATH chose the file; its candidate straight after
+   the merged winner, ahead of the other scopes' declarations, is the old command
+   with the NEW `args`/`env`, so a PATH that lacks the program keeps the server
+   running with the edit applied and logs the warning below once. Once that
+   fallback is written, a program installed into the new PATH later keeps the old
+   command (a known limit). A server that never declared a string `env.PATH` is
+   not affected. A source that switched programs has its command written too,
+   and the unit it replaced becomes the LAST resolution candidate: a new command
+   that does not resolve on this host keeps the old command with its own `args`/`env`
    and logs a warning, instead of dropping the server. Two kinds of entry are not
    switched: one carrying a provenance record (an agent-only declaration), and one
    whose command the `~/.kiro/crew/mcp.json` store declares, which step 4 writes as

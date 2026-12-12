@@ -13,6 +13,7 @@ App ownership is read from the manifests that mint the keys
 
 from __future__ import annotations
 
+import copy
 import functools
 import itertools
 import json
@@ -323,6 +324,8 @@ def _load_scope(path: Path) -> tuple[dict[str, Any], bool]:
 # ``/opt/node/bin/npx``), so the pairing test is the discovery module's "same
 # program" comparison, not string equality.
 _COMMAND_UNIT_KEYS = ("args", "env")
+#: The unit kept for a moved PATH: the pin with the source's new ``args``/``env``.
+_Pin: type[dict] = type("_Pin", (dict,), {})
 
 #: What an edition server's entry takes from the edition only. Its ``env`` is merged
 #: key by key instead (see the store loop in :func:`merge_mcp_sources`).
@@ -358,12 +361,12 @@ def _merge_command_unit(existing: dict, spec: dict) -> dict | None:
     """Project *spec*'s ``command``/``args``/``env`` onto *existing* as one unit.
 
     A source naming the program the entry already runs keeps the entry's RESOLVED
-    command (``/…/bin/npx`` for a bare ``npx``); one that switched programs has its
-    command written and the replaced unit returned, which
-    :func:`resolve_mcp_servers` tries last. An entry carrying a provenance record
-    is an agent-only declaration and keeps its own program: which of the two wins
-    is the precedence question ``resolve_mcp_servers`` leaves open. Projected, not
-    merged: a key the source dropped is removed.
+    command (``/…/bin/npx`` for a bare ``npx``); one that switched programs, or moved the
+    declared ``env.PATH`` its bare name is found on (a :data:`_Pin`), has its command
+    written and the unit to fall back on returned for :func:`resolve_mcp_servers`. An
+    entry carrying a provenance record is an agent-only declaration and keeps its own
+    program: which of the two wins is the precedence question ``resolve_mcp_servers``
+    leaves open. Projected, not merged: a key the source dropped is removed.
     """
     source_cmd = spec.get("command")
     entry_cmd = existing.get("command")
@@ -375,13 +378,19 @@ def _merge_command_unit(existing: dict, spec: dict) -> dict | None:
     # at call time; a module-level import here would close that cycle. The
     # comparison is the one the dashboard's sync trigger uses, so the merge
     # reconciles exactly the command/env divergence the dashboard offers to sync.
-    from kiro_crew.mcp_discovery import _commands_diverged
+    from kiro_crew.mcp_discovery import _commands_diverged, _search_path_moved
 
+    recorded = recorded_source(existing) is not None
     replaced = None
     if _commands_diverged(source_cmd, entry_cmd):
-        if recorded_source(existing) is not None:
+        if recorded:
             return None
         replaced = {k: existing[k] for k in ("command", *_COMMAND_UNIT_KEYS) if k in existing}
+        existing["command"] = source_cmd
+    elif not recorded and _search_path_moved(source_cmd, spec.get("env"), existing.get("env")):
+        # shortcut: a program added to the new PATH later keeps this pin; re-resolve if that bites.
+        replaced = _Pin(copy.deepcopy({k: spec[k] for k in _COMMAND_UNIT_KEYS if k in spec}))
+        replaced["command"] = entry_cmd
         existing["command"] = source_cmd
     for key in _COMMAND_UNIT_KEYS:
         if key in spec:
@@ -1530,7 +1539,7 @@ def resolve_mcp_servers(
         spec = _lift_withheld_mute(spec)
         # Build candidate specs in priority order: the merged winner first,
         # then the same server from each source as a resolution fallback, and
-        # last the unit the entry ran before its source switched programs.
+        # the unit _merge_command_unit returned last, or after the winner for a _Pin.
         candidates: list[tuple[str, dict]] = [("winner", spec)]
         for label, src in _scopes:
             alt = src.get(name)
@@ -1538,7 +1547,8 @@ def resolve_mcp_servers(
                 candidates.append((label, alt))
         _previous = sources.replaced_units.get(name)
         if _previous is not None:
-            candidates.append(("previous", _previous))
+            _at = 1 if isinstance(_previous, _Pin) else len(candidates)
+            candidates.insert(_at, ("previous", _previous))
 
         resolved: str | None = None
         chosen: dict = spec

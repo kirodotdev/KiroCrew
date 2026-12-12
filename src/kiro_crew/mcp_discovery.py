@@ -436,6 +436,30 @@ def _path_agrees(agent_env: Any, declared: str) -> bool:
     return current == declared or current == spec_env_path(declared)
 
 
+def _search_path_moved(source_cmd: Any, source_env: Any, agent_env: Any) -> bool:
+    """True when the source declares another ``env.PATH`` than the entry was resolved on.
+
+    A bare *source_cmd* is resolved against the server's own ``env.PATH`` first, so
+    the absolute path the agent entry pins was chosen BY that PATH. Once the source
+    declares another one (``.../node/v18/bin`` -> ``.../node/v22/bin``) the bare name
+    can name another file, which the basename comparison in
+    :func:`_commands_diverged` cannot see. A command with a directory component is
+    not PATH-searched (the resolver's ``os.path.dirname`` test). A source with no
+    declared string PATH (removed, or not a string) moved it when the entry still
+    holds a string ``PATH``: only ``emit_env`` writes one there, from a declared
+    PATH, so a server that never declared one is not moved. The PATH is compared
+    as :func:`_envs_agree` compares it.
+    """
+    if not isinstance(source_cmd, str) or not source_cmd:
+        return False
+    if _names_a_location(source_cmd) or os.path.dirname(source_cmd):
+        return False
+    declared = _declared_path(source_env)
+    if declared is None:
+        return isinstance(agent_env, dict) and isinstance(agent_env.get("PATH"), str)
+    return not _path_agrees(agent_env, declared)
+
+
 def _envs_agree(agent_env: dict, source_env: dict) -> bool:
     """True when the agent config's ``env`` already carries *source_env*.
 
