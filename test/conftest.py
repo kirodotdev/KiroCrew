@@ -485,6 +485,9 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
 from conftest_resets_cron import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_cron_turn_agents,
 )
+from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for pytest and importers
+    _isolate_cron_auto_vouch_state,
+)
 from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_dashboard_plain_caches,
@@ -639,6 +642,9 @@ from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pyt
 )
 from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_ssm_invite_store,
+)
+from conftest_resets_skill_catalog import (  # noqa: E402,F401 -- bound for pytest and importers
+    _patient_cold_skill_catalog,
 )
 from conftest_resets_slack_shared_marks import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_shared_session_marks,

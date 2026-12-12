@@ -500,8 +500,12 @@ def _security(args: argparse.Namespace) -> None:
 
         if rc := security_report_cmd(args):
             raise SystemExit(rc)
+    elif action == "ssh-ports":
+        from kiro_crew.cli_security_ssh_ports import ssh_ports_cmd
+
+        ssh_ports_cmd(args)
     else:
-        print("Usage: kirocrew security {audit|deny-list|events|verify|report}")
+        print("Usage: kirocrew security {audit|deny-list|events|verify|report|ssh-ports}")
 
 
 def _print_denied_command_summary(*, ids: bool) -> None:

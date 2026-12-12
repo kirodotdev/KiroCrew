@@ -329,7 +329,8 @@ first holds a quarter of host memory (again only after it drops below a fifth),
 or, while the host is `tight` or `critical`, grows 2 GB since the last wake about it:
 `[work-ledger wake] worker it_1a2b3c4d grew to 16.2 GB (27% of RAM; +3.1 GB since the last wake)`.
 That wake is charged to the item's own budget. It reads the sizes the session
-watchdog already measures, so it is off when `session.watchdog_rss_max_mb` is 0,
+watchdog already measures, and never names a worker the same watchdog pass has
+just recycled. It is off when `session.watchdog_rss_max_mb` is 0,
 and `resource_status` then says so. For a conductor, `resource_status` also lists each worker
 bound to an open item on its own board, by item id: its memory, process count,
 largest test run, whether a turn is running, and the free space of its working

@@ -1066,6 +1066,14 @@ class CompactionCoordinator:
                         stop_gen = self._stop_generation(key)
                         dispatched = True
                         await claude_session.provider.compact()
+                        # ``compact()`` returns normally on "Compacting failed" (or a
+                        # refusal) and keeps the verdict for ``wait_for_compaction``,
+                        # whose queue wait can block when no status came.
+                        take = getattr(claude_session.provider, "take_compaction_verdict", None)
+                        verdict = take() if callable(take) else None
+                        if isinstance(verdict, dict) and verdict.get("type") == "failed":
+                            reason = verdict.get("summary") or "no reason given"
+                            raise RuntimeError(f"/compact reported failed: {reason}")
                     finally:
                         if not owner.absorb_orphaned_release(key):
                             claude_session.semaphore.release()
@@ -1079,6 +1087,20 @@ class CompactionCoordinator:
                 except (Exception, asyncio.TimeoutError) as exc:
                     if self._stop_generation(key) > stop_gen:
                         return await self._settle_cancelled(key, pct)
+                    if owner._sessions.get(key) is not claude_session:
+                        # The key holds another session than the one this compaction
+                        # started on, or none (closed, or replaced by a reset or an agent
+                        # switch), during its /compact or while it waited for the
+                        # turn's permit. The error belongs to a session the key
+                        # does not run, so nothing is reported, counted, cooled
+                        # down or marked for the key's next session. Unlike
+                        # ``_compact_in_place``, which still restarts a replaced
+                        # session, this arm never recycles, so a replaced session
+                        # needs nothing from it either.
+                        self._deps.logger.debug(
+                            "Session %s left during claude /compact — nothing to report", key
+                        )
+                        return "absent"
                     if isinstance(exc, asyncio.TimeoutError):
                         self._deps.logger.error(
                             "Compact timed out after %.0fs for %s", timeout, key

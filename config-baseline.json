@@ -12320,6 +12320,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.installed_app_crew_api",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: installed_app_crew_api",
+      "help": "Turn on the 'installed_app_crew_api' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.kas_subagents",
       "kind": "core",
       "type": "boolean",

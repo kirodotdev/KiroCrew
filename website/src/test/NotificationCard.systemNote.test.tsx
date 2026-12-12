@@ -187,6 +187,17 @@ describe('a gateway-written note', () => {
     expect(screen.getByText(copy[`${id}_body`].replace('{{loops}}', '2').slice(0, 140))).toBeInTheDocument()
   })
 
+  // A resource subscription that used its wakes for the day: the copy names it, its server, the limit and the day.
+  it('renders the resource_wake_budget_paused copy in the dashboard language', async () => {
+    await i18next.changeLanguage('zh-CN')
+    const params = { subscription: 'rsub_0000000000000007', server: 'crux', limit: 48, day: '2026-12-11' }
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id: 'resource_wake_budget_paused', params } })} />)
+    const copy = zh.components.notifications.systemNote
+    const body = Object.entries(params).reduce((text, [name, value]) => text.replace(`{{${name}}}`, String(value)), zh.pages.chat.gatewayNotice.resource_wake_budget_paused)
+    expect(screen.getByText(copy.resource_wake_budget_paused_title)).toBeInTheDocument()
+    expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
+  })
+
   it.each(['not_a_copy', 'constructor'])('keeps the stored English for the id %s', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ title: 'Build finished', body: '42 rows', i18n: { id } })} />)

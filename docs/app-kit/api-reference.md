@@ -4130,6 +4130,24 @@ back. While a worktree removal holds a lease it answers `409` with `code:
 "removal_in_progress"` and restarts nothing; show your own words for that code and let
 the person try again once the removal finishes.
 
+### Crew API token (`ctx.crew_api_token()`)
+
+List the Crew API scopes your App needs in `permissions.crewApi`. When the owner turns
+your App on, the Gateway gives it its own Crew API grant with the scopes the owner
+approved (the Crew API RFC, "Installed Apps"), while the **Let installed Apps chat with your Bots**
+feature preview (`installed_app_crew_api`) is on; it is off by default. Your hooks call
+`await ctx.crew_api_token()` for a 5-minute access token of that grant, and send it as
+`Authorization: Bearer` to the `/v1` routes. Your backend posts `{"audience": "crew-api"}`
+with its `X-App-Secret` to `POST /api/apps/<name>/token` for the same token, and asks
+again before it runs out: there is no refresh token.
+
+The token reaches only what your grant made: its own conversations and responses, and
+the Bots the owner ticks on your App's page, read on every request. A turn it starts takes no automatic
+approval. `ctx.crew_api_token()` returns `""`, and the exchange answers 403, when the
+owner has not turned your App on, your App has no grant (one enabled before level 91
+gets one when the owner turns it off and on), or the grant is paused. Turning your App
+off pauses the grant, and removing it revokes it. Needs `ctx.sdk_level >= 91`.
+
 ### Verified download (`ctx.verified_download`)
 
 Level 20. One file your app installs from the internet (a compiler, an engine archive),
@@ -4490,6 +4508,8 @@ on a file whose SHA-256 you pinned, where your backend runs, and whose tree
 `kill_and_reap(tree=True)` ends;
 and level 89 adds the backend SDK's `write_tier_home_paths` and `harness_permission_leaves`,
 the Gateway's write-only tier and the harness permission files a mask of it leaves out;
+and level 91 adds [`ctx.crew_api_token()`](#crew-api-token-ctxcrew_api_token) and
+`permissions.crewApi`, your App's own Crew API grant;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

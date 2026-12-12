@@ -2,9 +2,15 @@ import { useEffect } from 'react'
 
 const carriesFileTypes = (event: DragEvent) => event.dataTransfer?.types?.includes('Files') ?? false
 
+const isFileInput = (target: EventTarget | null) => target instanceof HTMLInputElement && target.type === 'file'
+
 /**
  * Stops the browser from opening a file dropped anywhere on the page, as
- * Chromium does when nothing cancels the drop.
+ * Chromium does when nothing cancels the drop. The dashboard shell mounts it
+ * once per document, so every page and every drop zone on it is covered.
+ *
+ * A drag over a visible file input is left alone: the browser's own drop puts
+ * the file in that input, and cancelling the drag would stop it.
  *
  * Listening on document catches drops anywhere in the page. When the element
  * the drag last entered is removed and the drop comes with no drag update in
@@ -20,7 +26,7 @@ const carriesFileTypes = (event: DragEvent) => event.dataTransfer?.types?.includ
 export function usePreventFileDropNavigation(): void {
   useEffect(() => {
     const preventNav = (event: DragEvent) => {
-      if (!carriesFileTypes(event)) return
+      if (!carriesFileTypes(event) || isFileInput(event.target)) return
       event.preventDefault()
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
     }

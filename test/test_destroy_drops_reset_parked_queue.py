@@ -106,12 +106,15 @@ async def test_a_destroy_during_a_parking_reset_starts_no_successor():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("verb", ["remove", "discard_conversation"])
-async def test_a_remove_or_discard_during_a_parking_reset_still_delivers_the_follow_up(verb):
-    """Pinned as it is: neither verb ends the conversation's queued messages."""
+async def test_a_discard_during_a_parking_reset_still_delivers_the_follow_up():
+    """Pinned as it is: the fresh conversation keeps the messages queued for it. A
+    ``remove`` there closes the chat instead, and its follow-up waits for the key's
+    next session (``test_respawn_after_close.py``)."""
     from kiro_crew import session_lifecycle as sl
 
-    mgr, key, factory, starts_at_verb = await _teardown_during_a_parking_reset(verb)
+    mgr, key, factory, starts_at_verb = await _teardown_during_a_parking_reset(
+        "discard_conversation"
+    )
     try:
         assert factory.agents_started[starts_at_verb:] == ["research-agent"]
         assert [e[0] for e in mgr._sessions[key].queue] == ["ts-2"]
@@ -161,9 +164,9 @@ async def test_a_destroy_drops_follow_ups_a_failed_respawn_left_parked(tmp_path)
 
 @pytest.mark.asyncio
 async def test_a_destroy_during_the_respawns_own_start_leaves_nothing_to_answer(tmp_path):
-    """A known limit: a destroy that lands while the reset's respawn is already
-    starting cannot stop that start, so an empty successor may register. It must
-    adopt nothing from the deleted conversation, and the staged file must go."""
+    """A destroy that lands while the reset's respawn is already starting ends that
+    start: no successor stays registered, nothing of the deleted conversation is
+    adopted, and the staged file goes."""
     from kiro_crew import session_lifecycle as sl
 
     starts: list[str | None] = []
@@ -203,8 +206,7 @@ async def test_a_destroy_during_the_respawns_own_start_leaves_nothing_to_answer(
 
         assert not sl._parked_queue.get(key), "the deleted conversation's follow-up is kept"
         assert not staged.exists(), "the deleted follow-up's staged file was kept"
-        live = mgr._sessions.get(key)
-        assert live is None or list(live.queue) == [], f"successor queue: {list(live.queue)}"
+        assert key not in mgr._sessions, "the deleted conversation kept a live successor"
         await mgr.get_or_create(KEY)
         try:
             assert list(mgr._sessions[key].queue) == []
@@ -308,12 +310,7 @@ async def _a_later_conversation_parks_under_the_key(mgr, factory, key) -> None:
     assert mgr.enqueue(key, "ts-b", "the new conversation's follow-up", force=True)
     factory.refusing = True
     await mgr.reset(KEY)
-    await async_wait_until(
-        lambda: not any(
-            getattr(t.get_coro(), "__name__", "") != "reset" for t in mgr._background_tasks
-        ),
-        describe=lambda: f"background tasks: {mgr._background_tasks!r}",
-    )
+    await _background_settled(mgr)
 
 
 @pytest.mark.asyncio
@@ -352,5 +349,4 @@ async def test_a_destroyed_conversations_respawn_never_takes_a_later_ones_follow
         live = mgr._sessions.get(key)
         assert live is None or live.agent != "research-agent"
     finally:
-        sl._parked_queue.pop(mgr._fold_key(KEY), None)
         await mgr.close_all()

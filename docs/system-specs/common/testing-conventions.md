@@ -244,7 +244,10 @@ import as a duration-named argument.
   everywhere else: ``platform_log_append._APPEND_TIMEOUT_SECONDS`` under the
   ``model.route`` strip, ``skills._COLD_CATALOG_WAIT_SECS`` under a cold
   ``get_context``. Set it to ``FALLBACK_TIMEOUT_SECS`` in the test or a shared fixture
-  (``test_decisions_strip_rides_message.generous_decision_log_append``). For a
+  (``test_decisions_strip_rides_message.generous_decision_log_append``). Under
+  ``test/`` the cold catalog wait is already lifted for every test by the floor in
+  ``test/conftest_resets_skill_catalog.py``; a test sets its own value only to
+  exercise the budget, and a test outside ``test/`` still lifts it itself. For a
   real ``SkillsLoader`` on a fresh root, the alternative to lifting the budget is
   to settle the scope a catalog-dependent assertion reads: pass the loader through
   ``skills_helpers._settled`` first, so an enumeration, a budget screen or an
@@ -1236,6 +1239,12 @@ over budget.
   a budget grows by rows that carry the change's OWN delta (lines added minus lines
   removed, measured from the diff), never by "the amount over": that is growth minus
   whatever headroom the base had, and two such rows under-count once both merge.
+  Prefer equality on the sum of rows over a ceiling: a ceiling lets a change that
+  shrinks the total leave headroom, and a later change with no row passes on that
+  base and lands over once main catches up. The security line budget hit this on
+  2026-12-11 (a +1 change tested on a base with 3 lines of headroom put `main` one
+  line over for 97 minutes and turned four pull requests red), so its test is now
+  exact both ways and a shrinking change writes a negative row.
 - **Name the residual.** Two changes that add the same number of sites under the
   same key still make the same edit. When that happens in practice, narrow the key
   (file to function).

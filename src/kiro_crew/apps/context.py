@@ -289,6 +289,19 @@ class AppContext:
 
         return await asyncio.to_thread(issue_in_process_app_token, self.name)
 
+    async def crew_api_token(self) -> str:
+        """A 5-minute Crew API access token of this app's installed grant, or ``""``.
+
+        The token the exchange gives for ``{"audience": "crew-api"}``: it calls the
+        ``/v1`` routes with the scopes the owner approved in ``permissions.crewApi``.
+        ``""`` when the owner has not enabled the app, it has no grant, or the grant is
+        paused. Ask again when it runs out; there is no refresh token.
+        """
+        from kiro_crew.dashboard.app_crew_api_token import issue_in_process_crew_api_token
+
+        origin = self.gateway_origin()
+        return await asyncio.to_thread(issue_in_process_crew_api_token, self.name, origin)
+
     def gateway_origin(self) -> str:
         """The gateway's origin for this app's own calls to it, or ``""``.
 
