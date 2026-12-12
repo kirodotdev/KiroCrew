@@ -627,6 +627,7 @@ Examples:
   kirocrew usage --by effort         # one row per reasoning effort the turns asked for
   kirocrew usage --since 2026-11-01  # from that local day through today
   kirocrew usage --days 1 --json     # today, as one JSON document
+  kirocrew usage --days 30 models    # sub-agent runs per model, credits per clean run
 """,
     )
     window = usage_parser.add_mutually_exclusive_group()
@@ -651,6 +652,23 @@ Examples:
     )
     usage_parser.add_argument(
         "--json", action="store_true", help="Print one JSON document instead of a table"
+    )
+    views = usage_parser.add_subparsers(dest="usage_view", metavar="{models}")
+    models = views.add_parser(
+        "models",
+        help="Sub-agent runs per model: how they ended, credits per clean run, median time",
+        description=(
+            "Sub-agent runs per model over the window: runs, clean, partial and error "
+            "endings, credits, credits per clean run and the median run time."
+        ),
+    )
+    # The window stays on the parent, so --days and --since stay one either-or pair.
+    # SUPPRESS: --json given before the view name keeps its value.
+    models.add_argument(
+        "--json",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print one JSON document instead of a table",
     )
 
 
