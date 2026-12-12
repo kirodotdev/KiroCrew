@@ -17,6 +17,7 @@ import asyncio
 import copy
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -1599,6 +1600,10 @@ class TestCreateValidatesOffTheLoop:
         assert all(t != loop_thread for t in ran_on)
 
     @pytest.mark.asyncio
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="Win32 drops a trailing space, so proj and 'proj ' are one directory",
+    )
     async def test_project_dir_with_trailing_space_is_not_collapsed_into_sibling(
         self, state: Any, tmp_path: Path
     ) -> None:
@@ -1618,6 +1623,4 @@ class TestCreateValidatesOffTheLoop:
             str(spaced.resolve()),
             None,
         )
-        assert folder_ids_by_project_dir([folder]) == {
-            str(spaced.resolve()): folder["id"]
-        }
+        assert folder_ids_by_project_dir([folder]) == {str(spaced.resolve()): folder["id"]}
