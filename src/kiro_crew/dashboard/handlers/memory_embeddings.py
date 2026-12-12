@@ -1135,15 +1135,40 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                 return web.json_response(
                     {"error": f"{pip_err}. Click Enable to retry."}, status=500
                 )
+            # Imported before the try below, whose except clauses name NoPinnedWheel.
+            from kiro_crew.provisioning_wheels import (
+                FAISS_REQUIREMENT,
+                NoPinnedWheel,
+                pip_download_args,
+                require_pinned_wheel_for_host,
+                reset_staging_dir,
+            )
+
             try:
+                from kiro_crew.provisioned_prefix import provisioning_staging_dir
+
+                await asyncio.to_thread(require_pinned_wheel_for_host, "faiss-cpu")
+                _staging = provisioning_staging_dir("faiss-cpu")
+                try:
+                    await asyncio.to_thread(reset_staging_dir, _staging)
+                except OSError as exc:
+                    logger.warning("faiss-cpu staging directory unusable: %s", exc)
+                    _embedding_setup_status = {
+                        "step": "idle",
+                        "error": "faiss-cpu staging directory unusable — click Enable to retry",
+                    }
+                    return web.json_response(
+                        {
+                            "error": "faiss-cpu staging directory unusable.",
+                            "code": "provisioning_staging_unusable",
+                        },
+                        status=500,
+                    )
+                # Download only: the sandboxed child fetches the pinned wheel into the
+                # child-writable staging area; the gateway verifies and unpacks it below.
                 sandboxed_argv, cleanup = await wrap_argv_async(
                     isolated_python_argv(
-                        "-m",
-                        "pip",
-                        "install",
-                        "-q",
-                        "faiss-cpu",
-                        "--only-binary=:all:",
+                        "-m", "pip", *pip_download_args(_staging, FAISS_REQUIREMENT)
                     ),
                     mode="standard",
                     _prepare=wrap_argv,
@@ -1151,7 +1176,7 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
             except SandboxUnavailableError:
                 # faiss is a pure accelerator; episodic recall still works via
                 # the stdlib cosine fallback (_sqlite_vector_search). On a host
-                # with no sandbox backend the install cannot run, but that must
+                # with no sandbox backend the download cannot run, but that must
                 # not wedge setup — so fall through to the embed_fn wiring below
                 # with faiss absent, and let the tail set the terminal "done".
                 # `kirocrew doctor` points the user at a manual
@@ -1164,9 +1189,16 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                 # follow (embed_fn wiring, load_faiss_index, the config
                 # read/write cycle). The tail's "done" is the only terminal write.
                 logger.info(
-                    "Skipping on-demand faiss-cpu install: no sandbox backend on "
+                    "Skipping on-demand faiss-cpu download: no sandbox backend on "
                     "this host. Episodic recall uses the stdlib cosine fallback."
                 )
+                cleanup = None
+                sandboxed_argv = None
+            except NoPinnedWheel as exc:
+                # Same fall-through as a failed download, with the reason pip
+                # would not have given: the card shows it as setup_warning.
+                logger.info("Skipping faiss-cpu download: %s", exc)
+                faiss_warning = f"faiss not available: {str(exc)[:200]}"
                 cleanup = None
                 sandboxed_argv = None
             if sandboxed_argv is not None:
@@ -1206,12 +1238,31 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                         # Same fall-through as the no-sandbox branch; the reason
                         # reaches the card via embedding-status's setup_warning.
                         reason = _redact_pip_stderr(stderr)
-                        logger.warning("faiss-cpu install failed: %s", reason)
+                        logger.warning("faiss-cpu download failed: %s", reason)
                         tail = reason.strip().splitlines()[-1:] or ["no compatible wheel"]
-                        faiss_warning = f"faiss install failed: {tail[0][:200]}"
+                        faiss_warning = f"faiss download failed: {tail[0][:200]}"
                     else:
-                        importlib.invalidate_caches()
-                        logger.info("Installed faiss-cpu for vector indexing")
+                        # Gateway-side: verify the staged wheel against the pinned hash
+                        # table and unpack it into the gateway-owned prefix, the same
+                        # fall-through to the cosine path on any failure.
+                        from kiro_crew.provisioned_prefix import gateway_site_dir
+                        from kiro_crew.provisioning_wheels import (
+                            PromoteError,
+                            promote_staged_wheels,
+                        )
+
+                        try:
+                            await asyncio.to_thread(
+                                promote_staged_wheels,
+                                _staging,
+                                gateway_site_dir(),
+                                expected_dist="faiss-cpu",
+                            )
+                            importlib.invalidate_caches()
+                            logger.info("Installed faiss-cpu for vector indexing")
+                        except (PromoteError, OSError) as exc:
+                            logger.warning("faiss-cpu not promoted: %s", exc)
+                            faiss_warning = f"faiss install failed: {str(exc)[:200]}"
                 finally:
                     if cleanup:
                         try:

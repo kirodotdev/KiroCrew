@@ -60,6 +60,20 @@ def _mock_proc(rc: int = 0, stderr: bytes = b""):
 
 
 @pytest.fixture(autouse=True)
+def _every_pinned_wheel_fits_this_host(_floor_monkeypatch):
+    """Answer the pinned-wheel host check with "fits", so the download path runs on any host.
+
+    The check reads this machine's platform tags, and a developer's macOS 14 or old-glibc
+    host has no pinned faiss-cpu wheel; ``test_provisioning_wheels_host.py`` pins it.
+    """
+    from kiro_crew import provisioning_wheels
+
+    _floor_monkeypatch.setattr(
+        provisioning_wheels, "require_pinned_wheel_for_host", lambda dist: None
+    )
+
+
+@pytest.fixture(autouse=True)
 def _reset_status():
     mem_mod._embedding_setup_status = {"step": "idle", "error": ""}
     yield
@@ -133,7 +147,7 @@ class TestFaissInstallSuccess:
 
             mock_exec.assert_called_once()
             args = mock_exec.call_args[0]
-            assert "faiss-cpu" in args
+            assert "faiss-cpu==1.16.0" in args
             assert "--only-binary=:all:" in args
             # Model already present — no download attempted.
             mgr.ensure_model.assert_not_awaited()
@@ -159,7 +173,7 @@ class TestFaissInstallFailure:
             # Contract of the install seam: a faiss-cpu install on a host with
             # no compatible wheel exits 1 with pip's resolver error on stderr.
             spawned.append(argv)
-            assert "faiss-cpu" in argv
+            assert "faiss-cpu==1.16.0" in argv
             return _mock_proc(
                 1,
                 b"ERROR: Could not find a version that satisfies the requirement faiss-cpu\n"
@@ -184,13 +198,50 @@ class TestFaissInstallFailure:
         assert len(spawned) == 1
         # The card polls embedding-status, so the reason must surface there.
         warning = status["setup_warning"]
-        assert warning.startswith("faiss install failed:")
+        assert warning.startswith("faiss download failed:")
         assert "No matching distribution found for faiss-cpu" in warning
         # The embed wiring and index load still ran.
         assert store.embed_fn is not None
         store.load_faiss_index.assert_called_once()
         assert mem_mod._embedding_setup_status["step"] == "done"
         assert mem_mod._embedding_setup_status["warning"] == warning
+
+
+class TestFaissNoWheelForThisHost:
+    """A host outside the pinned wheels (macOS 14, old glibc) is told so before any
+    download runs, and setup still finishes on the cosine fallback."""
+
+    @pytest.mark.asyncio
+    async def test_no_download_runs_and_the_reason_is_shown(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew import provisioning_wheels
+
+        def no_wheel(dist: str) -> None:
+            raise provisioning_wheels.NoPinnedWheel(
+                f"{dist} 1.16.0 has no wheel for this platform (cp312-cp312-macosx_14_0_arm64)"
+            )
+
+        monkeypatch.setattr(provisioning_wheels, "require_pinned_wheel_for_host", no_wheel)
+        cfg_path = tmp_path / "kirocrew.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        patches, store, proc, mgr = _common_patches(cfg_path, faiss_available=False)
+
+        with patches["mgr"], patches["model_present"], patches["cfg_load"], \
+             patches["cfg_path"], patches["subprocess"] as mock_exec, \
+             patches["embed_fn"], patches["faiss"], patches["store"], \
+             patches["wrap_argv"]:
+            async with TestClient(TestServer(_make_app())) as c:
+                resp = await c.post("/api/memory/enable-embeddings")
+                assert resp.status == 200
+                assert (await resp.json())["ok"] is True
+
+        mock_exec.assert_not_called()
+        warning = mem_mod._embedding_setup_status["warning"]
+        assert warning.startswith("faiss not available:")
+        assert "macosx_14_0_arm64" in warning
+        assert mem_mod._embedding_setup_status["step"] == "done"
+        store.load_faiss_index.assert_called_once()
 
 
 class TestFaissAlreadyInstalled:
@@ -781,7 +832,7 @@ class TestPipStderrRedaction:
                 assert resp.status == 200
                 assert self._SECRET not in await resp.text()
 
-        messages = [r.getMessage() for r in caplog.records if "faiss-cpu install failed" in r.getMessage()]
+        messages = [r.getMessage() for r in caplog.records if "faiss-cpu download failed" in r.getMessage()]
         assert messages, "expected the faiss-cpu install-failed warning to be logged"
         for msg in messages:
             assert self._SECRET not in msg

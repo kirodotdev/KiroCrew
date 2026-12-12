@@ -941,6 +941,18 @@ def ensure_data_home() -> Path:
     # directory at the process umask. The helper reports its own failure, so a
     # filesystem that refuses both still boots.
     _ensure_crew_log_root(home, restrict_dir_to_owner)
+    # Put the provisioned-accelerator prefix on sys.path, before the site-packages
+    # entries. The gateway unpacks hash-verified wheels there; the gateway-site leaf is
+    # read-only to sandboxed children and checked against its manifest. Only a host
+    # that provisioned one for this interpreter pays for the import (the sandbox
+    # precreates the empty leaf itself).
+    try:
+        if (home / "gateway-site" / (sys.implementation.cache_tag or "-")).is_dir():
+            from kiro_crew.provisioned_prefix import add_gateway_site_to_path
+
+            add_gateway_site_to_path(home)
+    except Exception:  # best-effort: provisioning reports its own failure later
+        logger.debug("Could not set up the gateway provisioning prefix", exc_info=True)
     return home
 
 
