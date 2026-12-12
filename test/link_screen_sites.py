@@ -308,6 +308,7 @@ DECLARED_SITES = frozenset(
         ("snapshot_build.py", "_build_snapshot"),
         ("snapshot_build.py", "_estimate_selected_bytes"),
         ("snapshot_components.py", "safe_tree_root"),
+        ("snapshot_cron_scripts.py", "_restore_changes_cron_scripts"),
         ("snapshot_merge.py", "_copy_tree_no_overwrite._is_link"),
         ("snapshot_restore.py", "_backup_and_copy"),
         ("snapshot_restore.py", "_clear_store_directories"),

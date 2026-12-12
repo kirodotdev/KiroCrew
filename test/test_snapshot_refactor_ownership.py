@@ -74,6 +74,9 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         }
     ),
     "kiro_crew.snapshot_order": frozenset(),
+    "kiro_crew.snapshot_cron_scripts": frozenset(
+        {"kiro_crew.snapshot_components", "kiro_crew.snapshot_archive"}
+    ),
     "kiro_crew.snapshot_agent_config": frozenset(
         {
             "kiro_crew.snapshot_components",

@@ -126,6 +126,8 @@ def _is_host_local(rel_parts: tuple[str, ...]) -> bool:
     there. Matching more spellings only keeps more out, which is the safe direction.
     """
     parts = tuple(p.split(":", 1)[0].rstrip(". ").casefold() for p in rel_parts)
+    if len(parts) >= 2 and parts[0] == "crons" and "__pycache__" in parts[1:]:
+        return True  # this host's bytecode for the cron scripts
     # App dependencies are provisioned from the installed app's requirements on this host.
     if len(parts) >= 4 and parts[0] == APPS_DIR and parts[2] == "data":
         # Function-local, so loading this module does not load the app manager.
@@ -162,6 +164,8 @@ def _may_hold_host_local(rel_parts: tuple[str, ...]) -> bool:
         return len(parts) <= 2 or (len(parts) == 3 and parts[2] == "data")
     if parts[0] == "members":
         return len(parts) <= 2
+    if parts[0] == "crons":
+        return True
     return any(path[: len(parts)] == parts and len(path) > len(parts) for path in _HOST_LOCAL_PATHS)
 
 
@@ -275,6 +279,17 @@ COMPONENTS: dict[str, ComponentSpec] = {
         policy=SecretPolicy.UNRESOLVED,
         help="crons.json (scheduled jobs)",
         files=(CRONS_HOME_FILE,),
+    ),
+    # The scripts script jobs run: a `~/.kiro/crew/crons/<name>.py:fn` spec resolves into
+    # this folder (`cron_script_paths._data_home_spec`), so restoring crons.json without
+    # it leaves every script job failing "Script file not found". `__pycache__` is this
+    # host's bytecode and never rides (`_is_host_local`). A job with vault-secret grants
+    # still fails closed on another install: its pin is keyed to that install.
+    "cron-scripts": ComponentSpec(
+        # UNRESOLVED: a script is code an agent or the operator wrote, and can hold a token.
+        policy=SecretPolicy.UNRESOLVED,
+        help="crons/ directory (the scripts script jobs run)",
+        trees=("crons",),
     ),
     # Every file a dashboard Settings choice is persisted in rides here, not only
     # config.json: `config.local.json` is the overlay `config set --local` and
@@ -771,6 +786,7 @@ _WHOLE_TREE_COMPONENTS: tuple[str, ...] = (
     "artifacts",
     "uploads",
     "members",
+    "cron-scripts",
     NAMED_WORKSPACES,
     APP_DATA,
 )

@@ -919,7 +919,12 @@ def _discard_partial_rollback(*dirs: Path | None) -> None:
 
 
 def _do_replace(
-    snap: Path, mc: Path, components: list[str] | None, *, allow_unpinned: bool = False
+    snap: Path,
+    mc: Path,
+    components: list[str] | None,
+    *,
+    allow_unpinned: bool = False,
+    before_install: Callable[[], None] | None = None,
 ) -> None:
     """Replace the selected components, with a complete rollback set taken first.
 
@@ -1079,6 +1084,9 @@ def _do_replace(
                     # `app-data` trees are NESTED (`apps/<name>/data`).
                     (backup / dirname).parent.mkdir(parents=True, exist_ok=True)
                     _backup_tree_or_refuse(d, backup / dirname, allow_unpinned=allow_unpinned)
+        # Last in phase one: a raise here still discards the rollback set, live unchanged.
+        if before_install is not None:
+            before_install()
         phase_one_done = True
 
         # Every relative path phase two can write. Recovery needs it because a target that did

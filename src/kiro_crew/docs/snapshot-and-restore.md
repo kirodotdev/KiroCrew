@@ -58,6 +58,7 @@ declares more than the free space where it extracts.
 |-----------|-------|
 | memory | `memory.db`, `memory_index.db`, `workspace/memory/`, `workspace/knowledge/`, `memory_stores/` |
 | crons | `cron-store/crons.json` (named `crons.json` inside the bundle) |
+| cron-scripts | `crons/` directory: the scripts script jobs run (without `__pycache__`). A restore that changes `crons/` is refused while the gateway runs, even with `--force`. Otherwise it pauses and names every enabled script or command job, except an app's script-only job whose script is named by an absolute path in that app's own folder; one named by a relative path is paused too. A replace that also restores `crons` pauses no live job: the live cron store is replaced by the bundle's, whose jobs are restored paused |
 | config | `config.json`, `config.local.json`, `session_map.json`, `hooks.json`, `ui-prefs.json` (the dashboard's browser-held settings), `notification_settings.json` (notification mutes and priorities), `mcp.json` (the servers added on the MCP Servers page), `project_dir`, `workspace_dir` |
 | skills | `skills/` directory |
 | crew-teams | `crew-teams/teams.json` (the Bot team list) |
@@ -79,7 +80,7 @@ rather than risk the 4 GiB limit. Name the component to carry them, together wit
 rest of a complete snapshot:
 
 ```bash
-kirocrew snapshot --components memory,crons,config,skills,crew-teams,workspace,notifications,dashboard,security,artifacts,uploads,members,app-data,named-workspaces
+kirocrew snapshot --components memory,crons,cron-scripts,config,skills,crew-teams,workspace,notifications,dashboard,security,artifacts,uploads,members,app-data,named-workspaces
 ```
 
 It carries each workspace in `config.json` whose folder is `workspace-<name>/` directly

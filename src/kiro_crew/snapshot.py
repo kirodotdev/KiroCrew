@@ -197,6 +197,17 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     set_app_data_trees,
     set_named_workspace_trees,
 )
+from kiro_crew.snapshot_cron_scripts import (  # noqa: F401 - facade re-exports
+    _STORE_UNREADABLE,
+    _hold_home_for_script_restore,
+    _pause_jobs_on_restored_scripts,
+    _pause_one,
+    _report_script_pauses,
+    _restore_changes_cron_scripts,
+    _runs_its_own_app_script,
+    _still_paused,
+    _undo_pauses,
+)
 from kiro_crew.snapshot_merge import (  # noqa: F401 - facade re-exports
     _MERGE_ALLOWED_TABLES,
     _NOTIFICATION_RECORD_CAP,
@@ -273,6 +284,11 @@ if TYPE_CHECKING:
 
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.snapshot_scratch import scratch_tree
+
+
+class ScriptJobPauseFailed(Exception):
+    """A job that runs a restored script could not be paused, so nothing is installed."""
+
 
 # The import-time port the restore guard probes as a floor beside the port the client
 # port chain resolves at call time, and alone when that chain cannot be consulted (see
@@ -1124,7 +1140,13 @@ def _hold_back_executables(
         "unrunnable": [],
         "hooks": [],
         "kept_crons": [],
+        "script_paused": [],
+        "script_pause_failed": [],
+        "live_store_replaced": [],
     }
+    if mode == "replace" and _want(components, "crons") and (snap / CRONS_HOME_FILE).is_file():
+        # Replace swaps the live cron store for the bundle's, so none of its jobs survive.
+        held["live_store_replaced"] = ["crons.json"]
     if _want(components, "crons"):
         # The restore judges the store's shape itself (merge skips an unusable one,
         # replace validates it), so only the vet and the pause are applied here.
@@ -1684,6 +1706,16 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             print(f"❌ Could not prepare the bundle's crons, hooks and agent config: {exc}")
             print("   Nothing was restored; your current state is unchanged.")
             return 1
+        try:
+            changes_scripts = _want(components, "cron-scripts") and _restore_changes_cron_scripts(
+                snap, mc, mode
+            )
+        except OSError as exc:
+            # Only compared so far: nothing live has been written.
+            _audit("state_restore_rejected", "reason=cron_script_unreadable")
+            name = "a file of the cron-scripts component" if exc.filename is None else exc.filename
+            print(f"❌ Could not read {_safe_name(str(name))}: {exc.strerror or exc}")
+            return 1
         # The first project-MCP scan treats every folder in the recent list as approved,
         # so a bundle's list must not become this install's before that record exists.
         # The record stays even if the restore then fails: removing it again cannot be
@@ -1707,14 +1739,50 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                 print(f"❌ Could not write the project MCP approvals record: {exc}")
                 print("   Nothing was restored; your current state is unchanged.")
                 return 1
+
+        def pause_or_refuse() -> None:
+            # Each install calls this right before its first live write, so a refusal
+            # before that point pauses nothing and none after it can leave a script it
+            # wrote under an enabled job.
+            _pause_jobs_on_restored_scripts(mc, held_back)
+            if held_back["script_pause_failed"]:
+                # Nothing is installed, so the jobs paused before the failure go back on.
+                _undo_pauses(mc, held_back)
+                raise ScriptJobPauseFailed()
+
+        pause = pause_or_refuse if changes_scripts else None
+        # Not even with --force: a run the gateway already claimed starts the restored
+        # script after its delay, and pausing the job in the store cannot reach it. The
+        # restore takes the gateway's own instance lock and holds it through the install,
+        # so a gateway serving no dashboard port is refused too, and none can start
+        # until the install has finished.
+        home_lock = _hold_home_for_script_restore(mc) if changes_scripts else None
+        if changes_scripts and (home_lock is None or _is_gateway_running()):
+            if home_lock is not None:
+                home_lock.release()
+            _audit("state_restore_rejected", "reason=gateway_running_cron_scripts")
+            print("❌ This restore changes the scripts in crons/, and the gateway is running.")
+            print("   Stop it first (kirocrew stop), then restore again. --force does not apply.")
+            return 1
         # Contained here rather than allowed to propagate: a refusal is a decision
         # this command made on purpose, and a traceback would read like a crash and
         # bury the one sentence saying what to do about it.
         try:
             if mode == "replace":
-                _do_replace(snap, mc, components, allow_unpinned=allow_unpinned)
+                # An unchanged crons/ is left in place rather than swapped: the swap
+                # would remove the live scripts for a moment, under a gateway this
+                # restore did not lock out.
+                replaced = components
+                if _want(components, "cron-scripts") and not changes_scripts:
+                    replaced = [c for c in (components or COMPONENTS) if c != "cron-scripts"]
+                _do_replace(snap, mc, replaced, allow_unpinned=allow_unpinned, before_install=pause)
             else:
-                _do_merge(snap, mc, components, allow_unpinned=allow_unpinned)
+                _do_merge(snap, mc, components, allow_unpinned=allow_unpinned, before_install=pause)
+        except ScriptJobPauseFailed:
+            _audit("state_restore_rejected", "reason=script_job_pause_failed")
+            print("❌ Could not pause the cron jobs that run the scripts this bundle carries.")
+            print("   No file was restored.")
+            return 1
         except pinned_fs.PinnedPathRefusal as exc:
             # Same reasoning as the snapshot handler, and this one reuses the event name
             # already established for a declined restore rather than inventing a second.
@@ -1806,6 +1874,11 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                 f"reason=io_failure from={snap_path.name}: {e}",
             )
             return 1
+        finally:
+            if home_lock is not None:
+                home_lock.release()
+            # However the install ends, name the jobs its pause left switched off.
+            _report_script_pauses(held_back, mc)
         if _want(components, "crons"):
             # Only a restore that installed the bundle's crons trusts its job ids.
             from kiro_crew.restored_app_chats import reassign_app_chats
