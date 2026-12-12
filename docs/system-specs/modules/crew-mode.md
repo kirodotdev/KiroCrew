@@ -462,12 +462,16 @@ without a Bot runs. It is written to `agent.default_agent`
 template the picker offers: a project agent, a background-only managed spec and
 a name nothing installs answer `400 default_template_not_installed`; an app's
 agent answers `409 app_registered_template` (the app removes the file on
-disable); when `config.local.json` pins `agent.default_agent` to another
-name, so the base write would change nothing a new session reads, `409
-default_template_overlaid` names the file to edit, refused BEFORE the write
-(a landed base value would take effect, unrecorded, the day the pin goes). The
-locked write re-reads the directory under the agents-spec lock: the same owned
-file must still declare the name, else `409 stale_binding` (deleted or renamed
+disable); a spec Kiro Crew generates for its own use (`is_internal_agent_spec`,
+for example a side turn's `<agent>--readonly` copy) answers
+`409 default_template_internal` and is not `default_eligible` on the templates
+tab; when `config.local.json`
+pins `agent.default_agent` to another name, so the base write would change
+nothing a new session reads, `409 default_template_overlaid` names the file to
+edit, refused BEFORE the write (a landed base value would take effect,
+unrecorded, the day the pin goes). The locked write re-reads the directory
+under the agents-spec lock: the same owned file must still declare the name and
+still not be a generated spec, else `409 stale_binding` (deleted or renamed
 between the probe and the write; when the lock FILE cannot be opened -- a
 read-only `~/.kiro/agents`, probed before the lock -- the recheck runs unlocked,
 since no writer can change that directory either; a lock that opens but is not
