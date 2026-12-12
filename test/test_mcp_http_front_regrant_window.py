@@ -10,11 +10,11 @@ after its last re-grant. A first grant, or a frame the owner check refuses, does
 from __future__ import annotations
 
 import os
-from test.mcp_http_front_helpers import release, start_front
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from mcp_http_front_helpers import release, start_front
 
 from kiro_crew.mcp_gateway import http_front, http_session
 

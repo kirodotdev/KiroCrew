@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import json
 import os
-from test.mcp_http_front_helpers import needs_listener_handoff, release, start_front
 from typing import Any
 
 import aiohttp
 import pytest
 import pytest_asyncio
+from mcp_http_front_helpers import needs_listener_handoff, release, start_front
 
 from kiro_crew.config.integration_sections import MANAGED_STUB_LEADER
 from kiro_crew.mcp_gateway import http_front, http_listener, http_session

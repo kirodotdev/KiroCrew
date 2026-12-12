@@ -13,10 +13,10 @@ import json
 import math
 import os
 import time
-from test.mcp_http_front_helpers import release, start_front
 from typing import Any, Optional
 
 import pytest
+from mcp_http_front_helpers import release, start_front
 
 from kiro_crew.mcp_gateway import http_front
 from kiro_crew.testing.wait import finished

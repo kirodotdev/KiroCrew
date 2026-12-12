@@ -13,12 +13,12 @@ import asyncio
 import json
 import logging
 import os
-from test.mcp_http_front_helpers import needs_listener_handoff, release, start_front
 from typing import Any
 
 import aiohttp
 import pytest
 import pytest_asyncio
+from mcp_http_front_helpers import needs_listener_handoff, release, start_front
 
 from kiro_crew.mcp_gateway import http_front, http_listener
 from kiro_crew.testing.wait import finished

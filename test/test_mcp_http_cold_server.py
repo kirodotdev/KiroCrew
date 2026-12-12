@@ -19,12 +19,12 @@ import os
 import sys
 import time
 from pathlib import Path
-from test.mcp_http_front_helpers import hold, release
 from typing import Any
 
 import aiohttp
 import pytest
 from fake_pool_mcp_server import recorded
+from mcp_http_front_helpers import hold, release
 
 from kiro_crew import code_fingerprint as cf
 from kiro_crew import platform_compat as pc

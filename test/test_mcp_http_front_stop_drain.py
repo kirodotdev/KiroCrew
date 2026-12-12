@@ -13,12 +13,12 @@ import os
 import socket
 import sys
 from pathlib import Path
-from test.mcp_http_front_helpers import hold, release
 from typing import Any, AsyncIterator
 
 import aiohttp
 import pytest
 import pytest_asyncio
+from mcp_http_front_helpers import hold, release
 
 from kiro_crew.mcp_gateway import http_front
 from kiro_crew.testing.wait import async_wait_until, finished

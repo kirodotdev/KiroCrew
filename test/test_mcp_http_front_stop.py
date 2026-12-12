@@ -13,12 +13,12 @@ import json
 import os
 import sys
 from pathlib import Path
-from test.mcp_http_front_helpers import release, start_front
 from typing import Any
 
 import aiohttp
 import pytest
 import pytest_asyncio
+from mcp_http_front_helpers import release, start_front
 
 from kiro_crew.mcp_gateway import http_front, http_per_chat
 from kiro_crew.testing.wait import async_wait_until, finished
