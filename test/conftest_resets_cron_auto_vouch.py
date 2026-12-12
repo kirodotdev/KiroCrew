@@ -1,0 +1,27 @@
+"""Per-test reset of process-global ``kiro_crew.cron_service.auto_vouch`` state.
+
+Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
+each fixture as the suite conftest's own; see the import block there. Plain module,
+never collected.
+"""
+
+from __future__ import annotations
+
+import sys
+
+from conftest_guards import per_test_guard
+
+
+@per_test_guard
+def _isolate_cron_auto_vouch_state(_floor_monkeypatch):
+    """Start each test with the cron approval record's process state cold.
+
+    A load that could not read the record sets ``_auto_withheld`` and remembers
+    the grants it could not check; a later test must not inherit either. Only when
+    the module is already imported.
+    """
+    auto_vouch = sys.modules.get("kiro_crew.cron_service.auto_vouch")
+    if auto_vouch is None:
+        return
+    _floor_monkeypatch.setattr(auto_vouch, "_auto_withheld", False)
+    _floor_monkeypatch.setattr(auto_vouch, "_unchecked", {})
