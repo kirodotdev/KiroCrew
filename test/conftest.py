@@ -619,6 +619,9 @@ from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pyt
 from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_ssm_invite_store,
 )
+from conftest_resets_skill_catalog import (  # noqa: E402,F401 -- bound for pytest and importers
+    _patient_cold_skill_catalog,
+)
 from conftest_resets_slack_shared_marks import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_shared_session_marks,
 )
