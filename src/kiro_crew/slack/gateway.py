@@ -64,6 +64,7 @@ import kiro_crew
 import kiro_crew.crash_guard as crash_guard
 from kiro_crew import (
     agent_scratch,
+    autonudge_perpetual,
     autonudge_selfarm,
     beacon,
     dep_sync,

@@ -168,6 +168,10 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         BOT_SCOPE_READ,
         BOT_SCOPE_WAKE,
     )
+    from kiro_crew.autonudge import get_instance as get_autonudge_service  # noqa: F401
+    from kiro_crew.autonudge_perpetual_authz import (  # noqa: F401
+        perpetual_states_for_slots,
+    )
     from kiro_crew.config.loader import (  # noqa: F401
         KiroCrewConfig,
         default_project_dir,
