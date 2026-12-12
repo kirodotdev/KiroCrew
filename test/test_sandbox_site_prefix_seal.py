@@ -187,7 +187,7 @@ def test_prefixes_live_under_the_data_home(tmp_path: Path, monkeypatch: pytest.M
     ) != sandbox_site_prefix.provisioning_staging_dir("faiss-cpu")
 
 
-def test_ensure_gateway_site_appends_to_path_without_running_pth(
+def test_ensure_gateway_site_inserts_into_path_without_running_pth(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from kiro_crew import sandbox_site_prefix
@@ -210,8 +210,8 @@ def test_ensure_gateway_site_appends_to_path_without_running_pth(
         # Idempotent: a second call adds no duplicate.
         sandbox_site_prefix.ensure_gateway_site_on_path()
         assert sys.path.count(entry) == 1
-        # A path configuration file in the prefix is not processed by a plain append
-        # (site.addsitedir would process it; sys.path.append does not).
+        # A path configuration file in the prefix is not processed by a plain insert
+        # (site.addsitedir would process it; sys.path.insert does not).
         (prefix / "extra.pth").write_text(
             "import kiro_crew.sandbox_site_prefix as m; m._PTH_RAN = True\n",
             encoding="utf-8",
@@ -805,3 +805,22 @@ def test_the_gateway_venv_stays_writable_for_pip_pull_build_and_script_repair(
     plan = plan_confinement(SandboxRequest(tier=tier, backend=backend), _host())
     for path in paths:
         assert path not in plan.readonly, (tier, backend, path)
+
+
+def test_the_prefix_comes_before_site_packages_so_a_planted_copy_cannot_shadow_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import sandbox_site_prefix
+    from kiro_crew.config import paths
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(paths, "data_home", lambda: home)
+    site = tmp_path / "venv" / "lib" / "python3.12" / "site-packages"
+    saved = list(sys.path)
+    try:
+        sys.path[:] = ["/stdlib", str(site), "/other"]
+        prefix = sandbox_site_prefix.ensure_gateway_site_on_path()
+        assert sys.path == ["/stdlib", str(prefix), str(site), "/other"]
+    finally:
+        sys.path[:] = saved

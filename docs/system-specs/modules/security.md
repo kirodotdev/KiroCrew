@@ -3371,8 +3371,9 @@ sha256 against a table committed in the source (`provisioning_wheels.PINNED_WHEE
 refreshed by hand from the PyPI JSON API) and unpacks the verified bytes with `zipfile`
 into `<data home>/gateway-site/<cache tag>` (`gateway_site_dir`, one prefix per
 interpreter version, so a changed Python provisions again), which the gateway adds to its own
-`sys.path` at start, AFTER the main `site-packages` (so a shipped distribution always wins)
-and with a PLAIN append rather than `site.addsitedir`, so the prefix only adds an import
+`sys.path` at start, BEFORE the `site-packages` entries (a sandboxed `pip install` can write
+those, so a same-named package there cannot shadow the verified one; the prefix holds only
+the pinned accelerator distributions) and with a PLAIN insert rather than `site.addsitedir`, so the prefix only adds an import
 location. Only the committed hash is trusted; pip's `RECORD` and every other file in the
 staging area are not. Each staged file is read once, as a bounded regular file and never
 through a link, and unpacked from those same bytes, and a wheel with no pinned hash, a different hash, or any extra file is refused
@@ -3401,10 +3402,9 @@ repair. "Provisioning runs sandboxed" still holds: the download is the sandboxed
 when no sandbox backend exists it is skipped, not run unsandboxed. A registry install's
 Python build step keeps its existing verdict (refused on the desktop app's bundled
 interpreter, run by pip elsewhere); on a gateway venv it still writes `site-packages`
-as on main. Because a package in `site-packages` comes earlier on `sys.path` than
-`gateway-site`, a sandboxed `pip install` cannot replace what the gateway imports from the
-verified prefix; it can only add a package earlier on the path, as it could before this
-change (`test/test_sandbox_site_prefix_seal.py`).
+as on main. Because `gateway-site` comes earlier on `sys.path` than `site-packages`, a sandboxed
+`pip install` cannot replace what the gateway imports from the verified prefix
+(`test_the_prefix_comes_before_site_packages_so_a_planted_copy_cannot_shadow_it`).
 
 Hides credential paths from kiro-cli subprocess tree using platform-native isolation:
 

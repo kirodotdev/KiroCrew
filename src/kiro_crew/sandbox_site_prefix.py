@@ -6,7 +6,7 @@ Two directories under the data home, with different sandbox dispositions:
   interpreter version (:func:`gateway_site_dir`). The gateway unpacks
   verified wheels here and imports from here, so it is **sealed read-only to every
   sandboxed child** (``sandbox_startup_seals._resolved_gateway_site_targets``) and the gateway
-  adds it to its own ``sys.path`` with a plain append. Only the gateway writes it.
+  adds it to its own ``sys.path`` ahead of the ``site-packages`` entries, with a plain insert. Only the gateway writes it.
 
 * :func:`provisioning_staging_dir` -- ``<data home>/provisioning-staging``. A
   sandboxed child downloads wheels here (the network fetch stays confined). It is
@@ -182,17 +182,26 @@ def _log_tamper(prefix: Path, bad: list[str]) -> None:
         logger.debug("gateway-site tamper not written to the security log", exc_info=True)
 
 
+def _before_site_packages() -> int:
+    """Index of the first ``site-packages`` or ``dist-packages`` entry, else the end."""
+    for index, item in enumerate(sys.path):
+        if os.path.basename(item.rstrip("/\\")) in ("site-packages", "dist-packages"):
+            return index
+    return len(sys.path)
+
+
 def ensure_gateway_site_on_path() -> Path:
     """Create this interpreter's prefix (:func:`gateway_site_dir`) and put it on
-    ``sys.path`` after the main site-packages.
+    ``sys.path`` before the main site-packages.
 
     Called once from the start-of-process hook (:func:`config.paths.ensure_data_home`).
     Refuses a prefix that does not match its manifest (nothing is added, the mismatch is
     logged). Idempotent: a second call neither re-creates the directory nor adds a second
-    ``sys.path`` entry. Appends plainly -- never :func:`site.addsitedir` -- so the prefix
-    only adds an import location; the gateway imports packages the promote step unpacked here, and
-    only on demand. The main ``site-packages`` is earlier on the path, so a package the
-    gateway ships always wins over one provisioned here. Best-effort on the ``mkdir``:
+    ``sys.path`` entry. Inserts plainly -- never :func:`site.addsitedir` -- so the prefix
+    only adds an import location. It goes BEFORE the ``site-packages`` entries, which a
+    sandboxed ``pip install`` can write: a package of the same name placed there cannot
+    shadow the verified one. The prefix holds only the pinned accelerator distributions,
+    so it shadows nothing the gateway ships. Best-effort on the ``mkdir``:
     a prefix that cannot be created means a later promote fails with a readable error,
     not that start-up should abort.
     """
@@ -212,5 +221,5 @@ def ensure_gateway_site_on_path() -> Path:
             sys.path.remove(entry)
         return prefix
     if entry not in sys.path:
-        sys.path.append(entry)
+        sys.path.insert(_before_site_packages(), entry)
     return prefix
