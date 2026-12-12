@@ -37,7 +37,6 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew import acp_tool_gate, mediated_request_capability, permission_floor
 from kiro_crew import sel as sel_module
 from kiro_crew.acp import batch_guard
-from kiro_crew.acp_backends import ACP_BACKEND_ANTIGRAVITY
 from kiro_crew.acp._dispatch import (
     REFUSAL_REUSED_CALL_ID,
     TOOL_CALL_CACHE_MAX_ENTRIES,
@@ -75,6 +74,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     rejection_reason_meta,
 )
+from kiro_crew.acp_backends import ACP_BACKEND_ANTIGRAVITY
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS,

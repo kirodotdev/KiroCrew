@@ -44,14 +44,14 @@ from kiro_crew.acp._dispatch import (
     build_permission_event,
     foreign_server_refused,
     gate_envelope,
-    spec_denied_identity,
-    spec_denied_match,
 )
 from kiro_crew.acp._dispatch import identified_mcp_call as _identified_mcp_call
 from kiro_crew.acp._dispatch import is_mcp_tool_approval as _is_mcp_tool_approval
 from kiro_crew.acp._dispatch import (
     log_reused_call_id,
     offered_allow_id,
+    spec_denied_identity,
+    spec_denied_match,
     unclassified_call_refused,
 )
 from kiro_crew.acp.harness import pi as pi_mod

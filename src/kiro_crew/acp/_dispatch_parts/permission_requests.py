@@ -20,7 +20,6 @@ from collections.abc import Iterable
 from typing import Any, NamedTuple, cast
 
 from kiro_crew import session_directive
-from kiro_crew.connected_computers.mcp_filter import tool_is_turned_off
 from kiro_crew.acp._dispatch_parts.surfaced_text import (
     _dumps_degraded,
     _loggable_request_id,
@@ -61,6 +60,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
 )
+from kiro_crew.connected_computers.mcp_filter import tool_is_turned_off
 from kiro_crew.mcp_gateway.tool_surface import mcp_identity_name, mcp_identity_unreadable
 from kiro_crew.platform.guest_paths import GuestPathParams
 from kiro_crew.platform.tool_names import KIRO_CLI_NAME_BY_KAS_TOOL

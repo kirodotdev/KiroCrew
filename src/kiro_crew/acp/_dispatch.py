@@ -703,9 +703,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         log_reused_call_id,
         offered_allow_id,
         pi_mcp_title,
+        reject_option_id,
         spec_denied_identity,
         spec_denied_match,
-        reject_option_id,
         strands_envelope_identity,
         unclassified_call_refused,
     )
