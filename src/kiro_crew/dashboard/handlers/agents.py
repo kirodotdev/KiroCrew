@@ -1850,8 +1850,8 @@ def _model_pin_rejected(
     A known wrong-flavour registry spelling is reported before entitlement: a
     live advertised set would otherwise replace the actionable ACP-id mapping
     with a generic "not available" error. All other values delegate to the
-    per-role validator so the crew form, the role pins and the session-init
-    withhold apply one predicate. ``""``/``"auto"`` mean inherit and always
+    per-role validator, with the session start's spelling fold, so the crew form
+    and the session-init withhold agree. ``""``/``"auto"`` mean inherit and always
     pass; an unknown advertised set means entitlement is unknowable, and the
     validator accepts, except a pin on an ``acp``-namespace backend that
     ``lacks_acp_id`` flags.
@@ -1893,7 +1893,7 @@ def _model_pin_rejected(
     # so importing it at module scope would close the cycle.
     from kiro_crew.dashboard.handlers.core import _validate_role_model
 
-    return _validate_role_model(model, request, provider=provider, backend=backend)
+    return _validate_role_model(model, request, provider=provider, backend=backend, wire_folds=True)
 
 
 # ── Per-crew uploaded avatars ────────────────────────────────────────
