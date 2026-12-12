@@ -249,16 +249,23 @@ def register_app(
     except Exception as exc:
         result.errors.append(f"MCP server registration failed: {exc}")
 
+    retry_agents: list[str] = []
     try:
         result.agents = _register_agents(
             app_name,
             manifest,
             app_root,
+            io_failures=retry_agents,
             prior_configs=prior_agent_configs,
             left_out=result.left_out,
         )
     except Exception as exc:
         result.errors.append(f"agent registration failed: {exc}")
+    if retry_agents:
+        result.errors.append(
+            "agent(s) could not be read, written or checked yet, retry registration: "
+            + ", ".join(retry_agents)
+        )
 
     declared = len(manifest.agents or [])
     if declared and not result.agents:
