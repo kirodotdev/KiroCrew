@@ -116,10 +116,16 @@ the same.
    ships, step 7 needs no extra step. The preview stays for the People tab and
    invites.
 2. Should a Crew with the preview off show a notice when the mode read fails?
-   Yes, whenever attribution is usable: the mode read decides whether this is a
-   relay team Crew, so a failed read would otherwise hide the names with no sign.
-   The session list shows the existing mode notice with its Try again button, as
-   the chat page already does. A Crew whose attribution is not usable shows
-   nothing, and a refused (403) read still shows no notice.
+   Only on a Crew known to be a relay team Crew. Attribution is reported usable
+   on every install, so gating on it alone would put the notice in front of the
+   owner of every ordinary personal Crew, who has no names to lose. A Crew is
+   known to be a relay team Crew when the mode answer says so, or, when this
+   read failed, when the last good answer this browser kept said so (stored per
+   browser origin when a mode read succeeds; a relayed pane shares its hub's
+   origin, so it neither keeps nor reads that answer). There the session list
+   shows the existing mode notice with its Try again button, and the chat strip
+   shows its notice. Everywhere else, and for a refused (403) read, there is no notice.
+   Stated limit: a first read that fails before this browser has ever had a good
+   answer shows no notice; the names appear when a later read succeeds.
 3. The kiro.dev guide's source is not in a public repository, so this RFC
    changes no guide text.
