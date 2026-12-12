@@ -421,7 +421,14 @@ def _stamps(paths: list[Path | None]) -> tuple[Any, ...] | None:
 
 
 def _remembered_declared_agents(entry: Path) -> tuple[str, bool, frozenset[str]] | None:
-    """:func:`_declared_agents`, reused while the files it read are unchanged."""
+    """:func:`_declared_agents`, reused while the files it read are unchanged.
+
+    With the Runtime Fabric off every call reads the app again, as on main.
+    """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return _declared_agents(entry)
     key = str(entry)
     held = _DECLARED_MEMO.get(key)
     if held is not None:

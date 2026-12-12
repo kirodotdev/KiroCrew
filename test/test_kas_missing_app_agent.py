@@ -404,6 +404,7 @@ async def test_a_default_agent_set_to_a_kiro_cli_builtin_names_the_managed_defau
     assert 'Pick Kiro Crew\'s default agent "kirocrew" instead' in str(caught.value)
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # the memo is the fabric's; off reads every time
 def test_owning_app_lookup_rereads_an_app_only_when_its_files_change(agents_dir, monkeypatch):
     """Each chat start asks who owns its agent. An app whose manifest and agent files
     are unchanged since its last read is not read again; an edited agent file is."""
@@ -436,6 +437,34 @@ def test_owning_app_lookup_rereads_an_app_only_when_its_files_change(agents_dir,
     assert manager_mod.owning_app_for_agent("renamed").app == APP
 
 
+def test_off_owning_app_lookup_reads_an_unchanged_app_on_every_lookup(agents_dir, monkeypatch):
+    """With the Runtime Fabric off, as on main, every lookup reads the app's files again,
+    however old they are."""
+    import time as time_mod
+
+    from kiro_crew.apps import manager_lookup
+
+    _install_app(enabled=True)
+    clock = ManualClock(start=(time_mod.time_ns() + 10 * manager_lookup._RACY_WINDOW_NS) / 1e9)
+    clock.install(monkeypatch, manager_lookup)
+    reads: list[str] = []
+    real = manager_lookup._owner_json
+
+    def counting(path, **kwargs):
+        reads.append(Path(path).name)
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(manager_lookup, "_owner_json", counting)
+    assert manager_mod.owning_app_for_agent("worker").app == APP
+    first = list(reads)
+    assert first
+    reads.clear()
+    assert manager_mod.owning_app_for_agent("worker").app == APP
+    assert reads == first
+    assert str(manager_mod.app_dir(APP)) not in manager_lookup._DECLARED_MEMO
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")  # the memo is the fabric's; off reads every time
 def test_an_answer_read_from_no_file_is_never_remembered(tmp_path, monkeypatch):
     """The memo keeps an answer only while every file it was read from stats the same,
     so a read that noted no file has nothing to stand on and is read again."""
@@ -455,6 +484,7 @@ def test_an_answer_read_from_no_file_is_never_remembered(tmp_path, monkeypatch):
     assert str(entry) not in manager_lookup._DECLARED_MEMO
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # the memo is the fabric's; off reads every time
 def test_owning_app_lookup_stamps_only_the_agent_paths_the_screen_accepts(
     agents_dir, monkeypatch, tmp_path
 ):
@@ -481,6 +511,7 @@ def test_owning_app_lookup_stamps_only_the_agent_paths_the_screen_accepts(
     assert refused not in stamped
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # the memo is the fabric's; off reads every time
 @pytest.mark.parametrize("which", ["installed.json", "app.json", "agent"])
 def test_a_file_the_owner_screen_refuses_is_never_stat_ed_and_never_remembered(
     agents_dir, monkeypatch, which
@@ -574,6 +605,7 @@ def test_an_app_with_one_bad_agent_file_still_owns_its_good_agent(agents_dir, mo
     assert len(asked) == 2
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # the memo is the fabric's; off reads every time
 @pytest.mark.parametrize(
     "refused_read", ["installed.json", "app.json", "agent rel", "agent spec", "screened root"]
 )
