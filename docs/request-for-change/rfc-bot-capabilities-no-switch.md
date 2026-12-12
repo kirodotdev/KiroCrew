@@ -1,6 +1,6 @@
 ---
 title: Every Bot can ask for its worker's capabilities, with no per-Bot switch
-status: draft
+status: accepted
 author: kirocrew agent session, directed by the repository owner
 created: 2026-12-11
 last-audited: 2026-12-12
@@ -14,15 +14,15 @@ superseded-by: []
 
 # RFC: Every Bot can ask for its worker's capabilities, with no per-Bot switch
 
-**Status:** `draft`. The repository owner decided this on 2026-12-11
-(owner decision 2026-12-11); a maintainer's design sign-off is requested
-here. Nothing is on main. The implementation is
+**Status:** `accepted` 2026-12-12 by maintainer bolichen97 in
+[the sign-off on #51442](https://github.com/kirodotdev/KiroCrew/pull/51442#issuecomment-7656732104),
+as written, including the accepted risk in its threat section. The repository
+owner decided this on 2026-12-11 (owner decision 2026-12-11). Nothing is on main. The implementation is
 [#51344](https://github.com/kirodotdev/KiroCrew/pull/51344); this document
 lands on its own because #51344 removes a preview gate and reverses what three
 RFCs here describe (one `implemented`, one `partial`, one `draft`), and the First Principles lane reads that decision from
 the base. Code on main was read at `e2be22e558`; the head of #51344 was read at
-`128b1d529a`. On sign-off the status becomes `accepted`; #51344 sets
-`implemented`.
+`128b1d529a`. #51344 sets `implemented`.
 
 ## 1. Problem
 
