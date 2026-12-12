@@ -17,8 +17,16 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from slack_owner_trust_helpers import run_shared_users_at_owner_trust
 
 from kiro_crew.slack import turn_requester
+
+
+@pytest.fixture(autouse=True)
+def _shared_users_at_owner_trust(monkeypatch):
+    """These tests cover the ``owner`` trust level (``slack.shared_access.trust``)."""
+    run_shared_users_at_owner_trust(monkeypatch)
+
 
 # Skipped, not a collection error, on a tree without the gate (prove.py's reverted run),
 # so the red-without-fix test beside it in test_slack_shared_access_owner_data.py still runs.

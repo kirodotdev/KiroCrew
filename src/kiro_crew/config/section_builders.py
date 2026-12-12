@@ -95,6 +95,7 @@ from kiro_crew.config.sections import (
     CODE_CHANNEL_APPROVAL_MODES,
     CODE_CHANNEL_DEFAULT_MAX,
     DEDUP_EVERY_N_SWEEPS_MAX,
+    DEFAULT_SHARED_TRUST,
     EMBED_RATE_LIMIT_MAX,
     EXTRACTION_POOL_SIZE_MAX,
     EXTRACTION_POOL_SIZE_MIN,
@@ -130,6 +131,9 @@ from kiro_crew.config.sections import (
     _validated_stt_model,
     _validated_stt_provider,
     coerce_effort,
+    shared_trust_by_user,
+    shared_trust_level,
+    shared_trust_problems,
     shared_user_ids,
 )
 from kiro_crew.config.service_sections import (
@@ -926,13 +930,23 @@ def _build_slack_config(slack_data: dict) -> SlackConfig:
     )
 
 
+#: Problems already logged, so a config read on every event reports each one once.
+_REPORTED_TRUST_PROBLEMS: set[str] = set()
+
+
 def _build_shared_access(raw: object) -> SlackSharedAccessConfig:
     """``slack.shared_access``: switches on only for a literal ``true``, ids well-formed."""
     data = _safe_dict(raw)
+    for problem in shared_trust_problems(data):
+        if problem not in _REPORTED_TRUST_PROBLEMS:
+            _REPORTED_TRUST_PROBLEMS.add(problem)
+            logger.error("config: %s", problem)
     return SlackSharedAccessConfig(
         enabled=data.get("enabled") is True,
         user_ids=shared_user_ids(data.get("user_ids")),
         verify_with_slack=data.get("verify_with_slack") is True,
+        trust=shared_trust_level(data.get("trust")) or DEFAULT_SHARED_TRUST,
+        trust_by_user=shared_trust_by_user(data.get("trust_by_user")),
     )
 
 

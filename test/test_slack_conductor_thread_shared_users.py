@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, PropertyMock
 
 import pytest
+from slack_owner_trust_helpers import run_shared_users_at_owner_trust
 from test_slack_conductor_thread_commands import (  # noqa: F401
     OTHER_SHARED,
     OWNER,
@@ -43,6 +44,13 @@ from kiro_crew.slack.code_channels.shared_refusal import (
 )
 from kiro_crew.slack.code_channels.store import Binding, store
 from kiro_crew.slack.turn_requester import turn_requester
+
+
+@pytest.fixture(autouse=True)
+def _shared_users_at_owner_trust(monkeypatch):
+    """These tests cover the ``owner`` trust level (``slack.shared_access.trust``)."""
+    run_shared_users_at_owner_trust(monkeypatch)
+
 
 CODE_CHANNEL = "C0CODE00001"
 OTHER_BOT = "U0OTHERBOT1"

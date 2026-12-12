@@ -14,11 +14,19 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from slack_owner_trust_helpers import run_shared_users_at_owner_trust
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.section_builders import _build_slack_config
 from kiro_crew.messaging import session_trust
 from kiro_crew.slack import handler, shared_access
+
+
+@pytest.fixture(autouse=True)
+def _shared_users_at_owner_trust(monkeypatch):
+    """These tests cover the ``owner`` trust level (``slack.shared_access.trust``)."""
+    run_shared_users_at_owner_trust(monkeypatch)
+
 
 OWNER = "UOWNER0001"
 FRIEND = "UFRIEND001"

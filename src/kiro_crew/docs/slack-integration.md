@@ -469,18 +469,38 @@ confirmed by Slack: remove them, or fix what their row says, first.
   admission), never the message text. List and switch changes are logged as
   `slack.shared_access.*`.
 
-**Approval mode in a shared user's turn.** A shared user's turn runs under the
-owner's approval mode. With the default `agent.approval_mode` of `auto`, or while
-the owner's `!yolo` is on, their tool calls run without a prompt. The deny rules,
-sensitive-path checks and governance ceiling still apply first. The owner's
-session Trust does not cover a shared user. Their own `!trust` covers only their
-own turns in that thread. They cannot turn `!yolo` on or off or change the mode.
-Only add people you would let run the owner's tools.
+**Trust level.** You choose what a shared user's tool calls may do without you,
+with `slack.shared_access.trust` for everyone on the list and
+`slack.shared_access.trust_by_user` (member ID to level) for one person:
+
+- `prompt` (the default): every tool call asks, even under `agent.approval_mode`
+  `auto` or while your `!yolo` is on. The shared user answers their own prompt.
+  Their own `!trust` covers their own turns in that thread.
+- `owner`: they run under your approval mode, so `auto` and an active `!yolo`
+  approve their tool calls without a prompt. Only give this to people you would
+  let run your tools.
+- `chat`: no tools. Their turn runs a tool-less agent with a minimal prompt
+  (none of your memory, lessons or history), in a session of their own. A
+  review-mode channel does not serve a `chat` user.
+
+Code channels, Conductor threads and threads linked to a dashboard chat run
+under their own approval settings, so only a shared user at `owner` can open or
+use one; anyone else is told so.
+
+At every level the deny rules, sensitive-path checks and governance ceiling apply
+first, your session Trust does not cover a shared user, and a shared user cannot
+turn `!yolo` on or off or change the mode. Trusted bots are not shared users and
+keep running under your mode, `!yolo` and session Trust.
+
+**Upgrading.** Before this setting a shared user ran under your approval mode.
+Now the default is `prompt`, so their tool calls ask. To keep the old behaviour,
+set `slack.shared_access.trust` to `owner`.
 
 The owner-only line is a judgment call recorded in the design note
 (`docs/request-for-change/rfc-slack-shared-access.md`); the agent itself still
-runs with the owner's tools in a shared user's turn, so a tool call the owner
-would allow is allowed for them too, including the Crew tools
+runs with the owner's tools in a shared user's turn, so at the `prompt` and
+`owner` trust levels a tool call the owner would allow can run for them too
+(after their own approval at `prompt`), including the Crew tools
 that list sessions, read transcripts and memory, save lessons, and manage
 artifacts and schedules.
 

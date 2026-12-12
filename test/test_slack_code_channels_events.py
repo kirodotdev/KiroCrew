@@ -14,12 +14,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from slack_code_channels_helpers import OWNER, SELF_USER, Env, make_env, mention
+from slack_owner_trust_helpers import run_shared_users_at_owner_trust
 
 from kiro_crew.config.loader import KiroCrewConfig, MessagingConfig
 from kiro_crew.slack import features
 from kiro_crew.slack.code_channels.classifier import RouteDecision
 from kiro_crew.slack.code_channels.store import Binding
 from kiro_crew.slack.events import SeenCache, _route_message
+
+
+@pytest.fixture(autouse=True)
+def _shared_users_at_owner_trust(monkeypatch):
+    """These tests cover the ``owner`` trust level (``slack.shared_access.trust``)."""
+    run_shared_users_at_owner_trust(monkeypatch)
+
 
 pytestmark = pytest.mark.asyncio
 
