@@ -398,10 +398,11 @@ Three structural facts explain most of the rest:
   run's changed-files loop does not load it: on a test-only pull request that
   loop, run on every shard, is the flake check for the changed tests, and a
   retry would turn a test that fails on some shards green. The Linux and macOS
-  shards do not load it: their runs collect coverage, which the retry pass
-  drops. It
-  does nothing unless `CI_SHARD_RETRY=1` and
-  `CI_SHARD_RETRY_EVENT=pull_request`, so main keeps every flaky red. When 1 to 5
+  shards do not load it. The Linux runs measure the coverage Coverage Gate
+  judges, and `test/test_ci_windows_shard_retry.py` keeps the plugin out of
+  every invocation that measures coverage. It does nothing unless
+  `CI_SHARD_RETRY=1` and `CI_SHARD_RETRY_EVENT=pull_request`, so main keeps
+  every flaky red. When 1 to 5
   tests failed in setup, call or teardown, one fresh serial pytest pass with the
   session's own arguments runs only those tests; the job turns green only if all
   of them pass. More than 5 failures, a crashed worker, a collection error, a
@@ -420,7 +421,13 @@ Three structural facts explain most of the rest:
   flaky is not caught by this rule: that test is retried, and the record and the
   job summary are its trace. Report-writing options
   (`--junitxml`, `--report-log`, `--cov*`, `--json-report*`) are dropped from the
-  retry so the first session's reports stay whole. Each retried test is one JSON
+  retry so the first session's reports stay whole. A session that measured
+  coverage gives the retry its coverage sources and settings by a separate
+  input, rebuilt from its parsed options: the retry adds what the retried tests
+  cover to the session's coverage data (`--cov-append`) and writes no report.
+  It runs with `--dist=no` when the session had a distribution mode, so
+  pytest-cov records test contexts as it does in the session's workers.
+  Each retried test is one JSON
   line (`nodeid`, `first_failure`, `outcome`, `shard`, `head_sha`;
   `scripts/ci_shard_retry_record.py` writes and reads it) in
   `CI_SHARD_RETRY_RECORD`, default `ci-shard-retry.jsonl` under `$RUNNER_TEMP`;

@@ -164,7 +164,8 @@ def turn_off(store: la.LocalAuthorization, app: str, *, caller: str) -> str | No
     grant already paused."""
     la._require_subject(caller)
     now = store._clock()
-    with la._LOCK:
+    # A pause revokes nothing, but its write may drop an expired grant whose stream goes.
+    with store._revocations(announce=False), la._LOCK:
         state = store._load()
         live = _live_of(state, app)
         if not live:

@@ -490,6 +490,7 @@ from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for py
 )
 from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_chat_turn_event_writes,
     _forget_dashboard_plain_caches,
     _forget_seen_notifications_file,
     _isolate_builtin_template_scan,

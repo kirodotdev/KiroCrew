@@ -239,6 +239,8 @@ A job a Bot makes with `cron_add` runs on that Bot's worker, so it also follows 
 
 The dashboard and Slack `cron list` command show the next scheduled run time for each job, making it easy to see when jobs will fire next.
 
+On the Schedule page the Next Run column counts down while the page stays open, and says **now** once a run is due. A job added, paused, changed or removed from another process, such as `kirocrew cron add` in a terminal, appears on an open Schedule page within about 30 seconds, when the gateway next reads the job store; the page does not need to be reopened.
+
 ## Silent Mode
 
 Jobs with `silent: true` suppress auto-delivery to Slack and dashboard. The agent decides when to notify using the `send_message` MCP tool. Useful for monitoring jobs that should only alert when something changes.

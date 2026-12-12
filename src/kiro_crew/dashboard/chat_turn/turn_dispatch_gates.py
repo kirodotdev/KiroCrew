@@ -1118,6 +1118,7 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     turn._crew_log_turn_open = _crew_log_turn_open
     # And the cycle has a provider-backed reply to title and summarize.
     turn_exit.reached_provider = True
+    turn_exit.turn_no = _crew_log_turn_no
     # The turn's first model call, opened only once the turn is AUTHORIZED and
     # immediately before the stream. Written any earlier, every refused
     # dispatch would leave a step/started for a model call that never ran and

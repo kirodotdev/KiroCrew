@@ -68,7 +68,6 @@ if TYPE_CHECKING:
         _app_search,
         _filed_in_folder,
         _guarded_tail_wanted,
-        _has_user_content,
         _is_machine_only_session,
         _is_user_listed_row,
         _mark_open_sessions,
@@ -274,6 +273,7 @@ if TYPE_CHECKING:
     from kiro_crew.history import transcript_stems  # noqa: F401
     from kiro_crew.history import transcript_withholds_derivation  # noqa: F401
     from kiro_crew.history_search import SearchRows  # noqa: F401
+    from kiro_crew.history_search import _has_user_content  # noqa: F401
     from kiro_crew.history_search import search_candidate_cap  # noqa: F401
     from kiro_crew.history_search import search_coverage  # noqa: F401
     from kiro_crew.history_search import semantic_incomplete  # noqa: F401

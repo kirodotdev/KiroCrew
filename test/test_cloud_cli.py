@@ -863,7 +863,7 @@ class TestDoctor:
             ("other_owner", "Install a copy with AWS's own installer, then rerun."),
             ("world_writable", "and rerun. Do not make it pass by changing its permissions"),
             ("root_gateway", "Start the gateway from a regular account instead of root"),
-            ("strict_policy", "Install it where only root can change the file"),
+            ("strict_policy", "Under the strict check, a program in /usr/local/bin is used"),
         ],
     )
     def test_doctor_reports_a_refused_aws_cli_as_refused_not_missing(

@@ -683,9 +683,13 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      `404 not_found`,
      `GET /v1/crew/events` (`crew_api_events`), which reads the event stream of a
      conversation its own grant opened for a credential that holds
-     `conversations:read`, any other conversation being `404 not_found` and the
-     instance stream `403 owner_only`; the credential is judged again
-     (`app_credential_refusal_now`) while its stream or its wait is open, and
+     `conversations:read`, any other conversation being `404 not_found`, and
+     its own grant's instance stream for a credential that holds `chats:list`
+     (`chat.turn.completed` for the chats its chat list shows,
+     `crew_api_chat_turn_events`), `403 insufficient_scope` without it; the
+     credential is judged again
+     (`app_credential_refusal_now`) while its stream or its wait is open (a
+     revoke also removes the grant's instance stream, which wakes them), and
      the six conversation routes (`crew_api_conversations`,
      `crew_api_conversation_lists`), which create, update and delete a
      conversation of its own grant for a credential that holds `responses:write`

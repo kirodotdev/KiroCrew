@@ -190,7 +190,10 @@ queue card at the head of the target's queue, unless it was already handed to
 the harness, so a restart never runs it twice. While
 `agent.peer_steer_loss_recovery` is off, a held peer steer injected into a Claude
 Code, Codex, Goose, Pi or OpenCode turn can still be dropped by that harness; its
-sender is told it may not have run and the receipt reads `unconfirmed@<time>`. A
+sender is told it may not have run and the receipt reads `unconfirmed@<time>`.
+Such a steer is not queued either: the send reply and the `session_status` row
+both say to check the target with `session_read_message` and send it again if
+the target did not act on it. A
 steer sent while the target's turn is ending is queued
 for its next turn, not held, and so is a steer to a target whose harness cannot
 take one. `steer` is ignored on an idle target, because

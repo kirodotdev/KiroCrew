@@ -178,8 +178,8 @@ def session_unusable(report: dict[str, Any] | None) -> dict[str, str]:
     failures = report.get("failures")
     reasons = failures if isinstance(failures, dict) else {}
     unusable: dict[str, str] = {}
-    # The host's and the owner's own decisions first: the report also files a server
-    # the host reports disabled under ``failed`` (``McpSessionReport.not_ready``).
+    # The host's and the owner's own decisions first (``McpSessionReport.not_ready``),
+    # so a state wins over any bucket that also names the server.
     states = report.get("states")
     for state, how in _STATE_HOW:
         for name in _strings(states.get(state) if isinstance(states, dict) else None):

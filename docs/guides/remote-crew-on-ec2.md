@@ -264,7 +264,10 @@ gateway started from the Dock or Finder has a minimal `PATH`.
   so the gateway leaves that folder off the `PATH` it gives the `aws` and `ssh`
   programs it starts. Session Manager connects fail until the folder's owner or
   permissions are fixed; that is the administrator's change, so no command is
-  offered. The doctor, launch and connect subcommands of the cloud CLI print the
+  offered. With the strict check on (`KIROCREW_PROVIDER_BIN_STRICT=1`) the row
+  instead asks for the folder, every folder above it and the `aws` and
+  `session-manager-plugin` in it to be changeable only by root, with no symbolic
+  links. The doctor, launch and connect subcommands of the cloud CLI print the
   same warning and go on.
 - **"Your AWS credentials were not checked. Found at `<path>`, but … will not
   run it: `<reason>`."** The same check refused the `aws` binary at the path the row names,
