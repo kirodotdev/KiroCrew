@@ -5464,7 +5464,14 @@ parts:
   session reports to the Bot's thread as one of its workers
   (`mate_thread_wakes.note_cron_result`), recognised only on attested state:
   the job's own `cron:` key, a capture naming `job.member_id`, a turn on that
-  Bot's worker (`test_cron_crewmate_report.py`). Its report carries the
+  Bot's worker (`test_cron_crewmate_report.py`). A run that ends quietly, as a
+  worker's quiet turn does, reports nothing and leaves a pending report as it
+  was: its turn completed `nothing_to_do` (named by the call's identity through
+  `person_only_directive_refuser`'s `completed` set) and wrote no reply, with no
+  early stop, refused directive or refused or unresolved call for its result to
+  name (`cron_verdict._cron_quiet_end`, both the single-agent and the sequence
+  site, the sequence on its last agent's turn; `test_cron_quiet_end_report.py`).
+  Every other leg of the run's delivery is unchanged. Its report carries the
   worker report's unusable-server line, read from the cron session's own MCP
   report at delivery (`mate_thread_wakes.provider_mcp_payload`).
   The job is one worker whatever its session keys: a stateless job's runs

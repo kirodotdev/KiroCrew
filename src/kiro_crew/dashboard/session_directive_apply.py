@@ -143,7 +143,7 @@ def refuse_user_origin_directive(session_key: str, kind: str) -> str:
 
 
 def person_only_directive_refuser(
-    session_key: str, refusals: list[str]
+    session_key: str, refusals: list[str], *, completed: set[str] | None = None
 ) -> Callable[[Any], Awaitable[None]]:
     """Return a ``stream_and_collect`` ``on_event`` that refuses person-only directives.
 
@@ -154,7 +154,9 @@ def person_only_directive_refuser(
     the way the dashboard's out-of-band claim names it
     (``directive_tool_from_call``), never from the result body, which a harness
     may reshape (KAS). Nothing is applied, so a forged title buys only a refusal
-    line. Every other directive is left unread.
+    line. Every other directive is left unread, except that each directive
+    tool the turn completes is added to *completed* when the caller passes one
+    (a cron turn reads ``nothing_to_do`` there to tell a quiet run).
     """
     from kiro_crew import session_directive
     from kiro_crew.agent_sdk.context import CONTEXT_EVENT_TOOL_RESULT
@@ -186,6 +188,8 @@ def person_only_directive_refuser(
         if event.tool_final:
             trusted_calls.discard(call_id)
             tool = call_tools.pop(call_id, "")
+            if tool and completed is not None:
+                completed.add(tool)
             if tool in USER_ORIGIN_DIRECTIVES:
                 refusals.append(refuse_user_origin_directive(session_key, tool))
 
