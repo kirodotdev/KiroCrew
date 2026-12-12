@@ -32,19 +32,10 @@ PAGE_CAP = 2000
 LABEL_CHARS = 80
 
 
-def child_tied_to_gateway() -> bool:
-    """Whether the layout build child is tied to the gateway that started it
-    (:mod:`kiro_crew.memory_graph_build_child`), and the gateway builds layouts
-    before their first open. True on every platform; on Windows the gateway's pid
-    alone ties the child. The one place that decides; the callers ask it."""
-    return True
-
-
 def building_name(attempt: object) -> str:
-    """The work file one build *attempt* writes before it is adopted. Where the
-    child is tied to the gateway the service names each attempt by its pid and a
-    random part, so no two attempts, even of one pid across an in-place restart,
-    share a file; an untied child's attempt is named by its pid alone."""
+    """The work file one build *attempt* writes before it is adopted. The service
+    names each attempt by its pid and a random part, so no two attempts, even of
+    one pid across an in-place restart, share a file."""
     return f".{GRAPH_LAYOUT_FILE}.{attempt}{BUILDING_SUFFIX}"
 
 
