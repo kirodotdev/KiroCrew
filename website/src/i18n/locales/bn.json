@@ -8564,7 +8564,9 @@
       "unknown": "অজানা"
     },
     "frameLinkBridge": {
-      "openHost": "{{host}} খোলো"
+      "openHost": "{{host}} খোলো",
+      "openChat": "চ্যাট খোলো",
+      "openPage": "পেজ খোলো"
     },
     "useArtifactFolders": {
       "move_refused": "আর্টিফ্যাক্টটি সরানো যায়নি।"

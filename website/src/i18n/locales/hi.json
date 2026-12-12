@@ -8564,7 +8564,9 @@
       "unknown": "अज्ञात"
     },
     "frameLinkBridge": {
-      "openHost": "{{host}} खोलो"
+      "openHost": "{{host}} खोलो",
+      "openChat": "चैट खोलो",
+      "openPage": "पेज खोलो"
     },
     "useArtifactFolders": {
       "move_refused": "आर्टिफ़ैक्ट नहीं ले जाया जा सका।"

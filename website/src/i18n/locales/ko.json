@@ -8398,7 +8398,9 @@
       "unknown": "알 수 없음"
     },
     "frameLinkBridge": {
-      "openHost": "{{host}} 열기"
+      "openHost": "{{host}} 열기",
+      "openChat": "채팅 열기",
+      "openPage": "페이지 열기"
     },
     "useArtifactFolders": {
       "move_refused": "아티팩트를 이동하지 못했습니다."

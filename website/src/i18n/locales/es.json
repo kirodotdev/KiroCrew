@@ -8730,7 +8730,9 @@
       "unknown": "Desconocido"
     },
     "frameLinkBridge": {
-      "openHost": "Abrir {{host}}"
+      "openHost": "Abrir {{host}}",
+      "openChat": "Abrir chat",
+      "openPage": "Abrir página"
     },
     "useArtifactFolders": {
       "move_refused": "El artefacto no se movió."

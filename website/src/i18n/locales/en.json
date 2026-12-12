@@ -3776,7 +3776,9 @@
       "git": "Git"
     },
     "frameLinkBridge": {
-      "openHost": "Open {{host}}"
+      "openHost": "Open {{host}}",
+      "openChat": "Open chat",
+      "openPage": "Open page"
     },
     "useArtifactFolders": {
       "move_refused": "The artifact was not moved."

@@ -8564,7 +8564,9 @@
       "unknown": "Unbekannt"
     },
     "frameLinkBridge": {
-      "openHost": "{{host}} öffnen"
+      "openHost": "{{host}} öffnen",
+      "openChat": "Chat öffnen",
+      "openPage": "Seite öffnen"
     },
     "useArtifactFolders": {
       "move_refused": "Das Artefakt konnte nicht verschoben werden."
