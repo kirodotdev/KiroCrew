@@ -455,8 +455,11 @@ def test_a_rebuild_sets_the_create_counter_to_what_the_record_holds(monkeypatch)
     assert wl.read_conductor(CONDUCTOR).created_total == 2
 
 
-def _seed_cached_cap(goal_version: int, base: int, concurrency_cap: int = 6) -> None:
-    """Write a cached header carrying the goal's cap, as goal writes would leave it."""
+def _seed_cached_cap(
+    goal_version: int, base: int, concurrency_cap: int = 6, given: bool = False
+) -> None:
+    """Write a cached header carrying the goal's cap, as goal writes would leave it;
+    *given* adds the mark a goal write that passed the cap leaves with the fabric on."""
     wl.ensure_conductor(CONDUCTOR, goal="ship it")
     header_path = wl.conductor_dir(CONDUCTOR) / "conductor.json"
     stored = json.loads(header_path.read_text(encoding="utf-8"))
@@ -464,6 +467,7 @@ def _seed_cached_cap(goal_version: int, base: int, concurrency_cap: int = 6) -> 
         goal_version=goal_version,
         concurrency_cap=concurrency_cap,
         goal_items_base=base,
+        **({"concurrency_cap_set": True} if given else {}),
     )
     header_path.write_text(json.dumps(stored), encoding="utf-8")
 
@@ -477,10 +481,11 @@ def test_a_clean_rebuild_keeps_the_cached_goal_caps(monkeypatch):
         "read_slot_projection",
         lambda slot, name, **_kw: SimpleNamespace(value=fold if name == "work" else {}),
     )
-    _seed_cached_cap(goal_version=1, base=1, concurrency_cap=9)
+    _seed_cached_cap(goal_version=1, base=1, concurrency_cap=9, given=True)
     wl.rebuild_from_projection(CONDUCTOR)
     header = wl.read_conductor(CONDUCTOR)
     assert (header.concurrency_cap, header.goal_items_base) == (9, 1)
+    assert header.concurrency_cap_set is True
 
 
 def test_a_clean_rebuild_of_an_upgraded_header_counts_from_the_upgrade(monkeypatch):
