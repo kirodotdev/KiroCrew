@@ -460,6 +460,7 @@ from conftest_floor_tmp import (  # noqa: E402,F401 -- bound for pytest and for 
     _TMP_ENV_VARS,
     _TMP_PER_TEST,
     _TMP_PER_TEST_ENV,
+    _TMP_RECORD_FULL,
     _TMP_RESIDUE_STRICT_ENV,
     _TMP_TEST_STARTS,
     _check_the_checkout,
@@ -1636,7 +1637,8 @@ def _isolate_tempfile_base(tmp_path_factory):
     _RUN_TEMP_ROOTS.append(str(base))
     _redirect_tempfile_base(base)
     # ``tempfile.tempdir`` verbatim: it is the ``dir`` every bare call joins its name to.
-    _TMP_CREATOR_BASE[0] = tempfile.tempdir or ""
+    # Per-test mode names the culprit by its own base, so nothing is recorded there.
+    _TMP_CREATOR_BASE[0] = "" if _TMP_PER_TEST else (tempfile.tempdir or "")
     previous_ceiling = os.environ.get("GIT_CEILING_DIRECTORIES")
     _stop_git_discovery_above_the_temp_roots(base, tmp_path_factory)
     try:

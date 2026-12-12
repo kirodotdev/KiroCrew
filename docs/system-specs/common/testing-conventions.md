@@ -2490,14 +2490,24 @@ measures, never above.
   the fixture audit below exists to avoid.
 
   Without that mode, each name carries a creator note from the worker's `tempfile`
-  audit hook (`test/conftest_floor_tmp.py`). `made by tempfile during <test>` names the
-  test that made the entry, and `through another spelling of this base: <path>` means
-  that call reached the base through a different path string (a `\\?\` prefix, an 8.3
-  short name). `not made by tempfile in this worker` means a child process made it. For
-  that case the note adds the entry's creation time and the test that was running then,
-  `created <UTC>, while or after <test> ran`. Start the hunt at that test, not at the one
-  the error is attached to. A child that is killed before its `finally` runs leaves its
-  temp dirs behind, so check whether that test kills a child that makes them.
+  audit hook (`test/conftest_floor_tmp.py`):
+
+  | Note | Meaning |
+  |---|---|
+  | `made by tempfile during <test>` | that test made it |
+  | `... on thread '<name>' ...` | a thread made it, maybe one an earlier test left running |
+  | `... after <test> finished: a thread or callback it left running` | made between tests |
+  | `... before the first test (collection or a session fixture)` | made before any test |
+  | `..., through another spelling of this base: <path>` | the call reached the base through another path string (a `\\?\` prefix, an 8.3 short name) |
+  | `not made by tempfile in this worker: a child process, or a direct mkdir/open` | no `tempfile` call in the worker made it |
+
+  The last note adds `created <UTC>, while or after <test> ran` (or `before the first
+  test`): the entry's creation time and the test that had started last then. Linux has
+  no creation time, so there it reads `last changed`, which can name a later test. If
+  the creator record filled up, the note says so, because then a worker call may have
+  made the entry. Start the hunt at the named test, not at the one the error is attached
+  to. A child that is killed before its `finally` runs leaves its temp dirs behind, so
+  check whether that test kills a child that makes them.
 
 - **A missing host capability is guarded on the TEST, never deselected on the file.**
   `--deselect` is the wrong tool three ways: it is invisible in the run output, it takes

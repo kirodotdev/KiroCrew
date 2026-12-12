@@ -339,15 +339,20 @@ _TMP_CREATOR_BASE: list[str] = [""]
 #: ``tempfile`` made it, whether that test was still running, the creating thread's name
 #: when it was not the main thread). The thread matters because a thread one test left
 #: running can create during a LATER test, which the nodeid alone would blame. Bounded so
-#: a suite that makes many bare temp dirs cannot grow it without limit; past the cap a
-#: residue entry is simply reported without a creator, as it was before this existed.
+#: a suite that makes many bare temp dirs cannot grow it without limit.
 _TMP_CREATORS: dict[str, tuple[str, bool, str]] = {}
 _TMP_CREATORS_CAP = 200_000
 
 #: The same record for an entry ``tempfile`` made under any OTHER folder, plus that folder.
 #: A residue name found here was made in this worker through another spelling of the base
 #: (an extended-length ``\\?\`` prefix, an 8.3 short name), which the exact match misses.
+#: Its own, smaller cap, so ``dir=`` calls elsewhere never use up the base's budget.
 _TMP_ELSEWHERE: dict[str, tuple[str, bool, str, str]] = {}
+_TMP_ELSEWHERE_CAP = 50_000
+
+#: Set once a record above was full and a call went unrecorded, so the report does not
+#: read a missing record as proof that a child process made the entry.
+_TMP_RECORD_FULL: list[bool] = [False]
 
 #: (wall-clock start, nodeid) of each test this worker ran, in run order. A residue entry
 #: no ``tempfile`` call here made -- a child process made it -- is placed in this timeline
@@ -363,51 +368,62 @@ def _note_tmp_creator(args: tuple, nodeid: str, active: bool) -> None:
     it changes timing enough that a leak which shows on one CI run in three never shows
     under it. This answers the same question in the run that leaks, at the cost of a dict
     entry per bare temp entry. Any thread counts, which is the point: an entry made after
-    its test finished names a thread or callback that test left running.
+    its test finished names a thread or callback that test left running. Never raises:
+    an exception from an audit hook aborts the call it watches.
     """
-    base = _TMP_CREATOR_BASE[0]
-    if not base or len(_TMP_CREATORS) + len(_TMP_ELSEWHERE) >= _TMP_CREATORS_CAP:
-        return
     try:
+        base = _TMP_CREATOR_BASE[0]
+        if not base:
+            return
         head, name = os.path.split(args[0])
+        if head == base:
+            record: dict = _TMP_CREATORS
+            cap = _TMP_CREATORS_CAP
+        else:
+            record, cap = _TMP_ELSEWHERE, _TMP_ELSEWHERE_CAP
+        if len(record) >= cap:
+            _TMP_RECORD_FULL[0] = True
+            return
+        thread = threading.current_thread()
+        found = (nodeid, active, "" if thread is threading.main_thread() else thread.name)
+        record[name] = found if record is _TMP_CREATORS else (*found, sys.intern(head))
     except Exception:  # noqa: BLE001 - an audit hook must never break the call it watches
         return
-    thread = threading.current_thread()
-    thread_name = "" if thread is threading.main_thread() else thread.name
-    if head == base:
-        _TMP_CREATORS[name] = (nodeid, active, thread_name)
-    else:
-        _TMP_ELSEWHERE[name] = (nodeid, active, thread_name, head)
 
 
 def _note_test_start(nodeid: str) -> None:
-    """Add a test to this worker's timeline, within the same bound as the records."""
-    if len(_TMP_TEST_STARTS) < _TMP_CREATORS_CAP:
+    """Add a test to this worker's timeline while the session base is recorded."""
+    if _TMP_CREATOR_BASE[0] and len(_TMP_TEST_STARTS) < _TMP_CREATORS_CAP:
         _TMP_TEST_STARTS.append((time.time(), nodeid))  # flake-ok: compared with file times
 
 
 def _tmp_births(
     base: pathlib.Path, names: Sequence[str], starts: Sequence[tuple[float, str]]
 ) -> dict[str, str]:
-    """When each of *names* under *base* was created, and which test had started last then.
+    """When each of *names* under *base* appeared, and which test had started last then.
 
-    Read before the base is removed. Windows reports the creation time; elsewhere the
-    inode change time stands in for it, which is the same for an entry nothing touched.
+    Read before the base is removed, and it resets :data:`_TMP_RECORD_FULL` for the next
+    session. Windows and macOS report the creation time. Linux reports only the inode
+    change time, which moves whenever the entry's contents change, so it is labelled
+    ``last changed`` there and may name a later test.
     """
+    full, _TMP_RECORD_FULL[0] = _TMP_RECORD_FULL[0], False
     times = [when for when, _nodeid in starts]
     births = {}
     for name in names:
         try:
             info = os.lstat(base / name)
-        except OSError:
+            born = getattr(info, "st_birthtime", None)
+            label = "created"
+            if born is None:
+                born, label = info.st_ctime, "created" if os.name == "nt" else "last changed"
+            stamp = strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(born))
+        except (OSError, OverflowError, ValueError):
             continue
-        born = getattr(info, "st_birthtime", info.st_ctime)
-        stamp = strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(born))
         index = bisect.bisect_right(times, born) - 1
-        births[name] = (
-            f"created {stamp}, while or after {starts[index][1]} ran"
-            if index >= 0
-            else f"created {stamp}, before the first test"
+        when = f"while or after {starts[index][1]} ran" if index >= 0 else "before the first test"
+        births[name] = f"{label} {stamp}, {when}" + (
+            "; the creator record was full, so a worker call may have made it" if full else ""
         )
     return births
 

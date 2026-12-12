@@ -14,16 +14,19 @@ import pathlib
 import tempfile
 
 import pytest
-from host_isolation_floor_helpers import _ROOT_CONFTEST, _root
+from host_isolation_floor_helpers import _root
+
+# The records live in ``conftest_floor_tmp``, which the live root conftest and the
+# ``_root`` copy share, so ``_root`` reads the live records.
+_PER_TEST_SKIP = pytest.mark.skipif(
+    _root._TMP_PER_TEST,
+    reason="per-test diagnostic mode names the culprit by its own base and records nothing",
+)
 
 
-def _live_root_conftest(config: pytest.Config):
-    """The rootdir conftest as pytest loaded it, whose records are the live ones."""
-    for plugin in config.pluginmanager.get_plugins():
-        file = getattr(plugin, "__file__", None)
-        if file and pathlib.Path(file).resolve() == _ROOT_CONFTEST.resolve():
-            return plugin
-    raise AssertionError("the rootdir conftest is not a registered plugin")
+def _born(path: pathlib.Path) -> float:
+    info = os.lstat(path)
+    return getattr(info, "st_birthtime", info.st_ctime)
 
 
 def test_an_entry_made_through_another_spelling_of_the_base_names_its_test(
@@ -50,8 +53,7 @@ def test_an_entry_a_child_made_is_placed_in_this_workers_test_timeline(
     """No ``tempfile`` call in the worker made it, so its creation time names the test
     that was running when a child process made it."""
     (tmp_path / "tmpchild").mkdir()
-    info = os.lstat(tmp_path / "tmpchild")
-    born = getattr(info, "st_birthtime", info.st_ctime)
+    born = _born(tmp_path / "tmpchild")
     starts = [
         (born - 2, "test/test_e.py::test_before"),
         (born - 1, "test/test_e.py::test_spawns_a_child"),
@@ -70,25 +72,30 @@ def test_an_entry_a_child_made_is_placed_in_this_workers_test_timeline(
     assert early["tmpchild"].endswith(", before the first test")
 
 
-@pytest.mark.skipif(
-    bool(os.environ.get("KIROCREW_TMP_PER_TEST")),
-    reason="per-test diagnostic mode gives each test its own base, which is not recorded",
-)
+def test_a_full_creator_record_is_named_instead_of_blaming_a_child(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "tmpunrecorded").mkdir()
+    monkeypatch.setitem(_root._TMP_RECORD_FULL, 0, True)
+
+    births = _root._tmp_births(tmp_path, ["tmpunrecorded"], [])
+
+    assert births["tmpunrecorded"].endswith(
+        "; the creator record was full, so a worker call may have made it"
+    )
+    assert _root._TMP_RECORD_FULL == [False]
+
+
+@_PER_TEST_SKIP
 def test_the_audit_hook_records_an_entry_under_another_folder_with_that_folder(
     request: pytest.FixtureRequest, tmp_path: pathlib.Path
 ) -> None:
-    live = _live_root_conftest(request.config)
     made = pathlib.Path(tempfile.mkdtemp(dir=tmp_path))
 
-    assert made.name not in live._TMP_CREATORS
-    assert live._TMP_ELSEWHERE.get(made.name) == (request.node.nodeid, True, "", str(tmp_path))
+    assert made.name not in _root._TMP_CREATORS
+    assert _root._TMP_ELSEWHERE.get(made.name) == (request.node.nodeid, True, "", str(tmp_path))
 
 
-@pytest.mark.skipif(
-    bool(os.environ.get("KIROCREW_TMP_PER_TEST")),
-    reason="per-test diagnostic mode gives each test its own base, which is not recorded",
-)
+@_PER_TEST_SKIP
 def test_this_test_is_in_the_workers_timeline(request: pytest.FixtureRequest) -> None:
-    live = _live_root_conftest(request.config)
-
-    assert live._TMP_TEST_STARTS[-1][1] == request.node.nodeid
+    assert _root._TMP_TEST_STARTS[-1][1] == request.node.nodeid
