@@ -11,6 +11,7 @@ import pytest
 
 from kiro_crew import atomic_write as aw
 from kiro_crew import platform_compat
+from kiro_crew.config import loader_pipeline
 from kiro_crew.config.loader import (
     DEGRADED_WHOLE_CONFIG,
     KiroCrewConfig,
@@ -460,6 +461,8 @@ class TestConfigOverlayLoad:
         assert cfg.agent.dangerously_skip_permissions is False
 
     def test_world_writable_warning_fires(self, tmp_path: Path, caplog) -> None:
+        """The overlay still loads everywhere; the warning fires on POSIX only, since
+        Windows reports 0o666 for every file that is not read-only."""
         import logging
         import os
 
@@ -478,7 +481,28 @@ class TestConfigOverlayLoad:
             cfg = KiroCrewConfig.load()
 
         assert cfg.agent.dangerously_skip_permissions is True
-        assert "world-writable" in caplog.text
+        assert ("world-writable" in caplog.text) is platform_compat.IS_POSIX
+
+    @pytest.mark.parametrize(("posix", "warns"), [(True, True), (False, False)])
+    def test_world_writable_warning_is_posix_only(
+        self, tmp_path: Path, caplog, monkeypatch, posix: bool, warns: bool
+    ) -> None:
+        """Windows reports 0o666 for every file that is not read-only, so the warning
+        would fire on every Windows overlay read and suggest a chmod that does not exist."""
+        import logging
+        import os
+
+        local_file = tmp_path / "config.local.json"
+        local_file.write_text("{}", encoding="utf-8")
+        # World-writable on purpose: this is the input the overlay check must flag
+        # on POSIX and stay silent about on Windows. A tmp_path file, never published.
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
+        os.chmod(local_file, 0o666)
+        monkeypatch.setattr(platform_compat, "IS_POSIX", posix)
+        reader = loader_pipeline._recording_config_reader([], overlay=True)
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+            reader(local_file)
+        assert ("world-writable" in caplog.text) is warns
 
 
 class TestSubtractOverlay:
