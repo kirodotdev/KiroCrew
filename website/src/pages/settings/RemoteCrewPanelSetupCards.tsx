@@ -87,7 +87,7 @@ export function PrereqCard({
       ? credentialCause.failure
       : preflight.credential_helper_missing
         ? credentialHelperMissingSentence(preflight.credential_helper_missing)
-        : preflight.env_credentials ? envCredentialsSentence() : ''
+        : preflight.env_credentials ? envCredentialsSentence(!!preflight.env_session_token) : ''
   // Under such a sentence the CLI's own text is seldom needed: it folds behind
   // Details (#32095), and the hand-off still carries it.
   const credentialsOutput = (credentialsSentence && preflight?.detail) || undefined
