@@ -833,6 +833,11 @@ class TestDoInstallFailureCleanup:
 
 
 class TestReadThemeBytesNolink:
+    @pytest.mark.parametrize("slug", ["//attacker/share", "../escape", "a/b", "a\\b"])
+    def test_installed_theme_dir_rejects_unsafe_slug(self, themes_dir: Path, slug: str) -> None:
+        with pytest.raises(ValueError, match="invalid theme slug"):
+            th._installed_theme_dir(slug)
+
     def test_unsafe_slug_fails_closed(self, themes_dir: Path) -> None:
         target = themes_dir / "x" / "theme.json"
         _write_json(target, {})
@@ -1047,9 +1052,7 @@ class TestApiThemesInstall:
         allow_install: None,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr(
-            th, "_do_install", lambda stype, source: (None, "nope", 409)
-        )
+        monkeypatch.setattr(th, "_do_install", lambda stype, source, expect: (None, "nope", 409))
         resp = await th.api_themes_install(
             _request(
                 "POST",
@@ -1070,7 +1073,7 @@ class TestApiThemesInstall:
         monkeypatch.setattr(
             th,
             "_do_install",
-            lambda stype, source: (None, th._THEME_GIT_SANDBOX_UNAVAILABLE, 503),
+            lambda stype, source, expect: (None, th._THEME_GIT_SANDBOX_UNAVAILABLE, 503),
         )
 
         resp = await th.api_themes_install(
@@ -1102,7 +1105,7 @@ class TestApiThemesInstall:
             "source": "local",
         }
         monkeypatch.setattr(
-            th, "_do_install", lambda stype, source: (descriptor, None, 200)
+            th, "_do_install", lambda stype, source, expect: (descriptor, None, 200)
         )
         resp = await th.api_themes_install(
             _request(

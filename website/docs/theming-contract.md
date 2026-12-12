@@ -632,3 +632,23 @@ legitimate literals in themes, icons and palettes). The blocking half is
 `src/test/themeColorsRatchet.test.ts`: it holds each file to its count in
 `src/test/themeColors.baseline.json`, so a new literal fails and a removed one
 lowers the entry. `--strict` becomes a CI gate once the baseline is burned down.
+
+## Installing a pack
+
+A pack installs from a local folder, a `github.com` repository URL, or a `.zip`
+archive. A person installs from Settings → Display → Install theme. An agent
+installs by proposing a `theme.install` change card with one of those sources.
+The card shows the pack's name and slug, its source, the validator result
+(level, variable counts, size), whether it replaces an installed pack (with a
+short file diff), and the theme that is currently selected. Nothing is
+installed until the person presses the card's button, which runs the same
+install code as Settings → Display → Install Theme under the owner's dashboard
+session. The agent never receives a token and gains no install route of its own.
+The press installs only the pack the card previewed (same slug, level and file
+digest) into the destination the card previewed (same resolved destination and
+installed-tree digest, including legacy `themes/custom` continuity). A changed
+source or destination is refused until the card is previewed again.
+
+Installing leaves the selected theme unchanged. The card's **Select it after
+install** checkbox is off by default; ticking it switches to the new pack once
+the install succeeds.

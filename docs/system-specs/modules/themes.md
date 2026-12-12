@@ -300,6 +300,72 @@ cannot reach the hardcoded shadow value.
    (the update path); a `409` is returned only when a slug collides with an
    editor-created custom record.
 
+### Install from a change card (`theme.install`)
+
+An agent cannot call `POST /api/themes/install`: the route needs the owner's dashboard
+session, and Kiro Crew does not mint that token for an agent shell. It proposes a
+`theme.install` change card instead (`propose_change`), with `source` set to
+`{type: "local", path}`, `{type: "github", url}` or `{type: "zip", path}` and an optional
+`select` (default `false`). The card's params use the installer's own rules: the GitHub
+URL goes through `theme_validate._theme_github_url_error`, the same check `_clone_github`
+runs, and a folder or archive path goes through the same screens as the dashboard's
+field (`_screen_local_path`, then `is_sensitive_canonical_path`).
+
+- **Admission first**: before any source is read, the card build runs the install route's
+  own `capabilities.theme_install` admission (`_theme_install_admission`, fail closed,
+  SEL-recorded), so a policy that bans theme installs refuses the proposal with
+  `theme_install_denied` and nothing cloned, copied or unpacked (see `governance.md`).
+- **Preview**: the proposal stages the source into a private temp directory and runs
+  `_validate_theme_dir(installing=True)` on that snapshot (`preview_theme_install`),
+  so a pack the install would refuse never becomes a card. The same effective-destination
+  resolver the install uses applies legacy `themes/custom` continuity before the card is
+  built. Under every possible destination's install lock, the preview records the resolved
+  destination and its current tree digest (or an explicit `absent` marker). The live-tree
+  digest opens files without following links, hashes in fixed-size chunks, and refuses a
+  file or cumulative tree beyond the install validator's existing byte ceilings, so a
+  malformed installed pack cannot make preview or apply allocate an unbounded file or
+  record a partial identity. The card then shows the pack name and the slug it installs
+  under, source, level, variable counts, size, whether it replaces that destination (with a
+  short file diff), and the chat slot's selected theme. Nothing is written to the themes
+  directory.
+- **The card names the installed slug**: the preview's Theme row, the card's result line
+  and the outcome the proposing agent reads all name the context's `destination_slug`
+  (falling back to `slug` in a context that has none). The two differ for a legacy pack
+  kept at `themes/custom`: its source `slug` is the hashed `custom-<hash>`, which no
+  installed theme carries, while the pack is installed as `custom` and selected as
+  `custom-custom`. The context's `slug` is read only to verify the source snapshot.
+- **Apply**: the owner's press sends the plan's one step, `POST /api/themes/install`, with
+  the card headers. `change_card_middleware` requires the dashboard owner and an exact
+  match to the previewed body, then the real handler runs, including the
+  governance admission and the SEL audit. A host-side `zip` source is read through
+  `safe_read_file_bytes_nolink` and unpacked by the same `_do_install_zip` an upload uses;
+  its original archive path, rather than only the temporary extraction directory, reaches
+  the destination-containment guard under the destination lock. An uploaded archive body
+  has no host-side source path to preserve, so it carries `None` and only its private
+  temporary extraction directory enters the common install pipeline.
+- **The press installs into the previewed destination**: the source stays writable (or,
+  for GitHub, pushable) between the preview and the press, and another Settings install can
+  also replace the target, so the body match alone binds neither side of the replacement.
+  The preview records the staged snapshot's `slug`, `level` and SHA-256 `digest` over every
+  file's path and bytes, plus the effective destination slug and the installed tree's digest
+  (or `absent`), in the card's private context. `_do_install` stages and validates the source,
+  then takes every lock for the destinations that pack can resolve to, re-runs the shared
+  effective-destination resolver, and compares both identities before promotion. A changed
+  source, a legacy-continuity decision that now resolves elsewhere, or changed destination
+  content is refused with `409` and `code: "changed_since_preview"`; nothing is promoted and
+  the installed packs are untouched. The card records the failure and offers a refresh. An
+  install that no card sent (Settings → Display → Install theme) carries no such record and
+  is not compared.
+- **Selection**: the install never changes the selected theme. With **Select it after
+  install** ticked, the browser selects `custom-<slug>` after the install route returns the
+  slug and the catalog refresh succeeds. If that refresh fails, the card keeps the applied
+  result open in an `ErrorNotice` and offers **Refresh and select**; that retry refreshes the
+  catalog and selects the returned slug without sending the install step again. Without the
+  option ticked, a failed refresh shows no card error: `loadCustomThemes` invalidates the
+  catalog query, whose own retry policy reloads it, and no requested selection remains
+  unfinished.
+- **Undo**: none. The route keeps no copy of a pack it replaces.
+
 ## HTTP Routes
 
 Registered by `dashboard/routes/themes.py` (`register`), except `GET /api/theme/boot`, which `dashboard/routes/realtime.py` registers. The validation/parsing core lives in

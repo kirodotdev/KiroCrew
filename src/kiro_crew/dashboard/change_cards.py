@@ -531,6 +531,7 @@ class CardStore:
                 status,
                 rec["title"],
                 failed_step=error.get("step") if error.get("op") == catalog.OP_APPLY else None,
+                context=rec.get("context"),
             ),
         }
         self._dirty()
@@ -996,7 +997,11 @@ class CardStore:
             rec["finished_at"] = self._clock()
             rec["result"] = {
                 "summary": catalog.result_summary(
-                    rec["kind"], rec["params"], STATUS_FAILED, rec["title"]
+                    rec["kind"],
+                    rec["params"],
+                    STATUS_FAILED,
+                    rec["title"],
+                    context=rec.get("context"),
                 )
             }
             self._dirty()
@@ -1247,6 +1252,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _sync_read_state,
         _template_server_state,
         _template_state_with_skills,
+        _theme_install_context,
         _unified_hunks,
         _unified_range,
         _valid_refs,

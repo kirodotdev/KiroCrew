@@ -70,6 +70,7 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_SETTING_CHANGE,
     KIND_TEMPLATE_MCP_SERVER,
     KIND_TEMPLATE_UPDATE,
+    KIND_THEME_INSTALL,
     LIST_OP_ADD,
     LIST_OP_REMOVE,
     OP_APPLY,
@@ -470,11 +471,33 @@ def result_summary(
     title: str,
     *,
     failed_step: int | None = None,
+    context: dict[str, Any] | None = None,
 ) -> str:
     """One line for the collapsed card and the agent's results block.
 
     *failed_step* is the apply step a ``partial`` card stopped at, when known.
+    *context* is the preview's read-only facts, for a kind whose outcome names
+    something the gateway resolved (a theme's installed slug and level).
     """
+    if kind == KIND_THEME_INSTALL:
+        ctx = context or {}
+        theme_name = str(ctx.get("name") or "theme")
+        # The slug the pack installs under. A legacy ``themes/custom`` pack keeps
+        # that destination, which is not the source snapshot's own ``slug``.
+        slug = str(ctx.get("destination_slug") or ctx.get("slug") or "")
+        level = ctx.get("level")
+        detail = ", ".join(
+            part for part in (slug, f"L{level}" if isinstance(level, int) else "") if part
+        )
+        suffix = f" ({detail})" if detail else ""
+        if status == "applied":
+            return f"Done: installed theme “{theme_name}”{suffix}"
+        if status == "failed":
+            return f"Failed: install theme “{theme_name}”{suffix}"
+        if status == "cancelled":
+            return f"Cancelled: install theme “{theme_name}”"
+        if status == "expired":
+            return f"Expired: install theme “{theme_name}”"
     if kind == KIND_CREWMATE_DASHBOARD_PAGE and status in ("applied", "cancelled", "expired"):
         name = params.get("member")
         if status == "applied":
@@ -708,6 +731,9 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PATCH", "/api/chat/folders/{id}"),
         ("POST", "/api/workflows/definitions"),
         ("PATCH", "/api/workflows/definitions/{workflow_ref}"),
+        # A ``theme.install`` card's press runs the dashboard's Install Theme
+        # route under the owner's cookie; the hook matches the plan exactly.
+        ("POST", "/api/themes/install"),
         ("POST", _memory_kind.PREVIEW_ROUTE),
         ("POST", _memory_kind.APPLY_ROUTE),
         ("POST", "/api/hooks"),
@@ -755,6 +781,8 @@ MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
     ("DELETE", "/api/members/{slug}/import-files"),
     ("POST", "/api/workflows/definitions"),
     ("PATCH", "/api/workflows/definitions/{workflow_ref}"),
+    # A theme pack is third-party content, not a setting: the card is the record.
+    ("POST", "/api/themes/install"),
     # A bot's memory belongs to that bot, never to Global memory: the bulk edit
     # writes its own audit and its own memory events.
     ("POST", _memory_kind.PREVIEW_ROUTE),
@@ -859,6 +887,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _refuse_non_ascii_code,
         _str_list,
         _template_clear,
+        _theme_source,
+        _theme_text,
         _workflow_source,
         check_editable,
         escape_hidden_characters,
@@ -889,6 +919,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _create_schedule_step,
         _cron_body,
         _display,
+        _human_bytes,
         _impact_rows,
         _import_applies_dashboard,
         _import_cron_step,
@@ -910,6 +941,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _step_path_fill,
         _template_chips,
         _template_server_preview,
+        _theme_diff_summary,
+        _theme_source_label,
         _user_fill,
         _widening_row,
         _with_fills,
