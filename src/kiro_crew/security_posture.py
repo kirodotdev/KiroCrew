@@ -761,6 +761,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # scrub the raw error frame kept for the dashboard turn's WARNING (a
         # gate-side log line), so it is not an egress boundary of its own.
         "acp/error_frames.py",
+        # Split out of transport_errors to keep that file under the line cap. It
+        # calls no redactor: the scan matches ``AcpRuntime.redacted_stderr_tail()``
+        # named in a docstring, and every caller redacts the line it keeps.
+        "acp/registration_throttle_signatures.py",
         "acp/runtime_frame_accounting.py",
         # Redacts the tool title in the auto-rejected-permission WARNING (a
         # gate-side log line) and defers user-facing display to the routed
