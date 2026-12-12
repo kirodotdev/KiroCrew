@@ -41,7 +41,12 @@ from typing import Callable
 
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.owner_only_files import mkdirs_owner_only
-from kiro_crew.platform_compat_links import is_link_or_junction, unlink_link_or_junction
+from kiro_crew.platform_compat_links import (
+    PinnedDirectory,
+    is_link_or_junction,
+    pinned_directory,
+    unlink_link_or_junction,
+)
 
 #: The exact pinned versions downloaded and verified. usearch matches the lower
 #: bound of the ``memory-index`` extra (``usearch>=2.26.6,<3`` in ``extras.py``);
@@ -422,8 +427,15 @@ def reset_staging_dir(staging_dir: Path) -> None:
     _refuse_linked_staging(staging_dir)
     budget = [MAX_STAGING_ENTRIES]
     if not _fd_walk_supported():
-        if staging_dir.is_dir():
-            _empty_tree_by_path(staging_dir, budget, 0)
+        # Windows: every step goes through pins of the parent and each directory
+        # below it, so a junction swapped in after a check is refused at the open.
+        with pinned_directory(root) as parent:
+            if parent.is_dir(staging_dir.name):
+                with parent.child(staging_dir.name) as pin:
+                    _empty_tree_pinned(pin, budget, 0)
+            else:
+                # Absent, a planted file or a link: remove the name itself.
+                _best_effort(parent.unlink, staging_dir.name)
         mkdirs_owner_only(staging_dir)
         _refuse_linked_staging(staging_dir)
         return
@@ -522,24 +534,35 @@ def _empty_tree_fd(fd: int, budget: list[int], depth: int) -> None:
             return
 
 
-def _empty_tree_by_path(path: Path, budget: list[int], depth: int) -> None:
+def _empty_tree_pinned(pin: PinnedDirectory, budget: list[int], depth: int) -> None:
     """:func:`_empty_tree_fd` for a platform without descriptor-relative calls (Windows).
 
-    A link or junction found inside is removed as a name and never entered.
+    Each directory is entered only through :meth:`PinnedDirectory.child`, which refuses
+    a link or junction at the open and keeps every ancestor pinned, so nothing outside
+    the staging area is reached. A link found inside is removed as a name, never entered.
     """
     while True:
         removed = False
-        with os.scandir(path) as it:
-            for entry in it:
-                _spend(budget, depth)
-                child = path / entry.name
-                if is_link_or_junction(child):
-                    removed |= _best_effort(unlink_link_or_junction, child)
-                elif entry.is_dir(follow_symlinks=False):
-                    _empty_tree_by_path(child, budget, depth + 1)
-                    removed |= _best_effort(os.rmdir, child)
-                else:
-                    removed |= _best_effort(os.unlink, child)
+        names = pin.names_bounded(max(budget[0], 0))
+        if names is None:
+            raise OSError(
+                errno.E2BIG,
+                f"the staging area holds more than {MAX_STAGING_ENTRIES} entries; "
+                "it is not cleared",
+            )
+        for name in names:
+            _spend(budget, depth)
+            if pin.is_dir(name):
+                try:
+                    sub = pin.child(name)
+                except NotADirectoryError:
+                    removed |= _best_effort(pin.unlink, name)
+                    continue
+                with sub:
+                    _empty_tree_pinned(sub, budget, depth + 1)
+                removed |= _best_effort(pin.rmdir, name)
+            else:
+                removed |= _best_effort(pin.unlink, name)
         if not removed:
             return
 

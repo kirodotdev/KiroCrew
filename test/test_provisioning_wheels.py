@@ -208,6 +208,33 @@ def test_reset_removes_a_link_inside_staging_without_entering_it(
     assert sorted(p.name for p in elsewhere.iterdir()) == ["keep.txt"]
 
 
+def test_the_path_walk_never_enters_a_link_swapped_in_after_its_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer swaps a checked directory for a link before the walk descends: the
+    pinned open refuses it, the link is removed as a name and its target is kept."""
+    from kiro_crew import provisioning_wheels as pw
+    from kiro_crew.platform_compat_links import PinnedDirectory
+
+    monkeypatch.setattr(pw, "_fd_walk_supported", lambda: False)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "keep.txt").write_text("x", encoding="utf-8")
+    staging = tmp_path / "provisioning-staging" / "usearch"
+    staging.mkdir(parents=True)
+    make_dir_link(staging / "inner", elsewhere)
+    real_is_dir = PinnedDirectory.is_dir
+    # The check answers as it would have before the swap.
+    monkeypatch.setattr(
+        PinnedDirectory,
+        "is_dir",
+        lambda self, name: name == "inner" or real_is_dir(self, name),
+    )
+    pw.reset_staging_dir(staging)
+    assert not any(staging.iterdir())
+    assert sorted(p.name for p in elsewhere.iterdir()) == ["keep.txt"]
+
+
 def test_reset_refuses_a_staging_area_past_the_entry_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _staging_walk: str
 ) -> None:
