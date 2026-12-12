@@ -1,12 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useEffect } from 'react'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { sidePanelIn, findSidePanelFaults } from '../utils/sidePanelHealth'
 import { i18nT } from '../i18n/t'
 
-const chunk = vi.hoisted(() => ({ fail: true }))
+const chunk = vi.hoisted(() => ({ fail: true, mounts: 0 }))
+function MockPanel() {
+  useEffect(() => { chunk.mounts++ }, [])
+  return <div data-testid="side-panel-root" />
+}
 const panelModule = () => {
   if (chunk.fail) throw new Error('panel chunk unavailable')
-  return { default: () => <div data-testid="side-panel-root" /> }
+  return { default: MockPanel }
 }
 vi.mock('../pages/chat/SidePanel', () => panelModule())
 import '../pages/chat/LazySidePanel'
@@ -19,6 +24,7 @@ beforeEach(async () => {
   vi.resetModules()
   vi.doMock('../pages/chat/SidePanel', () => panelModule())
   chunk.fail = true
+  chunk.mounts = 0
   ;({ default: LazySidePanel } = await import('../pages/chat/LazySidePanel'))
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
@@ -48,5 +54,26 @@ describe('side panel chunk recovery', () => {
     // Waits across the Try Again retry of LazySidePanel's import of SidePanel.
     await screen.findByTestId('side-panel-root', {}, { timeout: 5000 })
     expect(screen.queryByTestId('side-panel-loading')).toBeNull()
+  })
+
+  it('hands the frame to the loaded panel without an unsized skeleton or a remount', async () => {
+    chunk.fail = false
+    vi.doMock('../pages/chat/SidePanel', () => panelModule())
+    // Every DOM change: a skeleton on screen sits inside the sized frame.
+    const unsized: string[] = []
+    const observer = new MutationObserver(() => {
+      for (const skeleton of document.querySelectorAll('[data-slot="skeleton"]')) {
+        if (!skeleton.closest('[data-testid="side-panel-loading"]')) unsized.push(document.body.innerHTML)
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true })
+    render(<div data-testid="side-panel-inline"><LazySidePanel {...props} /></div>)
+    expect(screen.getByTestId('side-panel-loading').style.width).toBe('512px')
+    // Waits across LazySidePanel's lazyRetry import of SidePanel.
+    await screen.findByTestId('side-panel-root', {}, { timeout: 5000 })
+    observer.disconnect()
+    expect(unsized).toEqual([])
+    expect(screen.queryByTestId('side-panel-loading')).toBeNull()
+    expect(chunk.mounts).toBe(1)
   })
 })

@@ -13,7 +13,7 @@
  * Key presses aimed at a closed panel are kept as props (`sideTerminalAsk`)
  * and answered by the panel once it mounts, so a first press still lands.
  */
-import { useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
+import { useLayoutEffect, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
 import type SidePanelComponent from './SidePanel'
 import { lazyRetry } from '../../components/lazyRetry'
 import { ContentSkeleton } from '../../components/ui'
@@ -27,6 +27,10 @@ type SidePanelProps = ComponentProps<typeof SidePanelComponent>
 
 // Keep the frame around both loading and failure, but let the loaded panel
 // own its sizing. Every mounted host observes successful retries too.
+// The frame is one element for the panel's whole life, so the panel never
+// remounts. It lets go of its size only once the loaded panel has committed
+// inside it (a layout effect, before paint). Flipped as the chunk arrives,
+// the still-suspended skeleton would paint unsized for a frame.
 let panelLoaded = false
 const panelListeners = new Set<() => void>()
 function subscribePanelLoaded(listener: () => void) {
@@ -34,11 +38,17 @@ function subscribePanelLoaded(listener: () => void) {
   return () => { panelListeners.delete(listener) }
 }
 const isPanelLoaded = () => panelLoaded
-const loadSidePanel = () => import('./SidePanel').then(mod => {
+function markPanelLoaded() {
+  if (panelLoaded) return
   panelLoaded = true
   for (const listener of panelListeners) listener()
-  return mod
-})
+}
+const loadSidePanel = () => import('./SidePanel').then(({ default: Panel }) => ({
+  default: function MountedSidePanel(props: SidePanelProps) {
+    useLayoutEffect(markPanelLoaded, [])
+    return <Panel {...props} />
+  },
+}))
 
 // A chunk that fails to load shows its notice where the panel would be, with Try Again.
 // No hand-off: the chat composer beside the panel may hold an unsent draft.
@@ -49,11 +59,16 @@ const LoadedSidePanel = lazyRetry(loadSidePanel, {
   askAgent: false,
 })
 
-/** The panel's frame at its own size, holding the skeleton or failure notice. */
-function SidePanelLoading({ slot, slotOwner, persistSlot, widthKey, defaultWidth = 460, extraReserveW = 0, canDockBottom = true, expanded, fillWidth, children }: SidePanelProps & { children: ReactNode }) {
+/**
+ * The panel's frame at its own size, holding the skeleton or failure notice.
+ * Once the panel has loaded, or while it is hidden, the frame draws no box
+ * (`display: contents`) and the panel sizes itself in the same place.
+ */
+function SidePanelFrame({ sized, slot, slotOwner, persistSlot, widthKey, defaultWidth = 460, extraReserveW = 0, canDockBottom = true, expanded, fillWidth, children }: SidePanelProps & { sized: boolean, children: ReactNode }) {
   const { rootRef, isBottom, effectiveWidth, effectiveHeight, dimTransition } = useSidePanelSize({
     slot, slotOwner, persistSlot, widthKey, defaultWidth, extraReserveW, canDockBottom, expanded, fillWidth,
   })
+  if (!sized) return <div className="contents">{children}</div>
   return (
     <div
       ref={rootRef}
@@ -70,6 +85,9 @@ function SidePanelLoading({ slot, slotOwner, persistSlot, widthKey, defaultWidth
 
 export default function LazySidePanel(props: SidePanelProps) {
   const loaded = useSyncExternalStore(subscribePanelLoaded, isPanelLoaded, isPanelLoaded)
-  const panel = <LoadedSidePanel {...props} loading={props.panelHidden ? null : <div aria-busy="true"><ContentSkeleton rows={8} /></div>} />
-  return loaded || props.panelHidden ? panel : <SidePanelLoading {...props}>{panel}</SidePanelLoading>
+  return (
+    <SidePanelFrame {...props} sized={!loaded && !props.panelHidden}>
+      <LoadedSidePanel {...props} loading={props.panelHidden ? null : <div aria-busy="true"><ContentSkeleton rows={8} /></div>} />
+    </SidePanelFrame>
+  )
 }
