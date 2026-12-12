@@ -657,6 +657,61 @@ reach: the check only refuses, the row is one the app's server can already write
 through ``serve_mcp_tools``, a critical row follows ``record_or_raise``'s rule, every
 field it takes is redacted by the log's writer, and it takes no caller, agent, source,
 session key, resources or metadata.
+Levels 88 and 90 add nothing.
+
+Every level from 91 up is one file in ``sdk_levels/`` beside this module, named
+``<N>.txt`` for the level N it adds, and the level is the highest N there. The same file,
+byte for byte, sits in ``website/src/app-sdk/levels/``, which the website build reads; the
+copy is what changes the website tree id on every level, so the checks that compare that
+id see a built bundle from before the level as stale. A pull request that raises the level
+adds the same file in both folders and edits no shared line: its first line is the pull request or issue (``#123``), its second
+one line on what the level gives an app. The numbers run from 91 up with none missing
+and the two folders hold the same files (``test/test_app_sdk_level_mirror.py``), so a host at level N has every level up to N, and
+a file in either folder is never removed or renamed (``scripts/check_app_sdk_level_files.py``): a
+revert keeps its level's file. Two pull requests that claim different numbers do not
+conflict, and the higher one stays red until the lower one merges. Two that claim the
+same number conflict on that file, and the one that merges second renames it in both folders to
+the next free number and changes the number it states. A pull request opened before this
+folder that edits the old ``APP_SDK_LEVEL = N`` line takes this file's text from main, adds
+``<main's highest + 1>.txt`` to both folders, and changes the number it states if that differs.
 """
 
-APP_SDK_LEVEL = 92
+from __future__ import annotations
+
+import logging
+import os
+import re
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+#: The level the ``sdk_levels/`` folder starts at; levels 1 to 91 are described above.
+LEVEL_FLOOR = 91
+LEVEL_DIR = Path(__file__).with_name("sdk_levels")
+LEVEL_FILE_RE = re.compile(r"([1-9][0-9]*)\.txt")
+
+
+def level_from_names(names: list[str]) -> int:
+    """The highest level a name in *names* states, never below the floor, in any order."""
+    numbers = [int(match.group(1)) for name in names if (match := LEVEL_FILE_RE.fullmatch(name))]
+    return max([LEVEL_FLOOR, *numbers])
+
+
+def _read_level() -> int:
+    # Never raises at import: the level only ever reads lower than the build's when the
+    # folder is missing, and an app then takes its degraded path instead of calling a
+    # seam this host lacks. The warning names the broken install.
+    try:
+        names = os.listdir(LEVEL_DIR)
+    except OSError as exc:
+        logger.warning(
+            "App SDK level folder %s is unreadable (%s); reporting level %d",
+            LEVEL_DIR,
+            exc,
+            LEVEL_FLOOR,
+        )
+        return LEVEL_FLOOR
+    return level_from_names(names)
+
+
+APP_SDK_LEVEL: int = _read_level()

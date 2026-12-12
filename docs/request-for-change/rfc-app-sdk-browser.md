@@ -454,6 +454,23 @@ grant RFC also raises it by one. The rule between the two RFCs is unchanged: whi
 merges first takes the next number. An app reads the level to learn whether the host
 has a capability, so it must not be announced before it is real.
 
+**Proposed, not yet accepted.** Maintainer @buluoray decides whether these sentences
+replace "goes up by one, to the next free number" and "whichever merges first takes the
+next number" above:
+
+> A pull request that raises the level adds the same file in two folders,
+> `src/kiro_crew/apps/sdk_levels/<N>.txt` for the gateway and
+> `website/src/app-sdk/levels/<N>.txt` for the dashboard, where N is the level it claims,
+> and edits no shared line. The file holds two lines: the
+> pull request or issue it belongs to, and one line on what the level gives an app.
+> `APP_SDK_LEVEL`, in the gateway and in the dashboard, is the highest N, and a test fails
+> unless the two folders hold the same files and the numbers run from 91 to the highest with
+> none missing, so a host at
+> level N has every level up to N. A file in either folder is never removed or renamed. Two
+> pull requests that claim different numbers do not conflict: the higher one stays red until
+> the lower one merges. Two that claim the same number conflict on that file, and the one
+> that merges second renames it in both folders to the next free number.
+
 **Relation to #38333.** #38333 (merged) lets an app's own agent use Crew's
 `browser` tool without a card per step, on the sites the owner approved in
 `permissions.browserSites`. It also gives the app page a `useBrowserMedia` hook
