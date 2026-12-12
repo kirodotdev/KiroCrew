@@ -30,7 +30,8 @@ Four families make up the floor:
 Each family lives in an owner module beside this one, and this module is the
 import path of every name they define: ``argv_floor_git`` holds release
 detection, ``argv_floor_self`` the subcommand floors and the credential-mint
-predicates, ``argv_floor_self_service`` the service-manager self floor,
+predicates, ``argv_floor_self_subcommand`` one predicate per privileged subcommand,
+``argv_floor_self_service`` the service-manager self floor,
 ``argv_floor_ssh`` the ssh self-target floor, ``argv_floor_ssh_gate`` the
 gate that decides whether a line can run an ssh verb, ``argv_floor_ssh_bodies`` that
 floor's reading of substitution bodies, and
@@ -77,6 +78,7 @@ logger = logging.getLogger(__name__)
 #   ``argv_floor_self_python`` -- which Python programs on stdin only store or print
 #   ``argv_floor_self`` -- the product's own subcommand floors and the credential-mint
 #   predicates
+#   ``argv_floor_self_subcommand`` -- one floor predicate per privileged CLI subcommand
 #   ``argv_floor_self_service`` -- systemctl or launchctl taking the gateway's own service down
 #   ``argv_floor_hosts`` -- the names and addresses the ssh floor counts as this host
 #   ``argv_floor_ssh_gate`` -- the gate that decides whether a line can run an ssh verb
@@ -100,6 +102,7 @@ logger = logging.getLogger(__name__)
 _OWNERS = (
     "kiro_crew.security.argv_floor_self_python",
     "kiro_crew.security.argv_floor_self",
+    "kiro_crew.security.argv_floor_self_subcommand",
     "kiro_crew.security.argv_floor_self_service",
     "kiro_crew.security.argv_floor_hosts",
     "kiro_crew.security.argv_floor_ssh_gate",
@@ -324,7 +327,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _HEREDOC_OPENER_RE,
         _PYTHON_INERT_OPTIONS,
         _RAW_ASSIGNMENT_RE,
-        _SELF_CLOUD_DESTRUCTIVE_VERBS,
         _SELF_FLOOR_MACHINERY_RE,
         _SELF_FLOOR_NAME_HINT_RE,
         _SELF_FLOOR_QUOTE_JUNK_RE,
@@ -343,17 +345,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_kill_by_name_program,
         _is_plain_cd,
         _is_plain_path,
-        _is_self_cloud_destructive,
-        _is_self_cron_remove,
-        _is_self_gateway_restart,
         _is_self_kill,
         _is_self_module_flag,
         _is_self_module_invocation,
-        _is_self_restart,
-        _is_self_service_uninstall,
-        _is_self_skills_authority_retire,
-        _is_self_stop,
-        _is_self_update,
         _is_stored_script,
         _kill_prefix_keeps_anchor,
         _lines_read_as_typed,
@@ -412,6 +406,20 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _systemctl_long_option,
         _systemctl_reading,
         _systemctl_takes_gateway_down,
+    )
+    from kiro_crew.security.argv_floor_self_subcommand import (  # noqa: F401
+        _SELF_CLOUD_DESTRUCTIVE_VERBS,
+        _SELF_GRANTS_OWNER_VERBS,
+        _grants_words_reach_owner_verb,
+        _is_self_cloud_destructive,
+        _is_self_cron_remove,
+        _is_self_gateway_restart,
+        _is_self_grants_approve,
+        _is_self_restart,
+        _is_self_service_uninstall,
+        _is_self_skills_authority_retire,
+        _is_self_stop,
+        _is_self_update,
     )
     from kiro_crew.security.argv_floor_ssh import (  # noqa: F401
         _ARITH_OPERAND_RE,

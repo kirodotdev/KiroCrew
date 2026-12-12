@@ -1,11 +1,10 @@
 """Tests that the deny walk's cost stays bounded on hostile input.
 
-A user regex that would backtrack catastrophically is refused and never run, every built-in
-that reaches the regex tier runs, the self-protection floor's keyword gate lets a benign
-command skip the descent, the module-flag and nested-payload scans stay linear in token
-count, a polynomial-backtracking regex keeps the bounded engine, and the data-consumer guard
-is charged once per command and once per frame rather than once per nested payload or per
-trigger token.
+A user regex that would backtrack catastrophically is refused and never run, every built-in that
+reaches the regex tier runs, the self-protection floor's keyword gate lets a benign command skip the
+descent, the module-flag and nested-payload scans stay linear in token count, a
+polynomial-backtracking regex keeps the bounded engine, and the data-consumer guard is charged once
+per command and once per frame rather than once per nested payload or per trigger token.
 """
 
 from __future__ import annotations
@@ -248,7 +247,7 @@ class TestBuiltinRuleMatcherShape:
             assert not matcher._bounded, rule_id
             assert len(matcher._frag_res) == 1, rule_id
 
-    @pytest.mark.parametrize("rule_id", [_RULE_KILL + "-interpreter", _RULE_MINT + "-argv"])
+    @pytest.mark.parametrize("rule_id", sorted(security._INTERPRETER_RULE_IDS))
     def test_interpreter_rules_stay_linear_on_one_plain_long_word(self, rule_id):
         # A hex blob is one long run of word characters, which an optional ``\w+\.``
         # in front of the sink names rescans from every start.
