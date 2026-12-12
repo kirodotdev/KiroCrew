@@ -108,6 +108,10 @@ def _queued(running, *, parent, backend, pending_child=None):
     mgr = harness._mgr()
     mgr._user_max_concurrent = mgr._max_concurrent = 64
     mgr._running_count = running
+    # The pump held, as the gateway holds it before its memory barrier: the planted row
+    # stands for a pending child only, so no drain may try to start it, whenever the
+    # spawn's own slot-release drain gets past the stagger.
+    mgr._queue_dispatch_held = True
     if pending_child is not None:
         mgr._queue.append({"parent_session_key": "subagent:p0", "backend": pending_child})
     kw = {} if backend is None else {"backend": backend}
