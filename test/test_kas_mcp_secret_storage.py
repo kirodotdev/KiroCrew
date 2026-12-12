@@ -117,6 +117,64 @@ async def test_every_engine_key_kind_is_served_and_only_the_grants_persist(tmp_p
     assert survivors == {"client", "kiro-path-client", "tokens", "kiro-path-tokens"}
 
 
+_OWNER = f"kiro.mcp.owner.{'ef' * 32}."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key",
+    [
+        _TOKENS_KEY,
+        _PATH_TOKENS_KEY,
+        _CLIENT_KEY,
+        _PATH_CLIENT_KEY,
+        _IDP_SESSION_KEY,
+        _CS_KEY_NAME,
+        _ISSUER_KEY_NAME,
+    ],
+)
+async def test_an_owner_prefixed_key_is_stored_under_the_unprefixed_key(tmp_path, key):
+    owned = _OWNER + key
+    first = _server(tmp_path)
+    assert await first.answer(kss.METHOD_SECRET_GET, {"key": owned}) == {}
+    assert await first.answer(kss.METHOD_SECRET_STORE, {"key": owned, "value": _TOKEN_VALUE}) == {}
+
+    # One grant: an engine without the owner namespace reads the same entry.
+    second = _server(tmp_path)
+    assert await second.answer(kss.METHOD_SECRET_GET, {"key": key}) == {"value": _TOKEN_VALUE}
+    assert await second.answer(kss.METHOD_SECRET_GET, {"key": owned}) == {"value": _TOKEN_VALUE}
+
+    assert await second.answer(kss.METHOD_SECRET_DELETE, {"key": owned}) == {}
+    assert await _server(tmp_path).answer(kss.METHOD_SECRET_GET, {"key": key}) == {}
+
+
+@pytest.mark.asyncio
+async def test_owner_prefixed_sign_in_kinds_stay_in_memory(tmp_path):
+    server = _server(tmp_path)
+    for kind in ("verifier", "discovery", "first-party-document-refused"):
+        key = f"{_OWNER}kiro.mcp.{_HASH}.{kind}"
+        await server.answer(kss.METHOD_SECRET_STORE, {"key": key, "value": kind})
+        assert await server.answer(kss.METHOD_SECRET_GET, {"key": key}) == {"value": kind}
+        assert await _server(tmp_path).answer(kss.METHOD_SECRET_GET, {"key": key}) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key",
+    [
+        f"{_OWNER}{_OWNER}kiro.mcp.{_HASH}.tokens",
+        f"kiro.mcp.owner.{'EF' * 32}.kiro.mcp.{_HASH}.tokens",
+        f"kiro.mcp.owner.{'ef' * 31}.kiro.mcp.{_HASH}.tokens",
+        f"{_OWNER}kiro.auth.refreshToken",
+        f"{_OWNER}kiro.mcp.{_HASH}.tokens\n",
+    ],
+)
+async def test_a_malformed_owner_prefix_is_refused(tmp_path, key):
+    with pytest.raises(kss.SecretStorageRefused):
+        await _server(tmp_path).answer(kss.METHOD_SECRET_GET, {"key": key})
+    assert not (tmp_path / "kas").exists()
+
+
 @pytest.mark.asyncio
 async def test_a_client_registration_moves_to_the_path_client_key(tmp_path):
     first = _server(tmp_path)
