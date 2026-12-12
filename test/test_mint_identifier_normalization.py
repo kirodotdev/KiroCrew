@@ -94,3 +94,23 @@ def test_unrelated_non_ascii_commands_are_unchanged(cmd: str) -> None:
 def test_identifier_view_keeps_ascii_and_punctuation() -> None:
     assert identifier_view("plain") == "plain"
     assert identifier_view("\uff4biro\u201c\uff02") == "kiro\u201c\uff02"
+
+
+def test_a_name_reading_does_not_restart_the_escape_rounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each layer decodes to a fullwidth ``x`` that the name reading folds into a new escape."""
+    from kiro_crew.security import shell_normalizer_escapes
+
+    calls = {"n": 0}
+    real = shell_normalizer_escapes.escape_views
+
+    def counting(text: str) -> "list[str]":
+        calls["n"] += 1
+        return real(text)
+
+    monkeypatch.setattr(shell_normalizer_escapes, "escape_views", counting)
+    payload = "\\uff4b"
+    for _ in range(11):
+        payload = payload.replace("\\", "\\x5c\\uff585c")
+    cmd = f"echo {payload}iro_crew"
+    assert not _mint(cmd)
+    assert calls["n"] == 1

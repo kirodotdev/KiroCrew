@@ -47,6 +47,7 @@ from .deny_gate_narrowing import (
 from .deny_gate_nesting import _DEPTH_NOTE, _DEPTH_REFUSAL, _nested_past_cap
 from .redaction_switch import always_scan
 from .shell_commands import _double_quoted_substitution_spans, heredoc_text_spans, sharing_views
+from .shell_normalizer_escapes import escape_views
 from .text_redaction import redact_and_truncate
 
 if TYPE_CHECKING:
@@ -684,7 +685,13 @@ def _self_protection_floor_hit(
     )
     # A Windows backslash path to the CLI (``.\kirocrew.exe restart``) is judged again with
     # those backslashes read as ``/``, only once the line as written refused nothing.
-    for text in dict.fromkeys((lower, _argv._with_backslash_path_separators(lower))):
+    # Each escape reading of the command as submitted is judged as well (``escape_views``).
+    readings = (
+        lower,
+        _argv._with_backslash_path_separators(lower),
+        *(view.lower() for view in escape_views(raw_text)),
+    )
+    for text in dict.fromkeys(readings):
         for rule_id, predicate in floors:
             if predicate(text):
                 return rule_id, None

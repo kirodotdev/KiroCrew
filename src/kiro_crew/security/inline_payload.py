@@ -31,6 +31,7 @@ from .shell_normalizer import (
     _shell_tokens,
     _stdin_program_text,
 )
+from .shell_normalizer_escapes import escape_views
 from .vocabulary import _SELF_NAME_RE
 
 # A cheap trigger, not a verdict. Include stdlib base64 aliases before the floor
@@ -725,6 +726,8 @@ def _decode_call_literal_sources(view: str) -> tuple[tuple[str, str], ...]:
             continue
         resolved[name] = (end + 1, text, source)
         decoded.append((source, text.lower()))
+        # The decoded program is source text too: read its escapes before lowercasing.
+        decoded.extend((source, view.lower()) for view in escape_views(text))
     return tuple(decoded)
 
 

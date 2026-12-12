@@ -76,6 +76,7 @@ from .shell_normalizer import (
     _substitution_bodies,
     _substitution_depth_delta,
 )
+from .shell_normalizer_escapes import reads_escapes
 from .vocabulary import _KILL_BY_NAME_PROGRAMS, _SELF_NAME_RE
 
 if TYPE_CHECKING:
@@ -469,7 +470,7 @@ def _self_floor_can_fire(text_lower: str) -> bool:
     return bool(_INLINE_DYNAMIC_EXEC_RE.search(stripped))
 
 
-def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bool:
+def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) -> bool:
     """True if *text_lower* invokes the ``kirocrew token`` credential mint.
 
     The mint prints a signed dashboard access URL, so it is the escalation path
@@ -488,10 +489,12 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
     # CPython NFKC-normalizes identifiers, so ``import \uff4biro_crew.cli`` imports the
     # product: judge the text as Python reads its names too. The reading is a different
     # string only when it holds a non-ASCII name character, so ASCII verdicts are unchanged.
+    # The reading is judged by this undecorated body: ``_is_credential_mint`` reads the
+    # escapes once, so a reading whose names fold into a new escape gets no extra rounds.
     read_text = _inline_payload.identifier_view(text_lower)
     if read_text != text_lower:
         read_raw = _inline_payload.identifier_view(raw_text) if raw_text is not None else None
-        if _is_credential_mint(read_text, raw_text=read_raw):
+        if _credential_mint_reading(read_text, raw_text=read_raw):
             return True
     # Perf short-circuit: the tokenize-and-descend below is the deny
     # scan's dominant cost, and it cannot produce a hit when the gate says the
@@ -630,6 +633,9 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
                     break
                 depth = max(depth, 0)
     return False
+
+
+_is_credential_mint = reads_escapes(_credential_mint_reading)
 
 
 def _static_substitution_output(body: str) -> str:
@@ -1085,6 +1091,7 @@ def _bare_kill_raw_bodies(source: str) -> "list[str]":
     return bodies
 
 
+@reads_escapes
 def _is_self_kill(text_lower: str, *, raw_text: "str | None" = None) -> bool:
     """True if *text_lower* terminates a Kiro Crew process.
 
