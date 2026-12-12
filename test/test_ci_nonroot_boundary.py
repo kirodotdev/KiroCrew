@@ -377,3 +377,26 @@ def test_docs_contract_tests_hands_over_the_workspace_last(jobs):
     assert after
     for step in after:
         assert step.get("shell") == _CI_SHELL, step.get("name")
+
+
+def test_after_the_hand_over_only_named_inline_steps_skip_ci_shell(jobs):
+    # Once a ci-shell step has run, any file in the checkout may be the tests'
+    # user's, so every later `run` step goes through ci-shell too: a step of the
+    # runner identity, which holds the job's file commands, would run that file.
+    # These run no file at all; a later local action would.
+    inline = {("backend-test", "Report peak memory")}
+    visited = []
+    for name, job in jobs.items():
+        steps = job.get("steps") or []
+        default = ((job.get("defaults") or {}).get("run") or {}).get("shell", "")
+        users = [_CI_SHELL in str(step.get("shell") or default) for step in steps]
+        handed = [i for i, step in enumerate(steps) if "run" in step and users[i]]
+        if not handed or not any(step.get("uses") == _ACTION_REF for step in steps):
+            continue
+        visited.append(name)
+        for i in range(handed[0] + 1, len(steps)):
+            step = steps[i]
+            assert not str(step.get("uses", "")).startswith("./"), (name, step.get("uses"))
+            if "run" in step and not users[i]:
+                assert (name, step.get("name")) in inline, (name, step.get("name"))
+    assert {"backend-test", "real-adapter-contract", "e2e"} <= set(visited)
