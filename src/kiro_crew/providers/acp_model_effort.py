@@ -27,9 +27,7 @@ from kiro_crew.acp._dispatch import redact_text
 from kiro_crew.acp.client import (
     DEFAULT_MODEL,
     AcpClient,
-    AcpError,
     ClaudeAcpClient,
-    _is_config_value_rejection,
     advertised_model_ids,
     catalog_row_would_drop,
 )
@@ -61,6 +59,7 @@ from kiro_crew.agent_sdk.backends import (
     effort_refused_by_model,
     launch_effort_supported,
 )
+from kiro_crew.agent_sdk.drivers.acp import apply_effort_config_option
 from kiro_crew.effort import EFFORT_LEVELS, model_supports_effort, resolve_effort_for_model
 from kiro_crew.providers.acp_cli_overlay import _clear_cli_overlay_effort
 from kiro_crew.providers.base import LLMProvider
@@ -541,91 +540,14 @@ def _resolve_effort(self: AcpProvider, *, model: str = "") -> str | None:
 
 
 async def _set_effort_config_option(self: AcpProvider, level: str, *, client: Any = None) -> bool:
-    """Push an effort level over ``session/set_config_option``, stepping down
-    on reject.
-
-    *client* is the session to push to when it is not ``self._client`` yet (see
-    :func:`_apply_initial_effort`).
-
-    Serves every member of ``ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION``.
-
-    The option id is per backend (``effort_config_option_id``): claude-agent-acp
-    ``effort``, codex-acp ``reasoning_effort``, pi-acp ``thought_level``. A wrong id
-    comes back as "unknown config option", which reads as "no effort selector", so
-    the session would keep its old level while the dashboard shows the new one.
-    The value is resolved per backend too (``effort_config_option_value``), before
-    the descent, because the descent recovers from an omitted level only when the
-    refusal is a shape ``_is_config_value_rejection`` recognises.
-
-    claude-agent-acp rejects a level the current model does not advertise (e.g.
-    ``"max"`` with an ``"xhigh"`` ceiling) with ``Invalid value for config option
-    effort: <level>``; codex-acp with a bare ``-32602``. Letting that bubble up would
-    reset the session to the adapter default, so the push steps down the ladder to
-    the highest level the model takes. Any other failure propagates.
-
-    A session that advertises no effort option skips the push: the adapter would
-    answer ``Unknown config option`` (-32603) and reset the session every turn.
-
-    Returns True when a level was written, False when the push was skipped.
-    """
-    session = self._client if client is None else client
-    effort_option = effort_config_option_id(self._client.backend)
-    if not session.supports_config_option(effort_option):
-        logger.debug("adapter exposes no %r config option; skipping effort push", effort_option)
-        return False
-    advertised = self._advertised_effort_levels()
-    target = effort_config_option_value(self._client.backend, level, advertised)
-    if target != level:
-        logger.info(
-            "effort %r spelled %r on backend %s",
-            level,
-            target,
-            self._client.backend,
-        )
-    # Descend from the requested level (max → xhigh → high), never above it. A
-    # harness that advertises its vocabulary is walked only on its advertised
-    # rungs, and a target it never advertised is not written at all.
-    if advertised and target not in advertised:
-        logger.info(
-            "effort %r is not advertised by backend %s; skipping effort push",
-            level,
-            self._client.backend,
-        )
-        return False
-    try:
-        start = EFFORT_LEVELS.index(target)
-    except ValueError:
-        await session.set_config_option(effort_option, target)
-        return True
-    ladder = [lvl for lvl in reversed(EFFORT_LEVELS[: start + 1])]
-    if advertised:
-        ladder = [lvl for lvl in ladder if lvl in advertised]
-    last_exc: Exception | None = None
-    for candidate in ladder:
-        try:
-            await session.set_config_option(effort_option, candidate)
-            if candidate != target:
-                logger.info(
-                    "CC effort %r unsupported by model %s — applied %r instead",
-                    level,
-                    session._model,
-                    candidate,
-                )
-            return True
-        except AcpError as exc:
-            if "unknown config option" in str(exc).lower():
-                # Adapter has no effort option at all (older build) —
-                # nothing to set; skip silently rather than reset.
-                logger.debug("adapter rejected %r as unknown; skipping", effort_option)
-                return False
-            if not _is_config_value_rejection(exc, effort_option):
-                raise  # not a value-rejection — a real failure
-            last_exc = exc
-            continue
-    # Every candidate rejected (unexpected) — surface the last error.
-    if last_exc is not None:
-        raise last_exc
-    return False
+    """Push an effort level through the shared config-option writer."""
+    applied = await apply_effort_config_option(
+        self._client if client is None else client,
+        level,
+        backend=self._client.backend,
+        advertised=self._advertised_effort_levels(),
+    )
+    return applied is True
 
 
 async def change_effort(self: AcpProvider, level: str) -> bool:
