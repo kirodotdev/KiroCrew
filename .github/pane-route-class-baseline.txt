@@ -401,6 +401,7 @@ POST /api/ask-question
 POST /api/auth/logout
 POST /api/autonudge
 POST /api/autonudge/{loop_id}/fire
+POST /api/autonudge/{loop_id}/perpetual
 POST /api/aws-access
 POST /api/browser/ask/poll
 POST /api/browser/handback

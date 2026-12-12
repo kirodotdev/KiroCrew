@@ -794,6 +794,7 @@ def _register_mcp_routes(app: web.Application) -> None:
         api_monitors_list,
         api_session_monitor_get,
     )
+    from kiro_crew.dashboard.handlers.autonudge_perpetual import api_autonudge_perpetual
 
     app.router.add_get("/api/autonudge", api_autonudge_list)
     app.router.add_get("/api/autonudge/session-monitor", api_session_monitor_get)
@@ -802,6 +803,7 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_patch("/api/autonudge/{loop_id}", api_autonudge_update)
     app.router.add_delete("/api/autonudge/{loop_id}", api_autonudge_delete)
     app.router.add_post("/api/autonudge/{loop_id}/fire", api_autonudge_fire)
+    app.router.add_post("/api/autonudge/{loop_id}/perpetual", api_autonudge_perpetual)
     app.router.add_get("/api/monitors", api_monitors_list)
     app.router.add_post("/api/monitors", api_monitor_create)
     app.router.add_get("/api/monitors/slot/{slot_key}", api_monitor_slot_get)

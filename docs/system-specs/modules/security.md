@@ -632,6 +632,17 @@ carries no trust: `autoApprove`, `allowedTools` and every key outside
 `ENTRY_KEYS` are refused on write and skipped on read, so a merged server's tools
 still reach the PreToolUse gate and POLICY ∩ PROFILE is unchanged.
 
+The `perpetual-grants/` directory holds the owner's Perpetual mode grants
+(`autonudge_perpetual`, `learn-cron-dashboard.md`): which Bot loop the owner let run
+with no cycle or time cap, and the caps it had before. It is sealed the same way:
+denied to the file-tool gate (`_WRITE_PROTECTED_HOME_PATHS`), mounted read-only by
+the OS sandbox and pre-created so the seal holds on a fresh home
+(`_CREW_READONLY_LEAVES`, `_CREW_PRECREATE_READONLY_DIR_LEAVES`), and not satisfiable
+by a planted symlink (`_CREW_NOFOLLOW_READONLY_DIR_LEAVES`). It holds no secret, so it
+stays readable, foreign children included (`_CREW_CHILD_READABLE_LEAVES`). Without the
+seal a sandboxed writer could mark its own loop as owner-granted. The only writer is
+the owner-only switch route in the gateway.
+
 The `worktree-leftovers/` directory holds the receipts the follow-up card's worktree
 route writes for a destination its failed create could not delete
 (`dashboard/handlers/worktree_leftovers.py`, `learn-cron-dashboard.md`). A receipt is
