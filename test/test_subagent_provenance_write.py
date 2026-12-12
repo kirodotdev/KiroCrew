@@ -117,7 +117,7 @@ async def test_provenance_written_once_before_the_spawn_event() -> None:
     writes = [kw for tag, kw in trace if tag == "update_state"]
     prov_writes = [kw for kw in writes if "requested_model" in kw or "resolved_model" in kw]
     # Exactly one provenance write on this path (the empty stream never reaches
-    # the CC first-chunk refinement, which only fills a still-empty value).
+    # the first-chunk re-read of the served model).
     assert len(prov_writes) == 1, f"expected one provenance write, got {prov_writes}"
     assert prov_writes[0]["requested_model"] == "model-req"
     assert prov_writes[0]["resolved_model"] == "model-served"

@@ -3635,7 +3635,10 @@ per-spawn model, no role pin) — and `resolved_model`, the id the live
 session actually served, read via the provider's public `served_model` accessor
 (`_resolved_model_of`, which normalizes the `DEFAULT_MODEL` "auto" sentinel to `""`
 = unknown). `resolved_model` is captured at spawn (ACP reports it immediately),
-refreshed on a text chunk while it is still `""` (covers the CC path), and rewritten
+read again on the run's first text chunk and replaced when that read names another
+model (covers the CC path, and a KAS start whose pin was answered after the start went
+on, so the spawn read named the engine default; a move the engine made is left to its
+notice, since the session's field still names the pin after a turn-scoped hop), and rewritten
 when Crew's own fallback ladder swaps the session's model (`_record_fallback_model`).
 Only two writers set a known value back to `""`. One is that swap, when it lands on a
 model the session cannot name (`auto`). The other is a run-time `agent.acp_failover` hop

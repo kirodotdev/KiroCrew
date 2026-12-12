@@ -1242,6 +1242,7 @@ async def _run_inner_impl(
     )
 
     _refused_text = ""  # what a refusal hop dropped, until a model answers after it
+    _served_read = False  # the first text chunk's read of the served model is done
 
     # The harness the run is on: opencode names a Crew tool only in its title.
     _harness = getattr(getattr(client, "client", None), "backend", None)
@@ -1358,15 +1359,20 @@ async def _run_inner_impl(
             await _send_text(_text.release_at_boundary())
         if event.kind == EVENT_TEXT_CHUNK:
             # The CC/raw provider only learns its served model once the
-            # backend answers the first turn — by the first text chunk that
-            # has happened, so refresh here. Runs once (guarded on a still-
-            # empty value) and stays cheap: covers every downstream exit
-            # path (normal, turn_limit, child-escalation, cancel) without
-            # threading the live client through each. Never overwrites a good
-            # spawn-time read with "".
-            if not info.resolved_model:
-                _live_model = _resolved_model_of(client)
-                if _live_model:
+            # backend answers the first turn, and a KAS start that went on
+            # before its pin was answered reads the engine default at spawn
+            # until the late answer lands (``kas_start_pin``). By the first
+            # text chunk the backend has answered, so the spawn-time read is
+            # checked once here, and again on each chunk while it is still
+            # unknown: covers every downstream exit path (normal,
+            # turn_limit, child-escalation, cancel) without threading the
+            # live client through each. An engine move is left to its own
+            # notice below: the session's field still names the pin after a
+            # turn-scoped hop. Never overwrites a good spawn-time read with "".
+            if not _served_read or not info.resolved_model:
+                _served_read = True
+                _live_model = "" if engine_served_model(client) else _resolved_model_of(client)
+                if _live_model and _live_model != info.resolved_model:
                     info.resolved_model = _live_model
                     # Persist the CC-path refinement so a restart after the
                     # first turn still recovers the served model. Off-loop
