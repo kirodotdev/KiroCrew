@@ -1236,6 +1236,12 @@ over budget.
   a budget grows by rows that carry the change's OWN delta (lines added minus lines
   removed, measured from the diff), never by "the amount over": that is growth minus
   whatever headroom the base had, and two such rows under-count once both merge.
+  Prefer equality on the sum of rows over a ceiling: a ceiling lets a change that
+  shrinks the total leave headroom, and a later change with no row passes on that
+  base and lands over once main catches up. The security line budget hit this on
+  2026-12-11 (a +1 change tested on a base with 3 lines of headroom put `main` one
+  line over for 97 minutes and turned four pull requests red), so its test is now
+  exact both ways and a shrinking change writes a negative row.
 - **Name the residual.** Two changes that add the same number of sites under the
   same key still make the same edit. When that happens in practice, narrow the key
   (file to function).
