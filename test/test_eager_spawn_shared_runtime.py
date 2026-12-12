@@ -121,6 +121,7 @@ async def test_starts_that_found_a_process_queue_instead_of_being_skipped():
         patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)),
         patch.object(chat_runner, "resolve_agent_bindings", return_value=_bindings()),
         patch.object(chat_runner, "_prewarm_allowance", lambda: 10),
+        patch.object(chat_runner, "_prewarm_start_allowance", lambda: 10),
     ):
         tasks = [
             asyncio.create_task(_eager_spawn(state, slot)) for slot, state in _slots(5, sessions)
@@ -146,6 +147,7 @@ async def test_a_queued_start_stands_down_once_a_person_sends_a_message():
         patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)),
         patch.object(chat_runner, "resolve_agent_bindings", return_value=_bindings()),
         patch.object(chat_runner, "_prewarm_allowance", lambda: 10),
+        patch.object(chat_runner, "_prewarm_start_allowance", lambda: 10),
     ):
         tasks = [asyncio.create_task(_eager_spawn(state, slot)) for slot, state in pairs]
         await async_wait_until(lambda: len(sessions.started) == 2)
@@ -165,6 +167,7 @@ async def test_a_queued_start_joins_once_a_shared_place_opens():
         patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)),
         patch.object(chat_runner, "resolve_agent_bindings", return_value=_bindings()),
         patch.object(chat_runner, "_prewarm_allowance", lambda: 10),
+        patch.object(chat_runner, "_prewarm_start_allowance", lambda: 10),
         patch.object(ro.RUNTIME_OWNERSHIP, "join_place_free", side_effect=lambda: free["now"]),
     ):
         tasks = [
