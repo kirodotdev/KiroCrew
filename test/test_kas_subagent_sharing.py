@@ -174,6 +174,7 @@ class _KasParent:
         sessions.aws_profile_split_possible = MagicMock(return_value=False)
         sessions._subagent_runtimes = {}
         self.sessions = sessions
+        self.cfg = KiroCrewConfig.load()
         self.manager = SubagentManager(
             sessions=sessions, ctx_builder=MagicMock(), is_yolo=lambda: True
         )
@@ -187,7 +188,9 @@ class _KasParent:
         return info
 
     def shared(self, info: SubagentInfo, child_aws_profile=None) -> bool:
-        return self.manager._sharing_plan(info, child_aws_profile=child_aws_profile).shared
+        return self.manager._sharing_plan(
+            info, cfg=self.cfg, child_aws_profile=child_aws_profile
+        ).shared
 
 
 class TestSharingPlanOnKas:
@@ -391,7 +394,7 @@ class TestPlacementReason:
                     runtime=runtime, cfg=cfg, session=session, sessions=sessions, stack=stack
                 )
             )
-            return manager._sharing_plan(info)
+            return manager._sharing_plan(info, cfg=cfg)
 
 
 class TestPerParentCap:
@@ -453,7 +456,7 @@ class TestPerParentCap:
         """A claim admitted shared has no row yet; its reservation still counts."""
         parent = self._parent(tmp_path, ACP_BACKEND_KAS, KAS_SHARED_CHILDREN_PER_PARENT - 1)
         parent.manager._shared_claims["claimed"] = _PARENT
-        plan = parent.manager._sharing_plan(parent.info(id="second"))
+        plan = parent.manager._sharing_plan(parent.info(id="second"), cfg=parent.cfg)
         assert (plan.shared, plan.reason) == (False, "the KAS parent's process is full")
         assert parent.shared(parent.info(id="claimed")) is True
 
@@ -462,7 +465,7 @@ class TestPerParentCap:
         parent = self._parent(tmp_path, ACP_BACKEND_KAS, KAS_SHARED_CHILDREN_PER_PARENT - 1)
         assert parent.shared(parent.info(id="first")) is True
         parent.manager._agents["first"]._admitted_shared = True
-        plan = parent.manager._sharing_plan(parent.info(id="second"))
+        plan = parent.manager._sharing_plan(parent.info(id="second"), cfg=parent.cfg)
         assert (plan.shared, plan.reason) == (False, "the KAS parent's process is full")
 
 

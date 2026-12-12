@@ -360,6 +360,7 @@ from kiro_crew.subagent_parts.model_choice import (  # noqa: F401
     _spawn_effective_model,
     _subagent_default_effort,
     _subagent_default_model,
+    _task_kind_pins_model,
     effort_applied_note,
     effort_drop_reason,
     effort_pending_note,

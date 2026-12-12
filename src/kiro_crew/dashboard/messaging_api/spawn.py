@@ -627,6 +627,7 @@ async def api_spawn(request: web.Request) -> web.Response:
                 "target_member": body.get("target_member", ""),
                 "backend": body.get("backend", ""),
                 "label": body.get("label", ""),
+                "task_kind": body.get("task_kind", ""),
                 **({"light": body["light"]} if isinstance(body.get("light"), bool) else {}),
             },
             SPAWN_RUN_SCHEMA,
@@ -931,6 +932,7 @@ async def api_spawn(request: web.Request) -> web.Response:
             label=str(cleaned.get("label") or ""),
             # Only when asked, so a spawn without it passes exactly what it did before.
             **({"isolate": str(cleaned["isolate"])} if cleaned.get("isolate") else {}),
+            **({"task_kind": str(cleaned["task_kind"])} if cleaned.get("task_kind") else {}),
             approval_mode=approval_mode or None,
             silent=silent,
             batch_id=batch_id,
@@ -1079,7 +1081,12 @@ async def api_spawn(request: web.Request) -> web.Response:
                 ("effort_pending", effort_pending_note),
             ):
                 text = verdict(
-                    model, reasoning_effort, verdict_agent, crew_agent=claim, backend=backend
+                    model,
+                    reasoning_effort,
+                    verdict_agent,
+                    crew_agent=claim,
+                    backend=backend,
+                    task_kind=str(cleaned.get("task_kind") or ""),
                 )
                 if text:
                     return field, text
@@ -1110,10 +1117,13 @@ async def api_spawn(request: web.Request) -> web.Response:
         from kiro_crew.subagent import _selection_kind
 
         try:
-            # Only a template run can ever take the shared arm.
+            # Only a template run can ever take the shared arm. This reporting
+            # callback runs in ``asyncio.to_thread``; load a non-crew request's
+            # snapshot here rather than letting the placement helper touch disk.
             if _selection_kind(info) != "template":
                 return ""
-            plan = manager._sharing_plan(info, cfg=config, child_aws_profile=child_aws_profile)
+            plan_cfg = config if config is not None else KiroCrewConfig.load()
+            plan = manager._sharing_plan(info, cfg=plan_cfg, child_aws_profile=child_aws_profile)
             pins = (getattr(plan, "eff_model", ""), getattr(plan, "eff_effort", ""))
             if not any(isinstance(p, str) and p for p in pins):
                 return ""

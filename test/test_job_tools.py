@@ -51,8 +51,10 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # for the bound ``spawn_sub_agents`` cuts each ``prompt`` to, served as its
     # ``maxLength`` and named in its description (4,983 -> 5,002, the row's exact size);
     # then +61 for ``until_pid`` on ``wait``, so a wait on a background build ends when
-    # the build exits (5,002 -> 5,063, the row's exact size).
-    "kirocrew": 5_063,
+    # the build exits (5,002 -> 5,063, the row's exact size); then +80 for
+    # ``spawn_run``'s ``task_kind`` argument, its four kinds and the ``tasks[]`` key
+    # that overrides it (5,063 -> 5,143, the row's exact size).
+    "kirocrew": 5_143,
     "kirocrew-worker": 1_200,
     "kirocrew-mate-worker": 1_200,
     # 7,653 with ``mcp_server_wait`` (63 tokens, on every row): the next 50 up; then
@@ -148,8 +150,10 @@ def test_each_row_fits_its_budget(agent_name):
 #: of every custom agent whose Crew servers Crew added. 3,188 measured with
 #: :func:`_engine_tokens` (``spawn_run`` 2,049, ``spawn_sub_agents`` 749,
 #: ``spawn_status`` 327, ``mcp_server_wait`` 63; ``spawn_run``'s description carries
-#: the installed agent roster, so it moves a little per host); plus 5%, the next 50 up.
-CUSTOM_AGENT_JOB_TOOL_BUDGET = 3_350
+#: the installed agent roster, so it moves a little per host); plus 5%, the next 50 up;
+#: then +80 for ``spawn_run``'s ``task_kind`` argument, its four kinds and the ``tasks[]``
+#: key that overrides it (the same 80 tokens the ``kirocrew`` row grew by).
+CUSTOM_AGENT_JOB_TOOL_BUDGET = 3_430
 
 
 def test_the_custom_agent_row_fits_its_budget():

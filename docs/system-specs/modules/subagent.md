@@ -1431,8 +1431,8 @@ The spawn gate is `_GateMixin` in `subagent_manager/admission/gate.py`, which ho
 `spawn_impl` and binds its other members by name from three sibling owners:
 `gate_execution.py` (`resolve_spawn_execution`, the execution a spawn runs under),
 `gate_pressure.py` (the macOS kernel memory-pressure hold) and `gate_reporting.py`
-(the done-callback announce and the crew-log pin and entries of a dispatch, a start
-and a spawn approval prompt). Each owner's member is a module-level function taking
+(the done-callback announce, the crew-log pin and entries of a dispatch, a start
+and a spawn approval prompt, and a first-pass spawn's origin pins). Each owner's member is a module-level function taking
 `self`, so its `__qualname__` is the bare function name and its `__module__` the
 owner; nothing reads either. New work for one of those concerns goes to its owner.
 
@@ -6605,3 +6605,23 @@ runs, through the two halves above. The boundary is not re-derived per surface:
 because it rides the release, the dashboard, a channel command and the idle sweep
 all inherit it without a call of their own, and no backend is named anywhere in
 it. `session.md` lists the sites and the two exemptions.
+
+### `task_kind` (spawn_run, `POST /api/spawn`)
+
+`task_kind` (`coding` / `research` / `writing` / `review`, optional, batch-wide,
+overridable per `tasks[]` object) names what the work is. It is only a key into
+the owner's `agent.task_kind_models` / `agent.task_kind_efforts`; it never names a
+model or level, and unpinned it changes nothing. Order and safety:
+[model-selection](../common/model-selection.md#per-task-kind-defaults-agenttask_kind_models-agenttask_kind_efforts).
+It is carried through the stagger queue (`queue_params`) and on `SubagentInfo`; a
+continuation inherits it, including after a gateway restart and when the caller
+names a model, so the owner's per-kind effort can still resolve for that model.
+A dashboard retry of a failed run (`POST /api/spawn/{agent_id}/retry`) starts as
+the failed run's kind on both of its branches: the fresh spawn passes
+`task_kind` from the record, and a retried follow-up takes it through the
+continuation (`_settings_from`).
+A nonempty kind is persisted beside the run's model provenance in `state.json`;
+a recorded value outside the closed kind vocabulary is ignored. A dedicated
+session records the kind it cold-started with
+(`_Session.task_kind`) and `allocation_identity` carries it, so a reset or
+hard-stop successor and a compaction restart resolve the same kind's effort.

@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from kiro_crew.config.sections import SUBAGENT_MAX_TURNS_CEILING
+from kiro_crew.config.sections import SUBAGENT_MAX_TURNS_CEILING, TASK_KINDS
 from kiro_crew.constants import MAX_BANNER_CHARS, MAX_SHORT_STRING
 
 # Reasoning-effort vocabulary: ``effort.py`` is the single source of truth for
@@ -62,6 +62,12 @@ from kiro_crew.validation_parts.input_bounds import (
 #: membership check into a log line or an error message.
 _BACKEND_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
+#: ``spawn_run.task_kind``: a CLOSED allow-list, ``config.TASK_KINDS`` plus
+#: ``""`` (unset). A kind is a KEY into the owner's ``agent.task_kind_models`` /
+#: ``task_kind_efforts`` maps, never a model id or a level: the caller can only
+#: name what the work is, and the owner's map decides what that runs on.
+_TASK_KIND_VALUES = frozenset({""} | set(TASK_KINDS))
+
 # A sub-agent brief (spawn_run's task and tasks[].task, spawn_continue's task,
 # spawn_steer's message) is a task spec, so it takes the task-spec bound, and
 # ``mcp_tools/spawn_parts/schemas.py`` advertises that bound as its maxLength.
@@ -76,6 +82,8 @@ SPAWN_RUN_TASK_ITEM_SCHEMA = ToolSchema(
         FieldSpec("label", str, max_len=MAX_SHORT_STRING),
         # This task is a helper job; see ``light`` on ``SPAWN_RUN_SCHEMA``.
         FieldSpec("light", bool),
+        # The kind of work; see ``task_kind`` on ``SPAWN_RUN_SCHEMA``.
+        FieldSpec("task_kind", str, allowed=_TASK_KIND_VALUES),
     ],
 )
 
@@ -135,6 +143,10 @@ SPAWN_RUN_SCHEMA = ToolSchema(
         # Display only: the task the sub-agent receives is unchanged, and the
         # value is normalized to one bounded line (``normalize_spawn_label``).
         FieldSpec("label", str, max_len=MAX_SHORT_STRING),
+        # What the work IS -- 'coding', 'research', 'writing' or 'review' -- so the
+        # owner's per-kind default model and effort can
+        # apply. Only a key into those maps; an unpinned kind changes nothing.
+        FieldSpec("task_kind", str, allowed=_TASK_KIND_VALUES),
         # light=True marks a helper job (search, lookup, run-and-report,
         # summarize). While ``agent.subagent_light_tier`` is on, the gateway
         # fills a model and effort the call left unset from the ``subagent_light``

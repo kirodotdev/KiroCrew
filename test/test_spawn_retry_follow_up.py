@@ -48,7 +48,7 @@ async def test_a_failed_follow_up_is_retried_as_a_follow_up_of_its_conversation(
     manager = _manager(sessions)
     manager._spawn_stagger_secs = 0
     with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
-        first = manager.spawn("first task", keep=True)
+        first = manager.spawn("first task", keep=True, task_kind="coding")
         assert first is not None and not first.error
         ran_dir = root / f"subagent_{first.id}" if ran_in == "own-run-dir" else allowed / "proj"
         ran_dir.mkdir()
@@ -75,6 +75,8 @@ async def test_a_failed_follow_up_is_retried_as_a_follow_up_of_its_conversation(
         assert retried.conversation_key == f"subagent:{first.id}"
         assert retried.task == "next task"
         assert retried.cwd == os.path.realpath(ran_dir)
+        # The kind of work goes with the run through the follow-up and its retry.
+        assert (follow_up.task_kind, retried.task_kind) == ("coding", "coding")
         await await_until(manager._tasks[retried.id], what="the retry finishing")
         assert not retried.error
         assert sessions.get_or_create.await_args.kwargs["cwd"] == os.path.realpath(ran_dir)

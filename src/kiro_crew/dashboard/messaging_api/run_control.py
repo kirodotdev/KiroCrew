@@ -950,6 +950,11 @@ async def _retry_failed_run(
                 # Like model and the context groups: a retry must run at the SAME
                 # effort as the run it replaces, or it is a different experiment.
                 reasoning_effort=old.reasoning_effort,
+                # And as the same kind of work: without it the retry loses the
+                # owner's per-kind model and effort (``agent.task_kind_models`` /
+                # ``task_kind_efforts``) and may share the parent's runtime. The
+                # follow-up branch above takes it from the record (``_settings_from``).
+                **({"task_kind": old.task_kind} if getattr(old, "task_kind", "") else {}),
                 # And on the same backend: a retry on the default harness would be a
                 # different experiment, and a quiet one.
                 backend=getattr(old, "backend", None),

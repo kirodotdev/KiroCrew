@@ -316,8 +316,16 @@ async def start_kwargs(
     # (``decisions.model_route_derive``, off by default). Decided before the
     # sharing plan, which reads the routed model as a pin.
     await _facade()._route_unpinned_start(info, kind, self._manager._sessions)
+    from kiro_crew.config import load_memo
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = await asyncio.to_thread(
+        load_memo.memoized, "context.config", KiroCrewConfig.load, lambda c: c
+    )
     plan = self._manager._sharing_plan(
-        info, child_aws_profile=await self._resolve_child_aws_profile(info)
+        info,
+        cfg=cfg,
+        child_aws_profile=await self._resolve_child_aws_profile(info),
     )
     eff_model = plan.eff_model
     # Record the EFFECTIVE pin (per-spawn OR the role_models['subagent']
@@ -340,6 +348,9 @@ async def start_kwargs(
     # is a Kiro request and must reach the factory under a non-Kiro default.
     if info.backend is not None:
         extra_kwargs["backend_override"] = info.backend
+    # The kind the caller named: resolved by the factory, below every pin above.
+    if info.task_kind:
+        extra_kwargs["task_kind"] = info.task_kind
     if info.bare:
         extra_kwargs["bare"] = True
     if info.allowed_tools:
@@ -749,6 +760,7 @@ async def persist_spawn_records(
                 # a routed tier), and the effort.
                 pinned_model=info.model,
                 reasoning_effort=info.reasoning_effort,
+                **({"task_kind": info.task_kind} if info.task_kind else {}),
             )
             if _wrote:
                 break

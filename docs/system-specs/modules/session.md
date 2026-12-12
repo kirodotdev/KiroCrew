@@ -360,7 +360,9 @@ state are composed behind that facade:
   resume/mount ownership reads), `eviction.py` (ending a registered session a
   claim cannot hand out,
   `_evict_stale_session`) and `companions.py` (companion and run runtimes, the
-  parent-sharing decision and the runtimes' process rows); `errors.py` holds
+  parent-sharing decision and the runtimes' process rows); `effort_pin.py`
+  holds `_crew_pins_effort`, whether a crew's or a task kind's pinned effort
+  keeps a session off the warm pool; `errors.py` holds
   the refusals the class and `get_or_create.py` raise. New claim or cold-start
   behaviour goes in `get_or_create.py`, new scratch-binding or ownership
   behaviour in `scratch_ownership.py`, new companion-runtime behaviour in
@@ -3237,6 +3239,7 @@ document validates. Otherwise it does three things, in order:
   `_FACTORY_CONFIG_PATHS` lists the paths a rebuilt provider factory or a
   re-derived warm pool is the only way to honour: `agent.model`,
   `agent.reasoning_effort`, `agent.acp_backend`, `agent.role_efforts`,
+  `agent.task_kind_models`, `agent.task_kind_efforts`,
   `agent.tool_search{,_min_pct,_min_tokens}`, `agent.sandbox`,
   `agent.harness_sandbox`, `agent.sandbox_allow_no_isolation`,
   `agent.sandbox_allow_unsandboxed_exec`,

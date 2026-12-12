@@ -390,7 +390,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     ),
     "_sharing_plan_impl": (
         "function",
-        "(self, info: 'SubagentInfo', *, cfg: 'Any' = None, child_aws_profile: 'ResolvedAwsProfile | None' = None) -> '_SharingPlan'",
+        "(self, info: 'SubagentInfo', *, cfg: 'Any', child_aws_profile: 'ResolvedAwsProfile | None' = None) -> '_SharingPlan'",
         "run_start",
     ),
     "_aws_profile_split_possible": (
@@ -411,6 +411,11 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "_kas_shared_places_left": (
         "function",
         "(self, info: 'SubagentInfo', *, admitted: 'bool') -> 'int | None'",
+        "run_start",
+    ),
+    "_task_kind_pinned": (
+        "function",
+        "(self, task_kind: 'str', cfg: 'Any') -> 'bool'",
         "run_start",
     ),
     "_resolve_child_aws_profile": (
