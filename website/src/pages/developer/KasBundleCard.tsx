@@ -146,7 +146,7 @@ export function KasBundleCard({ kiroPickRunsOnKas = false }: { kiroPickRunsOnKas
   const choice: EngineChoice = status.engine_choice ?? (status.enabled ? 'engine' : 'kiro_cli')
   const onEngine = choice === 'engine'
   // The last KAS spawn took Crew's own engine without agent.kas_bundle: kiro-cli's
-  // relay cannot run here, or the ACP runtime sharing preview picked it. The build's
+  // relay cannot run here, or the retired by-hand sharing preview picked it. The build's
   // own preference ('build_default') needs no line: the choice above already says it.
   const automatic = status.route?.automatic === true
   const automaticText = !automatic || status.route?.reason === 'build_default'

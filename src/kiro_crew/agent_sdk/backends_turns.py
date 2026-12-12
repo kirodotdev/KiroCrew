@@ -1049,7 +1049,7 @@ ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR = frozenset({ACP_BACKEND_CODEX})
 # message until the next event and, when a credential error ends the turn right
 # after it, put its text on that error instead of the reply
 # (``acp.failure_text_hold``). It is read only there, so a claude chat on the
-# shared runtime (the ACP runtime sharing preview, off for claude by default)
+# shared runtime (Runtime Fabric chat sharing, off for claude by default)
 # still shows that text as a reply.
 # codex is not a member: its failure text ends the turn on ``end_turn``
 # (``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``), and it runs on the shared

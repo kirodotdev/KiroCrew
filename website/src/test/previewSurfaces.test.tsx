@@ -403,8 +403,8 @@ describe('Settings > Developer > Feature Previews', () => {
   /**
    * The drawn rows: label -> carries an InfoTip. The per-harness sharing rows are
    * drawn from a table, not a declared `<SettingsToggle>`, and are pinned by
-   * `chatRuntimeSharingHarnessRows.test.tsx`; ACP runtime sharing is on by default,
-   * so they are drawn here.
+   * `chatRuntimeSharingHarnessRows.test.tsx`; they show only under the Runtime Fabric
+   * row while it is on, and this census leaves them out.
    */
   const renderedRows = () =>
     new Map(

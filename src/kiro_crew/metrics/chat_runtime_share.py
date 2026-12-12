@@ -1,7 +1,7 @@
 """``kirocrew.chat_runtime_share.*`` -- does chat runtime sharing help, and does it stall.
 
-The ``chat_runtime_sharing`` feature preview places several dashboard chats on one
-agent process. Before it can be on by default, a week of numbers has to answer four
+Chat runtime sharing, which follows the ``runtime_fabric`` feature preview, places
+several dashboard chats on one agent process. Before it can be on by default, a week of numbers has to answer four
 questions: how many gateways turned it on, how many processes and how much memory
 it saved, whether a chat's turn starts later when it shares a process, and how many
 chats one crash takes down. These instruments answer them and nothing else.

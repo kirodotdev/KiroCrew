@@ -1,5 +1,5 @@
 /**
- * ACP runtime sharing's per-harness switches: shown only under the preview's own
+ * The per-harness sharing switches: shown only under the Runtime Fabric preview's own
  * switch while it is on, each reading and writing
  * `agent.chat_runtime_sharing_harnesses.<name>`, KAS on when nothing is stored.
  */

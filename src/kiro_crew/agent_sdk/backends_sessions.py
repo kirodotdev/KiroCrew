@@ -191,7 +191,7 @@ ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS = frozenset(
 
 # One row per member of ``ACP_BACKENDS_CHAT_RUNTIME_SHARING``: the backend and the
 # default of its own switch under the preview (``agent.chat_runtime_sharing_harnesses``,
-# Settings > Developer > Feature previews > ACP runtime sharing). KAS defaults on:
+# Settings > Developer > Feature previews > Runtime Fabric). KAS defaults on:
 # it shared before the per-harness switches existed, so an upgrade keeps it
 # sharing. codex, claude, goose and deepseek default off: they are new to chat
 # sharing, so an operator turns each on deliberately. ``test_chat_runtime_sharing``

@@ -1,5 +1,5 @@
 /**
- * Settings > Developer > Feature previews > ACP runtime sharing: one switch per
+ * Settings > Developer > Feature previews > Runtime Fabric: one switch per
  * harness whose chats may share an agent process, shown only while that preview
  * is on (`FeaturePreviewsSection.tsx` mounts it under the preview's own switch).
  *

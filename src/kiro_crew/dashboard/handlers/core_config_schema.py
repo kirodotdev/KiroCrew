@@ -835,7 +835,7 @@ for _tier in DECISION_MODEL_ROUTE_TIERS:
 for _preview in FEATURE_PREVIEW_FLAGS:
     _EDITABLE_CONFIG[f"dashboard.feature_previews.{_preview}"] = {"type": "bool"}
 
-# The per-harness switches under the ACP runtime sharing preview, one boolean per
+# The per-harness switches under the Runtime Fabric preview, one boolean per
 # harness in ``CHAT_RUNTIME_SHARING_HARNESSES``. Only those names are writable, so
 # the route cannot switch on a harness that is not safe to share.
 _EDITABLE_CONFIG.update(

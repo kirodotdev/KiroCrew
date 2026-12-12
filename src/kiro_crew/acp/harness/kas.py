@@ -525,7 +525,8 @@ class KasHarness(MembershipHarness):
                 environ=ctx.environ,
             )
         ):
-            # The ACP runtime sharing preview runs KAS on Crew's own pinned engine.
+            # The retired by-hand sharing preview's route: Crew's own pinned engine.
+            # ``chat_runtime_sharing_preview_on`` answers False, so no spawn takes it.
             # An engine that cannot be installed or started is not a reason to
             # refuse the chat: it takes the default route below instead, on its
             # own process (the sharing gate refuses it while no engine is installed).

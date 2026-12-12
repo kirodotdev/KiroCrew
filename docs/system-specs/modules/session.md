@@ -3392,7 +3392,7 @@ and never the harness.
   runs the ordinary shutdown. An incognito or temporary session skips that kill:
   its ordinary shutdown deletes the harness record while the engine still answers
   (KAS removes it only through that verb) and then ends the tree. A chat on a
-  shared runtime (the `chat_runtime_sharing` preview) skips the release and the
+  shared runtime (chat sharing, with the `runtime_fabric` preview on) skips the release and the
   kill: its own shutdown evicts it and kills the process, through
   `AcpRuntime.kill` and its cleanup, only when it held the last lease, as a failed
   start's `_end_started_provider` does. After the
@@ -3432,8 +3432,8 @@ and never the harness.
   (`park_only=True`, `mark_identity_parked`); its in-flight sessions finish first
   and the slot respawns at the configured tier. A tightening that lands while the
   runtime is spawning is met at the next reuse.
-- **A shared chat.** A chat on a runtime it shares (the `chat_runtime_sharing`
-  preview) is recycled by its claim like any other; the release leaves the runtime
+- **A shared chat.** A chat on a runtime it shares (chat sharing, with the
+  `runtime_fabric` preview on) is recycled by its claim like any other; the release leaves the runtime
   to the chats still leasing it. Its successor's placement keys on the raw spawn
   tier as well as the effective one (`ChatRuntimeKey.spawn_sandbox_mode`), so it
   founds a process of its own instead of rejoining the looser one, even where a

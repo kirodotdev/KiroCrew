@@ -726,7 +726,7 @@ KAS signed-out message instead of the retryable governance error. A network
 failure on that renewal keeps the governance error. Governance fail-close itself
 is unchanged. Known limit: the renewed token reaches the retried start because
 each start gets its own engine process by default. Sessions that share one
-engine process (the `chat_runtime_sharing` preview, or a subagent inside its
+engine process (chats sharing one with the `runtime_fabric` preview on, or a subagent inside its
 parent's process) keep the engine's cached token until it expires.
 
 ### Proxy
