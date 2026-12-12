@@ -160,10 +160,10 @@ test("the WSL preload invoke is registered by the IPC owner", () => {
   );
 });
 
-// The folder-pick bridge passes NOTHING from the page to the main process: the
-// dialog's options are fixed there, so the renderer cannot choose a default
-// path, properties or filters.
-test("the folder-pick preload invokes take no renderer arguments", () => {
+// The folder-pick bridge passes at most one string from the page to the main
+// process: the folder the dialog starts in. The dialog's properties and filters
+// are fixed there, and folder-pick.js checks the start folder.
+test("the folder-pick preload invokes pass no more than a start folder", () => {
   assert.match(
     PRELOAD_SOURCE,
     /available:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("dashboard:can-pick-folder"\)/,
@@ -171,13 +171,13 @@ test("the folder-pick preload invokes take no renderer arguments", () => {
   );
   assert.match(
     PRELOAD_SOURCE,
-    /pick:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("dashboard:pick-folder"\)/,
-    "window.folderPickAPI.pick must invoke the pick with no arguments",
+    /pick:\s*\(startFolder\)\s*=>\s*ipcRenderer\.invoke\(\s*"dashboard:pick-folder",\s*typeof startFolder === "string" \? startFolder : undefined,\s*\)/,
+    "window.folderPickAPI.pick must pass only a string start folder",
   );
   assert.match(
     IPC_REGISTRAR_SOURCE,
-    /ipcMain\.handle\("dashboard:pick-folder",\s*async\s*\(event\)\s*=>/,
-    "the pick handler must read nothing but the event",
+    /ipcMain\.handle\("dashboard:pick-folder",\s*async\s*\(event,\s*startFolder\)\s*=>/,
+    "the pick handler must read the event and one start folder",
   );
   assert.match(
     IPC_REGISTRAR_SOURCE,

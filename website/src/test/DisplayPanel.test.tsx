@@ -369,6 +369,8 @@ describe('DisplayPanel – theme install', () => {
 
       fireEvent.click(await screen.findByRole('button', { name: 'Browse…' }))
       await waitFor(() => expect(pick).toHaveBeenCalledTimes(1))
+      // The chooser starts in the folder already typed in the field.
+      expect(pick).toHaveBeenCalledWith('/typed/path')
       expect(location).toHaveValue('/typed/path')
 
       fireEvent.click(screen.getByRole('button', { name: 'Browse…' }))
