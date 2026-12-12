@@ -15,7 +15,6 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from slack_owner_trust_helpers import run_shared_users_at_owner_trust
 
 from kiro_crew.slack import conductor_thread as ct
 from kiro_crew.slack import events_slash
@@ -32,13 +31,6 @@ from kiro_crew.slack.code_channels.store import (
     CodeChannelStore,
     set_store,
 )
-
-
-@pytest.fixture(autouse=True)
-def _shared_users_at_owner_trust(monkeypatch):
-    """These tests cover the ``owner`` trust level (``slack.shared_access.trust``)."""
-    run_shared_users_at_owner_trust(monkeypatch)
-
 
 OWNER = "U0OWNER0001"
 STRANGER = "U0STRANGER1"

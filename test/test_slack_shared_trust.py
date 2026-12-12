@@ -504,11 +504,11 @@ def test_native_owner_and_the_override(monkeypatch):
     assert _native(monkeypatch, FRIEND, mode=APPROVAL_AUTO) == (False, True)
 
 
-# ── Sessions with their own approval settings: owner level only ──
+# ── Sessions with their own approval settings: closed to the chat level only ──
 
 
-@pytest.mark.parametrize("level, opens", [("owner", True), ("prompt", False), ("chat", False)])
-def test_only_the_owner_level_opens_a_code_channel_or_conductor_thread(monkeypatch, level, opens):
+@pytest.mark.parametrize("level, opens", [("owner", True), ("prompt", True), ("chat", False)])
+def test_a_chat_user_opens_no_code_channel_or_conductor_thread(monkeypatch, level, opens):
     from kiro_crew.slack import conductor_thread
     from kiro_crew.slack.code_channels.shared_refusal import opener_of_request
 
@@ -518,8 +518,8 @@ def test_only_the_owner_level_opens_a_code_channel_or_conductor_thread(monkeypat
     assert opener_of_request(OWNER) == "" and conductor_thread.opener_for(OWNER) == ""
 
 
-@pytest.mark.parametrize("level, routed", [("owner", True), ("prompt", False), ("chat", False)])
-def test_a_dashboard_linked_thread_admits_only_the_owner_level(monkeypatch, level, routed):
+@pytest.mark.parametrize("level, routed", [("owner", True), ("prompt", True), ("chat", False)])
+def test_a_dashboard_linked_thread_refuses_only_a_chat_user(monkeypatch, level, routed):
     from unittest.mock import patch
 
     from kiro_crew.slack.shared_access import SHARED_LINKED_REFUSED_TEXT
@@ -608,3 +608,15 @@ def test_a_settings_write_keeps_the_trust_keys(monkeypatch):
     section = seen["doc"]["slack"]["shared_access"]
     assert section["trust"] == "chat" and section["trust_by_user"] == {FRIEND: "owner"}
     assert section["user_ids"] == [FRIEND, PAL]
+
+
+@pytest.mark.parametrize("level, admitted", [("owner", True), ("prompt", True), ("chat", False)])
+def test_a_code_channels_opener_at_chat_level_drives_nothing(monkeypatch, level, admitted):
+    from kiro_crew.slack.code_channels.shared_refusal import opener_admitted
+
+    _install(monkeypatch, trust=level)
+    monkeypatch.setattr(shared_access, "still_confirmed", lambda *a, **k: True)
+    channel = SimpleNamespace(opener=FRIEND, thread=False, channel_wide=False)
+    conductor = SimpleNamespace(opener=PAL, thread=True, channel_wide=False)
+    assert opener_admitted(channel, FRIEND) is admitted
+    assert opener_admitted(conductor, FRIEND) is admitted

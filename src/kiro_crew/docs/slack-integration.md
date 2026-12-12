@@ -483,9 +483,10 @@ with `slack.shared_access.trust` for everyone on the list and
   (none of your memory, lessons or history), in a session of their own. A
   review-mode channel does not serve a `chat` user.
 
-Code channels, Conductor threads and threads linked to a dashboard chat run
-under their own approval settings, so only a shared user at `owner` can open or
-use one; anyone else is told so.
+Code channels, Conductor and Bot threads and threads linked to a dashboard chat
+run under their own approval settings (the channel's mode, the chat's picker),
+not under the shared user's level. A shared user at `owner` or `prompt` uses
+them as before; a `chat` user cannot open or use one and is told so.
 
 At every level the deny rules, sensitive-path checks and governance ceiling apply
 first, your session Trust does not cover a shared user, and a shared user cannot
@@ -493,9 +494,8 @@ turn `!yolo` on or off or change the mode. Trusted bots are not shared users and
 keep running under your mode, `!yolo` and session Trust.
 
 **Breaking for existing shared users.** Before this setting a shared user ran
-under your approval mode, and could open code channels and Conductor threads.
-Now the default is `prompt`: their tool calls ask, and they answer the prompt
-themselves. To keep the old behaviour, set `slack.shared_access.trust` to
+under your approval mode. Now the default is `prompt`: their tool calls ask,
+and they answer the prompt themselves. To keep the old behaviour, set `slack.shared_access.trust` to
 `owner`, or give one person `owner` in `slack.shared_access.trust_by_user`.
 
 Tools the agent's own spec pre-approves (`allowedTools`, such as the guide's

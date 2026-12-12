@@ -336,13 +336,18 @@ The level is read on every message, so a change applies to the next event.
 
 ### Sessions with their own approval settings
 
-A code channel, a Conductor thread and a thread linked to a dashboard chat run a
-session whose approval comes from that session's own settings (the channel's
-approval mode, the chat's picker and Trust), not from the turn's sender. Only a
-shared user at the `owner` level may open or drive one: below it,
-`opener_of_request` records no opener (so no code channel or Conductor thread
-opens, and one the person opened earlier refuses them), and a message in a
-dashboard-linked thread is refused with a note to start a new thread.
+A code channel, a Conductor or Bot thread and a thread linked to a dashboard chat
+run a session whose approval comes from that session's own settings (the
+channel's approval mode, the chat's picker and Trust), not from the turn's
+sender. At `owner` and `prompt` this amendment leaves them as they are: shared
+users keep the access the 2026-11-20 amendment and
+`docs/decisions/2026-11-28-a-conductor-thread-admits-every-shared-slack-user.md`
+record, under those sessions' own approval settings. Only `chat`, a new level
+the owner opts a person into, closes them: `opener_of_request` records no opener
+and `opener_admitted` admits nobody at `chat` (no code channel or Conductor
+thread opens, and one the person opened earlier refuses their messages and card
+answers), and a message in a dashboard-linked thread is refused with a note to
+start a new thread.
 
 ### Trusted bots
 

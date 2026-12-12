@@ -11,7 +11,6 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
-from slack_owner_trust_helpers import run_shared_users_at_owner_trust
 
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.slack.turn_requester import (
@@ -19,13 +18,6 @@ from kiro_crew.slack.turn_requester import (
     note_turn_requester,
     turn_requester,
 )
-
-
-@pytest.fixture(autouse=True)
-def _shared_users_at_owner_trust(monkeypatch):
-    """These tests cover the ``owner`` trust level (``slack.shared_access.trust``)."""
-    run_shared_users_at_owner_trust(monkeypatch)
-
 
 OWNER = "UOWNER0001"
 FRIEND = "UFRIEND001"
