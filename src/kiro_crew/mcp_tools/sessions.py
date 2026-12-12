@@ -28,6 +28,7 @@ from kiro_crew.context_assembly.replay import RECALL_ROLES
 from kiro_crew.history import ConversationLog, TranscriptBusy, TranscriptWithheld
 from kiro_crew.history_files import _sessions_dir
 from kiro_crew.history_search import (
+    _searchable,
     search_coverage_note,
     semantic_coverage_note,
     split_title_scope,
@@ -802,24 +803,20 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
             return refusal
         return _crew_list_sessions(crew, limit, session_key)
 
-    from kiro_crew.cron_service.identity import is_stateless_cron_run_key
-
     cl = _listing_log()
     list_ws: str | None = None if all_workspaces else mcp_core._caller_workspace(cl, session_key)
 
     rows: list[dict] = []
     # The scan, not the listing index: this process writes no transcript, so the
     # index would see each gateway append only after its background reconcile.
-    for meta in cl.list_sessions():
+    # Conversations only: one fire of a stateless cron job is not one, and
+    # ``_searchable`` is the rule session search already applies.
+    for meta in _searchable(cl.list_sessions()):
         key = meta.get("key", "")
         if not key:
             continue
         if mcp_core._history_is_incognito(meta):
             continue  # incognito/temporary never surface
-        if is_stateless_cron_run_key(key) and meta.get("cron_run") != "tab":
-            # One fire of a stateless cron job is not a conversation: session
-            # search leaves it out too (``history_search._searchable``).
-            continue
         if list_ws is not None:
             # list_sessions() rows omit `workspace`, so scope off the full
             # metadata line (mirrors search_chat_history). Runs in the MCP
