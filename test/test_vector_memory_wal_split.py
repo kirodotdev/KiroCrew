@@ -6,7 +6,8 @@ through its open ``memory.db-wal``. When another process (a CLI command) then
 closed its own last connection, SQLite saw no lock, checkpointed, and deleted
 ``-wal`` and ``-shm``. The gateway's later commits went to an unlinked file no
 other process could read: the database split, and pages were later written from
-two different logs. Every test uses a real SQLite file under ``tmp_path``.
+two different logs. A reopen that moves the file out of WAL deletes the ``-wal``
+the same way. Every test uses a real SQLite file under ``tmp_path``.
 """
 
 from __future__ import annotations
@@ -20,7 +21,11 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import _sqlite_compat, diagnose_probes, sqlite_wal
-from kiro_crew.vector_memory import VectorMemoryStore
+from kiro_crew.vector_memory import (
+    VectorMemoryStore,
+    create_member_database,
+    open_member_database,
+)
 
 pytestmark = pytest.mark.xdist_group(name="vector_memory_wal_split")
 
@@ -35,6 +40,21 @@ if sys.argv[2] == "without-setconfig":
     sqlite_wal.keep_wal_on_close = lambda conn: False
 store = VectorMemoryStore(db_path=Path(sys.argv[1]))
 store.init()
+store.get_all_semantic()
+store.close()
+"""
+
+
+_MEMBER_REOPEN_ON_NETWORK = """
+import sys
+from pathlib import Path
+from kiro_crew import sqlite_wal
+from kiro_crew.vector_memory import open_member_database
+
+sqlite_wal._network_verdict = lambda path: True
+if sys.argv[2] == "without-setconfig":
+    sqlite_wal.keep_wal_on_close = lambda conn: False
+store = open_member_database(Path(sys.argv[1]), member_id="alice", store_id="member-alice")
 store.get_all_semantic()
 store.close()
 """
@@ -75,6 +95,41 @@ def test_another_process_close_keeps_the_wal_a_lockless_writer_uses(
     assert wal.exists(), "the second process deleted the -wal the gateway writes through"
     assert wal.stat().st_ino == wal_inode
     gateway.set_semantic("pref.after", "2", 0.9, "user_explicit")
+    reader = stdlib_sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        keys = {row[0] for row in reader.execute("SELECT key FROM semantic_memory")}
+        assert reader.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        reader.close()
+    assert {"pref.before", "pref.after"} <= keys
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX record-lock semantics")
+@pytest.mark.parametrize("second_driver", ["store-driver", "without-setconfig"])
+def test_a_member_reopen_on_a_network_mount_keeps_the_wal_a_lockless_writer_uses(
+    tmp_path: Path, opened, monkeypatch: pytest.MonkeyPatch, second_driver: str
+):
+    monkeypatch.setattr(sqlite_wal, "_network_verdict", lambda path: False)
+    db = tmp_path / "member-alice" / "memory.db"
+    db.parent.mkdir()
+    create_member_database(db, member_id="alice", store_id="member-alice")
+    writer = opened(open_member_database(db, member_id="alice", store_id="member-alice"))
+    writer.set_semantic("pref.before", "1", 0.9, "user_explicit", defer_embedding=True)
+    wal = Path(f"{db}-wal")
+    wal_inode = wal.stat().st_ino
+    _drop_this_process_locks(db)
+
+    subprocess.run(
+        [sys.executable, "-c", _MEMBER_REOPEN_ON_NETWORK, str(db), second_driver],
+        cwd=tmp_path,
+        check=True,
+        timeout=120,
+        env=os.environ.copy(),
+    )
+
+    assert wal.exists(), "the member reopen deleted the -wal the writer writes through"
+    assert wal.stat().st_ino == wal_inode
+    writer.set_semantic("pref.after", "2", 0.9, "user_explicit", defer_embedding=True)
     reader = stdlib_sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
     try:
         keys = {row[0] for row in reader.execute("SELECT key FROM semantic_memory")}

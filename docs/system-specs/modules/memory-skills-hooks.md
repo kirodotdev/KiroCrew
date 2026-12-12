@@ -102,9 +102,8 @@ checks remain necessary before publishing a vector.
 
 `create_member_database(path, member_id=..., store_id=...)` exclusively provisions
 a new database. `open_member_database` uses SQLite `mode=rw`, validates the stored
-identity, format and required schema, moves a WAL file out of WAL on a network
-filesystem (see *No WAL on a network filesystem*), and never creates or migrates
-a database;
+identity, format and required schema, keeps the file's journal mode (see *No WAL
+on a network filesystem*), and never creates or migrates a database;
 it only adds the search path index once to a store made before it (see *V1 keeps
 its existing lineage*). `read_member_database_identity` inspects an existing
 database read-only. Missing, corrupt, mismatched and unsupported files produce
@@ -436,10 +435,14 @@ again. An undecidable mount keeps WAL, as before: unlike `tasks.db` these stores
 have no override key, so treating "unknown" as remote would leave a local disk with
 an unreadable mount table no way back. An existing member store reopens through the
 member branch of `_init_database` (`open_member_database`, `declared_store`), which
-requests no journal mode: a file in WAL goes through `enable_wal` there, so on a network
-mount it moves out of WAL the same way, with the same retry and the same failed open
-while another connection holds it. A file in the rollback journal is never moved into
-WAL there. Pinned by `test_sqlite_wal.py::TestNetworkFilesystem` and `TestMemoryStoreOpen`.
+requests no journal mode and does not call `enable_wal`: the file keeps its mode on
+every mount answer, so a member store in WAL on a network mount stays in WAL there.
+Leaving WAL deletes the `-wal`, and a process that lost its POSIX locks may still be
+writing through it (see `sqlite_wal.keep_wal_on_close`), so such a store keeps the WAL
+exposure above until the move is safe for that writer (item 3 of
+[#51187](https://github.com/kirodotdev/KiroCrew/issues/51187)). Pinned by
+`test_sqlite_wal.py::TestNetworkFilesystem` and `TestMemoryStoreOpen`, and by
+`test_vector_memory_wal_split.py`.
 
 ### Named stores and backup paths
 
