@@ -167,6 +167,7 @@ from kiro_crew.dashboard.chat_api.conductor_close import (  # noqa: F401
     _conductor_line,
     _managed_layer,
     api_chat_slot_close_preview,
+    close_as_person,
 )
 from kiro_crew.dashboard.chat_api.continue_turn import (  # noqa: F401
     SlotContinueRefusal,
