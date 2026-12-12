@@ -1,9 +1,11 @@
-"""A fixed default patrol fires with the text of the switch the gateway runs under now.
+"""What a stored patrol fires with, under each Runtime Fabric switch.
 
 A stored patrol keeps the text it was armed with, and a gateway restart can flip the
-Runtime Fabric switch under it. At fire time a loop that is still the fixed default
-patrol (``conductor_patrol.is_fixed_patrol_payload``) is sent the current switch's
-text, in both directions; a message the conductor wrote is sent as it is.
+switch under it. Switch on, a loop that is still the fixed default patrol
+(``conductor_patrol.is_fixed_patrol_payload``) is sent the on text. Switch off, a loop
+fires its stored text, as main does, except a fixed patrol carrying a text only an on
+run arms, which fires main's ``PATROL_MESSAGE``. A message the conductor wrote is sent
+as it is.
 """
 
 from __future__ import annotations
@@ -54,6 +56,48 @@ async def test_a_fixed_patrol_sends_the_text_of_the_switch_it_fires_under(fabric
     assert sent.kwargs["_skill_trigger_text"] == want
     # The stored row is not rewritten: the next fire chooses again.
     assert loop.message == armed
+
+
+MAIN_TEXTS = sorted(
+    conductor_patrol.SHIPPED_PATROL_MESSAGES - conductor_patrol._ON_RUN_PATROL_MESSAGES
+)
+ON_RUN_TEXTS = sorted(conductor_patrol._ON_RUN_PATROL_MESSAGES)
+
+
+def test_the_shipped_texts_are_mains_ten_and_two_only_an_on_run_arms():
+    assert len(MAIN_TEXTS) == 10 and OFF_TEXT in MAIN_TEXTS
+    assert len(ON_RUN_TEXTS) == 2 and ON_TEXT in ON_RUN_TEXTS
+
+
+async def _fired_text(tmp_path, stored: str) -> str:
+    loop = await _patrol(tmp_path, stored)
+    assert conductor_patrol.is_fixed_patrol_payload(loop)
+    sent = (await _fire(loop)).await_args
+    assert sent.kwargs["_skill_trigger_text"] in sent.args[2]
+    assert loop.message == stored
+    return sent.kwargs["_skill_trigger_text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", MAIN_TEXTS, ids=[f"main-{i}" for i in range(len(MAIN_TEXTS))])
+async def test_off_a_patrol_armed_with_one_of_mains_texts_fires_it_as_stored(stored, tmp_path):
+    """Main's fire paths send ``loop.message``, so an older release's patrol fires its own text."""
+    assert await _fired_text(tmp_path, stored) == stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ON_RUN_TEXTS, ids=["on-run-0", "on-run-1"])
+async def test_off_a_patrol_armed_by_an_on_run_fires_mains_patrol_text(stored, tmp_path):
+    assert await _fired_text(tmp_path, stored) == OFF_TEXT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stored", MAIN_TEXTS + ON_RUN_TEXTS, ids=[f"shipped-{i}" for i in range(12)]
+)
+async def test_on_every_shipped_patrol_fires_the_on_text(runtime_fabric_on, stored, tmp_path):
+    assert fabric_texts.runtime_fabric_on()
+    assert await _fired_text(tmp_path, stored) == ON_TEXT
 
 
 @pytest.mark.asyncio

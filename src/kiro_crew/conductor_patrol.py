@@ -42,6 +42,7 @@ import logging
 from typing import Any
 
 from kiro_crew import fabric_texts
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -100,12 +101,9 @@ PATROL_MESSAGE = (
     "autonudge_stop."
 )
 
-#: Every text the gateway has armed a default patrol with. A persisted loop keeps
-#: the text it was armed with, so the fire-time check accepts each one; the old
-#: text names the evaluator script, which still runs (by shell) for its reader.
-SHIPPED_PATROL_MESSAGES: frozenset[str] = frozenset(
+#: The texts only a Runtime Fabric (switch on) run arms a default patrol with.
+_ON_RUN_PATROL_MESSAGES: frozenset[str] = frozenset(
     {
-        PATROL_MESSAGE,
         fabric_texts.ON_TEXTS["patrol_message"],  # what an on run armed
         # what an on run armed with the 7-day backstop wording
         "Conductor patrol (armed by the gateway when you dispatched work and had no "
@@ -132,6 +130,15 @@ SHIPPED_PATROL_MESSAGES: frozenset[str] = frozenset(
         "is closed and your turn is over, the gateway ends this loop, so open the next "
         "item in that same turn to keep it. If the user says stop while items are open, "
         "send that report, then, in a later step, call autonudge_stop.",
+    }
+)
+
+#: Every text the gateway has armed a default patrol with. A persisted loop keeps
+#: the text it was armed with, so the fire-time check accepts each one; the old
+#: text names the evaluator script, which still runs (by shell) for its reader.
+SHIPPED_PATROL_MESSAGES: frozenset[str] = _ON_RUN_PATROL_MESSAGES | frozenset(
+    {
+        PATROL_MESSAGE,
         "Conductor patrol (armed by the gateway when you dispatched work and had no "
         "active loop). Run work_ledger_read with compact=true, unless this wake names "
         "an item whose status is done. For done items call the accept_eval tool with no "
@@ -368,11 +375,15 @@ def fire_text(loop: Any) -> str:
     """The text to fire for *loop* now: every nudge fire path reads it at its snapshot.
 
     A stored loop keeps the text it was armed with, and a gateway restart can flip the
-    Runtime Fabric switch under it. A loop that is still the fixed default patrol
-    (:func:`is_fixed_patrol_payload`) speaks the switch this gateway runs under now,
-    whichever one armed it; any other message is the conductor's own and is sent as
+    Runtime Fabric switch under it. Switch on, a loop that is still the fixed default
+    patrol (:func:`is_fixed_patrol_payload`) speaks the switch this gateway runs under
+    now, whichever one armed it. Switch off, every loop fires its stored text, as main
+    does, except a fixed patrol armed by an on run (``_ON_RUN_PATROL_MESSAGES``), which
+    fires ``PATROL_MESSAGE``. Any other message is the conductor's own and is sent as
     written. The stored row is never rewritten.
     """
+    if not runtime_fabric_on() and loop.message not in _ON_RUN_PATROL_MESSAGES:
+        return loop.message
     if is_fixed_patrol_payload(loop):
         return fabric_texts.text("patrol_message", PATROL_MESSAGE)
     return loop.message

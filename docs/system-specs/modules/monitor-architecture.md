@@ -163,7 +163,12 @@ decide. The conductor does not answer that item itself: it records the ask with
 `work_ask_record`, which the person-wait hold below requires, and puts the
 question in its reply rather than in a blocking `ask_question` card.
 `SHIPPED_PATROL_MESSAGES` retains each shipped
-text verbatim so persisted loops still pass the fixed-payload check. The grant
+text verbatim so persisted loops still pass the fixed-payload check. Every fire path
+takes the text it sends from `conductor_patrol.fire_text`. With the Runtime Fabric
+switch on, a fixed patrol sends the on text, whichever text it stored. With it off, a
+loop sends its stored text, as main does, except a fixed patrol storing one of the two
+texts only an on run arms (`_ON_RUN_PATROL_MESSAGES`), which sends `PATROL_MESSAGE`.
+The stored row is never rewritten. The grant
 vouches for no conversation reset (rfc-conductor-default-patrol.md section 10). An
 active record is left alone, so a bind never stacks a second loop. An inactive
 record the SYSTEM stopped -- its subject went terminal, its
