@@ -23,7 +23,7 @@ from kiro_crew.agent_budget import (
 from kiro_crew.testing.wait import async_wait_until, finished
 
 # The agent budget runs only with the Runtime Fabric preview on.
-pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
 
 _BOUND_SECS = 10.0
 

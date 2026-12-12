@@ -426,7 +426,7 @@ async def _aged_session(cfg, key: str, turn_waiting) -> SessionManager:
     return mgr
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
 @pytest.mark.asyncio
 async def test_a_real_turn_waiting_in_the_line_keeps_its_session_until_it_ends(
     cfg, tmp_path, monkeypatch
@@ -454,7 +454,7 @@ async def test_a_real_turn_waiting_in_the_line_keeps_its_session_until_it_ends(
     budget._reset_for_tests()
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
 @pytest.mark.asyncio
 async def test_a_turn_cancelled_in_the_line_whose_teardown_raises_keeps_no_session(
     cfg, tmp_path, monkeypatch
