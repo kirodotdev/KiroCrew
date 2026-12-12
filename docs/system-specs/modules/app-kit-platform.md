@@ -9405,9 +9405,13 @@ the gateway's write-only tier and the harness permission files a mask of it leav
 (§40);
 level 91 adds `permissions.crewApi` and `ctx.crew_api_token()`, the App's installed Crew API
 grant (§60).
+level 92 adds the backend SDK's `check_mcp_tool_arguments`, the gateway's own check of an
+MCP tool call's arguments with no coercion first, and the audit writer's
+`record_tool_invocation`, the tool row for a call to an app's own MCP server, written only
+under the name the gateway gave the app (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75 and 89, and levels 48, 62, 68, 69, 77, 81 and 87 have one name each and levels 70, 71 and 82 one keyword each, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75 and 89, and levels 48, 62, 68, 69, 77, 81 and 87 have one name each, levels 70, 71 and 82 one keyword each and level 92 one name and one audit writer method, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -10514,9 +10518,9 @@ and `copy_file_pinned`, level 14; `iter_credential_matches`, `minimal_env` and t
 level-17 names), and so does each keyword of `backend_sdk._KEYWORD_LEVELS`
 (`max_output_bytes`, level 17), so a
 shim's lookup in one file and its caller in another still count. A method of
-`audit_sdk.METHOD_LEVELS` (`record_or_raise`, level 17) counts wherever such a file
-holds it as a word, whether or not the tree names the package, because an in-process
-app reaches it as `ctx.audit.record_or_raise`. A level below the highest one found
+`audit_sdk.METHOD_LEVELS` (`record_or_raise`, level 17; `record_tool_invocation`, level
+92) counts wherever such a file holds it as a word, whether or not the tree names the
+package, because an in-process app reaches it as `ctx.audit.<method>`. A level below the highest one found
 is refused, naming what was found, by `compute` and `verify` alike, so a tree that
 feature-detects a seam and degrades still pins at that seam's level, and a host
 without it keeps the wheel copy. The scan errs wide: a false hit only asks for a
@@ -12527,7 +12531,7 @@ that wants one helper does not pay for the security stack.
 | Redaction (level 21) | `redact_local_paths(text)` | `security.redact_local_paths` (owner `security.redaction`) |
 | Content checks (level 17) | `iter_credential_matches(text)`, `CREDENTIAL_PLACEHOLDER`, `contains_exfiltration_url(text)` | `security.iter_credential_matches`; `security.REDACTED_CREDENTIAL_TAG`, bound when `backend_sdk.content` is imported; `security.scan_exfiltration_urls`, answered as a bool |
 | Content checks (level 22) | `contains_credential_finding(text)`, `sanitize_json_values(value)` | `deploy.scan.scan_content` with `deploy.scan.is_credential_finding`, answered as a bool; `validation.sanitize_json_values` |
-| Audit | `audit_log(app_name=None)`; its `record_or_raise` (level 17), which is `ctx.audit`'s too | `apps.audit_sdk.AuditSDK` (the `ctx.audit` writer); `record_or_raise` is `sel.log_api_access` with `critical=True` |
+| Audit | `audit_log(app_name=None)`; its `record_or_raise` (level 17) and `record_tool_invocation(tool, outcome, *, server, tool_kind, request_id, error, critical)` (level 92), which are `ctx.audit`'s too | `apps.audit_sdk.AuditSDK` (the `ctx.audit` writer); `record_or_raise` is `sel.log_api_access` with `critical=True`; `record_tool_invocation` is `sel.log_tool_invocation` with `session_key` `app:<name>`, `source` `mcp` and `downstream_service` `<name>:<server>`, only for a gateway-named writer |
 | Sandboxed children | `run_sandboxed`, `run_sandboxed_async`, `sandboxed_argv`, `sandboxed_argv_async`, `SandboxUnavailableError` | `sandbox.sandboxed_spawn_argv` then `sandbox.run_limited`; `sandbox.sandboxed_spawn_argv_async` then `sandbox.create_subprocess_limited`; the two preparations alone; `sandbox.SandboxUnavailableError` |
 | Sandboxed children (level 17) | `run_sandboxed_async(..., max_output_bytes=None)`, `OutputLimitExceeded`, `minimal_env(**extra)` | the same spawn with each pipe drained under the cap; `minimal_env` of the `apps.registry` facade, read from its owner `apps.registry_pipeline.subprocess_env` |
 | Sandboxed children (level 18) | `extra_hidden_dirs` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed` and `run_sandboxed_async` | the chokepoint's own `extra_hidden_dirs`, each entry made absolute once in `spawn._normalized_hidden_dirs`; refused when it overlaps `sandbox._CREW_READONLY_TARGETS` or `sandbox._relocated_crew_targets(_CREW_READONLY_LEAVES)`, or when `sandbox.credential_mask_applies` is `False` |
@@ -12573,6 +12577,7 @@ that wants one helper does not pay for the security stack.
 | Media type (level 14) | `sniff_raster_mime(head)`, `RASTER_SNIFF_BYTES` | `messaging.raster.sniff_raster_mime`, `messaging.raster.SNIFF_BYTES` |
 | Markdown (level 21) | `iter_fence_spans(text)` | `messaging.split.iter_fence_spans` |
 | MCP server (level 28) | `serve_mcp_tools(server_name, version, tools, call_tool, *, app_name)` | `mcp_shared.run_mcp_stdio_loop` with `tools_owner=call_tool`; each call through `mcp_shared.call_tool_with_logging` (caller `app:<name>`), its arguments through `validation.coerce_mcp_tool_args_json_schema` and `validation.validate_mcp_tool_arguments` |
+| MCP arguments (level 92) | `check_mcp_tool_arguments(arguments, input_schema)` | `validation.validate_mcp_tool_arguments`, looked up on the facade at each call, with no `coerce_mcp_tool_args_json_schema` first and `None` not read as `{}`; its `ValidationError` propagates unchanged and is not exported |
 | Sealed app record (level 54) | `ctx.sealed_record.read()`, `ctx.sealed_record.write(record)` in-process; `read_sealed_record(app_name=None)`, `SealedRecordUnreadable` | `apps.sealed_record_sdk.read_record` and `write_record` for `ctx.name` (in a spawned backend, the read alone, for `KIROCREW_APP_NAME`): `<app>.record.json` under `platform_compat.pinned_directory(config_dir() / host_exec_grants.GRANTS_LEAF, links_only=True)`, read with the pin's `read_text` under `MAX_RECORD_BYTES` and written with `atomic_write.atomic_write` through the pin (`parent_dir_fd` where `pinned_parent_replace_supported()`), its `allowed` row through `AuditSDK.record_or_raise` from `on_staged` |
 | Pull and build (level 55) | `locked_console_scripts(target_py)`, `installed_package_origin(target_py)`, `venv_not_mapped_to(origin, repo)`, `dep_sync_module_path()`, `edition_configured()` | the `dep_sync` names of the same spelling, bound when `backend_sdk.venv_sync` is imported and called through the module; `dep_sync.__file__`; `frontend.edition_configured` |
 
@@ -13306,6 +13311,14 @@ under the package (a wheel copy) keeps the policy, and a handler whose code loca
 cannot be read keeps it too. It holds nothing per caller: the server's name, the app's
 name and the tool copy are fixed at start and the same for every call. It adds no
 reach, so no permission gates it: the tools are the app's own, in the app's own process.
+An app that runs its own stdio loop instead takes the two pieces this loop owns as
+level 92 names (`apps/backend_sdk/mcp_arguments.py`): `check_mcp_tool_arguments` is
+the argument check alone, `validation.validate_mcp_tool_arguments` by reference, with
+no string-retyping repair and no `None`-to-`{}` mapping, because the loop that owns the
+whole call is the app's; and `record_tool_invocation` on the audit writer is this
+loop's row ("Audit attribution" below). The check only refuses: it holds no state,
+reads and writes no file, and the one process it can start is the validator's own
+bounded `pattern` matcher, in the caller's confinement.
 
 **No widening knob.** A public signature carries only the parameters the apps use, and
 never one that adds reach. `sandboxed_argv` accepts the `standard` and `strict` tiers
@@ -13633,6 +13646,26 @@ app (constructing `AuditSDK` directly, or reaching `sel()`, stays outside what a
 in-process API prevents). A spawned backend whose process cannot open the log gets that
 error, which is the fail-closed answer; `POST /api/apps/<name>/_sel` with `critical:
 true` (`apps/sel_routes.py`) is the gateway-written form of the same row.
+`record_tool_invocation` (level 92) is the tool row's own method, for an app whose MCP
+server runs its own stdio loop instead of `serve_mcp_tools`: the `tool_invocation` row
+that loop writes for each call (`sel.log_tool_invocation` with `session_key`
+`app:<name>`, `source` `mcp`, `operation` the tool, `downstream_service`
+`<name>:<server>`, and `outcome`, `tool_kind`, `request_id` and `error` as given, every
+one of them redacted by the log's writer and `error` clipped). It takes no `agent`,
+`source`, `session_key`, `resources` or `metadata`, so `agent` is the log's default, as
+on `serve_mcp_tools`' rows, and its rows feed `failure_recurrence` as MCP rows, grouped by
+tool. Unlike `record`, it writes every row, critical or not, only under the name the
+gateway gave the app; any other writer writes nothing, at debug, and raises
+`LookupError` before writing for `critical=True`. In an app's MCP server that writer
+exists only when the server's data home is the gateway's (level 83, below), and `sel()`
+there writes to `config_dir()` of the same process, so every row it writes is in the
+gateway's log. A server whose data home differs names no app, and a row written there
+would land in another data home's log or create one, so it writes none and a critical
+row refuses the call it gates. `critical=True` writes synchronously and propagates the
+write's own error, and an argument of the wrong shape raises there too; without it the
+method never raises. It is cooperative as `record_or_raise` is: in-process code can still
+build a gateway-named `AuditSDK` or reach `sel()`, so it closes an accidental
+misattribution, not a deliberate one.
 
 **The app's name in an MCP server** (level 83). Registration sets `KIROCREW_APP_NAME` to
 the app's installed name and `KIROCREW_APP_DATA_DIR` to `app_data_dir(name)` (created
@@ -13752,6 +13785,8 @@ backend SDK name.
 Level 83 adds no backend SDK name: the readers of `KIROCREW_APP_NAME` read it through
 `spawned_app_name`, which an app's MCP server answers from its own data home.
 Level 89 adds `write_tier_home_paths` and `harness_permission_leaves`.
+Level 92 adds `check_mcp_tool_arguments`, and `record_tool_invocation` on the audit writer
+(`audit_sdk.METHOD_LEVELS`).
 A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
@@ -14425,14 +14460,14 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/git_isolated.py`, `dashboard/handlers/worktree.py` (`_run_git`'s `git`),
 `apps/backend_sdk/git_nested.py`, `platform/update_governance.py`
 (`nested_repo_exec_driver_reason`'s `run`), `git_config_hooks.py` (`run_sandboxed_git`),
-`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `apps/backend_sdk/children.py`, `apps/backend_sdk/pools.py`, `apps/backend_sdk/host_install.py`, `apps/backend_sdk/limited_spawn.py`, `apps/backend_sdk/python_spawn.py`, `apps/backend_sdk/write_tier.py`, `apps/sandboxed_child_host.py`,
+`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `apps/backend_sdk/mcp_arguments.py`, `apps/backend_sdk/children.py`, `apps/backend_sdk/pools.py`, `apps/backend_sdk/host_install.py`, `apps/backend_sdk/limited_spawn.py`, `apps/backend_sdk/python_spawn.py`, `apps/backend_sdk/write_tier.py`, `apps/sandboxed_child_host.py`,
 `_process_group_supervisor.py` (`--control-fd`, `--stop-grace`), `platform_compat_winproc.py`
 (`open_kill_on_close_job`), `apps/teardown.py` (`stop_sandboxed_children`),
 `apps/hooks_integration.py` (`_stop_sandboxed_children`), `apps/manifest_sections.py`
 (`permissions.sandboxedChildren`), `apps/permissions.py`, `apps/official_catalog.py`,
 `apps/builtin_adoption_checks.py`, `mcp_shared.py` and
 `mcp_shared_dispatch.py` (`tools_owner`), `platform/bootstrap.py` (`resolve_context_unbooted`), `apps/download_sdk.py`, `apps/audit_sdk.py`
-(`record_or_raise`, `METHOD_LEVELS`), `apps/context.py` (the gateway-named
+(`record_or_raise`, `record_tool_invocation`, `METHOD_LEVELS`), `apps/context.py` (the gateway-named
 `ctx.audit`, `ctx.verified_download`, `ctx.skills_dir`, `ctx.is_restricted_session`,
 `ctx.refresh_agents`, `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster`,
 `ctx.entry_point_admission`, `ctx.start_sandboxed_child`), `apps/agent_refresh_sdk.py`, `apps/session_check_sdk.py`,
@@ -14460,7 +14495,8 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_context_refresh_agents.py`, `test/test_app_context_host_reads.py`,
 `test/test_app_context_entry_point_admission.py`, `test/test_app_backend_sdk_pinned_parent_write.py`,
 `test/test_app_backend_sdk_liveness.py`, `test/test_app_cron_sdk_fresh_list.py`,
-`test/test_app_backend_sdk_mcp_server.py`, `test/test_app_backend_sdk_prefix_and_executable.py`,
+`test/test_app_backend_sdk_mcp_server.py`, `test/test_app_backend_sdk_mcp_arguments.py`,
+`test/test_app_backend_sdk_prefix_and_executable.py`,
 `test/test_app_backend_sdk_stricter_tier.py`, `test/test_app_backend_sdk_write_gate_and_aws.py`,
 `test/test_app_backend_sdk_copy_nofollow.py`,
 `test/test_app_backend_sdk_blocking_pool.py`,
@@ -14475,7 +14511,8 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_apps_backend_coverage_dispatch.py`, `test/test_app_backend_settings_env.py`,
 `test/test_app_sandboxed_child.py`, `test/test_app_sandboxed_child_grant.py`,
 `test/test_app_sandboxed_child_handle.py`, `test/test_app_sandboxed_child_windows.py`,
-`test/test_process_group_supervisor_control.py`, `test/test_audit_sdk.py`, `test/test_pod_read_json.py`,
+`test/test_process_group_supervisor_control.py`, `test/test_audit_sdk.py`,
+`test/test_audit_sdk_tool_invocation.py`, `test/test_pod_read_json.py`,
 `test/test_app_host_exec_grant_card.py` and `test/test_builtin_adoption_pins.py`.
 App authors: `docs/app-kit/api-reference.md` § Backend SDK.
 
