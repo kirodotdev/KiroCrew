@@ -492,9 +492,15 @@ first, your session Trust does not cover a shared user, and a shared user cannot
 turn `!yolo` on or off or change the mode. Trusted bots are not shared users and
 keep running under your mode, `!yolo` and session Trust.
 
-**Upgrading.** Before this setting a shared user ran under your approval mode.
-Now the default is `prompt`, so their tool calls ask. To keep the old behaviour,
-set `slack.shared_access.trust` to `owner`.
+**Breaking for existing shared users.** Before this setting a shared user ran
+under your approval mode, and could open code channels and Conductor threads.
+Now the default is `prompt`: their tool calls ask, and they answer the prompt
+themselves. To keep the old behaviour, set `slack.shared_access.trust` to
+`owner`, or give one person `owner` in `slack.shared_access.trust_by_user`.
+
+Tools the agent's own spec pre-approves (`allowedTools`, such as the guide's
+read-only search) run without a prompt at `prompt` too, as they do for you; the
+level governs every call that asks for permission.
 
 The owner-only line is a judgment call recorded in the design note
 (`docs/request-for-change/rfc-slack-shared-access.md`); the agent itself still

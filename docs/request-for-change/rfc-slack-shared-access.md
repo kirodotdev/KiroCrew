@@ -322,7 +322,7 @@ owner's choice, per person, and that the default asks.
 | Level | A shared user's turn |
 |---|---|
 | `owner` | Runs under the owner's approval mode: `agent.approval_mode` and an active owner `!yolo` cover it, as before this amendment. |
-| `prompt` | Every tool call needs approval, whatever the approval mode and whether or not `!yolo` is on. **The shared user answers their own prompt** (the decider is the requester's own, as for any shared-user prompt). The calls the hook gate would auto-approve by name (read-only calls, `auto_approve_tools` globs, the sub-agent spawn rung) ask too. Their own `!trust` still covers their own turns in that thread. |
+| `prompt` | Every tool call needs approval, whatever the approval mode and whether or not `!yolo` is on. **The shared user answers their own prompt** (the decider is the requester's own, as for any shared-user prompt). The calls the hook gate would auto-approve by name (read-only calls, `auto_approve_tools` globs, the sub-agent spawn rung) ask too. Their own `!trust` still covers their own turns in that thread. Tools the agent spec pre-approves itself (`allowedTools`, which the harness runs without a permission request) are outside the ladder at every level, as they are for the owner. |
 | `chat` | No tools. The turn runs the tool-less guest agent (`deny_all_tools`) with `minimal_context`, in a session of its own that the owner and other people never share: the posture the WeChat and WeCom guest has. A backend that cannot run a tool-less turn answers with the refusal note. |
 
 What does not change at any level: the owner's session Trust never covers a shared
