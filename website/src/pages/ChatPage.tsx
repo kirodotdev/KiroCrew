@@ -10,7 +10,8 @@ import { useUserRowSpeaker } from './chat/shared-crew/MessageByline'
 import {
   switchSlot, openActivityPanel, openActivityToTab, selectSubagent, mcpAppKey, selectSlotToolLog, setPendingInput, selectPageLoaded,
 } from '../store/chatSlice'
-import { isDraftApplied, mergeReplyIntoDraft } from '../utils/chatDrafts'
+import { isDraftApplied, mergeIntoDraft, mergeReplyIntoDraft, setDraft } from '../utils/chatDrafts'
+import { resolveSlotSuccession } from '../utils/slotSuccession'
 import type { ComposeSendOutcome, ComposeSendResult } from '../components/chat/GrillCard'
 import { DeliveryWarningStrip } from '../components/DeliveryWarningStrip'
 import { useDeliveryWarningStrip } from '../components/useDeliveryWarningStrip'
@@ -31,6 +32,7 @@ import { useChatPageEnvironment, usePageFlags } from './chat/page/pageEnvironmen
 import { useChatPanelTrackpadSwipe } from './chat/page/chatTrackpadSwipe'
 import { useActiveSlotState } from './chat/page/activeSlotState'
 import { useComposerDraftState, ComposerDraftSync, useComposerIntakeRefs, useMainComposerHandoff, useComposerVoiceHost } from './chat/page/composerHost'
+import { focusComposer } from './chat/composerFocus'
 import { useModelPickerModels, useNewSessionPicks, useSessionChoices, useSlotSelectionCapabilitiesQuery } from './chat/page/sessionPicks'
 import { useCrewModeSwitch } from './chat/page/crewModeSwitch'
 import ConductorModeEffect from '../components/crew/ConductorModeEffect'
@@ -293,7 +295,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   })
   const {
     prefillHint, setPrefillHint, prefillEdited, setPrefillEdited, raisePrefillHint, autoSendRef, appLaunchSendRef, autoSendTick, setAutoSendTick, newSessionRef, tokenConsumingRef, widgetPrefillRef,
-    consumedPrefillRef, tokenReleaseTick, setTokenReleaseTick,
+    consumedPrefillRef, tokenReleaseTick, setTokenReleaseTick, coldPrefillDrafts, setColdPrefillDraft, coldPrefillSendSlot, setColdPrefillSendSlot,
   } = useComposerIntakeRefs()
 
   // Error hand-offs ("Ask the agent"): claimed into a FIFO, one fresh session at a time.
@@ -567,6 +569,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     navigate,
     navigationType,
     newSessionRef,
+    onColdUrlPrefill: (slotKey, prompt) => setColdPrefillDraft(slotKey, prompt),
     noUrlSync,
     pasteDrafts,
     popout,
@@ -710,6 +713,46 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // The armed auto-send (?autoSend=1, a signed token, an app launch) and a
   // widget action's prefill.
   useAutoSendIntake({ connected, send, autoSendTick, autoSendRef, appLaunchSendRef, widgetPrefillRef, setInput, raisePrefillHint })
+
+  // A cold `?new=1&prefill=` link's prompt shows only on the session it
+  // created, so it never appears on another chat. Starting it adds the prompt
+  // after anything already typed in the composer, then shows the passive
+  // prefill hint.
+  // A memory-mode switch replaces the session with a new one (`slotSuccession`),
+  // so the draft follows to the session that replaced the one it was shown on.
+  // The held draft whose session is, or was replaced by, the one on screen.
+  const coldPrefillKey = Object.keys(coldPrefillDrafts).find(key => resolveSlotSuccession(key) === activeSlot) ?? null
+  const coldPrefillPrompt = coldPrefillKey !== null ? coldPrefillDrafts[coldPrefillKey] : null
+  // Both choices wait out a memory-mode switch: the composer is locked meanwhile,
+  // and the switch may still keep the original chat instead of its replacement.
+  const startColdPrefillDraft = useCallback(() => {
+    if (coldPrefillKey === null || !activeSlot || memorySwitchingRef.current) return
+    const merged = mergeIntoDraft(inputRef.current, coldPrefillDrafts[coldPrefillKey])
+    setDraft(drafts.current, activeSlot, merged)
+    saveDraftsDebounced()
+    setInput(merged)
+    raisePrefillHint()
+    setColdPrefillDraft(coldPrefillKey, null)
+    if (!isMobile) focusComposer()
+    setColdPrefillSendSlot(activeSlot)
+  }, [coldPrefillKey, coldPrefillDrafts, activeSlot, drafts, inputRef, saveDraftsDebounced, setInput, raisePrefillHint, setColdPrefillDraft, isMobile, setColdPrefillSendSlot])
+  const discardColdPrefillDraft = useCallback(() => {
+    if (memorySwitchingRef.current) return
+    if (coldPrefillKey !== null) setColdPrefillDraft(coldPrefillKey, null)
+    if (!isMobile) focusComposer()
+  }, [coldPrefillKey, setColdPrefillDraft, isMobile])
+  // Only the first send after the prompt lands waits; once that composer has
+  // shown the prompt and is empty again (sent or cleared) the session's sends
+  // behave as usual. The composer can still read blank on the render that sets
+  // the slot, so emptiness counts only after the prompt has been seen there.
+  const coldPrefillSendLandedRef = useRef(false)
+  useEffect(() => {
+    if (!coldPrefillSendSlot) { coldPrefillSendLandedRef.current = false; return }
+    if (resolveSlotSuccession(coldPrefillSendSlot) !== activeSlot) return
+    if (composerDraft.get().trim()) coldPrefillSendLandedRef.current = true
+    else if (coldPrefillSendLandedRef.current) setColdPrefillSendSlot(null)
+  }, [coldPrefillSendSlot, activeSlot, inputNonBlank, composerDraft, setColdPrefillSendSlot])
+  const coldPrefillSendKey = coldPrefillSendSlot && resolveSlotSuccession(coldPrefillSendSlot) === activeSlot ? activeSlot : null
   const {
     decideRow, switchAgent, pickModel, setProject, projectSwitching,
   } = useSessionChoices({
@@ -1359,6 +1402,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               onAgentListKeyDown={onAgentListKeyDown} onModelListKeyDown={onModelListKeyDown} anchorModelBtn={anchorModelBtn} modelBtnRect={modelBtnRect} messageQuote={messageQuote} onJumpToQuote={handleJumpToQuote}
               applyAutomationChange={applyAutomationChange} automation={automation} automationCreationReady={automationCreationReady} automationOpen={automationOpen}
               automationSnapshotFailed={automationSnapshotFailed} setAutomationOpen={setAutomationOpen} prefillHint={prefillHint} setPrefillHint={setPrefillHint} pasteSlice={pasteSlice}
+              coldPrefillPrompt={coldPrefillPrompt} onColdPrefillStart={startColdPrefillDraft} onColdPrefillDiscard={discardColdPrefillDraft} coldPrefillSendKey={coldPrefillSendKey}
               pendingFiles={pendingFiles} pendingSessions={pendingSessions} resizedInfo={resizedInfo} unstageSessionRef={unstageSessionRef} uploading={uploading} agentBtnRect={agentBtnRect}
               anchorAgentBtn={anchorAgentBtn} projectPickerOpen={projectPickerOpen} setProjectPickerOpen={setProjectPickerOpen} anchorProjectBtn={anchorProjectBtn} projectBtnRect={projectBtnRect}
               pendingDirs={pendingDirs} composerRef={composerRef} composerVoiceOptions={composerVoiceOptions} isMac={isMac} composerUploadFiles={composerUploadFiles}
