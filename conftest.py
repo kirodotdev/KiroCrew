@@ -399,6 +399,7 @@ from conftest_floor_restores import (  # noqa: E402,F401 -- bound for pytest and
     _join_install_receipt_workers,
     _join_node_compile_prewarm,
     _join_test_loop_executor,
+    _lift_truststore_injection,
     _live_embed_evictors,
     _live_telemetry_consent_workers,
     _no_leaked_embed_evictor,
@@ -1280,6 +1281,7 @@ def pytest_runtest_setup(item):
     every test in the run. A probe failure is swallowed either way -- a host genuinely
     without a sandbox must still run the tests that do not need one.
     """
+    _lift_truststore_injection()
     _determinism_floors_begin(item)
     _resume_crew_log_eager_fold()
     _publish_runner_timeout(_runner_timeout_secs(item))
