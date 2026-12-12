@@ -27,7 +27,7 @@ from kiro_crew.messaging.queue_drain import (
 from kiro_crew.session import SessionManager
 from kiro_crew.session_compaction import COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS
 from kiro_crew.session_map import COMPACTED_FLAG, SessionMap
-from kiro_crew.testing.wait import async_wait_until, await_until, until_parked
+from kiro_crew.testing.wait import async_wait_until, await_until, finished, until_parked
 
 
 async def _no_events(_command: str):
@@ -626,3 +626,56 @@ def test_a_channel_is_told_the_restart_is_waiting():
 
     assert "waiting for its sub-agents" in text
     assert "cooldown" not in text
+
+
+@pytest.mark.parametrize("uncompactable", [False, True])
+@pytest.mark.asyncio
+async def test_a_force_stop_during_the_successor_start_frees_the_old_permit_once(uncompactable):
+    """A hard Stop while the restart waits on its successor's start resets the held session.
+
+    That reset releases the held permit for the restart, and the successor's claim
+    takes the Stop's record of it, so the restart must not release the permit again.
+    """
+    order: list[str] = []
+    base = _factory(order)
+    entered, opened = asyncio.Event(), asyncio.Event()
+    made: list = []
+
+    def factory(*args, **kwargs):
+        provider = base(*args, **kwargs)
+        made.append(provider)
+        if len(made) == 2:  # the successor the restart starts
+
+            async def _start(*_args, **_kwargs):
+                entered.set()
+                await opened.wait()
+
+            provider.start.side_effect = _start
+        return provider
+
+    mgr = SessionManager(KiroCrewConfig(), provider_factory=factory)
+    await mgr.get_or_create("dashboard:chat-1")
+    key = mgr._fold_key("dashboard:chat-1")
+    mgr.release(key)
+    session = mgr._sessions[key]
+    restart = mgr._compaction._recycle_unmanaged if uncompactable else mgr._compact_in_place
+    task = asyncio.ensure_future(restart(key, session, 95.0))
+    await await_until(entered, what="the successor's start")
+
+    assert await mgr.stop_turn(key, force=True) == "hard"
+    opened.set()
+    try:
+        assert await await_until(task, what="the restart") == "recycled"
+    except ValueError as exc:
+        pytest.fail(f"the restart released the reset session's permit again: {exc}")
+    await await_until(asyncio.gather(*mgr._background_tasks), what="the Stop's respawn")
+
+    assert not session.semaphore.locked()
+    successor = mgr._sessions[key]
+    assert successor is not session and not successor.semaphore.locked()
+    provider, _is_new, _ = await finished(
+        mgr.get_or_create("dashboard:chat-1"), "a claim after the restart"
+    )
+    assert provider is successor.provider and successor.semaphore.locked()
+    mgr.release(key)
+    await mgr.close_all()

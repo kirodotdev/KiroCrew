@@ -1405,7 +1405,12 @@ class CompactionCoordinator:
             # Release ONLY a permit this task still owns. A hard Stop during the
             # wait popped the session and handed its permit to a woken claimant;
             # a second release here would raise in that claimant's own release.
-            if not self._owner.absorb_orphaned_release(key):
+            # The Stop's record says so, or, once the successor claim in
+            # ``_restart_held`` has adopted that record, the ``turn_owner`` it cleared.
+            if (
+                not self._owner.absorb_orphaned_release(key)
+                and session.turn_owner is asyncio.current_task()
+            ):
                 session.semaphore.release()
                 session.turn_owner = None
 
@@ -1572,8 +1577,13 @@ class CompactionCoordinator:
             # the permit to a woken claimant (``_wake_turn_waiters``); releasing it
             # again would raise ``ValueError`` on that claimant's release.
             # ``locked()`` cannot tell the cases apart, so the ``reset`` record
-            # decides. The recycle path writes no record, so its release goes through.
-            if not self._owner.absorb_orphaned_release(key):
+            # decides, or, once the successor claim in ``_restart_held`` has adopted
+            # it, the ``turn_owner`` the reset cleared. The recycle path writes no
+            # record and leaves ``turn_owner``, so its release goes through.
+            if (
+                not self._owner.absorb_orphaned_release(key)
+                and session.turn_owner is asyncio.current_task()
+            ):
                 session.semaphore.release()
                 session.turn_owner = None
 
