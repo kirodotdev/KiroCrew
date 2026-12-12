@@ -86,6 +86,26 @@ def session_mcp_states(provider: Any) -> dict[str, tuple[str, ...]] | None:
         return None
 
 
+def session_mcp_report_blank(provider: Any) -> bool:
+    """True when *provider*'s MCP report holds nothing: what a reset leaves.
+
+    A reset replaces the report with a fresh one, so its payload is ``None`` (no
+    session begun) or a payload whose every entry is empty. A report that holds
+    any server in any state, a bucket or a payload key alike, is not blank. A
+    provider that keeps no report, and a report that cannot be read, are blank:
+    they hold nothing a caller could read instead of an earlier reading.
+    """
+    if provider is None:
+        return True
+    try:
+        report = provider.mcp_session_report()
+        payload = report.payload() if report is not None else None
+    except Exception:
+        logger.debug("MCP session report unreadable", exc_info=True)
+        return True
+    return not payload or not any(payload.values())
+
+
 def _split_secret_withheld(
     states: dict[str, tuple[str, ...]], held: Any
 ) -> dict[str, tuple[str, ...]]:

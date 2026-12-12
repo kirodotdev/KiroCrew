@@ -30,6 +30,7 @@ from kiro_crew.agent_sdk.mcp_problems import (
     UNATTENDED_MCP_WAIT_SECS,
     missing_mcp_notice,
     session_mcp_problems,
+    session_mcp_report_blank,
     wait_for_declared_mcp,
 )
 from kiro_crew.agent_sdk.spec_hooks import (
@@ -174,6 +175,11 @@ def _step_mcp_problems(provider: object) -> str:
         if problems and never_reported
         else problems or never_reported
     )
+
+
+def _held_mcp_reading(provider: object, held: str) -> str:
+    """The step's MCP line as its report reads now, or *held* once a reset blanked it."""
+    return held if session_mcp_report_blank(provider) else _step_mcp_problems(provider)
 
 
 async def _reset_session_quietly(sessions: "SessionManager", session_key: str) -> None:
@@ -773,10 +779,10 @@ async def execute_task(
         # survives the loop, so reading it directly would attribute this
         # attempt's death to a runtime it never used.
         _turn_provider: object | None = None
-        # This attempt's MCP problem line as read when its session opened. The
-        # failure handlers reset the session before the finally runs, and a
-        # reset replaces the provider's report with an empty one.
-        _mcp_at_open = ""
+        # This attempt's MCP problem line as last read from a live report: at
+        # the open, and again by each handler before its reset, which replaces
+        # the provider's report with a blank one before the finally runs.
+        _mcp_held = ""
         try:
             from kiro_crew.context import inherit_session_memory
 
@@ -809,7 +815,7 @@ async def execute_task(
                 # first prompt waits (bounded) for the agent spec's servers.
                 await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS)
                 own_switch = ""  # the grant stamp: a new session runs the step's own agent
-            _mcp_at_open = _step_mcp_problems(client)
+            _mcp_held = _step_mcp_problems(client)
 
             task_prompt = await build_task_prompt(run, task, attempt, work_dir)
             if ctx:
@@ -1055,6 +1061,7 @@ async def execute_task(
                 logger.debug("usage row (taskrunner) persist failed", exc_info=True)
 
         except AcpProcessDied as _died_exc:
+            _mcp_held = _held_mcp_reading(_turn_provider, _mcp_held)
             # Whose failure was this? A task runs its sub-agents on its own
             # runtime, so a death here can be a process event several accounts
             # witnessed rather than this task's fault -- and MAX_RECOVERIES then
@@ -1137,6 +1144,7 @@ async def execute_task(
             continue
 
         except _ContextOverflow as cof:
+            _mcp_held = _held_mcp_reading(_turn_provider, _mcp_held)
             if _attempt_emitted:
                 # The compaction can end in a session reset, after which the step
                 # prompt is restated on a fresh session: the same hazard as a
@@ -1194,6 +1202,7 @@ async def execute_task(
         except asyncio.CancelledError:
             raise
         except _TurnNotCompleted as tnc:
+            _mcp_held = _held_mcp_reading(_turn_provider, _mcp_held)
             # ``task.result`` already carries the flagged partial (set before
             # the classifier ran); every branch below preserves it.
             task.error = str(tnc)
@@ -1324,6 +1333,7 @@ async def execute_task(
             task.status = TaskStatus.FAILED
             return False
         except Exception as exc:
+            _mcp_held = _held_mcp_reading(_turn_provider, _mcp_held)
             task.error = str(exc)
             logger.warning("Task %d attempt %d failed: %s", task.index, attempt, exc)
             await sessions.record_failure(session_key)
@@ -1416,10 +1426,11 @@ async def execute_task(
             rollback_skill_bodies(ctx, session_key, landed=_turn_landed)
             # Read before release: the report lives on this attempt's session,
             # and a frame that landed mid-turn makes this reading the fuller
-            # one. A failure handler that already reset the session leaves it
-            # empty, so the reading taken at open stands in. Operator-only (log
+            # one, clean when a server came up during the step. A handler's
+            # reset (a failure's or a compaction's) leaves the report blank, and
+            # then the reading it took just before stands in. Operator-only (log
             # + dashboard notification), never fed back into a prompt.
-            mcp_problems = _step_mcp_problems(_turn_provider) or _mcp_at_open
+            mcp_problems = _held_mcp_reading(_turn_provider, _mcp_held)
             if _acquired:
                 sessions.release(session_key)
             if mcp_problems and mcp_problems != mcp_noticed:
