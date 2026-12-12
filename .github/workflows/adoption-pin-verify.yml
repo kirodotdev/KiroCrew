@@ -38,6 +38,7 @@ on:
       - "src/kiro_crew/apps/audit_sdk.py"
       - "src/kiro_crew/apps/agent_mcp_policy_entry.py"
       - "src/kiro_crew/apps/app_sdk_level.py"
+      - "src/kiro_crew/apps/sdk_levels/**"
       - "src/kiro_crew/apps/version.py"
       - "src/kiro_crew/apps/builtin_adoption_*.py"
       - ".github/workflows/adoption-pin-verify.yml"

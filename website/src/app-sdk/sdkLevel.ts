@@ -294,5 +294,24 @@
  * Level 92 adds the backend SDK's `check_mcp_tool_arguments`, the gateway's own check of
  * an MCP tool call's arguments, and `record_tool_invocation` on the audit writer, the tool
  * row for a call to the app's own MCP server; a page gains nothing at that level.
+ *
+ * Every level from 91 up is one file, `levels/<N>.txt` beside this module, and the level
+ * is the highest N there. The gateway reads the same file from
+ * `src/kiro_crew/apps/sdk_levels/`; `test/test_app_sdk_level_mirror.py` requires the two
+ * folders to hold the same files byte for byte, so neither side holds a copy of the
+ * number and every level changes this tree, which is what tells a built bundle it is
+ * stale.
  */
-export const APP_SDK_LEVEL = 92
+const LEVEL_FLOOR = 91
+const LEVEL_FILE = /\/([1-9][0-9]*)\.txt$/
+
+/** The highest level a path in *paths* names, never below the floor, in any order. */
+export function levelFromPaths(paths: readonly string[]): number {
+  const numbers = paths.map((p) => LEVEL_FILE.exec(p)?.[1]).filter((n): n is string => n !== undefined)
+  return Math.max(LEVEL_FLOOR, ...numbers.map(Number))
+}
+
+// Only the file names are read; the lazy loaders the glob returns are never called.
+const levelFiles = import.meta.glob('./levels/*.txt')
+
+export const APP_SDK_LEVEL: number = levelFromPaths(Object.keys(levelFiles))

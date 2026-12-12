@@ -58,6 +58,8 @@ recursive-include src/kiro_crew/connections *.json
 recursive-include src/kiro_crew/data *.json
 recursive-include src/kiro_crew/decisions/local_servers *.py *.txt
 recursive-include src/kiro_crew/apps *.json
+# The App Kit seam level files: apps/app_sdk_level.py reads them at import.
+include src/kiro_crew/apps/sdk_levels/*.txt
 # ATTRIBUTION.md / README.md under a builtin app carry the upstream-author credit
 # for apps ported from third-party work; Apache-2.0 attribution must ship.
 recursive-include src/kiro_crew/apps *.md

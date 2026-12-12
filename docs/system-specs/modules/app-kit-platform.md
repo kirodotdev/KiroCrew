@@ -9409,6 +9409,22 @@ level 92 adds the backend SDK's `check_mcp_tool_arguments`, the gateway's own ch
 MCP tool call's arguments with no coercion first, and the audit writer's
 `record_tool_invocation`, the tool row for a call to an app's own MCP server, written only
 under the name the gateway gave the app (§40).
+From level 91 up, each level is one file, `apps/sdk_levels/<N>.txt`, whose first line
+names the pull request or issue and whose second says what the level adds, and this list
+grows no further. The same file, byte for byte, sits in `website/src/app-sdk/levels/`.
+`APP_SDK_LEVEL` is the highest N on both sides: `apps/app_sdk_level.py` reads its folder at
+import, and `website/src/app-sdk/sdkLevel.ts` reads the website copy with an
+`import.meta.glob` when the website builds. The copy changes the `website/` tree id on every
+level, so the bundle freshness checks that compare that id rebuild a bundle that predates
+the level. The numbers run from 91 with none missing and the two folders hold the same
+files (`test/test_app_sdk_level_mirror.py`),
+so a pull request that claims a higher number than the next free one stays red until the
+lower one merges, and a host at level N has every level up to N. A file in either folder is
+never removed or renamed (`scripts/check_app_sdk_level_files.py`, against the base only).
+Two pull requests that claim the same number conflict on that file; the second to merge
+renames it in both folders to the next free number. Reading the folder never raises: when it cannot
+be read the gateway logs one warning and reports 91, a lower level than it has, so an app
+degrades instead of calling a seam the host lacks.
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75 and 89, and levels 48, 62, 68, 69, 77, 81 and 87 have one name each, levels 70, 71 and 82 one keyword each and level 92 one name and one audit writer method, so an app that needs one
