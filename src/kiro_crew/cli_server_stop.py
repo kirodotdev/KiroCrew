@@ -531,9 +531,12 @@ def _desktop_supervisor_pid(holder_pid: int) -> int | None:
     executable sits elsewhere under ``<app>``. The first ancestor outside the
     bundle must run from under ``<app>``. A gateway the app left behind (the app
     quit or crashed) has a reaped, reused or re-homed parent, so it is not
-    supervised and a stop from here stays down. Paths compare case-folded:
+    supervised and a stop from here stays down. An ancestor running the app's
+    executable as Node (``-e``, the launchd service launcher) is not the app
+    either. Paths compare case-folded:
     Windows and macOS paths are case-insensitive, and a false match only
-    refuses. Any unreadable step returns ``None``.
+    refuses. An unreadable path or parent returns ``None``. Unreadable
+    arguments leave the ancestor as the app.
     """
     segments = _process_path(holder_pid).split("/")
     try:
@@ -552,7 +555,10 @@ def _desktop_supervisor_pid(holder_pid: int) -> int | None:
         where = _process_path(pid).casefold()
         if where.startswith(bundle_root):
             continue
-        return pid if where.startswith(app_root) else None
+        if not where.startswith(app_root):
+            return None
+        argv = platform_compat.process_argv(pid)
+        return None if argv is not None and argv[1:2] == ["-e"] else pid
     return None
 
 

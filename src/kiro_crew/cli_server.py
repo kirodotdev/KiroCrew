@@ -331,9 +331,10 @@ def _launchd_launcher_restore_allowed() -> bool:
     reading of the packaging layout.
 
     The bundle may still move a launcher off a Toolbox version folder onto the
-    Toolbox launcher: that writes no bundled path, and a Toolbox install on
-    macOS runs this bundle, so it is the only gateway that can heal its own
-    service after an update removed the folder.
+    Toolbox launcher, or add the app step to an existing launcher: neither
+    names the bundled Python interpreter, and a Toolbox install on macOS runs
+    this bundle, so it is the only gateway that can heal its own service after
+    an update removed the folder.
     """
     return not platform_compat.is_bundled_interpreter()
 
@@ -390,6 +391,11 @@ async def _gateway(
     if _should_reconcile_launchd_launcher():
         try:
             svc_macos.ensure_live_program(restore_missing=_launchd_launcher_restore_allowed())
+            # Off the loop thread: the restart runs ``launchctl`` subprocesses.
+            if await asyncio.to_thread(
+                lambda: svc_macos.adopt_app_launch() and svc_macos.restart_into_app_launch()
+            ):
+                return
         except OSError as exc:
             logging.getLogger(__name__).warning(
                 "Could not restore the launchd live-gateway launcher: %s", exc
