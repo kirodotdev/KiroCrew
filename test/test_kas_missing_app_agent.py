@@ -404,7 +404,17 @@ async def test_a_default_agent_set_to_a_kiro_cli_builtin_names_the_managed_defau
     assert 'Pick Kiro Crew\'s default agent "kirocrew" instead' in str(caught.value)
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")  # the memo is the fabric's; off reads every time
+@pytest.fixture
+def _memo_kept_off_windows(monkeypatch):
+    """The owner-lookup memo is the fabric's and is kept off Windows only (on Windows
+    ``st_ctime_ns`` is creation time, ``manager_lookup._remembered_declared_agents``),
+    so the cases that pin it run as off Windows on every runner."""
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+
+
+@pytest.mark.usefixtures("runtime_fabric_on", "_memo_kept_off_windows")
 def test_owning_app_lookup_rereads_an_app_only_when_its_files_change(agents_dir, monkeypatch):
     """Each chat start asks who owns its agent. An app whose manifest and agent files
     are unchanged since its last read is not read again; an edited agent file is."""
@@ -464,7 +474,7 @@ def test_off_owning_app_lookup_reads_an_unchanged_app_on_every_lookup(agents_dir
     assert str(manager_mod.app_dir(APP)) not in manager_lookup._DECLARED_MEMO
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")  # the memo is the fabric's; off reads every time
+@pytest.mark.usefixtures("runtime_fabric_on", "_memo_kept_off_windows")
 def test_an_answer_read_from_no_file_is_never_remembered(tmp_path, monkeypatch):
     """The memo keeps an answer only while every file it was read from stats the same,
     so a read that noted no file has nothing to stand on and is read again."""
@@ -484,7 +494,7 @@ def test_an_answer_read_from_no_file_is_never_remembered(tmp_path, monkeypatch):
     assert str(entry) not in manager_lookup._DECLARED_MEMO
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")  # the memo is the fabric's; off reads every time
+@pytest.mark.usefixtures("runtime_fabric_on", "_memo_kept_off_windows")
 def test_owning_app_lookup_stamps_only_the_agent_paths_the_screen_accepts(
     agents_dir, monkeypatch, tmp_path
 ):
@@ -568,7 +578,7 @@ def test_off_owning_app_lookup_gives_an_edited_agent_files_new_answer(agents_dir
     assert "worker.json" in reads
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")  # the memo is the fabric's; off reads every time
+@pytest.mark.usefixtures("runtime_fabric_on", "_memo_kept_off_windows")
 @pytest.mark.parametrize("which", ["installed.json", "app.json", "agent"])
 def test_a_file_the_owner_screen_refuses_is_never_stat_ed_and_never_remembered(
     agents_dir, monkeypatch, which
@@ -662,7 +672,7 @@ def test_an_app_with_one_bad_agent_file_still_owns_its_good_agent(agents_dir, mo
     assert len(asked) == 2
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")  # the memo is the fabric's; off reads every time
+@pytest.mark.usefixtures("runtime_fabric_on", "_memo_kept_off_windows")
 @pytest.mark.parametrize(
     "refused_read", ["installed.json", "app.json", "agent rel", "agent spec", "screened root"]
 )
