@@ -2509,9 +2509,16 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   pointer entered the asking frame and the pointer is still over it, so a page
   link clicked just after opening the page or its tab opens on the first click;
   a sibling frame's reported input still refuses it. Otherwise it does not open: an "Open <host>" button
-  (`FrameLinkChip`), with the full URL as its title, appears just above the
-  frame's top right corner (below the frame when there is no room above, inside
-  its top right corner when there is room on neither side), one layer above the
+  (`FrameLinkChip`), with the full URL as its title, appears touching the
+  frame's top edge at its right corner, outside the frame, with its corners
+  square where it meets the frame, no shadow and its focus ring drawn inside it,
+  sitting as a tab on a 2 px ring in the button's colour drawn round the frame
+  (just outside it, cut to the box the frame shows in) while the button shows,
+  so it reads as part of that frame (touching its bottom edge when there is no room above, inside
+  the top right corner of the part of the frame that shows, 8 px in, when there
+  is room on neither side; room is counted within the scrolling box that clips
+  the frame, not the window), placed again when the frame changes size, one
+  layer above the
   frame and every box holding it, and takes focus, and the person's click on it
   opens the link. A link that would open in this window reads "Open chat" for a
   chat and "Open <page>" for any other dashboard page, named by its rail label,
@@ -2519,7 +2526,7 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   none names it, with no new-window icon.
   It has no timer, so a slow reader does not lose it. It goes on the next click
   or key elsewhere, on a scroll that moves the frame (a chat transcript
-  scrolling beside it does not count), on a resize, or on Escape. So a page that focuses its own frame cannot open a web URL or a new tab on a click
+  scrolling beside it does not count), on a window resize, or on Escape. So a page that focuses its own frame cannot open a web URL or a new tab on a click
   made in the dashboard or in another frame. Under the pointer tie it can, right after a dashboard click and with no click in the
   frame, move this window to a listed dashboard page, behind that page's leave check and within the activation's lifespan: the
   residual `rfc-in-app-dashboard-links.md` §3.4 and §4 accept. Each web link gets its resolved URL

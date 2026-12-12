@@ -28,6 +28,12 @@ function fakeFrame(): HTMLIFrameElement {
 }
 
 /** A real, focusable iframe in its own holder, with a unique window. */
+/** The ring round the frame the button is for: [left, top, width, height]. */
+function ringBox(): number[] {
+  const { left, top, width, height } = document.querySelector<HTMLElement>('[data-frame-link-chip-ring]')!.style
+  return [left, top, width, height].map((v) => Number.parseFloat(v))
+}
+
 function realFrame(): { holder: HTMLDivElement; frame: HTMLIFrameElement; win: Window } {
   const holder = document.createElement('div')
   holder.setAttribute('data-test-holder', '')
@@ -467,30 +473,80 @@ describe('tying the click to the asking frame', () => {
     expect(chip()!.style.zIndex).toBe('2147483647')
   })
 
-  it('puts the button outside the frame, so it hides nothing the frame draws', () => {
-    // [frame top, frame height]: room above; room only below; room on neither side.
-    const frames: Array<[number, number]> = [[200, 200], [20, 200], [10, 750]]
-    const seen: string[] = []
-    for (const [top, height] of frames) {
+  it('touches the frame outside its top or bottom edge, squared where it meets it, and sits inset inside only with no room on either side', () => {
+    // [frame top, frame height] in a 1024 by 768 window; the frame spans x 600 to 900.
+    const cases: Array<[number, number, { top?: number; bottom?: number; rightEdge: number }, string | null, number[]]> = [
+      // Room above: the button's bottom edge is the frame's top edge.
+      [200, 200, { bottom: 200, rightEdge: 900 }, 'rounded-b-none', [598, 198, 304, 204]],
+      // Room only below: the button's top edge is the frame's bottom edge.
+      [20, 200, { top: 220, rightEdge: 900 }, 'rounded-t-none', [598, 18, 304, 204]],
+      // Room on neither side: inside the top right corner, 8 px in from each edge.
+      [10, 750, { top: 18, rightEdge: 892 }, null, [598, 8, 304, 754]],
+    ]
+    for (const [top, height, want, joined, ring] of cases) {
       const { frame } = realFrame()
       frame.getBoundingClientRect = () => new DOMRect(600, top, 300, height)
       const { unmount } = render(<FrameLinkChip url={URL_A} frame={frame} onOpen={vi.fn()} onDismiss={vi.fn()} />)
       const style = chip()!.style
-      const rightEdge = window.innerWidth - Number.parseFloat(style.right)
-      expect(rightEdge).toBeLessThanOrEqual(900)
-      expect(rightEdge).toBeGreaterThan(600)
-      if (style.bottom) {
-        expect(window.innerHeight - Number.parseFloat(style.bottom)).toBeLessThanOrEqual(top)
-        seen.push('above')
-      } else if (Number.parseFloat(style.top) >= top + height) {
-        seen.push('below')
-      } else {
-        expect(Number.parseFloat(style.top)).toBeGreaterThanOrEqual(8)
-        seen.push('inside')
+      const got = {
+        ...(style.top ? { top: Number.parseFloat(style.top) } : {}),
+        ...(style.bottom ? { bottom: window.innerHeight - Number.parseFloat(style.bottom) } : {}),
+        rightEdge: window.innerWidth - Number.parseFloat(style.right),
       }
+      expect(got).toEqual(want)
+      const classes = [...chip()!.classList]
+      expect(classes.filter((c) => /^rounded-[tb]-none$/.test(c))).toEqual(joined ? [joined] : [])
+      expect(classes.some((c) => /^shadow-(?!none)/.test(c))).toBe(false)
+      expect(classes.some((c) => /^focus-visible:outline-offset-\[-/.test(c))).toBe(true)
+      // A 2 px ring just outside the frame, cut to the window, marks which frame it is for.
+      expect(ringBox()).toEqual(ring)
       unmount()
     }
-    expect(seen).toEqual(['above', 'below', 'inside'])
+  })
+
+  it('counts room, and sits inside, within the scrolling box that clips the frame, not the window', () => {
+    // The holder clips at x 100 to 1000, y 60 to 700, like the page an artifact scrolls in.
+    const cases: Array<[DOMRect, { top: number; rightEdge: number }, number[]]> = [
+      // The frame runs past the holder on every side: inside the part that shows, 8 px in,
+      // and the ring is cut to the holder.
+      [new DOMRect(150, -400, 900, 2000), { top: 68, rightEdge: 992 }, [148, 60, 852, 640]],
+      // 20 px above the frame are left in the holder, too few: under the frame instead.
+      [new DOMRect(150, 80, 900, 200), { top: 280, rightEdge: 1000 }, [148, 78, 852, 204]],
+    ]
+    for (const [rect, want, ring] of cases) {
+      const { holder, frame } = realFrame()
+      holder.style.overflow = 'auto'
+      holder.getBoundingClientRect = () => new DOMRect(100, 60, 900, 640)
+      frame.getBoundingClientRect = () => rect
+      const { unmount } = render(<FrameLinkChip url={URL_A} frame={frame} onOpen={vi.fn()} onDismiss={vi.fn()} />)
+      const style = chip()!.style
+      expect({ top: Number.parseFloat(style.top), rightEdge: window.innerWidth - Number.parseFloat(style.right) }).toEqual(want)
+      expect(ringBox()).toEqual(ring)
+      unmount()
+      holder.remove()
+    }
+  })
+
+  it('places the button again when its frame changes size', () => {
+    let resized: (() => void) | null = null
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) { resized = cb }
+      observe() {}
+      disconnect() { resized = null }
+    })
+    const { frame } = realFrame()
+    let rect = new DOMRect(600, 200, 300, 200)
+    frame.getBoundingClientRect = () => rect
+    const { unmount } = render(<FrameLinkChip url={URL_A} frame={frame} onOpen={vi.fn()} onDismiss={vi.fn()} />)
+    expect(window.innerWidth - Number.parseFloat(chip()!.style.right)).toBe(900)
+    // The card grows to the left and up: its top right corner moves.
+    rect = new DOMRect(500, 150, 300, 250)
+    act(() => { resized?.() })
+    expect(window.innerWidth - Number.parseFloat(chip()!.style.right)).toBe(800)
+    expect(window.innerHeight - Number.parseFloat(chip()!.style.bottom)).toBe(150)
+    unmount()
+    expect(resized).toBeNull()
+    vi.unstubAllGlobals()
   })
 
   it('keeps the button however long it waits, and takes it away on a click elsewhere or Escape', () => {
