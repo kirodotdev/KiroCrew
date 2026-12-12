@@ -307,7 +307,7 @@ def _validate_spec_path(raw: str) -> tuple[str | None, str]:
     canonical = validate_file_path(raw)
     if canonical is None:
         anchored = os.path.abspath(os.path.expanduser(raw))
-        if is_sensitive_resolved_path(anchored):
+        if is_sensitive_resolved_path(anchored, follow_expansions=False):
             return None, "access_denied"
         return None, "invalid_spec_path"
     if ".." in Path(raw).parts or not Path(canonical).is_file():
