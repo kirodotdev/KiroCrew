@@ -90,6 +90,7 @@ from kiro_crew.config.loader import (
     computer_use_state_path,
     read_endorsed_config_text,
 )
+from kiro_crew.config.sections import COMPUTER_USE_LIVE_MAX_FPS_CHOICES
 from kiro_crew.edition_locks import LOCKED_BY_POLICY
 
 logger = logging.getLogger(__name__)
@@ -139,6 +140,9 @@ _INT_LIMITS: dict[str, tuple[int, int]] = {
     "screenshot_jpeg_quality": (1, 100),
 }
 _BOOL_KEYS = ("attach_screenshot", "cursor_motion")
+#: The nested ``live`` object the PUT accepts, and the keys it may hold.
+_LIVE_KEY = "live"
+_LIVE_KEYS = frozenset({"enabled", "max_fps"})
 
 
 ERR_STATE_CORRUPT = "computer-use settings could not be updated because a settings file is corrupt"
@@ -436,6 +440,13 @@ def _snapshot() -> dict[str, Any]:
         # offer a toggle that draws nothing on this platform.
         "cursor_motion": limits.cursor_motion,
         "cursor_motion_supported": platform_id in (PLATFORM_MACOS, PLATFORM_WINDOWS),
+        # The owner's live view of the driven window: a display preference in
+        # ``config.json``, never an enable (``ComputerUseLiveConfig``).
+        "live": {
+            "enabled": limits.live.enabled,
+            "max_fps": limits.live.max_fps,
+            "max_fps_choices": list(COMPUTER_USE_LIVE_MAX_FPS_CHOICES),
+        },
         "keep_screen_awake": enable_state.keep_screen_awake(state),
         # A policy that pins ``capabilities.keep_screen_awake`` off: the toggle is
         # shown locked and the PUT refuses turning it on.
@@ -617,7 +628,12 @@ def _write_limits(patch: dict[str, Any]) -> None:
         section = data.get("computer_use")
         if not isinstance(section, dict):
             section = {}
-        section.update(patch)
+        flat = {key: value for key, value in patch.items() if key != _LIVE_KEY}
+        section.update(flat)
+        if _LIVE_KEY in patch:
+            # Merged key by key, so saving the frame rate keeps the stored switch.
+            live = section.get(_LIVE_KEY)
+            section[_LIVE_KEY] = {**(live if isinstance(live, dict) else {}), **patch[_LIVE_KEY]}
         data["computer_use"] = section
         return data
 
@@ -625,6 +641,26 @@ def _write_limits(patch: dict[str, Any]) -> None:
         update_config_locked(config_path(), mutate=_merge)
     except ConfigReadError as exc:
         raise StateCorruptError(f"config.json is not readable as a JSON object: {exc}") from exc
+
+
+def _live_patch(raw: object) -> "tuple[dict[str, Any], str | None]":
+    """The ``computer_use.live`` keys *raw* sets, or the audit resource that refuses it.
+
+    Strict like the flat keys: ``enabled`` must be a real bool and ``max_fps`` one of
+    the choices, never a bool. An unknown key or an empty object is refused rather
+    than ignored, so a typo cannot read as a save.
+    """
+    if not isinstance(raw, dict) or not raw or not set(raw) <= _LIVE_KEYS:
+        return {}, "live=bad_shape"
+    if "enabled" in raw and not isinstance(raw["enabled"], bool):
+        return {}, "live.enabled=bad_type"
+    if "max_fps" in raw:
+        value = raw["max_fps"]
+        if not isinstance(value, int) or isinstance(value, bool):
+            return {}, "live.max_fps=bad_type"
+        if value not in COMPUTER_USE_LIVE_MAX_FPS_CHOICES:
+            return {}, "live.max_fps=bad_value"
+    return dict(raw), None
 
 
 async def _full_payload() -> dict[str, Any]:
@@ -681,7 +717,8 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
     Accepts any subset of ``{enabled, keep_screen_awake, allowed_apps, extra_denied_apps}``
     (keystone)
     and ``{max_tree_nodes, max_tree_depth, text_limit, attach_screenshot,
-    screenshot_max_px, screenshot_jpeg_quality}`` (``config.json``). Returns the
+    screenshot_max_px, screenshot_jpeg_quality, cursor_motion}`` plus the nested
+    ``live`` object ``{enabled, max_fps}`` (``config.json``). Returns the
     refreshed GET payload so the panel re-renders from server truth rather than
     from its own optimistic guess.
 
@@ -789,6 +826,19 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
                 status=400,
             )
         limits_patch[key] = body[key]
+    if _LIVE_KEY in body:
+        live_patch, live_refusal = _live_patch(body[_LIVE_KEY])
+        if live_refusal is not None:
+            _audit(request, operation=OP_CONFIG_SAVE, outcome="denied", resources=live_refusal)
+            return web.json_response(
+                {
+                    "error": "live must be an object with a boolean enabled and a max_fps "
+                    f"of {', '.join(str(n) for n in COMPUTER_USE_LIVE_MAX_FPS_CHOICES)}",
+                    "code": "invalid_field_type",
+                },
+                status=400,
+            )
+        limits_patch[_LIVE_KEY] = live_patch
 
     if not state_patch and not limits_patch:
         _audit(request, operation=OP_CONFIG_SAVE, outcome="denied", resources="empty_patch")

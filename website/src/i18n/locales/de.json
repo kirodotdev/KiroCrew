@@ -8494,6 +8494,28 @@
       "retry_in": "Neuer Versuch in {{wait}}.",
       "retrying_now": "Neuer Versuch läuft.",
       "retry": "Jetzt erneut versuchen"
+    },
+    "computerUseLive": {
+      "live": "Live · nur lesen",
+      "last_screenshot": "Letzter Screenshot",
+      "reason_secure_field": "Pausiert: Passwortfeld",
+      "reason_walk_incomplete": "Pausiert: Fenster zu groß",
+      "reason_window_unavailable": "Pausiert: Fenster fehlt",
+      "reason_minimized": "Pausiert: Fenster minimiert",
+      "reason_blank": "Pausiert: Fenster wirkt leer",
+      "reason_denied_app": "Pausiert: App nicht erlaubt",
+      "reason_observation_withheld": "Pausiert: keine Screenshots",
+      "reason_no_desktop_session": "Pausiert: kein Desktop",
+      "reason_screen_locked": "Pausiert: Sperrbildschirm",
+      "reason_not_responding": "Pausiert: reagiert nicht",
+      "reason_not_driving": "Gestoppt: Agent untätig",
+      "reason_consent_pending": "Wartet auf Screenshot",
+      "reason_stalled": "Gestoppt: zu langsam",
+      "reason_busy": "Gestoppt: anderer Chat live",
+      "reason_disabled": "Gestoppt: Computer Use aus",
+      "reason_live_off": "Gestoppt: Live-Ansicht aus",
+      "reason_unsupported": "Hier nicht verfügbar",
+      "reason_other": "Pausiert"
     }
   },
   "hooks": {
@@ -17145,7 +17167,9 @@
         "your_chat_sessions_were_restarted": "Deine Chat-Sitzungen wurden neu gestartet. Deine Nachrichten sind noch da.",
         "keep_the_screen_awake_while_computer_use_runs": "Bildschirm wach halten, während Computer Use läuft",
         "keeps_the_display_on_while_the_agent_drives_your": "Hält den Bildschirm eingeschaltet, während der Agent deinen Desktop bedient, und bis zu fünf Minuten nach seiner letzten Aktion.",
-        "keeps_the_display_on_while_the_agent_drives_your_summary": "Verhindert auch, dass Bildschirmschoner und Bildschirmsperre starten, auch eine, die deine Organisation auf einem Mac festlegt."
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "Verhindert auch, dass Bildschirmschoner und Bildschirmsperre starten, auch eine, die deine Organisation auf einem Mac festlegt.",
+        "live_view": "Live-Ansicht des Agentenfensters",
+        "live_view_summary": "Teammitglieder sehen sie nie."
       },
       "computerUseSetup": {
         "dialog_title": "Computer Use einrichten",

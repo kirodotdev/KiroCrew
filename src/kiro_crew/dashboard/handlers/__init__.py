@@ -1071,6 +1071,13 @@ from kiro_crew.dashboard.handlers.computer_use import (  # noqa: E402, F401
     api_computer_use_invoke,
 )
 
+# The owner's Computer Use live stream: the panel's visibility and frame acks.
+from kiro_crew.dashboard.handlers.computer_use_live import (  # noqa: E402, F401
+    api_computer_use_live_ack,
+    api_computer_use_live_visibility,
+    bind_computer_use_live_hub,
+)
+
 # Computer use setup (the first-use dialog and the Settings status card).
 from kiro_crew.dashboard.handlers.computer_use_setup import (  # noqa: E402, F401
     api_computer_use_setup_get,

@@ -8333,6 +8333,28 @@
       "retry_in": "{{wait}}後に再試行します。",
       "retrying_now": "再試行しています。",
       "retry": "今すぐ再試行"
+    },
+    "computerUseLive": {
+      "live": "ライブ · 読み取り専用",
+      "last_screenshot": "最後のスクリーンショット",
+      "reason_secure_field": "一時停止：パスワード欄",
+      "reason_walk_incomplete": "一時停止：ウィンドウが大きい",
+      "reason_window_unavailable": "一時停止：ウィンドウ利用不可",
+      "reason_minimized": "一時停止：ウィンドウ最小化",
+      "reason_blank": "一時停止：ウィンドウが空白です",
+      "reason_denied_app": "一時停止：許可外のアプリ",
+      "reason_observation_withheld": "一時停止：スクリーンショット不可",
+      "reason_no_desktop_session": "一時停止：デスクトップ外",
+      "reason_screen_locked": "一時停止：画面ロック中",
+      "reason_not_responding": "一時停止：応答なし",
+      "reason_not_driving": "停止：エージェント待機中",
+      "reason_consent_pending": "最初のスクリーンショット待ち",
+      "reason_stalled": "停止：キャプチャが遅すぎます",
+      "reason_busy": "停止：別のチャットがライブ中",
+      "reason_disabled": "停止：コンピューター使用がオフ",
+      "reason_live_off": "停止：ライブビューがオフ",
+      "reason_unsupported": "ここでは使えません",
+      "reason_other": "一時停止"
     }
   },
   "hooks": {
@@ -16699,7 +16721,9 @@
         "your_chat_sessions_were_restarted": "チャットセッションを再起動しました。メッセージはそのまま残っています。",
         "keep_the_screen_awake_while_computer_use_runs": "コンピューター使用の実行中は画面をスリープさせない",
         "keeps_the_display_on_while_the_agent_drives_your": "エージェントがデスクトップを操作している間と、最後の操作から最大 5 分間、ディスプレイをオンのままにします。",
-        "keeps_the_display_on_while_the_agent_drives_your_summary": "スクリーンセーバーと画面ロックの開始も防ぎます。Mac で組織が設定したロックも含みます。"
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "スクリーンセーバーと画面ロックの開始も防ぎます。Mac で組織が設定したロックも含みます。",
+        "live_view": "エージェントのウィンドウのライブビュー",
+        "live_view_summary": "チームメンバーには表示されません。"
       },
       "computerUseSetup": {
         "dialog_title": "コンピューター使用を設定",

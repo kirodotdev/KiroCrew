@@ -8655,6 +8655,28 @@
       "retry_in": "Nuovo tentativo tra {{wait}}.",
       "retrying_now": "Nuovo tentativo in corso.",
       "retry": "Riprova ora"
+    },
+    "computerUseLive": {
+      "live": "Live · sola lettura",
+      "last_screenshot": "Ultimo screenshot",
+      "reason_secure_field": "Pausa: campo password",
+      "reason_walk_incomplete": "Pausa: troppo grande",
+      "reason_window_unavailable": "Pausa: finestra indisponibile",
+      "reason_minimized": "Pausa: finestra ridotta",
+      "reason_blank": "Pausa: finestra vuota",
+      "reason_denied_app": "Pausa: app non consentita",
+      "reason_observation_withheld": "Pausa: screenshot bloccati",
+      "reason_no_desktop_session": "Pausa: nessun desktop",
+      "reason_screen_locked": "Pausa: schermo bloccato",
+      "reason_not_responding": "Pausa: non risponde",
+      "reason_not_driving": "Fermo: agente inattivo",
+      "reason_consent_pending": "Attesa primo screenshot",
+      "reason_stalled": "Fermo: cattura lenta",
+      "reason_busy": "Fermo: altra chat in diretta",
+      "reason_disabled": "Fermo: Computer Use spento",
+      "reason_live_off": "Fermo: vista live spenta",
+      "reason_unsupported": "Non disponibile qui",
+      "reason_other": "In pausa"
     }
   },
   "hooks": {
@@ -17591,7 +17613,9 @@
         "your_chat_sessions_were_restarted": "Le tue sessioni di chat sono state riavviate. I tuoi messaggi sono ancora lì.",
         "keep_the_screen_awake_while_computer_use_runs": "Mantieni lo schermo attivo mentre Computer Use è in esecuzione",
         "keeps_the_display_on_while_the_agent_drives_your": "Mantiene lo schermo acceso mentre l'agente controlla il tuo desktop e fino a cinque minuti dopo la sua ultima azione.",
-        "keeps_the_display_on_while_the_agent_drives_your_summary": "Impedisce anche l'avvio del salvaschermo e del blocco dello schermo, compreso uno impostato dalla tua organizzazione su un Mac."
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "Impedisce anche l'avvio del salvaschermo e del blocco dello schermo, compreso uno impostato dalla tua organizzazione su un Mac.",
+        "live_view": "Vista live della finestra dell'agente",
+        "live_view_summary": "I colleghi non la vedono mai."
       },
       "computerUseSetup": {
         "dialog_title": "Configura Computer Use",

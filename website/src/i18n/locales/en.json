@@ -3769,6 +3769,28 @@
       "zoom_in": "Zoom in",
       "zoom_out": "Zoom out",
       "zoom_percent": "{{percent}}%"
+    },
+    "computerUseLive": {
+      "live": "Live · read-only",
+      "last_screenshot": "Last screenshot",
+      "reason_secure_field": "Paused: password field",
+      "reason_walk_incomplete": "Paused: window too large",
+      "reason_window_unavailable": "Paused: window unavailable",
+      "reason_minimized": "Paused: window minimized",
+      "reason_blank": "Paused: window looks blank",
+      "reason_denied_app": "Paused: app not allowed",
+      "reason_observation_withheld": "Paused: screenshots denied",
+      "reason_no_desktop_session": "Paused: no desktop session",
+      "reason_screen_locked": "Paused: screen locked",
+      "reason_not_responding": "Paused: not responding",
+      "reason_not_driving": "Stopped: agent idle",
+      "reason_consent_pending": "Waiting for first screenshot",
+      "reason_stalled": "Stopped: capture too slow",
+      "reason_busy": "Stopped: other chat is live",
+      "reason_disabled": "Stopped: Computer Use off",
+      "reason_live_off": "Stopped: live view off",
+      "reason_unsupported": "Not available here",
+      "reason_other": "Paused"
     }
   },
   "connectedComputers": {
@@ -8245,7 +8267,9 @@
         "screenshot_width": "Screenshot width",
         "show_cursor_motion": "Show cursor motion",
         "keep_the_screen_awake_while_computer_use_runs": "Keep the screen awake while Computer Use runs",
-        "keeps_the_display_on_while_the_agent_drives_your_summary": "Also stops the screen saver and screen lock from starting, including one your organization sets on a Mac."
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "Also stops the screen saver and screen lock from starting, including one your organization sets on a Mac.",
+        "live_view": "Live view of the agent's window",
+        "live_view_summary": "Teammates never see it."
       },
       "computerUseSetup": {
         "dialog_title": "Set up Computer Use",

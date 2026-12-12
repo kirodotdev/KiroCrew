@@ -6122,7 +6122,11 @@
         "screenshot_max_px": 1280,
         "screenshot_jpeg_quality": 55,
         "cursor_motion": false,
-        "refresh_diff": false
+        "refresh_diff": false,
+        "live": {
+          "enabled": false,
+          "max_fps": 5
+        }
       }
     },
     {
@@ -6236,6 +6240,55 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "computer_use.live",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Live view",
+      "help": "The owner's live view of the window the agent drives.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "enabled": false,
+        "max_fps": 5
+      }
+    },
+    {
+      "path": "computer_use.live.enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Stream the driven window",
+      "help": "While a session drives a window and you watch its Computer Use panel, the panel shows that window live instead of only the agent's screenshots. Each frame passes the same checks as the agent's own screenshot. Off shows only the agent's screenshots.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "computer_use.live.max_fps",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Max frame rate",
+      "help": "Frames per second the live view never exceeds: 1, 2 or 5. A large window streams slower, because each frame reads the window first.",
+      "hasChildren": false,
+      "enumValues": [
+        1,
+        2,
+        5
+      ],
+      "defaultValue": 5
     },
     {
       "path": "aws",

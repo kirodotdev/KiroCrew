@@ -508,6 +508,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Runs one setup step: installs, verifies or restarts the driver, resets setup, or sets
     # the keystone's ``driver`` back to ``auto``.
     ("POST", "/api/computer-use/setup"): RouteAccess("computer_use.setup.run", UNSTABLE),
+    # The owner's live stream of the window the agent drives. The machine owner alone
+    # (handlers/computer_use_live): 403 for the internal secret, an app token, a
+    # teammate and a non-owner. Visibility starts or stops a stream; ack records a paint.
+    ("POST", "/api/computer-use/live/visibility"): RouteAccess(
+        "computer_use.live.visibility", UNSTABLE
+    ),
+    ("POST", "/api/computer-use/live/ack"): RouteAccess("computer_use.live.ack", UNSTABLE),
     # A verified app credential, or the owner gate and then the machine owner alone.
     # The owner's answer reads the model catalog, an app's reads its grant; writes nothing.
     # Contract test: test_crew_api_instance.py.

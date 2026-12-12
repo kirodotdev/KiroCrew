@@ -8816,6 +8816,28 @@
       "retry_in": "Повторная попытка через {{wait}}.",
       "retrying_now": "Повторная попытка выполняется.",
       "retry": "Повторить сейчас"
+    },
+    "computerUseLive": {
+      "live": "В реальном времени · только чтение",
+      "last_screenshot": "Последний снимок",
+      "reason_secure_field": "Пауза: поле пароля",
+      "reason_walk_incomplete": "Пауза: окно велико",
+      "reason_window_unavailable": "Пауза: окно недоступно",
+      "reason_minimized": "Пауза: окно свёрнуто",
+      "reason_blank": "Пауза: окно пустое",
+      "reason_denied_app": "Пауза: запрет приложения",
+      "reason_observation_withheld": "Пауза: снимки запрещены",
+      "reason_no_desktop_session": "Пауза: нет рабочего стола",
+      "reason_screen_locked": "Пауза: экран заблокирован",
+      "reason_not_responding": "Пауза: не отвечает",
+      "reason_not_driving": "Стоп: агент бездействует",
+      "reason_consent_pending": "Ждёт первого снимка",
+      "reason_stalled": "Стоп: съёмка медленная",
+      "reason_busy": "Стоп: эфир в другом чате",
+      "reason_disabled": "Стоп: Computer Use выкл.",
+      "reason_live_off": "Стоп: просмотр выключен",
+      "reason_unsupported": "Здесь недоступно",
+      "reason_other": "Пауза"
     }
   },
   "hooks": {
@@ -18037,7 +18059,9 @@
         "your_chat_sessions_were_restarted": "Твои сеансы чата перезапущены. Твои сообщения на месте.",
         "keep_the_screen_awake_while_computer_use_runs": "Не гасить экран, пока работает Computer Use",
         "keeps_the_display_on_while_the_agent_drives_your": "Не даёт экрану погаснуть, пока агент управляет твоим рабочим столом, и ещё до пяти минут после его последнего действия.",
-        "keeps_the_display_on_while_the_agent_drives_your_summary": "Также не даёт запуститься заставке и блокировке экрана, включая блокировку, которую твоя организация задаёт на Mac."
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "Также не даёт запуститься заставке и блокировке экрана, включая блокировку, которую твоя организация задаёт на Mac.",
+        "live_view": "Живой просмотр окна агента",
+        "live_view_summary": "Коллеги его никогда не видят."
       },
       "computerUseSetup": {
         "dialog_title": "Настройка Computer Use",

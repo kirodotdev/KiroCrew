@@ -8655,6 +8655,28 @@
       "retry_in": "Se reintentará en {{wait}}.",
       "retrying_now": "Reintentando ahora.",
       "retry": "Reintentar ahora"
+    },
+    "computerUseLive": {
+      "live": "En vivo · solo lectura",
+      "last_screenshot": "Última captura",
+      "reason_secure_field": "Pausa: contraseña",
+      "reason_walk_incomplete": "Pausa: ventana muy grande",
+      "reason_window_unavailable": "Pausa: ventana inaccesible",
+      "reason_minimized": "Pausa: ventana minimizada",
+      "reason_blank": "Pausa: ventana en blanco",
+      "reason_denied_app": "Pausa: app no permitida",
+      "reason_observation_withheld": "Pausa: capturas bloqueadas",
+      "reason_no_desktop_session": "Pausa: sin escritorio",
+      "reason_screen_locked": "Pausa: pantalla bloqueada",
+      "reason_not_responding": "Pausa: no responde",
+      "reason_not_driving": "Detenido: agente inactivo",
+      "reason_consent_pending": "Esperando captura inicial",
+      "reason_stalled": "Detenido: captura lenta",
+      "reason_busy": "Detenido: otro chat en vivo",
+      "reason_disabled": "Detenido: sin Computer Use",
+      "reason_live_off": "Detenido: sin vista en vivo",
+      "reason_unsupported": "No disponible aquí",
+      "reason_other": "En pausa"
     }
   },
   "hooks": {
@@ -17591,7 +17613,9 @@
         "your_chat_sessions_were_restarted": "Tus sesiones de chat se reiniciaron. Tus mensajes siguen ahí.",
         "keep_the_screen_awake_while_computer_use_runs": "Mantener la pantalla activa mientras se ejecuta Computer Use",
         "keeps_the_display_on_while_the_agent_drives_your": "Mantiene la pantalla encendida mientras el agente maneja tu escritorio y hasta cinco minutos después de su última acción.",
-        "keeps_the_display_on_while_the_agent_drives_your_summary": "También impide que se inicien el protector de pantalla y el bloqueo de pantalla, incluido uno que configure tu organización en un Mac."
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "También impide que se inicien el protector de pantalla y el bloqueo de pantalla, incluido uno que configure tu organización en un Mac.",
+        "live_view": "Vista en vivo de la ventana del agente",
+        "live_view_summary": "Tus compañeros nunca la ven."
       },
       "computerUseSetup": {
         "dialog_title": "Configurar Computer Use",

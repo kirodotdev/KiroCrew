@@ -8494,6 +8494,28 @@
       "retry_in": "{{wait}} পরে আবার চেষ্টা হবে।",
       "retrying_now": "এখন আবার চেষ্টা হচ্ছে।",
       "retry": "এখনই আবার চেষ্টা করো"
+    },
+    "computerUseLive": {
+      "live": "লাইভ · শুধু পড়া",
+      "last_screenshot": "শেষ স্ক্রিনশট",
+      "reason_secure_field": "থেমে আছে: পাসওয়ার্ড ঘর",
+      "reason_walk_incomplete": "থেমে আছে: উইন্ডো খুব বড়",
+      "reason_window_unavailable": "থেমে আছে: উইন্ডো নেই",
+      "reason_minimized": "থেমে আছে: উইন্ডো মিনিমাইজ করা",
+      "reason_blank": "থেমে আছে: উইন্ডো ফাঁকা দেখাচ্ছে",
+      "reason_denied_app": "থেমে আছে: অ্যাপের অনুমতি নেই",
+      "reason_observation_withheld": "থেমে আছে: স্ক্রিনশটের অনুমতি নেই",
+      "reason_no_desktop_session": "থেমে আছে: ডেস্কটপ সেশন নেই",
+      "reason_screen_locked": "থেমে আছে: স্ক্রিন লক করা",
+      "reason_not_responding": "থেমে আছে: সাড়া নেই",
+      "reason_not_driving": "বন্ধ: এজেন্ট নিষ্ক্রিয়",
+      "reason_consent_pending": "প্রথম স্ক্রিনশটের অপেক্ষায়",
+      "reason_stalled": "বন্ধ: ক্যাপচার খুব ধীর",
+      "reason_busy": "বন্ধ: অন্য চ্যাট লাইভ",
+      "reason_disabled": "বন্ধ: Computer Use বন্ধ",
+      "reason_live_off": "বন্ধ: লাইভ ভিউ বন্ধ",
+      "reason_unsupported": "এখানে পাওয়া যায় না",
+      "reason_other": "থেমে আছে"
     }
   },
   "hooks": {
@@ -17145,7 +17167,9 @@
         "your_chat_sessions_were_restarted": "তোমার চ্যাট সেশনগুলো আবার চালু করা হয়েছে। তোমার বার্তাগুলো এখনও আছে।",
         "keep_the_screen_awake_while_computer_use_runs": "Computer Use চলার সময় স্ক্রিন জাগিয়ে রাখো",
         "keeps_the_display_on_while_the_agent_drives_your": "এজেন্ট যখন তোমার ডেস্কটপ চালায় তখন এবং তার শেষ কাজের পর পাঁচ মিনিট পর্যন্ত ডিসপ্লে চালু রাখে।",
-        "keeps_the_display_on_while_the_agent_drives_your_summary": "স্ক্রিন সেভার ও স্ক্রিন লকও শুরু হতে দেয় না, Mac-এ তোমার প্রতিষ্ঠানের সেট করা লক সহ।"
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "স্ক্রিন সেভার ও স্ক্রিন লকও শুরু হতে দেয় না, Mac-এ তোমার প্রতিষ্ঠানের সেট করা লক সহ।",
+        "live_view": "এজেন্টের উইন্ডোর লাইভ ভিউ",
+        "live_view_summary": "সতীর্থরা এটি কখনো দেখে না।"
       },
       "computerUseSetup": {
         "dialog_title": "Computer Use সেট আপ করো",
