@@ -3215,8 +3215,11 @@ paths:
       x-crew-reuses:
       - src/kiro_crew/apps/github_cli_sdk.py:226
       x-crew-coverage: done
-      description: 'Installed Apps amendment, 2026-12-10 (operation accepted by a maintainer on 2026-12-10,
-        as recorded in #50485). Proposed, 2026-12-12: what follows. (1) Only the credential of a grant of kind
+      description: 'Installed Apps amendment. Accepted by a maintainer on 2026-12-10, as recorded in #50485,
+        is this sentence only: POST /v1/crew/github/commands/{command_id} runs one command from the gateway''s
+        fixed catalog that the grant holds, with the scope github:run, issued only to a grant of kind installed.
+        The answer carries the exit code and the redacted output, never a token. Proposed, 2026-12-12: what
+        follows. (1) Only the credential of a grant of kind
         installed may call it: the scope github:run and the entitlement github.run are held only by such a grant,
         and only while the App''s manifest lists github:run in permissions.crewApi and the owner approved it.
         A credential of another kind is 403 entitlement_required, and a first-party session, which has no App,
@@ -3236,7 +3239,11 @@ paths:
         read. (4) When nothing ran because the gateway cannot run gh now (no trusted gh on its machine, or its
         audit log refused the row it writes first), it is 503 instance_unavailable. (5) The App never gets the
         person''s GitHub token: gh runs on the gateway''s machine with the person''s gh login, and the answer
-        carries only the exit code and the redacted output. (6) Idempotency-Key is not read.'
+        carries only the exit code and the redacted output. (6) Every body field is checked for type and range
+        before use, and a body that cannot be parsed, nests too deep or holds a lone surrogate is 400
+        invalid_request, never a 5xx. (7) After the body is read the credential is judged again as a fresh
+        request would be (pause, expiry, App off, preview off, scope, entitlement, grant kind and App), and the
+        answer is what that fresh request gets. (8) Idempotency-Key is not read.'
       requestBody:
         required: true
         content:
@@ -4322,8 +4329,8 @@ x-crew-scopes:
   knowledge:read: Knowledge base search (unchecked by default, and shown prominently on the consent page)
   github:run: 'Have the gateway run one command from its fixed gh catalog that the owner approved for this
     App, with the person''s gh login; the App gets the exit code and the redacted output, never the token. Only
-    a grant of kind installed holds it, with the entitlement github.run (installed Apps amendment, accepted
-    2026-12-10)'
+    a grant of kind installed holds it, with the entitlement github.run (proposed amendment, 2026-12-12; it rests
+    on the sentence a maintainer accepted on 2026-12-10, as recorded in #50485)'
 x-crew-owner-only-scopes:
 - approvals:answer
 - grants:manage
@@ -4342,7 +4349,8 @@ x-crew-entitlements:
   bots.create: The bundle may have kind bot and create a Bot with private memory in the user's crew; also gates
     the scope bots:create (creating helper Bots at run time)
   github.run: Holds the scope github:run; issued only to a grant of kind installed, while it holds that scope
-    (installed Apps amendment, accepted 2026-12-10)
+    (proposed amendment, 2026-12-12; it rests on the sentence a maintainer accepted on 2026-12-10, as recorded
+    in #50485)
 x-crew-entitlement-for-scope:
   memory:read: memory.read
   knowledge:read: knowledge.read
