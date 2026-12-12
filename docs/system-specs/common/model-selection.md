@@ -699,7 +699,10 @@ warning came to name a spelling problem. It is a SPELLING fold, never a model fo
 `claude-opus-4.8` share a key, but the registry lists them as two canonical models
 and `same_registered_model` refuses to fold one onto the other -- a pin never
 resolves to its neighbour with a different context window. Two ids the registry
-cannot both place are unknown, not different, and fold on spelling alone.
+cannot both place are unknown, not different, and fold on spelling alone. The
+version-less alias fallback below keeps the window too: a pin with a `[1m]` marker
+or a 1M served window takes the alias's advertised `[1m]` spelling (`sonnet[1m]`)
+over the bare one, the id the seed's deduped list names.
 
 `resolve_wire_model_id` has one fallback past the spelling fold. An adapter can
 advertise a bare family alias (`fable`, `opus`) where a session stored the dotted

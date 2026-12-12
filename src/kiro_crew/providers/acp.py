@@ -1636,6 +1636,7 @@ class AcpProvider(LLMProvider):
     cancel = _acp_turns.cancel
     steer = _acp_turns.steer
     _inline_turn_finished_cleanly = _acp_turns._inline_turn_finished_cleanly
+    take_compaction_verdict = _acp_turns.take_compaction_verdict
     wait_for_compaction = _acp_turns.wait_for_compaction
 
 
