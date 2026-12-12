@@ -73,17 +73,21 @@ def test_an_entry_a_child_made_is_placed_in_this_workers_test_timeline(
 
 
 def test_a_full_creator_record_is_named_instead_of_blaming_a_child(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: pathlib.Path,
 ) -> None:
     (tmp_path / "tmpunrecorded").mkdir()
-    monkeypatch.setitem(_root._TMP_RECORD_FULL, 0, True)
-
-    births = _root._tmp_births(tmp_path, ["tmpunrecorded"], [])
+    was = _root._TMP_RECORD_FULL[0]
+    _root._TMP_RECORD_FULL[0] = True
+    try:
+        births = _root._tmp_births(tmp_path, ["tmpunrecorded"], [])
+        reset = _root._TMP_RECORD_FULL[0]
+    finally:
+        _root._TMP_RECORD_FULL[0] = was
 
     assert births["tmpunrecorded"].endswith(
         "; the creator record was full, so a worker call may have made it"
     )
-    assert _root._TMP_RECORD_FULL == [False]
+    assert reset is False
 
 
 @_PER_TEST_SKIP

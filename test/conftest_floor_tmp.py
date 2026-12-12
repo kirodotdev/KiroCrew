@@ -392,8 +392,8 @@ def _note_tmp_creator(args: tuple, nodeid: str, active: bool) -> None:
 
 
 def _note_test_start(nodeid: str) -> None:
-    """Add a test to this worker's timeline while the session base is recorded."""
-    if _TMP_CREATOR_BASE[0] and len(_TMP_TEST_STARTS) < _TMP_CREATORS_CAP:
+    """Add a test to this worker's timeline; per-test mode reads no timeline."""
+    if not _TMP_PER_TEST and len(_TMP_TEST_STARTS) < _TMP_CREATORS_CAP:
         _TMP_TEST_STARTS.append((time.time(), nodeid))  # flake-ok: compared with file times
 
 
