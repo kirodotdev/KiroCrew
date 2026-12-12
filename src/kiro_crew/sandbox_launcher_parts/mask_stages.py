@@ -1716,3 +1716,170 @@ def _ssh_include_warning(what, err):
         "sandbox: WARNING -- %s failed (errno %d); ssh may refuse that file with "
         "'Bad owner or permissions'\n" % (what, err)
     )
+
+
+def _refuse_user_controlled_parent(launch, root):
+    """Refuse *root* when this uid could rename it or plant a substitute at its name."""
+    parent = os.path.dirname(root)
+    try:
+        st = os.stat(parent)
+    except OSError as exc:
+        sys.exit("sandbox: BLOCKED -- cannot read %s (%s)" % (parent, exc.strerror))
+    if st.st_uid == launch.real_uid or os.access(parent, os.W_OK):
+        sys.exit(
+            "sandbox: BLOCKED -- user runtime directory %s sits in %s, which this user "
+            "controls, so it could be swapped while the sandbox hides it; point "
+            "XDG_RUNTIME_DIR at /run/user/%d, or leave it unset" % (root, parent, launch.real_uid)
+        )
+
+
+def _absent_root_is_safe(launch, root):
+    """Whether an absent *root* can never appear later in this uid's view.
+
+    ``/run/user/<uid>`` under an existing ``/run/user`` is accepted: the caller covers
+    ``/run/user`` instead. Any other absent root is accepted only when this uid cannot
+    create it: its nearest existing ancestor is neither owned by it nor writable by it,
+    so neither a ``mkdir`` nor a ``chmod`` then ``mkdir`` brings it into view. A root
+    gateway can create anything, so for uid 0 that case refuses.
+    """
+    if os.path.dirname(root) == "/run/user" and os.path.isdir("/run/user"):
+        return True
+    ancestor = os.path.dirname(root)
+    while not os.path.exists(ancestor):
+        ancestor = os.path.dirname(ancestor)
+    try:
+        st = os.stat(ancestor)
+    except OSError:
+        return False
+    return (
+        launch.real_uid != 0 and st.st_uid != launch.real_uid and not os.access(ancestor, os.W_OK)
+    )
+
+
+def hide_user_runtime_roots(launch):
+    """Cover each per-user runtime directory with an empty, read-only tmpfs, or refuse.
+
+    The runtime directory (``/run/user/<uid>``, and ``$XDG_RUNTIME_DIR`` where the gateway
+    names another) holds the user's session bus, the user systemd manager's private
+    socket, the keyring and gpg-agent sockets and whatever else the desktop session puts
+    there. A child that can connect to the bus can ask the user manager to start a unit,
+    and that unit runs outside this namespace. Nothing in the directory is the sandboxed
+    child's to reach, so the whole directory is covered rather than a list of its
+    sockets: a socket a later desktop component adds there is hidden too.
+
+    Runs once every mask is placed and the stand-in stage is retired, when the launcher
+    itself needs nothing under it, and before the environment is scrubbed.
+    The mounts placed earlier stay where they are: covering a directory hides only what
+    is reached through its name.
+
+    The child's own ``XDG_RUNTIME_DIR``, when the spawn environment names one the plan
+    did not, is covered too, so a caller-chosen runtime directory is hidden as well.
+
+    Fails closed. An empty list, a root that is not an absolute normalised path, a name
+    that is not a directory, a mount that fails and a cover that still shows an entry all
+    refuse the spawn. An absent ``/run/user/<uid>`` is covered through its parent
+    ``/run/user`` instead, so a runtime directory logind creates after this spawn starts
+    stays out of view; any other absent root refuses, since its parent may be writable.
+    """
+    roots = list(launch.user_runtime_roots)
+    if not roots:
+        sys.exit(
+            "sandbox: BLOCKED -- the plan names no user runtime directory to hide, so the "
+            "agent would run with the user session bus in reach."
+        )
+    own = launch.environ.get("XDG_RUNTIME_DIR")
+    if own:
+        roots.append(own)
+    # The directories a cover must never take with it: the agent's home and the
+    # directory it runs in. A runtime dir that holds one is a misconfiguration.
+    keep = [launch.environ.get("HOME") or "", launch.exec_cwd, launch.inherited_cwd]
+    keep = [os.path.normpath(k) for k in keep if k and os.path.isabs(k)]
+    covered: list[str] = []
+    for root in roots:
+        if not isinstance(root, str) or not os.path.isabs(root):
+            sys.exit("sandbox: BLOCKED -- user runtime directory %r is not an absolute path" % root)
+        root = os.path.normpath(root)
+        if root.startswith("//"):
+            root = "/" + root.lstrip("/")
+        if root == "/":
+            sys.exit("sandbox: BLOCKED -- user runtime directory '/' cannot be hidden")
+        if any(root == c or root.startswith(c + "/") for c in covered):
+            continue
+        for k in keep:
+            if k == root or k.startswith(root + "/"):
+                sys.exit(
+                    "sandbox: BLOCKED -- user runtime directory %s (XDG_RUNTIME_DIR) holds %s, "
+                    "which the agent needs; set XDG_RUNTIME_DIR to the user's own runtime "
+                    "directory" % (root, k)
+                )
+        parent_cover = False
+        fd, target = _pin_mount_path(launch, _path_bytes(root), stat.S_ISDIR)
+        if fd is None:
+            if os.path.lexists(root):
+                sys.exit("sandbox: BLOCKED -- user runtime directory %s is not a directory" % root)
+            if not _absent_root_is_safe(launch, root):
+                sys.exit(
+                    "sandbox: BLOCKED -- user runtime directory %s does not exist, and this "
+                    "user could create it later in the agent's view. Leave XDG_RUNTIME_DIR "
+                    "unset, or run the gateway as a non-root user with a login session" % root
+                )
+            parent = os.path.dirname(root)
+            if parent != "/run/user" or not os.path.isdir(parent) or parent in covered:
+                continue
+            # The uid's runtime dir is not there yet: cover /run/user so the one logind
+            # creates after this spawn starts is never seen.
+            root, parent_cover = parent, True
+            fd, target = _pin_mount_path(launch, _path_bytes(root), stat.S_ISDIR)
+            if fd is None:
+                sys.exit("sandbox: BLOCKED -- cannot pin %s to hide it" % root)
+        try:
+            # The directory the pin reached, which a link at the name may have redirected.
+            reached = os.fsdecode(os.readlink(target))
+            if os.path.dirname(reached) != "/run/user" and not parent_cover:
+                # A runtime dir elsewhere is trusted only where this uid cannot rename it
+                # or plant a substitute: its parent must not be ours or writable by us.
+                _refuse_user_controlled_parent(launch, reached)
+            st = os.fstat(fd)
+            if not parent_cover and (st.st_uid != launch.real_uid or st.st_mode & 0o077):
+                # The XDG spec's own requirement: owned by the user, mode 0700. Anything
+                # else (``/tmp``, a shared directory) is not a runtime dir and covering it
+                # would hide what other processes share there.
+                sys.exit(
+                    "sandbox: BLOCKED -- user runtime directory %s is not owned by uid %d "
+                    "with mode 0700 (XDG_RUNTIME_DIR)" % (root, launch.real_uid)
+                )
+            # The pinned DESCRIPTOR is the mount target (``_pin_mount_path``): the
+            # directory checked is the directory covered, whatever its name says by the
+            # time the mount lands.
+            if (
+                launch.libc.mount(
+                    b"tmpfs",
+                    target,
+                    b"tmpfs",
+                    _MS_RDONLY | _MS_NOSUID | _MS_NODEV | _MS_NOEXEC,
+                    b"mode=0500,size=4k",
+                )
+                != 0
+            ):
+                _err = ctypes.get_errno()
+                sys.exit(
+                    "sandbox: BLOCKED -- hiding user runtime directory %s failed: errno %d "
+                    "(%s). The agent would run with the user session bus in reach."
+                    % (root, _err, os.strerror(_err))
+                )
+        finally:
+            os.close(fd)
+        try:
+            now = os.stat(root)
+            left = os.listdir(root)
+        except OSError as exc:
+            sys.exit(
+                "sandbox: BLOCKED -- cannot confirm user runtime directory %s is hidden (%s)"
+                % (root, exc.strerror)
+            )
+        if (now.st_dev, now.st_ino) == (st.st_dev, st.st_ino) or left:
+            sys.exit(
+                "sandbox: BLOCKED -- user runtime directory %s still shows the directory it "
+                "was meant to cover" % root
+            )
+        covered.append(root)

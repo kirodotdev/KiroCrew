@@ -56,7 +56,6 @@ DISPLAY_KEYS = (
     "DISPLAY",
     "WAYLAND_DISPLAY",
     "XAUTHORITY",
-    "DBUS_SESSION_BUS_ADDRESS",
     "XDG_SESSION_TYPE",
     "XDG_CURRENT_DESKTOP",
 )
@@ -79,12 +78,11 @@ MODEL_CREDENTIAL_KEYS = ("AWS_ACCESS_KEY_ID", "ANTHROPIC_API_KEY", "KIRO_API_KEY
 
 #: The two variables ``systemd-run --user`` finds the caller's session bus
 #: through. ``sandbox._CGROUP_SCOPE_BUS_ENV_KEYS`` is the production tuple;
-#: spelled out here so the positive control names what it pins. The sandbox
-#: restores them after its scrub and drops them again inside the cgroup scope,
-#: but only on the ``sandboxed_spawn_argv`` path, which the open route does not
-#: take -- so the openCommand child keeps both. ``XDG_RUNTIME_DIR`` arrives via
-#: the ``minimal_env`` allowlist, ``DBUS_SESSION_BUS_ADDRESS`` via
-#: ``DISPLAY_KEYS``.
+#: spelled out here so the tests name what they pin. The open route's spawn env
+#: carries ``XDG_RUNTIME_DIR`` (from the ``minimal_env`` allowlist) because
+#: ``systemd-run`` reads it before the namespace launcher runs, and no bus
+#: address; the launcher drops both before the app's command execs
+#: (``test_sandbox_user_runtime_dir_hidden.py``).
 BUS_LOCATOR_KEYS = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
 RUNTIME_DIR_VALUE = "/run/user/s29-planted"
 
@@ -240,6 +238,8 @@ async def test_open_command_child_still_reaches_the_desktop_session(tmp_path, mo
     with no session to draw into -- and ``PATH``/``HOME`` are what let the
     command resolve a binary and find its own config at all.
     """
+    # The gateway holding a bus address is the case the bus assertion below is about.
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/4242/bus")
     env = await _open_app_child_env(tmp_path, monkeypatch)
 
     for key in DISPLAY_KEYS:
@@ -248,9 +248,13 @@ async def test_open_command_child_still_reaches_the_desktop_session(tmp_path, mo
             f"running desktop session"
         )
     assert env.get("XDG_RUNTIME_DIR") == RUNTIME_DIR_VALUE, (
-        "XDG_RUNTIME_DIR must survive: it is where the Wayland socket lives, and the "
-        "rationale comment on _OPEN_COMMAND_DESKTOP_ENV_KEYS documents that this path "
-        "keeps both bus locators -- change the comment and this test together"
+        "XDG_RUNTIME_DIR must reach the spawn env: systemd-run reads it before the "
+        "namespace launcher runs, and the launcher drops it before the app's command "
+        "execs (see the rationale comment on _OPEN_COMMAND_DESKTOP_ENV_KEYS)"
+    )
+    assert "DBUS_SESSION_BUS_ADDRESS" not in env, (
+        "a bus address reached the openCommand spawn env; the app's command is "
+        "untrusted and gets no user bus"
     )
     assert env.get("PATH") == os.environ.get("PATH")
     assert env.get("HOME") == os.environ.get("HOME")

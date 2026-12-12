@@ -641,24 +641,23 @@ They must not survive into the sandboxed child, however. A live user-bus address
 sandbox can be used to ask the user systemd manager to start a unit that runs *outside* the
 namespace. So the forward is paired with an `env -u XDG_RUNTIME_DIR -u
 DBUS_SESSION_BUS_ADDRESS` shim placed inside the scope, immediately after `--`, which drops
-exactly the keys this layer added; a value the caller supplied itself is left alone. `env`
+every bus locator the spawn environment holds, the gateway's own and a caller's pinned one
+included; the namespace launcher then hides the runtime directory itself
+([security.md](../system-specs/modules/security.md), Sandbox Modes). `env`
 `exec`s in place, so PID tracking, `killpg` and descendant scans are unaffected. It is
 resolved from an absolute path, never a caller-influenced `PATH`, and when no `env` binary
 exists the layer **fails closed**: the locators are not forwarded at all, so the wrapper
 fails loudly rather than handing the child a reachable bus.
 
-"Left alone" is load-bearing for the provider CLIs. A child with NO bus address is not
-inert: `gh`, `glab` and `az` probe the keyring over D-Bus, and every client library involved
-first looks for the user bus at its standard path and, failing that, autolaunches a private
-`dbus-daemon` (which then activates `gnome-keyring-daemon`), leaking both per call. So every
-allowlist-based provider-CLI environment builder applies `github_runner.apply_session_bus_address`, which
-resolves that search once in the parent: `unix:path=<path>` for the first of
-`$XDG_RUNTIME_DIR/bus` and `/run/user/<uid>/bus` that is a socket, else `INERT_SESSION_BUS_ADDRESS` (`disabled:`, a transport libdbus, godbus and GDBus
-all reject without connecting or spawning). Because the caller set it, this layer neither
-replaces it with the gateway's bus nor strips it inside the scope; and because it is never
-empty, `cgroup_scope_bus_env` (which reads an empty value as unset) never forwards the real
-locator in its place. The full rationale lives in `security.md` under the scoped user-bus
-locator forward.
+A child with NO bus address is not inert: `gh`, `glab` and `az` probe the keyring over
+D-Bus, and every client library involved first looks for the user bus at its standard path
+and, failing that, autolaunches a private `dbus-daemon` (which then activates
+`gnome-keyring-daemon`), leaking both per call. So the namespace launcher, after dropping the
+locators, sets `DBUS_SESSION_BUS_ADDRESS` to `disabled:` (`INERT_SESSION_BUS_ADDRESS`, a
+transport libdbus, godbus and GDBus all reject without connecting or spawning). The address
+`github_runner.apply_session_bus_address` pins for provider CLIs therefore reaches only
+`systemd-run`, never the sandboxed CLI. The full rationale lives in `security.md` under the
+scoped user-bus locator forward.
 
 ## Memory-aware cap for pytest-xdist `-n auto`
 

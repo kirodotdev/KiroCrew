@@ -1746,6 +1746,10 @@ run = module.Launch(
     environ={"HOME": sys.argv[2]},
     execvp=lambda file, argv: at_exec.append(run.src_prefix),
 )
+if os.getuid() == 0:
+    # The fixture's absent runtime root is refused for uid 0 by design (root can create
+    # it later); the staging prefix this test reads is set before that stage.
+    module.hide_user_runtime_roots = lambda launch: None
 module.run_child(run, ["/bin/agent"])
 print(os.getpid(), at_exec[0])
 """
@@ -1938,7 +1942,14 @@ class TestLauncherStagingSitesArePrefixed:
         or every entry would read dead the moment the parent exits.
         """
         plan = sandbox_plan.plan_confinement(
-            sandbox_plan.SandboxRequest(tier=level), sandbox_plan.PlanHost(home=str(tmp_path))
+            sandbox_plan.SandboxRequest(tier=level),
+            sandbox_plan.PlanHost(
+                home=str(tmp_path),
+                uid=os.getuid(),
+                gid=os.getgid(),
+                # An absent runtime dir this uid cannot create: the cover has nothing to hide.
+                user_runtime_roots=("/nonexistent-user-runtime-root/run/user/1",),
+            ),
         )
         script = tmp_path / "kirocrew_sandbox_prefix.py"
         script.write_text(sandbox_launcher.render_namespace_launcher(plan), encoding="utf-8")

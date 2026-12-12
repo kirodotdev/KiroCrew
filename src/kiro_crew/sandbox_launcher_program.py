@@ -213,6 +213,9 @@ class Launch:
         self.unreadable_masks = plan["unreadable_masks"]
         self.strict_host_key_opt = plan["strict_host_key_opt"]
         self.stand_in_roots = plan["stand_in_roots"]
+        #: The per-user runtime directories :func:`hide_user_runtime_roots` covers. Absent
+        #: or empty refuses the spawn there: an older payload hides nothing, so it fails closed.
+        self.user_runtime_roots = plan.get("user_runtime_roots") or []
         #: What ``_pin_mount_path`` saw holding each NAME it pinned, ``(dev, ino,
         #: is_link)``, keyed by the decoded name. Written by the pin, read by the
         #: post-mount name check, so a link planted at the name AFTER the pin is told
@@ -746,7 +749,9 @@ def run_child(launch, argv):
 
     Every mask is placed before the environment is scrubbed and the process confined,
     every sealed root is confirmed sealed once the stand-in stage is retired, and the
-    crew-home aliases are checked on both sides of the masks. The seals' parents are
+    crew-home aliases are checked on both sides of the masks. The user runtime
+    directories are covered last, once the launcher needs nothing under them
+    (:func:`hide_user_runtime_roots`). The seals' parents are
     pinned before the stand-in stage is mounted: the pin is a recursive bind, which
     copies every mount already below it, and a copy of the stage would keep each
     stand-in reachable, writable, at its host path after the stage was detached by its
@@ -770,6 +775,7 @@ def run_child(launch, argv):
         confirm_crew_home_aliases(launch)
     finally:
         report_mount_view(launch)
+    hide_user_runtime_roots(launch)
     scrub_env(launch)
     drop_privileges(launch)
     install_seccomp(launch)
@@ -839,6 +845,7 @@ if __name__ == "__main__":
 # ``kiro_crew.sandbox_launcher_parts``. The renderer drops these lines.
 from kiro_crew._facade_compose import compose as _facade_compose  # noqa: E402
 from kiro_crew.sandbox_launcher_parts.exec_lockdown import (  # noqa: E402
+    _drop_bus_locators,
     _drop_sealed_temp_env,
     _exec_cwd_base,
     _fold_crew_home_alias,
@@ -846,6 +853,9 @@ from kiro_crew.sandbox_launcher_parts.exec_lockdown import (  # noqa: E402
     _git_ssh_identity_opts,
     _held_in,
     _lexical,
+    _mentions_a_root,
+    _percent_decoded,
+    _squash_slashes,
     _ssh_config_loadable,
     _ssh_config_words,
     drop_privileges,
@@ -858,6 +868,7 @@ from kiro_crew.sandbox_launcher_parts.exec_lockdown import (  # noqa: E402
     seccomp_program,
 )
 from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
+    _absent_root_is_safe,
     _close_stand_in_source,
     _glob_leaf_matches,
     _held_below,
@@ -878,6 +889,7 @@ from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
     _read_ssh_config_file,
     _reattach_sealed_masks,
     _record_sealed_source,
+    _refuse_user_controlled_parent,
     _retire_unreadable_stage,
     _seal_masked_dir_if_windowless,
     _seal_path,
@@ -890,6 +902,7 @@ from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
     apply_carveouts,
     check_crew_home_aliases,
     find_system_ssh_includes,
+    hide_user_runtime_roots,
     mask_sensitive,
     mask_sensitive_files,
     mask_ssh_keys,

@@ -438,12 +438,14 @@ def _mount_sites(tree: ast.AST) -> tuple[dict[str, int], dict[tuple[str, str], i
 
 #: Every raw mount the program may make, by function, each exactly once: the refusing
 #: guard, its degrade-open sibling for the write carve-outs, the unreadable mask's
-#: private tmpfs, and the private tmpfs the stand-ins are staged on.
+#: private tmpfs, the private tmpfs the stand-ins are staged on, and the read-only tmpfs
+#: that covers each user runtime directory (it refuses on its own, naming the directory).
 _PERMITTED_RAW_MOUNTS = {
     "_mount_or_die": 1,
     "_mount_or_warn": 1,
     "_mount_private_tmpfs": 1,
     "stage_stand_ins_privately": 1,
+    "hide_user_runtime_roots": 1,
 }
 
 #: Each of those calls IS the test of an ``if ... != 0:``, in exactly this form.
@@ -458,6 +460,11 @@ _CHECKED_RAW_MOUNTS = {
     (
         "stage_stand_ins_privately",
         "launch.libc.mount(b'tmpfs', target, b'tmpfs', _MS_NOSUID | _MS_NODEV, b'mode=0700') != 0",
+    ): 1,
+    (
+        "hide_user_runtime_roots",
+        "launch.libc.mount(b'tmpfs', target, b'tmpfs', "
+        "_MS_RDONLY | _MS_NOSUID | _MS_NODEV | _MS_NOEXEC, b'mode=0500,size=4k') != 0",
     ): 1,
 }
 

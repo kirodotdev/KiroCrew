@@ -257,6 +257,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _RUN_DIR_ARTIFACTS _DSH_GATE_ARTIFACT_PREFIX _DSH_PATCH_ARTIFACT_PREFIX
         _DSH_GATE_ARTIFACT_SUFFIXES _PI_GATE_DIR_ARTIFACTS _LEGACY_LAUNCHER_DIR
         _resolve_agent_executable _ssh_supports_accept_new _runtime_dir_is_durable
+        _user_runtime_roots
         namespace_launcher_script_dir
         _ensure_run_dir _LAUNCHER_INTERPRETER_FLAGS _launcher_script_of _log_refusals
         _carveout_probes _plan_cwd _live_plan_host _spawn_plan _build_launcher_script
@@ -390,7 +391,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         unconfined_live_agent_pid wrap_argv_async _SPAWN_SCRUB_ENV_PREFIXES scrub_env
         agent_env_scrub_prefixes scrub_agent_denied_env scrub_agent_subprocess_env
         sandboxed_spawn_argv shielded_prepare_off_loop sandboxed_spawn_argv_async
-        _CGROUP_SCOPE_BUS_ENV_KEYS cgroup_scope_bus_env without_python_env
+        _CGROUP_SCOPE_BUS_ENV_KEYS _INERT_BUS_ADDRESS cgroup_scope_bus_env without_python_env
         _namespace_launcher_child_is_confined _NAMESPACE_LAUNCHERS
         _NAMESPACE_LAUNCHERS_LOCK remember_namespace_launcher
         _AWS_KEY_ENV_NAMES _aws_key_drop_logged _aws_key_drop_lock _log_dropped_aws_keys

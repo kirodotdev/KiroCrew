@@ -138,6 +138,10 @@ run = module.Launch(
     execvp=lambda file, argv: print("exec", file),
 )
 run.tmpfs_src = stand_ins
+if os.getuid() == 0:
+    # The fixture's absent runtime root is refused for uid 0 by design (root can create
+    # it later); every other stage still runs under the denial.
+    module.hide_user_runtime_roots = lambda launch: None
 sys.meta_path.insert(0, _Denied())
 module.run_child(run, ["/bin/agent"])
 """
@@ -168,6 +172,8 @@ def test_no_stage_imports_once_the_launcher_has_loaded(tmp_path: Path) -> None:
         crew_readonly_targets=(".kiro/crew/security_policy.json",),
         uid=os.getuid(),
         gid=os.getgid(),
+        # An absent runtime dir this uid cannot create: the cover has nothing to hide.
+        user_runtime_roots=("/nonexistent-user-runtime-root/run/user/1",),
     )
     plan = sandbox_plan.plan_confinement(sandbox_plan.SandboxRequest(tier="strict"), host)
     script = _render(tmp_path, plan, "kirocrew_sandbox_imports.py")
