@@ -237,6 +237,7 @@ class AcpSessionHandle:
     _settle_abandoned_steering = _sh_steering._settle_abandoned_steering
     _take_injected_steers = _sh_steering._take_injected_steers
     _release_proven_steers = _sh_steering._release_proven_steers
+    _close_after_own_cancel = _sh_steering._close_after_own_cancel
     _note_steering_denial = _sh_steering._note_steering_denial
     _steer_via_goose_request = _sh_steering._steer_via_goose_request
     _note_goose_run = _sh_steering._note_goose_run
