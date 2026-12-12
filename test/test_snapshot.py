@@ -142,6 +142,7 @@ SNAPSHOT_FAMILY = (
     "snapshot_merge_driver.py",
     "snapshot_order.py",
     "snapshot_agent_config.py",
+    "snapshot_gateway_home.py",
 )
 
 
