@@ -718,20 +718,40 @@ def meaning_rows(
     return listed, more, unscored
 
 
+#: The quote marks a query may wrap its phrase in: each opener to the closer at the
+#: same place in the second string, full-width forms included.
+_QUOTES = dict(zip("\"'`＂＇｀“‘„「『«‹", "\"'`＂＇｀”’“」』»›"))
+
+
+def _unquoted(phrase: str) -> str:
+    """*phrase* without the one pair of quote marks it is wholly wrapped in, if any.
+
+    A phrase that holds either of its marks again inside is left as written.
+    """
+    close = _QUOTES.get(phrase[:1])
+    inner = phrase[1:-1]
+    if close and len(phrase) > 2 and phrase.endswith(close) and inner.strip():
+        if phrase[0] not in inner and close not in inner:
+            return inner.strip()
+    return phrase
+
+
 def exact_identifiers(query: str) -> tuple[list[Identifier], int]:
     """The identifiers ``exact`` looks for in *query* (the whole query as a phrase when it
-    names none), and how many past ``MAX_IDENTIFIERS`` were left out."""
+    names none, without the one pair of quote marks it is wholly wrapped in), and how
+    many past ``MAX_IDENTIFIERS`` were left out."""
     identifiers = identifier_tokens(query)
     if not identifiers:
-        phrase = memory_edit._normalized(query.strip())
-        identifiers = [Identifier(query.strip(), phrase, re.compile(re.escape(phrase)))]
+        text = _unquoted(query.strip())
+        phrase = memory_edit._normalized(text)
+        identifiers = [Identifier(text, phrase, re.compile(re.escape(phrase)))]
     return identifiers[:MAX_IDENTIFIERS], max(0, len(identifiers) - MAX_IDENTIFIERS)
 
 
 def exact_rows(
     rows: Iterable[dict], query: str, held_elsewhere: Iterable[str] = ()
 ) -> tuple[list[dict], bool, list[str], int]:
-    """Rows holding an identifier in *query* (or the whole query as a phrase), newest first.
+    """Rows holding an identifier in *query* (or its phrase, :func:`exact_identifiers`), newest first.
 
     A PR or issue number is also an ordinary number, so the rows that spell it as a
     PR or issue come first and the rows that only hold the number follow. How a row
