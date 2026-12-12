@@ -903,9 +903,8 @@ def _package_line_counts() -> dict[str, int]:
 def _line_budget_problem(total: int, budget: int) -> str | None:
     """Why ``total`` does not match ``budget``, or None. The match is exact both ways:
     a total under budget is headroom, and a later change that grows into it with no
-    row passes on that base, then lands over budget once a newer main catches up
-    (2026-12-11: a +1 change tested on a base with 3 lines of headroom put main 1
-    over for 97 minutes). So a shrinking change writes its own negative row too."""
+    row passes on that base, then lands over budget once a newer main catches up.
+    So a shrinking change writes its own negative row too."""
     how = (
         "test/security_line_budget/<change>.txt: first line your diff's OWN net line "
         "change under src/kiro_crew/security/*.py (lines added minus lines removed, "
