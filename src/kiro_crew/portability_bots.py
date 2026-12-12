@@ -145,7 +145,7 @@ class PreImport:
 
     ``claims`` is :func:`collect_claims`. ``destination`` holds each Bot this install
     had before the import, name -> ``(member_id, memory_store)``, from its own
-    ``config.json`` document. ``archive_config`` is the vetted archive ``config.json``.
+    config document. ``archive_config`` is the vetted archive ``config.json``.
     ``had_config`` says the destination had a ``config.json`` entry (unread is had).
     ``sessions`` is the archive's ``sessions/`` listing
     (``portability_bot_bindings.sessions_listing``), taken once here and shared by the
@@ -239,18 +239,20 @@ def collect_claims(snap: Path) -> dict[str, Any] | None:
 
 
 def _destination_document(mc: Path) -> Mapping[str, Any] | None:
+    """This install's config document (``portability_bot_export.read_effective_document``)."""
     try:
-        return portability_bot_export.read_config_document(str(mc))
+        return portability_bot_export.read_effective_document(str(mc))
     except Exception:  # noqa: BLE001 - an unread roster owns nothing
         logger.warning("Could not read this install's Bot roster", exc_info=True)
         return None
 
 
 def destination_bots(mc: Path, doc: Any = LOAD_CONFIG) -> dict[str, tuple[str, str]]:
-    """This install's Bots as its ``config.json`` names them: name -> (member_id, store).
+    """This install's Bots as its config names them: name -> (member_id, store).
 
-    Read as a document (``portability_bot_export.read_config_document``), never through
-    the loader; *doc* is that document when the caller read it already. Each entry's
+    Read as a document (``portability_bot_export.read_effective_document``: ``config.json``
+    with ``config.local.json`` merged over it), never through the loader; *doc* is that
+    document when the caller read it already. Each entry's
     identity is ``portability_bot_types.raw_entry_identity``, so a version-1 Bot is
     listed with an empty ``member_id``; an entry with no identity (not an object, or a
     value that is not a string) is not listed: it can be the same Bot as no archive

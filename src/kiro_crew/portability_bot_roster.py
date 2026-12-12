@@ -316,7 +316,13 @@ def merge_roster(
     home's is skipped (``portability_bot_crewmates.crewmate_name_held``). Those
     scans run once per name, before the config lock is taken; every config condition
     is checked against the document as read under
-    the config lock, so a concurrent create wins and the archive Bot is skipped. A Bot whose workspace directory under the
+    the config lock, so a concurrent create wins and the archive Bot is skipped. That
+    document is the judged view: for each of ``agents``, ``memory_stores`` and
+    ``workspaces``, the ``config.json`` section with the ``config.local.json`` section
+    merged over it, read under the overlay's own write lock,
+    which the mutation takes after the config lock and holds until ``config.json`` is
+    renamed into place. The overlay is never written; every entry the mutation adds
+    goes to ``config.json`` and into the view. A Bot whose workspace directory under the
     data home already exists is skipped with ``workspace_taken``: a folder already
     here is never adopted. For each Bot that passed every check, the mutation adds a
     ``workspaces`` entry naming a fresh directory under the data home (the archive's
@@ -343,19 +349,32 @@ def merge_roster(
     case nothing of the destination Bot changes (no entry, no store entry, no team
     membership).
 
-    Never raises: a refused write skips every Bot it would have added. Two cases judge
-    no Bot. Then none is kept or added, every archive Bot is skipped (even one that is
-    the same Bot as an entry here), and the import counts as refused (neither reason is
-    in ``NOT_ADDED_REASONS``): :func:`update_config_locked` raises before the mutation
-    runs (the lock cannot be taken, for one), with ``write_failed`` for an ``OSError``,
-    else ``config_rejected``; or the mutation finds no ``config.json`` (a symlink counts,
-    even a dangling one), or its ``agents``, ``memory_stores`` or ``workspaces`` value
-    neither an object nor null, with ``config_rejected``. An absent or null section
-    reads as empty.
+    Never raises: a refused write skips every Bot it would have added. Three cases
+    judge no Bot. Then none is kept or added, every archive Bot is skipped (even one
+    that is the same Bot as an entry here), and the import counts as refused (neither
+    reason is in ``NOT_ADDED_REASONS``): :func:`update_config_locked` raises before the
+    mutation runs (the lock cannot be taken, for one), with ``write_failed`` for an
+    ``OSError``, else ``config_rejected``; or the mutation finds no ``config.json`` (a
+    symlink counts, even a dangling one), or an ``agents``, ``memory_stores`` or
+    ``workspaces`` value of either file neither an object nor null, with
+    ``config_rejected``; or the overlay's lock cannot be taken (``write_failed``) or a
+    ``config.local.json`` that is there cannot be read as an object
+    (``config_rejected``): a name it may hold cannot be ruled out. An absent overlay,
+    or an absent or null section, reads as empty.
     """
+    import contextlib
+
     from kiro_crew import crew_teams
-    from kiro_crew.config.loader import _invalidate_config_cache, update_config_locked
+    from kiro_crew.config.loader import (
+        ConfigReadError,
+        _config_write_lock,
+        _invalidate_config_cache,
+        _lock_target,
+        read_config_for_update,
+        update_config_locked,
+    )
     from kiro_crew.config.paths import config_dir
+    from kiro_crew.config.resolution import _deep_merge
     from kiro_crew.config.sections_session import WorkspaceConfig
     from kiro_crew.member_workspace import (
         MemberWorkspaceUnavailable,
@@ -373,6 +392,7 @@ def merge_roster(
         return RosterMerge()
     added_set = frozenset(s for s in stores_added if isinstance(s, str))
     target = mc / "config.json"
+    overlay_path = _lock_target(mc / "config.local.json")
     stores_root = mc / MEMORY_STORES_DIR_NAME
     names = [n for n in archive_agents if isinstance(n, str) and not is_reserved_bot_name(n)]
     # The user-agent and crewmate-file scans, once per name, before the config lock.
@@ -389,28 +409,58 @@ def merge_roster(
     # What the mutation wrote per added Bot, to tell after a raised
     # write whether it landed: (agents entry, store name, store entry, workspace).
     wrote: dict[str, tuple[dict, str, dict, str]] = {}
+    # The overlay lock, entered from inside the mutation, is released when this stack
+    # closes, after update_config_locked has renamed config.json into place.
+    locks = contextlib.ExitStack()
+    # The overlay document, or the reason every Bot is skipped; read once.
+    overlay: list[dict | str] = []
+
+    def refuse(reason: str) -> None:
+        for name in names:
+            skipped[name] = _skip(name, reason)
 
     def mutate(data: dict) -> dict | None:
         added.clear()
         kept.clear()
         skipped.clear()
         wrote.clear()
-        sections = {key: _section(data, key) for key in ("agents", "memory_stores", "workspaces")}
+        keys = ("agents", "memory_stores", "workspaces")
+        sections = {key: _section(data, key) for key in keys}
         if not os.path.lexists(target) or any(v is None for v in sections.values()):
-            for name in names:
-                skipped[name] = _skip(name, "config_rejected")
+            refuse("config_rejected")
             return None
+        if not overlay:
+            # Base lock first, overlay lock second; held until the stack closes.
+            try:
+                locks.enter_context(_config_write_lock(overlay_path))
+                overlay.append(read_config_for_update(overlay_path))
+            except ConfigReadError:
+                overlay.append("config_rejected")
+            except OSError:
+                overlay.append("write_failed")
+        if isinstance(overlay[0], str):
+            refuse(overlay[0])
+            return None
+        over = {key: _section(overlay[0], key) for key in keys}
+        if any(v is None for v in over.values()):
+            refuse("config_rejected")
+            return None
+        # Written: the config.json sections. Judged: the view, each base section with
+        # the overlay's merged over it; it gets each added entry too.
         doc: dict[str, dict] = {k: v for k, v in sections.items() if v is not None}
+        view = {k: _deep_merge(doc[k], over[k] or {}) for k in keys}
         for name in names:
             entry = archive_agents[name]
-            if same_bot(name, entry, doc["agents"]):
+            if same_bot(name, entry, view["agents"]):
                 kept.append(name)
                 continue
             try:
                 reason = (
                     "foreign_owner"
                     if held[name] == "foreign_owner"
-                    else _candidate_reason(name, entry, archive_stores, added_set, stores_root, doc)
+                    else _candidate_reason(
+                        name, entry, archive_stores, added_set, stores_root, view
+                    )
                     or held[name]
                 )
             except Exception:  # noqa: BLE001 - archive-authored; refuses this one Bot
@@ -448,10 +498,11 @@ def merge_roster(
                     skipped[name] = _skip(name, "write_failed")
                     continue
             doc["workspaces"] = data["workspaces"]
+            view["workspaces"][workspace] = data["workspaces"][workspace]
             store_entry = merged_store_entry(name, entry["member_id"], archive_stores[store])
             agent_entry = merged_entry(name, entry)
-            doc["memory_stores"][store] = store_entry
-            doc["agents"][name] = agent_entry
+            doc["memory_stores"][store] = view["memory_stores"][store] = store_entry
+            doc["agents"][name] = view["agents"][name] = agent_entry
             if agent_entry is not None and store_entry is not None:
                 wrote[name] = (
                     copy.deepcopy(agent_entry),
@@ -467,7 +518,8 @@ def merge_roster(
         return data
 
     try:
-        update_config_locked(target, mutate=mutate)
+        with locks:
+            update_config_locked(target, mutate=mutate)
     except Exception as exc:  # the import has already installed stores; report, never abort
         logger.warning("import: the roster merge raised: %s", exc, exc_info=True)
         reason = "write_failed" if isinstance(exc, OSError) else "config_rejected"

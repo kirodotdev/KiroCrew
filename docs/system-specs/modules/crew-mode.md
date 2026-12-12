@@ -6224,7 +6224,7 @@ its whole roster; when that install fails, no Bot is imported and each is
 `config.json` before the import; the same Bot was here before it (`owned_slugs`); a
 Bot not here as the same Bot lands in an install that has a `config.json` but not this
 Bot (another Bot of that name may be there); and a Bot new here lands in an install
-whose `config.json` lacks the name. Each cell is the `crewmate_file` status / reason
+whose config lacks the name. Each cell is the `crewmate_file` status / reason
 of an archive Bot whose `kiro_agent` is its name; in the "Merge, Bot new here" column
 it follows the Merge's roster row, "added", or is that row, "skipped" with its
 reason. `test_portability_bots_crewmate_table.py` runs the import for every cell and
@@ -6291,7 +6291,7 @@ such a Bot: one whose name is free here is skipped `user_agent_named`
 (`crewmate_name_held`) unless an earlier roster check finds another reason, and one
 whose name an entry here holds gets the taken name's reason (`name_taken`, unless its
 entry has no `member_id` or does not validate; [config](config.md) lists them, and the
-two cases that judge no Bot). A Replace keeps such a Bot in the roster and reports it
+three cases that judge no Bot). A Replace keeps such a Bot in the roster and reports it
 not whole, and nothing is renamed. The
 export lists the Bots whose crewmate file was not minimal
 (`crewmate_files_customised`), and the import's

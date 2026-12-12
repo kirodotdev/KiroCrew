@@ -160,6 +160,32 @@ async def test_s1_replace_into_a_fresh_home_keeps_the_bot_whole(homes, tmp_path)
     await _assert_bot_usable(atlas, board, "hello from the first install")
 
 
+@pytest.mark.asyncio
+async def test_s1_replace_restores_the_stores_of_a_bot_only_the_overlay_names(
+    homes, tmp_path
+) -> None:
+    from kiro_crew.config.loader import update_config_locked
+    from kiro_crew.members import member_dir
+
+    mc = homes.use("a")
+    atlas = create_bot("Atlas")
+    apply_dashboard(atlas, ATLAS_PAGE)
+    (member_dir(atlas.slug) / "briefing.md").write_text("# Atlas\n", encoding="utf-8")
+    moved: dict[str, Any] = {}
+    update_config_locked(
+        mc / "config.json", mutate=lambda doc: (moved.update(doc["agents"].pop("Atlas")), doc)[1]
+    )
+    (mc / "config.local.json").write_text(json.dumps({"agents": {"Atlas": moved}}), "utf-8")
+    _invalidate_config_cache()
+    archive = export_archive(tmp_path / "a.zip")
+    homes.use("b")
+
+    summary = apply_import_zip(archive, mode="replace")
+
+    row = _row(summary, "Atlas")
+    assert (row["dashboard"], row["briefing"]) == ("restored", "restored"), row
+
+
 def _destination_with_own_data(homes: Homes) -> tuple[Path, dict[str, dict[str, bytes | None]]]:
     """Home ``b`` with an artifact, an upload and a member folder of its own, and their bytes."""
     from kiro_crew.artifacts import ArtifactStore
