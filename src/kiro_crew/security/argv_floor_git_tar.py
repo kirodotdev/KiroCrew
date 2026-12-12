@@ -1178,8 +1178,17 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
     if typed and raw is not None and raw == raw.lower():
         cased_walk = payload_frames
     elif typed and raw is not None:
+        # The lowered text holds each same-line variable's value where the typed
+        # line holds ``$NAME`` when the name or the value has upper case, so the
+        # typed line is the shorter text. A payload built from the words (an
+        # ``xargs`` rebuild) holds the value either way and can be longer than the
+        # typed line alone; the walk would then drop it there and keep it lowered,
+        # and the two walks would not pair. Naming the lowered walk's frames keeps
+        # every payload that lowers to one of them (``_shell_payload_walk``).
         try:
-            cased_walk = _shell_payload_walk(_ssh_floor_source_text(raw))
+            cased_walk = _shell_payload_walk(
+                _ssh_floor_source_text(raw), kept=frozenset(s for s, _ in payload_frames)
+            )
         except Exception:
             pass  # the lowered reading only
     cased_frames = [s for s, _ in cased_walk]

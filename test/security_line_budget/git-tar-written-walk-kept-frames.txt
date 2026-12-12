@@ -1,0 +1,11 @@
++21
+The git/tar-to-self floor walks a line lowered and as written and pairs the two
+walks frame for frame. The lowered text holds each same-line variable's value;
+the written text holds the `$NAME` reference when the name or the value has upper
+case, so it is shorter. The payload walk keeps a payload only while it is shorter
+than the text it came from, so a payload built from the words (an xargs rebuild)
+was dropped from the written walk once a value was long enough, the walks no
+longer paired, and the floor refused a line that runs no git and no tar. The
+payload walk takes the lowered walk's frame sources and keeps a payload that
+lowers to one of them whatever its length; only the git/tar floor's written walk
+passes them, and every other caller's walk is unchanged.

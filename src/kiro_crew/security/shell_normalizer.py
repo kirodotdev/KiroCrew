@@ -1444,7 +1444,7 @@ def _nested_shell_payloads(
 
 
 def _shell_payload_walk(
-    text_lower: str, *, literal_single_quotes: bool = True
+    text_lower: str, *, literal_single_quotes: bool = True, kept: "frozenset[str]" = frozenset()
 ) -> "list[tuple[str, list[str]]]":
     """:func:`_shell_payload_walk_uncached`, once per text inside one ``sharing_views``
     call; each caller gets fresh lists, so one that edits its argv cannot reach the next."""
@@ -1452,20 +1452,26 @@ def _shell_payload_walk(
 
     memo = _CALL_VIEWS.get()
     if memo is None:
-        return _shell_payload_walk_uncached(text_lower, literal_single_quotes)
-    key = ("payload_walk", text_lower, literal_single_quotes)  # redirect views' keys are str
+        return _shell_payload_walk_uncached(text_lower, literal_single_quotes, None, kept)
+    # Redirect views' keys are str; a walk given no *kept* keeps the key it had.
+    key = ("payload_walk", text_lower, literal_single_quotes, *((kept,) if kept else ()))
     frames = memo.get(key)
     if frames is None:
         # The text as the gate call submitted it, when this is that text: only the
         # reset reading of a ``<<`` line reads it (``_keep_submitted_command``).
         submitted = memo.get(_SUBMITTED_KEY) if "<<" in text_lower else None
         cased = submitted if submitted is not None and submitted.lower() == text_lower else None
-        frames = memo[key] = _shell_payload_walk_uncached(text_lower, literal_single_quotes, cased)
+        frames = memo[key] = _shell_payload_walk_uncached(
+            text_lower, literal_single_quotes, cased, kept
+        )
     return [(source, list(tokens)) for source, tokens in frames]
 
 
 def _shell_payload_walk_uncached(
-    text_lower: str, literal_single_quotes: bool = True, cased: "str | None" = None
+    text_lower: str,
+    literal_single_quotes: bool = True,
+    cased: "str | None" = None,
+    kept: "frozenset[str]" = frozenset(),
 ) -> "list[tuple[str, list[str]]]":
     """``(source, argv)`` for *text_lower* and every nested shell payload in it.
 
@@ -1487,7 +1493,12 @@ def _shell_payload_walk_uncached(
     number, one more wrapper defeats it -- so the walk is bounded structurally: a
     payload lives inside one token of its parent and is therefore strictly shorter
     than the parent's source text, and a chain of strictly shorter strings is
-    finite.
+    finite. A token holds a same-line variable's VALUE where the text holds
+    ``$NAME``, so a payload built from tokens can outgrow a text that was not given
+    the values first. *kept* is the frame sources a walk of this line's lowered,
+    value-filled text kept: a payload that lowers to one of them is walked whatever
+    its length, so the walk of the line as written does not lose it. Only such a
+    payload passes the length test unmet, and that set is finite, so the walk ends.
     """
     out: list[tuple[str, list[str]]] = []
     seen: dict[tuple[str, bool], tuple[bool, bool, float]] = {}
@@ -1574,7 +1585,8 @@ def _shell_payload_walk_uncached(
             work = (payload_cuts and cuts, min(left, rebuilds)) if joined else (payload_cuts, left)
             had = seen.get((payload, reset), (False, False, -1.0))
             most = (had[0] or not joined, had[1] or work[0], max(had[2], work[1]))
-            if left < 0 or len(payload) >= parent_len or most == had:
+            too_long = len(payload) >= parent_len and payload.lower() not in kept
+            if left < 0 or too_long or most == had:
                 continue  # left < 0: a cut pipeline's rebuild with no pipe left
             seen[payload, reset] = most
             payload_cased = _cased_payload(source_cased, source, payload) if reset else None
