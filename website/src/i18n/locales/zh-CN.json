@@ -9690,6 +9690,7 @@
         "click_to_take_over": "点击接管",
         "close_live": "关闭实时画面",
         "connecting_to": "正在连接{{browser}}",
+        "copy_url_failed": "无法复制页面地址。请在下方选中后自行复制。",
         "edge": "Edge",
         "error_generic": "浏览器停止了。",
         "expand": "放大直播画面",

@@ -9883,6 +9883,7 @@
         "click_to_take_over": "Zum Übernehmen klicken",
         "close_live": "Live-Ansicht schließen",
         "connecting_to": "Verbindung mit {{browser}}",
+        "copy_url_failed": "Die Seitenadresse konnte nicht kopiert werden. Markiere sie unten und kopiere sie selbst.",
         "edge": "Edge",
         "error_generic": "Der Browser wurde beendet.",
         "expand": "Live-Ansicht vergrößern",

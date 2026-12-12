@@ -10076,6 +10076,7 @@
         "click_to_take_over": "Haz clic para tomar el control",
         "close_live": "Cerrar la vista en vivo",
         "connecting_to": "conectando con {{browser}}",
+        "copy_url_failed": "No se pudo copiar la dirección de la página. Selecciónala abajo y cópiala tú mismo.",
         "edge": "Edge",
         "error_generic": "El navegador se detuvo.",
         "expand": "Ampliar la vista en vivo",

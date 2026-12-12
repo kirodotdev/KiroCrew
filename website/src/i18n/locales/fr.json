@@ -10076,6 +10076,7 @@
         "click_to_take_over": "Clique pour prendre la main",
         "close_live": "Fermer la vue en direct",
         "connecting_to": "connexion à {{browser}}",
+        "copy_url_failed": "Impossible de copier l'adresse de la page. Sélectionne-la ci-dessous et copie-la toi-même.",
         "edge": "Edge",
         "error_generic": "Le navigateur s’est arrêté.",
         "expand": "Agrandir la vue en direct",
