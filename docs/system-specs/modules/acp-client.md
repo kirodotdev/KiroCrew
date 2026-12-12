@@ -5021,9 +5021,12 @@ Four refinements keep the build-scale tool forbearance from sheltering an **LLM-
 
 **The stall end waits for the cancel's answer.** After the cleanup, `_end_stalled_tool` waits the cancel grace (`_cancel_grace_secs`, which `cancel()` sets to at least `_CANCEL_GRACE_SECS`) for the engine's answer to the stalled `session/prompt` (`_wait_for_response(req_id)`), as a Stop and a stale probe do: `session/update` frames carry no request id, so that answer is the only boundary between the stalled turn's frames and the next turn's. The frames it reads on the way are re-queued, and the next turn's pre-turn drain discards them. On a host whose sessions read agent-started turns (`host_checks_sessions`) the activity notifications read during the wait are dropped on every exit of the wait (`_drop_stalled_activity`); responses, requests and other frames stay queued, and the turn-end rearm (`_rearm_agent_turn`) reads a kept request as it would one arriving after the turn's end, since `_starts_agent_turn` counts a request. Elsewhere the next drain answers it. An answer, a result or an error, ends the turn with `STOP_REASON_TOOL_STALL`, and each surface's same-session recovery above follows. No answer within the grace means the engine still holds that turn open, and a continue sent to it would go into that turn, so the terminal is `STOP_REASON_STALE_RECOVER`, the stale probe's unacked outcome, and the dashboard resets and resumes the session and then sends the tool-stall recovery prompt, built from the call's facts on that terminal; a sub-agent run, which has no reset, recovers it as it recovers a stale probe. Either terminal carries the stalled call's title, command and evidence. A turn the agent started (`AGENT_STARTED_REQUEST_ID`) sent no prompt, so its stall waits for nothing and ends with `STOP_REASON_TOOL_STALL`. A runtime death during the wait raises as one during the turn does.
 
-The tool watchdog remains armed while any dispatched tool-call ID is in flight.
-Only a terminal result removes that ID; partial output and interleaved model text
-do not arm model-wait recovery. After the last call finishes, model-wait recovery
+The tool watchdog remains armed while any dispatched tool-call ID is in flight,
+and on KAS while a native sub-agent's roster row is still running
+(`NATIVE_CHILD_RUNNING_STATUSES`, `pending` and `in_progress` included: its spawn
+never reaches the tracker, so `_no_tool_in_flight` reads the roster too). Only a
+terminal result removes that ID, and only a status outside that set settles the
+row; partial output and interleaved model text do not arm model-wait recovery. After the last call finishes, model-wait recovery
 is armed even if the model never sends another text chunk. The shared handle
 retains each live call's attribution so either completion order leaves the
 watchdog inspecting a surviving call.
