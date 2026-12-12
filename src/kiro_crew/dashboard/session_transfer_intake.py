@@ -116,6 +116,11 @@ _PER_MESSAGE_BYTES = 1024
 _MESSAGE_MARKER = b'"role"'
 
 
+#: The ``at`` key every accepted section marker carries. The install expands each
+#: marker into a full row, so it is charged the per-message allowance too.
+_SECTION_MARKER_KEY = b'"at"'
+
+
 #: What each JSON value costs once parsed, whatever the document's shape. Every
 #: value but the outermost follows one of :data:`_STRUCTURAL_MARKS` (an array's
 #: first element its ``[``, a later one its ``,``, an object's key its ``{`` or
@@ -433,14 +438,15 @@ def _parse_factor(text_width: int, string_width: int) -> int:
 
 
 def _measure_document(path: Path) -> tuple[int, int, int, int]:
-    """The size of the document at *path*, how many messages it holds, how many
-    JSON values it can hold at most, and what parsing it costs as a multiple of
-    its size (:func:`_parse_factor`). **Blocking IO, thread-safe.**
+    """The size of the document at *path*, how many rows it builds (messages and
+    section markers), how many JSON values it can hold at most, and what parsing
+    it costs as a multiple of its size (:func:`_parse_factor`). **Blocking IO,
+    thread-safe.**
 
-    Read a chunk at a time so the document is never resident for it. Messages
-    are :data:`_MESSAGE_MARKER` occurrences; each chunk keeps a short tail of the
-    previous one so a marker or escape split across a boundary is still seen,
-    once. Values are :data:`_STRUCTURAL_MARKS` outside strings: escapes are
+    Read a chunk at a time so the document is never resident for it. Rows are
+    :data:`_MESSAGE_MARKER` and :data:`_SECTION_MARKER_KEY` occurrences; each
+    chunk keeps a short tail of the previous one so a marker or escape split
+    across a boundary is still seen, once. Values are :data:`_STRUCTURAL_MARKS` outside strings: escapes are
     dropped first so every remaining quote delimits a string, string contents
     are cut out, and a string still open at the end of a chunk carries over.
     """
@@ -460,6 +466,8 @@ def _measure_document(path: Path) -> tuple[int, int, int, int]:
                 break
             window = tail + chunk
             messages += window.count(_MESSAGE_MARKER)
+            # Shorter than the tail, so a key wholly inside it was counted last chunk.
+            messages += window.count(_SECTION_MARKER_KEY) - tail.count(_SECTION_MARKER_KEY)
             if text_width < 4:
                 if _NON_BMP_LEAD.search(chunk):
                     text_width = 4
