@@ -215,10 +215,17 @@ def test_the_gateways_cap_still_bounds_every_kind(kas_sharing, backend, start):
 
 
 @pytest.mark.parametrize("backend", NON_KAS)
-def test_a_persons_queued_start_keeps_its_place(kas_sharing, backend):
+def test_a_persons_queued_start_keeps_its_place(kas_sharing, backend, monkeypatch):
     """32 main-capped runs live: a person's start and then automation's both wait; when
     one run ends, the person's start takes the seat."""
+    from kiro_crew import subagent
+    from kiro_crew.testing.clock import ManualClock
+
+    # The later start stays behind the stagger the person's start stamps: the clock the
+    # stamp and the pump's check read stands still, so no runner's speed moves it past.
+    ManualClock().install(monkeypatch, subagent)
     harness, mgr = _gateway_with_runs(10, [backend] * 32)
+    mgr._spawn_stagger_secs = 0.25
     person = _spawn_held(harness, mgr, backend, parent="chat-1-1")
     later = _spawn_held(harness, mgr, backend, parent="sess-7")
     assert person.queued and later.queued
