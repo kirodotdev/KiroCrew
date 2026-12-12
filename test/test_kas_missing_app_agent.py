@@ -541,6 +541,33 @@ def test_owning_app_lookup_keeps_no_answer_on_windows(agents_dir, monkeypatch, w
     assert reads == (first if windows else [])
 
 
+def test_off_owning_app_lookup_gives_an_edited_agent_files_new_answer(agents_dir, monkeypatch):
+    """With the Runtime Fabric off an edited agent file gives the new answer at the next
+    lookup, which reads the files again."""
+    import time as time_mod
+
+    from kiro_crew.apps import manager_lookup
+
+    _install_app(enabled=True)
+    clock = ManualClock(start=(time_mod.time_ns() + 10 * manager_lookup._RACY_WINDOW_NS) / 1e9)
+    clock.install(monkeypatch, manager_lookup)
+    reads: list[str] = []
+    real = manager_lookup._owner_json
+
+    def counting(path, **kwargs):
+        reads.append(Path(path).name)
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(manager_lookup, "_owner_json", counting)
+    assert manager_mod.owning_app_for_agent("worker").app == APP
+    spec = manager_mod.app_dir(APP) / "agents" / "worker.json"
+    spec.write_text(json.dumps({"name": "renamed", "prompt": "p", "tools": []}), encoding="utf-8")
+    reads.clear()
+    assert manager_mod.owning_app_for_agent("worker") is None
+    assert manager_mod.owning_app_for_agent("renamed").app == APP
+    assert "worker.json" in reads
+
+
 @pytest.mark.usefixtures("runtime_fabric_on")  # the memo is the fabric's; off reads every time
 @pytest.mark.parametrize("which", ["installed.json", "app.json", "agent"])
 def test_a_file_the_owner_screen_refuses_is_never_stat_ed_and_never_remembered(
