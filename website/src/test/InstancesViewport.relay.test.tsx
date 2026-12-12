@@ -149,6 +149,69 @@ describe('InstancesViewport pane relay consumer', () => {
     expect((document.querySelector('iframe') as HTMLIFrameElement).getAttribute('src')).toBe(src)
   })
 
+  it('hands a relayed pane a MessagePort when it says hello, and reads the pane over it', async () => {
+    setHostname(TUNNEL_HOST)
+    vi.mocked(api.listInstances).mockResolvedValue(LIST_WITH_RELAY(true))
+    renderWithProviders(<InstancesViewport />, { store: storeWithWarmCd1() })
+    const frame = await waitFor(() => {
+      const el = document.querySelector('iframe') as HTMLIFrameElement | null
+      expect(el?.getAttribute('src') || '').toContain('/instance-pane/cap-test/')
+      return el as HTMLIFrameElement
+    }, MINT_WAIT)
+    const paneWindow = { postMessage: vi.fn() }
+    Object.defineProperty(frame, 'contentWindow', { value: paneWindow, configurable: true })
+    const hello = (source: unknown) => {
+      const ev = new MessageEvent('message', { data: { type: 'mc-pane-port-hello', v: 1 }, origin: 'null' })
+      Object.defineProperty(ev, 'source', { value: source })
+      window.dispatchEvent(ev)
+    }
+
+    // A window the parent did not mount for a pane gets no port.
+    const stranger = { postMessage: vi.fn() }
+    await act(async () => hello(stranger))
+    expect(stranger.postMessage).not.toHaveBeenCalled()
+
+    await act(async () => hello(paneWindow))
+    expect(paneWindow.postMessage).toHaveBeenCalledTimes(1)
+    const [grant, target, transfer] = paneWindow.postMessage.mock.calls[0]
+    expect(grant).toEqual({ type: 'mc-pane-port', v: 1 })
+    expect(target).toBe('*')
+
+    // What the pane says over its port is read as that pane's own message.
+    ;(transfer[0] as MessagePort).postMessage({ type: 'mc-auth-expired' })
+    await waitFor(() => expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1), MINT_WAIT)
+  })
+
+  it('sends a reloaded pane its model by postMessage, not into the dead port, and grants a fresh port', async () => {
+    setHostname(TUNNEL_HOST)
+    vi.mocked(api.listInstances).mockResolvedValue(LIST_WITH_RELAY(true))
+    renderWithProviders(<InstancesViewport />, { store: storeWithWarmCd1() })
+    const frame = await waitFor(() => {
+      const el = document.querySelector('iframe') as HTMLIFrameElement | null
+      expect(el?.getAttribute('src') || '').toContain('/instance-pane/cap-test/')
+      return el as HTMLIFrameElement
+    }, MINT_WAIT)
+    const paneWindow = { postMessage: vi.fn() }
+    Object.defineProperty(frame, 'contentWindow', { value: paneWindow, configurable: true })
+    const say = (data: unknown) => {
+      const ev = new MessageEvent('message', { data, origin: 'null' })
+      Object.defineProperty(ev, 'source', { value: paneWindow })
+      window.dispatchEvent(ev)
+    }
+    await act(async () => say({ type: 'mc-pane-port-hello', v: 1 }))
+    expect(paneWindow.postMessage).toHaveBeenCalledTimes(1)
+    paneWindow.postMessage.mockClear()
+
+    // The document reloaded: it announces itself again. Its port died with the old one.
+    await act(async () => say({ type: 'mc-embedded-ready', v: 1 }))
+    const sent = paneWindow.postMessage.mock.calls.map(c => c[0]?.type)
+    expect(sent).toContain('mc-host-model')
+    expect(sent).toContain('mc-embedded-ack')
+
+    await act(async () => say({ type: 'mc-pane-port-hello', v: 1 }))
+    expect(paneWindow.postMessage.mock.calls.filter(c => c[0]?.type === 'mc-pane-port')).toHaveLength(1)
+  })
+
   it('shows a refused mint with its reason instead of the localhost-only card', async () => {
     setHostname(TUNNEL_HOST)
     vi.mocked(api.listInstances).mockResolvedValue(LIST_WITH_RELAY(true))

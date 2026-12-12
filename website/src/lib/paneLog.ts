@@ -23,6 +23,8 @@
  * remain ordinary console output).
  */
 
+import { parseLoopbackOriginPort } from './tunnelOrigin'
+
 export const PANE_LOG_PREFIX = '[pane]'
 
 /**
@@ -119,5 +121,28 @@ export function frameDocumentState(el: HTMLIFrameElement | null | undefined): st
     return safePaneUrl(win.location.href) || 'same-origin'
   } catch {
     return 'cross-origin'
+  }
+}
+
+/**
+ * A readiness or boot announce from a loopback origin the parent does not map to a warm
+ * pane is the handshake dropped on the floor: the pane's bundle ran and said so, and the
+ * parent could not tell whose voice it was (the warm entry moved to another port or was
+ * evicted). Only these two types are journaled (ready is sent at most six times and boot
+ * three per load, so the lines cannot flood); every other unattributed message stays silent.
+ * Journaling the boot keeps "no `boot` line" a trustworthy reading of "no JavaScript of
+ * ours ran in that frame".
+ */
+export function journalUnattributedPane(
+  origin: string,
+  data: { type?: unknown; stage?: unknown },
+  portToId: Map<number, string>,
+): void {
+  if (parseLoopbackOriginPort(origin) === null) return
+  const knownPorts = [...portToId.keys()].join(',')
+  if (data.type === 'mc-embedded-ready') {
+    paneLog('ready-unattributed', { origin, knownPorts })
+  } else if (data.type === 'mc-embedded-boot') {
+    paneLog('boot-unattributed', { origin, stage: typeof data.stage === 'string' ? data.stage : 'unknown', knownPorts })
   }
 }
