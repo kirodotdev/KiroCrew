@@ -22,14 +22,18 @@ The gateway's own ``site-packages`` is not sealed and provisioning does not writ
 from __future__ import annotations
 
 import hashlib
+import importlib.machinery
 import json
 import logging
 import os
-import shutil
 import stat
 import sys
 import uuid
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from collections.abc import Buffer
 
 logger = logging.getLogger(__name__)
 
@@ -108,22 +112,47 @@ def _sha256_regular_file(path: Path) -> str:
         os.close(fd)
 
 
-def clear_bytecode(root: Path) -> None:
-    """Remove every ``__pycache__`` directory under *root*.
+class _SourceOnlyLoader(importlib.machinery.SourceFileLoader):
+    """Compile every module from its verified source; never read or write bytecode.
 
-    Bytecode is not in the manifest, and the interpreter would run a cached ``.pyc``
-    whose recorded source size and time still match, so the start-up check removes the
-    caches before it accepts the prefix and the interpreter compiles the verified
-    sources again. A cache that is a link is left for :func:`hash_tree` to report.
-    shortcut: recompiles the accelerators' Python on every start; record the ``.pyc``
+    The manifest covers the sources, not bytecode, and the interpreter would run a
+    cached ``.pyc`` whose recorded source size and time still match, from the prefix's
+    ``__pycache__`` or from a ``sys.pycache_prefix`` outside the sealed leaf. Raising
+    for the ``.pyc`` read makes :meth:`get_code` compile the source it just hashed.
+    shortcut: recompiles the accelerators' Python on every start; record ``.pyc``
     hashes too if start-up time becomes a concern.
     """
-    for dirpath, dirnames, _ in os.walk(root):
-        if _CACHE_DIR in dirnames:
-            cache = Path(dirpath) / _CACHE_DIR
-            if not cache.is_symlink():
-                shutil.rmtree(cache, ignore_errors=True)
-        dirnames[:] = [d for d in dirnames if d != _CACHE_DIR]
+
+    def get_data(self, path: str) -> bytes:
+        if path.endswith(tuple(importlib.machinery.BYTECODE_SUFFIXES)):
+            raise OSError("bytecode is not read from the verified prefix")
+        return super().get_data(path)
+
+    def set_data(self, path: str, data: Buffer, *, _mode: int = 0o666) -> None:
+        return None
+
+
+def _finder_hook(entry: str) -> Callable[[str], importlib.machinery.FileFinder]:
+    """A ``sys.path_hooks`` entry that serves only *entry*, with no bytecode loader."""
+    loaders = (
+        (importlib.machinery.ExtensionFileLoader, importlib.machinery.EXTENSION_SUFFIXES),
+        (_SourceOnlyLoader, importlib.machinery.SOURCE_SUFFIXES),
+    )
+
+    def hook(path: str) -> importlib.machinery.FileFinder:
+        if path != entry:
+            raise ImportError("not the verified prefix")
+        return importlib.machinery.FileFinder(path, *loaders)
+
+    hook.kirocrew_prefix = entry  # type: ignore[attr-defined]
+    return hook
+
+
+def _install_finder(entry: str) -> None:
+    """Make imports from *entry* use :class:`_SourceOnlyLoader`. Idempotent."""
+    if not any(getattr(h, "kirocrew_prefix", None) == entry for h in sys.path_hooks):
+        sys.path_hooks.insert(0, _finder_hook(entry))
+    sys.path_importer_cache.pop(entry, None)
 
 
 def hash_tree(root: Path) -> dict[str, str]:
@@ -234,12 +263,12 @@ def add_gateway_site_to_path(home: Path | None = None) -> None:
     entry = str(prefix)
     if not prefix.is_dir():
         return
-    clear_bytecode(prefix)
     bad = tampered_files(prefix)
     if bad:
         _log_tamper(prefix, bad)
         if entry in sys.path:
             sys.path.remove(entry)
         return
+    _install_finder(entry)
     if entry not in sys.path:
         sys.path.insert(_before_site_packages(), entry)

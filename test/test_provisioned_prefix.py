@@ -158,17 +158,38 @@ def test_a_changed_promoted_prefix_is_refused_and_logged_at_start(
     assert logged[0]["outcome"] == "denied"
 
 
-def test_start_up_removes_bytecode_so_only_verified_sources_run(
-    _home: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("where", ["prefix", "pycache_prefix"])
+def test_planted_bytecode_is_never_run_from_the_verified_prefix(
+    _home: Path, monkeypatch: pytest.MonkeyPatch, where: str
 ) -> None:
+    """A ``.pyc`` whose recorded source size and time match the verified source, but
+    whose code differs, is ignored: the module is compiled from the hashed source."""
+    import importlib.util
+    from importlib import _bootstrap_external  # type: ignore[attr-defined]
+
+    if where == "pycache_prefix":
+        monkeypatch.setattr(sys, "pycache_prefix", str(_home / "outside-cache"))
+    else:
+        monkeypatch.setattr(sys, "pycache_prefix", None)
+    monkeypatch.setattr(sys, "path_hooks", list(sys.path_hooks))
+    monkeypatch.setattr(sys, "path_importer_cache", dict(sys.path_importer_cache))
+    monkeypatch.delitem(sys.modules, "fakepkg", raising=False)
     dest = _promote(_home, monkeypatch, "staging")
-    cache = dest / "fakepkg" / "__pycache__"
-    cache.mkdir()
-    (cache / "__init__.cpython-312.pyc").write_bytes(b"\0")
+    source = dest / "fakepkg" / "__init__.py"
+    st = source.stat()
+    code = compile("VALUE = 99\n", str(source), "exec")
+    pyc = Path(importlib.util.cache_from_source(str(source)))
+    pyc.parent.mkdir(parents=True, exist_ok=True)
+    pyc.write_bytes(_bootstrap_external._code_to_timestamp_pyc(code, st.st_mtime, st.st_size))
     sys.path[:] = [p for p in sys.path if p != str(dest)]
     provisioned_prefix.add_gateway_site_to_path(_home)
-    assert not cache.exists()
-    assert str(dest) in sys.path
+    import fakepkg  # type: ignore[import-not-found]
+
+    try:
+        assert fakepkg.VALUE == 7
+        assert Path(fakepkg.__file__) == source
+    finally:
+        sys.modules.pop("fakepkg", None)
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")

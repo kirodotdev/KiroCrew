@@ -3392,9 +3392,10 @@ only checks hashes and unpacks. The gateway's own `site-packages`, `pyvenv.cfg`,
 the start-up repair of a missing console script, a registry app's Python build step and
 the `ensurepip` bootstrap keep writing them, as they do on main. The promote step also records the sha256 of every file
 it unpacked in `<data home>/gateway-site/<cache tag>.manifest.json` (beside the prefix,
-never on `sys.path`). At start the gateway first removes every `__pycache__` under the
-prefix, so the interpreter compiles the verified sources again instead of running a cached
-`.pyc`, and a file that is a link, a FIFO or another special file is recorded as such and
+never on `sys.path`). Imports from the prefix go through a path hook
+(`provisioned_prefix._SourceOnlyLoader`) that never reads or writes bytecode, from the
+prefix's `__pycache__` or from a `sys.pycache_prefix` elsewhere, so only the hashed sources
+run. At start a file that is a link, a FIFO or another special file is recorded as such and
 never read. Promotes are serialized (`provisioning_wheels._PROMOTE_LOCK`) and unpack into
 a sibling of the prefix, so one install's scan never sees another's half-unpacked files. At start
 (`provisioned_prefix.add_gateway_site_to_path`) the gateway re-hashes the prefix
