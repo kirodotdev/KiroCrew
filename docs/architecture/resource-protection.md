@@ -443,8 +443,8 @@ naming that limit and the settings to lower
 The tight and critical bell notes also carry one **Reduce memory use** button while a
 sharing switch is off (`notifications/memory_sharing_hint.py`); the page it opens names
 the switch, and the body gains no line, since the banner card shows only two. MCP sharing (`mcp_gateway.enabled`) is offered first and opens
-`/mcp?view=sharing`; once it is on, ACP runtime sharing (the `chat_runtime_sharing`
-Feature Preview) opens Settings > Developer > Feature Previews, except in a build that
+`/mcp?view=sharing`; once it is on, ACP runtime sharing (the `runtime_fabric`
+Feature Preview, which it follows) opens Settings > Developer > Feature Previews, except in a build that
 locks Feature Previews. With both on, or the config unreadable, the notes carry no
 button. The recovery note never does.
 
