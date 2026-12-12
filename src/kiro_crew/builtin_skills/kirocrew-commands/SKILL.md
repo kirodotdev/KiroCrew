@@ -162,7 +162,7 @@ In the agent sandbox the store-writing `cron` commands refuse. Use the cron tool
 | Command | Description |
 |---------|-------------|
 | `kirocrew cron list` | List all cron jobs |
-| `kirocrew cron add NAME MESSAGE --every 3600` | Add job with interval (seconds) |
+| `kirocrew cron add NAME MESSAGE --every 3600` | Add job every N s (or `1h`) |
 | `kirocrew cron add NAME MESSAGE --cron "0 9 * * MON-FRI"` | Add job with cron expression |
 | `kirocrew cron add NAME MESSAGE --agent myagent` | Add job for specific agent |
 | `kirocrew cron add NAME MESSAGE --approval-mode auto` | Add job with auto tool approval |

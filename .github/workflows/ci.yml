@@ -5470,6 +5470,14 @@ jobs:
         # with every other gate green, which is what this closes.
         run: node scripts/check-chunk-cycles.mjs
 
+      - name: English catalog split gate
+        working-directory: website
+        # Same analyze build. The build keeps in the first load only the English
+        # keys the first load's source names (scripts/lib/enCatalogSplit.mjs);
+        # this reads the chunks it EMITTED and fails when one of them names a key
+        # left out, which would show as a bare key on the first screen.
+        run: node scripts/check-en-catalog-split.mjs
+
   # The i18n render-time gate (phase 5 of the i18n plan). Every other i18n gate
   # reads SOURCE or CATALOG JSON, so three defect classes are invisible to all
   # of them: a string that was never extracted (ordinary TypeScript to a
