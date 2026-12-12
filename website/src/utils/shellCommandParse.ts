@@ -20,14 +20,17 @@
  * prefix can change what the command does; and a segment that writes, uploads,
  * deletes or rewrites history through a flag the template would not show
  * (`curl -T`, `find -delete`, `xargs rm`, `git push --force`, `gh api -X`)
- * stays raw too. The title may say less than the command only in detail, never
- * in effect. The invariant behind every such rule: **no templated segment may
- * carry code or an exec-capable option.** An interpreter (`sed`, `awk`, `perl`,
- * `ruby`, `python`, `node`) is never an `xargs` target, and is a formatting
- * tail or a read only when its script matches a positive read-only grammar
- * (`parseSedPure`, `awkProgramIsPure`); a tool with an option that runs a
- * program (`find -exec`, `fd -x`, `rg --pre`, `git -c`, `xargs <anything not
- * on the read-only list>`) is raw whenever that option is present.
+ * stays raw too. Codex titles a `find` by its first name test; here a test
+ * that is negated or pruned (`! -path x`, `-path x -prune -o`) names what the
+ * command skips, so it is never the query. The title may say less than the
+ * command only in detail, never in effect. The invariant behind every such
+ * rule: **no templated segment may carry code or an exec-capable option.** An
+ * interpreter (`sed`, `awk`, `perl`, `ruby`, `python`, `node`) is never an
+ * `xargs` target, and is a formatting tail or a read only when its script
+ * matches a positive read-only grammar (`parseSedPure`, `awkProgramIsPure`);
+ * a tool with an option that runs a program (`find -exec`, `fd -x`,
+ * `rg --pre`, `git -c`, `xargs <anything not on the read-only list>`) is raw
+ * whenever that option is present.
  *
  * Rule-change policy: every change to a rule here lands in the same commit
  * with fixture cases in `test/fixtures/tool_call_titles.json` that exercise it,
@@ -334,6 +337,15 @@ function cdTarget(args: string[]): string | undefined {
   return target
 }
 
+/** grep options whose value is the next word; a value is neither the pattern nor a path. */
+const GREP_VALUE_FLAGS = [
+  '-m', '--max-count', '-C', '--context', '-A', '--after-context', '-B', '--before-context',
+  '-d', '--directories', '-D', '--devices', '--include', '--exclude', '--exclude-dir',
+  '--exclude-from', '--binary-files', '--label', '--group-separator',
+  // git grep (it shares this parser)
+  '--max-depth', '--threads',
+]
+
 function parseGrepLike(args: string[]): ToolAction {
   const operands: string[] = []
   let pattern: string | undefined
@@ -347,7 +359,7 @@ function parseGrepLike(args: string[]): ToolAction {
       i++
       continue
     }
-    if (['-m', '--max-count', '-C', '--context', '-A', '--after-context', '-B', '--before-context'].includes(a)) { i++; continue }
+    if (GREP_VALUE_FLAGS.includes(a)) { i++; continue }
     if (a.startsWith('-')) continue
     operands.push(a)
   }
@@ -375,15 +387,67 @@ function findMutates(tail: string[]): boolean {
   return tail.some(a => FIND_MUTATING_ACTIONS.has(a))
 }
 
+const FIND_NAME_TESTS = new Set(['-name', '-iname', '-path', '-regex'])
+const FIND_NEGATIONS = new Set(['!', '-not'])
+const FIND_OR = new Set(['-o', '-or'])
+
+/** One open `( … )` level (or the whole expression) of a `find`: the name tests
+ *  in its current AND-term, whether that term holds `-prune`, and every name
+ *  test in the group, nested groups included. */
+interface FindGroup { negated: boolean; term: number[]; prunes: boolean; tests: number[] }
+
+/** Indexes in `tail` of the name tests that pick what `find` SKIPS. A test is an
+ *  exclusion when it is negated (`! -path x`, `-not -name x`, or inside a
+ *  negated `( … )` group; a second negation cancels the first), or when it sits
+ *  in an AND-term that holds `-prune` and is followed by `-o`: the skip idiom
+ *  `-path x -prune -o …`, `-name x -type d -prune -o …` and `( … ) -prune -o …`.
+ *  Its value names what the command leaves out, so a title must never show it
+ *  as the thing searched for. A bare `-name x -prune` with no `-o` after it
+ *  still prints its matches and stays the query. Mirror of `_find_excluded_tests`. */
+function findExcludedTests(tail: string[]): Set<number> {
+  const excluded = new Set<number>()
+  const groups: FindGroup[] = [{ negated: false, term: [], prunes: false, tests: [] }]
+  let pending = false
+  for (let i = 0; i < tail.length; i++) {
+    const a = tail[i]
+    const group = groups[groups.length - 1]
+    if (FIND_NEGATIONS.has(a)) { pending = !pending; continue }
+    if (a === '(') {
+      groups.push({ negated: group.negated !== pending, term: [], prunes: false, tests: [] })
+    } else if (a === ')' && groups.length > 1) {
+      const inner = groups.pop() as FindGroup
+      groups[groups.length - 1].term.push(...inner.tests)
+      groups[groups.length - 1].tests.push(...inner.tests)
+      // A group whose last term prunes prunes the outer term it sits in.
+      groups[groups.length - 1].prunes = groups[groups.length - 1].prunes || inner.prunes
+    } else if (FIND_OR.has(a)) {
+      if (group.prunes) for (const t of group.term) excluded.add(t)
+      group.term = []
+      group.prunes = false
+    } else if (a === '-prune') {
+      group.prunes = true
+    } else if (FIND_NAME_TESTS.has(a)) {
+      if (group.negated !== pending) excluded.add(i)
+      group.term.push(i)
+      group.tests.push(i)
+      // The value is a pattern, never an operator.
+      i++
+    }
+    pending = false
+  }
+  return excluded
+}
+
 function parseFindQueryAndPath(tail: string[]): { query?: string; path?: string } {
   let path: string | undefined
   for (const a of tail) {
     if (!a.startsWith('-') && a !== '!' && a !== '(' && a !== ')') { path = shortDisplayPath(a); break }
   }
   let query: string | undefined
+  const excluded = findExcludedTests(tail)
   for (let i = 0; i < tail.length; i++) {
     const a = tail[i]
-    if (a === '-name' || a === '-iname' || a === '-path' || a === '-regex') {
+    if (FIND_NAME_TESTS.has(a) && !excluded.has(i)) {
       if (i + 1 < tail.length) query = tail[i + 1]
       break
     }
@@ -725,6 +789,19 @@ function classifyCurl(tokens: string[]): ToolAction {
   return unknown(tokens)
 }
 
+/** `rg` options whose value is the next word; a value is neither the pattern nor a
+ *  path. An option that runs a program (`--pre`) is not here:
+ *  skipping its value would hide that program from the title. */
+const RG_VALUE_FLAGS = [
+  '-g', '--glob', '--iglob', '-t', '--type', '--type-add', '--type-not', '-m', '--max-count', '-A',
+  '-B', '-C', '--context', '--max-depth', '-d', '-e', '--regexp', '-T', '-j', '--threads', '-M',
+  '--max-columns', '-r', '--replace', '--sort', '--sortr', '--color', '--colors', '-E',
+  '--encoding', '--engine', '--max-filesize', '--path-separator', '--context-separator',
+  '--ignore-file', '--after-context', '--before-context', '--type-clear', '--dfa-size-limit',
+  '--regex-size-limit', '--field-match-separator', '--field-context-separator',
+  '--hyperlink-format', '--maxdepth',
+]
+
 /** Classify one pipeline segment. `single` is true when the whole script is
  *  this one segment (gates the Print rule: a chained `echo` is noise, a lone
  *  `echo` is the action). */
@@ -757,7 +834,7 @@ export function summarizeSegment(segment: string[], single: boolean): ToolAction
       // `--pre <cmd>` runs a command over every file; the search title would hide it.
       if (rgHasPreprocessor(tail)) return unknown(tokens)
       const hasFiles = tail.includes('--files')
-      const nonFlags = skipFlagValues(tail, ['-g', '--glob', '--iglob', '-t', '--type', '--type-add', '--type-not', '-m', '--max-count', '-A', '-B', '-C', '--context', '--max-depth', '-e', '--regexp']).filter(a => !a.startsWith('-'))
+      const nonFlags = skipFlagValues(tail, RG_VALUE_FLAGS).filter(a => !a.startsWith('-'))
       if (hasFiles) return listAction(nonFlags[0] ? shortDisplayPath(nonFlags[0]) : undefined)
       // `-e PATTERN` is the pattern; otherwise the first operand is.
       const eIdx = tail.findIndex(a => a === '-e' || a === '--regexp')
