@@ -350,6 +350,40 @@ jobs:
             --file-shard-weights scripts/ci_file_shard_weights.txt \
             2>&1 | tee "shard-macos-${{ matrix.group }}.log"
 
+      # A read-only Codex session builds its own Seatbelt sandbox.  Kiro Crew's
+      # wrap is also Seatbelt, and Seatbelt refuses a nested sandbox_apply, so
+      # every shell command in that mode fails.  Run this after the shard suite,
+      # so a failure here never hides the shard's own log.
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: ${{ !cancelled() && matrix.group == 1 }}
+        with:
+          node-version: "24"
+
+      - name: Install the reported Codex CLI
+        if: ${{ !cancelled() && matrix.group == 1 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/codex-cli"
+          cp test/codex-sandbox/package.json test/codex-sandbox/package-lock.json \
+            "$RUNNER_TEMP/codex-cli/"
+          npm ci --prefix "$RUNNER_TEMP/codex-cli" --no-audit --no-fund \
+            --ignore-scripts --fetch-retries=3
+
+      - name: Run the Codex nested-sandbox regression test
+        if: ${{ !cancelled() && matrix.group == 1 }}
+        env:
+          KIROCREW_E2E_REQUIRE: "1"
+          CODEX_BIN: ${{ runner.temp }}/codex-cli/node_modules/.bin/codex
+        run: |
+          set -o pipefail
+          echo "::remove-matcher owner=python::"
+          python -m pytest -q --no-cov \
+            test/test_codex_external_sandbox.py::test_codex_read_only_sandbox_cannot_nest_inside_crew_seatbelt \
+            | tee "$RUNNER_TEMP/codex-nested-sandbox.log"
+          grep -qE '(^|[^0-9])1 passed' "$RUNNER_TEMP/codex-nested-sandbox.log" || {
+            echo "::error::Codex nested-sandbox regression test did not PASS (skipped or not collected)"
+            exit 1
+          }
+
       # The log carries pytest's own `FAILED <nodeid> - <msg>` summary lines, so a
       # fixer can name the failing tests from the run page without re-queueing a
       # mac runner.
