@@ -1114,6 +1114,9 @@ def test_only_unpinned_broken_budgets_adopt_themselves():
         # A stored false may be the owner keeping this gateway from opening SSH or
         # SSM tunnels to remote crews; adopting would open them without consent.
         "instances.enabled",
+        # A stored false may be the owner's choice to read app UI scripts from the
+        # app's folder; adopting would override it.
+        "agent.apps_ui_protected_copy",
     }
 
 

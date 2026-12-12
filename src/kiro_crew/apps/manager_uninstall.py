@@ -301,8 +301,8 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         protected_app_state.forget_grants(name)
         # Durable before anything is deleted, so its scripts stop being served
         # even if the copy itself cannot be removed later (``protected_app_ui``).
-        # Refuses only while the protected copy is the one served: off, the
-        # default, nothing reads the copy and the uninstall goes ahead as on main.
+        # Refuses only while the protected copy is the one served: with the
+        # setting off, nothing reads the copy and the uninstall goes ahead.
         try:
             protected_app_ui.withdraw(name)
         except (OSError, ValueError):
