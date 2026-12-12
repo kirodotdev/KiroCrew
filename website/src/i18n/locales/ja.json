@@ -4817,7 +4817,9 @@
         "auto_approve_expired_unattended_title": "無人実行中に自動承認の期限が切れました",
         "auto_approve_expired_unattended_body": "再開するには自動承認をもう一度オンにしてください。モニターループが {{loops}} 件まだ実行中で、自動承認に頼っていたサイクルはツールの承認を待っています。個別に信頼を許可されたセッションには影響しません。夜通しの実行には、設定で agent.yolo_duration を until_shutdown にしてください。",
         "auto_approve_expired_unattended_policy_body": "想定外だと思われる場合は、管理者に連絡してください。組織のポリシーにより自動承認はオフのままです。モニターループが {{loops}} 件まだ実行中で、自動承認に頼っていたサイクルはツールの承認を待っています。個別に信頼を許可されたセッションには影響しません。",
-        "resource_wake_budget_paused_title": "リソース購読が一時停止しました"
+        "resource_wake_budget_paused_title": "リソース購読が一時停止しました",
+        "overnight_update_not_installed_title": "{{productName}} {{version}} は夜間にインストールされませんでした",
+        "overnight_update_not_installed_body": "夜間の再起動後も元のバージョンのままです。{{productName}} を自分で再起動するか、設定 › バージョン情報 から更新してください。"
       },
       "notificationBanner": {
         "dismiss_notification": "通知を閉じる",

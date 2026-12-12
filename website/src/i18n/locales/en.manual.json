@@ -2631,7 +2631,9 @@
         "auto_approve_expired_unattended_title": "Auto-approve expired while an unattended run was in progress",
         "auto_approve_expired_unattended_body": "Re-enable auto-approve to resume: {{loops}} monitor loop(s) are still running, and any cycle that relied on it now waits for a tool approval. Sessions with their own trust are unaffected. For overnight runs, set agent.yolo_duration to until_shutdown in Settings.",
         "auto_approve_expired_unattended_policy_body": "Contact your administrator if this is unexpected: organization policy keeps auto-approve off. {{loops}} monitor loop(s) are still running, and any cycle that relied on it now waits for a tool approval. Sessions with their own trust are unaffected.",
-        "resource_wake_budget_paused_title": "Resource subscription paused"
+        "resource_wake_budget_paused_title": "Resource subscription paused",
+        "overnight_update_not_installed_title": "{{productName}} {{version}} was not installed overnight",
+        "overnight_update_not_installed_body": "The overnight restart came back on the version it left. Restart {{productName}} yourself, or update from Settings > About."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",

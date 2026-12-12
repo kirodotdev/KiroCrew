@@ -4817,7 +4817,9 @@
         "auto_approve_expired_unattended_title": "自动批准在无人值守运行期间到期",
         "auto_approve_expired_unattended_body": "重新开启自动批准即可继续：仍有 {{loops}} 个监控循环在运行，依赖自动批准的循环周期现在都在等待工具批准。被单独授予信任的会话不受影响。如需通宵运行，请在设置中将 agent.yolo_duration 设为 until_shutdown。",
         "auto_approve_expired_unattended_policy_body": "如果你认为这不符合预期，请联系你的管理员：组织策略让自动批准保持关闭。仍有 {{loops}} 个监控循环在运行，依赖自动批准的循环周期现在都在等待工具批准。被单独授予信任的会话不受影响。",
-        "resource_wake_budget_paused_title": "资源订阅已暂停"
+        "resource_wake_budget_paused_title": "资源订阅已暂停",
+        "overnight_update_not_installed_title": "{{productName}} {{version}} 未能在夜间安装",
+        "overnight_update_not_installed_body": "夜间重启后仍是原来的版本。请手动重启 {{productName}}，或在设置 › 关于 中更新。"
       },
       "notificationBanner": {
         "dismiss_notification": "关闭通知",

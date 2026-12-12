@@ -4993,7 +4993,9 @@
         "auto_approve_expired_unattended_title": "L’approbation automatique a expiré pendant une exécution sans surveillance",
         "auto_approve_expired_unattended_body": "Réactive l’approbation automatique pour reprendre : {{loops}} boucle(s) de moniteur tournent encore, et tout cycle qui en dépendait attend maintenant une approbation d’outil. Les sessions qui ont reçu leur propre confiance ne sont pas concernées. Pour les exécutions de nuit, règle agent.yolo_duration sur until_shutdown dans Paramètres.",
         "auto_approve_expired_unattended_policy_body": "Contacte ton administrateur si cela te semble inattendu : une règle de l’organisation maintient l’approbation automatique désactivée. {{loops}} boucle(s) de moniteur tournent encore, et tout cycle qui en dépendait attend maintenant une approbation d’outil. Les sessions qui ont reçu leur propre confiance ne sont pas concernées.",
-        "resource_wake_budget_paused_title": "Un abonnement à une ressource est en pause"
+        "resource_wake_budget_paused_title": "Un abonnement à une ressource est en pause",
+        "overnight_update_not_installed_title": "{{productName}} {{version}} ne s’est pas installé pendant la nuit",
+        "overnight_update_not_installed_body": "Le redémarrage de la nuit est revenu sur la version d’avant. Redémarre {{productName}} toi-même, ou mets-le à jour depuis Paramètres › À propos."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignorer la notification",

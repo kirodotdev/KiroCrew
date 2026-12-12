@@ -198,6 +198,16 @@ describe('a gateway-written note', () => {
     expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
   })
 
+  // An overnight restart that came back on the version it left: the copy names the version it did not install.
+  it('renders the overnight_update_not_installed copy in the dashboard language', async () => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ kind: 'update', title: 'English title', body: 'English body', i18n: { id: 'overnight_update_not_installed', params: { version: '0.16.0' } } })} />)
+    const copy = zh.components.notifications.systemNote
+    const title = copy.overnight_update_not_installed_title.replace('{{productName}}', 'Kiro Crew').replace('{{version}}', '0.16.0')
+    expect(screen.getByText(title)).toBeInTheDocument()
+    expect(screen.getByText(copy.overnight_update_not_installed_body.replace('{{productName}}', 'Kiro Crew'))).toBeInTheDocument()
+  })
+
   it.each(['not_a_copy', 'constructor'])('keeps the stored English for the id %s', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ title: 'Build finished', body: '42 rows', i18n: { id } })} />)
