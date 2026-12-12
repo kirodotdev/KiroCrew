@@ -414,15 +414,41 @@ def _pinned_command_missing(cmd: str) -> bool:
     return not (os.path.isfile(cmd) and os.access(cmd, os.X_OK))
 
 
+def _declared_path(env: Any) -> str | None:
+    """*env*'s declared string PATH, home names expanded, or ``None``.
+
+    Read the way :func:`kiro_crew.env.emit_env` reads it: the key through
+    ``spec_path_key`` (any spelling, exact ``PATH`` first) and only a string
+    value, since ``emit_env`` passes a non-string through untouched.
+    """
+    from kiro_crew.env import expand_spec_args as _expand
+    from kiro_crew.env import spec_path_key as _spec_path_key
+
+    key = _spec_path_key(env) if isinstance(env, dict) else None
+    if key is None or not isinstance(env[key], str):
+        return None
+    return _expand([env[key]])[0]
+
+
+def _path_agrees(agent_env: Any, declared: str) -> bool:
+    """True when *agent_env*'s ``PATH`` is what the rebuild emits for *declared*."""
+    current = agent_env.get("PATH") if isinstance(agent_env, dict) else None
+    return current == declared or current == spec_env_path(declared)
+
+
 def _envs_agree(agent_env: dict, source_env: dict) -> bool:
     """True when the agent config's ``env`` already carries *source_env*.
 
-    Every source key must be present in the agent entry, EXCEPT that ``PATH`` is
-    compared through :func:`kiro_crew.env.spec_env_path` — the agent config
+    Every source key must be present in the agent entry, EXCEPT a declared string
+    PATH (:func:`_declared_path`), which is compared with the agent's canonical
+    ``PATH`` through :func:`kiro_crew.env.spec_env_path` — the agent config
     stores the expanded effective PATH while mcp.json stores the fragment the
     user authored, exactly as it stores a resolved absolute command against a
-    bare name (see :func:`_commands_diverged`). Comparing the raw strings would
-    read every already-synced server as diverged and re-sync it forever.
+    bare name (see :func:`_commands_diverged`). ``emit_env`` writes it under
+    ``PATH`` whatever its spelling (``Path`` on Windows), expands an empty one
+    too and drops the other spellings, so those spellings are skipped. Comparing
+    the raw strings would read every already-synced server as diverged and
+    re-sync it forever.
 
     A superset is fine: keys the agent entry adds on its own (a managed pin) are
     not the source's business.
@@ -433,17 +459,16 @@ def _envs_agree(agent_env: dict, source_env: dict) -> bool:
     """
     from kiro_crew.env import expand_spec_args as _expand
 
-    keys = list(source_env)
+    declared = _declared_path(source_env)
+    if declared is not None and not _path_agrees(agent_env, declared):
+        return False
+    keys = [
+        k
+        for k in source_env
+        if declared is None or not (isinstance(k, str) and k.upper() == "PATH")
+    ]
     source_env = dict(zip(keys, _expand([source_env[k] for k in keys])))
-    for key, val in source_env.items():
-        current = agent_env.get(key)
-        if key == "PATH" and val:
-            if current == val or current == spec_env_path(val):
-                continue
-            return False
-        if current != val:
-            return False
-    return True
+    return all(agent_env.get(key) == val for key, val in source_env.items())
 
 
 def _names_a_location(cmd: str) -> bool:
