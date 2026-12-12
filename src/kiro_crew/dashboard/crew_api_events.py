@@ -142,7 +142,12 @@ def _conversation_stream(store: ConversationStore, conversation_id: str, caller:
 
 
 def _instance_stream(store: ConversationStore, key: str) -> _Stream:
-    """The instance stream of *key*: the owner's, or a grant's own."""
+    """The instance stream of *key*: the owner's, or a grant's own. Blocks."""
+    from kiro_crew.dashboard.crew_api_chat_turn_events import lose_missed_grant_lines
+
+    # Before the read: a turn that ended while the grant record was unreadable
+    # skipped the grants, so their readers must be told to resync first.
+    lose_missed_grant_lines()
     log = store.instance
     return _Stream(log, key, log.events_after, "stream=instance")
 

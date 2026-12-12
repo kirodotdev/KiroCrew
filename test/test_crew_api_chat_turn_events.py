@@ -161,6 +161,60 @@ def test_an_unreadable_grant_record_still_writes_the_owners_line(log, store, mon
     assert len(_lines(log)) == 1
 
 
+def _instance_read(log: InstanceLog, key: str, since: int) -> dict[str, Any]:
+    """Read *key*'s instance stream the way ``GET /v1/crew/events`` does."""
+    stream = events._instance_stream(SimpleNamespace(instance=log), key)
+    return stream.read(key, since, 10)
+
+
+def _outage_turn(store: la.LocalAuthorization) -> None:
+    """One turn ends while the grant record holds invalid JSON; the record is put back."""
+    whole = store._path.read_bytes()
+    store._path.write_text("{not json", encoding="utf-8")
+    assert _write()
+    store._path.write_bytes(whole)
+
+
+@pytest.mark.parametrize("first", ["reader", "next_turn"])
+def test_a_grant_that_missed_a_turn_while_the_record_was_unreadable_resyncs_once(
+    log, store, clock, first
+) -> None:
+    grant = _grant(store, clock)["grant_id"]
+    assert _write()
+    kept = _instance_read(log, grant, 0)["latest_seq"]
+    _outage_turn(store)
+    assert len(_lines(log)) == 2
+    if first == "next_turn":
+        assert _write()
+    with pytest.raises(Resync):
+        _instance_read(log, grant, kept)
+    # Once: a reader that resynced reads on from the new latest_seq.
+    latest = log.events_after(grant, None, 10)["latest_seq"]
+    assert _instance_read(log, grant, latest)["events"] == []
+    assert _write()
+    assert len(_instance_read(log, grant, latest)["events"]) == 1
+
+
+def test_a_record_still_unreadable_keeps_the_grants_owed_a_resync(log, store, clock) -> None:
+    grant = _grant(store, clock)["grant_id"]
+    assert _write()
+    whole = store._path.read_bytes()
+    store._path.write_text("{not json", encoding="utf-8")
+    assert _write()
+    turn_events.lose_missed_grant_lines()
+    store._path.write_bytes(whole)
+    with pytest.raises(Resync):
+        _instance_read(log, grant, 1)
+
+
+def test_no_missed_turn_leaves_a_grants_cursor_whole(log, store, clock) -> None:
+    grant = _grant(store, clock)["grant_id"]
+    assert _write()
+    assert _instance_read(log, grant, 1)["events"] == []
+    assert _write()
+    assert len(_instance_read(log, grant, 1)["events"]) == 1
+
+
 def test_a_line_that_cannot_be_written_leaves_the_stream_to_resync(log, monkeypatch) -> None:
     with monkeypatch.context() as patch:
         patch.setattr(log, "_append", lambda *_a: (_ for _ in ()).throw(OSError("full")))
