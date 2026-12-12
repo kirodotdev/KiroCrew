@@ -70,7 +70,7 @@ describe('runCardPlan polls', () => {
       reload: async () => records.shift() ?? applied,
       sleep: async () => { waits += 1 },
     })
-    expect(outcome).toEqual({ ok: true, card: applied })
+    expect(outcome).toEqual({ ok: true, card: applied, response: { slug: 'github', state: 'granted' } })
     expect(polled).toEqual(['1', '1'])
     expect(waits).toBe(1)
   })
