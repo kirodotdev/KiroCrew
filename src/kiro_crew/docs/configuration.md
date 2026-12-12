@@ -1074,7 +1074,7 @@ settings with defaults and help, editable in `config.json`:
 | Key | Description | Default |
 |-----|-------------|---------|
 | `mcp_gateway.enabled` | Share one MCP backend process between sessions with identical server configuration. On by default; each shared backend runs in the global sandbox on Linux and macOS. When false each session owns its backend. A stored `false` is kept | `true` |
-| `mcp_gateway.keep_alive_servers` | Server names whose shared backend is kept for the whole gateway run instead of being drained after `mcp_gateway.idle_timeout_secs`. Applies only to a server that is stubbed and shared. Needs a restart | `[]` |
+| `mcp_gateway.keep_alive_servers` | Server names whose shared backend is kept for the whole gateway run instead of being drained after `mcp_gateway.idle_timeout_secs`. Applies only to a server that is stubbed and shared. An enabled app's server is kept without being named here, since every chat mounts it. Needs a restart | `[]` |
 | `mcp_gateway.stub_overrides` | Per-server deviations from stub_servers: a name mapped to true is stubbed even when the roster omits it, false leaves it direct even when the roster carries it. Holds what you CHANGED, not the result, so a name you never touched keeps following the roster — which is what lets an edition that ships its own stub_servers grow that list without overwriting your choices, and lets you turn one server off without pinning yourself to today's roster. Written by MCP Management when a toggle disagrees with the roster, and dropped again when you toggle it back to agree. Empty by default. | `{}` |
 | `mcp_gateway.cwd_use` | Per server, whether it reads the folder it starts in: uses_cwd (it does, so each chat launches its own) or not_used (it can start in one folder for all chats). A routed server runs in one fixed folder outside the project, shared by every chat, so MCP Management routes a server only after it is answered not_used, and a server answered uses_cwd is never routed. Kiro Crew's own servers, and those the edition lists, are not asked: they never read the folder. A server seen asking a chat for its roots keeps one copy per chat and is not asked, unless it is answered not_used, uses a secret:// reference, or the edition lists it; then the usual rules apply. A server missing here is unanswered. Written by MCP Management. | `{}` |
 | `mcp_gateway.prewarm_count` | Number of MCP backends, by hottest observed pool key (agent x server), to spawn at gateway startup, before the first session connects. Removes the cold-start latency on the first new-chat after a gateway restart or after all backends have idled out — the steady state already reuses warm backends within the idle timeout. The hot set is learned from prior registers and persisted beside the socket. A pool key has no channel dimension, so a prewarmed backend is reused by every later matching new-chat on any channel. 0 (default) disables prewarming — no hot-key file is read or written. | `0` |
@@ -1497,6 +1497,10 @@ use only named stores. A deliberately group-shared directory will have those
 permissions tightened. This is shared data-home hardening and affects V1 as well
 as V2 installations.
 
+`kirocrew service install` writes the `KIROCREW_HOME` it is run with into the
+service, so the service runs the same data home rather than a new, empty one in
+`~/.kiro/crew`. Run it from a shell that has the value you want.
+
 ### Timezone
 
 The `timezone` key affects three things:
@@ -1717,11 +1721,13 @@ gateway is stopped and started; until then the same warning names the edited key
 ## Denied Commands
 
 The built-in destructive-command deny rules are enforced at Kiro Crew's own
-PreToolUse gate, and are on by default. They are configurable from Settings →
-Security: you can disable individual rules, disable them all, or add your own
-patterns.
+PreToolUse gate, and every one ships **off**: it refuses nothing until you turn
+it on. They are configurable from Settings → Security: you can turn individual
+rules on and off, turn them all off, or add your own patterns, which apply as
+soon as you add them. See
+[Blocked commands](blocked-commands.md#adjusting-the-rules).
 
-That opt-out state is **not** stored in `config.json`. It lives in a trust-root
+That on/off state is **not** stored in `config.json`. It lives in a trust-root
 file the agent itself cannot read or write, which is what makes the ceiling
 un-disableable by the agent. An enterprise security policy can force-pin the
 rules so they cannot be opted out of at all.

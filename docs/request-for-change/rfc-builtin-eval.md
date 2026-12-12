@@ -504,7 +504,7 @@ single run.
 | cron route to Trust | read in code (§4.2), never exercised by a bench; creating a script cron in the eval home is itself a guarded step |
 | kiro-cli and Codex stream frames | event names for asks and denials are from `--help` and vendor docs, not from a captured run |
 | #37609 | open; until it merges the conductor arm still gates its plan |
-| Crew headless CLI | `kirocrew chat --headless` is built; sign-in and sandbox failures are read from the reply text, not a typed code; starting a gateway, `--on-ask` and `--effort` are later; a later run continues an open chat with `--keep-open` and `--continue-slot` (§12.2) |
+| Crew headless CLI | `kirocrew chat --headless` is built; sign-in and sandbox failures are read from the reply text, not a typed code; starting a gateway, `--on-ask` and `--effort` are later; a later run continues an open chat with `--keep-open` and `--continue-slot`, and `--detach` starts a run the gateway keeps (§12.2) |
 | harvested cases on this repository | building this repository at an old base offline, and running only the PRs' own tests there, is not yet tried; nor is the seed-blindness probe (§13.3) |
 
 ## 12. Crew headless CLI
@@ -540,6 +540,7 @@ without it, `kirocrew chat` is unchanged.
 | `--cwd DIR` | the session's project directory: set on the run's chat (`POST /api/chat/slots/{slot}/project`; absolute, existing), so no folder is left behind |
 | `--timeout SECS` | wall cap; the run's chats are stopped (exit 4). Default 6 hours, so a run that waits on an ask the CLI does not recognise still ends; `0` turns the cap off |
 | `--budget CREDITS` | spend cap over settled usage: the credits of the run's chats' turns from the per-turn usage store (`usage/tokens`, which also holds a turn that ended with no reply and so carries no `turn_stats` footer) plus the credits of finished background agents they started (`GET /api/spawn`); a turn or agent counts when it ends, so a run can pass the cap by what is still running; the run's chats are stopped (exit 5) |
+| `--detach` | wait only until the seed's turn has started, print the result (`status: detached`, exit 0) and exit without stopping or closing anything: the run is the gateway's, as a dashboard chat is. A refused seed, a turn not started within 180 s, or a Ctrl-C before it starts still closes the chat. Refused with `--until-done`, `--idle-grace`, `--timeout`, `--budget`, `--keep-open` and `--continue-slot`, a supplied `0` included. For long unattended runs started from a script; an eval keeps the watched run |
 | `--keep-open` | on a `done` run, disarm and stop the chats but do not close them, so a later run can continue the root chat |
 | `--continue-slot KEY` | send the seed as the next turn of that open chat (the `slot` a `--keep-open` run printed) instead of opening one; it keeps its agent, project, model and Trust (`--agent`, `--cwd`, `--model`, `--approval-mode` refused). Only a turn after the newest user row carrying this run's marker counts as its answer, spend counts from this run's start with every already-finished background agent set aside, and a conductor is done only once this turn added or reopened an item and none is open. The eval runner sends a case's `followups` this way |
 | `--json` | one JSON object on stdout at exit (§12.4); human text goes to stderr |
@@ -580,7 +581,7 @@ without it, `kirocrew chat` is unchanged.
 
 ```json
 {
-  "status": "done | asked | timeout | budget | not_signed_in | sandbox_refused | no_gateway | incomplete | interrupted | error",
+  "status": "done | detached | asked | timeout | budget | not_signed_in | sandbox_refused | no_gateway | incomplete | interrupted | error",
   "exit_code": 0, "completed": true,
   "asks": 0, "ask_events": [{"kind": "approval | question | options | needs_human", "slot": "...", "text": "...", "t_s": "..."}],
   "wall_s": 0, "credits": 0.0,
@@ -609,7 +610,7 @@ when the configured name was used, `fallback` when `set_unusable` replaced it
 
 | code | meaning |
 |---|---|
-| 0 | done: completed, no ask |
+| 0 | done: completed, no ask; or detached: started and left to the gateway (`--detach`) |
 | 1 | other error (gateway or runtime failure, unreadable result) |
 | 2 | usage error |
 | 3 | asked a person; the run stopped at the first ask |

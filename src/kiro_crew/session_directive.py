@@ -69,6 +69,7 @@ DIRECTIVE_TOOLS: frozenset[str] = frozenset(
         "reset_conversation",
         "chat_tag",
         "chat_rename",
+        "section_marker",
     }
 )
 

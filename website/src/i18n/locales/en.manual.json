@@ -2631,7 +2631,9 @@
         "auto_approve_expired_unattended_title": "Auto-approve expired while an unattended run was in progress",
         "auto_approve_expired_unattended_body": "Re-enable auto-approve to resume: {{loops}} monitor loop(s) are still running, and any cycle that relied on it now waits for a tool approval. Sessions with their own trust are unaffected. For overnight runs, set agent.yolo_duration to until_shutdown in Settings.",
         "auto_approve_expired_unattended_policy_body": "Contact your administrator if this is unexpected: organization policy keeps auto-approve off. {{loops}} monitor loop(s) are still running, and any cycle that relied on it now waits for a tool approval. Sessions with their own trust are unaffected.",
-        "resource_wake_budget_paused_title": "Resource subscription paused"
+        "resource_wake_budget_paused_title": "Resource subscription paused",
+        "overnight_update_not_installed_title": "{{productName}} {{version}} was not installed overnight",
+        "overnight_update_not_installed_body": "The overnight restart came back on the version it left. Restart {{productName}} yourself, or update from Settings > About."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",
@@ -9407,8 +9409,8 @@
         "scroll_on_send_desc": "When off, sending a message leaves the transcript where it is.",
         "followup_start_sends": "Send follow-ups with one click",
         "followup_start_sends_hint": "For follow-up suggestion cards only. When this is on, Start becomes Run and sends the card's prompt to the new session at once. When it is off, Start opens the new session with the prompt in its message box.",
-        "sidebar_click_opens_tab": "Open Sidebar Sessions in a Session Tab",
-        "sidebar_click_opens_tab_desc": "A click opens the session in its own session tab instead of replacing the active tab's session.",
+        "sidebar_click_opens_tab": "Open Sessions in Their Own Tab",
+        "sidebar_click_opens_tab_desc": "A session you open from the sidebar, or a new chat, opens in its own tab instead of replacing the active tab's session.",
         "copy_on_select": "Copy on select",
         "copy_on_select_desc": "Copy text to the clipboard as soon as you select it in the conversation with the mouse. The Quote, Ask about this and Copy row still opens.",
         "failed_to_save_selectable_models": "Failed to save selectable models",

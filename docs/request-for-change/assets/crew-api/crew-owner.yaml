@@ -316,7 +316,7 @@ paths:
         403 owner_only; every access and refresh token under the grant is refused from the next request; a second call
         answers the same 200 until the grant's own expiry, then 404. Such a grant has no outside issuer to tell.
         For such a grant, grant.revoked is sent on the owner's instance stream once the revocation is stored, and
-        no app reads an instance stream yet (proposed in the instance stream amendments of `GET /v1/crew/events`,
+        not on the grant's own (proposed in the instance stream amendments of `GET /v1/crew/events`,
         2026-12-04).
   /v1/crew/owner/grants/{grant_id}/resume:
     post:

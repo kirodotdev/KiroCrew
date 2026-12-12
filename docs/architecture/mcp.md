@@ -943,7 +943,8 @@ is stdio.
   platform's environment does: `${SystemRoot}`, `${env:Path}` and `${SYSTEMROOT}`
   all resolve. Every lookup against `_placeholder_source_env()` goes through
   `rewriter_env._placeholder_value` (the declared-env expander, the remote-probe
-  headers and the session-start unset notice), so they agree. A credential-filtered
+  headers and the session-start unset notice), so they agree; the notice's kiro-cli
+  half looks a name up in `_child_env_names` by the same rule. A credential-filtered
   name is absent from the view in every spelling and still misses, and only that
   miss is logged as credential-filtered. POSIX names stay case-sensitive.
 - A stdio server's `command`, `args` and `env` values have their home and
@@ -966,7 +967,8 @@ is stdio.
   entry out. "Not set" is judged against the environment that expands the server:
   a spec server kiro-cli starts itself against the names the launch tail put in
   the kiro-cli child's environment (`agent.env` and the scrub included, recorded
-  as `_child_env_names`), every other one against `_placeholder_source_env()`,
+  as `_child_env_names`, matched in any letter case on Windows through
+  `_placeholder_value`), every other one against `_placeholder_source_env()`,
   which the routed and session-array paths expand from. That view is the gateway's
   environment with the configured `agent.env` map laid over it, the precedence
   the kiro-cli child gets, then the same secret, credential and scrub filters, so
@@ -4109,7 +4111,7 @@ answers `tools/list` from):
 - **Session-bound directives** (`session_directive.DIRECTIVE_TOOLS`):
   `nothing_to_do`, `suggest_followup`, `monitor_start`, `monitor_watch`,
   `monitor_update`, `monitor_stop`, `autonudge_stop`, `set_project`,
-  `reset_conversation`, `chat_tag`, `chat_rename`. `ask_question` is not one: it
+  `reset_conversation`, `chat_tag`, `chat_rename`, `section_marker`. `ask_question` is not one: it
   blocks and returns the answers as its own result (see the stateful-tool model below).
 - **Memory recall (V1 and V2):** `memory_recall` resolves authenticated session identity
   once through `require_strict_session_key` and passes that same identity to the gateway.
@@ -4561,7 +4563,7 @@ of its responsibility:
 |---|---|
 | `control.py` | `task_run`, `wait` and its deferred step, `route_crew`, `select_crew`, `register_hook`, `ask_question` and its card wait, `HANDLERS` |
 | `control_parts/schemas.py` | every control descriptor, and the structured-arming and runtime-ceiling reads that shape one |
-| `control_parts/directive.py` | `_emit_directive`, and the tools whose effect is one directive: `nothing_to_do`, `set_project`, `reset_conversation`, `chat_tag`, `chat_rename`, `suggest_followup` |
+| `control_parts/directive.py` | `_emit_directive`, and the tools whose effect is one directive: `nothing_to_do`, `set_project`, `reset_conversation`, `chat_tag`, `chat_rename`, `section_marker`, `suggest_followup` |
 | `control_parts/monitor.py` | `monitor_start`, `monitor_watch`, `monitor_inspect`, `monitor_update`, `monitor_stop`, `autonudge_stop`, and their context and preflight refusals |
 | `control_parts/mcp_wait.py` | `mcp_server_wait` with its deferred step, and the text the model is given for each state a server can be in |
 | `spawn.py` | `spawn_run` with its deferred step and receipt, `spawn_continue`, `spawn_steer`, `spawn_release`, `resource_status`, `HANDLERS` |
@@ -7332,7 +7334,7 @@ in its parent's slot.
 **Return a session directive and let the session-aware consumer apply it.** This
 is what `nothing_to_do`, `monitor_start`, `monitor_watch`, `monitor_update`,
 `monitor_stop`, `autonudge_stop`, `set_project`, `suggest_followup`,
-`reset_conversation`, `chat_tag` and `chat_rename` do (`session_directive.DIRECTIVE_TOOLS`). The tool validates its arguments and
+`reset_conversation`, `chat_tag`, `chat_rename` and `section_marker` do (`session_directive.DIRECTIVE_TOOLS`). The tool validates its arguments and
 returns a human-readable confirmation plus a marker line carrying the validated
 payload and **no session key**. `_on_tool_result` (`dashboard/chat_turn/tool_results.py`)
 decodes the marker, applies the effect against **its own** `slot.key`, then

@@ -24,7 +24,8 @@ install's own tier, where the running package is with the argv of a locked
 frontend build, a resource-limited start of a prepared sandboxed child with a
 stop of its whole tree, git in a repository it does not trust, at the strict tier
 only, whether a nested repository names a driver its git call would run, and the gateway's
-write-only tier with the harness permission files a mask of it leaves out) otherwise looks
+write-only tier with the harness permission files a mask of it leaves out, and the check of
+an MCP tool call's arguments against the schema its own server lists) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -56,7 +57,7 @@ spawn runs, a limited spawn starts only a plan the chokepoint issued, under a ce
 never above the caller's own, and stops only a child it started, the strict git runner
 runs only at the strict tier and refuses where it cannot, the nested-repo probe only
 reads config with sandboxed git and only refuses, a write-tier read only lists what the
-write gate already refuses, and an audit row is
+write gate already refuses, the MCP argument check only refuses, and an audit row is
 attributed to the app the gateway named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
@@ -163,6 +164,7 @@ if TYPE_CHECKING:
         pid_identity_alive,
     )
     from kiro_crew.apps.backend_sdk.markdown import iter_fence_spans  # noqa: F401
+    from kiro_crew.apps.backend_sdk.mcp_arguments import check_mcp_tool_arguments  # noqa: F401
     from kiro_crew.apps.backend_sdk.mcp_server import serve_mcp_tools  # noqa: F401
     from kiro_crew.apps.backend_sdk.media import RASTER_SNIFF_BYTES, sniff_raster_mime  # noqa: F401
     from kiro_crew.apps.backend_sdk.paths import (  # noqa: F401
@@ -321,6 +323,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "current_process_identity": "liveness",
     "pid_identity_alive": "liveness",
     "iter_fence_spans": "markdown",
+    "check_mcp_tool_arguments": "mcp_arguments",
     "serve_mcp_tools": "mcp_server",
     "RASTER_SNIFF_BYTES": "media",
     "sniff_raster_mime": "media",
@@ -504,6 +507,7 @@ _EXPORT_LEVELS: dict[str, int] = {
     "spawn_python": 87,
     "harness_permission_leaves": 89,
     "write_tier_home_paths": 89,
+    "check_mcp_tool_arguments": 92,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name

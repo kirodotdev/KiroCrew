@@ -702,6 +702,15 @@ namespace mismatch). The seam heals the snapshot in place, so the validator read
 the fresh answer; a deadline miss is a retryable 400, never an acceptance on no
 evidence, and a probe failure proceeds on the snapshot as it was. The crew
 handlers run it before taking the config lock, so no probe holds the lock.
+A crew pin save retries a literal miss through the session start's fold
+(`resolve_pin_spelling_on` on the member's harness) and refuses only a pin that
+fold cannot place either. The PATCH pins keep the literal check together: they
+share one validator call site with no per-key choice, and the refusal-fallback
+swap's explicit `set_model` refuses a literal miss on kiro-cli.
+The `diagnose_settings` model-pin probe judges a Bot's own pin on the Bot's own
+harness (`crewmate_harness.crew_model_pin_backend`) against its cached list, and
+a crew row with no member id on its harness pin (or KAS when its worker spec
+forces it), else the default harness, where its chats start.
 
 The vocabulary side and the spelling side fold ids with ONE function. A pin can be
 native to a harness while spelled in another namespace's provider-id form:

@@ -357,6 +357,9 @@ params the transcript row also fills; the body reads that row's copy
 `pages.chat.gatewayNotice.resource_wake_budget_paused`,
 `dashboard/resource_wakes.py::_report_budget_pause`;
 a pause the holder reports keeps its English);
+and the note on `update` that an overnight restart came back on the version it left
+(`overnight_update_not_installed`, with the `version` param it did not install,
+`update_overnight.py::settle_last_night`);
 every other producer writes English only. An action button's label comes from
 `noteActionLabel`: a note's `open` action reads "Open" in the dashboard's language
 when its id is in the maps, and every other action keeps the label its producer sent. `test_notification_dashboard_copy.py` pins the turn-ceiling
@@ -380,6 +383,7 @@ and `NotificationDetailPanel.linkLabel.test.tsx` its copy and link label in Engl
 `test_safety_override_restart_drop.py` pins both dropped auto-approve ids, their params and their English;
 `test_override_expiry_notice.py` pins both unattended-expiry ids, the param and their English;
 `test_mcp_resource_subscription_wake.py` pins the wake-budget pause id, its params and its English;
+`test_update_overnight.py` pins the overnight not-installed id, its param and its English;
 `NotificationCard.systemNote.test.tsx` pins the zh-CN render of every id and the
 fallback.
 

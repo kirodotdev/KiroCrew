@@ -47,6 +47,7 @@ from kiro_crew.acp.types import (
     ACP_BACKENDS_EFFORT_OVERLAY,
     ACP_BACKENDS_KIRO_FAMILY,
     ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS,
+    MODEL_CONFIG_ID,
     effort_config_option_clear_value,
     effort_config_option_id,
     effort_config_option_value,
@@ -888,7 +889,8 @@ async def clear_effort(self: AcpProvider, *, every_model: bool = False) -> bool 
     the live clear reads it.
 
     Returns True ONLY when the default was applied LIVE to the running
-    session: kiro family with a resolvable workspace default, or a harness
+    session: kiro family with a resolvable workspace default, KAS with the
+    model's own level named and no level inherited, or a harness
     whose effort option takes a clear value (``effort_config_option_clear_value``)
     and advertised it, which accepted the write.
     Returns False — signalling the caller to reset the session so a cold
@@ -899,7 +901,9 @@ async def clear_effort(self: AcpProvider, *, every_model: bool = False) -> bool 
       not advertise it, or refused the write, or a crew/role/chat level is
       inherited (a cold start applies that level, not the harness's own), and
     - kiro with no workspace default (the model's built-in default is only
-      re-applied on respawn once the overlay is cleared).
+      re-applied on respawn once the overlay is cleared). KAS, which reads no
+      overlay, takes the model's own level live instead when its ``model`` select
+      names one and no level is inherited (:func:`_clear_to_engine_default`).
     Without this, the running session would silently keep its prior effort
     while the UI shows "default".
     Returns None when NOTHING changed because the workspace overlay was busy:
@@ -931,6 +935,12 @@ async def clear_effort(self: AcpProvider, *, every_model: bool = False) -> bool 
     # kiro family: push a workspace default live, else clear the overlay for
     # the harness that reads it and ask for a reset.
     level = self._resolve_effort()  # workspace default, or None
+    if (
+        not level
+        and self.capabilities.effort_via_config_option
+        and await _clear_to_engine_default(self, model, cleared, every_model=every_model)
+    ):
+        return True
     if level:
         # Persist before pushing live, as change_effort does: the FILE is what
         # a respawn reads, so pushing over a write that did not persist reports
@@ -1132,6 +1142,9 @@ async def _apply_initial_effort(self: AcpProvider, *, client: Any = None) -> Non
     runtime and takes effort no other way. The kiro family reads the spawn-time
     cli.json overlay instead, KAS reads no overlay and is a member, and opencode
     advertises no ``effort`` option.
+
+    With no level resolved, a session KAS resumed on another level is put back on
+    the model's own (:func:`_engine_default_effort`).
     """
     if not self.capabilities.effort_via_config_option:
         return
@@ -1158,7 +1171,10 @@ async def _apply_initial_effort(self: AcpProvider, *, client: Any = None) -> Non
             level or "the model's own",
         )
     if not level:
-        return
+        found = _engine_default_effort(session)
+        if found is None or found[1]:
+            return
+        level = found[0]
     try:
         if client is None:
             written = await self._set_effort_config_option(level)
@@ -1192,3 +1208,84 @@ async def _apply_initial_effort(self: AcpProvider, *, client: Any = None) -> Non
             session._model,
             level,
         )
+
+
+def _engine_default_effort(session: Any) -> tuple[str, bool] | None:
+    """``(the model's own level, whether the session runs it)``, or None when unnamed.
+
+    KAS keeps a session's ``effortLevel`` in its own record: a live model switch
+    keeps it, and ``session/load`` restores it. So a session whose level was
+    cleared (a Default pick, a Bot saved back to Default) goes on running the
+    old level unless Crew writes the model's own. KAS names that level as the
+    ``defaultEffortLevel`` its ``model`` select carries for the session's current
+    model (``_meta.kiro``), in ``session/new`` and ``session/load`` answers alike.
+    None when the session names no such level, or one its effort select does not
+    offer, as every other harness does.
+    """
+    options = getattr(session, "acp_config_options", None)
+    if not isinstance(options, list):
+        options = getattr(session, "config_options", None)
+    if not isinstance(options, list):
+        return None
+    # Engine data, read at every start: a shape this does not expect names no level.
+    by_id = {
+        opt["id"]: opt
+        for opt in options
+        if isinstance(opt, dict) and isinstance(opt.get("id"), str)
+    }
+    effort = by_id.get(effort_config_option_id(ACP_BACKEND_KAS)) or {}
+    select = by_id.get(MODEL_CONFIG_ID) or {}
+    for entry in _dict_items(select.get("options")):
+        if entry.get("value") != select.get("currentValue"):
+            continue
+        meta = entry.get("_meta")
+        kiro = meta.get("kiro") if isinstance(meta, dict) else None
+        default = kiro.get("defaultEffortLevel") if isinstance(kiro, dict) else None
+        offered = [o.get("value") for o in _dict_items(effort.get("options"))]
+        if isinstance(default, str) and default in offered:
+            return default, effort.get("currentValue") == default
+    return None
+
+
+def _dict_items(value: object) -> list[dict[str, Any]]:
+    """The object entries of *value* when it is a list, else none."""
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+async def _clear_to_engine_default(
+    provider: AcpProvider, model: str, cleared: str | None, *, every_model: bool
+) -> bool:
+    """Put a KAS session on its model's own level live; False when a reset must do it.
+
+    Not taken while a level is inherited: a cold start applies that level, so the
+    reset is what lands there, as ``_clear_effort_live`` rules. *every_model* drops
+    the other models' stored levels too, and a refused write puts back everything
+    taken, as there.
+    """
+    found = _engine_default_effort(provider._client)
+    if found is None or provider._inherited_effort:
+        return False
+    default, running = found
+    others = dict(provider._effort_per_model) if every_model else {}
+    if every_model:
+        provider._effort_per_model.clear()
+    if running:
+        return True
+    try:
+        written = await provider._set_effort_config_option(default)
+    except Exception as exc:
+        written = False
+        logger.warning(
+            "ACP effort clear to the model's own %s refused (model=%s): %s; "
+            "resetting the session instead",
+            default,
+            model,
+            exc,
+        )
+    if not written:
+        provider._effort_per_model.update(others)
+        if cleared is not None:
+            provider._effort_per_model[model] = cleared
+        return False
+    logger.info("ACP effort cleared to the model's own level %s (kas)", default)
+    return True

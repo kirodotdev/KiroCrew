@@ -637,6 +637,26 @@ the App on, the gateway gives it a Crew API grant of kind ``installed`` with the
 scopes (``apps/crew_api_grant.py``). Its backend trades its secret for a 5-minute access
 token with ``{"audience": "crew-api"}`` on the token exchange, and its hooks call
 ``ctx.crew_api_token()``. Turning the App off pauses the grant and removing it revokes it.
+
+Level 92 adds one backend SDK name and one method on the audit writer, neither gated:
+``check_mcp_tool_arguments(arguments, input_schema)``, the gateway's own fail-closed
+check of a tool call's arguments against the ``inputSchema`` a server lists
+(``validation.validate_mcp_tool_arguments``, looked up at each call), which raises the
+gateway's ``ValidationError`` and, unlike ``serve_mcp_tools``, turns no argument back
+into a string and no missing ``arguments`` into ``{}`` first; and
+``record_tool_invocation(tool, outcome, *, server, tool_kind="", request_id="",
+error="", critical=False)`` on ``ctx.audit`` and ``audit_log()``, the
+``tool_invocation`` row ``serve_mcp_tools`` writes for each call (caller ``app:<name>``,
+source ``mcp``, ``<name>:<server>``), for an app that runs its own stdio loop. It
+writes only under the name the gateway gave the app, so an MCP server whose data home
+is not the gateway's writes no row; with ``critical=True`` it writes synchronously and
+raises when the row did not land, and raises ``LookupError`` before writing for a
+writer the app named itself. Like every attribution the audit writer mints, this is
+cooperative: it closes an accidental misattribution, not a deliberate one. It adds no
+reach: the check only refuses, the row is one the app's server can already write
+through ``serve_mcp_tools``, a critical row follows ``record_or_raise``'s rule, every
+field it takes is redacted by the log's writer, and it takes no caller, agent, source,
+session key, resources or metadata.
 """
 
-APP_SDK_LEVEL = 91
+APP_SDK_LEVEL = 92

@@ -634,9 +634,9 @@ def list_windows(
     "these are all the apps".
     """
     if flatpak_id is None:
-        from kiro_crew.computer_use.driver_runtime import linux_apps
+        from kiro_crew.computer_use import launch_linux
 
-        flatpak_id = functools.partial(linux_apps.flatpak_app_id, proc_root=proc_root)
+        flatpak_id = functools.partial(launch_linux.flatpak_app_id, proc_root=proc_root)
     host = socket.gethostname() if hostname is None else hostname
     atoms = _Atoms(conn)
     candidates, from_tree = _candidates(conn, atoms)

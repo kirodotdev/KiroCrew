@@ -250,14 +250,19 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: count rose by that one file and nothing new loads. ``mcp-dashboard`` loads the same
 #: facade and had no room left, so it rose by the same one file (384 to 385). The other
 #: servers had room.
+#: Raised by 1 for ``mcp-core`` (531 to 532) and ``mcp-dashboard`` (385 to 386): the
+#: credential plan's NFKC and joined readings live in the new owner
+#: ``security.redaction_structured.readings``, which ``redaction_structured.compat`` imports;
+#: the module count rose by that one file, which imports only ``string``, ``unicodedata`` and
+#: ``kiro_crew.default_ignorable``. The other servers had room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 531,
+    "mcp-core": 532,
     "mcp-cron": 387,
     "mcp-guide": 381,
     "mcp-mate": 385,
     "mcp-work": 382,
     "mcp-panel": 457,
-    "mcp-dashboard": 385,
+    "mcp-dashboard": 386,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

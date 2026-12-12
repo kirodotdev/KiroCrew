@@ -60,7 +60,10 @@ Other chats and the sessions the Bot starts keep their own picks.
 
 ## The roster
 
-The member list on the left is ordered by most recent activity, or by name. It
+The member list on the left is ordered by most recent activity, or by name.
+Under either sort your starred Bots come first, under a small **Starred**
+label, in the same order as the left dock. Drag a starred row (on a wider
+screen) or press Alt+ArrowUp/Down to move it among the starred rows. It
 lists the Bots whose thread holds a message, the ones you starred, and Bot;
 every other Bot stays one search away, and the list ends by naming the ones
 it hides (up to three, the ones you made first, then how many more), which the

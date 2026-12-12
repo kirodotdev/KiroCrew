@@ -291,5 +291,8 @@
  * Level 91 adds `permissions.crewApi` and the backend's `ctx.crew_api_token()`: the App's
  * installed Crew API grant, made when the owner turns it on; a page gains nothing at that
  * level.
+ * Level 92 adds the backend SDK's `check_mcp_tool_arguments`, the gateway's own check of
+ * an MCP tool call's arguments, and `record_tool_invocation` on the audit writer, the tool
+ * row for a call to the app's own MCP server; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 91
+export const APP_SDK_LEVEL = 92

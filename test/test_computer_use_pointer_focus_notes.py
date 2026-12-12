@@ -963,12 +963,17 @@ class TestAFailedRefreshKeepsTheResult:
         assert FAKE_CREDENTIAL_FIXTURE not in out
 
 
-# Every module that implements a backend. Each answers through ``DriverResult``
+# Every module that implements a backend or part of one. Each answers through ``DriverResult``
 # and none of them may phrase the pointer or focus disclosure itself.
 _DRIVER_MODULES = (
     "macos_driver.py",
     "windows_driver.py",
     "linux_driver.py",
+    "linux_driver_texts.py",
+    "linux_driver_apps.py",
+    "linux_driver_keys.py",
+    "linux_driver_pointer.py",
+    "linux_driver_elements.py",
     "driver_runtime/backend.py",
 )
 _SHIPPED_FAKE = Path(inspect.getfile(FakeComputerUseBackend))

@@ -609,6 +609,9 @@ async def _drain_file_changes_flush(slot: "_ChatSlot") -> None:
 
 def _emit_archived_rows(slot: "_ChatSlot", appended: int) -> None:
     """Deliver the rows a broadcast-free archival flush appended, once the slot owns its key again."""
+    from kiro_crew.dashboard.crew_api_chat_turn_events import announce_restored
+
+    announce_restored(slot)
     if appended <= 0 or not slot._on_message or slot._has_reader:
         return
     for msg in slot.messages[-appended:]:

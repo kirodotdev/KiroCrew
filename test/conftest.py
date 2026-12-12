@@ -403,6 +403,7 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_mcp_reinject_load_timed_out,
     _reset_seed_provenance,
     _reset_user_rate_limit_pause,
+    _reset_verdict_log,
     _stop_frame_recorder_a_test_left,
 )
 from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -475,7 +476,9 @@ from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for py
 )
 from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_chat_turn_event_writes,
     _forget_dashboard_plain_caches,
+    _forget_open_mcp_questions,
     _forget_seen_notifications_file,
     _isolate_builtin_template_scan,
     _no_full_chat_lapse_timers,

@@ -1942,4 +1942,5 @@ class WorkflowRunner:
             admission_closed=admission_closed,
             timeout_secs=self._timeout_secs,
             budget_total=budget_total,
+            now=now,
         )

@@ -1792,8 +1792,8 @@ class WorkflowService:
         default_agent = await self._inherited_agent(memory_scope)
         if self._admission_closed():
             return {"error": "gateway admission is closed"}
-        # An edited script can't safely replay the old prefix (call indices shift),
-        # so force a fresh run; an unedited rerun keeps the replay cache.
+        # An edited script can't safely replay the old prefix (call indices shift), so it
+        # runs fresh; an unedited rerun keeps the cache and, to match it, the prior ctx.now.
         replay_before = 0 if edited else max(0, from_index)
         replay_results = {} if edited else dict(prior.agent_results)
         replay_fingerprints = {} if edited else dict(prior.agent_fingerprints)
@@ -1821,7 +1821,7 @@ class WorkflowService:
             execution_context=memory_scope.execution_context,
             memory_mode=memory_scope.memory_mode,
             run_id=new_id,
-            now=self._now_fn(),
+            now=prior.now if replay_before and prior.now else self._now_fn(),
             name=f"{prior.name} ({label})",
             args=prior.args,
             budget_total=prior.budget_total,

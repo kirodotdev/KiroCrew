@@ -662,6 +662,7 @@ async def test_enable_stops_only_the_older_install_grant(
     from test_crew_api_response_cancel import _running
 
     from kiro_crew.apps import manager, permissions_waiting_note, routes
+    from kiro_crew.apps.bridges_register import RegistrationResult
 
     config = crew_api_grant_turn.KiroCrewConfig()
     config.agent.apps_allow_third_party = True
@@ -673,8 +674,10 @@ async def test_enable_stops_only_the_older_install_grant(
     assert manager.enable_app(APP).ok
     grant_id = crew_api_grant.installed_grant_id(APP)
     token = _tok(store)
+    # ``_register_app_off_loop`` answers a RegistrationResult, whose ``left_out``
+    # the enable route reads.
     monkeypatch.setattr(
-        routes, "_register_app_off_loop", AsyncMock(return_value=manager.AppResult(ok=True))
+        routes, "_register_app_off_loop", AsyncMock(return_value=RegistrationResult())
     )
     monkeypatch.setattr(routes, "start_app_backend", lambda name: None)
     monkeypatch.setattr(routes, "_backend_platform_refusal", AsyncMock(return_value=None))

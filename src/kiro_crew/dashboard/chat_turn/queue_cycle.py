@@ -770,6 +770,7 @@ class _TurnExit:
         "runner",
         "stop_reason",
         "turn_id",
+        "turn_no",
     )
 
     def __init__(self) -> None:
@@ -795,6 +796,9 @@ class _TurnExit:
         self.responsive_owner: Any = None
         # The terminal event's stop reason; None while the turn reached none.
         self.stop_reason: str | None = None
+        # The turn's crew-log turn number, set as its crew-log turn opens: the
+        # ``turn`` of the Crew API's ``chat.turn.completed``. None while none opened.
+        self.turn_no: int | None = None
         # The task running the exit guard, the one a Stop cancels
         # (``turn_stop._cancel_preparing_runner``). Not always ``slot.task``: a
         # bounded turn runs the guard in an inner task under ``asyncio.shield``.
@@ -973,7 +977,14 @@ async def _end_turn_tail(
         slot._responsive.cancel_grace()
     # The turn's rows are in the slot and its successor has not started, so a read
     # made on this frame returns the reply and turn N's frame precedes turn N+1's.
-    announce_turn_end(state, slot, turn_exit)
+    result = announce_turn_end(state, slot, turn_exit)
+    if result is not None and turn_exit.turn_no is not None:
+        # Queued here, in turn order, and written off the loop: turn N's event is
+        # on the Crew API's streams before turn N+1's, and nothing here can stop
+        # the hand-off below.
+        from kiro_crew.dashboard import crew_api_chat_turn_events
+
+        crew_api_chat_turn_events.publish_chat_turn_end(state, slot, turn_exit.turn_no, result)
     await _hand_off_queue(
         state,
         slot,

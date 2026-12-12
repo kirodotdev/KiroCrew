@@ -46,8 +46,8 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.computer_use import desktop_session
 from kiro_crew.computer_use.driver_runtime import install as install_mod
-from kiro_crew.computer_use.driver_runtime import session as session_mod
 from kiro_crew.computer_use.driver_runtime.pin import DRIVER_VERSION, OS_MACOS, asset_for
 from kiro_crew.computer_use.types import (
     DRIVER_AUTO,
@@ -56,6 +56,7 @@ from kiro_crew.computer_use.types import (
     DRIVER_UPSTREAM,
     PLATFORM_LINUX,
     PLATFORM_MACOS,
+    PLATFORM_UNSUPPORTED,
     PLATFORM_WINDOWS,
     STATE_KEY_DRIVER,
 )
@@ -167,10 +168,11 @@ def _home(home: "str | os.PathLike[str] | None") -> Path:
 
 
 def _platform() -> str:
-    os_id = install_mod.current_os()
-    return {"linux": PLATFORM_LINUX, "macos": PLATFORM_MACOS, "windows": PLATFORM_WINDOWS}.get(
-        os_id, "unknown"
-    )
+    """This OS as the document names it; ``unknown`` for one with no driver."""
+    from kiro_crew.computer_use import backend as backend_mod
+
+    platform = backend_mod.platform_id_for_current_os()
+    return "unknown" if platform == PLATFORM_UNSUPPORTED else platform
 
 
 def _os_of(platform: str) -> str:
@@ -277,7 +279,7 @@ def build_status(
     locked: bool,
     install_state: install_mod.InstallState,
     install_progress: dict[str, Any],
-    session: session_mod.SessionInfo,
+    session: desktop_session.SessionInfo,
     progress: dict[str, Any],
     supervisor_status: "dict[str, Any] | None" = None,
     verifying: bool = False,
@@ -316,7 +318,7 @@ def build_status(
         },
         "choice": choice,
         "session": session.as_dict(),
-        "capabilities": dict(session.capabilities) or dict(session_mod.NO_CAPS),
+        "capabilities": dict(session.capabilities) or dict(desktop_session.NO_CAPS),
         "limitations": list(session.limitations),
         "steps": [],
         "user_action": "",
@@ -390,7 +392,7 @@ def build_status(
         if platform not in NATIVE_DRIVER_PLATFORMS and platform != PLATFORM_LINUX:
             # No native driver exists for an OS we do not know: the backend refuses every call.
             doc["driver"]["installed"] = False
-            doc["capabilities"] = dict(session_mod.NO_CAPS)
+            doc["capabilities"] = dict(desktop_session.NO_CAPS)
             return finish(
                 UNSUPPORTED,
                 "This operating system has no built-in driver.",
@@ -412,13 +414,13 @@ def build_status(
             doc["limitations"] = [
                 item
                 for item in doc["limitations"]
-                if item != session_mod.LIMIT_WINDOWS_BACKGROUND_SURFACES
+                if item != desktop_session.LIMIT_WINDOWS_BACKGROUND_SURFACES
             ]
         if locked:
             return finish(DISABLED, "Computer use is turned off by your organization's policy.")
         if not session.supported:
             # No desktop session: the native driver cannot work either.
-            unavailable = session.kind in (session_mod.KIND_SESSION0, session_mod.KIND_NONE)
+            unavailable = session.kind in (desktop_session.KIND_SESSION0, desktop_session.KIND_NONE)
             return finish(
                 TEMPORARILY_UNAVAILABLE if unavailable else UNSUPPORTED,
                 session.limitations[0] if session.limitations else session.detail,
@@ -439,7 +441,7 @@ def build_status(
         order = ["verify", "ready"]
         status_of = {name: STEP_PENDING for name in order}
         doc["driver"].update(installed=False, healthy=False, version="")
-        doc["capabilities"] = dict(session_mod.NO_CAPS)
+        doc["capabilities"] = dict(desktop_session.NO_CAPS)
         return finish(
             UNSUPPORTED,
             backend_mod.MACOS_UPSTREAM_REASON,
@@ -447,7 +449,7 @@ def build_status(
             problem=PROBLEM_UNSUPPORTED_PLATFORM,
         )
     if not has_asset:
-        doc["capabilities"] = dict(session_mod.NO_CAPS)
+        doc["capabilities"] = dict(desktop_session.NO_CAPS)
         return finish(
             UNSUPPORTED,
             "This operating system has no driver for Computer Use.",
@@ -460,7 +462,7 @@ def build_status(
     # would only add a step that cannot help.
     if not session.supported:
         first = "session"
-        if session.kind == session_mod.KIND_SESSION0 or session.kind == session_mod.KIND_NONE:
+        if session.kind in (desktop_session.KIND_SESSION0, desktop_session.KIND_NONE):
             return finish(
                 TEMPORARILY_UNAVAILABLE,
                 session.limitations[0] if session.limitations else session.detail,
@@ -545,6 +547,21 @@ def build_status(
     return finish(READY)
 
 
+def _native_linux_session() -> desktop_session.SessionInfo:
+    from kiro_crew.computer_use import linux_session
+
+    return linux_session.setup_session_info()
+
+
+def _session(platform: str, kind: str) -> desktop_session.SessionInfo:
+    """The desktop session on *platform* as the *kind* driver claims it."""
+    if kind == DRIVER_UPSTREAM:
+        from kiro_crew.computer_use.driver_runtime import backend as upstream_mod
+
+        return upstream_mod.detect_session(platform)
+    return desktop_session.detect(platform, linux=_native_linux_session)
+
+
 def get_setup_status(home: "str | os.PathLike[str] | None" = None) -> dict[str, Any]:
     """The D5 setup document. Never raises; never starts the driver."""
     try:
@@ -563,12 +580,7 @@ def get_setup_status(home: "str | os.PathLike[str] | None" = None) -> dict[str, 
         install_progress = install_mod.PROGRESS.snapshot()
         platform = _platform()
         choice = enable_state.driver_choice(keystone)
-        if platform == PLATFORM_LINUX and effective_driver(platform, choice) == DRIVER_NATIVE:
-            from kiro_crew.computer_use import linux_session
-
-            session = linux_session.setup_session_info()
-        else:
-            session = session_mod.detect()
+        session = _session(platform, effective_driver(platform, choice))
         return build_status(
             platform=platform,
             choice=choice,
@@ -580,7 +592,7 @@ def get_setup_status(home: "str | os.PathLike[str] | None" = None) -> dict[str, 
             progress=load_progress(root),
             supervisor_status=sup_status,
             verifying=_verify_running.is_set(),
-            has_asset=asset_for(install_mod.current_os()) is not None,
+            has_asset=asset_for(_os_of(platform)) is not None,
         )
     except Exception as exc:  # noqa: BLE001 - the handler must always get a document
         logger.debug("computer-use setup status failed", exc_info=True)
@@ -588,8 +600,8 @@ def get_setup_status(home: "str | os.PathLike[str] | None" = None) -> dict[str, 
             "state": ERROR,
             "platform": _platform(),
             "driver": {"kind": "", "version": DRIVER_VERSION, "installed": False, "healthy": False},
-            "session": {"kind": session_mod.KIND_NONE, "detail": ""},
-            "capabilities": dict(session_mod.NO_CAPS),
+            "session": {"kind": desktop_session.KIND_NONE, "detail": ""},
+            "capabilities": dict(desktop_session.NO_CAPS),
             "limitations": [],
             "steps": [],
             "user_action": "Try again.",
