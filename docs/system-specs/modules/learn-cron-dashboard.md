@@ -317,6 +317,31 @@ cue beside the select, until the new answer arrives (`keepPreviousData`); each
 answer carries the dimension it was split by, so the stand-in keeps its own
 labels and caption rather than the new selection's.
 
+**Wrapped (year in review).** `GET /api/usage/wrapped?year=YYYY`
+(`dashboard/handlers/usage_wrapped.py`) folds one calendar year of the same
+per-turn shards into the numbers the Wrapped story and its share images show:
+hours (the sum of each turn's `duration_ms`, so parallel sessions add up),
+credits, the turns that ran with nobody asking at that moment (`on_their_own`,
+the closed `ON_THEIR_OWN_CHANNELS` set: cron, subagent, task runner, heartbeat,
+workflow), the top three models with the rest folded into one empty-id bucket,
+the busiest local day by distinct session keys, and hours per ISO week. Rows are
+admitted by `usage_series._row_from` and the channel comes from the session key,
+never the `surface` field; housekeeping turns (a `background` or
+`consolidation` key, or a `bg:` surface, which background writers stamp while
+keeping the parent chat's key) count toward nothing. `year` defaults to the
+gateway's local year, a value that is not four digits is a 400
+(`invalid_year`), and an app token is answered 404 with a SEL `app_isolation`
+record, like `/api/usage/series`. The frontend (`pages/wrapped/`) shows a
+one-time banner (dismissal kept in browser storage per year), a five-card
+story, and a share sheet offering one image (the square summary, whose stats
+the person can untick, or one card) or all five cards. Its Share button hands
+the PNG files to the device's share panel (`navigator.share`) when there is
+one, made ahead of the tap so Safari's user-activation rule holds, and
+otherwise opens a menu (X, LinkedIn, Instagram, copy or save) that copies or
+saves the image first, because a web page cannot attach a file to another
+site's post box. A card at the top of Settings → Usage is the lasting way back
+in. Cards and images use the fixed `--wrapped-*` brand tokens in every theme.
+
 ## Bot return summary
 
 Opening a Bot thread draws no static card; the warm task brief is the only return greeting.

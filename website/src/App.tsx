@@ -90,6 +90,7 @@ const RelayCrewPaneHost = lazy(() => import('./components/RelayCrewPaneHost'))
 import KiroSignInNoticeFallback from './components/KiroSignInNoticeFallback'
 import { ImportSessionOutcomeNotice } from './components/ImportSessionItem'
 import { FileMenuResultToastFrame } from './components/notifications/FileMenuResultToast'
+import WrappedHost, { WrappedBanner } from './pages/wrapped/WrappedHost'
 import BuiltinAppRoute from './apps/BuiltinAppRoute'
 import { MobileNavRailContext, MobileRosterBarContext, type MobileNavRailOptions } from './components/MobileNavRailContext'
 import ShortcutsModal from './components/ShortcutsModal'
@@ -836,6 +837,8 @@ export default function App() {
               (useKeepAlive) keeps running, hidden, on every other page. */}
           <KeptAppPagesProvider>
           <MainRoutes />
+          <WrappedHost />
+          <WrappedBanner />
           </KeptAppPagesProvider>
           </GuideProvider>
           </MobileRosterBarContext.Provider>

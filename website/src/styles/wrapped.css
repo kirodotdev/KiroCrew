@@ -1,0 +1,139 @@
+/* Kiro Crew Wrapped: the year-in-review story, its share images and the share
+   sheet (pages/wrapped/). The cards and images are pictures people post, so
+   they use the fixed --wrapped-* brand tokens (design-tokens.css) in every
+   theme. The overlay chrome and the sheet use the theme tokens. */
+
+/* ---- card art (story cards, thumbnails, exported PNGs) ---- */
+.kw-slide { width: 360px; height: 640px; border-radius: 22px; overflow: hidden; position: relative; padding: 28px 26px; display: flex; flex-direction: column; box-sizing: border-box; text-align: left; font-family: -apple-system, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif; }
+.kw-slide.kw-flat { border-radius: 0; }
+.kw-purple { background: var(--wrapped-purple); color: var(--wrapped-white); }
+.kw-dark { background: var(--wrapped-ink); color: var(--wrapped-paper); }
+.kw-yellow { background: var(--wrapped-yellow); color: var(--wrapped-deep); }
+.kw-bars { display: flex; gap: 4px; margin-bottom: 22px; }
+.kw-bar { flex: 1; height: 3px; border-radius: 2px; background: currentColor; opacity: .3; }
+.kw-bar.kw-on { opacity: 1; }
+.kw-kick { font-size: 15px; font-weight: 600; opacity: .85; padding-right: 40px; }
+.kw-num { font-size: 92px; font-weight: 900; line-height: .95; letter-spacing: -.03em; margin-top: 18px; }
+.kw-num.kw-year { font-size: 120px; }
+.kw-unit { font-size: 28px; font-weight: 800; margin-top: 6px; }
+.kw-sub { font-size: 16px; line-height: 1.4; margin-top: 18px; opacity: .9; }
+.kw-foot { margin-top: auto; display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 700; opacity: .85; }
+.kw-foot-logo { width: 18px; height: 18px; border-radius: 5px; }
+.kw-pose { position: absolute; pointer-events: none; }
+.kw-meter { margin-top: 22px; display: flex; flex-direction: column; gap: 10px; }
+.kw-m { font-size: 13.5px; font-weight: 600; }
+.kw-track { height: 12px; border-radius: 6px; background: var(--wrapped-glass-strong); margin-top: 5px; overflow: hidden; }
+.kw-fill { display: block; height: 100%; background: currentColor; border-radius: 6px; }
+.kw-weeks { display: grid; grid-template-columns: repeat(13, 1fr); gap: 3px; margin-top: 22px; }
+.kw-week { aspect-ratio: 1; border-radius: 3px; background: var(--wrapped-lilac); }
+.kw-chip { display: inline-block; font-size: 28px; font-weight: 900; padding: 8px 14px; border-radius: 12px; background: var(--wrapped-white); color: var(--wrapped-violet); margin-top: 18px; }
+.kw-days { display: flex; align-items: flex-end; height: 120px; gap: 4px; margin-top: 26px; }
+.kw-day { flex: 1; border-radius: 4px; background: var(--wrapped-lilac); opacity: .55; }
+.kw-day.kw-peak { background: var(--wrapped-yellow); opacity: 1; }
+.kw-anim .kw-num, .kw-anim .kw-chip { animation: kw-pop .5s ease-out both; }
+.kw-anim .kw-unit, .kw-anim .kw-sub { animation: kw-rise .5s .15s ease-out both; }
+@keyframes kw-pop { from { opacity: 0; transform: scale(.85); } to { opacity: 1; transform: none; } }
+@keyframes kw-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
+/* ---- the square summary image ---- */
+.kw-sq { width: 540px; height: 540px; background: var(--wrapped-purple); color: var(--wrapped-white); padding: 34px 36px; position: relative; overflow: hidden; display: flex; flex-direction: column; box-sizing: border-box; text-align: left; font-family: -apple-system, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif; }
+.kw-sq-top { display: flex; align-items: center; gap: 12px; }
+.kw-sq-logo { width: 40px; height: 40px; border-radius: 11px; }
+.kw-sq-word { font-size: 17px; font-weight: 800; }
+.kw-sq-year { margin-left: auto; font-size: 40px; font-weight: 900; }
+.kw-sq-title { font-size: 34px; font-weight: 900; margin-top: 22px; line-height: 1.05; max-width: 340px; }
+.kw-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 22px; }
+.kw-cell { background: var(--wrapped-glass); border-radius: 14px; padding: 14px 16px; }
+.kw-cell.kw-wide { grid-column: span 2; display: flex; align-items: baseline; gap: 12px; }
+.kw-cell-k { font-size: 12.5px; color: var(--wrapped-mist); font-weight: 600; }
+.kw-cell-v { font-size: 30px; font-weight: 900; margin-top: 4px; line-height: 1.05; }
+.kw-cell-v.kw-small { font-size: 22px; }
+.kw-sq-foot { margin-top: auto; display: flex; justify-content: space-between; font-size: 12.5px; color: var(--wrapped-mist); font-weight: 600; padding-top: 12px; border-top: 1px solid var(--wrapped-line); }
+
+/* ---- story overlay ---- */
+.kw-overlay { position: fixed; inset: 0; z-index: 1000; background: var(--wrapped-scrim); display: flex; align-items: center; justify-content: center; }
+.kw-stage { position: relative; width: 360px; height: 640px; }
+.kw-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 44px; border-radius: 22px; background: var(--card); color: var(--card-fg); display: flex; align-items: center; justify-content: center; }
+.kw-nav.kw-prev { left: -70px; }
+.kw-nav.kw-next { right: -70px; }
+.kw-close { position: fixed; top: 22px; right: 26px; width: 40px; height: 40px; border-radius: 20px; background: var(--card); color: var(--card-fg); display: flex; align-items: center; justify-content: center; }
+.kw-card-share { position: absolute; top: 44px; right: 20px; width: 32px; height: 32px; border-radius: 16px; background: var(--wrapped-glass-strong); color: var(--wrapped-white); display: flex; align-items: center; justify-content: center; z-index: 2; }
+.kw-card-share.kw-on-light { background: var(--wrapped-tint); color: var(--wrapped-deep); }
+.kw-big { position: absolute; left: 26px; right: 26px; bottom: 28px; background: var(--wrapped-yellow); color: var(--wrapped-deep); font-weight: 800; font-size: 16px; padding: 14px; border-radius: 14px; z-index: 2; }
+
+/* ---- share sheet ---- */
+.kw-sheet { position: fixed; inset: 0; z-index: 1010; background: var(--wrapped-backdrop); display: flex; align-items: center; justify-content: center; }
+.kw-dlg { width: 880px; max-width: calc(100vw - 32px); background: var(--card); color: var(--card-fg); border-radius: 16px; padding: 22px; border: 1px solid var(--border); display: flex; flex-direction: column; gap: 16px; font-size: 14px; }
+.kw-dlg-top { display: flex; align-items: center; gap: 16px; }
+.kw-dlg-title { font-size: 18px; font-weight: 700; }
+.kw-seg { display: flex; background: var(--bg-hover); border-radius: 9px; padding: 3px; gap: 3px; }
+.kw-seg-btn { flex: 1; text-align: center; padding: 7px 10px; border-radius: 7px; font-size: 13px; color: var(--muted); }
+.kw-seg-btn.kw-on { background: var(--wrapped-purple); color: var(--wrapped-white); font-weight: 700; }
+.kw-dlg-top .kw-seg { margin-left: auto; width: 320px; }
+.kw-x { width: 32px; height: 32px; border-radius: 16px; background: var(--bg-hover); display: flex; align-items: center; justify-content: center; }
+.kw-body { display: flex; gap: 22px; }
+.kw-pv { width: 300px; height: 300px; border-radius: 10px; background: var(--bg); flex: none; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.kw-pv-sq { width: 300px; height: 300px; }
+.kw-pv-card { width: 169px; height: 300px; border-radius: 8px; overflow: hidden; }
+.kw-scale-sq { transform: scale(.5556); transform-origin: top left; }
+.kw-scale-card { transform: scale(.469); transform-origin: top left; }
+.kw-side { flex: 1; display: flex; flex-direction: column; gap: 12px; }
+.kw-chk { display: flex; align-items: center; gap: 9px; text-align: left; }
+.kw-box { width: 16px; height: 16px; border-radius: 4px; background: var(--wrapped-purple); display: inline-block; flex: none; }
+.kw-chk.kw-off .kw-box { background: transparent; border: 1.5px solid var(--muted); }
+.kw-chk:disabled { opacity: .35; }
+.kw-acts { display: flex; gap: 10px; flex-wrap: wrap; }
+.kw-acts-end { margin-top: auto; }
+.kw-act { padding: 10px 16px; border-radius: 9px; font-weight: 700; font-size: 14px; background: var(--bg-hover); display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.kw-act.kw-primary { background: var(--wrapped-purple); color: var(--wrapped-white); }
+.kw-act:disabled { opacity: .5; }
+.kw-note { font-size: 12px; color: var(--muted); }
+.kw-strip { display: flex; gap: 10px; background: var(--bg); border-radius: 12px; padding: 14px; justify-content: center; }
+.kw-thumb { width: 144px; height: 256px; border-radius: 10px; overflow: hidden; flex: none; position: relative; }
+.kw-thumb-scale { transform: scale(.4); transform-origin: top left; }
+.kw-nb { position: absolute; top: 8px; right: 8px; background: var(--wrapped-backdrop); color: var(--wrapped-white); font-size: 11px; width: 20px; height: 20px; border-radius: 10px; display: flex; align-items: center; justify-content: center; }
+.kw-offscreen { position: fixed; left: -10000px; top: 0; pointer-events: none; }
+.kw-toast { position: fixed; left: 50%; bottom: 36px; transform: translateX(-50%); background: var(--card); color: var(--card-fg); border: 1px solid var(--border); font-weight: 700; font-size: 14px; padding: 12px 18px; border-radius: 12px; z-index: 1020; display: flex; gap: 8px; align-items: center; box-shadow: var(--wrapped-shadow); }
+.kw-toast-icon { color: var(--ok); }
+.kw-share-wrap { position: relative; }
+.kw-menu { position: absolute; bottom: calc(100% + 6px); left: 0; min-width: 180px; background: var(--card); color: var(--card-fg); border: 1px solid var(--border); border-radius: 10px; padding: 4px; display: flex; flex-direction: column; box-shadow: var(--wrapped-shadow); z-index: 3; }
+.kw-menu-item { text-align: left; padding: 9px 12px; border-radius: 7px; font-weight: 600; }
+.kw-menu-item:hover, .kw-menu-item:focus-visible { background: var(--bg-hover); }
+
+/* ---- the one-time banner and the lasting card in Settings -> Usage ---- */
+.kw-banner { background: var(--wrapped-purple); color: var(--wrapped-white); border-radius: 14px; padding: 14px 18px; display: flex; align-items: center; gap: 16px; position: fixed; top: 56px; left: 50%; transform: translateX(-50%); z-index: 900; width: min(760px, calc(100vw - 32px)); box-shadow: var(--wrapped-shadow); animation: kw-drop .4s ease-out both; }
+@keyframes kw-drop { from { opacity: 0; transform: translateX(-50%) translateY(-10px); } to { opacity: 1; transform: translateX(-50%); } }
+.kw-banner-ghost { width: 48px; }
+.kw-banner-title { font-size: 18px; font-weight: 800; }
+.kw-banner-body { font-size: 13px; color: var(--wrapped-mist); margin-top: 3px; }
+.kw-banner-open { margin-left: auto; background: var(--wrapped-white); color: var(--wrapped-violet); font-weight: 700; font-size: 14px; padding: 9px 16px; border-radius: 10px; white-space: nowrap; }
+.kw-banner-x { color: var(--wrapped-mist); padding: 4px; display: flex; }
+.kw-ucard { background: var(--wrapped-purple); color: var(--wrapped-white); border-radius: 14px; padding: 16px 18px; display: flex; align-items: center; gap: 16px; }
+.kw-ucard-logo { width: 44px; height: 44px; border-radius: 11px; }
+.kw-ucard-title { font-weight: 800; font-size: 17px; }
+.kw-ucard-body { font-size: 13px; color: var(--wrapped-mist); margin-top: 3px; }
+.kw-ucard-acts { margin-left: auto; display: flex; gap: 8px; }
+.kw-ucard-btn { background: var(--wrapped-white); color: var(--wrapped-violet); font-weight: 700; padding: 9px 16px; border-radius: 10px; font-size: 14px; }
+.kw-ucard-btn.kw-ghost { background: var(--wrapped-glass-strong); color: var(--wrapped-white); }
+
+@media (prefers-reduced-motion: reduce) {
+  .kw-anim *, .kw-banner { animation: none !important; }
+}
+
+/* ---- phones: the sheet docks to the bottom and stacks ---- */
+@media (max-width: 640px) {
+  .kw-sheet { align-items: flex-end; }
+  .kw-dlg { width: 100vw; max-width: 100vw; max-height: 92dvh; overflow-y: auto; border-radius: 16px 16px 0 0; padding: 16px; gap: 12px; }
+  .kw-dlg-top { flex-wrap: wrap; gap: 10px; }
+  .kw-dlg-title { flex: 1; }
+  .kw-dlg-top .kw-seg { order: 3; width: 100%; margin-left: 0; }
+  .kw-body { flex-direction: column; gap: 14px; }
+  .kw-pv { margin: 0 auto; }
+  .kw-strip { justify-content: flex-start; overflow-x: auto; scroll-snap-type: x mandatory; }
+  .kw-thumb { scroll-snap-align: start; }
+  .kw-act { flex: 1; }
+  .kw-menu { left: auto; right: 0; }
+  .kw-nav.kw-prev { left: 6px; }
+  .kw-nav.kw-next { right: 6px; }
+  .kw-stage { transform: scale(min(1, calc((100dvh - 80px) / 640px))); }
+}
