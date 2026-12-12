@@ -1598,15 +1598,15 @@ def admission_check(cfg: object | None = None) -> AdmissionDecision:
 # servers, held live and unclaimed until a real turn arrives or the idle
 # sweep / prefetch TTL fires. The allowance is the per-host answer to "how
 # many of those may sit idle": none when the host is already in the critical
-# band, one in the tight band, and the historical fixed cap of three above
-# it. The bands ARE the advisory posture: the allowance is keyed by the
+# band, one in the tight band, and the machine's ceiling (:func:`prewarm_ceiling`)
+# above it. The bands ARE the advisory posture: the allowance is keyed by the
 # bucket ``_classify`` returns for the same reading and the same
 # ``_resolve_thresholds(cfg)`` result the ``[RESOURCES]`` line uses, so a
 # host tuned via ``agent.resource_pressure_gb`` / ``agent.resource_critical_gb``
 # gets a matching allowance, and the pre-warm population shrinks in step with
 # the posture rather than on a second, disagreeing scale. ``unknown`` (an
-# unreadable probe) keeps the fixed cap: a host the probe cannot measure is
-# never made worse by it.
+# unreadable probe) gets the ceiling: a host the probe cannot measure is never
+# made worse by it.
 #
 # SESSION = PROCESS is a premise here, not an accident of wording. It holds
 # today because every pre-warm spawns its own runtime. Where a session can join
@@ -1621,13 +1621,29 @@ def admission_check(cfg: object | None = None) -> AdmissionDecision:
 # gate's rule, and the eager-spawn ADMISSION reads it from the manager
 # (``chat_turn.eager_spawn._admit_prefetch``'s caller), never the re-probe after a
 # pre-warm registered.
+#
+# The ceiling follows the machine: one idle pre-warm on a machine with 16 GiB of
+# memory or less (``embeddings_settings.small_memory_host``, the one rule for a
+# small machine), three on a larger one.
 PREWARM_MAX_LIVE = 3
+PREWARM_MAX_LIVE_SMALL = 1
 _PREWARM_BY_POSTURE: dict[str, int] = {
     POSTURE_CRITICAL: 0,
     POSTURE_TIGHT: 1,
-    POSTURE_AMPLE: PREWARM_MAX_LIVE,
-    POSTURE_UNKNOWN: PREWARM_MAX_LIVE,
 }
+
+
+def prewarm_ceiling() -> int:
+    """The most idle pre-warmed sessions this machine holds when memory is ample.
+
+    Read at each use, never frozen at import. A machine whose size cannot be read
+    is not small, so it keeps :data:`PREWARM_MAX_LIVE`.
+    """
+    # Read off the module at each call, so a test pin on
+    # embeddings_settings.small_memory_host applies.
+    from kiro_crew.embeddings_settings import small_memory_host
+
+    return PREWARM_MAX_LIVE_SMALL if small_memory_host() else PREWARM_MAX_LIVE
 
 
 #: Memory one pre-warmed session takes once it is up, in GB: the agent runtime
@@ -1638,8 +1654,9 @@ PREWARM_START_COST_GB = 0.5
 
 
 def prewarm_allowance_for_posture(posture: str) -> int:
-    """The pre-warm allowance of one posture bucket (``unknown`` keeps the fixed cap)."""
-    return _PREWARM_BY_POSTURE.get(posture, PREWARM_MAX_LIVE)
+    """The pre-warm allowance of one posture bucket (``ample`` and ``unknown``: the ceiling)."""
+    allowance = _PREWARM_BY_POSTURE.get(posture)
+    return prewarm_ceiling() if allowance is None else allowance
 
 
 def prewarm_allowance(
@@ -1654,8 +1671,8 @@ def prewarm_allowance(
     read via the same probe every other surface here uses. *cfg* is an
     optional pre-loaded ``KiroCrewConfig``; when omitted it is loaded the way
     :func:`probe` loads it, so the bands follow the configured thresholds. An
-    unreadable probe (``< 0``) returns :data:`PREWARM_MAX_LIVE` — the pre-fix
-    behaviour, so a host the probe cannot measure is never made worse by it.
+    unreadable probe (``< 0``) returns :func:`prewarm_ceiling` — the ample
+    answer, so a host the probe cannot measure is never made worse by it.
     *start_cost_gb* is taken off a real reading first: the allowance the host
     would have once a session that size has started. Never raises.
     """
@@ -1670,8 +1687,8 @@ def prewarm_allowance(
         posture = _classify(available_gb, pressure_gb, critical_gb)
         return prewarm_allowance_for_posture(posture)
     except Exception:  # pragma: no cover - defensive; must never raise
-        logger.debug("prewarm allowance probe failed — using the fixed cap", exc_info=True)
-        return PREWARM_MAX_LIVE
+        logger.debug("prewarm allowance probe failed — using the ceiling", exc_info=True)
+        return prewarm_ceiling()
 
 
 # Cached-verdict layer for callers that must never block: an admission decided
