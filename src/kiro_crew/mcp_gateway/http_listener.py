@@ -108,7 +108,8 @@ def adopt_handed(fd: int) -> Optional[socket.socket]:
     """The listening socket gatewayd was handed as *fd*, or ``None`` when it is not one.
 
     Only a TCP socket listening on ``127.0.0.1`` is taken (bound there, where the kernel
-    cannot say whether it listens: macOS); anything else is closed and no front runs.
+    cannot say whether it listens: macOS). A socket that fails the checks is closed; an fd
+    that is not a socket is refused and left as it is. Either way no front runs.
     """
     if fd < 0:
         return None
