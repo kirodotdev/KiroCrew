@@ -77,9 +77,10 @@ through `session_send`, so the withholding of `session_send` is left as it is.
   card that the owner applies.
 - **The meeting data exists, and Bots cannot read it.** The `meetings` app keeps
   transcripts, `tasks.json` action items and notes under its own data directory
-  (`src/kiro_crew/apps/builtins/meetings/backend/store.py`, storage layout in the module docstring`) and serves the
+  (`backend/store.py` in its own repository, `KiroCrewCaptain/kirocrew-app-meetings`,
+  pinned in `src/kiro_crew/apps/adoption-pins.json`; storage layout in the module docstring) and serves the
   action items at `GET /api/apps/meetings/meetings/{id}/tasks`
-  (`src/kiro_crew/apps/builtins/meetings/backend/routes/__init__.py`, the tasks route`). Another
+  (`backend/routes/__init__.py` in the same repository, the tasks route). Another
   app reaches them only through an app token with a matching `permissions.api`
   prefix.
 - **`session_send` is withheld on purpose.** It runs text as another session's
@@ -286,7 +287,8 @@ governance scope all behave as they do today. Removes nothing.
 
 1. Is an app the right shape for the Team Bot, with core changes limited to Phase 1?
 2. Should the acting person reach an app through a new kind on the existing signed
-   principal claim (`X-KiroCrew-Principal`, today `owner-session` or `none`), or is
+   principal claim (`X-KiroCrew-Principal`, today `agent-tool`, `app-token`,
+   `owner-session` or `none`, where only `owner-session` names an owner), or is
    there a reason the claim should stay owner-only? The claim already binds to one
    method, target and body and is HMAC'd with the app secret, so it looks like the
    right carrier rather than a new surface.
