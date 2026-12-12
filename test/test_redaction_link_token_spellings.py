@@ -101,8 +101,6 @@ _OUT_OF_SCOPE = {
     "blank_separated_hex_bytes": " ".join(f"{b:02x}" for b in TOKEN.encode()),
     # A break longer than the joined reading's span bound (8,192) is not a wrap.
     "split_past_the_joined_span": TOKEN[:60] + "\n" * 8193 + TOKEN[60:],
-    # NFKC reads only eyJ-anchored token runs, not arbitrary folded header values.
-    "fullwidth_bearer_without_eyj": "Authorization: Bearer " + _wide("aB7" * 200),
 }
 # A reversed or dash-grouped token is masked today, but by the bare-secret entropy pass,
 # not by the token shape, so this change neither adds nor promises it.
@@ -535,10 +533,11 @@ def test_a_long_fullwidth_jwt_never_streams_a_plain_piece(claim_size, size):
 
 
 @pytest.mark.parametrize("size", [1, 7, 64, 512])
-def test_non_eyj_fullwidth_bearer_is_outside_the_nfkc_reading(size):
-    text = _OUT_OF_SCOPE["fullwidth_bearer_without_eyj"]
-    assert redact_credentials(text) == (text, [])
-    assert _stream(text, size) == text
+def test_a_non_eyj_fullwidth_bearer_is_read_by_the_header_reader(size):
+    text = "Authorization: Bearer " + _wide("aB7" * 200)
+    shown, warnings = redact_credentials(text)
+    assert shown == "Authorization: Bearer [REDACTED: credential]" and warnings
+    assert _stream(text, size) == shown
 
 
 def test_dot_delimited_folded_anchors_cost_linear_work():
