@@ -35,6 +35,14 @@ path. The rules for it, each a refusal before anything is prepared:
   case on a case-insensitive filesystem) refuses too;
 * a working directory outside the data home opens no window and is passed resolved.
 
+``hide_kiro_home=True`` beside it (seam level 93) adds kiro-cli's own folders to the
+candidates: ``~/.kiro`` and the folder ``KIRO_HOME`` names, read through
+``config.paths.kiro_home`` (:func:`kiro_folders`). Each is taken as the ``apps`` folder
+is, a root when it resolves to a directory and never a data home, so the outermost root
+is the mask, the ceilings stay readable at every data home beneath it, and a working
+directory in one of them is judged as one in the data home. A folder that is or holds the
+home directory refuses with ``SandboxUnavailableError``; one that is absent is skipped.
+
 A layout the launcher could not mask by name (the data home reached through a link the
 sandbox folds onto a link) and a ceiling that is not a plain file or directory refuse
 with ``SandboxUnavailableError``. Every resolution here reads the filesystem, so it
@@ -74,17 +82,63 @@ def _resolved(path: str) -> str | None:
         raise _unavailable(f"{path} could not be resolved") from exc
 
 
-def data_home_roots() -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+def kiro_folders() -> tuple[str, ...]:
+    """kiro-cli's own folders, as absolute paths: ``~/.kiro`` and the one ``KIRO_HOME`` names.
+
+    ``config.paths.kiro_home`` reads ``KIRO_HOME``, as the gateway's own kiro-cli readers
+    do: an unset value, or one it refuses (a filesystem root or a system directory),
+    answers ``~/.kiro``, so the two are one folder then.
+    """
+    from kiro_crew.config.paths import KIRO_BASE_DIR_NAME, kiro_home
+
+    try:
+        folders = (Path.home() / KIRO_BASE_DIR_NAME, kiro_home())
+    except Exception as exc:  # noqa: BLE001 - a folder that cannot be located refuses
+        raise _unavailable("kiro-cli's folder could not be located") from exc
+    return tuple(dict.fromkeys(os.path.abspath(str(folder)) for folder in folders))
+
+
+def _refuse_a_folder_over_home(folder: str, user_home: str) -> None:
+    """Refuse a kiro-cli folder that is, or holds, the home directory.
+
+    Judged by directory identity against the home directory and each of its ancestors,
+    so another spelling of the same directory (another case on a case-insensitive
+    filesystem) refuses too.
+    """
+    try:
+        info = os.stat(folder)
+    except OSError as exc:
+        raise _unavailable(f"{folder} could not be read") from exc
+    mine = (info.st_dev, info.st_ino)
+    current = os.path.realpath(user_home)
+    while True:
+        try:
+            found: os.stat_result | None = os.stat(current)
+        except OSError:
+            found = None
+        if found is not None and (found.st_dev, found.st_ino) == mine:
+            raise _unavailable("kiro-cli's folder is or holds the home directory")
+        parent = os.path.dirname(current)
+        if parent == current:
+            return
+        current = parent
+
+
+def data_home_roots(
+    hide_kiro_home: bool = False,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     """``(roots, homes, spellings)`` of the data home, or the refusal.
 
     The candidates are the live ``config_dir()``, its ``apps`` folder and each default
-    home under ``$HOME`` (``security.crew_home_prefixes()``), each taken on its own.
-    *roots* are the outermost resolved directories among them, which the mask covers.
-    They are told apart by resolved path, never by directory identity: a default home
-    that is a bind mount of the live one has its identity and is still a second path to
-    it, so it is masked too. *homes* are the resolved data homes (the ``apps`` folder is
-    not one), where the ceilings sit. *spellings* are every candidate as written and as
-    resolved, for telling whether a working directory is in the data home.
+    home under ``$HOME`` (``security.crew_home_prefixes()``), each taken on its own, and
+    with *hide_kiro_home* kiro-cli's own folders (:func:`kiro_folders`), taken as the ``apps``
+    folder is. *roots* are the outermost resolved directories among them, which the mask
+    covers. They are told apart by resolved path, never by directory identity: a default
+    home that is a bind mount of the live one has its identity and is still a second path
+    to it, so it is masked too. *homes* are the resolved data homes (neither the ``apps``
+    folder nor a kiro-cli folder is one), where the ceilings sit. *spellings* are every
+    candidate as written and as resolved, for telling whether a working directory is in
+    the data home.
     """
     from kiro_crew import security
     from kiro_crew.config.paths import config_dir
@@ -97,8 +151,11 @@ def data_home_roots() -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]
     live_root = _resolved(live)
     if live_root is None or not os.path.isdir(live_root):
         raise _unavailable("the data home is not a directory")
-    candidates = [(os.path.join(live, "apps"), False)] + [
-        (os.path.join(user_home, prefix), True) for prefix in security.crew_home_prefixes()
+    kiro = kiro_folders() if hide_kiro_home else ()
+    candidates = [
+        (os.path.join(live, "apps"), False),
+        *((os.path.join(user_home, prefix), True) for prefix in security.crew_home_prefixes()),
+        *((folder, False) for folder in kiro),
     ]
     found, homes, spellings = [live_root], [live_root], [live, live_root]
     for name, is_home in candidates:
@@ -106,6 +163,9 @@ def data_home_roots() -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]
         real = _resolved(name)
         if real is None or not os.path.isdir(real):
             continue
+        if name in kiro:
+            # A mask over the home directory would hold every mask the tier places.
+            _refuse_a_folder_over_home(real, user_home)
         spellings.append(real)
         found.append(real)
         if is_home:
@@ -318,18 +378,23 @@ def _overlaps_by_identity(
 
 
 def whole_data_home(
-    hidden: tuple[str, ...], cwd: Any, caller: tuple[str, Path | None] | None
+    hidden: tuple[str, ...],
+    cwd: Any,
+    caller: tuple[str, Path | None] | None,
+    *,
+    hide_kiro_home: bool = False,
 ) -> spawn.SpawnMasks:
     """The masks for one ``hide_data_home`` spawn, or the refusal (module docstring).
 
     *hidden* is the caller's checked paths with the data home's secrets; the data home
-    roots are added after them. A context given as the value must name its app's own
-    ``data_dir`` whether or not there is a *cwd*. It reads the filesystem, so it blocks.
+    roots, kiro-cli's folders among them with *hide_kiro_home*, are added after them. A
+    context given as the value must name its app's own ``data_dir`` whether or not there
+    is a *cwd*. It reads the filesystem, so it blocks.
     """
     if caller is not None and caller[1] is not None:
         # A context passed as the value is checked on every spawn, a cwd or none.
         _own_data_dir(caller)
-    roots, homes, spellings = data_home_roots()
+    roots, homes, spellings = data_home_roots(hide_kiro_home)
     _refuse_linked_layout(roots)
     files, readonly, readonly_ids = _ceilings(homes)
     work_dir: str | None = None

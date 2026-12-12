@@ -9409,9 +9409,12 @@ level 92 adds the backend SDK's `check_mcp_tool_arguments`, the gateway's own ch
 MCP tool call's arguments with no coercion first, and the audit writer's
 `record_tool_invocation`, the tool row for a call to an app's own MCP server, written only
 under the name the gateway gave the app (§40).
+level 93 adds the keyword `hide_kiro_home` on the backend SDK's spawn names and
+`start_sandboxed_child`, beside `hide_data_home`, which adds kiro-cli's own folders to the
+roots that mask hides (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75 and 89, and levels 48, 62, 68, 69, 77, 81 and 87 have one name each, levels 70, 71 and 82 one keyword each and level 92 one name and one audit writer method, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75 and 89, and levels 48, 62, 68, 69, 77, 81 and 87 have one name each, levels 70, 71, 82 and 93 one keyword each and level 92 one name and one audit writer method, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -12539,11 +12542,12 @@ that wants one helper does not pay for the security stack.
 | Sandboxed children (level 71) | `hide_data_home=True` or `hide_data_home=ctx` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed`, `run_sandboxed_async` and `start_sandboxed_child` | `apps.backend_sdk.data_home_mask.whole_data_home`: the resolved data-home roots appended to the level-21 mask as `extra_hidden_dirs`, the four ceilings as `extra_expose_files` and `extra_readonly_windows`, and a working directory strictly inside the app's own `data_dir` as `extra_private_dirs` with its identity in `extra_private_dir_ids`, all through `sandbox.sandboxed_spawn_argv`; refused with `ValueError` or `SandboxUnavailableError` before anything is prepared |
 | Sandboxed children (level 75) | `spawn_limited(plan, *, profile, stdin, stdout, stderr, cwd, start_new_session)`, taking the `SandboxedPlan` that `sandboxed_argv_async` now returns | `backend_sdk.limited_spawn.redeem_sandboxed_plan`: the plan accepted by the identity of its private `_Token` in the module-private registry `issue_sandboxed_plan` fills, called only by `sandboxed_argv_async` with what `sandbox.sandboxed_spawn_argv_async` returned; then `sandbox.create_subprocess_limited(*argv, profile=..., env=..., stdin, stdout, stderr, cwd, start_new_session=IS_POSIX, creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP)` from the registry's own copy, `profile` the literal `"tool"` or `"build"` |
 | Sandboxed children (level 82) | `reap_group=True` on `run_sandboxed_async` | `spawn._read_then_reap_group` around the same read: once the child exits (`spawn._exited` polls `proc.returncode`, because `proc.wait()` answers only after every pipe closes and a member left holding stdout keeps one open), `spawn._kill_exited_group` sends `platform_compat.kill_process_group(group, SIGKILL)`, the kill `spawn._kill_tree` sends on a timeout, to the group `platform_compat._isolated_group_of_live_child` read while the child was unreaped, or, when that read found none, to the child's pid only while `platform_compat.pgroup_exists` holds; then the pipes are read to their end under the remaining timeout. A non-bool raises `TypeError`, and `True` on Windows raises `ValueError`, both in `spawn._checked_reap_group` before anything is prepared |
+| Sandboxed children (level 93) | `hide_kiro_home=True` beside `hide_data_home` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed`, `run_sandboxed_async` and `start_sandboxed_child` | `apps.backend_sdk.data_home_mask.data_home_roots(hide_kiro_home=True)`: `data_home_mask.kiro_folders()` (`Path.home() / config.paths.KIRO_BASE_DIR_NAME` and `config.paths.kiro_home()`) taken as candidates beside the data home's own, as the `apps` folder is (a root when it resolves to a directory, never a data home), so the outermost resolved root is appended to `extra_hidden_dirs` after `spawn._caller_hidden` has checked the caller's paths, the four ceilings of every data home beneath it are re-opened by `data_home_mask._ceilings` as at level 71, and a working directory in one of them is judged by `data_home_mask.exempt_cwd` as one in the data home; a folder that is or holds the home directory by `(st_dev, st_ino)` raises `SandboxUnavailableError` (`data_home_mask._refuse_a_folder_over_home`). A non-bool raises `TypeError`, and `True` without `hide_data_home` raises `ValueError`, both in `spawn._checked_kiro_home` before anything is prepared |
 | Own interpreter (level 87) | `spawn_python(script, args, *, sha256, env, profile, stdin, stdout, stderr, cwd, start_new_session)` | `backend_sdk.python_spawn.spawn_python`: no plan and no chokepoint, the child at the calling process's own confinement; `sandbox.create_subprocess_limited(sys.executable, "-I", "-c", python_spawn._BOOTSTRAP, <abs script>, sha256, *args, profile=..., env=..., stdin, stdout, stderr, cwd, start_new_session=IS_POSIX, creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP)`, with `limited_spawn`'s profile, stdio and `cwd` checks and `children._checked_env` (`minimal_env()` for `None`), then `limited_spawn._record_spawned` |
 | Sandbox tier (level 22) | `configured_sandbox_mode()`, `effective_sandbox_mode(mode)` | `sandbox.configured_sandbox_mode`, `sandbox.effective_sandbox_mode` |
 | Sandbox tier (level 48) | `stricter_sandbox_mode(mode, floor)` | `sandbox._clamp_sandbox_mode_to_floor(mode, floor)` with *floor* first read through `sandbox._SANDBOX_MODE_ALIASES` and checked against `platform.governance._ORDINAL_SCALES["sandbox"]` (`ValueError` otherwise, `TypeError` for a non-`str`), the answer read through `_SANDBOX_MODE_ALIASES` |
 | Sandbox tier (level 69) | `INSTALL_SANDBOX_MODE`, a `mode` of the four spawn names, `start_sandboxed_child` (and `ctx.start_sandboxed_child`) and the two git hook names | `spawn._install_tier` on each spawn, after the platform context: `stricter_sandbox_mode(sandbox.effective_sandbox_mode(sandbox.configured_sandbox_mode()), "standard")`, refused with `SandboxUnavailableError` when `sandbox.enclosing_sandbox_tier()` is looser (or `unknown` above `standard`), then the named tier's own path (`spawn._masks_for` against that tier, then the chokepoint) |
-| Sandboxed child (level 29) | `start_sandboxed_child(argv, *, mode, env, strip_python_env, cwd, input, merge_stderr, timeout, stop_grace, max_line_chars, max_buffered_lines, max_output_bytes, extra_hidden_dirs, hide_data_home_secrets, hide_data_home)`, `SandboxedChild`, `SandboxedChildRefused`; `ctx.start_sandboxed_child(...)` in-process | `apps.backend_sdk.children.start_child`: the grant `apps.sandboxed_child_host.denial_cause`, then `sandbox.sandboxed_spawn_argv_async` and `sandbox.create_subprocess_limited` under `_process_group_supervisor`'s control pipe (POSIX) or in a `platform_compat.open_kill_on_close_job` Job (Windows) |
+| Sandboxed child (level 29) | `start_sandboxed_child(argv, *, mode, env, strip_python_env, cwd, input, merge_stderr, timeout, stop_grace, max_line_chars, max_buffered_lines, max_output_bytes, extra_hidden_dirs, hide_data_home_secrets, hide_data_home, hide_kiro_home)`, `SandboxedChild`, `SandboxedChildRefused`; `ctx.start_sandboxed_child(...)` in-process | `apps.backend_sdk.children.start_child`: the grant `apps.sandboxed_child_host.denial_cause`, then `sandbox.sandboxed_spawn_argv_async` and `sandbox.create_subprocess_limited` under `_process_group_supervisor`'s control pipe (POSIX) or in a `platform_compat.open_kill_on_close_job` Job (Windows) |
 | Git hooks (level 17; `git` level 70) | `git_hook_disable_args(cwd, *, mode, env, git)`, `git_hook_disable_args_async(cwd, *, mode, env, git)`, `GitHookScanError` | `git_config_hooks.config_hook_disable_args_sandboxed` and its `_async` form, with `sandbox.sandboxed_spawn_argv` as the spawner and `backend_sdk.git_hooks._checked_git` vetting `git`; `git_config_hooks.ConfigHookScanError` |
 | Git scope (level 21) | `worktree_probe_failure_is_empty_scope(gitdir, base)` | `git_worktree_scope.worktree_probe_failure_is_empty_scope` |
 | Process and locks | `IS_WINDOWS`, `IS_MACOS`, `IS_LINUX`, `IS_POSIX`, `kill_and_reap`, `is_link_or_junction`, `first_linked_ancestor`, `rmtree_force`, `file_lock` | the `platform_compat` names of the same spelling |
@@ -13410,6 +13414,24 @@ that is not a plain file or directory, a pinned window the Seatbelt writer refus
 `SandboxUnavailableError`. Nothing starts on any refusal, and the backend and its
 semantics are the security spec's ("The app SDK's whole-data-home mask"). Pinned in
 `test/test_app_backend_sdk_hide_data_home.py`.
+`hide_kiro_home` (level 93, #26967), valid only beside `hide_data_home`, adds kiro-cli's
+own folders to the roots that mask hides: `~/.kiro` and the folder `KIRO_HOME` names,
+read through `config.paths.kiro_home` (the resolver the gateway's own kiro-cli readers
+use, which answers `~/.kiro` for an unset value or one it refuses). They are candidates of
+`data_home_mask.data_home_roots` beside the data home's own, each taken as the `apps`
+folder is: a root when it resolves to a directory, never a data home, and skipped when
+it is absent. So the outermost resolved root is the mask, the four ceilings are re-opened
+at every data home beneath it exactly as above (a default or relocated data home inside
+`~/.kiro` included), and a working directory in one of the folders is judged as one in
+the data home, so it must resolve strictly inside the app's own `data_dir`. The roots are
+added after `spawn._caller_hidden` has checked the caller's own paths, which therefore do
+not change: `extra_hidden_dirs` naming `~/.kiro`, which holds the default data home and
+its ceilings, is refused with the same `ValueError`, with or without the keyword. A
+folder that is or holds the home directory, judged by `(st_dev, st_ino)` against the home
+directory and its ancestors, raises `SandboxUnavailableError`, because that mask would
+hold every mask the tier places. A value that is not a bool raises `TypeError`, and
+`True` without `hide_data_home` raises `ValueError`, both before anything is prepared.
+Pinned in `test/test_app_backend_sdk_hide_kiro_home.py`.
 The read has no `admit_hardlinked` or `canonical_gate`. The path gate takes the path
 alone, so neither `canonical_gate` nor `classify_sensitive` is offered: how the check is
 bounded is the gateway's choice. Its answer judges a NAME, so the bytes come from
@@ -13525,7 +13547,7 @@ a program that keeps running while the app reads its output, and hands back a
   copy that declares it while its wheel copy does not.
 - *Same sandbox, fixed ceiling.* The spawn goes through the chokepoint as
   `run_sandboxed_async`'s does, at `standard` or `strict` with `extra_hidden_dirs`,
-  `hide_data_home_secrets` and `hide_data_home` checked by the same functions (the
+  `hide_data_home_secrets`, `hide_data_home` and `hide_kiro_home` checked by the same functions (the
   working directory judged for the app that starts the child), and with none of the
   chokepoint's lifting options, so the child gets the backend's own sandbox or a
   narrower one. `env` defaults to `minimal_env()`. The rlimit profile is the one the
@@ -13787,6 +13809,8 @@ Level 83 adds no backend SDK name: the readers of `KIROCREW_APP_NAME` read it th
 Level 89 adds `write_tier_home_paths` and `harness_permission_leaves`.
 Level 92 adds `check_mcp_tool_arguments`, and `record_tool_invocation` on the audit writer
 (`audit_sdk.METHOD_LEVELS`).
+Level 93 adds the keyword `hide_kiro_home` on the four spawn names and
+`start_sandboxed_child` (`_KEYWORD_LEVELS`) and no backend SDK name.
 A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
@@ -14491,7 +14515,7 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_runtime_helpers.py`, `test/test_app_backend_sdk_predicates.py`,
 `test/test_app_backend_sdk_git_checkout.py`, `test/test_app_backend_sdk_run_git_isolated.py`,
 `test/test_app_backend_sdk_nested_repo_driver.py`, `test/test_app_backend_sdk_reap_group.py`,
-`test/test_app_context_skills_and_session.py`,
+`test/test_app_backend_sdk_hide_kiro_home.py`, `test/test_app_context_skills_and_session.py`,
 `test/test_app_context_refresh_agents.py`, `test/test_app_context_host_reads.py`,
 `test/test_app_context_entry_point_admission.py`, `test/test_app_backend_sdk_pinned_parent_write.py`,
 `test/test_app_backend_sdk_liveness.py`, `test/test_app_cron_sdk_fresh_list.py`,

@@ -13,11 +13,12 @@ ruling allows):
 * **Same sandbox.** The ``standard`` or ``strict`` tier, or the install's own tier
   for ``INSTALL_SANDBOX_MODE`` (seam level 69), through
   ``sandbox.sandboxed_spawn_argv``, with ``extra_hidden_dirs``,
-  ``hide_data_home_secrets`` and ``hide_data_home`` (seam level 71) checked as
-  ``run_sandboxed_async`` checks them, and no option that lifts a mask. With
-  ``hide_data_home`` the child starts in its resolved ``cwd``, the one directory of the
-  data home it keeps when that sits strictly inside this app's own ``data_dir``. The
-  environment defaults to ``minimal_env()``, never this process's whole one.
+  ``hide_data_home_secrets``, ``hide_data_home`` (seam level 71) and ``hide_kiro_home``
+  (seam level 93) checked as ``run_sandboxed_async`` checks them, and no option that
+  lifts a mask. With ``hide_data_home`` the child starts in its resolved ``cwd``, the one
+  directory of the data home it keeps when that sits strictly inside this app's own
+  ``data_dir``. The environment defaults to ``minimal_env()``, never this process's whole
+  one.
 * **Fixed resource ceiling.** The rlimit profile the app's own backend gets
   (``builtin_host_grants.build_rlimit_apps``), applied after ``exec``; on Linux the
   chokepoint's cgroup scope, on Windows a Job object with the operator's process and
@@ -825,6 +826,7 @@ async def start_child(
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
     hide_data_home: bool | AppContext = False,
+    hide_kiro_home: bool = False,
 ) -> SandboxedChild:
     """Start *argv* as a long-lived sandboxed child of *app_name*; the shared body.
 
@@ -865,6 +867,7 @@ async def start_child(
         hide_data_home,
         work_dir,
         app_name=app_name,
+        hide_kiro_home=hide_kiro_home,
     )
 
     # A disable, uninstall or trust revoke holds the app's stop fence from before its
@@ -966,6 +969,7 @@ async def start_sandboxed_child(
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
     hide_data_home: bool = False,
+    hide_kiro_home: bool = False,
 ) -> SandboxedChild:
     """Start *argv* as a long-lived sandboxed child of this spawned backend's app.
 
@@ -983,10 +987,11 @@ async def start_sandboxed_child(
     handle stops the child (``None``: never); *stop_grace* is the seconds from SIGTERM
     to SIGKILL on Linux, at most 30; *max_line_chars*, *max_buffered_lines* and
     *max_output_bytes* bound the output;
-    *extra_hidden_dirs*, *hide_data_home_secrets* and *hide_data_home* (seam level 71,
-    a bool here: the app is the one the variable names) are checked as for
-    ``run_sandboxed_async``. Raises ``LookupError`` when :func:`spawned_app_name` is
-    empty or not an app name (an in-process backend uses ``ctx.start_sandboxed_child``),
+    *extra_hidden_dirs*, *hide_data_home_secrets*, *hide_data_home* (seam level 71,
+    a bool here: the app is the one the variable names) and *hide_kiro_home* (seam
+    level 93) are checked as for ``run_sandboxed_async``. Raises ``LookupError`` when
+    :func:`spawned_app_name` is empty or not an app name (an in-process backend uses
+    ``ctx.start_sandboxed_child``),
     ``ValueError`` or ``TypeError`` for a refused argument, and
     ``SandboxUnavailableError`` when the host will not sandbox the child.
     """
@@ -1016,4 +1021,5 @@ async def start_sandboxed_child(
         extra_hidden_dirs=extra_hidden_dirs,
         hide_data_home_secrets=hide_data_home_secrets,
         hide_data_home=hide_data_home,
+        hide_kiro_home=hide_kiro_home,
     )
