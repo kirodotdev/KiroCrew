@@ -455,17 +455,35 @@ browser from its setup paths and mode (`sharedCrewMode.connectionSources`), each
 counted from the People rows of that source.
 
 The session list's bylines and filter, message bylines and presence chips are all
-part of the Shared Crew preview. They show only when the
-preview is on (`shared_crew_preview`), the mode is read and not `personal`, and
-someone besides the owner has joined: a non-owner People row this Crew saw on an
+part of the Shared Crew preview, except on a team Crew on the Kiro relay, whose
+teammates get in without the preview and so are named without it too. They show
+only when the preview is on (`shared_crew_preview`) or the mode body reports the
+`kiro_login` source on (`sharedCrewMode.relayTeamCrew`), the mode is read and not
+`personal`, and someone besides the owner has joined: a non-owner People row this Crew saw on an
 authorized request since it started (`sources` holds `observed`;
 `sharedCrewUi.someoneJoined`). A row known only as a session's creator (a Slack
 sender) or participant, an unused invite or a directory entry has not joined. The
 observed list is in memory, so after a restart these surfaces return once a teammate connects
 again. One rule decides it for every surface
 (`sharedCrewMode.showsTeamAttribution`, read through `useTeamAttribution` and
-`useSharedCrewListView`); with the preview off the browser reads no mode or People
-for them. Until then the dashboard looks as it does for one person.
+`useSharedCrewListView`); with the preview off the browser reads the mode, to
+learn whether this is a relay team Crew, and reads People only on one. Nothing
+else of the preview follows: the People tab, invites, the SSM and Tailscale paths
+and the other `dashboard.shared_crew` switches still wait on it. Until then the
+dashboard looks as it does for one person.
+
+With the preview off, a failed mode read is reported (the sidebar's mode notice,
+the chat strip's `session-collab-error`) only on a Crew known to be a relay team
+Crew: the mode answer says so, or the last good answer this browser kept
+(`sharedCrewMode.knownRelayTeamCrew`, stored per origin by the mode query;
+a relayed pane, which shares its hub's origin, neither keeps nor reads it). On
+any other Crew there are no names for the failure to cost, so it shows nothing.
+Limit: a first read that fails before this browser has ever had a good answer
+shows no notice; the names appear when a later read succeeds. Each of the
+sidebar's read notices and the chat strip's notice can be closed: it stays
+hidden until that read succeeds and then fails again (this tab and, for the
+strip, this session; not across a reload). The read still retries, because a
+failed read is stale and the next window focus or a reopened socket reads it.
 
 The same rule shows the sidebar's identity row (`SidebarIdentityRow`, under the
 header): "<name> via Tailscale" or "via Systems Manager" (the name alone at
@@ -473,8 +491,8 @@ this machine, over Kiro Login, the default way in, or on an unnamed path, from
 the mode body's `viewer_via`), naming who this tab's sends are recorded as before
 they are sent, and a read-only "Shared". Who is here now is left to Settings >
 People. It has no toggle. Because it follows
-the same rule, a relay teammate on a Crew whose preview is off sees no identity
-row, as they see no bylines.
+the same rule, a relay teammate sees the identity row whether the preview is on or
+off, as they see the bylines.
 
 A team configuration is refused (`crew_mode.team_config_problem`) with reason
 `network_identity_config_unreadable` while the tailnet login allowlist could not be

@@ -24,7 +24,7 @@
  * rendered into a collapsed or unmounted branch would fail here.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, act, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, act, waitFor, fireEvent, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
@@ -160,7 +160,8 @@ describe('unresumable-resume notice on the chat pane (#5925)', () => {
   it('dismissing clears the slice field, so a re-render cannot resurrect it', async () => {
     const store = await renderWith({ key: 'dashboard_ops', title: 'Ops board', surface: 'dashboard', reason: 'surface' })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    const notice = await screen.findByTestId('unresumable-resume-error')
+    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }))
 
     await waitFor(() => expect(screen.queryByTestId('unresumable-resume-error')).toBeNull())
     expect((store.getState() as RootState).chat.unresumableResume).toBeNull()

@@ -2,8 +2,9 @@
  *  shared-session read fails. It draws nothing otherwise: who is here shows in
  *  the composer's context row (`SessionPresence`), who is typing in the locked
  *  composer (`TypingLockBanner`). */
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { capabilityUsable, sharedCrewPreviewOn } from '../../../api/sharedCrewUi'
+import { knownRelayTeamCrew } from '../../../api/sharedCrewMode'
 import { isPermissionRefusal } from '../../../api/apiError'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { Glass } from '../../../components/Glass'
@@ -54,19 +55,30 @@ export function SessionCollabStrip({ sessionKey, typing }: { sessionKey: string 
   const { noteTyping, noteSent } = usePresenceReporter(sessionKey, presenceOn)
   useEffect(() => typing?.subscribe(noteTyping), [typing, noteTyping])
   useEffect(() => typing?.subscribeSent?.(noteSent), [typing, noteSent])
+  const [closed, setClosed] = useState<Record<string, number>>({})
 
   // A read refused to this caller (403 `owner_only` to a relay teammate, say) is
   // not a failure to report: the feature is simply not theirs (#32031).
-  const failed = [caps, viewer, mode, people, presence, decisions, sendState, typingLease]
-    .find(query => query.isError && !isPermissionRefusal(query.error))
-  if (!sessionKey || !failed) return null
+  // With the preview off a failed mode read costs names only on a Crew known to
+  // be a relay team Crew, so only there is it said.
+  const modeSaid = sharedCrewPreviewOn(capabilities) || knownRelayTeamCrew(mode.data)
+  // A closed notice stays hidden until that read succeeds again (a new
+  // `dataUpdatedAt`) and then fails, in this session and tab only, not across a
+  // reload. The read still retries: react-query marks a failed read stale
+  // (`isInvalidated`), so the next window focus asks again, and a reopened socket
+  // re-reads every Shared Crew key (`onSharedCrewSocketOpen`).
+  const reads = { caps, viewer, ...(modeSaid ? { mode } : {}), people, presence, decisions, sendState, typingLease }
+  const failedName = (Object.keys(reads) as (keyof typeof reads)[])
+    .find(name => { const q = reads[name]!; return q.isError && !isPermissionRefusal(q.error) && closed[`${sessionKey}:${name}`] !== q.dataUpdatedAt })
+  const failed = failedName && reads[failedName]
+  if (!sessionKey || !failed || !failedName) return null
   // On the dock's glass at the `thick` step, like the Read aloud bar: bare text
   // lets the transcript scrolling under the dock show through it. No hue: red
   // text on a red-mixed pane falls below AA in some dark palettes.
   return (
     <div className="pt-1.5">
       <Glass variant="chip" thickness="thick" radius={8} className="flex px-3 py-1.5">
-        <ErrorNotice message={failed.error instanceof Error ? failed.error.message : i18nT('sharedCrew.session_state_failed')} variant="inline" askAgent testId="session-collab-error" />
+        <ErrorNotice message={failed.error instanceof Error ? failed.error.message : i18nT('sharedCrew.session_state_failed')} variant="inline" askAgent testId="session-collab-error" onDismiss={() => { setClosed(c => ({ ...c, [`${sessionKey}:${failedName}`]: failed.dataUpdatedAt })) }} />
       </Glass>
     </div>
   )
