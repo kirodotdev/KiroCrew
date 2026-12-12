@@ -5,6 +5,9 @@ this goal, and whenever a verdict surprises you. The `acceptance` argument of
 `work_ledger_record` lists the object for each kind, and `work_dispatch` takes
 the same object: write one of those, exactly; there is nothing else to look up.
 
+`file` and `git_commit` read the gateway machine's disk, so a worker on a
+session environment cannot meet them (`references/session-environments.md`).
+
 - **`pr_checks`**: a PR's checks all green via `gh`. Always set `repo` to
   `owner/name`: without it `gh` resolves the PR number against whatever
   checkout the evaluator runs in, which can be another repository's PR, and
