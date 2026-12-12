@@ -670,8 +670,9 @@ def _npm_build_and_stage_locked(
     ``progress``, when given, hears how long the build has run while it runs.
 
     The build is spawned in its own process group and the whole tree is reaped
-    on timeout. ``npm run build`` (website/package.json) runs several processes,
-    so killing only npm would leave a survivor that renames a late build over
+    on timeout and on any exception that leaves the wait (Ctrl-C included).
+    ``npm run build`` (website/package.json) runs several processes, so killing
+    only npm would leave a survivor that renames a late build over
     ``website/dist`` after the lock releases, while a peer is staging it.
 
     An exit of 0 is not taken as proof that a bundle was published: the build
@@ -704,33 +705,19 @@ def _npm_build_and_stage_locked(
     try:
         step_progress.wait_reporting(proc.wait, _BUILD_TIMEOUT, progress)
     except subprocess.TimeoutExpired:
-        # Enumerate BEFORE killing: the kill reparents survivors to init and
-        # erases the PPID links that identify them. The group kill alone misses
-        # a descendant that started its own session, and such an escapee keeps
-        # rewriting website/dist after this holder releases the staging lock —
-        # the mixed-bundle publication this lock exists to prevent.
-        descendants = platform_compat.process_descendants(proc.pid)
-        try:
-            platform_compat.kill_process_tree(proc.pid, platform_compat.SIGKILL)
-        except (ProcessLookupError, OSError, ValueError) as exc:
-            log(f"  Warning: Could not reap the timed-out frontend build: {exc}")
-        for child in descendants:
-            try:
-                platform_compat.kill_process_tree(child, platform_compat.SIGKILL)
-            except (ProcessLookupError, OSError, ValueError):
-                # Already reaped by the group kill, or no longer signalable.
-                continue
-        # Reap the direct child so it is not left a zombie. Bounded, so a
-        # survivor cannot hold the staging lock open indefinitely.
-        try:
-            proc.wait(timeout=_BUILD_KILL_GRACE)
-        except subprocess.TimeoutExpired:
-            log("  Warning: Frontend build did not die after SIGKILL")
+        _reap_build_tree(proc, log, "timed-out")
         log(
             f"  Warning: Frontend build timed out after {_BUILD_TIMEOUT}s"
             " — dashboard may be stale"
         )
         return False
+    except BaseException:
+        # Ctrl-C included: KeyboardInterrupt is a BaseException. The build runs
+        # in its own session, so a terminal's SIGINT (sent to the foreground
+        # process group) never reaches it, and without this reap it outlives the
+        # update and keeps writing website/dist after the staging lock is gone.
+        _reap_build_tree(proc, log, "interrupted")
+        raise
     if proc.returncode != 0:
         log("  Warning: Frontend build failed — dashboard may be stale")
         return False
@@ -739,6 +726,37 @@ def _npm_build_and_stage_locked(
         log(f"  Warning: The build exited 0 but published no new {built_dist} — not staging")
         return False
     return _stage_dist_locked(built_dist, static_dist, log)
+
+
+def _reap_build_tree(proc: subprocess.Popen, log: Callable[[str], None], why: str) -> None:
+    """Kill the ``npm run build`` tree *proc* leads, then wait for *proc*, bounded.
+
+    *why* names the build in the warning a failed kill logs ("timed-out",
+    "interrupted"). Swallows every kill and wait failure: it runs on the timeout
+    path and while an exception is already leaving the build.
+    """
+    # Enumerate BEFORE killing: the kill reparents survivors to init and
+    # erases the PPID links that identify them. The group kill alone misses
+    # a descendant that started its own session, and such an escapee keeps
+    # rewriting website/dist after this holder releases the staging lock —
+    # the mixed-bundle publication this lock exists to prevent.
+    descendants = platform_compat.process_descendants(proc.pid)
+    try:
+        platform_compat.kill_process_tree(proc.pid, platform_compat.SIGKILL)
+    except (ProcessLookupError, OSError, ValueError) as exc:
+        log(f"  Warning: Could not reap the {why} frontend build: {exc}")
+    for child in descendants:
+        try:
+            platform_compat.kill_process_tree(child, platform_compat.SIGKILL)
+        except (ProcessLookupError, OSError, ValueError):
+            # Already reaped by the group kill, or no longer signalable.
+            continue
+    # Reap the direct child so it is not left a zombie. Bounded, so a
+    # survivor cannot hold the staging lock open indefinitely.
+    try:
+        proc.wait(timeout=_BUILD_KILL_GRACE)
+    except subprocess.TimeoutExpired:
+        log("  Warning: Frontend build did not die after SIGKILL")
 
 
 def _index_identity(dist: Path) -> Optional[tuple[int, int]]:
