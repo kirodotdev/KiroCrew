@@ -34,6 +34,10 @@ if TYPE_CHECKING:
         _armed_prefetches,
         _ChatSlot,
         _eager_spawn_sem,
+        _focus_holders,
+        _start_registrations,
+        _starting_spawns,
+        _superseded_starts,
         effective_session_key,
         logger,
         record_agent_selection,
@@ -273,6 +277,35 @@ _RESUME_PREFETCH_MAX_LIVE = resource_status.PREWARM_MAX_LIVE
 _RESERVED = object()
 
 
+def eager_spawn_is_starting(task: "asyncio.Task[Any]") -> bool:
+    return task in _starting_spawns
+
+
+def hold_eager_spawn(task: "asyncio.Task[Any]") -> None:
+    if task not in _focus_holders:
+        task.add_done_callback(lambda done: _focus_holders.pop(done, None))
+    _focus_holders[task] = _focus_holders.get(task, 0) + 1
+    _superseded_starts.discard(task)
+
+
+def release_eager_spawn(task: "asyncio.Task[Any]") -> None:
+    holders = _focus_holders.get(task, 0) - 1
+    if holders > 0:
+        _focus_holders[task] = holders
+        return
+    _focus_holders.pop(task, None)
+    if task in _starting_spawns:
+        _superseded_starts.add(task)
+
+
+def _superseded_starts_blocking(new_key: str) -> "list[asyncio.Task[Any]]":
+    return [
+        task
+        for task, key in _starting_spawns.items()
+        if task in _superseded_starts and key != new_key and not task.done()
+    ]
+
+
 def _entry_arm_generation(value: object) -> float:
     """The arm generation a registry entry registered under.
 
@@ -303,6 +336,29 @@ def _prewarm_start_allowance() -> int:
     ended by that re-probe moments after it began. Off the loop, like the other.
     """
     return resource_status.prewarm_allowance(start_cost_gb=resource_status.PREWARM_START_COST_GB)
+
+
+async def _admission_allowance(state: "DashboardState", slot_key: str) -> int | None:
+    allowance = await asyncio.to_thread(_prewarm_allowance)
+    if allowance <= 0:
+        return allowance
+    fit = await asyncio.to_thread(_prewarm_start_allowance)
+    hold = getattr(state, "prewarm_hold", None)
+    held_cap = hold.cap() if hold is not None else None
+    if fit <= 0 or held_cap == 0:
+        # The start itself would take the host critical, or a
+        # pre-warm was just ended at the critical band and memory has
+        # not stayed ample since. No new runtime; the idle ones live
+        # are left to the bands and the pressure sample.
+        logger.info(
+            "Eager spawn: no room for another pre-warmed session "
+            "(after-start allowance %d, held cap %s); leaving slot %s to first turn",
+            fit,
+            held_cap,
+            slot_key,
+        )
+        return None
+    return min(allowance, fit, allowance if held_cap is None else held_cap)
 
 
 def prewarms_beyond(allowance: int) -> bool:
@@ -499,6 +555,9 @@ async def _cap_armed_prefetches(
     _arm_generation += 1
     _armed_prefetches.pop(new_key, None)  # re-arm moves the key to newest
     _armed_prefetches[new_key] = _arm_generation
+    registering = asyncio.current_task()
+    if registering in _starting_spawns:
+        _start_registrations[registering] = _armed_prefetches[new_key]
     if cap <= 0:
         await _evict_prefetches_beyond(sessions, 0)
         return
@@ -725,10 +784,18 @@ async def _eager_spawn(
             return
         if state.get_slot(slot.key) is not slot or slot.running:
             return
-        if _eager_spawn_sem.locked():
+        if _eager_spawn_sem.locked() and not (
+            focus_resume or start_priority is StartPriority.FOREGROUND
+        ):
             logger.info("Eager spawn: concurrency cap reached, skipping slot %s", slot.key)
             return
         async with _eager_spawn_sem:
+            if (
+                state.get_slot(slot.key) is not slot
+                or slot.running
+                or app_agent_binding_applies(slot)
+            ):
+                return
             await _consume_pending_reset(state, slot)
             if slot._pending_reset_history_key:
                 # The deferred reset could not land (busy channel turn,
@@ -955,6 +1022,13 @@ async def _eager_spawn(
                 bindings,
                 memory_mode=slot.memory_mode,
             )
+            # ADMISSION, before the process exists: the live-population cap is
+            # host-derived, and on a host that cannot afford another idle
+            # agent process the right move is to not spawn it — the first
+            # message cold-starts exactly as if eager spawn never ran. Room
+            # is made first (oldest unclaimed evicted) so the population never
+            # overshoots during the handshake. Off the loop: it reads procfs.
+            allowance = await _admission_allowance(state, slot.key)
             if (
                 state.get_slot(slot.key) is not slot
                 or slot.running
@@ -966,31 +1040,8 @@ async def _eager_spawn(
                 # session teardown cannot see a process that is not registered
                 # yet, so a start beginning now would outlive it.
                 return
-            # ADMISSION, before the process exists: the live-population cap is
-            # host-derived, and on a host that cannot afford another idle
-            # agent process the right move is to not spawn it — the first
-            # message cold-starts exactly as if eager spawn never ran. Room
-            # is made first (oldest unclaimed evicted) so the population never
-            # overshoots during the handshake. Off the loop: it reads procfs.
-            allowance = await asyncio.to_thread(_prewarm_allowance)
-            if allowance > 0:
-                fit = await asyncio.to_thread(_prewarm_start_allowance)
-                hold = getattr(state, "prewarm_hold", None)
-                held_cap = hold.cap() if hold is not None else None
-                if fit <= 0 or held_cap == 0:
-                    # The start itself would take the host critical, or a
-                    # pre-warm was just ended at the critical band and memory has
-                    # not stayed ample since. No new runtime; the idle ones live
-                    # are left to the bands and the pressure sample.
-                    logger.info(
-                        "Eager spawn: no room for another pre-warmed session "
-                        "(after-start allowance %d, held cap %s); leaving slot %s to first turn",
-                        fit,
-                        held_cap,
-                        slot.key,
-                    )
-                    return
-                allowance = min(allowance, fit, allowance if held_cap is None else held_cap)
+            if allowance is None:
+                return
             if allowance > 0 and _pressure_hold_blocks_prewarm(state):
                 # No new speculative runtime, but the idle ones already live are
                 # not evicted: they hold no more memory than they did, and the
@@ -1001,9 +1052,40 @@ async def _eager_spawn(
                     slot.key,
                 )
                 return
-            if not await _admit_prefetch(
+            admitted = await _admit_prefetch(
                 sessions, session_key, allowance, signal_generation=signal_generation
+            )
+            while (
+                not admitted
+                and allowance > 0
+                and (focus_resume or start_priority is StartPriority.FOREGROUND)
             ):
+                blocking = _superseded_starts_blocking(session_key)
+                if not blocking:
+                    break
+                await asyncio.wait(blocking, return_when=asyncio.FIRST_COMPLETED)
+                allowance = await _admission_allowance(state, slot.key)
+                if (
+                    state.get_slot(slot.key) is not slot
+                    or slot.running
+                    or _slot_binding(slot) != _bound
+                    or app_agent_binding_applies(slot)
+                    or shutdown_event.is_set()
+                ):
+                    return
+                if allowance is None:
+                    return
+                if allowance > 0 and _pressure_hold_blocks_prewarm(state):
+                    logger.info(
+                        "Eager spawn: the subagent memory-pressure hold applies; leaving "
+                        "slot %s to first turn",
+                        slot.key,
+                    )
+                    return
+                admitted = await _admit_prefetch(
+                    sessions, session_key, allowance, signal_generation=signal_generation
+                )
+            if not admitted:
                 logger.info(
                     "Eager spawn: host memory admits %d pre-warmed session(s) and "
                     "%d are live; leaving slot %s to first turn",
@@ -1013,6 +1095,9 @@ async def _eager_spawn(
                 )
                 return
             _t0 = time.monotonic()
+            _this_task = asyncio.current_task()
+            if _this_task is not None:
+                _starting_spawns[_this_task] = session_key
             try:
                 await _spawn_admitted_prefetch(
                     state,
@@ -1033,6 +1118,16 @@ async def _eager_spawn(
                 # Every exit that is not a registration -- refused, another
                 # creator won, slot vanished, bindings changed, spawn raised,
                 # cancelled -- gives the reserved allowance back.
+                if _this_task is not None:
+                    _starting_spawns.pop(_this_task, None)
+                    registered = _start_registrations.pop(_this_task, None)
+                    if _this_task in _superseded_starts:
+                        _superseded_starts.discard(_this_task)
+                        if (
+                            registered is not None
+                            and _armed_prefetches.get(session_key) is registered
+                        ):
+                            _armed_prefetches[session_key] = 0
                 _release_prefetch_reservation(session_key)
     except asyncio.CancelledError:
         cancelled = True
