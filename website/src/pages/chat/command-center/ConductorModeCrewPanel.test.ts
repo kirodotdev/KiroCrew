@@ -7,7 +7,7 @@ import { describe, it, expect, vi } from 'vitest'
 import type { CrewWorker } from '../../../types'
 import type { WorkBoardItem } from '../../../api/crewBoard'
 import type { SessionSummary } from '../../../types/sessionSummary'
-import { CREW_BOARD_EXPANDED_KEY, conductorModeRecap, crewAncestors, crewRowOpen, crewTree, doneWhen, firstSentence, goalDoneWhen, goalScope, goalSentence, latestChange, milestoneSentence, milestoneState, personAsks, readCrewBoardExpanded, summaryRecap, visibleCrewRows, type CrewTreeNode } from './ConductorModeCrewPanel'
+import { CREW_BOARD_EXPANDED_KEY, conductorModeRecap, crewAncestors, crewRowOpen, crewTree, CONDUCTOR_MILESTONES_SORT_KEY, doneWhen, firstSentence, goalDoneWhen, MILESTONE_SORT_LABEL_KEY, MILESTONE_SORTS, milestonesByDispatch, readMilestoneSort, searchMilestones, sortMilestones, goalScope, goalSentence, latestChange, milestoneSentence, milestoneState, personAsks, readCrewBoardExpanded, summaryRecap, visibleCrewRows, type CrewTreeNode } from './ConductorModeCrewPanel'
 
 const item = (over: Partial<WorkBoardItem>): WorkBoardItem => ({
   schema: 1, item_id: 'it_1', title: 'Menu', acceptance: { kind: 'human_approval' }, state: 'open', verdict: null,
@@ -370,5 +370,92 @@ describe('readCrewBoardExpanded', () => {
     localStorage.removeItem(CREW_BOARD_EXPANDED_KEY)
     expect(readCrewBoardExpanded()).toEqual({})
     expect(CREW_BOARD_EXPANDED_KEY).not.toBe('mc-sidebar-conductor-expanded')
+  })
+})
+
+describe('milestone order', () => {
+  it('orders the list by the instant each milestone was dispatched, across offsets', () => {
+    // 10:00+02:00 is 08:00Z, before 09:30Z; as text it sorts after.
+    const a = item({ item_id: 'a', created_at: '2026-12-07T09:30:00+00:00' })
+    const b = item({ item_id: 'b', created_at: '2026-12-07T10:00:00+02:00' })
+    const c = item({ item_id: 'c', created_at: '' })
+    expect(milestonesByDispatch([a, b, c]).map(i => i.item_id)).toEqual(['c', 'b', 'a'])
+  })
+
+  // Dispatched in order 1-4; finished 2, 3, then 1 and 4 together (the shape of a real board).
+  const row = (id: string, title: string, created: string, closed: string | null, report: string | null = null) =>
+    ({ item: item({ item_id: id, title, state: 'accepted', created_at: created, closed_at: closed, last_report_at: report }) })
+  const rows = [
+    row('1', 'Vision doc', '2026-12-07T22:23:08Z', '2026-12-07T22:39:59Z'),
+    row('2', 'plan review', '2026-12-07T22:23:17Z', '2026-12-07T22:27:34Z'),
+    row('3', 'CI guardrails', '2026-12-07T22:23:27Z', null, '2026-12-07T22:34:51Z'),
+    row('4', 'Market research', '2026-12-07T22:23:37Z', '2026-12-07T22:39:59Z'),
+  ]
+  const ids = (r: typeof rows) => r.map(x => x.item.item_id)
+
+  it('auto keeps open rows in dispatch order and puts the latest finished closed row first', () => {
+    expect(ids(sortMilestones(rows, 'auto', 'open'))).toEqual(['1', '2', '3', '4'])
+    // 1 and 4 finished together: the stable sort keeps their dispatch order.
+    expect(ids(sortMilestones(rows, 'auto', 'closed'))).toEqual(['1', '4', '3', '2'])
+  })
+
+  it('orders by start itself, whatever order the rows arrive in', () => {
+    const shuffled = [rows[2], rows[0], rows[3], rows[1]]
+    expect(ids(sortMilestones(shuffled, 'auto', 'open'))).toEqual(['1', '2', '3', '4'])
+    expect(ids(sortMilestones(shuffled, 'started-asc', 'closed'))).toEqual(['1', '2', '3', '4'])
+  })
+
+  it('applies a chosen sort to every group alike', () => {
+    for (const group of ['open', 'closed'] as const) {
+      expect(ids(sortMilestones(rows, 'started-asc', group))).toEqual(['1', '2', '3', '4'])
+      expect(ids(sortMilestones(rows, 'started-desc', group))).toEqual(['4', '3', '2', '1'])
+      expect(ids(sortMilestones(rows, 'updated-desc', group))).toEqual(['1', '4', '3', '2'])
+      expect(ids(sortMilestones(rows, 'updated-asc', group))).toEqual(['2', '3', '1', '4'])
+      // Case-insensitive, as the session list's name sort is.
+      expect(ids(sortMilestones(rows, 'name-asc', group))).toEqual(['3', '4', '2', '1'])
+      expect(ids(sortMilestones(rows, 'name-desc', group))).toEqual(['1', '2', '4', '3'])
+    }
+  })
+
+  it('reads a stored sort, and anything it does not know as auto', () => {
+    localStorage.setItem(CONDUCTOR_MILESTONES_SORT_KEY, 'updated-asc')
+    expect(readMilestoneSort()).toBe('updated-asc')
+    localStorage.setItem(CONDUCTOR_MILESTONES_SORT_KEY, 'date-desc')
+    expect(readMilestoneSort()).toBe('auto')
+    localStorage.removeItem(CONDUCTOR_MILESTONES_SORT_KEY)
+    expect(readMilestoneSort()).toBe('auto')
+    expect(MILESTONE_SORTS.every(s => MILESTONE_SORT_LABEL_KEY[s])).toBe(true)
+  })
+
+  it('searches title, summary and PR number, keeping the given order', () => {
+    const r = [
+      { item: item({ item_id: 'a', title: 'Host bring-up', summary: 'dtctl shim on PATH', pr: 4 }) },
+      { item: item({ item_id: 'b', title: 'Release v1.19.0', summary: 'Rebased the wizard', pr: 44 }) },
+      { item: item({ item_id: 'c', title: 'ＷＩＺＡＲＤ polish', summary: '' }) },
+    ]
+    expect(searchMilestones(r, 'DTCTL').map(x => x.item.item_id)).toEqual(['a'])
+    // Full-width letters fold to ASCII, as the Workers search does.
+    expect(searchMilestones(r, 'wizard').map(x => x.item.item_id)).toEqual(['b', 'c'])
+    expect(searchMilestones(r, '#4').map(x => x.item.item_id)).toEqual(['a', 'b'])
+    expect(searchMilestones(r, '44').map(x => x.item.item_id)).toEqual(['b'])
+    // "#" anchors at the number's first digit; a bare number matches anywhere in it.
+    const prs = [112, 12, 120].map(n => ({ item: item({ item_id: `p${n}`, title: 'x', summary: '', pr: n }) }))
+    expect(searchMilestones(prs, '#12').map(x => x.item.item_id)).toEqual(['p12', 'p120'])
+    expect(searchMilestones(prs, '12').map(x => x.item.item_id)).toEqual(['p112', 'p12', 'p120'])
+    expect(searchMilestones(r, '   ').map(x => x.item.item_id)).toEqual(['a', 'b', 'c'])
+  })
+
+  it('folds case the same way whatever the browser locale is', () => {
+    // A Turkish-locale browser lowercases "I" to dotless "ı" through toLocaleLowerCase.
+    const spy = vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(function (this: string) {
+      return String(this).replace(/I/g, 'ı').toLowerCase()
+    })
+    try {
+      const r = [{ item: item({ item_id: 'ci', title: 'CI guardrails' }) }]
+      expect(searchMilestones(r, 'ci').map(x => x.item.item_id)).toEqual(['ci'])
+      expect(searchMilestones(r, 'CI').map(x => x.item.item_id)).toEqual(['ci'])
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
