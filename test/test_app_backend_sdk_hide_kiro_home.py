@@ -300,6 +300,19 @@ def test_every_spawn_name_hands_the_folders_to_the_chokepoint(chokepoint, make_l
         assert folders <= set(kwargs["extra_hidden_dirs"]), kwargs
 
 
+@pytest.mark.parametrize("name", ["sandboxed_argv", "sandboxed_argv_async"])
+def test_the_folders_reach_a_plan_that_keeps_session_services(
+    chokepoint, make_layout, name
+) -> None:
+    prepare, prepare_async, _ = chokepoint
+    layout = make_layout("kiro-home")
+    _call(name, hide_data_home=True, hide_kiro_home=True, keep_session_services=True)
+    ((_args, kwargs),) = prepare.calls + prepare_async.calls
+    assert kwargs["keep_session_services"] is True, kwargs
+    folders = {os.path.realpath(layout.kiro), os.path.realpath(str(layout.kiro_home))}
+    assert folders <= set(kwargs["extra_hidden_dirs"]), kwargs
+
+
 def test_a_sandboxed_child_hands_the_keyword_to_the_one_resolution(
     make_layout, monkeypatch
 ) -> None:
