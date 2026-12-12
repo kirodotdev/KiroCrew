@@ -266,7 +266,7 @@ _STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = (
     # the cost is a ``[Live steering](url)`` link label, rewritten in place.
     # The automation frames (``[Subagent completion event]``,
     # ``[work-ledger wake]``, ``[auto-nudge cycle N]``, ``[Cron notification …]``,
-    # ``[work ledger — …]``) are deliberately NOT here: their genuine copies
+    # ``[session ledger — …]``) are deliberately NOT here: their genuine copies
     # arrive as turn text, which ``user_turn`` scans with this same set.
     re.compile(r"\[[^0-9A-Z\[\]]{0,8}LIVE[^0-9A-Z\[\]]{0,8}STEERING", re.IGNORECASE),
 )

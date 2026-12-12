@@ -635,8 +635,11 @@ _FOLDS: Final[dict[str, _Fold]] = {
         # One past the base. A slot's warm ledger cell applies the ledger carry of the
         # spelling its join leads with inside that spelling's units
         # (``projection_slot_memo._leading_run``), so a savepoint folded without that
-        # rule describes another state and retires cold.
-        state_version=_FOLD_STATE_VERSION_BASE + 1,
+        # rule describes another state and retires cold. Two past it: a savepoint from
+        # before ``written_at`` has no such key to carry. An older carry is read with
+        # an empty one (its build dated no field).
+        state_version=_FOLD_STATE_VERSION_BASE + 2,
+        carried_defaults=(("written_at", {}),),
     ),
     "work": _Fold(
         "work",

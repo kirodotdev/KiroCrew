@@ -264,6 +264,7 @@ _OPAQUE: Final[dict[str, str]] = {
     "approvals.by_decision": "a decision value",
     "subagents.by_id": "a subagent id",
     "ledger.artifacts": "an artifact name",
+    "ledger.written_at": "a record field an entry set (goal, phase or next)",
     "panel.data": "a key the publishing crew chose",
     "panel.owners": "an owning crew key",
     "otel_usage.turns": "an actor value",

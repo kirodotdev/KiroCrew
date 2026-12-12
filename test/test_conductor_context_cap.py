@@ -36,7 +36,7 @@ CONDUCTOR = "kirocrew-conductor"
 #: ``meta.notice`` on the trim's row: the contract the replay and the compaction card read.
 NOTICE = "context_cap"
 #: The block the stand-in session-ledger reader answers with.
-SNAPSHOT = "[work ledger — durable state for this session; authoritative over memory of prior cycles]\ngoal: ship"
+SNAPSHOT = "[session ledger — what this session last recorded]\ngoal: ship"
 
 
 @pytest.fixture(autouse=True)

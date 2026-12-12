@@ -102,6 +102,34 @@ def test_another_folds_carry_is_read_as_before():
     assert projection.carried_state(_carry("ledger", missing), "ledger", SLOT) is None
 
 
+def test_a_ledger_carry_written_before_written_at_keeps_its_record():
+    older = dict(projection.fold_slot_checkpoint("ledger", (), slot=SLOT).state)
+    del older["written_at"]
+    older.update(goal="ship it", phase="implementing")
+
+    read = projection.carried_state(_carry("ledger", older), "ledger", SLOT)
+
+    assert read == {**older, "written_at": {}}
+
+
+def test_a_fold_over_an_older_ledger_carry_dates_a_new_write_without_sharing_it():
+    older = dict(projection.fold_slot_checkpoint("ledger", (), slot=SLOT).state)
+    del older["written_at"]
+    older.update(goal="ship it")
+    record = Entry.from_dict(
+        {"type": "ledger/recorded", "seq": 4, "time": 2, "src": "gateway", "data": {"next": "n"}}
+    )
+    assert record is not None
+
+    folded = projection.advance(
+        projection.initial("ledger"), [_carry("ledger", older), record], slot=SLOT
+    )
+
+    assert folded.state["goal"] == "ship it"
+    assert set(folded.state["written_at"]) == {"next"}
+    assert projection_registry._FOLDS["ledger"].carried_defaults == (("written_at", {}),)
+
+
 def test_a_status_carry_written_now_round_trips():
     closed = Entry.from_dict(
         {

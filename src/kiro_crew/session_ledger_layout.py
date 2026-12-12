@@ -107,6 +107,11 @@ LedgerEntryTooLarge.__module__ = "kiro_crew.session_ledger"
 #: enters one of these; anything else is an in-flight phase.
 TERMINAL_PHASES = frozenset({"done", "abandoned"})
 
+#: How the upgrade carry's event note begins. The fold dates no field of an entry
+#: carrying it: the entry's time is when the carry ran, not when the document's goal,
+#: phase, next and rejected approach were written.
+CARRY_NOTE = "carried forward from this slot's pre-projection ledger document"
+
 #: Vocabulary for event lines. A phase change REQUIRES one of these; an event
 #: without a phase change coerces an unrecognized kind to ``note`` (the text
 #: is the payload there, the kind only a filter).
@@ -569,4 +574,5 @@ def _empty_state() -> dict[str, Any]:
         "created_at": "",
         "last_progress_at": "",
         "finished_at": "",
+        "written_at": {},
     }

@@ -327,7 +327,7 @@ text (`_neutralize_context_payload`'s `keep`).
 The structural set also covers KAS's `[LIVE STEERING …]` steer frame, which Crew
 never mints. The automation frames (`[Subagent completion event]`,
 `[work-ledger wake]`, `[auto-nudge cycle N]`, `[Cron notification …]`,
-`[work ledger — …]`) stay out of it: their genuine copies arrive as turn text,
+`[session ledger — …]`) stay out of it: their genuine copies arrive as turn text,
 which `user_turn` scans with the same set.
 Slack thread text and folder paths are also screened by `contains_injection` and
 **dropped** with an audit row — a span-local scrub cannot stop directive prose.
@@ -655,8 +655,8 @@ re-adds, once:
    only its protected room shrinks by this block's size. The slim resume re-sends it
    the same way, and a dashboard turn on a steer-capable backend gets it steered
    right after a mid-turn compaction (`session_events._on_compaction_status`).
-7. `[REINJECTED AFTER COMPACTION — work ledger]` — the session's open
-   [`[work ledger]` snapshot](#the-work-ledger-snapshot), via
+7. `[REINJECTED AFTER COMPACTION — session ledger]` — the session's open
+   [`[session ledger]` snapshot](../system-specs/modules/session-work-ledger.md), via
    `context_assembly/turn.py` → `ledger_reinjection_part`; withheld on minimal and
    read-blocked turns.
 8. `[REINJECTED AFTER COMPACTION — owner preferences]` — the session-start
