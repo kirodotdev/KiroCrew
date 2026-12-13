@@ -861,6 +861,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         # deepseek_env's type coercion (a str -> str map); the values are judged where
         # they are read (``tool_gate.harness_sandbox_mode``).
         harness_sandbox=_sections.coerce_deepseek_env(section.get("harness_sandbox")),
+        codex_external_sandbox=section.read("codex_external_sandbox", _safe_bool),
         sandbox_allow_no_isolation=bool(section.get("sandbox_allow_no_isolation")),
         sandbox_allow_unsandboxed_exec=bool(
             agent_data.get(

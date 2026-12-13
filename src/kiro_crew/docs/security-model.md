@@ -424,6 +424,15 @@ that should drive the host-versus-container decision at the end.
   `agent.sandbox_allow_unsandboxed_exec=false` refuses the unconfined spawns
   instead.
 
+- **An approved Codex command can read Codex's own credentials.** The mask
+  that hides other stores leaves Codex's sign-in file `~/.codex/auth.json`
+  readable, because Codex needs it, and every command Codex runs inherits that
+  access. So a command you approve, or one Trust mode approves for you, can
+  read every file Codex reads, including that file. Avoid Trust mode in Codex
+  chats. `agent.codex_external_sandbox` stays off by default because turning it
+  on lets commands Codex counts as safe, such as plain reads, run without
+  reaching Kiro Crew's gate at all.
+
 - **On Windows, Codex, OpenCode and Copilot CLI run behind a credential mask,
   not a sandbox.** They run at Low integrity: they cannot read the credential
   files Kiro Crew masks (`.aws`, `.ssh`, `.netrc`, Kiro Crew's own secrets) and

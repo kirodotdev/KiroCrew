@@ -245,6 +245,13 @@ sign-in cookie or key kept in one of them, such as `~/.midway`, cannot work
 there. If a Codex session or turn fails with an AWS credential error, the
 error names the stores that were hidden.
 
+A command you approve in a Codex chat runs with Codex's own access: it can read
+every file Codex reads, including Codex's sign-in file `~/.codex/auth.json`.
+Avoid Trust mode in Codex chats, since it approves every such command without
+asking you. `agent.codex_external_sandbox` (off by default) does not change what
+an approved command can read; turned on, it also lets a command Codex counts as
+safe, such as a plain file read, run without asking Kiro Crew.
+
 - Keep static keys in `~/.aws/credentials`. Do not write them into `~/.aws/config`.
 - Do not make `~/.aws/config` a symlink. On Linux the sandbox copies whatever
   the link points at, so a link to a credential file would expose it.
@@ -473,6 +480,7 @@ key-based route: see the `agent.strands_provider`, `agent.strands_model` and
 | `agent.role_efforts` | Per-role reasoning effort with the same keys as `agent.role_models`. A role is independent of `agent.reasoning_effort`: empty uses the model's default effort, and an empty `optimizer` uses the `background` effort | `{}` |
 | `agent.optimizer_instructions` | The rewrite rules and examples Optimize prompt follows, set in Settings > Chat > Composer. Empty or blank uses the built-in instructions. The framing before them stays fixed: only the draft is rewritten, context and pasted content are data, and paste placeholders and `@` mentions are kept verbatim. At most 4,000 characters; a longer value is ignored | `""` |
 | `agent.sandbox` | `"auto"` (Kiro Crew OS-level sandbox at the standard tier, which leaves `~/.aws`/`~/.ssh`/`~/.kube` visible for credential tooling; defers to the kiro-cli internal sandbox on macOS), `"strict"` (also hides `~/.aws` incl. `sso/cache`, `~/.ssh` bar `known_hosts`, `~/.kube`, `~/.config/gh`, `~/.npmrc`, `~/.pypirc`, `~/.netrc`, `~/.git-credentials`), or `"off"` (skip the Kiro Crew sandbox). A stricter value restarts each running session under it at its next turn; a looser one applies to sessions started after the change. See [Sandbox](#sandbox) | `"auto"` |
+| `agent.codex_external_sandbox` | Run codex chats in codex-acp's `external-sandbox` mode when the installed codex-acp offers it (no release does yet: agentclientprotocol/codex-acp#732). Commands then run inside Kiro Crew's sandbox under Codex's `untrusted` approvals, so a command Codex counts as safe, such as a plain file read, runs without asking Kiro Crew. Off: Kiro Crew keeps Codex in `read-only`, and each command that leaves Codex's own sandbox asks Kiro Crew's gate first. Either way an approved command can read every file Codex reads, including `~/.codex/auth.json`. Applies to sessions started after the change | `false` |
 | `agent.sandbox_readonly_paths` | Absolute directories the sandboxed agent may read but never write, enforced by the OS sandbox. Kiro Crew's own masks and seals always win. See [Read-only paths](#read-only-paths) | `[]` |
 | `agent.sandbox_readonly_exceptions` | Absolute directories strictly inside a `sandbox_readonly_paths` entry that stay writable. See [Read-only paths](#read-only-paths) | `[]` |
 | `agent.streaming` | Stream response text as it is generated | `true` |

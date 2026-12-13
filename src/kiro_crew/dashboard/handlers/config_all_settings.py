@@ -65,6 +65,9 @@ READONLY_REASONS: dict[str, str] = {
     # Off, a KAS web_fetch.blocked entry it cannot apply refuses no fetch
     # (acp/kas_unread_commands.py:237-249, acp/kas_permissions.py:1904-1905).
     "agent.kas_fail_closed_web_fetch_blocked": WHY_SAFETY,
+    # On, a codex command Codex counts as safe runs without reaching Crew's gate
+    # (agent_sdk/backends_routing.permission_value_for).
+    "agent.codex_external_sandbox": WHY_SAFETY,
     # The loader's _clamp_security_bounds raises a non-zero value below
     # SUBAGENT_TIMEOUT_MIN and logs it as possible tampering; the table range alone
     # (0..SUBAGENT_TIMEOUT_MAX) would let this page save one.
