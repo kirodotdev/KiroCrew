@@ -783,8 +783,11 @@ through one stream redactor per slot or card instead, so a credential cut across
 slices is read whole (`redaction_audience.for_socket`); a card's stream is seeded
 from the card's text so far on a socket that joins while it runs, ends at its
 done frame, or at its slot's `chat_done` when it holds nothing, and a snapshot of the
-card leaves it running. A card whose text the socket withheld at the per-socket bound
-of streams stays withheld there until its done frame, which carries its result.
+card leaves it running. One join seeds at most 160 000 characters of running cards'
+text (`_MAX_SEED_CHARS_PER_JOIN`), so a join costs the loop some 50 ms however many
+cards run. A card whose text does not fit, or that the socket withheld at the
+per-socket bound of streams, stays withheld there until its done frame, which carries
+its result: the card and its snapshot still show, without its live text.
 The same edges hand a teammate the plain copy of a chat the host could not start
 for want of an OS sandbox, whatever the switch reads: no backend
 (`SandboxUnavailableError`) or a launcher that failed as the agent started
