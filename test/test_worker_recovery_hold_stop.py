@@ -415,7 +415,7 @@ async def _row_miss_reads_the_item(clock, state, slot, rec, replies):
         ch._start_next_queued_turn, wr.open_item = drain, read
     if rec.task:
         rec.task.cancel()
-    assert wr.holding(state, slot)  # held again
+    assert not wr.holding(state, slot)  # the Stop in the read took the hold and its retry
     clock.advance(3600.0)
     await _run_releases(rec)
     await _stop(state, slot, replies)  # a second Stop, on the retry now running
@@ -477,15 +477,19 @@ def test_a_stop_at_every_point_of_a_held_retry(point, tmp_path, monkeypatch):
     turn_stops = state.sessions.stop_turn.await_count  # a Stop that reached a running turn
     if point == "no hold at all":
         assert (replies, give_up_rows, ran, turn_stops) == (["not running"], 0, [""], 0)
-    elif point in ("release running", "failed release, its miss reads the item"):
-        # Parked, short of the rule: a Stop while the release awaits inside the drain
-        # (only a Shared Crew parked-card probe suspends there), or while a failed
-        # release's miss reads the item (``_missed`` holds the Stop handler across
-        # that read and puts it back after), finds no held record and no running
-        # turn, so the retry starts. A second Stop stops that turn.
-        assert replies[0] == "not running" and give_up_rows == 0
+    elif point == "release running":
+        # A Stop while the release awaits inside the drain finds the handler the
+        # release keeps until the drain returns: the retry is dropped, and the drain
+        # then starts the person's message, which a second Stop stops.
+        assert replies[0] == _DROPPED and give_up_rows == 1
         assert replies[1] not in ("not running", _DROPPED) and turn_stops == 1
-        assert started == [SYNTHETIC_RECOVERY_KIND] and _kinds(slot) == [""]
+        assert started == [""] and _kinds(slot) == []
+    elif point == "failed release, its miss reads the item":
+        # A Stop while a failed release's miss reads the item finds the handler the
+        # miss keeps across that read: the retry is dropped and no new hold is set. (The
+        # row's item reads each send a Stop, so the replies come in the order they end.)
+        assert replies.count(_DROPPED) == 1 and give_up_rows == 1
+        assert SYNTHETIC_RECOVERY_KIND not in ran and turn_stops == 0
     elif point == "retry started and running":
         assert replies[0] not in ("not running", _DROPPED) and turn_stops == 1
         assert started == [SYNTHETIC_RECOVERY_KIND] and _kinds(slot) == [""]

@@ -274,7 +274,9 @@ def test_a_signed_out_release_resets_the_miss_count(monkeypatch) -> None:
     rec.trace_misses["w"] = wr.MAX_TRIES - 1
     released: list[str] = []
 
-    async def start_next(_state: Any, slot: Any) -> bool:
+    async def start_next(_state: Any, slot: Any, *, before_dispatch: Any = None) -> bool:
+        if before_dispatch is not None and not before_dispatch():
+            return False
         released.append(slot.key)
         return True
 
@@ -333,7 +335,7 @@ def test_a_signed_out_release_that_starts_nothing_keeps_the_miss_count(monkeypat
     rec.state.push_slots_update = lambda: None
     rec.trace_misses["w"] = wr.MAX_TRIES - 1
 
-    async def held(_state: Any, _slot: Any) -> bool:
+    async def held(_state: Any, _slot: Any, **_kw: Any) -> bool:
         return False  # a crew pause or the memory barrier holds it
 
     monkeypatch.setattr(ch, "_start_next_queued_turn", held)
