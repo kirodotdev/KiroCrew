@@ -22,8 +22,9 @@ may hold the governance ceilings as they were when it was prepared), so a second
 prepares again.
 
 **Stopping the tree.** ``kill_and_reap(proc, tree=True)`` accepts only a ``Process``
-:func:`spawn_limited` returned, never a pid or another handle. :func:`spawn_limited`
-reads the child's start id as soon as the child starts, and the tree is read only from
+:func:`spawn_limited` or :func:`~kiro_crew.apps.backend_sdk.python_spawn.spawn_python`
+(level 87) returned, never a pid or another handle. Each start reads the child's start id
+as soon as the child starts (:func:`_record_spawned`), and the tree is read only from
 that process. On POSIX, while the child is still unreaped, it reads the child's
 descendants first, before any signal reparents one, each as a ``(pid, start id)`` pair
 bound to the parent it was listed under (``platform_compat.pinned_descendants``). The
@@ -97,8 +98,9 @@ _LOCK = threading.Lock()
 #: Token -> what its plan may start, or :data:`_SPENT`. Weak, so a dropped plan
 #: takes its entry with it.
 _ISSUED: weakref.WeakKeyDictionary[_Token, _Issued | object] = weakref.WeakKeyDictionary()
-#: Every ``Process`` :func:`spawn_limited` returned, for ``kill_and_reap(tree=True)``, with
-#: the start id its pid carried as it started (``None`` when it could not be read).
+#: Every ``Process`` :func:`spawn_limited` or ``spawn_python`` returned, for
+#: ``kill_and_reap(tree=True)``, with the start id its pid carried as it started (``None``
+#: when it could not be read). :func:`_record_spawned` is its one writer.
 _SPAWNED: weakref.WeakKeyDictionary[asyncio.subprocess.Process, str | None] = (
     weakref.WeakKeyDictionary()
 )
@@ -241,12 +243,20 @@ async def spawn_limited(
         start_new_session=start_new_session and platform_compat.IS_POSIX,
         creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP if start_new_session else 0,
     )
-    # Read at once, before this coroutine yields, so the pid is still the child just
-    # started. The read is in-process and does not block.
+    _record_spawned(proc)
+    return proc
+
+
+def _record_spawned(proc: asyncio.subprocess.Process) -> None:
+    """Record *proc*, just started here, with its start id, for ``kill_and_reap(tree=True)``.
+
+    Called by each start right after its spawn returns, before the start yields again,
+    so the pid is still the child just started. The read is in-process and does not
+    block.
+    """
     start_id = platform_compat.get_process_start_id(proc.pid)
     with _LOCK:
         _SPAWNED[proc] = start_id
-    return proc
 
 
 def _spawned_here(proc: object) -> bool:
@@ -257,7 +267,7 @@ def _spawned_here(proc: object) -> bool:
 
 
 def _descendants_of(pid: int, start_id: str | None) -> list[tuple[int, str]] | None:
-    """The tree under the child :func:`spawn_limited` started as *pid*, or ``None``.
+    """The tree under the child a start of this module's map recorded as *pid*, or ``None``.
 
     The walk counts only when *pid* still carries *start_id* after it. A pid is not
     handed on while its process is unreaped, and a start id never recurs, so the root
@@ -297,15 +307,16 @@ def _kill_pinned(descendants: list[tuple[int, str]]) -> None:
 
 
 async def kill_tree_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | None) -> None:
-    """``kill_and_reap(proc, tree=True)``: refuse a handle :func:`spawn_limited` did not return.
+    """``kill_and_reap(proc, tree=True)``: refuse a handle no start of this module recorded.
 
-    The refusal comes before anything is signalled. The kills and the reap run shielded,
-    so a cancelled caller still leaves no child behind.
+    Only a ``Process`` :func:`spawn_limited` or ``spawn_python`` returned is taken. The
+    refusal comes before anything is signalled. The kills and the reap run shielded, so
+    a cancelled caller still leaves no child behind.
     """
     if not _spawned_here(proc):
         raise TypeError(
-            "kill_and_reap(tree=True) takes only a Process spawn_limited returned, "
-            f"not {type(proc).__name__}"
+            "kill_and_reap(tree=True) takes only a Process spawn_limited or spawn_python "
+            f"returned, not {type(proc).__name__}"
         )
     with _LOCK:
         start_id = _SPAWNED.get(proc)

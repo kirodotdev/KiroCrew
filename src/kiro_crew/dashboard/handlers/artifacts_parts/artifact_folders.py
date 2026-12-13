@@ -31,6 +31,8 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _err,
     _json_response,
     _non_owner_refusal,
+    _notify_artifact_folders_changed,
+    _notify_artifact_update,
     _read_json_body,
     _resolve_folder_ref_off_loop,
     _run_off_loop,
@@ -592,6 +594,15 @@ async def api_artifact_folder_delete(request: web.Request) -> web.Response:
         )
         return _err(str(exc), status=500)
     _cancel_artifact_folder_icon_tasks(summary.get("deleted_folder_ids") or [fid])
+    # Every open window drops what left: each artifact the cascade destroyed is a
+    # delete like the single-artifact route's (an open page of it says so), and the
+    # folder list is re-read for the folders, which no artifact frame names.
+    # shortcut: each deleted frame also re-reads the library list in every window, so a
+    # cascade of N artifacts costs up to N list reads per window; send one batched
+    # deleted frame if large cascades show up as load.
+    for gone in summary.get("deleted_artifact_slugs", []):
+        _notify_artifact_update(state, gone, 0, deleted=True)
+    _notify_artifact_folders_changed(state)
     kept = list(summary.get("kept_published_artifact_slugs", []))
     _audit(
         tool="artifact_folder_delete",

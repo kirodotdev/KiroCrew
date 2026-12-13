@@ -369,11 +369,12 @@ function SignInBody({
  * Signed in: the account header (`SignedInSummary`), with an explicit "sign-in
  * expired" state that asks the user to sign in again instead of quietly falling
  * back to kiro-cli's login.
- * Signed out while sessions run on kiro-cli's login (`using_kiro_cli`): the
- * header names that account (`KiroCliSignedInHeader`), the notice under it says
- * signing in here is optional, and the sign-in choices show in place below (a
- * teammate's notice names only the account, and the owner-only notice stands in
- * for the choices).
+ * On Kiro Agent it says nothing about a kiro-cli sign-in on the same computer,
+ * even while sessions run on it: signed out here, it is the signed-out card.
+ * Signed out on the Kiro CLI harness (`kiro_cli_harness`): the header names the
+ * kiro-cli account (`KiroCliSignedInHeader`), the notice under it says the agents
+ * run as it, and the sign-in choices show in place below (the owner-only notice
+ * stands in for them for a teammate).
  * SettingsPage draws the Credits card under it while signed in.
  *
  * Rendered by SettingsPage on its own tab while the build offers Kiro sign-in
@@ -414,11 +415,11 @@ export function KiroSignInCard() {
   const signedOut = observed !== undefined && !authenticated
   // A Shared Crew teammate cannot sign the Crew in: their hero says it is not signed in.
   const { notOwner } = useViewerIsNotOwner()
-  // Signed out here while sessions run on kiro-cli's login: the header names that
-  // account, and this app's own sign-in choices still show in place under it.
-  // The code step keeps the normal header, which names the step.
+  // Signed out here on the Kiro CLI harness, which runs on kiro-cli's login: the
+  // header names that account, and this app's own sign-in choices still show in
+  // place under it. The code step keeps the normal header, which names the step.
   const cliAccount = useKiroCliAccountName(sources)
-  const cliHeader = signedOut && (notice === 'using_kiro_cli' || notice === 'kiro_cli_harness') && !back
+  const cliHeader = signedOut && notice === 'kiro_cli_harness' && !back
   const engine = useObservedEngineStatus()
   // The engine signs in with the key: the header says so in place of "Sign in to
   // Kiro", and the sign-in choices under it stay, as an option.

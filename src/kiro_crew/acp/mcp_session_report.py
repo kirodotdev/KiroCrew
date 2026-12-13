@@ -126,7 +126,7 @@ NOT_MOUNTED_REASON = "check the server's command, then start a new session"
 #: withdrawal, ``harness.kas_spec_projection.withdrawn_worker_stubs``) and of the
 #: session array an array harness is handed (``session_mcp.session_mcp_servers``
 #: *withheld_out*, the codex mirror's per-tool withhold, and the claude mirror's
-#: whole-array withhold).
+#: whole-array withhold), and of pi's handoff file (``harness.pi.pi_mcp_handoff_payload``).
 WITHHELD_REGISTRY = "registry"
 WITHHELD_SWITCHED_OFF = "switched_off"
 WITHHELD_FEATURE_OFF = "feature_off"
@@ -140,6 +140,10 @@ WITHHELD_TOOL_LIMIT = "tool_limit"
 #: Kiro Crew does not govern the session's ``.claude/settings.local.json``, so the
 #: claude mirror withholds the whole array.
 WITHHELD_SETTINGS_UNGOVERNED = "settings_ungoverned"
+#: pi refuses the server's name, or would read its transport, an env value or a
+#: header differently, so pi's handoff file leaves it out.
+WITHHELD_NAME_REFUSED = "name_refused"
+WITHHELD_TRANSPORT_REFUSED = "transport_refused"
 WITHHELD_REASONS = frozenset(
     {
         WITHHELD_REGISTRY,
@@ -150,6 +154,8 @@ WITHHELD_REASONS = frozenset(
         WITHHELD_NO_TRANSPORT,
         WITHHELD_TOOL_LIMIT,
         WITHHELD_SETTINGS_UNGOVERNED,
+        WITHHELD_NAME_REFUSED,
+        WITHHELD_TRANSPORT_REFUSED,
     }
 )
 
@@ -854,6 +860,10 @@ class McpSessionReport:
     #: from the latest status snapshot. Names and kinds only, never a value.
     _blocked: dict[str, str] = field(default_factory=dict)
     _identity_provider: str = ""
+    #: The servers this session sent with ``oauth.mode`` ``client-credentials``
+    #: (:meth:`record_client_credentials`), so a client-secret row can say plainly
+    #: that they need one.
+    _client_credentials: tuple[str, ...] = ()
     #: Name -> the count of the frame that last reported it (:meth:`record_frame`),
     #: for the names a FRAME put where they are, as opposed to ones Kiro Crew
     #: recorded itself (a pruned server, a governed drop, a mount-check finding).
@@ -990,6 +1000,7 @@ class McpSessionReport:
         self._failures.clear()
         self._blocked = {}
         self._identity_provider = ""
+        self._client_credentials = ()
         self._reattempting = frozenset()
         self._start_timed_out.clear()
         self._reload_pending = ()
@@ -1147,29 +1158,39 @@ class McpSessionReport:
         self.withheld_omitted = refused + more
         self._withheld_waits = wait_for_host
 
+    def record_client_credentials(self, names: Iterable[Any]) -> None:
+        """Record the servers this session sent with ``oauth.mode``
+        ``client-credentials`` (``mcp_report_bound.client_credentials_names``),
+        right after :meth:`begin_session`, which clears it. Names only, cleaned
+        like every other name, at most the status cap."""
+        sent: list[str] = []
+        for name in names:
+            clean = sanitize_sink_text(name, _NAME_CAP) if isinstance(name, str) else ""
+            if clean and clean == name:
+                sent.append(name)
+        self._client_credentials, _ = keep(sent, _STATUS_CAP)
+
     def withheld(self) -> dict[str, str]:
         """``{server: reason code}`` for each recorded withhold the host has not contradicted.
 
         Host evidence wins: a name the session's array carries (:attr:`configured`),
         or that the host reported in any state (a bucket, a status snapshot entry,
         a registry drop), is left out, and so is one a config write put in
-        ``reload_pending``. A registry withhold is left out until the host has
-        reported anything (``_heard``): KAS may still run that name from a route
-        Kiro Crew does not see, and its first frames say so. A record made with
-        ``wait_for_host=False`` does not wait.
+        ``reload_pending``. A pi handoff refusal stays though the array carries it:
+        pi mounts only what its handoff file names. A registry withhold is left out
+        until the host has reported anything (``_heard``): KAS may still run that
+        name from a route Kiro Crew does not see, and its first frames say so. A
+        record made with ``wait_for_host=False`` does not wait.
         """
         if not self._withheld:
             return {}
-        seen = {
-            *self._tracked(),
-            *self.registry_dropped,
-            *self.configured,
-            *self._reload_pending,
-        }
+        seen = {*self._tracked(), *self.registry_dropped, *self._reload_pending}
+        handoff = (WITHHELD_NAME_REFUSED, WITHHELD_TRANSPORT_REFUSED)
         return {
             name: code
             for name, code in self._withheld.items()
             if name not in seen
+            and (code in handoff or name not in self.configured)
             and (code != WITHHELD_REGISTRY or self._heard or not self._withheld_waits)
         }
 
@@ -1178,8 +1199,8 @@ class McpSessionReport:
         return self.unreported(self.declared)
 
     def unreported(self, names: tuple[str, ...]) -> tuple[str, ...]:
-        """*names* with no ready, failed or awaiting-authorization report yet, in order."""
-        reported = {*self._ready, *self._failed, *self._awaiting_auth}
+        """*names* with no ready, failed, awaiting-authorization or disabled report yet, in order."""
+        reported = {*self._ready, *self._failed, *self._awaiting_auth, *self._host_disabled}
         return tuple(name for name in names if name not in reported)
 
     def declared_never_reported(self) -> tuple[str, ...]:
@@ -1195,7 +1216,7 @@ class McpSessionReport:
         return tuple(missing)
 
     def declared_not_ready(self) -> tuple[str, ...]:
-        """Declared servers this session cannot use: failed, awaiting auth or unreported.
+        """Declared servers this session cannot use: failed, awaiting auth, disabled or unreported.
 
         Servers past the cap are not tracked, so nothing can say they are ready:
         they are counted as one trailing entry rather than read as fine.
@@ -1399,9 +1420,8 @@ class McpSessionReport:
         return changed
 
     def has_reported(self, name: Any) -> bool:
-        """True when *name* is in any bucket: it sent a frame of its own."""
-        clean = sanitize_sink_text(str(name or ""), _NAME_CAP)
-        return any(clean in b for b in (self._ready, self._failed, self._awaiting_auth))
+        """True when the report holds a settled state for *name* (see :meth:`unreported`)."""
+        return not self.unreported((sanitize_sink_text(str(name or ""), _NAME_CAP),))
 
     def server_claim(self, name: str) -> str:
         """Whether this session holds the server *name*, as far as the report can tell.
@@ -1424,8 +1444,10 @@ class McpSessionReport:
 
         Each lands in the FAILED bucket with :data:`NOT_MOUNTED_REASON`, so every
         reader of that bucket (the MCP panel, :meth:`problem_summary`) shows it
-        with no new field. A server that already reported, in any bucket, is
-        left alone: its own frame is better evidence than the broker's silence.
+        with no new field. A server that already reported (:meth:`has_reported`)
+        is left alone: its own frame is better evidence than the broker's silence.
+        The finding lands outside any frame, after a reader may already follow
+        the report, so a change is announced through :attr:`on_change` here.
         Returns the names recorded.
         """
         recorded: list[str] = []
@@ -1435,10 +1457,12 @@ class McpSessionReport:
             name = sanitize_sink_text(raw, _NAME_CAP)
             if not name or name in recorded:
                 continue
-            if any(name in b for b in (self._ready, self._failed, self._awaiting_auth)):
+            if self.has_reported(name):
                 continue
             if self._record(_ACTION_INIT_FAILURE, name, NOT_MOUNTED_REASON):
                 recorded.append(name)
+        if recorded:
+            self._announce()
         return recorded
 
     def record_sign_in_asked(self, names: Any) -> list[str]:
@@ -1570,7 +1594,7 @@ class McpSessionReport:
             for name, status, needs_sign_in, error in snapshot.servers:
                 if needs_sign_in or (status == "failed" and name in self._unauthorized):
                     action = _ACTION_OAUTH
-                elif status in ("failed", "disabled"):
+                elif status == "failed":
                     action = _ACTION_INIT_FAILURE
                 elif status == "connected":
                     action = _ACTION_INITIALIZED
@@ -1579,7 +1603,13 @@ class McpSessionReport:
                     self._forget_sign_in_suspected(name)
                     # A reconnect is pending, not the old connection or failure. A
                     # server awaiting sign-in stays: its consent link is still open.
-                    for bucket in (self._ready, self._failed):
+                    # A disabled one is switched off, not failed: ``_host_disabled``
+                    # holds it (``not_ready``'s ``disabled``), so it leaves every bucket.
+                    leaves: tuple[list[str], ...] = (self._ready, self._failed)
+                    if status == "disabled":
+                        leaves = (*leaves, self._awaiting_auth)
+                        self._start_timed_out.discard(name)
+                    for bucket in leaves:
                         if name in bucket:
                             bucket.remove(name)
                             changed = True
@@ -1939,6 +1969,10 @@ class McpSessionReport:
         # (``mcp_report_bound.BLOCKED_*``), and the IdP's display name.
         if self._blocked:
             out["blocked"] = dict(self._blocked)
+            # Which of them always need a client secret: a client-credentials server.
+            cc = [n for n in self._client_credentials if n in self._blocked]
+            if cc:
+                out["client_credentials"] = cc
         if self._identity_provider:
             out["identity_provider"] = self._identity_provider
         return out

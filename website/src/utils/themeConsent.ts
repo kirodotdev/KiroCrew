@@ -29,6 +29,7 @@
  *    from an older build is NOT a grant.
  */
 import { safeGetItem, safeRemoveItem, safeSetItem } from './safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** localStorage key prefix for the per-slug persona grant. */
 export const CONSENT_PREFIX = 'mc-theme-consent-'
@@ -137,6 +138,7 @@ export function hasAnyConsent(slug: string): boolean {
  * tab. An entry is newer than whatever storage holds for that slug.
  */
 const fallbackChoices = new Map<string, ExperienceChoice>()
+registerModuleStateReset(() => fallbackChoices.clear())
 
 /**
  * The choice for `slug`, or null when the user has not answered. A choice kept

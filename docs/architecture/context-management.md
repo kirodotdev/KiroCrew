@@ -608,7 +608,9 @@ answer through `messaging.dispatch.ChannelTurns`; `test/test_reinjection_gate.py
 pins that per module. The flag is also kept in the session map
 (`session_map.COMPACTED_FLAG`) until a turn lands, so a restart or resume before
 then does not lose it: that resume's slim prompt carries the list below too, and
-a fresh start drops the copy. `build_message` then
+a fresh start drops the copy. "Lands" is the same verdict that keeps the flag
+clear: `rearm_reinjection` settles the copy for a turn that consumed the flag,
+landed and saw no backend compaction, so the copies never disagree. `build_message` then
 re-adds, once:
 
 1. the memory activity index and the `[Memory tools]` line;
@@ -699,8 +701,21 @@ re-adds, once:
     sub-agent run or a session opened with `session_create` is still told what its
     parent withheld. Nothing when nothing was withheld.
 
-If that turn does not land (cancelled, refused, errored), `rearm_reinjection` puts
-the flag back, so the context is never lost to a failed turn. A minimal-context turn
+If that turn does not land (cancelled, stalled, refused, errored, no completion),
+`rearm_reinjection` puts the flag back, so the context is never lost to a failed
+turn. A turn the backend cut at its token or step cap (`max_tokens`,
+`max_turn_requests`) did land: the backend keeps it, so the channel, cron and
+heartbeat loops pass `reinjection_landed` (or `driver_reinjection_landed`) to the
+re-arm, and no second copy goes out. The dashboard re-arms on the same verdict
+(`prompt_assembly._copy_landed`): a turn it counts as landed (`_turn_lands`) keeps
+the copy owed unless its completion arrived with a kept stop; an empty-response
+give-up counts against it only when it left the prompt unanswered (no tool, thought
+or shown text), and a turn whose next session will not hold its prompt (a discarded
+conversation, a reset before a real `end_turn`) keeps it owed. The
+task runner keeps its success verdict: a capped turn ends its step as failed,
+with no further attempt on that session. That verdict is the
+re-arm's only; `stop_reason_landed` still gates `note_turn_landed` and the other
+settles. A minimal-context turn
 gets back only the agent contract and the reply-style preferences; the critical
 rules, the scope notice, memory index, skills index, lessons, steering resources, folder steering,
 member section and work ledger stay withheld
@@ -1128,7 +1143,7 @@ per-member permission control; both exist today, in the forms above.
 | Which block is which, and how big it was | `src/kiro_crew/context_blocks.py` (`_MARKERS`, `_CLOSERS`, `measure_prompt`) |
 | Budgets, caps, the protected ceiling | `src/kiro_crew/context_assembly/budget.py` (`_budget`, `_ResolvedCaps`, `admit_background`), `src/kiro_crew/context.py` (`_resolve_caps`) |
 | Marker and fence scrubs of untrusted text | `src/kiro_crew/context_assembly/markers.py`, `src/kiro_crew/context.py` (`_neutralize_structural_markers`) |
-| Replay and recall projection | `src/kiro_crew/context_assembly/replay.py`, `src/kiro_crew/context.py` (`build_session_replay`, `_recall_rows`) |
+| Replay and recall projection | `src/kiro_crew/context_assembly/replay.py`, `src/kiro_crew/context_assembly/cancelled_turn_rows.py` (the rows a cancelled-turn restore reads), `src/kiro_crew/context.py` (`build_session_replay`, `_recall_rows`) |
 | Memory block contents | `src/kiro_crew/memory.py` (`get_context`, `activity_index`, `get_activity_context`) |
 | Lessons | `src/kiro_crew/learn.py`, `src/kiro_crew/vector_memory_runtime/lesson_write.py` (`write_lesson`), `src/kiro_crew/vector_memory_runtime/lessons.py` (the lesson readers, ranking and tiered rendering) |
 | Skill index, pinned bodies, discovery | `src/kiro_crew/skill_runtime/delivery.py` (`get_context`), `src/kiro_crew/skills_body_reads.py` (`load_skill`) |

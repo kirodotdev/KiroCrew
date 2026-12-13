@@ -5,7 +5,8 @@ thread, a thread linked to a dashboard chat) hands a Slack message to a dashboar
 session. It stamps the message's row, and its queue entry when the session is busy,
 with one line naming the sender (:func:`sender_label`). The turn that runs the text puts
 that line in its prompt as the ``[CURRENT USER]`` line the Slack path's own turns carry
-(:func:`label_of`), so each message reaches the agent with its own sender.
+(:func:`label_of`), so each message reaches the agent with its own sender. A thread reply
+that may be people talking to each other also carries :data:`JUDGE_NOTE`.
 
 The line is data for the agent to read. No gate reads it: every permission decision
 stays on the sender id, checked in the code that makes it. The display name is text its
@@ -24,6 +25,21 @@ from kiro_crew.security.helpers import contains_injection
 
 #: Row and queue-entry meta key holding the line. Only the Slack route writes it.
 SENDER_META_KEY = "slack_user"
+
+#: Said before the request on the turn of a thread reply that names the bot nowhere and
+#: may go unanswered (``route_linked_thread``). That turn mirrors only a reply, so its
+#: quiet end leaves nothing in the thread. The note grants nothing: the quiet end's own
+#: gate decides (``session_directive_apply_slot._nothing_to_do``). Each new turn retires
+#: the thread's earlier buttons, which is why an open ask is still answered.
+JUDGE_NOTE = (
+    "This Slack message does not @-mention you, and other people write in this thread. "
+    "Judge first who it is for. It is for you when it asks you something, gives you a "
+    "task, or follows up on your own last answer: then answer as usual. When people are "
+    "talking to each other, stay out of it: write no text and end the turn with "
+    "`nothing_to_do`. Nothing is posted in the thread for this turn, not even the note. "
+    "While an ask of yours is open, its rule comes first: one short waiting line and "
+    "its same `[OPTIONS:]` row.\n"
+)
 
 _NAME_MAX = 64
 #: Longer than any line :func:`sender_label` builds.

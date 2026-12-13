@@ -182,11 +182,11 @@ class TestTheEffortChannel:
         The pi corpus has no config-value refusal for ``_is_config_value_rejection`` to
         read, so the push must never send a raw level pi did not advertise.
         """
-        from kiro_crew.providers import acp as provider_module
+        from kiro_crew.acp.client_model_selection import apply_effort_config_option
 
-        body = inspect.getsource(provider_module.AcpProvider._set_effort_config_option)
+        body = inspect.getsource(apply_effort_config_option)
 
-        assert "effort_config_option_value(self._client.backend, level, advertised)" in body
+        assert "effort_config_option_value(backend, level, advertised)" in body
         assert "EFFORT_LEVELS.index(level)" not in body
         assert "EFFORT_LEVELS.index(target)" in body
 
@@ -194,12 +194,14 @@ class TestTheEffortChannel:
         """Four sites write a level; one writing it raw is the divergence the resolver
         exists to prevent -- the session runs a level the UI does not report."""
         from kiro_crew.acp import client as client_module
+        from kiro_crew.acp.client_model_selection import apply_effort_config_option
         from kiro_crew.knowledge import llm_pool
         from kiro_crew.providers import acp as provider_module
 
-        assert "effort_config_option_value(" in inspect.getsource(
+        assert "apply_effort_config_option(" in inspect.getsource(
             provider_module.AcpProvider._set_effort_config_option
         )
+        assert "effort_config_option_value(" in inspect.getsource(apply_effort_config_option)
         assert "effort_config_option_value(" in inspect.getsource(
             client_module._push_model_via_effort_split
         )
@@ -595,13 +597,13 @@ class TestThePushNeverNeedsARefusal:
         requested level raw -- fails here rather than quietly reintroducing the
         dependency on an unmeasured refusal shape.
         """
-        from kiro_crew.providers import acp as provider_module
+        from kiro_crew.acp.client_model_selection import apply_effort_config_option
 
-        body = inspect.getsource(provider_module.AcpProvider._set_effort_config_option)
+        body = inspect.getsource(apply_effort_config_option)
 
-        assert "EFFORT_LEVELS[: start + 1]" in body
-        assert "_is_config_value_rejection(exc, effort_option)" in body
-        assert "effort_config_option_value(self._client.backend, level, advertised)" in body
+        assert "EFFORT_LEVELS[: EFFORT_LEVELS.index(target) + 1]" in body
+        assert "_is_config_value_rejection(exc, option)" in body
+        assert "effort_config_option_value(backend, level, advertised)" in body
 
 
 # What pi-acp 0.0.34 answered, driving pi 0.87.1, when ``session/set_config_option``

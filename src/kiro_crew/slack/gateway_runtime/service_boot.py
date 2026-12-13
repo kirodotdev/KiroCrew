@@ -279,7 +279,11 @@ async def _init_services(self: GatewayOrchestrator) -> None:
     except Exception:
         logger.debug("Agent spec verification failed", exc_info=True)
 
-    self.slack = RealSlackClient(self._bot_token) if self._slack_enabled else None
+    # Socket mode is enabled only with a bot token; relay mode may hold none, and
+    # then has no Web API client yet (its door answers 503 until it has one).
+    self.slack = (
+        RealSlackClient(self._bot_token) if self._slack_enabled and self._bot_token else None
+    )
     # Slack agent sessions (status, title, native Stop): the driver is attached
     # at boot and reads slack.agent_sessions (and the install's capability) live.
     from kiro_crew.slack.agent_sessions.status import configure as _configure_agent_sessions
@@ -828,6 +832,10 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
         self.dashboard_state.slack_client = self.slack
     if self.dashboard_state:
         self.dashboard_state.no_crons = self._no_crons  # dashboard mode
+        # The cron service is created before this state, so the wiring where the
+        # service is created finds no state on a first start. Without a callback a
+        # store another process wrote reloads with no refresh for an open page.
+        self.cron_svc.set_refresh_callback(self.dashboard_state.push_refresh)
         # The dashboard restart takes the scheduler's pause, drain and fence, and
         # ``kirocrew restart --when-idle`` and the restart confirm read the one
         # quiescence census.
@@ -1105,6 +1113,7 @@ async def run(self: GatewayOrchestrator) -> None:
         await asyncio.to_thread(require_kas_harness, self._cfg, test_mode=self._test_mode)
 
     # ── Initialise all services ──
+    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
     from kiro_crew.slack.events import SeenCache, init_socket_mode
     from kiro_crew.slack.interactions import init as init_interactions
 
@@ -1662,7 +1671,13 @@ async def run(self: GatewayOrchestrator) -> None:
     # are offloaded individually within the coroutine instead, preserving
     # the security-relevant early-return ordering.  Pinned by
     # test_slack_events_coverage.py::TestInitSocketMode.
-    await init_socket_mode(self, seen)
+    if self._slack_transport == SLACK_TRANSPORT_RELAY:
+        # No socket: the relay's Slack door takes events (slack.relay_inbound).
+        from kiro_crew.slack.relay_inbound import init_relay_mode
+
+        await init_relay_mode(self, seen)
+    else:
+        await init_socket_mode(self, seen)
 
     await self._start_channel_transports()
 

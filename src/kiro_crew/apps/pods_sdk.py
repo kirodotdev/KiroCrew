@@ -67,14 +67,23 @@ Nothing here names an app, and nothing holds per-caller state.
 from __future__ import annotations
 
 import asyncio
+import atexit
+import contextvars
+import functools
 import logging
 import os
+import threading
 import time
-from typing import Any, NamedTuple
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, NamedTuple, TypeVar
 
 from kiro_crew.apps import flag_grant
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 #: The manifest key under ``permissions`` that declares this capability.
 PERMISSION = "pods"
@@ -117,6 +126,9 @@ MAX_RECORDED_PATH_CHARS = 200
 #: mint included, ends by then. Far inside the wait a ``pod up`` or ``pod down`` of the
 #: same name gives the lock before it refuses.
 HOLD_BUDGET_SECS = 60.0
+#: Workers for the seam's blocking calls. The pod seam's blocking work runs on its own
+#: bounded pool, so a long lock wait never holds the gateway's shared pool.
+MAX_POD_WORKERS = 4
 
 _OP_API = "pod.api"
 _OP_TOKEN = "pod.token"
@@ -229,6 +241,47 @@ def _pinned(read_json: Any, cfg: Any, name: str, expected: str, row: _Row) -> No
         raise _refuse(row, CHECKOUT_MISMATCH, reason)
 
 
+_pool: ThreadPoolExecutor | None = None  # process-cache-ok: worker threads, no per-test data
+_pool_lock = threading.Lock()
+
+
+def _pod_executor() -> ThreadPoolExecutor:
+    """Return the seam's pool, creating it on first use. Threads are named ``mc-pods``."""
+    global _pool
+    if _pool is None:
+        with _pool_lock:
+            if _pool is None:
+                _pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=MAX_POD_WORKERS,
+                    thread_name_prefix="mc-pods",
+                )
+                atexit.register(_pool.shutdown, wait=False, cancel_futures=True)
+    return _pool
+
+
+async def _on_pod_pool(fn: Callable[..., _T], *args: Any) -> _T:
+    """Run *fn* on the seam's pool as ``asyncio.to_thread`` runs it on the default one.
+
+    The caller's context is copied first, as ``asyncio.to_thread`` copies it. The first
+    call builds the pool on a worker thread, because building it starts threads on the
+    building thread and the event loop must not wait on that. A host that refuses the
+    pool a thread runs *fn* on the shared pool instead, and the next call tries the
+    build again.
+    """
+    context = contextvars.copy_context()
+    pool = _pool
+    if pool is None:
+        try:
+            pool = await asyncio.to_thread(_pod_executor)
+        except RuntimeError as exc:
+            logger.warning(
+                "pod pool unavailable (%s); the call runs on the shared pool", type(exc).__name__
+            )
+            return await asyncio.to_thread(fn, *args)
+    call = functools.partial(context.run, fn, *args)
+    return await asyncio.get_running_loop().run_in_executor(pool, call)
+
+
 class AppPodsSDK:
     """``ctx.pods`` for one app: a pinned pod's API, and the owner's sign-in token."""
 
@@ -269,7 +322,7 @@ class AppPodsSDK:
         be read here. A non-2xx answer is returned, not raised. Raises :class:`AppPodRefused`
         with nothing sent, or :class:`AppPodFailed` when the request did not complete.
         """
-        return await asyncio.to_thread(self._api, name, method, path, body, expected_checkout)
+        return await _on_pod_pool(self._api, name, method, path, body, expected_checkout)
 
     def _api(
         self,
@@ -400,7 +453,7 @@ class AppPodsSDK:
             row.outcome, row.error = "failure", type(exc).__name__
             await asyncio.to_thread(_audit, self._app_name, row)
             raise AppPodFailed(f"token mint failed ({type(exc).__name__})") from None
-        return await asyncio.to_thread(self._mint, pod, expected, row)
+        return await _on_pod_pool(self._mint, pod, expected, row)
 
     def _mint_arguments(self, name: Any, expected_checkout: Any, row: _Row) -> tuple[str, str]:
         """The pod name and checkout, checked, then the grant. Blocking; raises a refusal."""

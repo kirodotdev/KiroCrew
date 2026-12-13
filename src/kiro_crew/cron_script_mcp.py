@@ -223,8 +223,15 @@ class McpToolClient:
         #     cron deny-set at all -- is covered by the same control instead of a
         #     second copy of it.
         proc_env = _clean_cron_env()
+        # A managed entry's own pins (``agent._managed_mcp_env``) are dropped
+        # without a warning.
+        from kiro_crew import agent as _agent
+
         proc_env.update(
-            sanitize_spec_env((k, v) for k, v in spec_env.items() if k not in _CRON_ENV_DENY)
+            sanitize_spec_env(
+                ((k, v) for k, v in spec_env.items() if k not in _CRON_ENV_DENY),
+                pinned=_agent._managed_mcp_env(),
+            )
         )
         if self._session_key:
             # Hard-assigned (not setdefault) AFTER both overlays, for the same

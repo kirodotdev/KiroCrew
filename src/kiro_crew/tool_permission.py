@@ -427,6 +427,10 @@ class Policy:
     #: Whether the run is being stopped, read live by :func:`settle` and handed
     #: to the wire with each approval; None for a surface with no stop of its own.
     stopping: Callable[[], bool] | None = None
+    #: Whether a cloud command that cannot be undone is held for this surface's
+    #: attended responder (``security.soft_confirm``): set by a surface a person
+    #: drives, such as a sub-agent of a dashboard chat. Never under YOLO.
+    soft_confirm: bool = False
 
     def __post_init__(self) -> None:
         if sum(grant is GATE_GRANT for grant in self.grants) != 1:
@@ -478,7 +482,16 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
         or await asyncio.to_thread(
             mate_held_rules.held_for, ask.event, session_key=ask.session_key, agent=ask.agent
         )
-    ) + await person_ask.held_phrases(ask.event)
+    ) + await person_ask.held_phrases(ask.event, soft_confirm=_soft_asks(ask, policy, low))
+    if not _soft_asks(ask, policy, low):
+        # A cloud command that cannot be undone that this surface does not hold
+        # (unattended, not opted in, or under YOLO) runs as before and leaves an
+        # audit row (``security.soft_confirm``), once per call.
+        from kiro_crew.security import soft_confirm
+
+        await soft_confirm.audit_unattended(
+            ask.event, session_key=ask.session_key, agent=ask.agent, surface="unattended"
+        )
     for grant in () if bot_held else (policy.child.grants if low else policy.grants):
         hit = verdict if grant is GATE_GRANT else await grant.offer(ask)
         if hit is not None and await _admitted(ask, policy, hit, low):
@@ -522,6 +535,21 @@ async def bail(ask: Ask, policy: Policy, why: BailReason) -> Settled:
     turn for a deny notice to correct.
     """
     return await _refuse(ask, policy, Refusal.teardown(why))
+
+
+def _soft_asks(ask: Ask, policy: Policy, low: bool) -> bool:
+    """Whether a soft-confirm row holds *ask*: the surface opted in, a person is attached, no YOLO."""
+    if not policy.soft_confirm or not _attended(ask, policy, low):
+        return False
+    from kiro_crew.safety_override import safety_override
+
+    return not safety_override().is_active()
+
+
+def _attended(ask: Ask, policy: Policy, low: bool) -> bool:
+    """Whether a responder that can ask a person is attached for *ask*."""
+    responder = policy.child.responder if low else _first_attended(policy.responders)
+    return responder is not None and responder.attended
 
 
 def _low_fidelity(ask: Ask, policy: Policy) -> bool:

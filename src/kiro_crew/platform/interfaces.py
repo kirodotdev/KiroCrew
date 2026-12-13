@@ -983,12 +983,13 @@ class DeniedRuleProvider(Protocol):
     """
 
     def denied_rules(self) -> List["DeniedCommandRule"]:
-        """Extra denied-command rules the edition contributes, DISABLEABLE.
+        """Extra denied-command rules the edition contributes, TOGGLEABLE.
 
         WIRED: ``hooks.resolve_effective_denied_regexes`` unions these into the
         rule list it hands ``security.compute_effective_denied``, so each rule is
-        subject to the SAME opt-out resolution as a built-in — an operator can
-        disable one by id, or clear the lot with ``disable_all``, through the
+        subject to the SAME resolution as a built-in — it ships off, an operator
+        turns one on by id (``enabled_ids``), and ``disabled_ids`` / ``disable_all``
+        still turn it off, through the
         existing ``denied_commands.json`` keystone and the existing
         ``/api/security/denied-commands`` endpoints. ``handlers/security`` lists
         them in the Settings panel (tagged ``source="edition"``) and accepts a
@@ -1003,22 +1004,19 @@ class DeniedRuleProvider(Protocol):
 
         SCOPE — the surfaces these rules reach, and the one they do not.  They
         are enforced wherever the *effective* denied set is resolved from the
-        keystone opt-out state: the agent tool gate (``hooks.on_tool_call``) and
+        keystone state: the agent tool gate (``hooks.on_tool_call``) and
         the cron/MCP gate (``mcp_cron`` via
         ``effective_denied_regexes_from_config``).  They deliberately do NOT
-        reach ``computer_use.policy.check_text_input``, which calls
-        ``is_denied`` with ``denied_regexes=None`` to fail closed to the BUILT-IN
-        catalogue alone — that surface ignores opt-out state on purpose (typing
-        into somebody else's window is not the same decision as running a command
-        under the tool gate), and honouring an edition contribution there without
-        its opt-out would make the seam mean two different things on two
-        surfaces.  An edition needing a rule enforced on the computer-use
+        reach ``computer_use.policy.check_input_target``, which judges typed text
+        against the BUILT-IN catalogue rows the owner turned on and the pins in
+        force, and none of the owner's own patterns, so an edition contribution
+        there would make the seam mean two different things on two surfaces.  An edition needing a rule enforced on the computer-use
         surface must express it as an un-weakenable
         ``SecurityOverlay.extra_deny_patterns`` glob instead.
 
         IDENTITY: ``id`` is the opt-out key and the SEL ``rule_id``, so it MUST be
-        namespaced by the edition (``<edition>-<slug>``). ``disabled_ids`` is one
-        flat set: a rule whose id collides with a built-in id is SKIPPED with a
+        namespaced by the edition (``<edition>-<slug>``). ``enabled_ids`` and
+        ``disabled_ids`` are flat sets: a rule whose id collides with a built-in id is SKIPPED with a
         warning (the built-in wins), because a collision would make one rule's
         toggle silently move the other.
 

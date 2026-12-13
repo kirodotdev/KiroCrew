@@ -156,7 +156,7 @@ _STORE_LOCK = threading.Lock()
 #: the four sibling sites. ``-`` stays last so the class is a
 #: literal, never a range.
 _PROFILE_RE = re.compile(rf"^[A-Za-z0-9][{AWS_PROFILE_FIRST_CHARS}@=-]{{0,127}}\Z")
-_REGION_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_REGION_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
 
 #: How long an identity probe result stays usable. The probe is only run by the
 #: confirmation surfaces (settings panel load, CLI ``show``, the grant POST),
@@ -999,7 +999,7 @@ def target_is_well_formed(profile: str, region: str) -> bool:
     """
     if profile and not _PROFILE_RE.match(profile):
         return False
-    if region and not _REGION_RE.match(region):
+    if region and not _REGION_RE.fullmatch(region):
         return False
     return True
 
@@ -1016,7 +1016,7 @@ def _inputs_are_safe(profile: str, region: str) -> bool:
     if profile and not _PROFILE_RE.match(profile):
         logger.warning("refusing identity probe: AWS profile name has an unexpected shape")
         return False
-    if region and not _REGION_RE.match(region):
+    if region and not _REGION_RE.fullmatch(region):
         logger.warning("refusing identity probe: AWS region has an unexpected shape")
         return False
     return True

@@ -401,6 +401,34 @@ def test_runtime_pids_reports_unknown_when_there_is_no_runtime() -> None:
     assert rows["dashboard:plain"]["owns_runtime"] is True
 
 
+def test_runtime_pids_names_the_servers_a_harness_starts_from_its_own_config() -> None:
+    """A runtime's row carries the names its harness reported for its last spawn and
+    how many more it left out; a provider with no runtime carries none."""
+    from types import SimpleNamespace
+
+    from kiro_crew.acp.harness import harness_for
+    from kiro_crew.acp.runtime import AcpRuntime
+    from kiro_crew.acp.types import ACP_BACKEND_CODEX
+    from kiro_crew.session import _Session
+
+    harness = harness_for(ACP_BACKEND_CODEX)
+    harness.config_mcp_server_names = ("github", "fetch")
+    harness.config_mcp_servers_unnamed = 4
+    runtime = AcpRuntime.__new__(AcpRuntime)
+    runtime._pid = None
+    runtime._acp_backend = ACP_BACKEND_CODEX
+    runtime._harness_resolved = harness
+    mgr = _manager()
+    mgr._sessions["dashboard:codex"] = _Session(provider=SimpleNamespace(_runtime=runtime))
+    mgr._sessions["dashboard:plain"] = _Session(provider=object())
+
+    rows = {r["key"]: r for r in mgr.runtime_pids()}
+    assert rows["dashboard:codex"]["config_mcp"] == ["github", "fetch"]
+    assert rows["dashboard:codex"]["config_mcp_more"] == 4
+    assert rows["dashboard:plain"]["config_mcp"] == []
+    assert rows["dashboard:plain"]["config_mcp_more"] == 0
+
+
 @pytest.mark.asyncio
 async def test_background_session_records_the_agent_it_runs_as() -> None:
     """``_bg`` must carry its agent, not read as agent-less.

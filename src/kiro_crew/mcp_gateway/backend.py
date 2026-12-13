@@ -189,6 +189,10 @@ class Backend:
     # without this discriminator two private backends would share a digest and
     # an app callback could resolve onto the wrong session's process.
     exclusive_token: str = ""
+    # This process's own ``TMPDIR`` (``backend_tmp``), or None when the server
+    # declared its own temp or allocation failed. A file a result names inside it
+    # is copied where the chat can read it (``temp_result_copy``).
+    temp_dir: Optional[Path] = None
     # ``pinned`` marks a backend that the warm-pool prewarmer created ahead of
     # any stub. Such a backend sits at ``refcount == 0`` indefinitely (no stub
     # stays attached to it between chats), so the ordinary idle/LRU rules would
@@ -892,6 +896,7 @@ async def spawn_backend(
     backend._stderr_task = stderr_task
     backend._stderr_tail = stderr_tail
     backend.start_id = start_id
+    backend.temp_dir = backend_tmp
     if backend_tmp is not None:
         # Liveness anchor for the daemon-boot sweep: a SIGKILL'd daemon can
         # leave this backend running (start_new_session), and the next boot

@@ -229,10 +229,9 @@ describe("A Shared Crew teammate's Kiro account view", () => {
     noSignInControl()
   })
 
-  it("a teammate's card on the Kiro CLI sign-in names the account and offers no sign-in here", async () => {
+  it("a teammate's card with sessions on the Kiro CLI sign-in, Kiro Agent harness: the signed-out card, no word of Kiro CLI", async () => {
     vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
     vi.mocked(api.kasLoginStatus).mockResolvedValue(SIGNED_OUT)
-    // A teammate's read carries no e-mail, so the account's kind names it.
     vi.mocked(api.kasLoginSources).mockResolvedValue({
       ...NOTHING_STORED,
       active: 'kiro_cli',
@@ -240,13 +239,12 @@ describe("A Shared Crew teammate's Kiro account view", () => {
     })
     renderWithProviders(<KiroSignInCard />)
     expect(await screen.findByTestId('kas-login-owner-only')).toHaveTextContent(OWNER_ONLY)
-    const notice = await screen.findByTestId('kiro-sign-in-sources')
-    expect(notice).toHaveAttribute('data-notice', 'using_kiro_cli')
-    // The engine read has said a sign-in would move chats, and the line still leaves it out.
-    await waitFor(() => expect(api.kasBundleStatus).toHaveBeenCalled())
-    await act(async () => { await vi.mocked(api.kasBundleStatus).mock.results.at(-1)?.value })
-    expect(within(notice).getByText('Kiro Agent runs as the account Kiro CLI is signed in to: Builder ID.')).toBeInTheDocument()
-    for (const words of SIGN_IN_OFFERS) expect(notice).not.toHaveTextContent(words)
+    expect(await screen.findByRole('heading', { name: CREW_SIGNED_OUT })).toBeInTheDocument()
+    await waitFor(() => expect(api.kasLoginSources).toHaveBeenCalled())
+    await act(async () => { await vi.mocked(api.kasLoginSources).mock.results.at(-1)?.value })
+    expect(screen.queryByTestId('kiro-sign-in-sources')).toBeNull()
+    expect(screen.getByTestId('kiro-sign-in-card')).not.toHaveTextContent('Kiro CLI')
+    noSignInControl()
   })
 
   it("a teammate's card on KIRO_API_KEY says the key signs in and offers no sign-in here", async () => {

@@ -378,8 +378,8 @@ def _member_table(cls: type) -> dict[str, tuple[str, bool, bool, str]]:
 def _bound_functions(cls: type) -> dict[str, object]:
     """Class members whose function lives in an owner, not in the class body.
 
-    Selected by the owner prefix, not by ``cls.__module__``: ``history.py`` sets the
-    class's ``__module__`` to ``kiro_crew.history``, which no member function carries.
+    Selected by the owner prefix, not by ``cls.__module__``: the class's ``__module__`` is
+    ``kiro_crew.history``, the path callers import it from, which no member function carries.
     """
     out = {}
     for name in vars(cls):

@@ -438,7 +438,8 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_wecom_config_save,
 )
 
-# ── Rendered slides for the file panel (handlers/office_slides.py) ──
+# ── Rendered slides for the file panel (handlers/office_slides.py, office_deck.py) ──
+from kiro_crew.dashboard.handlers.office_deck import api_file_office_deck  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.office_slides import (  # noqa: E402, F401
     api_file_office_slide,
     api_file_office_slides,

@@ -977,7 +977,7 @@ class KiroCrewConfig:
         # as undeclared and is exactly right: the document this call creates should
         # not contain the key at all.
         # ``agent.kas_bundle`` is stripped the same way: undeclared, it resolves
-        # to ``False`` and a packaged build prefers the engine per spawn
+        # to ``False`` and the build prefers the engine per spawn
         # (``acp.kas_build_default``); writing the ``False`` would turn that off.
         strip_undeclared_resolved_defaults(d)
         # Same rule for ``telemetry.enabled``: its absence is load-bearing too.
@@ -1686,11 +1686,13 @@ class KiroCrewConfig:
             # effort) still wins over all of it.
             _eff = reasoning_effort_override or self.resolve_session_effort(agent, crew_agent)
             # What a live clear of the slot's level falls back to; read only by a
-            # harness with a clear value, which may drop the level live only when
-            # nothing is inherited (``acp_model_effort._clear_effort_live``).
+            # harness that drops a level live, which may do so only when nothing
+            # is inherited: one with a clear value (``acp_model_effort._clear_effort_live``)
+            # and KAS (``acp_model_effort._clear_to_engine_default``).
             _inherited_effort = (
                 self.resolve_session_effort(agent, crew_agent)
                 if effort_config_option_clear_value(_backend) is not None
+                or _backend == ACP_BACKEND_KAS
                 else ""
             )
             # On a harness whose effort capability and vocabulary come from the

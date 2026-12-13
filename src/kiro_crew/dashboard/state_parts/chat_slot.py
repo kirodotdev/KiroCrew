@@ -72,6 +72,7 @@ class _ChatSlot:
         "trigger_skills",
         "context_withheld",
         "app_agent_owner",
+        "reply_language",
         "session_title_notice",
         "_model_withheld",
         "_model_withheld_for",
@@ -372,6 +373,7 @@ class _ChatSlot:
         "_last_turn_children_announced",
         "_crew_dispatch_notice_turn_gen",
         "_steer_segment_cut",
+        "_notice_segment_cut",
         "_compact_command_turn",
         "_owed_segment_cut",
         "_native_subagent_tracker",
@@ -476,6 +478,7 @@ class _ChatSlot:
     trigger_skills: tuple[str, ...] | None
     context_withheld: frozenset[str]
     app_agent_owner: str
+    reply_language: str
     session_title_notice: dict[str, str] | None
     _welcomed_agent: str
     _welcome_preview: tuple[str, str, str, str]
@@ -782,6 +785,7 @@ class _ChatSlot:
     _compaction_fail_streak: int
     _compaction_fail_cooldown_until: float
     _steer_segment_cut: Callable[[], None] | None
+    _notice_segment_cut: Callable[[], None] | None
     _compact_command_turn: bool
     _owed_segment_cut: Callable[[], None] | None
     _native_subagent_tracker: dict[str, dict[str, Any]]

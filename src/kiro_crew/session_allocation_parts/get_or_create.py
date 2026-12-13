@@ -38,6 +38,7 @@ import asyncio
 import contextlib
 import threading
 import time
+import weakref
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -1726,6 +1727,8 @@ async def _get_or_create_impl(
                     owner._session_map.clear_sid(key)
                 self._install_work_dir_claim_probe(key, provider)
                 session.registering_task = asyncio.current_task()
+                if (registering := session.registering_task) is not None:
+                    session.registered_by = weakref.ref(registering)
                 self._sessions[key] = session
                 if _reservation is not None:
                     self.forget_starting_agent(key, _reservation)

@@ -12,6 +12,14 @@ if os.environ.get("KIROCREW_MCP_LIGHT_WAIT"):
 
     _wait_light()
 
+# A stdio MCP server its gateway lists for answers its first two requests here on
+# Linux, before asyncio and the platform facade load (kiro_crew.mcp_relay_first). Only
+# a process whose environment carries a session token looks further.
+if os.environ.get("KIROCREW_STUB_SESSION_TOKEN"):
+    from kiro_crew.mcp_relay_first import run as _relay_first
+
+    _relay_first()
+
 # A stdio MCP server that never speaks TLS starts without OpenSSL, before asyncio
 # imports ssl (kiro_crew.mcp_no_openssl). Every other process imports nothing here.
 import sys as _sys  # noqa: E402
@@ -27,7 +35,7 @@ import asyncio  # noqa: E402
 import logging  # noqa: E402
 import re  # noqa: E402
 
-__version__ = "0.16.0"
+__version__ = "0.17.0"
 
 # A distribution that repackages one core release as several builds of its own
 # (an enterprise bundle vending ``0.6.0.10``, ``0.6.0.11``, ... of the same

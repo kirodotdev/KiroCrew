@@ -17,8 +17,6 @@ export const DENSE_LABELS = 300
 export const KEEP_TOPIC_PX = 24
 /** Rank added to a name already shown, so a settle keeps it before it adds others. */
 export const KEEP_RANK = 1e6
-/** A faded experience never drops below this opacity, so it stays findable. */
-export const MIN_ALPHA = 0.45
 /** Place replacement labels this long after the view stops moving. */
 export const SETTLE_MS = 120
 /** Tiles that arrive within this long of each other join the drawing together. */

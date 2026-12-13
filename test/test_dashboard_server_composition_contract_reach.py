@@ -805,6 +805,7 @@ _DASHBOARD_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred
     _deferred register_all subprocess_executor subprocess_executor subprocess_executor
@@ -842,6 +843,7 @@ _DASHBOARD_BOOT = tuple("""
     load_loop_stall_exit_after hosted_by_desktop register_pre_exec_stop
     _arm_prevent_sleep_poll register_pre_exec_stop safety_override safety_override
     safety_override
+    _spawn_watchdog_reasons
     await_crewmate_prune_settled current_context sel setup_tunnel current_context
     record_boot_to_ready _dispatch_healthy_boot_marker
     """.split())
@@ -893,6 +895,7 @@ _API_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred
     _deferred _register_deploy_routes _register_stt_hooks _register_own_host_warm

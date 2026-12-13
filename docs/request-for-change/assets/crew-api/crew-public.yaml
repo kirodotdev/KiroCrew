@@ -269,8 +269,7 @@ paths:
         request from an app credential that is too large to be kept is 413 `payload_too_large`. (6) A grant that
         ends has the turns it is running stopped: when the owner revokes it, when the app gives it up, and when it
         is revoked because an authorization code or a rotated-out refresh token came back. A turn the stop cuts
-        short reads `cancelled`; one that ends first keeps its own status, and a stop is not forced on a session
-        that is compacting.'
+        short reads `cancelled`; one that ends first keeps its own status.'
       requestBody:
         required: true
         content:
@@ -1433,6 +1432,7 @@ paths:
               - notice
               - bot.reply
               - bot.turn.completed
+              - chat.turn.completed
               example: |
                 id: 43
                 event: approval.requested
@@ -1462,6 +1462,7 @@ paths:
       - conversations:read
       - instance:read
       - bots:wake
+      - chats:list
       x-crew-phase: 1a
       x-crew-status: available
       x-crew-available-to:
@@ -1478,7 +1479,8 @@ paths:
       x-crew-stability: preview
       description: 'Filtered by the scopes held: conversations:read receives events of this grant''s conversations;
         instance:read receives instance-level notices sent to this grant that belong to no conversation; bots:wake
-        receives the Bot events of the turns this grant woke. A credential receives each class it holds a scope
+        receives the Bot events of the turns this grant woke; chats:list receives chat.turn.completed for the chats
+        GET /v1/crew/chats lists to this grant. A credential receives each class it holds a scope
         for; with none of them, 403 insufficient_scope. With Accept: text/event-stream the answer is SSE: each message''s
         id: is the seq and event: is the type, and a comment line every 15 seconds keeps an idle connection alive.
         Otherwise the answer is paged JSON. An event is stored before it is sent; a slow client is disconnected
@@ -1493,9 +1495,12 @@ paths:
         `wait`, and as SSE, with `since` and `Last-Event-ID`, and the events turn.started, message.created,
         approval.requested, approval.decided and turn.completed, to the machine owner and to a local app
         credential, each for the conversations it started itself (an app: the ones its grant opened; any other
-        conversation is 404); and the instance stream, in both forms, to the machine owner alone, with
-        the events conversation.created, conversation.deleted and grant.revoked. Not served yet: an app''s own
-        instance stream; the `bot` parameter is not read; the other event types are not sent; the event
+        conversation is 404); and the instance stream, in both forms: to the machine owner, with
+        the events conversation.created, conversation.deleted, grant.revoked and chat.turn.completed; to a local
+        app credential whose grant holds chats:list, its own grant''s stream, with chat.turn.completed for the
+        chats GET /v1/crew/chats lists to it, as the chat turn event delivery amendments, 2026-12-11, accepted by
+        maintainer rayrayxu on 2026-12-12, say. Not served yet: the other instance events on an app''s own instance stream; the `bot` parameter is
+        not read; the other event types are not sent; the event
         retention setting and the instance ceiling on concurrent streams are not built. Amendments, 2026-11-27,
         accepted by a maintainer on 2026-12-02, except item (4), which stays proposed: (1) A conversation''s
         `seq` counts the events the gateway wrote for that conversation, from 1, whichever engine session each turn ran on. (2) A conversation''s events are
@@ -1605,7 +1610,38 @@ paths:
         built. (2) A `wait` request of an app credential checks the credential again before it answers. A
         grant revoked, expired or paused while it waited gets the 401 or 403 it would get now, and no events.
         (3) A conversation stream needs conversations:read: a credential without it is 403 insufficient_scope
-        there, whatever other scope it holds.'
+        there, whatever other scope it holds. Chat turn event delivery amendments, 2026-12-11, accepted by
+        maintainer rayrayxu on 2026-12-12; they
+        replace the 2026-12-04 instance stream amendment (1) where it says the instance stream is served to the
+        machine owner alone: (1) An app credential reads its own grant''s instance stream with no `conversation`
+        when its grant holds chats:list. The stream is numbered for that grant alone. A credential that does not
+        hold chats:list is answered 403 insufficient_scope there, whatever other scope it holds. (2)
+        chat.turn.completed is written to the stream of every grant that may list the chat when the turn ends,
+        and to the machine owner''s stream. A grant that is paused when the turn ends is not sent it; after a
+        resume, the app reads GET /v1/crew/chats. (3) `data.turn` is the turn''s number in the chat''s own log.
+        It increases with each turn of a chat and is not consecutive: a turn that wrote more rows moves it
+        further, so a client does no arithmetic on it. A turn that regenerates an earlier reply carries the
+        number of the turn it repeats. (4) A turn of POST /v1/responses or POST /v1/chat/completions sends
+        turn.completed on its conversation stream and never chat.turn.completed. (5) Two kinds of stop can leave a
+        turn''s event unwritten, and in both the readers are told. A gateway that stops without its shutdown
+        step, after it opened a reader''s instance stream, leaves that stream broken for the gateway that starts
+        next; the gateway opens the owner''s stream and that of every grant that may list chats soon after it
+        starts, a grant''s when the grant is made, and each stream before it writes a turn''s event there. A
+        shutdown that cannot write a queued event within its wait (at most 1 second) leaves the same streams
+        broken. In both cases, from the first read after
+        the restart, a cursor older than the stop is answered 410 resync_required, until the reader reads GET
+        /v1/crew/chats again and continues from `latest_seq`. So a turn that ended just before such a stop,
+        whose event was never written, is not missed. A turn that ends after the shutdown step began counts as
+        one the shutdown cut off (item 5 of the chat turn events amendment): its event may be missing, and a
+        client reads GET /v1/crew/chats again when its stream reconnects. (6) While the gateway cannot read its
+        grant record, a grant''s instance stream is not written and the grant is not told: a turn that ends then
+        reaches the owner''s stream alone. Once the record can be read again, an app that needs certainty reads
+        GET /v1/crew/chats. (7) The gateway checks that a chat is still open when its turn ends, and then writes
+        the event. A chat closed between that check and the write can still be named by that one event, so a
+        client ignores a chat.turn.completed whose `chat` is not in its latest read of GET /v1/crew/chats, or
+        reads the list again. (8) A grant''s instance stream is deleted after the grant is revoked, and after an
+        expired grant is dropped from the grant record, which happens when the gateway next writes that record or
+        starts. The grant''s credential is refused from then on, so no reader can read the stream again.'
   /v1/crew/approvals:
     get:
       operationId: get_v1_crew_approvals
@@ -2561,7 +2597,11 @@ paths:
         the artifact store''s limit, and is 413 payload_too_large above it. A body without a Content-Length is 400
         invalid_request, and a body over the content limit plus 1 MiB is 413 payload_too_large before it is read.
         name is at most 200 characters, description 2000, and tags at most 16 of 64 characters each, the
-        artifact store''s limits; past them, 400 invalid_request. The answer carries no content.'
+        artifact store''s limits; past them, 400 invalid_request. The answer carries no content.
+        Amendment, 2026-12-13, proposed: while an app credential''s grant keeps 1,000 artifacts, this request is
+        403 permission_error artifact_limit_reached, carries no Retry-After, and nothing is written. A delete
+        makes room; waiting does not, so it is not 429, which SDKs retry by themselves. Requests made at the same
+        moment can each take the last place. The machine owner has no such limit.'
       requestBody:
         required: true
         content:
@@ -3084,6 +3124,156 @@ paths:
           application/json:
             schema:
               $ref: ./components.yaml#/components/schemas/CreateCommentRequest
+      x-crew-stability: preview
+  /v1/crew/github/commands/{command_id}:
+    post:
+      operationId: post_v1_crew_github_commands_command_id
+      summary: Run an approved gh command for an installed App
+      tags:
+      - crew
+      security:
+      - delegatedCredential:
+        - github:run
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: command_id
+        in: path
+        required: true
+        description: 'The id of one command in the gateway''s fixed gh catalog, as the App''s manifest names
+          it in permissions.githubCli (for example GET repos/{owner}/{repo}/pulls/{number}), percent-encoded:
+          every / is sent as %2F. An id the catalog does not hold is 404 not_found.'
+        schema:
+          type: string
+      responses:
+        '200':
+          description: gh started. exit_code is its exit code, or null when error says it did not finish.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - object
+                - command_id
+                - exit_code
+                - stdout
+                - stderr
+                - truncated
+                - error
+                properties:
+                  object:
+                    type: string
+                    enum:
+                    - crew.github.command_result
+                  command_id:
+                    type: string
+                  exit_code:
+                    type:
+                    - integer
+                    - 'null'
+                  stdout:
+                    type: string
+                    description: gh's standard output, with every credential the gateway recognizes replaced,
+                      then cut to 1 MiB of UTF-8.
+                  stderr:
+                    type: string
+                    description: gh's standard error, redacted and cut the same way.
+                  truncated:
+                    type: boolean
+                    description: Whether either stream was cut.
+                  error:
+                    type:
+                    - string
+                    - 'null'
+                    enum:
+                    - timeout
+                    - not_started
+                    - undecodable_output
+                    - null
+                    description: Why gh did not finish, or null. gh may have reached GitHub in each case,
+                      so a client does not send the call again on its own.
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: github:run
+      x-crew-entitlement: github.run
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - app
+      x-crew-reuses:
+      - src/kiro_crew/apps/github_cli_sdk.py:226
+      x-crew-coverage: done
+      description: 'Installed Apps amendment. Accepted by a maintainer on 2026-12-10, as recorded in #50485,
+        is this sentence only: POST /v1/crew/github/commands/{command_id} runs one command from the gateway''s
+        fixed catalog that the grant holds, with the scope github:run, issued only to a grant of kind installed.
+        The answer carries the exit code and the redacted output, never a token. Proposed, 2026-12-12: what
+        follows. (1) Only the credential of a grant of kind
+        installed may call it: the scope github:run and the entitlement github.run are held only by such a grant,
+        and only while the App''s manifest lists github:run in permissions.crewApi and the owner approved it.
+        A credential of another kind is 403 entitlement_required, and a first-party session, which has no App,
+        is 404 not_found. Behind the installed_app_crew_api feature preview: while it is off the operation is
+        404 not_found. (2) It runs the command the path names, for the App the grant belongs to, with the checks
+        the App''s ctx.github_cli makes on every call: the App''s live manifest lists the command in
+        permissions.githubCli, the owner approved it, the App is on, the argv is exactly that command''s shape,
+        the host is github.com or one the operator listed in dashboard.github_hosts, and a pull request write is
+        on a branch under the App''s approved branch prefix. A command this App may not run now is 403
+        command_refused, and the body''s reason says which check refused it (not_declared, not_enabled,
+        command_not_allowed, command_not_approved, host_not_allowed, branch_prefix_missing, branch_not_owned,
+        ownership_unverified). An argv that is not the command''s shape, or a body that is not the one below,
+        is 400 invalid_request (unsupported_parameter for a field it does not name). (3) The body is a JSON
+        object: args (required, the argv after gh), input (stdin, only for a command that reads --input -,
+        at most 1 MiB), host (a GitHub host to pin) and timeout_seconds (default 45, cut to 600). A body over
+        5 MiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is
+        read. (4) When nothing ran because the gateway cannot run gh now (no trusted gh on its machine, or its
+        audit log refused the row it writes first), it is 503 instance_unavailable. (5) The App never gets the
+        person''s GitHub token: gh runs on the gateway''s machine with the person''s gh login, and the answer
+        carries only the exit code and the redacted output. (6) Every body field is checked for type and range
+        before use, and a body that cannot be parsed, nests too deep or holds a lone surrogate is 400
+        invalid_request, never a 5xx. (7) After the body is read the credential is judged again as a fresh
+        request would be (pause, expiry, App off, preview off, scope, entitlement, grant kind and App), and the
+        answer is what that fresh request gets. (8) Idempotency-Key is not read.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - args
+              properties:
+                args:
+                  type: array
+                  minItems: 1
+                  maxItems: 64
+                  items:
+                    type: string
+                    maxLength: 65536
+                input:
+                  type:
+                  - string
+                  - 'null'
+                host:
+                  type: string
+                timeout_seconds:
+                  type: number
+                  exclusiveMinimum: 0
       x-crew-stability: preview
   /v1/crew/notifications:
     post:
@@ -4141,6 +4331,10 @@ x-crew-scopes:
   memory:read: Memory recall; Global memory is readable only with the grant's Global switch on as well (unchecked
     by default, and shown prominently on the consent page)
   knowledge:read: Knowledge base search (unchecked by default, and shown prominently on the consent page)
+  github:run: 'Have the gateway run one command from its fixed gh catalog that the owner approved for this
+    App, with the person''s gh login; the App gets the exit code and the redacted output, never the token. Only
+    a grant of kind installed holds it, with the entitlement github.run (proposed amendment, 2026-12-12; it rests
+    on the sentence a maintainer accepted on 2026-12-10, as recorded in #50485)'
 x-crew-owner-only-scopes:
 - approvals:answer
 - grants:manage
@@ -4158,6 +4352,9 @@ x-crew-entitlements:
   quota.elevated: The elevated tier, at most 500 credits a day (the manifest's requested_quota)
   bots.create: The bundle may have kind bot and create a Bot with private memory in the user's crew; also gates
     the scope bots:create (creating helper Bots at run time)
+  github.run: Holds the scope github:run; issued only to a grant of kind installed, while it holds that scope
+    (proposed amendment, 2026-12-12; it rests on the sentence a maintainer accepted on 2026-12-10, as recorded
+    in #50485)
 x-crew-entitlement-for-scope:
   memory:read: memory.read
   knowledge:read: knowledge.read
@@ -4165,6 +4362,7 @@ x-crew-entitlement-for-scope:
   schedules:manage: schedules.manage
   notifications:send: notifications.send
   bots:create: bots.create
+  github:run: github.run
 webhooks:
   crewEvent:
     post:

@@ -137,7 +137,7 @@ SendDocument = Callable[[str, OutboundFile], Awaitable[str | None]]
 SendMessage = Callable[[str, str], Awaitable[str]]
 
 
-def _render_options_as_text(text: str) -> str:
+def _render_options_as_text(text: str, *, hide_partial: bool = True) -> str:
     """Turn a trailing ``[OPTIONS: a | b | c]`` trailer into a numbered list.
 
     WeCom renders no tappable chips, but deleting the trailer outright -- what
@@ -153,8 +153,10 @@ def _render_options_as_text(text: str) -> str:
 
     A still-streaming partial ``[OPTIONS…`` fragment (no closing ``]``) is hidden
     rather than rendered, so protocol markup never flashes as raw text mid-stream.
+    The sealed frame passes ``hide_partial=False``: no frame follows it, so a
+    fragment still there is the assistant's own text and is kept.
     """
-    body, choices = split_options_trailer(text, hide_partial=True)
+    body, choices = split_options_trailer(text, hide_partial=hide_partial)
     if not choices:
         return body
     listing = format_overflow(choices, start=0)
@@ -818,9 +820,11 @@ class WeComRenderer(Renderer):
     def text(self) -> str:
         """The turn's visible answer so far (OPTIONS stripped, no tool footer).
 
-        Used both for the final frame and to persist the reply to history.
+        Used both for the final frame and to persist the reply to history. Once
+        ``on_done`` seals the turn no frame follows, so an unclosed ``[OPTIONS:``
+        tail is kept as text rather than held back.
         """
-        return _render_options_as_text("".join(self._buf).strip())
+        return _render_options_as_text("".join(self._buf).strip(), hide_partial=not self._finalized)
 
     def _render_slice(self, body: str, *, final: bool, seams: list[str] | None = None) -> str:
         """Render tables in ONE outgoing slice, never in the whole answer.

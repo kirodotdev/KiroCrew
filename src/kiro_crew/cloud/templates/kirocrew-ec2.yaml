@@ -284,6 +284,8 @@ Resources:
 
   # --- Security group: no ingress by default (SSM is outbound-only). Egress all
   #     so the box can pull packages, reach SSM, and the kiro-cli/LLM endpoints.
+  #     Both address families: a declared egress list replaces the group's
+  #     default rules, and on a dual-stack subnet the OS tries IPv6 first.
   InstanceSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -293,6 +295,9 @@ Resources:
         - IpProtocol: "-1"
           CidrIp: 0.0.0.0/0
           Description: Allow all outbound
+        - IpProtocol: "-1"
+          CidrIpv6: "::/0"
+          Description: Allow all outbound IPv6
       Tags:
         - { Key: "kirocrew:managed", Value: "true" }
         - { Key: "kirocrew:instance", Value: !Ref StackTag }

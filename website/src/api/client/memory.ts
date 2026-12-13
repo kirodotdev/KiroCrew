@@ -85,8 +85,8 @@ export type GraphOverview = { status: 'ready' | 'building' | 'failed'; clusters?
    *  that token, or null when the server cannot tell (reload the whole picture). */
   gone?: string[] | null
   /** While `building`: how far the layout build is, from 0 to below 1
-   *  (memory_graph_progress.share). Absent before its first status write, on
-   *  Windows, and from an older gateway. */
+   *  (memory_graph_progress.share). Absent before its first status write and
+   *  from an older gateway. */
   progress?: number
   /** Beside `progress`, what the build's status file says: its phase, the
    *  store's row count, and `done`/`total` in a counted phase. */
@@ -104,6 +104,9 @@ export type GraphBuildPhase = 'load' | 'read' | 'group' | 'name' | 'link' | 'sav
 /** One dot of a dots page (`fields=dots`): what drawing it needs, no memory text. */
 export type GraphDotRow = { id: string; kind: GraphKind; x: number; y: number; cluster: number; weight: number }
 /** One node of a box page: `ref` and `record` open it in the Memories list. */
+/** Characters a graph node's `label` is cut to by the server (`memory_graph_files.LABEL_CHARS`):
+ *  a label this long was cut there. */
+export const GRAPH_LABEL_CHARS = 80
 export type GraphNodeRow = { id: string; kind: GraphKind; x: number; y: number; cluster: number; weight: number; label: string; ref: string; record: { kind: 'episode' | 'fact' | 'directive'; id: string }
   /** Related memories by embedding cosine, `[other id, cosine]`, both ways. */
   links?: [string, number][] }

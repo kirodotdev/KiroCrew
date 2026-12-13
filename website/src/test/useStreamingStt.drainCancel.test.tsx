@@ -110,6 +110,35 @@ async function enterDrain() {
   return { ...started, ws }
 }
 
+describe('a drain in flight when the hook unmounts', () => {
+  async function drainThenUnmount(keepDrainOnUnmount?: () => boolean) {
+    const { useStreamingStt } = await import('../hooks/useStreamingStt')
+    const onFinal = vi.fn()
+    const hook = renderHook(() => useStreamingStt({ onPartial: vi.fn(), onFinal, keepDrainOnUnmount }))
+    await act(async () => { hook.result.current.start() })
+    await waitFor(() => expect(lastNode()).toBeTruthy())
+    const ws = lastSocket()
+    await act(async () => { lastNode().speak() })
+    await act(async () => { hook.result.current.stop() })
+    hook.unmount()
+    return { ws, onFinal }
+  }
+
+  it('keeps the socket and still delivers the final when the caller takes it over', async () => {
+    const keep = vi.fn(() => true)
+    const { ws, onFinal } = await drainThenUnmount(keep)
+    expect(keep).toHaveBeenCalledTimes(1)
+    expect(ws.closed, 'the drain outlives the unmount').toBe(false)
+    await act(async () => { ws.deliverFinal('the whole utterance'); ws.close() })
+    expect(onFinal).toHaveBeenCalledWith('the whole utterance', expect.anything())
+  })
+
+  it('closes the socket when the caller does not take it over', async () => {
+    const { ws } = await drainThenUnmount(() => false)
+    expect(ws.closed).toBe(true)
+  })
+})
+
 describe('a drain in flight is really cancellable', () => {
   it('cancel() during the drain closes the socket and clears draining', async () => {
     const { hook, ws } = await enterDrain()

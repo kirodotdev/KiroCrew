@@ -240,7 +240,8 @@ class WeComClient:
         # reconnect loop on state TRANSITIONS only (deduped via _last_status):
         # True once a connection is up + subscribed, False with a reason when a
         # connect attempt fails, the server closes immediately (bad creds /
-        # anti-kick), or the server kicks the bot.
+        # anti-kick), the server kicks the bot, or a healthy connection closes
+        # cleanly (that report also resets the dedupe, see _run_loop).
         self.on_status: Callable[[bool, str], None] | None = None
         self._last_status: bool | None = None
 
@@ -823,6 +824,12 @@ class WeComClient:
                 # off, otherwise it hot-loops with zero delay.
                 if time.monotonic() - started >= _MIN_HEALTHY_CONN_SECS:
                     attempt = 0
+                    # Report the drop even here, or an observer never sees this
+                    # connection go away. The dedupe state is then cleared, so
+                    # the next report goes through as it would after a healthy
+                    # run: the healthy reconnect, or a failed one's real error.
+                    self._notify_status(False, "server closed the connection; reconnecting")
+                    self._last_status = None
                     continue
                 reason = "server closed connection immediately (check bot ID / secret)"
 

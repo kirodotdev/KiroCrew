@@ -822,12 +822,7 @@ def _clip(value: object, limit: int) -> str:
 
 def _age(raw: object) -> float:
     """A non-negative finite age in seconds, or 0.0. A bool is not an age."""
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        return 0.0
-    value = float(raw)
-    if not math.isfinite(value):
-        return 0.0
-    return max(0.0, value)
+    return _non_negative(raw) or 0.0
 
 
 #: Longest outcome name a recent-verdict row carries. The values this point writes

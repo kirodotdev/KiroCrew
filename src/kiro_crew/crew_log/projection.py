@@ -810,6 +810,8 @@ if TYPE_CHECKING:  # names it serves from outside the fold family, from their ho
         MISTAKE_CORRECTED_CODE,
         MISTAKE_CORRECTION_LIMIT,
         MISTAKE_GROUP_LIMIT,
+        MISTAKE_NAME_CODES,
+        MISTAKE_PAGE_CODES,
         MISTAKES_FOLD_NAME,
         OBJECT_PRODUCERS,
         OBJECTS_FOLD_NAME,

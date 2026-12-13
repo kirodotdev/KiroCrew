@@ -8,7 +8,7 @@
  * and a host with no `onUploadFiles`. A touch keyboard has no Cmd/Ctrl, so the
  * touch copy names whichever of the two menus holds the rows.
  */
-import { fireEvent, screen } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -213,9 +213,17 @@ describe('ChatInput prompt stash on touch', () => {
     renderWithProviders(<Host collapsible />)
     const count = await screen.findByTestId('prompt-stash-count')
     expect(count).toHaveAttribute('title', 'Stashed drafts for this chat. Restore the latest from the ⋯ menu.')
-    expect(count).toHaveTextContent('Stashed drafts for this chat. Restore the latest from the ⋯ menu.')
+    expect(count).toHaveAccessibleDescription('Stashed drafts for this chat. Restore the latest from the ⋯ menu.')
     expect(count.getAttribute('title')).not.toMatch(/Ctrl\+S|⌘S/)
     expect(count.textContent).not.toMatch(/Ctrl\+S|⌘S/)
+  })
+
+  it('restores the draft when the count is tapped, with no chord and no hover', async () => {
+    addStashEntry('chat-1', makeStashEntry('kept', []))
+    renderWithProviders(<Host collapsible />)
+    fireEvent.click(await screen.findByRole('button', { name: /^1 draft stashed\W+Restore stashed draft$/ }))
+    await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue('kept'))
+    expect(screen.queryByTestId('prompt-stash-count')).toBeNull()
   })
 
   it('points the full-stash count hint at the menu on a touch host', async () => {

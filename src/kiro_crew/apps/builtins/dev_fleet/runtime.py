@@ -656,8 +656,13 @@ async def _run_cmd(
     pre_spawn: Callable[[], Awaitable[str | None]] | None = None,
     sandboxed_hook_scan: bool = False,
     max_output_bytes: int | None = None,
+    keep_session_services: bool = False,
 ) -> tuple[int, str, str]:
     """Run a subprocess asynchronously, return (returncode, stdout, stderr).
+
+    ``keep_session_services`` is for the pod CLI calls that start, stop or read pod
+    units only: Kiro Crew's sandbox keeps the user service manager from every other
+    sandboxed child (``sandboxed_spawn_argv``).
 
     ``sandboxed_hook_scan`` and ``max_output_bytes`` are opt-in and BOTH default to the
     behavior every existing caller already gets, so this signature is additive and the
@@ -729,10 +734,15 @@ async def _run_cmd(
     try:
         # sandboxed_spawn_argv can cold-probe the sandbox backend with a
         # synchronous subprocess (blocking base rule) — run it on the executor.
-        cmd, env, cleanup = await shielded_prepare_off_loop(
-            functools.partial(sandboxed_spawn_argv, cmd, mode, env=base_env),
-            executor=subprocess_executor(),
+        # Named only for a pod unit call, so every other call prepares as before.
+        prepare = (
+            functools.partial(
+                sandboxed_spawn_argv, cmd, mode, env=base_env, keep_session_services=True
+            )
+            if keep_session_services
+            else functools.partial(sandboxed_spawn_argv, cmd, mode, env=base_env)
         )
+        cmd, env, cleanup = await shielded_prepare_off_loop(prepare, executor=subprocess_executor())
     except RuntimeError as exc:
         # Fail closed: no sandbox backend and unsandboxed exec not opted in.
         return -1, "", f"sandbox unavailable: {exc}"

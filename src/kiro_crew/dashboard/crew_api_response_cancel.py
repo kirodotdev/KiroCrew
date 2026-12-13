@@ -43,7 +43,11 @@ from typing import Any, Final
 
 from aiohttp import web
 
-from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+from kiro_crew.dashboard.chat_handlers import (
+    _cancel_target,
+    _compaction_in_flight,
+    stop_slot_turn,
+)
 from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.crew_api_approvals import stop_turn_refusing_its_approvals
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
@@ -98,10 +102,24 @@ async def _cancel(request: web.Request) -> web.Response:
     return web.json_response(built)
 
 
+async def _stop_grant_turn(state: Any, slot: Any) -> dict[str, Any]:
+    """Stop the turn on *slot* of a grant that ended or was paused.
+
+    The stop is the cooperative one, except while the turn's session is compacting:
+    a cooperative stop is declined then, so this one is forced, as the owner's second
+    press is. It cancels the compaction and restarts that one request's session, whose
+    agent then keeps only a recent excerpt of the conversation, as after that press.
+    """
+    compacting = _compaction_in_flight(state, _cancel_target(slot))
+    return await stop_slot_turn(
+        state, slot, source="crew_api", force=compacting, escalate=compacting
+    )
+
+
 async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
     """Stop every running turn whose session belongs to local grant *grant_id*.
 
-    Each is stopped as :func:`_cancel` stops one, so a tool approval it waits on is
+    Each is stopped by :func:`_stop_grant_turn`, and a tool approval it waits on is
     refused in the step that starts the stop and cannot be allowed afterwards. A
     stop that raises is logged and the next turn is stopped all the same. The wait
     for all of them to be kept is one cancel-acknowledgement budget. Returns how
@@ -113,8 +131,20 @@ async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
     store: ResponseStore | None = request.app.get(STORE_KEY)
     if store is None:
         return 0
-    state = request.app["state"]
-    running = [entry for entry in list(store.live.values()) if belongs_to(entry, grant_id)]
+    return await _stop_turns_of_grant(request.app["state"], store, grant_id, request)
+
+
+async def _stop_turns_of_grant(
+    state: Any,
+    store: ResponseStore,
+    grant_id: str,
+    request: web.Request | None = None,
+    entries: list[dict[str, Any]] | None = None,
+) -> int:
+    """Stop *grant_id*'s running turns: those in *entries* when given (the sweep's
+    snapshot), else every one live now."""
+    pool = list(store.live.values()) if entries is None else entries
+    running = [entry for entry in pool if belongs_to(entry, grant_id)]
     for entry in running:
         slot = entry["slot"]
         stream = entry["stream"]
@@ -123,7 +153,7 @@ async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
                 state,
                 request,
                 slot.key,
-                functools.partial(stop_slot_turn, state, slot, source="crew_api", escalate=False),
+                functools.partial(_stop_grant_turn, state, slot),
                 refused=stream.ended_by_cancel if stream is not None else None,
             )
         except Exception:  # noqa: BLE001 - one turn's failed stop must not skip the others
@@ -136,32 +166,73 @@ async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
 
 
 async def stop_turns_of_ended_grants(request: web.Request) -> int:
+    """Request wrapper for the gateway's ended-grant sweep."""
+    return await stop_ended_grant_turns(request.app.get("state"), request)
+
+
+async def stop_ended_grant_turns(state: Any, request: web.Request | None = None) -> int:
     """Stop the running turns of every local grant that does not work now.
 
     For the routes where a grant ends without the owner's revoke: the app gives it up
     (``POST /oauth/revoke``), or the store revokes it because an authorization code
     or a rotated-out refresh token came back (``POST /oauth/token``). Those calls do
     not say which grant ended, so each running turn's grant is asked for again
-    (``LocalAuthorization.works_now``). Returns how many turns were running under an
-    ended grant.
+    (``LocalAuthorization._working_grant``). An installed grant must also be active
+    and its App admitted now. Local grants keep the ``works_now`` check unchanged.
+    Returns how many turns were running under an ended grant. Background app updates
+    use the same gateway store without an HTTP request; their approval refusals are
+    attributed to Unknown.
+
+    The turns stopped are those live when the sweep starts, before it reads the
+    grants: every one of them that belongs to an ended grant is stopped, however
+    slowly an earlier one acknowledges its cancel. A turn registered later is not in
+    that snapshot. If its grant ended, its own admission refuses it: the turn's task
+    asks ``bots_a_turn_may_run`` after it is registered (``runs_listed_bot``), and a
+    grant that is not active or whose App is off runs no Bot. If its App was enabled
+    again meanwhile, it runs under the resumed grant and this sweep leaves it alone.
     """
-    store: ResponseStore | None = request.app.get(STORE_KEY)
+    store: ResponseStore | None = getattr(state, "_crew_api_response_store", None)
     if store is None:
         return 0
-    running = {grant_of(entry["slot"]) for entry in list(store.live.values())} - {""}
+    snapshot = list(store.live.values())
+    running = {grant_of(entry["slot"]) for entry in snapshot} - {""}
     if not running:
         return 0
     from kiro_crew.dashboard import local_authorization
 
     def ended() -> list[str]:
         grants = local_authorization.gateway_local_authorization()
-        return [grant_id for grant_id in sorted(running) if not grants.works_now(grant_id)]
+        ended_ids = []
+        for grant_id in sorted(running):
+            grant = grants._working_grant(grant_id)
+            if grant is None or (
+                grant.get("kind") == local_authorization.KIND_INSTALLED
+                and (
+                    grant["status"] != local_authorization.ACTIVE
+                    or local_authorization._app_off(grant)
+                )
+            ):
+                ended_ids.append(grant_id)
+        return ended_ids
 
     stopped = 0
     # Off the loop: one read of the grant record.
     for grant_id in await asyncio.to_thread(ended):
-        stopped += await stop_turns_of_grant(request, grant_id)
+        stopped += await _stop_turns_of_grant(state, store, grant_id, request, snapshot)
     return stopped
+
+
+async def stop_ended_grant_turns_after(
+    state: Any, change: str, request: web.Request | None = None
+) -> None:
+    """:func:`stop_ended_grant_turns` after a committed *change* that turned an App off
+    outside the disable route (a trust revoke, the blanket-trust sweep, the session
+    approval reconcile). *request* is the owner's, when one made the change, so a
+    refused approval names them. Never raises: the change is already committed."""
+    try:
+        await stop_ended_grant_turns(state, request)
+    except Exception as exc:  # noqa: BLE001 - the change is already committed
+        logger.warning("%s: could not stop ended Crew API turns (%s)", change, type(exc).__name__)
 
 
 #: POST /v1/responses/{response_id}/cancel. Served by the owner gate, which judges an

@@ -735,7 +735,7 @@ async def apply_default_environment(
                 if eager is None:
                     # Registered by a first turn, not a prewarm: it stays local.
                     return False
-                await sessions.remove(key)
+                await sessions.remove(key, forget_unused_start=True)
             if getattr(slot, "_pending_reset_history_key", None) == key:
                 slot._pending_reset_history_key = None
             await asyncio.to_thread(choices.set, key, default, str(providers[default]))
@@ -832,7 +832,7 @@ async def api_chat_slot_environment_put(request: web.Request) -> web.Response:
                         await asyncio.gather(eager, return_exceptions=True)
                     sessions = getattr(state, "sessions", None)
                     if sessions is not None and sessions.has_session(key):
-                        await sessions.remove(key)
+                        await sessions.remove(key, forget_unused_start=True)
                     # Removed here, so no reset is owed for this key: an armed one
                     # would tear the remote runtime down after its first turn and
                     # make the second message cold-start the workspace again.

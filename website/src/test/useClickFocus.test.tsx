@@ -14,7 +14,7 @@ describe('the card list\'s title reads for unnamed neighbours', () => {
     const asked: string[] = [], pending: (() => void)[] = []
     const focus = { current: null as ClickFocus | null }
     const { result } = renderHook(() => useClickFocus({
-      openedId: 'hub', dim: true, rowOf: id => rows.get(id), focus, repaint: () => {},
+      openedId: 'hub', dim: true, rowOf: id => rows.get(id), focus, repaint: () => {}, grow: () => {},
       nameDot: (r, _named, ended) => { asked.push(r.id); pending.push(ended) },
     }))
     expect(asked).toEqual(ids.slice(0, NAMING_LANES))
@@ -25,3 +25,25 @@ describe('the card list\'s title reads for unnamed neighbours', () => {
     expect(focus.current?.kept.size).toBe(10)
   })
 })
+
+describe('the growth of the opened memory\'s lines', () => {
+  it('starts on the open, again when its links are read after it, and ends on the close', () => {
+    const calls: boolean[] = []
+    const rows = new Map<string, GraphNodeRow>([['a', row('a', 'a')], ['b', row('b', 'b')]])
+    const focus = { current: null as ClickFocus | null }
+    const { rerender } = renderHook(({ openedId }: { openedId: string | null }) => useClickFocus({
+      openedId, dim: true, rowOf: id => rows.get(id), focus, repaint: () => {}, nameDot: () => {}, grow: open => { calls.push(open) },
+    }), { initialProps: { openedId: 'a' as string | null } })
+    expect(calls).toEqual([true])
+    // A re-render with nothing new does not restart it.
+    rerender({ openedId: 'a' })
+    expect(calls).toEqual([true])
+    // The opened row's links arrive after the open (a view read them): they grow then, not appear whole.
+    rows.set('a', row('a', 'a', [['b', 0.9]]))
+    rerender({ openedId: 'a' })
+    expect(calls).toEqual([true, true])
+    rerender({ openedId: null })
+    expect(calls).toEqual([true, true, false])
+  })
+})
+

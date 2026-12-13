@@ -294,7 +294,9 @@ def started_relay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     choice = discover.BrowserChoice("kiro_chromium", None, True, tmp_path)
     monkeypatch.setattr(HarnessSupervisor, "_choose", lambda self, state: choice)
 
-    async def _launch(self: Any, _choice: Any, _state: Any) -> tuple[None, str]:
+    async def _launch(
+        self: Any, _choice: Any, _state: Any, _names: Any = frozenset()
+    ) -> tuple[None, str]:
         return None, "ws://127.0.0.1:1/devtools/browser/x"
 
     async def _relay_start(self: Any, upstream: Any) -> str:

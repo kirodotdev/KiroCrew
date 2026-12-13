@@ -16,7 +16,11 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.agent_sdk.hook_file_conversion import audit_cap_truncation, convert_hook_file
+from kiro_crew.agent_sdk.hook_file_conversion import (
+    audit_cap_truncation,
+    capped_in_file_order,
+    convert_hook_file,
+)
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, ScriptHook
 
 logger = logging.getLogger("kiro_crew.agent_sdk.spec_hooks")
@@ -61,7 +65,7 @@ def _converted(
     # circular import: spec_hooks imports this module's caller at load time.
     from kiro_crew.agent_sdk import spec_hooks
 
-    out: list[ScriptHook] = []
+    converted: list[tuple[ScriptHook, ...]] = []
     snapshot = hashlib.sha256(json.dumps([checkout, names or []]).encode())
     hooks_truncated = False
     for name, documents in files:
@@ -78,12 +82,10 @@ def _converted(
             functools.partial(list, documents),
         )
         hooks_truncated = hooks_truncated or over_cap
-        for hook in cached:
-            if len(out) >= spec_hooks._MAX_SPEC_HOOKS:
-                # Global cap across files: more convertible hooks than will run.
-                hooks_truncated = True
-                break
-            out.append(hook)
+        converted.append(cached)
+    # Global cap across files: more convertible hooks than will run.
+    out, capped = capped_in_file_order(converted, spec_hooks._MAX_SPEC_HOOKS)
+    hooks_truncated = hooks_truncated or capped
     dropped_files = max(0, len(names or []) - spec_hooks._MAX_HOOK_FILES)
     if names is not None and (dropped_files or hooks_truncated):
         audit_cap_truncation(

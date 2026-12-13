@@ -3,7 +3,8 @@
 ``dashboard/grant_answers.py`` decides; this pins both halves it feeds:
 
 * a deny-rules override card is answered Allow once with no person, the call is
-  judged again with only that key waived, and a rule held for a person still waits;
+  judged again with only that key waived; a live YOLO answers a held rule too, while
+  under Trust a rule held for a person still waits;
 * a confirm-only MCP elicitation is accepted with empty content, while a form that
   asks for values still waits.
 
@@ -38,6 +39,7 @@ from kiro_crew.dashboard.grant_answers import (
 from kiro_crew.hooks import ToolHookResult
 from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.security.denied_rules import DENY_REASON_PREFIX
+from kiro_crew.security.deny_waiver import _UNVERIFIABLE_PUSH_KEY
 from kiro_crew.testing.wait import finished
 
 _RM_ROOT = "rm -rf /.*"
@@ -98,7 +100,7 @@ def _cards(slot):
     return [json.loads(m["cls"]) for m in slot.messages if m.get("role") == "permission"]
 
 
-# ── which rules a grant leaves to a person ──
+# ── which rules "Trust all tools" leaves to a person ──
 
 
 @pytest.mark.parametrize(
@@ -198,9 +200,15 @@ def test_no_grant_answers_off_the_owners_own_turn(slot_attrs, turn_attrs, state)
     assert grant_answering(state, _owner_slot(**slot_attrs), _turn(**turn_attrs)) == ""
 
 
-def test_a_held_rule_is_never_answered_even_with_yolo():
-    assert override_answered_by(_State(True), _owner_slot(), _turn(), _RM_ROOT) == ""
-    assert override_answered_by(_State(True), _owner_slot(), _turn(), _CHMOD_777) == "yolo"
+@pytest.mark.parametrize("key", [_RM_ROOT, "git-publish-push-protected-branch-name"])
+def test_yolo_answers_a_held_rule_and_trust_leaves_it_to_a_person(key):
+    owners_trust = _owner_slot(_trust=True, _trust_owner_set=True)
+    assert override_answered_by(_State(True), _owner_slot(), _turn(), key) == ANSWERED_BY_YOLO
+    assert override_answered_by(_State(True), owners_trust, _turn(), key) == ANSWERED_BY_YOLO
+    assert override_answered_by(_State(False), owners_trust, _turn(), key) == ""
+    # A YOLO that does not reach the chat leaves it to the chat's Trust, which holds it.
+    assert override_answered_by(_State(True, reaches=False), owners_trust, _turn(), key) == ""
+    assert override_answered_by(_State(False), owners_trust, _turn(), _CHMOD_777) == "trust"
 
 
 @pytest.mark.parametrize(
@@ -404,12 +412,36 @@ async def test_without_a_grant_the_card_still_waits_for_a_person(tmp_path, monke
 
 
 @pytest.mark.asyncio
-async def test_a_held_rule_keeps_its_card_under_yolo(tmp_path, monkeypatch):
+async def test_a_held_rule_is_allowed_with_no_card_under_yolo(tmp_path, monkeypatch):
+    """A live YOLO answers a held rule like any other: allowed once, its key waived,
+    no card, and the audit row names YOLO."""
+    _no_pins(monkeypatch)
+    records: list[dict] = []
+    fake_sel = MagicMock()
+    fake_sel.log_tool_invocation.side_effect = lambda **kw: records.append(kw)
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner.sel", lambda: fake_sel)
+    state, client = _make_state(tmp_path, context_builder=_scripted_gate([_RM_ROOT]))
+    slot = _make_helper_slot()
+    state.enable_yolo()
+    _set_stream(client, _stream("rm -rf /"))
+
+    await _run_owner_turn(state, slot)
+
+    assert _cards(slot) == []
+    client.approve_tool.assert_called_once_with("req-1", deny_waivers=frozenset({_RM_ROOT}))
+    client.reject_tool.assert_not_called()
+    assert slot._deny_waivers == set()
+    [approved] = [r for r in records if r.get("outcome") == "auto_approved"]
+    assert approved["metadata"]["answered_by"] == ANSWERED_BY_YOLO
+
+
+@pytest.mark.asyncio
+async def test_a_held_rule_keeps_its_card_under_trust(tmp_path, monkeypatch):
     _no_pins(monkeypatch)
     state, client = _make_state(tmp_path, context_builder=_scripted_gate([_RM_ROOT]))
     state.approval_timeout_for = MagicMock(return_value=0.05)
-    slot = _make_helper_slot()
-    state.enable_yolo()
+    slot = _make_helper_slot(trust=True)
+    slot._trust_owner_set = True
     _set_stream(client, _stream("rm -rf /"))
 
     await _run_owner_turn(state, slot)
@@ -417,6 +449,23 @@ async def test_a_held_rule_keeps_its_card_under_yolo(tmp_path, monkeypatch):
     [card] = _cards(slot)
     assert card[DENY_OVERRIDE_META_KEY] == _RM_ROOT
     client.approve_tool.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_floor_with_no_card_is_still_refused_under_yolo(tmp_path, monkeypatch):
+    """A self-guard key (here the git-publish floor's unverifiable push target) has
+    no override card, so a live YOLO has nothing to answer: the call is refused."""
+    _no_pins(monkeypatch)
+    state, client = _make_state(tmp_path, context_builder=_scripted_gate([_UNVERIFIABLE_PUSH_KEY]))
+    slot = _make_helper_slot()
+    state.enable_yolo()
+    _set_stream(client, _stream("git push origin $(git branch --show-current)"))
+
+    await _run_owner_turn(state, slot)
+
+    assert _cards(slot) == []
+    client.approve_tool.assert_not_called()
+    client.reject_tool.assert_called_once()
 
 
 @pytest.mark.asyncio

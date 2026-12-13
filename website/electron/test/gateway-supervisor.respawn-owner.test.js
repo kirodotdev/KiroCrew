@@ -331,3 +331,33 @@ test("a dialog Retry after a spawn error with no exit starts a new gateway", asy
   tab.destroyed = true;
   built.mainWindow.destroyed = true;
 });
+
+// An LTS gateway that served its sign-in screen exits 79 once signed in
+// (lts_signin_gateway.SIGNED_IN_RESTART_EXIT_CODE): the app starts it again and
+// reconnects the main window, with no start failure filed for the exit.
+test("a gateway signed in on its sign-in screen is started again", async () => {
+  const built = windowsHarness(await freePort());
+  await bootOwnGateway(built);
+  const before = built.spawnCalls.length;
+
+  built.spawnCalls[0].child.emit("exit", 79, null);
+  await settle(built.timers);
+  built.mainWindow.destroyed = true;
+
+  assert.strictEqual(built.spawnCalls.length - before, 1, `the gateway was started again:\n${built.logs.join("\n")}`);
+  assert.ok(built.logs.some((l) => l.includes("signed in on the sign-in screen")), built.logs.join("\n"));
+  assert.ok(!built.errors.some((l) => l.includes("gateway child exited")), built.errors.join("\n"));
+});
+
+test("any other gateway exit is not started again on its own", async () => {
+  const built = windowsHarness(await freePort());
+  await bootOwnGateway(built);
+  const before = built.spawnCalls.length;
+
+  built.spawnCalls[0].child.emit("exit", 1, null);
+  await settle(built.timers);
+  built.mainWindow.destroyed = true;
+
+  assert.strictEqual(built.spawnCalls.length - before, 0, built.logs.join("\n"));
+  assert.ok(built.errors.some((l) => l.includes("gateway child exited code=1")), built.errors.join("\n"));
+});
