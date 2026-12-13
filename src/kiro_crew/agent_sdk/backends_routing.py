@@ -593,9 +593,12 @@ ACP_BACKEND_PERMISSION_CONFIG: dict = {
 #: leave that sandbox and Crew's gate approves the ask, still inside Crew's wrap.
 #: ``external-sandbox`` (offered only when the harness sets
 #: ``CODEX_ACP_EXTERNAL_SANDBOX=true``) runs commands inside Crew's wrap with
-#: Codex's ``untrusted`` approvals, so commands and edits still ask.
+#: Codex's ``untrusted`` approvals, so unsafe commands and edits still ask, while a
+#: command Codex counts as safe (a plain read) runs without reaching Crew's gate.
 #: ``resolve_spawn_masks`` refuses every unwrapped tier, so the host sandbox this
-#: mode relies on is always there.
+#: mode relies on is always there. Crew writes it only while the operator turned
+#: ``agent.codex_external_sandbox`` on (:func:`codex_external_sandbox_enabled`); the
+#: spawn env always lets the adapter offer it, and an offer alone changes nothing.
 ACP_BACKEND_PREFERRED_PERMISSION_CONFIG: dict = {
     ACP_BACKEND_CODEX: ("mode", "external-sandbox"),
 }
@@ -894,13 +897,36 @@ def permission_config_for(backend: str) -> tuple:
 def permission_value_for(backend: str, config_options: object) -> str:
     """The value to write for *backend*'s permission option, given ``session/new``'s options.
 
-    The preferred value when the adapter advertises it, otherwise the required one.
+    The preferred value when the adapter advertises it (and, for codex, the operator
+    turned ``agent.codex_external_sandbox`` on), otherwise the required one.
     """
     option_id, required = permission_config_for(backend)
     preferred_id, preferred = ACP_BACKEND_PREFERRED_PERMISSION_CONFIG.get(backend, ("", ""))
     if not preferred or preferred_id != option_id:
         return required
-    return preferred if offers_config_value(config_options, option_id, preferred) else required
+    if not offers_config_value(config_options, option_id, preferred):
+        return required
+    if backend == ACP_BACKEND_CODEX and not codex_external_sandbox_enabled():
+        return required
+    return preferred
+
+
+def codex_external_sandbox_enabled() -> bool:
+    """Whether ``agent.codex_external_sandbox`` is a JSON ``true``.
+
+    Off by default and when absent. Read from the gateway's last applied config when
+    there is one, else from disk. Off when the config cannot be read: ``read-only``
+    is the value every codex session wrote before this setting existed.
+    """
+    try:
+        # Call-time: the config loader pulls in the config plane this leaf stays off.
+        from kiro_crew.config import live
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = live.snapshot() or KiroCrewConfig.load()
+        return cfg.agent.codex_external_sandbox is True
+    except Exception:  # noqa: BLE001 - an unreadable config keeps read-only
+        return False
 
 
 def offers_config_value(config_options: object, option_id: str, value: str) -> bool:
@@ -933,8 +959,8 @@ class KnownLimitation:
     id: str
     #: The ``agent.acp_backend`` id this applies to.
     harness: str
-    #: The condition: the session is affected while ``session/new`` does NOT offer
-    #: this ``(option_id, value)`` (:func:`offers_config_value`).
+    #: The condition: the session is affected while Kiro Crew does NOT write this
+    #: ``(option_id, value)`` (:func:`permission_value_for`).
     missing_config_value: tuple[str, str]
     #: What the user reads, in English like every other new-chat notice.
     message: str
@@ -946,14 +972,14 @@ class KnownLimitation:
 
 #: Every known limitation, in the order a chat shows them.
 #:
-#: codex: Crew writes ``mode=external-sandbox`` only when the adapter offers it
-#: (:data:`ACP_BACKEND_PREFERRED_PERMISSION_CONFIG`); without it the session keeps
-#: ``read-only``, whose own OS sandbox Crew's sandbox refuses, so no command runs
-#: inside Codex's own sandbox; one runs only when Codex asks to leave that sandbox
-#: and Crew's gate approves the ask, still inside Crew's wrap. The condition is
-#: that same offer, so the notice cannot disagree with what the session writes. No
-#: codex-acp release offers it yet (agentclientprotocol/codex-acp#732 is
-#: unmerged), so ``fixed_in`` is empty.
+#: codex: Crew writes ``mode=external-sandbox`` only when the adapter offers it and
+#: ``agent.codex_external_sandbox`` is on (:func:`permission_value_for`); otherwise
+#: the session keeps ``read-only``, whose own OS sandbox Crew's sandbox refuses, so
+#: no command runs inside Codex's own sandbox; one runs only when Codex asks to
+#: leave that sandbox and Crew's gate approves the ask, still inside Crew's wrap.
+#: The condition is that same write, so the notice cannot disagree with what the
+#: session writes. No codex-acp release offers the mode yet
+#: (agentclientprotocol/codex-acp#732 is unmerged), so ``fixed_in`` is empty.
 KNOWN_LIMITATIONS: tuple[KnownLimitation, ...] = (
     KnownLimitation(
         id="codex_shell_in_crew_sandbox",
@@ -961,14 +987,16 @@ KNOWN_LIMITATIONS: tuple[KnownLimitation, ...] = (
         missing_config_value=ACP_BACKEND_PREFERRED_PERMISSION_CONFIG[ACP_BACKEND_CODEX],
         message=(
             "Shell commands, git included, cannot run inside Codex's own sandbox in "
-            "this codex chat: this codex-acp does not offer the external-sandbox "
-            "mode Kiro Crew's sandbox needs. Codex may then ask to run a command "
-            "outside its own sandbox. Kiro Crew answers that request as it answers "
-            "any other command: it asks you unless this chat already lets the "
-            "command run, and the command still runs inside Kiro Crew's sandbox. "
-            "No codex-acp release adds the mode yet "
-            "(agentclientprotocol/codex-acp#732). "
-            "Once one does, a Kiro Crew update will name the release to install."
+            "this codex chat: Kiro Crew keeps Codex in its read-only mode, whose own "
+            "sandbox cannot start inside Kiro Crew's sandbox. Codex may then ask to "
+            "run a command outside its own sandbox. Kiro Crew answers that request "
+            "as it answers any other command: it asks you unless this chat already "
+            "lets the command run, and the command still runs inside Kiro Crew's "
+            "sandbox. A command that runs can read every file Codex reads, "
+            "including ~/.codex/auth.json, so avoid Trust mode in codex chats. "
+            "codex-acp's external-sandbox mode avoids the failed first try; no "
+            "release adds it yet (agentclientprotocol/codex-acp#732), and Kiro Crew "
+            "uses it only when agent.codex_external_sandbox is on."
         ),
         # ``ACP_BACKEND_NODE_ADAPTER_PACKAGES[codex]``, spelled out: this leaf may not
         # import ``backends_launch``; a test holds the two equal.
@@ -987,12 +1015,11 @@ def known_limitation_issue(backend: str, config_options: object) -> str:
     """
     if not isinstance(config_options, list) or not config_options:
         return ""
-    return " ".join(
-        entry.message
-        for entry in KNOWN_LIMITATIONS
-        if entry.harness == backend
-        and not offers_config_value(config_options, *entry.missing_config_value)
-    )
+    entries = [entry for entry in KNOWN_LIMITATIONS if entry.harness == backend]
+    if not entries:
+        return ""
+    written = (permission_config_for(backend)[0], permission_value_for(backend, config_options))
+    return " ".join(entry.message for entry in entries if entry.missing_config_value != written)
 
 
 def permission_setting_for(backend: str) -> tuple:

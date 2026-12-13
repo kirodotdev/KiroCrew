@@ -150,6 +150,12 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, slug: 'str', description: 'str', triggers: 'str') -> \"'tuple[str, str | None]'\"",
     ),
     "_dedupe_judge": ("function", True, False, "(self, prompt: 'str') -> 'str'"),
+    "_drain_history": (
+        "function",
+        True,
+        False,
+        "(self, key: 'str') -> '_ConsolidationRefusedSentinel | None'",
+    ),
     "_forget_key": ("function", False, False, "(self, key: 'str') -> 'None'"),
     "_heartbeat_consolidation_lease": (
         "function",
@@ -162,6 +168,12 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         False,
         "(self, item: 'dict') -> 'tuple[str | None, bool]'",
+    ),
+    "_history_position": (
+        "function",
+        False,
+        False,
+        "(self, key: 'str', *, hold_writer_lock: 'bool' = True) -> 'tuple[int, int, tuple[int, int, int]]'",
     ),
     "_idle_pass": (
         "function",

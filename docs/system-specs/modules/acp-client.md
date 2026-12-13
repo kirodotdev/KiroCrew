@@ -7851,11 +7851,16 @@ until the reap has settled, so being cancelled twice cannot skip it. Pinned by t
 ### Codex under Crew's OS sandbox
 
 Crew keeps its mandatory credential mask around the adapter. The spawn environment
-sets `CODEX_ACP_EXTERNAL_SANDBOX=true`. When `session/new` (or the restore)
-advertises `mode=external-sandbox`, both drivers write that value
-(`ACP_BACKEND_PREFERRED_PERMISSION_CONFIG`, `permission_value_for`). An adapter that
-does not offer it gets `mode=read-only`, the required floor, as before; a session
-that offers neither is refused. There is no fallback to full access.
+sets `CODEX_ACP_EXTERNAL_SANDBOX=true`, so an adapter that supports the mode
+offers it; the offer alone changes nothing. When `session/new` (or the restore)
+advertises `mode=external-sandbox` AND the operator setting
+`agent.codex_external_sandbox` is on (off by default;
+`codex_external_sandbox_enabled`, which also reads off when the config cannot be
+read), both drivers write that value (`ACP_BACKEND_PREFERRED_PERMISSION_CONFIG`,
+`permission_value_for`, the only place the setting is read). Otherwise the session
+gets `mode=read-only`, the required floor, as before; a session that offers
+neither is refused. There is no fallback to full access. The spawn environment
+does not depend on the setting, so it stays out of the shared-process key.
 Codex has no `ACP_BACKEND_FORBIDDEN_MODES` row, so none of the checks that call
 `session_config_drift_issue` (the read-back after Crew's write, the mid-session
 tripwire and the check before each prompt) reads its `mode`. A backend that gets a
@@ -7865,8 +7870,11 @@ row must have every value `permission_value_for` can write read back as no drift
 
 The adapter mode uses Codex's `externalSandbox` policy with `untrusted` approvals
 and the user reviewer. Unsafe commands and edits still reach Crew's permission gate;
-passive reads retain the existing residual and are covered by the unchanged host
-credential mask. Crew owns the filesystem and network boundary in this mode; it
+a command Codex counts as safe (a plain read) runs without reaching it, which is
+why the setting is off by default. Passive reads retain the existing residual and
+are covered by the unchanged host credential mask. In either mode a command that
+runs can read every file Codex reads, including `~/.codex/auth.json`
+(`adapter_own_leaves`), so the user docs advise against Trust mode in codex chats. Crew owns the filesystem and network boundary in this mode; it
 does not claim Codex's read-only filesystem or network-disabled view. Safe commands
 remain subject to the host's OS isolation, including credential masks, read-only
 ceilings and the namespace escape filter. No system sysctl or filter is relaxed.
@@ -7876,15 +7884,17 @@ namespace): the outer namespace launcher's seccomp filter deliberately denies mo
 and unshare. It also avoids nesting Seatbelt on macOS. The env opt-in alone does
 not grant a sandbox waiver: the existing mask preflight and OS wrap still apply.
 
-While the adapter does not offer `external-sandbox`, a new codex chat shows one
-notice row saying shell commands, git included, cannot run inside Codex's own
-sandbox, that Codex may ask to run a command outside it, and that Crew answers
-that ask as it answers any other command, inside Crew's sandbox. The row comes
-from `KNOWN_LIMITATIONS` in `agent_sdk/backends_routing.py`: plain data per harness
-(the missing config value, the message, the adapter package, the first fixed
-release or `""` while none exists), read by `known_limitation_issue` through the
-same offer test `permission_value_for` uses (`offers_config_value`). Tests:
-`test/test_codex_known_limitation_notice.py`.
+While the session does not write `external-sandbox` (the adapter does not offer
+it, or the setting is off), a new codex chat shows one notice row saying shell
+commands, git included, cannot run inside Codex's own sandbox, that Codex may ask
+to run a command outside it, that Crew answers that ask as it answers any other
+command, inside Crew's sandbox, and that a command that runs can read
+`~/.codex/auth.json`, so Trust mode is best avoided. The row comes from
+`KNOWN_LIMITATIONS` in `agent_sdk/backends_routing.py`: plain data per harness
+(the config value whose absence from the write is the condition, the message, the
+adapter package, the first fixed release or `""` while none exists), read by
+`known_limitation_issue` against the value `permission_value_for` writes. Tests:
+`test/test_codex_known_limitation_notice.py`, `test/test_codex_external_sandbox.py`.
 
 ### Codex MCP result envelopes
 

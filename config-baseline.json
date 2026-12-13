@@ -58,6 +58,7 @@
         "sweep_agents_backups": false,
         "sandbox": "auto",
         "harness_sandbox": {},
+        "codex_external_sandbox": false,
         "sandbox_allow_no_isolation": false,
         "sandbox_allow_unsandboxed_exec": false,
         "sandbox_readonly_paths": [],
@@ -927,6 +928,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
+    },
+    {
+      "path": "agent.codex_external_sandbox",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Codex: use codex-acp's external-sandbox mode",
+      "help": "When true, a codex chat whose codex-acp offers the external-sandbox mode runs in it: commands run inside Kiro Crew's sandbox under Codex's 'untrusted' approvals, so a command Codex counts as safe (such as a plain file read) runs without asking Kiro Crew. When false (the default), Kiro Crew keeps Codex in its read-only mode even when the adapter offers external-sandbox, so each command that leaves Codex's own sandbox asks Kiro Crew's gate first. Either way, a command that runs can read every file Codex reads, including ~/.codex/auth.json. Applies to sessions started after the change.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "agent.sandbox_allow_no_isolation",
@@ -11563,6 +11578,7 @@
         "tips_recency_decay": 0.6,
         "tips_model": "auto",
         "tips_explore_ratio": 0.2,
+        "tips_contextual": false,
         "github_hosts": [],
         "gitlab_hosts": [],
         "jira_hosts": [],
@@ -13899,6 +13915,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0.2
+    },
+    {
+      "path": "dashboard.tips_contextual",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Contextual Tips",
+      "help": "Pick the feature tip from what you just did instead of at random. Never reads your messages. No effect while tips are off.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "dashboard.github_hosts",
