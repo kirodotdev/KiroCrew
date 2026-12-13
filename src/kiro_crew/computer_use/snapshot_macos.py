@@ -48,7 +48,7 @@ from dataclasses import dataclass, replace
 from typing import Iterator
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import macos_ffi, render
+from kiro_crew.computer_use import macos_ffi, render, session_macos
 from kiro_crew.computer_use.types import (
     AX_CHILD_ATTRIBUTES,
     AX_CHILDREN,
@@ -297,6 +297,13 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                         "macOS listed the application itself as its only window, which "
                         "means the system accessibility state is malformed. Restarting "
                         "the app, or logging out, usually clears it."
+                    )
+                if window is None and session_macos.screen_locked():
+                    # A locked screen hides every app's windows, so the launch hint
+                    # below would send the agent after a cause that is not there.
+                    raise ComputerUseError(
+                        f"'{app.name}' (pid {app.pid}) exposed no accessible window "
+                        f"(AX error {err}): {session_macos.SCREEN_LOCKED_TEXT}."
                     )
                 if window is None:
                     raise ComputerUseError(

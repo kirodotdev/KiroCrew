@@ -11,17 +11,19 @@ display or starts a driver.
   or a process started over SSH) cannot see or drive the desktop, and an id that
   cannot be read is no desktop either. The fact and its sentences belong to
   :mod:`kiro_crew.computer_use.windows_desktop`, which the native driver reads too.
-* **macOS**: an Aqua (logged-in console) session is required.
+* **macOS**: this user must be at the console (an Aqua session), and a process the
+  window server gives no session (one started over SSH) is no desktop either. The
+  facts and their sentences belong to :mod:`kiro_crew.computer_use.session_macos`,
+  which the native driver reads too.
 """
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from kiro_crew.computer_use import windows_desktop
+from kiro_crew.computer_use import session_macos, windows_desktop
 from kiro_crew.computer_use.types import PLATFORM_LINUX, PLATFORM_MACOS, PLATFORM_WINDOWS
 
 KIND_X11 = "x11"
@@ -156,20 +158,20 @@ def detect_windows(session_id: "int | None" = None) -> SessionInfo:
 
 
 def detect_macos(console_uid: "int | None" = None) -> SessionInfo:
-    try:
-        owner = os.stat("/dev/console").st_uid if console_uid is None else console_uid
-    except OSError:
-        owner = -1
-    getuid = getattr(os, "getuid", None)
-    # root owns /dev/console only at the login window: no user is signed in.
-    mine = owner > 0 and owner == (getuid() if getuid is not None else -2)
-    if not mine:
+    """The macOS session from ``session_macos``, which owns the facts and their words.
+
+    Either input refuses: the console owner, or a window server that gives this
+    process no session. It reads the session of the process that asks, so ``kirocrew
+    computer setup`` answers for its own shell.
+    """
+    cause = session_macos.refusal_cause(console_uid)
+    if cause is not None:
         return SessionInfo(
             kind=KIND_NONE,
-            detail="no logged-in macOS desktop session for this user",
+            detail=session_macos.CAUSE_DETAIL[cause],
             supported=False,
             capabilities=NO_CAPS,
-            limitations=("sign in at the Mac's login window, then start Kiro Crew there",),
+            limitations=(session_macos.CAUSE_TEXT[cause],),
         )
     return SessionInfo(
         kind=KIND_AQUA,

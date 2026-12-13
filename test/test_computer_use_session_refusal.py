@@ -5,8 +5,9 @@
 the app is resolved, for every tool but ``computer_end_turn``. Two halves are pinned
 here. The seam itself, against a fake backend that refuses: every desktop tool
 returns the refusal, audited, with nothing sent to the driver. And the Windows
-driver, its only implementer (the native Linux driver and the upstream driver keep
-the default and refuse inside their own calls): Session 0 and an unreadable session
+driver (the native Linux driver and the upstream driver keep the default and refuse
+inside their own calls; the macOS driver's answer is pinned in
+``test_computer_use_session_macos.py``): Session 0 and an unreadable session
 id refuse every tool with the
 exact sentence ``setup`` and ``status()`` show, before any UI Automation, capture or
 ``SendInput`` call. Runs on every platform: the Windows fact is injected.
@@ -161,8 +162,9 @@ class TestTheSeamRefusesEveryDesktopTool:
 
 class TestNoRefusalChangesNothing:
     def test_every_backend_without_a_session_fact_answers_none(self) -> None:
-        """Only the Windows driver answers the question; every other keeps the default."""
-        for cls in (FakeComputerUseBackend, MacOSBackend, LinuxBackend, CuaBackend):
+        """Only the Windows and macOS drivers answer the question; every other keeps the default."""
+        assert MacOSBackend.session_refusal is not ComputerUseBackend.session_refusal
+        for cls in (FakeComputerUseBackend, LinuxBackend, CuaBackend):
             assert cls.session_refusal is ComputerUseBackend.session_refusal, cls.__name__
         assert UnsupportedBackend("x", "y").session_refusal() is None
         assert FakeComputerUseBackend().session_refusal() is None

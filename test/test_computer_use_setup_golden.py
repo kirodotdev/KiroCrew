@@ -14,7 +14,9 @@ change to the setup document edits the golden in the same commit.
 from __future__ import annotations
 
 import functools
+import importlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -153,7 +155,7 @@ def capture(
         functools.partial(_native_linux_session, ls.setup_session_info, str(proc)),
     )
     console = fact if platform == PLATFORM_MACOS else 0
-    monkeypatch.setattr(desktop_session.os, "getuid", lambda: CONSOLE_UID, raising=False)
+    monkeypatch.setattr(os, "getuid", lambda: CONSOLE_UID, raising=False)
     monkeypatch.setattr(
         desktop_session,
         "detect_macos",
@@ -171,6 +173,17 @@ def capture(
     return setup.get_setup_status(home)
 
 
+@pytest.fixture(name="in_a_window_server")
+def in_a_window_server_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The window server gives this process a session, whatever host runs the test.
+
+    The module is resolved here rather than imported at the top, so a tree without it
+    fails only the tests that ask for this fixture.
+    """
+    session_macos = importlib.import_module("kiro_crew.computer_use.session_macos")
+    monkeypatch.setattr(session_macos, "window_server_session", lambda: True)
+
+
 def read_golden() -> dict[str, Any]:
     loaded = json.loads(GOLDEN.read_text(encoding="utf-8"))
     assert isinstance(loaded, dict)
@@ -178,6 +191,7 @@ def read_golden() -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(("platform", "choice", "session", "install"), _cases())
+@pytest.mark.usefixtures("in_a_window_server")
 def test_the_setup_document_matches_the_golden(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
