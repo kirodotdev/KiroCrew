@@ -9,16 +9,14 @@ module, which stays the import path.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 from test_acp_antigravity_backend import _mcp_client, _mcp_frame, _titled_ask
 
-from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.types import JsonRpcMessage
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_ANTIGRAVITY
 from kiro_crew.providers.mirrors import mirror_for

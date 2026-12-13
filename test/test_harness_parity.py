@@ -15,7 +15,6 @@ which :func:`test_added_line_gate_self_test_passes` runs.
 from __future__ import annotations
 
 import ast
-import glob
 import importlib.util
 import inspect
 import logging
@@ -25,10 +24,11 @@ import subprocess
 import sys
 import textwrap
 from dataclasses import fields
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
+# guard-tier: not a member -- its source-tree glob moved to test_harness_parity_h6.py
 # Shared fixtures + H6 completeness live in sibling modules (the 2,000-line
 # cap); these re-exports keep this module the import path callers use.
 from test_harness_parity_fixtures import (  # noqa: E402,F401
@@ -67,11 +67,9 @@ from kiro_crew.acp.types import (
     ACP_BACKENDS_STEER,
     ACP_BACKENDS_STEER_CONCURRENT_PROMPT,
     ACP_BACKENDS_STEER_RETRACT,
-    ACP_BACKENDS_STEERING_REQUEST,
     ACP_BACKENDS_STRUCTURED_REFUSAL,
     ACP_CLIENT_CAPABILITIES,
     KAS_CLIENT_CAPABILITIES,
-    OWN_STEERING_REQUEST_METHODS,
     PROVIDER_LABEL_BY_BACKEND,
     PROVIDER_LABEL_CLAUDE,
     PROVIDER_LABEL_CODEX,

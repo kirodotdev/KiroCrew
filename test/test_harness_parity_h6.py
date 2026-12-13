@@ -10,13 +10,10 @@ fixtures below; tests here import them from there.
 
 from __future__ import annotations
 
-import ast
 import glob
-import inspect
 import os
 import sys
-import textwrap
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from test_harness_parity_fixtures import (  # noqa: F401  (shared fixtures/helpers)
@@ -41,7 +38,6 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_STEER_RETRACT,
     ACP_BACKENDS_STEERING_REQUEST,
 )
-from kiro_crew.agent_sdk.backends_routing import Routing
 from kiro_crew.providers import acp as providers_acp
 from kiro_crew.providers import mirrors
 
