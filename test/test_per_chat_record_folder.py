@@ -1,11 +1,13 @@
-"""A per-chat server's recorded lists answer only a chat whose copy runs in the same folder.
+"""A per-chat server's recorded lists answer only a chat whose copy runs in the same folder
+under the same sandbox.
 
 gatewayd answers a chat's handshake and list requests from the record a copy left
 (``http_per_chat.PerChatCopy.answer_from_record``) before it starts that chat's own
 copy, and a copy runs in the session's folder (``PerChatLaunch.work_dir``). A server's
-lists can depend on its folder, so the record is keyed by the folder too
-(``http_front._per_chat_keys``, ``per_chat_record.record_key``): another chat in the
-same folder is still answered with no copy started, and one in another folder is not.
+lists can depend on its folder and on what its sandbox lets it see, so the record is
+keyed by both (``http_front._per_chat_keys``, ``per_chat_record.record_key``): another
+chat in the same folder under the same sandbox is still answered with no copy started,
+and one in another folder or under another sandbox mode is not.
 """
 
 from __future__ import annotations
@@ -40,9 +42,12 @@ def record_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path
         copy.close()
 
 
-def _chat(work_dir: str, owner: str) -> tuple[http_per_chat.PerChatCopy, list[str]]:
-    """The copy one chat in *work_dir* is served by, and the starts it asked for."""
-    launch = per_chat_copy.parse_launch(_wire(work_dir=work_dir, scope_owner=owner))
+def _chat(
+    work_dir: str, owner: str, mode: str = "standard"
+) -> tuple[http_per_chat.PerChatCopy, list[str]]:
+    """The copy one chat in *work_dir* under sandbox *mode* is served by, and the starts
+    it asked for."""
+    launch = per_chat_copy.parse_launch(_wire(mode, work_dir=work_dir, scope_owner=owner))
     assert launch is not None
     copy_key, record_key, _launch = http_front._per_chat_keys("files", dict(_REGISTER), launch)
     started: list[str] = []
@@ -54,8 +59,8 @@ def _chat(work_dir: str, owner: str) -> tuple[http_per_chat.PerChatCopy, list[st
     return http_per_chat.copy_for(copy_key, "files", record_key, open_virtual), started
 
 
-def _recorded_by_a_copy_in(work_dir: str) -> None:
-    copy, _started = _chat(work_dir, "dashboard:chat-a")
+def _recorded_by_a_copy_in(work_dir: str, mode: str = "standard") -> None:
+    copy, _started = _chat(work_dir, "dashboard:chat-a", mode)
     per_chat_record.note_list(copy.record_key, "resources/list", {}, _FOLDER_A)
 
 
@@ -89,4 +94,26 @@ async def test_another_spelling_of_the_same_folder_is_at_worst_a_cold_record(
     _recorded_by_a_copy_in("/work/a")
     copy, started = _chat("/work/a/", "dashboard:chat-b")
     assert await copy.answer_from_record(dict(_LIST)) is None
+    assert started == []
+
+
+@pytest.mark.asyncio
+async def test_a_chat_under_another_sandbox_mode_is_not_answered_from_the_first_ones_record(
+    record_dir: Path,
+) -> None:
+    """A list a copy made under a looser sandbox can name what a stricter one could not."""
+    _recorded_by_a_copy_in("/work/a", mode="standard")
+    copy, started = _chat("/work/a", "dashboard:chat-b", mode="strict")
+    assert await copy.answer_from_record(dict(_LIST)) is None
+    assert started == []
+
+
+@pytest.mark.asyncio
+async def test_a_chat_under_the_same_sandbox_mode_is_answered_with_no_copy_started(
+    record_dir: Path,
+) -> None:
+    _recorded_by_a_copy_in("/work/a", mode="strict")
+    copy, started = _chat("/work/a", "dashboard:chat-b", mode="strict")
+    answer = await copy.answer_from_record(dict(_LIST))
+    assert answer is not None and answer["result"] == _FOLDER_A
     assert started == []
