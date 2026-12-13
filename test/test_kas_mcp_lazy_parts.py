@@ -88,6 +88,14 @@ def test_an_answer_that_differs_only_in_json_type_is_recorded(retyped) -> None:
     assert type(again["lists"]["l"]["default"]) is type(retyped)
 
 
+def test_an_answer_that_differs_only_in_key_order_is_the_record() -> None:
+    data, _ = kas_mcp_lazy.with_handshake({}, "i", {"a": 1, "b": 2})
+    again, same = kas_mcp_lazy.with_handshake(data, "i", {"b": 2, "a": 1})
+    assert same and again is data
+    assert kas_mcp_lazy.with_list(again, "l", {"a": [1], "b": {"c": 1, "d": 2}})
+    assert not kas_mcp_lazy.with_list(again, "l", {"b": {"d": 2, "c": 1}, "a": [1]})
+
+
 def test_a_list_key_leaves_out_only_the_envelope() -> None:
     key = kas_mcp_lazy.list_key("tools/list", {"_meta": {"a": 1}, "cursor": "c"})
     assert key == 'tools/list\0{"cursor":"c"}'
