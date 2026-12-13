@@ -434,7 +434,8 @@ Bot shell and gets no scripts and no helper path.
 The text and the helpers are read from the SHIPPED catalog entry. The Bot's copy
 of the manifest is on the agent-writable side and `edit` may change it, so its `upkeep`
 is never read; only a `builtin` template may name a helper. The profile's Notes tab
-shows the same text (`GET /api/members/{slug}/briefing` `upkeep`). Decision:
+shows the same text (`GET /api/members/{slug}/briefing` `upkeep`), and its pointer
+line only under the block's own gate, so with `agent.crew_panel` off it shows none. Decision:
 `rfc-crewmate-dashboard-upkeep-skill.md`.
 
 
@@ -517,7 +518,11 @@ rest, then saying what to do: check the folds with `dashboard_types`, then
 left out: a fold with no value yet is not a broken binding, and a fresh Bot on its
 shipped page is in that state; once the fold has a value, a wrong path shows as
 `path_missing`. A `panel` field reads `fold_unseen` until the Bot has published, since
-the empty record has none of a published record's paths. The line is absent when nothing
+the empty record has none of a published record's paths. A package page's `LivePage`
+reads the Bot's own record (`owned_panel_record`, as `read_fields` does) at arm and
+refetch, so the tab shows a published value too, and `dashboard_snapshot` reads it the
+same way; a relay teammate's read and the save check keep the empty record, and a new
+publish reaches an open tab at its next refetch. The line is absent when nothing
 fixable is left, so it leaves on the first turn after the fix. No read is made with
 `agent.crew_panel` off, where the Bot cannot call the tools the line
 names. A V1 Bot (no `member_id`) carries its member section only at session start,

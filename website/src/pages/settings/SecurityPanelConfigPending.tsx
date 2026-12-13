@@ -164,6 +164,29 @@ const SECURITY_RULES: ReadonlyArray<{
     key: 'user_added',
     hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
   },
+  // The loopback tunnel ports the ssh-to-self rule lets through: any change moves
+  // what that rule refuses.
+  {
+    file: 'denied',
+    key: 'ssh_self_forwarded_ports',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
+  },
+  // The cloud commands that cannot be undone and no longer ask first.
+  {
+    file: 'denied',
+    key: 'soft_confirm_off_ids',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_soft_confirm'),
+  },
+  {
+    file: 'denied',
+    key: 'soft_confirm_off_all',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_soft_confirm'),
+  },
+  {
+    file: 'denied',
+    key: 'soft_confirm_on_ids',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_soft_confirm'),
+  },
   {
     file: 'computerUse',
     key: 'enabled',

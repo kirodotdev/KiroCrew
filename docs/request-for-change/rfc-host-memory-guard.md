@@ -592,7 +592,11 @@ its budget (net of pauses), the daemon thread asks the guard's off-loop step
 - The step records how old the loop's published inputs were
   (`inputs_age_secs`), since it acts on the last snapshot taken before the loop
   went silent; `left` lists every tier the guard picks from, including
-  `engine-child`.
+  `engine-child`, read again after every stop, so a tree that
+  held the stopped one (a shell tool's tree around its test run) is measured
+  without the processes the step just ended. When that read fails, the scan
+  before the stop stands, less the stopped tree's members only if every one of
+  them ended.
 
 **Every hold and every exit leaves a reason** (`dashboard/watchdog_reasons.py`).
 Before each, the daemon thread appends one JSON line to

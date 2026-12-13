@@ -208,6 +208,14 @@ describe('SecurityPanel — denied commands', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('says in the danger color that YOLO allows unlocked rules and still refuses locked ones', async () => {
+    await renderPanel()
+
+    const hint = screen.getByTestId('denied-yolo-unlocked')
+    expect(hint).toHaveTextContent(i18nT('pages.settings.securityPanel.yolo_skips_unlocked_deny_rules'))
+    expect(hint.className).toContain('text-danger')
+  })
+
   it('pinned rows render locked and never call the mutation', async () => {
     await renderPanel()
 

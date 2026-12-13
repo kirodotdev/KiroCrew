@@ -202,6 +202,7 @@ class AcpRuntime:
     _activates_agent_by_mode = _rt_mode._activates_agent_by_mode
     _mode_available = staticmethod(_rt_mode._mode_available)
     _verify_spawn_agent_active = _rt_mode._verify_spawn_agent_active
+    _learn_unprojected_agent = _rt_mode._learn_unprojected_agent
     _spawn_agent_not_loaded_reason = _rt_mode._spawn_agent_not_loaded_reason
     _resolve_start_alias = _rt_mode._resolve_start_alias
     _superseding_alias = _rt_mode._superseding_alias
@@ -421,6 +422,9 @@ class AcpRuntime:
         # last secret this process's engine took through ``setClientSecret``
         # (``kas_client_secret``). Reset at each handshake.
         self._mcp_prereg_sent: dict[tuple[str, str], str] = {}
+        # Serializes the sends of secrets saved on an MCP Servers row, which the
+        # owner can replace or remove while a session starts (``kas_client_secret``).
+        self._mcp_prereg_lock = asyncio.Lock()
         # Set for a remote session: built-in file/shell tools give way to the workspace server.
         self._remote_workspace: Any = None
         # First answered credential callback per runtime is logged at INFO as a

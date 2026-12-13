@@ -91,6 +91,7 @@ __all__ = [
     "resolve_usable_model",
     "run_kiro_native_commands",
     "settings_default_model",
+    "strands_model_is_foreign",
     "drain_skill_view_aliases",
     "prune_skill_view_aliases_at_stop",
     "skill_view_alias_census",
@@ -210,7 +211,9 @@ def resolve_usable_model(preferred: str, advertised: object, *, backend: str = "
     return _impl(preferred, advertised, backend=backend)  # type: ignore[arg-type]
 
 
-async def apply_configured_model(handle: object, configured_model: str, *, backend: str) -> None:
+async def apply_configured_model(
+    handle: object, configured_model: str, *, backend: str, raise_on_error: bool = False
+) -> None:
     """Put a session that has just started on its configured model.
 
     Thin delegation to
@@ -223,7 +226,23 @@ async def apply_configured_model(handle: object, configured_model: str, *, backe
     """
     from kiro_crew.acp.session_handle_model_selection import apply_configured_model as _impl
 
-    await _impl(handle, configured_model, backend=backend)  # type: ignore[arg-type]
+    await _impl(handle, configured_model, backend=backend, raise_on_error=raise_on_error)  # type: ignore[arg-type]
+
+
+async def apply_effort_config_option(
+    session: object,
+    level: str,
+    *,
+    backend: str,
+    advertised: list[str] | None,
+    require_exact: bool = False,
+) -> bool | None:
+    """Apply effort through the ACP writer shared by standalone and shared sessions."""
+    from kiro_crew.acp.client_model_selection import apply_effort_config_option as _impl
+
+    return await _impl(
+        session, level, backend=backend, advertised=advertised, require_exact=require_exact
+    )
 
 
 def build_acp_provider(
@@ -434,6 +453,19 @@ def advertised_model_ids(entries: object) -> list[str]:
     from kiro_crew.acp.client import advertised_model_ids as _impl
 
     return _impl(entries)
+
+
+def strands_model_is_foreign(model_id: str) -> bool:
+    """Whether the Strands launch drops *model_id* as another harness's id.
+
+    Thin delegation to :func:`kiro_crew.acp.harness.strands.strands_model_is_foreign`,
+    so the spawn route (``dashboard/messaging_api/spawn.py``) refuses such a pin
+    through the SDK surface instead of importing the ACP layer. Function-local import
+    for the same reason as :func:`resolve_pin_spelling`.
+    """
+    from kiro_crew.acp.harness.strands import strands_model_is_foreign as _impl
+
+    return _impl(model_id)
 
 
 def pick_served_default(current: str, advertised: object) -> str:

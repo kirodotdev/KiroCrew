@@ -1,6 +1,6 @@
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Settings2 } from 'lucide-react'
+import { Info, Settings2 } from 'lucide-react'
 
 import { api } from '../../api/client'
 import type { WorkerGuidanceState, WorkItemGuidance } from '../../api/crewBoard'
@@ -11,7 +11,6 @@ import { guidanceDirs } from '../../lib/workerGuidance'
 import { PREVIEW_CONDUCTOR_WORKER_GUIDANCE } from '../../utils/previewFlags'
 import SimpleSelect from '../SimpleSelect'
 import ErrorNotice from '../ErrorNotice'
-import InfoTip from '../InfoTip'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 
 /** Where conductor.md lives (`worker_guidance.rules_files`): the layer roots, one level above `guidanceDirs`. */
@@ -27,12 +26,13 @@ export function workerGuidanceQueryKey(conductor: string): readonly unknown[] {
  * v0): which guidance files this chat's conductor may hand a worker, and the one
  * an item gets when the conductor names none. The list is read-only: the files
  * are edited by hand. Renders nothing while the `conductor_worker_guidance`
- * preview is off.
+ * preview is off. *onOpenSteering*, when given, opens this chat's own
+ * "Steering in this chat" list (the side panel's Context breakdown tab).
  */
-export function WorkerGuidanceChip({ conductor }: { conductor: string }) {
+export function WorkerGuidanceChip({ conductor, onOpenSteering }: { conductor: string; onOpenSteering?: () => void }) {
   const on = usePreviewFlag(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
   if (!on || !conductor) return null
-  return <WorkerGuidanceChipOn conductor={conductor} />
+  return <WorkerGuidanceChipOn conductor={conductor} onOpenSteering={onOpenSteering} />
 }
 
 /**
@@ -67,10 +67,11 @@ function unusableText(code: string, stem: string): string {
   }
 }
 
-function WorkerGuidanceChipOn({ conductor }: { conductor: string }) {
+function WorkerGuidanceChipOn({ conductor, onOpenSteering }: { conductor: string; onOpenSteering?: () => void }) {
   const [open, setOpen] = useState(false)
   const qc = useQueryClient()
   const titleId = useId()
+  const contentRef = useRef<HTMLDivElement>(null)
   const key = workerGuidanceQueryKey(conductor)
   const read = useQuery({ queryKey: key, queryFn: () => api.workerGuidance(conductor) })
   const write = useMutation({
@@ -95,12 +96,13 @@ function WorkerGuidanceChipOn({ conductor }: { conductor: string }) {
           type="button"
           data-testid="worker-guidance-chip"
           aria-label={label}
-          title={i18nT('components.workerGuidance.chip_hint')}
-          className="h-7 px-2 rounded-lg text-muted flex items-center gap-1 max-w-full min-w-0 cursor-pointer transition-all bg-transparent border-none text-[12px] hover:text-text hover:bg-bg-hover outline-hidden focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent/50 focus-visible:-outline-offset-2"
+          /* No `title` here or on the label: a browser tooltip opens under the
+             pointer that just clicked, right over the popover's first rows. */
+          className="mb-2 h-7 px-2 rounded-lg border border-border bg-bg-hover/40 text-text flex items-center gap-1.5 w-fit max-w-full min-w-0 cursor-pointer transition-colors text-[12px] font-medium hover:bg-bg-hover data-[state=open]:bg-bg-hover outline-hidden focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent/50 focus-visible:-outline-offset-2"
         >
-          <Settings2 size={13} aria-hidden="true" className="shrink-0" />
-          {/* The Status column is narrow: a long translation truncates, the full label stays on hover and in aria-label. */}
-          <span className="truncate" title={label}>{label}</span>
+          <Settings2 size={13} aria-hidden="true" className="shrink-0 text-muted" />
+          {/* The Status column is narrow: a long translation truncates; the full label stays in aria-label. */}
+          <span className="truncate">{label}</span>
         </button>
       </PopoverTrigger>
       <PopoverContent
@@ -111,13 +113,19 @@ function WorkerGuidanceChipOn({ conductor }: { conductor: string }) {
         role="dialog"
         aria-labelledby={titleId}
         data-testid="worker-guidance-popover"
+        ref={contentRef}
+        tabIndex={-1}
+        // Focus the panel itself, not its first control: while the opening read
+        // runs every box is off, so focus would jump to a link at the bottom.
+        // Tab then walks the controls in order.
+        onOpenAutoFocus={e => { e.preventDefault(); contentRef.current?.focus({ preventScroll: true }) }}
         className="w-[380px] max-w-[90vw] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto"
       >
         <div className="text-[12px]">
-        <div className="flex items-center gap-1.5">
-          <p id={titleId} className="text-[12.5px] font-medium text-text-strong">{i18nT('components.workerGuidance.title')}</p>
-          <InfoTip text={i18nT('components.workerGuidance.intro')} />
-        </div>
+        {/* Plain text, not an info tip: a tip opens over the rows below it,
+            right where the options are. */}
+        <p id={titleId} className="text-[12.5px] font-medium text-text-strong">{i18nT('components.workerGuidance.title')}</p>
+        <p className="mt-1 text-muted leading-snug">{i18nT('components.workerGuidance.intro_access')}</p>
         {/* Nothing to lose on hand-off: every tick is saved as it is made. */}
         {read.isError && <ErrorNotice variant="inline" message={i18nT('components.workerGuidance.load_failed')} askAgent testId="worker-guidance-load-error" />}
         {data && data.files.length === 0 && (
@@ -143,7 +151,7 @@ function WorkerGuidanceChipOn({ conductor }: { conductor: string }) {
                       {file.layer === 'project' ? i18nT('components.workerGuidance.layer_project') : i18nT('components.workerGuidance.layer_global')}
                     </span>
                   </label>
-                  <span className="pl-6 text-muted break-all" title={file.path}>{file.path}</span>
+                  <span className="pl-6 text-muted break-all">{file.path}</span>
                   {file.description && <span className="pl-6 text-text">{file.description}</span>}
                   {file.error === 'unreadable'
                     ? <ErrorNotice variant="inline" message={unusableText(file.error, file.name)} askAgent testId={`worker-guidance-file-error-${file.name}`} />
@@ -172,16 +180,17 @@ function WorkerGuidanceChipOn({ conductor }: { conductor: string }) {
             ))}
           </ul>
         )}
-        {/* Only an allowed file can be the default, so with none there is nothing to choose. */}
-        {data && allowed.length > 0 && (
-          <div className="mt-3 flex items-center gap-2">
-            <span className="text-muted" aria-hidden="true">{i18nT('components.workerGuidance.default_label')}</span>
+        {/* Always shown, so ticking a file never moves the rows under the
+            pointer; only an allowed file can be chosen, so with none it is off. */}
+        {data && (
+          <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="text-muted" aria-hidden="true">{i18nT('components.workerGuidance.default_when_none')}</span>
             <SimpleSelect
-              aria-label={i18nT('components.workerGuidance.default_label')}
+              aria-label={i18nT('components.workerGuidance.default_when_none')}
               options={allowed}
               clearLabel={i18nT('components.workerGuidance.default_none')}
               value={fallback}
-              disabled={write.isPending || read.isFetching}
+              disabled={allowed.length === 0 || write.isPending || read.isFetching}
               onChange={value => write.mutate({ allowed, fallback: value })}
             />
           </div>
@@ -194,11 +203,38 @@ function WorkerGuidanceChipOn({ conductor }: { conductor: string }) {
               : <ul className="list-none p-0 m-0">{data.rules.map(path => <li key={path} className="text-muted break-all">{path}</li>)}</ul>}
           </div>
         )}
+        {/* Steering reaches every chat; its own per-chat list lives in the
+            Context breakdown tab, so this points there rather than copying it. */}
+        {data && (
+          <div className="mt-3" data-testid="worker-guidance-steering">
+            <span className="block font-medium text-text">{i18nT('components.workerGuidance.steering_label')}</span>
+            <p className="m-0 text-muted leading-snug">
+              {i18nT('components.workerGuidance.steering_note')}
+              {onOpenSteering && (
+                <>
+                  {' '}
+                  <button
+                    type="button"
+                    data-testid="worker-guidance-open-steering"
+                    className="inline p-0 bg-transparent border-none text-accent hover:underline cursor-pointer outline-hidden focus-visible:underline"
+                    onClick={() => { setOpen(false); onOpenSteering() }}
+                  >
+                    {i18nT('components.workerGuidance.steering_open')}
+                  </button>
+                </>
+              )}
+            </p>
+          </div>
+        )}
         {write.isError && <ErrorNotice variant="inline" message={i18nT('components.workerGuidance.save_failed')} askAgent testId="worker-guidance-save-error" />}
         {data && data.omitted > 0 && (
           <p className="mt-2 text-muted" data-testid="worker-guidance-omitted">{i18nT('components.workerGuidance.omitted', { n: fmtNumber(data.omitted) })}</p>
         )}
-        <p className="mt-2 text-muted leading-snug">{i18nT('components.workerGuidance.edit_by_hand')}</p>
+        {/* A note about every section above, so it sits apart below them. */}
+        <p className="mt-3 mb-0 flex items-start gap-1.5 rounded-md bg-bg-hover/60 px-2 py-1.5 text-text leading-snug" data-testid="worker-guidance-edit-note">
+          <Info size={13} aria-hidden="true" className="mt-px shrink-0 text-muted" />
+          <span>{i18nT('components.workerGuidance.edit_by_hand')}</span>
+        </p>
         </div>
       </PopoverContent>
     </Popover>

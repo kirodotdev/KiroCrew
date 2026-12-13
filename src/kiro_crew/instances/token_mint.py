@@ -840,7 +840,8 @@ def left_off_plugin_folder(refused_plugin: str) -> RefusedAws:
         directory,
         f"the gateway leaves {directory} off ssh's PATH ({left_off.reason}), so a program "
         "the ProxyCommand runs from it by name is not found, session-manager-plugin at "
-        f"{left_off.path} included. {cloud_ssm.LEFT_OFF_NEXT_STEP}",
+        f"{left_off.path} included. To fix it, ask the administrator of the computer that "
+        f"runs the gateway to {cloud_ssm.left_off_step('that folder')}",
         _executables_in(directory),
     )
 

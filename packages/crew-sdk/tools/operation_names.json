@@ -27,6 +27,7 @@
   "get_v1_crew_artifacts_artifact_id_versions": "listArtifactVersions",
   "get_v1_crew_artifacts_artifact_id_comments": "listArtifactComments",
   "post_v1_crew_artifacts_artifact_id_comments": "createArtifactComment",
+  "post_v1_crew_github_commands_command_id": "runGithubCommand",
   "get_v1_crew_grant": "getGrant",
   "get_v1_crew_owner_bots": "listOwnerBots",
   "get_v1_crew_owner_grants": "listOwnerGrants",

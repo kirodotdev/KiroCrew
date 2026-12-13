@@ -442,7 +442,7 @@ export function ComputerUsePanel() {
                 <span>{lockedNote()}</span>
               </div>
             )}
-            {/* Purely visual, and only where it can draw (macOS). */}
+            {/* Purely visual, and only where it can draw (macOS and Windows). */}
             {cfg.cursor_motion_supported && (
               <SettingsToggle
                 label={i18nT('pages.settings.computerUsePanel.show_cursor_motion')}

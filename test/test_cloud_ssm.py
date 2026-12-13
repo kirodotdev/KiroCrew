@@ -698,6 +698,25 @@ class TestSessionManagerPluginProbe:
         assert refusal.code == "strict_policy"
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
+    def test_the_strict_policy_step_names_the_folder_and_the_link_rule(self, monkeypatch, tmp_path):
+        """The strict check reads a copy only in the gateway's own folders and refuses a
+        path through a link, so its step says both and who sets it up."""
+        from kiro_crew import github_runner
+
+        _prefix, binary = self._aws_package_install(monkeypatch, tmp_path)
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: True)
+        monkeypatch.setattr(os, "geteuid", lambda: binary.stat().st_uid + 1)
+
+        message = ssm.session_manager_plugin_unavailable_message()
+        assert (
+            "a program in /usr/local/bin is used only if its path there goes through no "
+            "symbolic link, and only root can change it and every folder above it" in message
+        )
+        assert message.endswith(
+            "An administrator of the computer that runs the gateway has to set that up; then rerun."
+        )
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
     def test_the_real_check_world_writable_refusal_carries_its_code(self, monkeypatch, tmp_path):
         from kiro_crew import github_runner
 
@@ -837,6 +856,19 @@ class TestSessionManagerPluginProbe:
         monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
         monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
         monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        # The check walks down from the root, and in a user namespace that maps only
+        # the caller a root-owned folder stats as another account: it would be
+        # refused before the world-writable folder is read. A folder above tmp_path
+        # is checked as its own owner's; what the test made keeps the real check.
+        above = {*tmp_path.parents, *tmp_path.resolve().parents}
+        real_check = github_runner.check_provider_path_component
+
+        def check(path, *, label, uid, strict):
+            if path in above:
+                uid = path.stat().st_uid
+            real_check(path, label=label, uid=uid, strict=strict)
+
+        monkeypatch.setattr(github_runner, "check_provider_path_component", check)
 
         message = ssm.session_manager_plugin_unavailable_message()
 

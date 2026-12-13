@@ -208,8 +208,9 @@ own "Trust all tools" allows the call once with no card
 `dashboard/chat_turn/grant_override._answer_override_by_grant`), every time it is
 refused, with the same re-judge, transport floor and audit as a click. A wipe of the whole disk or home folder, a push the
 protected-branch rules refuse and a reverse shell keep their card for a person
-under every grant (maintainer ruling,
-`docs/decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md`).
+under "Trust all tools"; a live YOLO answers them too (maintainer rulings,
+`docs/decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md`
+and `docs/decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md`).
 An unanswered card times out and is refused. A refused or
 timed-out card is reported to the agent as the rule's refusal, not as "User denied".
 

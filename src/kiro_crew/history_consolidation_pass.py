@@ -83,7 +83,6 @@ from kiro_crew.history_consolidation_span import (
     _RunCommitState,
     _slice_head_for_budget,
 )
-from kiro_crew.history_projection import DISPLAY_ONLY_ROLES
 from kiro_crew.lesson_validation import LESSON_APPLIES_INSTRUCTION
 from kiro_crew.llm_helpers import ToolApprovalPolicy, background_turn
 from kiro_crew.vector_memory_constants import (
@@ -503,18 +502,17 @@ async def _consolidate(
                 sub_offset_prompted,
                 sub_slice_is_last,
             ) = _slice_head_for_budget(prompt_rows[0], sub_offset_at_snapshot)
-            # Keep the display-only rows in the span's prompted extent: the
+            # Keep the unrendered rows in the span's prompted extent: the
             # marker must advance past them with the head on the final slice,
-            # or they would be re-counted into the next chunk forever. Rebuild
-            # the chunk as the display-only rows in their original order with
-            # the single rendered head replaced by its slice.
-            chunk = [
-                sliced_head if m is prompt_rows[0] else m
-                for m in chunk
-                if m is prompt_rows[0] or m.get("role") in DISPLAY_ONLY_ROLES
-            ]
+            # or they would be re-counted into the next chunk forever. Every
+            # row beside the head is one ``_prompt_rows`` leaves out (a
+            # display-only row or a warm task brief row), so rebuild the chunk
+            # as all of them in their original order with the single rendered
+            # head replaced by its slice. Dropping a brief row here would land
+            # the final slice's marker on the head and slice it all again.
+            chunk = [sliced_head if m is prompt_rows[0] else m for m in chunk]
             # The message marker advances past the WHOLE chunk prefix (head
-            # plus the display-only rows carried with it) ONLY on the final
+            # plus the unrendered rows carried with it) ONLY on the final
             # slice; a non-final slice leaves it at ``offset`` and records
             # progress through the sub-offset. ``sub_prompted`` carries the
             # char offset this slice reached so the retry accounting can tell
@@ -1225,9 +1223,10 @@ async def _consolidate(
             # ordinary span that is the prompted message boundary. For a
             # sub-slice the message marker does NOT move (``attempted.prompted``
             # is the unmoved ``offset``), so pass the head's own boundary
-            # (``offset + len(chunk)`` == offset + 1) instead: it clears the
-            # guard, is reproducible on replay, and is never read as the
-            # durable advance — the sub-slice durable advance goes through
+            # (``offset + len(chunk)``: the head plus the unrendered rows
+            # carried with it) instead: it clears the guard, is reproducible
+            # on replay, and is never read as the durable advance — the
+            # sub-slice durable advance goes through
             # ``_advance_history_marker``, not ``source_total``.
             member_source_total = (
                 attempted.offset + len(chunk) if is_sub_slice else attempted.prompted
@@ -1655,35 +1654,40 @@ async def _consolidate(
             await self._note_environment_failure(key, "memory setup failed before the LLM call")
         raise
     finally:
-        self._running.discard(key)
         # First, so a cancellation landing in the awaits below cannot strand
         # the gate and stop every later pass in this process.
         if gate is not None:
             gate.release()
-        if lease_heartbeat is not None:
-            # The heartbeat stops before the release, so a renewal cannot
-            # land after the lease is cleared and race a peer's fresh
-            # acquisition into looking older than it is.
-            lease_heartbeat.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await lease_heartbeat
-        if lease is not None:
-            # Best effort, and deliberately still attempted while the task is
-            # unwinding under cancellation: an unreleased lease excludes this
-            # session's peers until the ceiling expires, which is the one
-            # outcome worse than a slow release. asyncio.shield keeps the
-            # to_thread call from being cancelled out from under us; if the
-            # loop is already gone the lease is left to the liveness test,
-            # which frees it as soon as this process is.
-            try:
-                await asyncio.shield(
-                    asyncio.to_thread(self._release_consolidation_lease, key, lease)
-                )
-            except Exception:
-                self._logger.debug(
-                    "Consolidation lease release did not complete for %s", key, exc_info=True
-                )
-        await end_member_consolidation_pass(self._sessions, member_pass)
+        try:
+            if lease_heartbeat is not None:
+                # The heartbeat stops before the release, so a renewal cannot
+                # land after the lease is cleared and race a peer's fresh
+                # acquisition into looking older than it is.
+                lease_heartbeat.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await lease_heartbeat
+            if lease is not None:
+                # Best effort, and deliberately still attempted while the task is
+                # unwinding under cancellation: an unreleased lease excludes this
+                # session's peers until the ceiling expires, which is the one
+                # outcome worse than a slow release. asyncio.shield keeps the
+                # to_thread call from being cancelled out from under us; if the
+                # loop is already gone the lease is left to the liveness test,
+                # which frees it as soon as this process is.
+                try:
+                    await asyncio.shield(
+                        asyncio.to_thread(self._release_consolidation_lease, key, lease)
+                    )
+                except Exception:
+                    self._logger.debug(
+                        "Consolidation lease release did not complete for %s", key, exc_info=True
+                    )
+            await end_member_consolidation_pass(self._sessions, member_pass)
+        finally:
+            # Last, in its own finally so a cancellation cannot strand it: the
+            # caller advances ``_prefs_offset`` only after the return, so a key
+            # dropped earlier lets a turn in the gap prompt the same window again.
+            self._running.discard(key)
     return None
 
 

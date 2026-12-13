@@ -70,6 +70,8 @@ SendFrame = Callable[[Dict[str, Any]], Awaitable[None]]
 #: Send a frame unless the predicate is true once the connection's send lock is held.
 SendUnless = Callable[[Dict[str, Any], Callable[[], bool]], Awaitable[None]]
 StreamDone = Callable[[int], None]
+#: Told how each hand-off to the web server went: ``None`` when it answered.
+HandoffOutcome = Callable[[Optional[BaseException]], None]
 
 #: Methods whose request carries no body unless a framing header says otherwise.
 _BODYLESS_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
@@ -170,6 +172,7 @@ class HttpStream:
         request_credit: bool = False,
         send_unless: Optional[SendUnless] = None,
         on_error: Optional[StreamDone] = None,
+        on_handoff: Optional[HandoffOutcome] = None,
     ) -> None:
         self.id: int = head["id"]
         self._head = head
@@ -177,6 +180,7 @@ class HttpStream:
         self._send_unless = send_unless
         #: Told the stream's id before its own error frame is queued.
         self._on_error = on_error
+        self._on_handoff = on_handoff or _ignore_handoff
         self._ingress = ingress
         self._on_done = on_done
         self.credit = credit
@@ -397,9 +401,11 @@ class HttpStream:
                     break
             response = opening.result()
             handed_over = True
+            self._on_handoff(None)
             return response
         except (IngressUnreachable, IngressUnavailable) as exc:
             await self._send_error(ERR_CREW_UNREACHABLE, str(exc))
+            self._on_handoff(exc)
             return None
         finally:
             if not opening.done():
@@ -558,6 +564,7 @@ class WsStream:
         on_done: StreamDone,
         pause_watchdog_seconds: float,
         budget: Optional[BufferBudget] = None,
+        on_handoff: Optional[HandoffOutcome] = None,
     ) -> None:
         self.id: int = head["id"]
         #: The relayed caller this viewer belongs to, checked when the frame was read.
@@ -565,6 +572,7 @@ class WsStream:
         self._head = head
         self._send = send
         self._ingress = ingress
+        self._on_handoff = on_handoff or _ignore_handoff
         self._on_done = on_done
         self._pause_watchdog_seconds = pause_watchdog_seconds
         self._budget = budget or BufferBudget()
@@ -702,8 +710,10 @@ class WsStream:
             access_token=head.get("accessToken"),
         )
         try:
-            return await self._ingress.open_websocket(request)
+            local = await self._ingress.open_websocket(request)
         except IngressRefused as exc:
+            # The web server answered, only not with an upgrade: the hand-off works.
+            self._on_handoff(None)
             await self._send(
                 build_ws_close(
                     self.id,
@@ -711,18 +721,23 @@ class WsStream:
                     f"Crew refused the WebSocket upgrade ({exc.status})",
                 )
             )
-        except IngressUnreachable:
+        except IngressUnreachable as exc:
             await self._send(
                 build_ws_close(self.id, WS_CLOSE_CREW_REFUSED, "Crew web server unreachable")
             )
+            self._on_handoff(exc)
         except IngressForbidden:
             await self._send(
                 build_ws_close(self.id, WS_CLOSE_CREW_REFUSED, "Crew refused the access token")
             )
-        except IngressUnavailable:
+        except IngressUnavailable as exc:
             await self._send(
                 build_ws_close(self.id, WS_CLOSE_CREW_REFUSED, "Crew relay hand-off unavailable")
             )
+            self._on_handoff(exc)
+        else:
+            self._on_handoff(None)
+            return local
         return None
 
     async def _write_to_crew(self, local: IngressWebSocket) -> None:
@@ -756,6 +771,10 @@ class WsStream:
                 if index < len(pieces) - 1:
                     frame["partial"] = True
                 await self._send(frame)
+
+
+def _ignore_handoff(_exc: Optional[BaseException]) -> None:
+    return None
 
 
 async def _quietly(awaitable: Awaitable[Any]) -> None:

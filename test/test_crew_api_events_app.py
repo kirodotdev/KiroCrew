@@ -275,7 +275,9 @@ async def test_a_conversation_stream_needs_conversations_read(
 @pytest.mark.parametrize("scopes", [READER, *OTHER_CLASSES])
 @pytest.mark.parametrize("sse", [{}, SSE])
 @pytest.mark.asyncio
-async def test_an_app_is_refused_the_instance_stream(client, monkeypatch, scopes, sse) -> None:
+async def test_an_app_without_chats_list_is_refused_its_instance_stream(
+    client, monkeypatch, scopes, sse
+) -> None:
     conversations = client.app[CONVERSATIONS_KEY]
 
     def _no_read(*_args: Any, **_kwargs: Any) -> None:
@@ -283,8 +285,147 @@ async def test_an_app_is_refused_the_instance_stream(client, monkeypatch, scopes
 
     monkeypatch.setattr(events, "_instance_stream", _no_read)
     response, body = await _get(client, {**_as_grant(scopes=scopes), **sse}, since=0, wait=30)
-    _contract_error(response, body, 403, "owner_only")
+    error = _contract_error(response, body, 403, "insufficient_scope")
+    assert error["message"] == "needs chats:list"
     assert conversations.events.waits == {}
+
+
+AS_LISTER = _as_grant(scopes="chats:list")
+AS_OTHER_LISTER = _as_grant(OTHER_GRANT, "chats:list")
+
+
+def _chat_turn(client, *keys: str, turn: int = 1) -> None:
+    client.app[CONVERSATIONS_KEY].instance.announce(
+        "chat.turn.completed",
+        None,
+        keys=keys,
+        chat="chat_" + "a" * 32,
+        turn=turn,
+        result="completed",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_chat_list_app_reads_its_own_instance_stream_alone(client) -> None:
+    _chat_turn(client, events.OWNER_STREAM, GRANT, turn=1)
+    _chat_turn(client, events.OWNER_STREAM, OTHER_GRANT, turn=2)
+    _chat_turn(client, events.OWNER_STREAM, GRANT, OTHER_GRANT, turn=3)
+    response, mine = await _get(client, AS_LISTER, since=0)
+    assert response.status == 200
+    assert [(e["seq"], e["data"]["turn"]) for e in mine["events"]] == [(1, 1), (2, 3)]
+    response, theirs = await _get(client, AS_OTHER_LISTER, since=0)
+    assert [(e["seq"], e["data"]["turn"]) for e in theirs["events"]] == [(1, 2), (2, 3)]
+    response, owners = await _get(client, AS_OWNER, since=0)
+    assert [e["data"]["turn"] for e in owners["events"]] == [1, 2, 3]
+    # One event, one id, in every stream it is written to.
+    assert mine["events"][1]["event_id"] == theirs["events"][1]["event_id"]
+
+
+@pytest.mark.asyncio
+async def test_a_chat_list_apps_instance_stream_waits_and_streams(client) -> None:
+    log = client.app[CONVERSATIONS_KEY].instance
+    waiting = asyncio.ensure_future(_get(client, AS_LISTER, since=0, wait=30))
+    await async_wait_until(lambda: _log(client).waits == {GRANT: 1})
+    _chat_turn(client, events.OWNER_STREAM, GRANT)
+    response, page = await await_until(waiting, what="the waiting request")
+    assert response.status == 200 and len(page["events"]) == 1
+    response = await client.get(PATH, params={"since": "1"}, headers={**AS_LISTER, **SSE})
+    assert response.status == 200, await response.text()
+    stream = _Stream(response)
+    assert await stream.frame() == "id: 1"
+    _chat_turn(client, events.OWNER_STREAM, GRANT, turn=2)
+    assert "chat.turn.completed" in await stream.frame()
+    stream.response.close()
+    await async_wait_until(lambda: _log(client).waits == {})
+    assert log.events_after(GRANT, None, 0)["latest_seq"] == 2
+
+
+@pytest.mark.parametrize(
+    ("found", "reason"), [(_credential(paused=True), ""), (None, la.REVOKED), (None, la.EXPIRED)]
+)
+@pytest.mark.asyncio
+async def test_an_open_instance_stream_ends_when_its_grant_is_paused_or_revoked(
+    client, judged_again, found, reason
+) -> None:
+    response = await client.get(PATH, params={"since": "0"}, headers={**AS_LISTER, **SSE})
+    assert response.status == 200, await response.text()
+    stream = _Stream(response)
+    assert await stream.frame() == "id: 0"
+    judged_again.update(found=found, reason=reason)
+    _chat_turn(client, events.OWNER_STREAM, GRANT)
+    # Checked before the batch: the event written after the pause is never a frame.
+    await stream.ended()
+    await async_wait_until(lambda: _log(client).waits == {})
+
+
+@pytest.fixture
+def real_grant(client, grants, tmp_path, monkeypatch) -> tuple[la.LocalAuthorization, dict]:
+    """A real grant record that holds ``chats:list``, on the app's own instance log,
+    judged again by that record."""
+    from test_crew_api_chats import _grant as _chat_grant
+    from test_local_authorization import Clock
+
+    monkeypatch.setattr(la, "sel", lambda: Mock(spec=["log_api_access"]))
+    monkeypatch.setattr(crew_api_auth, "sel", lambda: Mock(spec=["log_api_access"]))
+    clock = Clock()
+    record = la.LocalAuthorization(
+        tmp_path / "real-grants" / "state.json",
+        b"k" * 32,
+        clock,
+        instance_events=client.app[CONVERSATIONS_KEY].instance,
+    )
+    grants.verify = record.verify
+    grants.refused_as = record.refused_as
+    return record, _chat_grant(record, clock)
+
+
+def _as_real(tokens: dict) -> dict[str, str]:
+    return {
+        **_as_grant(tokens["grant_id"], "chats:list"),
+        "Authorization": f"Bearer {tokens['access_token']}",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_wait_on_a_stream_its_revoke_removes_is_answered_401_at_once(
+    client, real_grant
+) -> None:
+    record, tokens = real_grant
+    log = client.app[CONVERSATIONS_KEY].instance
+    _chat_turn(client, events.OWNER_STREAM, tokens["grant_id"])
+    waiting = asyncio.ensure_future(_get(client, _as_real(tokens), since=1, wait=30))
+    await async_wait_until(lambda: _log(client).waits == {tokens["grant_id"]: 1})
+    assert record.revoke_grant(tokens["grant_id"], caller="U_HOST_OWNER") is True
+    assert not log._path(tokens["grant_id"]).exists()
+    # The removal wakes the wait, well before its 30 seconds.
+    # The bound sits under the wait's own 30 s, so only the removal's wake passes.
+    response, body = await await_until(
+        waiting, timeout=10, what="the waiting request"  # flake-ok: under the wait's 30 s
+    )
+    _contract_error(response, body, 401, "token_revoked")
+    assert "events" not in body
+    await async_wait_until(lambda: _log(client).waits == {})
+
+
+@pytest.mark.asyncio
+async def test_an_open_stream_its_revoke_removes_ends_at_once_with_no_frame(
+    client, real_grant, monkeypatch
+) -> None:
+    from kiro_crew.dashboard import crew_api_event_sse as event_sse
+
+    # No keepalive comes in this test: only the removal's wake can end the stream.
+    monkeypatch.setattr(event_sse, "HEARTBEAT_SECS", 3600.0)  # flake-ok: keepalive never fires
+    record, tokens = real_grant
+    _chat_turn(client, events.OWNER_STREAM, tokens["grant_id"])
+    response = await client.get(PATH, params={"since": "1"}, headers={**_as_real(tokens), **SSE})
+    assert response.status == 200, await response.text()
+    stream = _Stream(response)
+    assert await stream.frame() == "id: 1"
+    assert record.revoke_grant(tokens["grant_id"], caller="U_HOST_OWNER") is True
+    # The read after the wake finds no stream: a cursor past it, and a credential that
+    # fails, so the stream closes with no frame, not even the resync error.
+    await stream.ended()
+    await async_wait_until(lambda: _log(client).waits == {})
 
 
 # -- each caller's own count ----------------------------------------------------------
@@ -519,7 +660,9 @@ async def test_a_revoked_grant_and_an_expired_token_are_401(store, clock, audit,
 # -- through token auth ---------------------------------------------------------------
 
 
-@pytest.mark.parametrize("scope", ["conversations:read", "instance:read", "bots:wake"])
+@pytest.mark.parametrize(
+    "scope", ["conversations:read", "instance:read", "bots:wake", "chats:list"]
+)
 @pytest.mark.asyncio
 async def test_token_auth_lets_an_app_credential_through_to_the_events(
     store, clock, audit, scope

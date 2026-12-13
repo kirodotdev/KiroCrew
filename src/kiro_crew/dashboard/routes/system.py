@@ -29,6 +29,11 @@ from kiro_crew.dashboard.handlers.remote_control import (
     api_remote_control_put,
 )
 from kiro_crew.dashboard.handlers.sel_failures import api_sel_recurring_failures
+from kiro_crew.dashboard.handlers.soft_confirm_rows import (
+    api_soft_confirm_all,
+    api_soft_confirm_list,
+    api_soft_confirm_toggle,
+)
 from kiro_crew.dashboard.handlers.tunnel import api_tunnel_status
 from kiro_crew.dashboard.token_auth_paths import AGENT_HOOK_STATUS_PATH
 from kiro_crew.edition_locks import local_enable_locked
@@ -188,6 +193,9 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/security/stats", handlers.api_security_stats)
     app.router.add_get("/api/security/posture", handlers.api_security_posture)
     app.router.add_get("/api/security/denied-commands", handlers.api_denied_commands_list)
+    app.router.add_get("/api/security/soft-confirm", api_soft_confirm_list)
+    app.router.add_patch("/api/security/soft-confirm/{id}", api_soft_confirm_toggle)
+    app.router.add_patch("/api/security/soft-confirm-all", api_soft_confirm_all)
     app.router.add_patch(
         "/api/security/denied-commands/disable-all", handlers.api_denied_commands_disable_all
     )

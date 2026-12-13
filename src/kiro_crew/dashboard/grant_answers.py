@@ -28,15 +28,18 @@ for the chat's own "Trust all tools" that the owner set from their own dashboard
 never one an app, a cron, a teammate, inheritance or a restart restore set, and
 never an app's scoped grant).
 
-A few rules keep their card for a person under every grant
+A few rules keep their card for a person under "Trust all tools"
 (:data:`HELD_FOR_A_PERSON_RULE_IDS`, :data:`HELD_FOR_A_PERSON_PREFIXES`): a wipe
 of the whole disk or the home folder, a push the protected-branch rules refuse,
-and a reverse shell that hands the machine to someone else. The set is the
+and a reverse shell that hands the machine to someone else. A live YOLO answers
+them too, like every other rule with an override card. The set is the
 maintainer's ruling, not a rule for every irreversible command: a cloud delete,
-an infrastructure teardown or a dropped table is answered by the grant, which is
-what the owner chose when they turned YOLO or "Trust all tools" on.
-The ruling is recorded under ``docs/decisions/`` (YOLO and "Trust all tools" answer
-an override card and a confirm-only ask).
+an infrastructure teardown or a dropped table is answered by either grant, which
+is what the owner chose when they turned YOLO or "Trust all tools" on. A rule
+with no override card (a self-guard key, a governance pin) is answered by no
+grant. The rulings are recorded under ``docs/decisions/`` (YOLO and "Trust all
+tools" answer an override card and a confirm-only ask; YOLO also answers the
+held rules).
 """
 
 from __future__ import annotations
@@ -51,7 +54,8 @@ ANSWERED_BY_YOLO = "yolo"
 #: The grant answering an ask: the chat's own "Trust all tools".
 ANSWERED_BY_TRUST = "trust"
 
-#: Rules whose override card a grant never answers: a whole-disk or home wipe.
+#: Rules whose override card "Trust all tools" never answers (a live YOLO does):
+#: a whole-disk or home wipe.
 HELD_FOR_A_PERSON_RULE_IDS = frozenset(
     {
         "local-destructive-rm-rf-root",
@@ -60,7 +64,8 @@ HELD_FOR_A_PERSON_RULE_IDS = frozenset(
         "local-destructive-dd-of-device",
     }
 )
-#: Rule-id prefixes whose override card a grant never answers: a push to a
+#: Rule-id prefixes whose override card "Trust all tools" never answers (a live
+#: YOLO does): a push to a
 #: protected or unreadable branch lands on a shared remote, and a reverse shell
 #: hands the machine to someone else.
 HELD_FOR_A_PERSON_PREFIXES = ("git-publish-", "reverse-shell-")
@@ -93,16 +98,26 @@ def grant_answering(state: Any, slot: Any, turn: Any, *, per_request: bool = Tru
 
 
 def held_for_a_person(key: str) -> bool:
-    """Whether the override card for refusal *key* waits for a person under every grant."""
+    """Whether the override card for refusal *key* waits for a person under Trust.
+
+    A live YOLO answers it anyway (:func:`override_answered_by`).
+    """
     rule_id = _rule_id_for_pattern(key) or key
     return rule_id in HELD_FOR_A_PERSON_RULE_IDS or rule_id.startswith(HELD_FOR_A_PERSON_PREFIXES)
 
 
 def override_answered_by(state: Any, slot: Any, turn: Any, key: str) -> str:
-    """The grant that allows the call refused on *key* once with no card, or ``""``."""
-    if not key or held_for_a_person(key):
+    """The grant that allows the call refused on *key* once with no card, or ``""``.
+
+    A live YOLO answers every rule the card is offered for; "Trust all tools"
+    leaves a held rule (:func:`held_for_a_person`) to a person.
+    """
+    if not key:
         return ""
-    return grant_answering(state, slot, turn)
+    answered_by = grant_answering(state, slot, turn)
+    if answered_by == ANSWERED_BY_TRUST and held_for_a_person(key):
+        return ""
+    return answered_by
 
 
 def note_grant_approved_call(turn: Any, event: Any) -> None:

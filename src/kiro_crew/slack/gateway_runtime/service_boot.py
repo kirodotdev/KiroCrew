@@ -828,6 +828,10 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
         self.dashboard_state.slack_client = self.slack
     if self.dashboard_state:
         self.dashboard_state.no_crons = self._no_crons  # dashboard mode
+        # The cron service is created before this state, so the wiring where the
+        # service is created finds no state on a first start. Without a callback a
+        # store another process wrote reloads with no refresh for an open page.
+        self.cron_svc.set_refresh_callback(self.dashboard_state.push_refresh)
         # The dashboard restart takes the scheduler's pause, drain and fence, and
         # ``kirocrew restart --when-idle`` and the restart confirm read the one
         # quiescence census.

@@ -405,7 +405,10 @@ async def _write_denied_state(mutate, *, resolving_pending: bool = False) -> dic
     """Read-modify-write the keystone ``denied_commands.json`` atomically.
 
     ``mutate(denied: dict) -> None`` edits the opt-out object (the file root) in
-    place. Runs under the shared config lock. Returns the updated object so the
+    place. Runs under the shared config lock and, from read to publish, the file's
+    cross-process sidecar lock (``denied_commands.json.lock``), so the gateway and
+    the ``kirocrew security ssh-ports`` CLI never lose each other's update. Returns
+    the updated object so the
     caller can hot-reload the live HookManager. *resolving_pending* is True only for the
     owner's Apply or Discard of a pending change; any other save of a pending file
     raises ``PendingEditBlocksSave`` before anything is written. The file is locked
@@ -422,6 +425,14 @@ async def _write_denied_state(mutate, *, resolving_pending: bool = False) -> dic
     path: Path = denied_commands_path()
 
     def _read_modify_write() -> dict:
+        from kiro_crew.config.loader_document import _config_write_lock, _lock_target
+
+        # The asyncio lock serializes one process only; the CLI writes this file from
+        # another, so the whole read-modify-publish holds the file's sidecar lock too.
+        with _config_write_lock(_lock_target(path)):
+            return _read_modify_write_locked()
+
+    def _read_modify_write_locked() -> dict:
         from kiro_crew.config import loosening_provenance
 
         if not resolving_pending:

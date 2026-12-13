@@ -77,7 +77,7 @@ def test_gate_clearing_an_absent_reason_changes_nothing() -> None:
     assert gate.is_open
 
 
-@pytest.mark.parametrize("reason", ["", "Login", "has space", "x" * 65, None])
+@pytest.mark.parametrize("reason", ["", "Login", "has space", "login_required\n", "x" * 65, None])
 def test_gate_refuses_a_malformed_reason(reason: Any) -> None:
     gate = LtsGate()
     with pytest.raises(ValueError):

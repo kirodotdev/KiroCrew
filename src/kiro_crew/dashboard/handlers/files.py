@@ -180,6 +180,7 @@ from kiro_crew.dashboard.file_api.git_panel import (  # noqa: F401
 from kiro_crew.dashboard.file_api.grep import (  # noqa: F401
     _grep_doc_segments,
     _grep_docs,
+    _grep_fenced,
     _grep_hit,
     _grep_pdf_segments,
     _grep_python,
@@ -353,6 +354,7 @@ from kiro_crew.dashboard.handlers.messaging import _resolve_session_target  # no
 from kiro_crew.dashboard.handlers.prompts_paths import (  # noqa: F401 - owner: uploads
     _is_path_too_long_error,
 )
+from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane  # noqa: F401
 from kiro_crew.dashboard.origin import is_direct_local_request  # noqa: F401
 from kiro_crew.dashboard.session_files import (  # noqa: F401 - owner: git_panel
     _read_rows as _read_session_file_rows,
@@ -442,6 +444,7 @@ from kiro_crew.security import (  # noqa: F401
     _STREAM_HOLDBACK_MAX,
     BINARY_MIME_ALLOWLIST,
     _stall_prefix,
+    gate_expands_spelling,
     is_sensitive_canonical_path,
     is_sensitive_path,
     is_sensitive_resolved_path,
@@ -1148,7 +1151,7 @@ _PATH_COMPLETE_MAX_SCAN = 5000
 # same question in a separate process with its own allow-root model; the row
 # shape is shared with it (``file``/``line``/``preview``; see `_grep_hit` for why
 # there is no column) but nothing is shared at runtime -- gating here goes through this module's
-# ``_validate_dashboard_path`` / ``is_sensitive_path`` chokepoint.
+# ``_validate_dashboard_path`` / ``_grep_fenced`` chokepoint.
 
 #: Wall-clock budget for ONE request, shared by the text and document passes.
 #: The rail queries on a keystroke debounce, so a partial answer that SAYS it is

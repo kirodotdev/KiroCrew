@@ -24,7 +24,6 @@ import ChatPage from './pages/ChatPage'
 import PopoutFrame from './pages/PopoutFrame'
 import ArtifactPopoutFrame from './pages/ArtifactPopoutFrame'
 import TerminalPopoutFrame from './pages/TerminalPopoutFrame'
-import FilePopoutFrame from './pages/FilePopoutFrame'
 import CrewPopoutFrame from './pages/CrewPopoutFrame'
 import { CREW_POPOUT_ROUTE } from './lib/crewPopout'
 import AppPopoutFrame, { AppPopoutHardExit } from './pages/AppPopoutFrame'
@@ -76,6 +75,7 @@ import { toggleBottomTerminal, useTerminalFullscreen } from './hooks/useBottomTe
 import { RunInTerminalShellNotice, useRunInTerminalShellBridge } from './shell/runInTerminalShellBridge'
 import { TerminalHostContext } from './hooks/useTerminalCommand'
 import { usePinnedScrollOrigin } from './hooks/usePinnedScrollOrigin'
+import { usePreventFileDropNavigation } from './hooks/usePreventFileDropNavigation'
 // Side effect: closes a terminal tab when its shell exits (main window and popout).
 import './utils/terminalExitClose'
 import { focusPopout as focusTerminalPopout } from './utils/terminalPopout'
@@ -133,6 +133,9 @@ const LibraryPage = lazy(() => import('./pages/apps/LibraryPage'))
 // first load. Pages another eager module imports statically stay eager above
 // (LogsPage via the chat ActivityViewer, ArtifactDetailPage via the artifact
 // popout frame): a lazy boundary there would not move their code.
+// A file popout window's frame: it holds the side panel's file tab body, which
+// the dashboard's first load does not draw.
+const FilePopoutFrame = lazyPage(() => import('./pages/FilePopoutFrame'))
 const NotificationsPage = lazyPage(() => import('./pages/NotificationsPage'))
 const WebhooksPage = lazyPage(() => import('./pages/WebhooksPage'))
 const ProjectsPage = lazyPage(() => import('./pages/ProjectsPage'))
@@ -288,6 +291,7 @@ export default function App() {
   // "Run in terminal" from a code block outside every chat, on any route.
   const runInTerminal = useRunInTerminalShellBridge(getActiveSlotProject, !isPopout && !isEmbed)
   usePinnedScrollOrigin(shellRef)
+  usePreventFileDropNavigation()
   // The dock terminal fills the content area only while maximized, so <main>
   // becomes its own stacking context ONLY then — confining the fullscreen panel
   // above the in-content chat layers it covers. Docked or closed, <main> creates

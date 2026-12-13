@@ -19,6 +19,7 @@ from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.state import SUBAGENT_SYNTHESIS_PROMPT, row_mid
+from kiro_crew.history_schema import PERSON_AUTHORITY_WITHHELD_META_KEY
 from kiro_crew.llm_helpers import _NO_PRIOR_STATS
 from kiro_crew.metrics.usage_attrs import set_current_trigger, trigger_for_dashboard_turn
 from kiro_crew.security import StreamRedactor
@@ -124,6 +125,27 @@ def _stop_pressed(turn) -> bool:
         or _session_stop_generation(turn) != _session_stop_gen_at_entry
         or (_responsive_turn.owner is _responsive_owner and _responsive_turn.interrupted)
     )
+
+
+def _record_withheld_person_authority(turn, row: Any) -> None:
+    """Mark *row* when this, its first run, is not a turn the person sent here.
+
+    Regenerate re-runs the row later from a request that says nothing about who
+    sent it, and the row's other marks do not name every producer whose turn is not
+    the person's (an app's one-message request, a peer session's send, an App SDK
+    send, a queue card a restart handed back, a message typed in a linked channel,
+    which runs narrowed as the channel's turn whoever typed it). So the run records
+    it on the row, and the Regenerate never runs it as the person's own turn. A
+    Regenerate's own run never records it: it is not the row's first run.
+    """
+    if not isinstance(row, dict) or turn.regenerate_hint:
+        return
+    if turn._directive_user_origin and not turn._directive_channel_origin:
+        return
+    meta = row.setdefault("meta", {})
+    if meta.get(PERSON_AUTHORITY_WITHHELD_META_KEY) is not True:
+        meta[PERSON_AUTHORITY_WITHHELD_META_KEY] = True
+        turn.slot._dirty = True
 
 
 async def _turn_open(turn: _ChatTurn) -> _Flow | None:
@@ -368,6 +390,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # Who started this turn, for the approvals, questions and lesson writes
         # it raises (``decisions.running_turn_initiator``).
         slot._turn_row = _current_replay_message
+        _record_withheld_person_authority(turn, _current_replay_message)
 
     session_key = effective_session_key(slot)
     turn.session_key = session_key
@@ -1205,6 +1228,7 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
     # Same lifecycle for the segment-cut handle: a late steer must not
     # flush into a finished turn's (already-flushed) locals.
     slot._steer_segment_cut = None
+    slot._notice_segment_cut = None
     slot._compact_command_turn = False
     # Same lifecycle for the child-fidelity opt-in latched at turn start:
     # it is THIS consumer's promise to render the low-fidelity downgrade

@@ -29,10 +29,10 @@ from __future__ import annotations
 
 import io
 import logging
-import math
 from dataclasses import dataclass, replace
 
-from kiro_crew.computer_use import x11_windows
+from kiro_crew.computer_use import blank_frame, x11_windows
+from kiro_crew.computer_use.blank_frame import PixelLayout
 from kiro_crew.computer_use.types import (
     MAX_SCREENSHOT_MAX_PX,
     MIN_SCREENSHOT_MAX_PX,
@@ -48,10 +48,6 @@ logger = logging.getLogger(__name__)
 
 #: The largest window captured, matching the largest reply x11_wire reads.
 MAX_CAPTURE_PIXELS = 4096 * 4096
-#: A frame whose sampled pixels are all one colour is a failed capture, not a
-#: screenshot, as on Windows.
-MIN_DISTINCT_PIXELS = 2
-BLANK_PROBES = 4096
 JPEG_QUALITY_MAX = 95
 
 _TRUECOLOR = 4
@@ -65,9 +61,9 @@ _BYTES_PER_PIXEL = _BITS_PER_PIXEL // 8
 #: is stored B, G, R, X when the server is LSBFirst (0) and X, R, G, B when it
 #: is MSBFirst (1).
 _RAWMODES = {0: "BGRX", 1: "XRGB"}
-#: Where the three colour bytes start inside a pixel, per raw mode.
+#: Where the three colour bytes start inside a pixel, per raw mode; the pad byte is
+#: left out of the blank check, because a server may leave it undefined.
 _COLOUR_OFFSETS = {"BGRX": 0, "XRGB": 1}
-_COLOUR_BYTES = 3
 
 
 @dataclass(frozen=True, repr=False)
@@ -137,40 +133,6 @@ def _stride(setup: SetupInfo, depth: int, width: int) -> int | None:
         return None
     bits = width * fmt.bits_per_pixel
     return -(-bits // fmt.scanline_pad) * fmt.scanline_pad // 8
-
-
-def has_content(
-    data: bytes,
-    *,
-    width: int,
-    height: int,
-    stride: int,
-    probes: int = BLANK_PROBES,
-    rawmode: str = "BGRX",
-) -> bool:
-    """Whether a 32-bit frame holds at least MIN_DISTINCT_PIXELS distinct colours.
-
-    The padding byte is left out: a server may leave it undefined, and a
-    uniform colour with a varying pad byte is still a blank frame. Samples are
-    spread over the whole frame with a step that shares no factor with the
-    width, so they drift across columns instead of landing on the same few,
-    and the scanline padding is never read as a pixel.
-    """
-    total = width * height
-    if width <= 0 or height <= 0 or len(data) < stride * height:
-        return False
-    offset = _COLOUR_OFFSETS.get(rawmode, 0)
-    step = max(1, total // max(1, probes))
-    while step > 1 and math.gcd(step, width) != 1:
-        step -= 1
-    seen: set[bytes] = set()
-    for n in range(0, total, step):
-        row, col = divmod(n, width)
-        at = row * stride + col * _BYTES_PER_PIXEL + offset
-        seen.add(data[at : at + _COLOUR_BYTES])
-        if len(seen) >= MIN_DISTINCT_PIXELS:
-            return True
-    return False
 
 
 def encode_jpeg(
@@ -248,7 +210,14 @@ def _capture(conn: X11Connection, listed: X11Window, *, max_px: int, quality: in
     stride = _stride(conn.setup, image.depth, width)
     if rawmode is None or stride is None or len(image.data) != stride * height:
         return _omitted(OMITTED_CAPTURE_FAILED)
-    if not has_content(image.data, width=width, height=height, stride=stride, rawmode=rawmode):
+    layout = PixelLayout(
+        width=width,
+        height=height,
+        stride=stride,
+        bytes_per_pixel=_BYTES_PER_PIXEL,
+        colour_offset=_COLOUR_OFFSETS[rawmode],
+    )
+    if not blank_frame.has_content(image.data, layout):
         return _omitted(OMITTED_BLANK_FRAME)
     jpeg, out_w, out_h = encode_jpeg(
         image.data,
@@ -279,13 +248,10 @@ def capture_window(
 
 
 __all__ = [
-    "BLANK_PROBES",
     "JPEG_QUALITY_MAX",
     "MAX_CAPTURE_PIXELS",
-    "MIN_DISTINCT_PIXELS",
     "CaptureResult",
     "capture_window",
     "encode_jpeg",
-    "has_content",
     "rawmode_for",
 ]

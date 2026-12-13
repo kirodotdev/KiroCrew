@@ -79,7 +79,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import mcp_cleanup  # noqa: F401
-from kiro_crew import _facade_mirror, platform_compat
+from kiro_crew import _facade_mirror, platform_compat, verdict_log
 from kiro_crew.acp import kas_engine_features as engine  # noqa: F401
 from kiro_crew.acp import kas_env_launch, session_label  # noqa: F401
 from kiro_crew.acp.kas_agents_mcp_servers import (  # noqa: F401 - re-exported
@@ -695,7 +695,10 @@ def _ceiling_permitted(
     Each entry is asked of *permits* under Crew's name for it (``subagent`` as
     ``use_subagent``). It fails closed: what is dropped here keeps prompting.
     """
+    # Every start projects the agent again: say the verdict once, again on a change.
+    verdict = ("ceiling withholds", agent_id)
     if not isinstance(allowed_tools, list):
+        verdict_log.end(logger, verdict)
         return []
     permitted: list[str] = []
     withheld: list[str] = []
@@ -715,9 +718,13 @@ def _ceiling_permitted(
         if exact not in permitted
     ]
     permitted.extend(stand_ins)
-    if withheld:
+    if not withheld:
+        verdict_log.end(logger, verdict)
+    else:
         names = ", ".join(sorted(withheld))
-        logger.info(
+        verdict_log.say(
+            logger,
+            verdict,
             "agent %r: the governance ceiling withholds auto-approval for %s; "
             "projecting no rule for them, so they keep prompting%s",
             agent_id,
@@ -1454,9 +1461,10 @@ def pre_tool_hook_matchers(
     auto-approval away from every other chat. With no *session_key* yet (a pooled
     runtime projected before any session claims it) every scoped hook counts:
     withholding costs a permission prompt, and the gate then decides from the
-    claiming session.
+    claiming session. So does a *session_key* whose bot or folder lookup failed
+    (:func:`kiro_crew.hook_scope.gating_scope_of`).
     """
-    from kiro_crew.hook_scope import in_scope, is_scoped, scope_of
+    from kiro_crew.hook_scope import gating_scope_of, in_scope, is_scoped
 
     try:
         # A process that registers no store (``kirocrew run``) still has the
@@ -1477,14 +1485,14 @@ def pre_tool_hook_matchers(
         )
         return ("*",)
     key = str(session_key or "")
-    scope = scope_of(key) if key and any(is_scoped(h) for h in hooks) else ("", "")
+    scope = gating_scope_of(key) if key and any(is_scoped(h) for h in hooks) else ("", "")
     return tuple(
         h.matcher
         for h in hooks
         if h.enabled
         and h.event == HOOK_EVENT_PRE_TOOL_USE
         and h.command.strip()
-        and (not key or not is_scoped(h) or in_scope(h, scope, key))
+        and (not key or not is_scoped(h) or scope is None or in_scope(h, scope, key))
     )
 
 

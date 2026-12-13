@@ -159,6 +159,7 @@ def com(monkeypatch) -> _FakeCom:
     monkeypatch.setattr(ffi, "prop_value_ex", prop_value_ex)
     monkeypatch.setattr(ffi, "dpi_awareness_scope", contextlib.nullcontext)
     monkeypatch.setattr(ffi, "window_is_live", lambda hwnd: True)
+    monkeypatch.setattr(ffi, "window_responds", lambda hwnd: True)
     monkeypatch.setattr(ffi, "window_bounds", lambda hwnd: (0.0, 0.0, 800.0, 600.0))
     monkeypatch.setattr(ffi, "window_text", lambda hwnd: "Fixture")
     monkeypatch.setattr(ffi, "create_cache_request", lambda **kwargs: fake.mint("cache"))
